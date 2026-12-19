@@ -1,15 +1,17 @@
 //! Apple timings are resolved once per plan and gated per mounted row. Rotation, scale,
 //! opacity and dimensions come from the mounted row, including in keyed lists.
 pub use crate::paint::rotates;
+
+pub mod literals;
 use crate::sites::{enclosing, literal_prop};
-use crate::AdmissionHost;
+use crate::{AdmissionHost, Declaration, StyleLink};
 use exact_motion::{Easing, Property, TimingFunction, Transition, TransitionProperty, Transitions};
 use exact_plan::{
-    BindingKind, BindingsId, BindingsRow, EventKind, NodesId, NodesRow, Opcode, Plan, StrId,
+    BindingKind, BindingsId, BindingsRow, EventKind, NodesId, NodesRow, Opcode, Plan, StrId, Value,
 };
-use exact_scene::TransitionTiming;
+pub use exact_scene::TransitionTiming;
 use exact_schema::{PropId, StyleId};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 /// Distance in points from a UIKit grouped cell's edge to the default
 /// content and the trailing end of its separator (LLP 1263 R14).
@@ -23,6 +25,8 @@ pub struct Presentation {
     /// The declaration owns edge overrides. The mounted order decides adjacency.
     pub grouped_edges: u32,
     pub continuous: bool,
+    /// Fixed control hit extensions in top, right, bottom, left order.
+    pub slop: [f32; 4],
     /// A local selection boundary. Unspecified children inherit from their owner.
     pub selection: Option<bool>,
     /// Low two bits select auto, none, pan-x or pan-y. Bits 2 and 3
@@ -36,6 +40,8 @@ pub struct Presentation {
     pub layout: TransitionTiming,
     /// Bit 6 animates the native layer that paints the background.
     pub background: TransitionTiming,
+    /// Bit 7 animates the layer’s planar rotation.
+    pub rotate: TransitionTiming,
     /// A handle carries the distance to its ancestor, never a global id.
     pub depth: u32,
     pub photo: bool,
@@ -48,7 +54,7 @@ pub fn hears_pan(plan: &Plan) -> bool {
 
 pub(crate) struct RotationChecks {
     pub binding: fn(&Plan, &BindingsRow, AdmissionHost) -> bool,
-    pub node: fn(&Plan, &NodesRow, AdmissionHost) -> bool,
+    pub node: fn(&Plan, &NodesRow, AdmissionHost, StyleLink) -> bool,
     pub photo: Option<fn(&Plan, NodesId) -> Option<(NodesId, BindingsId)>>,
 }
 
@@ -60,17 +66,13 @@ impl crate::paint::PaintUnit {
             &const {
                 RotationChecks {
                     binding: |p, b, host| {
-                        if host == AdmissionHost::AppKit {
-                            planar_rotation(p, b).is_some()
-                        } else {
-                            rotation_choices::<CHOICES>(p, b, false).is_some()
-                        }
+                        rotation_choices::<CHOICES>(p, b, host == AdmissionHost::AppKit).is_some()
                     },
-                    node: |p, node, host| match host {
+                    node: |p, node, host, parse| match host {
                         AdmissionHost::AppKit | AdmissionHost::AndroidCanvas => {
                             paired_rotations(p, node, |_, _| true)
                         }
-                        _ => rotation_on_node::<CHOICES>(p, node),
+                        _ => rotation_on_node_with::<CHOICES>(p, node, parse),
                     },
                     photo: if PHOTO {
                         Some(photo_rotation::<CHOICES>)
@@ -104,7 +106,7 @@ fn paired_rotations(
     let mut axes = fields(StyleId::RotateAxis);
     fields(StyleId::Rotate).enumerate().all(|(index, angle)| {
         axes.next()
-            .is_some_and(|axis| p.code(axis.expr) == p.code(angle.expr))
+            .is_some_and(|axis| p.code_at(axis.expr) == p.code_at(angle.expr))
             && accepts(index, &angle)
     }) && axes.next().is_none()
 }
@@ -112,14 +114,27 @@ fn paired_rotations(
 /// Each UIKit mount has one choice index for rotation, so a computed
 /// declaration must stand alone. The gesture presenter needs a planar pose.
 pub fn rotation_on_node<const CHOICES: bool>(p: &Plan, node: &NodesRow) -> bool {
+    rotation_on_node_with::<CHOICES>(p, node, css_declaration)
+}
+
+fn rotation_on_node_with<const CHOICES: bool>(p: &Plan, node: &NodesRow, parse: StyleLink) -> bool {
     let Some(gesture) = gesture_owner::<false>(p, node) else {
         return false;
     };
+    let planar = gesture != Gesture::Absent
+        || node.bindings.iter().any(|id| {
+            let b = p.binding(id);
+            if b.kind != BindingKind::Style || b.id != StyleId::Transition as u16 {
+                return false;
+            }
+            let mut policy = Presentation::default();
+            policy.css(p, &b, parse, true).is_some() && policy.transitions & 128 != 0
+        });
     let mut computed = false;
     paired_rotations(p, node, |index, angle| {
         computed |= CHOICES && crate::literal_value(p, angle).is_none();
         (!computed || (index == 0 && crate::code::scalar_choice(p, node.arm, angle)))
-            && (gesture == Gesture::Absent || rotation_choices::<CHOICES>(p, angle, true).is_some())
+            && (!planar || rotation_choices::<CHOICES>(p, angle, true).is_some())
     })
 }
 
@@ -136,6 +151,10 @@ pub fn resolves_policy(b: &BindingsRow) -> bool {
             Some(
                 StyleId::CornerShape
                     | StyleId::TouchAction
+                    | StyleId::HitSlopTop
+                    | StyleId::HitSlopRight
+                    | StyleId::HitSlopBottom
+                    | StyleId::HitSlopLeft
                     | StyleId::Transition
                     | StyleId::LayoutTransition
                     | StyleId::TransformOrigin
@@ -146,7 +165,7 @@ pub fn resolves_policy(b: &BindingsRow) -> bool {
 
 // Dynamic paint resolves token names before parsing. In a decoded plan, a
 // token named "1turn" could move a container admitted for an identity pose.
-fn rotation_value(plan: &Plan, value: &exact_plan::Value) -> Option<([f32; 3], f32)> {
+fn rotation_value(plan: &Plan, value: &Value) -> Option<([f32; 3], f32)> {
     if value
         .as_str()
         .is_some_and(|s| crate::theme::any_token(plan, s).is_some())
@@ -168,6 +187,51 @@ pub fn planar_rotation(plan: &Plan, binding: &BindingsRow) -> Option<f32> {
 /// Affine presenters turn a negative z axis into the opposite angle.
 pub fn planar_degrees(([x, y, z], angle): ([f32; 3], f32)) -> Option<f32> {
     (x == 0. && y == 0.).then_some(if z < 0. { -angle } else { angle })
+}
+
+/// Sorted by property after applying the last declaration for each property.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CssList(pub Cow<'static, [(u32, TransitionTiming)]>);
+
+// The literal parser rejects non-finite timing components.
+impl Eq for CssList {}
+
+impl CssList {
+    fn compatible(&self, other: &Self) -> bool {
+        let delays = |&(bit, timing): &(u32, TransitionTiming)| (bit, timing.delay);
+        self.0.iter().map(delays).eq(other.0.iter().map(delays))
+    }
+
+    pub fn apply(&self, policy: &mut Presentation) {
+        for &(bit, timing) in self.0.iter() {
+            match bit {
+                64 => policy.background = timing,
+                128 => policy.rotate = timing,
+                _ => policy.timing[bit.trailing_zeros() as usize] = timing,
+            }
+            policy.transitions |= bit;
+        }
+    }
+}
+
+pub fn css_declaration(_: &Plan, _: &BindingsRow, value: &Value) -> Option<Declaration> {
+    use TransitionProperty::Property as Named;
+    let mut timings = BTreeMap::new();
+    for row in Transitions::parse(transition_text(value)?).ok()?.0 {
+        let bit = match row.property {
+            Named(Property::Scale) => 1,
+            Named(Property::Opacity) => 2,
+            Named(Property::Translate) => 4,
+            Named(Property::Height) => 8,
+            Named(Property::BackgroundColor) => 64,
+            Named(Property::Rotate) => 128,
+            _ => return None,
+        };
+        timings.insert(bit, Presentation::timing(&row)?);
+    }
+    Some(Declaration::Transition(CssList(Cow::Owned(
+        timings.into_iter().collect(),
+    ))))
 }
 
 impl Presentation {
@@ -217,61 +281,95 @@ impl Presentation {
         Some(t)
     }
 
-    fn transition(&mut self, text: &str, layout: bool) -> Option<()> {
+    fn layout_transition(&mut self, text: &str) -> Option<()> {
         let rows = Transitions::parse(text).ok()?;
-        if layout {
-            self.transitions &= !16;
-            if let Some(row) = rows.matching(Property::Layout) {
-                self.layout = Self::timing(row)?;
-                self.transitions |= 16;
-            }
-            return Some(());
-        }
-        self.transitions &= 16;
-        for row in &rows.0 {
-            let slot = match row.property {
-                TransitionProperty::Property(Property::Scale) => 0,
-                TransitionProperty::Property(Property::Opacity) => 1,
-                TransitionProperty::Property(Property::Translate) => 2,
-                TransitionProperty::Property(Property::Height) => 3,
-                TransitionProperty::Property(Property::BackgroundColor) => {
-                    self.background = Self::timing(row)?;
-                    self.transitions |= 64;
-                    continue;
-                }
-                _ => return None,
-            };
-            // As in Transitions::matching, the last declaration for a property wins.
-            self.timing[slot] = Self::timing(row)?;
-            self.transitions |= 1 << slot;
+        self.transitions &= !16;
+        if let Some(row) = rows.matching(Property::Layout) {
+            self.layout = Self::timing(row)?;
+            self.transitions |= 16;
         }
         Some(())
     }
 
-    fn style(&mut self, plan: &Plan, b: &BindingsRow) -> Option<()> {
+    fn css(&mut self, plan: &Plan, b: &BindingsRow, parse: StyleLink, choices: bool) -> Option<()> {
+        let mut first: Option<CssList> = None;
+        crate::binding_closed_values(plan, b, |value| {
+            if transition_text(&value)? == "none" {
+                return Some(());
+            }
+            let Declaration::Transition(list) = parse(plan, b, &value)? else {
+                return None;
+            };
+            match &first {
+                Some(base) => (base.compatible(&list) && (choices || base == &list)).then_some(()),
+                None => {
+                    first = Some(list);
+                    Some(())
+                }
+            }
+        })?;
+        self.transitions &= 16;
+        if let Some(list) = first {
+            list.apply(self);
+        }
+        Some(())
+    }
+
+    fn style(&mut self, plan: &Plan, b: &BindingsRow, parse: Option<StyleLink>) -> Option<()> {
         let id = StyleId::from_bit(b.id.into())?;
-        if matches!(id, StyleId::Transition | StyleId::LayoutTransition)
-            && crate::direct(plan.code(b.expr), Opcode::Str).is_none()
+        if let Some(edge) = [
+            StyleId::HitSlopTop,
+            StyleId::HitSlopRight,
+            StyleId::HitSlopBottom,
+            StyleId::HitSlopLeft,
+        ]
+        .iter()
+        .position(|side| *side == id)
         {
-            // Compile one timing list per declaration. Each mounted instance
-            // chooses between the list and none without parsing on a drag.
-            let mut list = None;
-            crate::code::guarded_values::<{ u32::MAX }>(plan, b, |value| {
-                let text = value.as_str()?.trim();
-                if text != "none" {
-                    if list.as_deref().is_some_and(|old| old != text) {
+            let value = crate::literal_value(plan, b)?;
+            let length = match value {
+                Value::Number(n) => n as f32,
+                _ => crate::computed::parse_pixel_length_open(value.as_str()?)?,
+            };
+            if !length.is_finite() {
+                return None;
+            }
+            self.slop[edge] = length.max(0.);
+            return Some(());
+        }
+        if id == StyleId::Transition {
+            return self.css(plan, b, parse?, true);
+        }
+        let literal =
+            crate::direct(&plan.code_at(b.expr), Opcode::Str).map(|id| plan.str(StrId(id)));
+        if id == StyleId::LayoutTransition {
+            if let Some(text) = literal {
+                return self.layout_transition(text);
+            }
+            let mut first: Option<Presentation> = None;
+            crate::code::closed_values(plan, b, |value| {
+                let text = transition_text(&value)?;
+                if text == "none" {
+                    return Some(());
+                }
+                let mut arm = Presentation::default();
+                arm.layout_transition(text)?;
+                if let Some(base) = first {
+                    arm.layout.duration = base.layout.duration;
+                    if arm.transitions != base.transitions || arm.layout != base.layout {
                         return None;
                     }
-                    list = Some(text.to_owned());
+                } else {
+                    first = Some(arm);
                 }
                 Some(())
             })?;
-            return self.transition(
-                list.as_deref().unwrap_or("none"),
-                id == StyleId::LayoutTransition,
-            );
+            let base = first.unwrap_or_default();
+            self.layout = base.layout;
+            self.transitions = (self.transitions & !16) | base.transitions;
+            return Some(());
         }
-        let text = plan.str(StrId(crate::direct(plan.code(b.expr), Opcode::Str)?));
+        let text = literal?;
         match id {
             StyleId::TouchAction => {
                 self.touch = match text {
@@ -289,9 +387,6 @@ impl Presentation {
                     _ => return None,
                 }
             }
-            StyleId::Transition | StyleId::LayoutTransition => {
-                return self.transition(text, id == StyleId::LayoutTransition)
-            }
             _ => return None,
         }
         Some(())
@@ -304,10 +399,10 @@ fn rotation_choices<const CHOICES: bool>(
     b: &BindingsRow,
     planar: bool,
 ) -> Option<bool> {
-    let ty =
-        crate::direct(plan.code(b.expr), Opcode::LoadDerive).map(|id| plan.derives[id as usize].ty);
+    let ty = crate::direct(&plan.code_at(b.expr), Opcode::LoadDerive)
+        .map(|id| plan.derives[id as usize].ty);
     let mut moves = false;
-    let mut check = |value: exact_plan::Value| {
+    let mut check = |value: Value| {
         if ty.is_some_and(|ty| !value.conforms(plan, ty)) {
             return None;
         }
@@ -320,7 +415,7 @@ fn rotation_choices<const CHOICES: bool>(
     } else if CHOICES {
         // Persisted or host-supplied state can select an angle but cannot bound its values.
         let expr = crate::code::value_expr(plan, b)?;
-        if crate::direct(plan.code(expr), Opcode::LoadSlot).is_some() {
+        if crate::direct(&plan.code_at(expr), Opcode::LoadSlot).is_some() {
             return None;
         }
         crate::code::guarded_values::<0>(plan, b, check)?;
@@ -336,7 +431,26 @@ pub fn carries(plan: &Plan, binding: &BindingsRow) -> bool {
     }
     binding.kind == BindingKind::Style
         && (binding.id == StyleId::Scale as u16
-            || (resolves_policy(binding) && Presentation::default().style(plan, binding).is_some()))
+            || (resolves_policy(binding)
+                && Presentation::default()
+                    .style(plan, binding, Some(css_declaration))
+                    .is_some()))
+}
+
+/// A reduced-motion rule with no base transition selects an absent value
+/// on the other branch (LLP 1223.001 D2).
+pub fn transition_text(value: &Value) -> Option<&str> {
+    match value {
+        Value::Option(None) => Some("none"),
+        _ => value.as_str().map(str::trim),
+    }
+}
+
+/// The duration in seconds that a mount's layout timing text selects.
+pub fn layout_duration(text: &str) -> Option<f32> {
+    let mut policy = Presentation::default();
+    policy.layout_transition(text)?;
+    (policy.transitions & 16 != 0).then_some(policy.layout.duration)
 }
 
 fn layout_policy(plan: &Plan, binding: &BindingsRow) -> Option<Presentation> {
@@ -344,7 +458,7 @@ fn layout_policy(plan: &Plan, binding: &BindingsRow) -> Option<Presentation> {
         return None;
     }
     let mut policy = Presentation::default();
-    policy.style(plan, binding)?;
+    policy.style(plan, binding, None)?;
     Some(policy)
 }
 
@@ -387,9 +501,15 @@ pub(crate) fn transition_supported(
     plan: &Plan,
     binding: &BindingsRow,
     host: AdmissionHost,
+    parse: StyleLink,
 ) -> bool {
     let mut policy = Presentation::default();
-    policy.style(plan, binding).is_some()
+    let valid = if binding.id == StyleId::Transition as u16 {
+        policy.css(plan, binding, parse, host != AdmissionHost::AppKit)
+    } else {
+        policy.style(plan, binding, None)
+    };
+    valid.is_some()
         && (host != AdmissionHost::AppKit || policy.transitions & !(64 | 16 | 0b111) == 0)
 }
 
@@ -489,6 +609,18 @@ pub fn grouped_row(b: &BindingsRow) -> bool {
     b.kind == BindingKind::Prop && !b.written && b.id == PropId::GroupedRowSeparator as u16
 }
 
+// Only delete= generates a trailing action. An authored swipe can use the same id.
+fn generated_delete(b: &BindingsRow) -> bool {
+    b.kind == BindingKind::Prop && !b.written && b.id == PropId::SwipeTrailing as u16
+}
+
+pub fn has_grouped_delete(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        let bindings = || node.bindings.iter().map(|id| plan.binding(id));
+        bindings().any(|b| generated_delete(&b)) && bindings().any(|b| grouped_row(&b))
+    })
+}
+
 // A leading grouped symbol has a reserved slot. UIKit supplies the glyph
 // size only while the author leaves its fitting and typography to the cell.
 fn list_symbol(plan: &Plan, node: &NodesRow) -> bool {
@@ -520,7 +652,13 @@ fn list_symbol(plan: &Plan, node: &NodesRow) -> bool {
 fn grouped_edges(plan: &Plan, node: &NodesRow) -> u32 {
     let mut edges = 1;
     for b in node.bindings.iter().map(|id| plan.binding(id)) {
-        if b.written && b.kind == BindingKind::Style {
+        if matches!(
+            AdmissionHost::CURRENT,
+            AdmissionHost::UIKit | AdmissionHost::Portable
+        ) && generated_delete(&b)
+        {
+            edges |= 16;
+        } else if b.written && b.kind == BindingKind::Style {
             edges |= match StyleId::from_bit(b.id.into()) {
                 Some(StyleId::BorderWidthTop | StyleId::BorderStyleTop) => 2,
                 Some(
@@ -536,6 +674,10 @@ fn grouped_edges(plan: &Plan, node: &NodesRow) -> u32 {
 }
 
 pub fn resolve(plan: &Plan) -> Policies {
+    resolve_with(plan, Some(css_declaration))
+}
+
+pub(crate) fn resolve_with(plan: &Plan, parse: Option<StyleLink>) -> Policies {
     let mut rows = BTreeMap::<u32, Presentation>::new();
     let selection = crate::uses_selection_group(plan);
     for (i, node) in plan.nodes.iter().enumerate() {
@@ -554,7 +696,7 @@ pub fn resolve(plan: &Plan) -> Policies {
             .filter(|b| resolves_policy(b) || grouped_row(b))
         {
             if b.kind == BindingKind::Style {
-                row.style(plan, &b);
+                row.style(plan, &b, parse);
             } else if grouped_row(&b) {
                 row.grouped_edges = grouped_edges(plan, &node);
             } else {
@@ -583,7 +725,12 @@ pub fn resolve(plan: &Plan) -> Policies {
         if selection {
             row.selection = crate::style_selection::selection_boundary(plan, &node);
         }
-        if row.styled() || row.depth != 0 || row.selection.is_some() || row.grouped_edges != 0 {
+        if row.styled()
+            || row.slop != [0.; 4]
+            || row.depth != 0
+            || row.selection.is_some()
+            || row.grouped_edges != 0
+        {
             let entry = rows.entry(i as u32).or_default();
             row.target = entry.target;
             *entry = row;
@@ -597,7 +744,7 @@ pub fn resolve(plan: &Plan) -> Policies {
 pub fn scale_origin(plan: &Plan, node: &NodesRow, b: &BindingsRow) -> bool {
     b.kind == BindingKind::Style
         && b.id == StyleId::TransformOrigin as u16
-        && crate::direct(plan.code(b.expr), Opcode::Str).is_some()
+        && crate::direct(&plan.code_at(b.expr), Opcode::Str).is_some()
         && !may_have_gesture(plan, node)
         && !node
             .bindings
@@ -656,9 +803,9 @@ pub fn uses_box_transform(plan: &Plan, node: &NodesRow, vector: bool) -> bool {
         }
     }
     let moves = rotation.is_some_and(|b| rotation_choices::<true>(plan, &b, false) != Some(false))
-        || scale.is_some_and(|b| {
-            !matches!(crate::literal_value(plan, &b), Some(exact_plan::Value::Number(n)) if n as f32 == 1.)
-        });
+        || scale.is_some_and(
+            |b| !matches!(crate::literal_value(plan, &b), Some(Value::Number(n)) if n as f32 == 1.),
+        );
     moves && gesture_owner::<true>(plan, node) != Some(Gesture::Present)
 }
 
@@ -677,7 +824,7 @@ fn gesture_owner<const PRESENCE: bool>(plan: &Plan, node: &NodesRow) -> Option<G
     if datasets.next().is_some() {
         return None;
     }
-    if let Some(id) = crate::direct(plan.code(dataset.expr), Opcode::Str) {
+    if let Some(id) = crate::direct(&plan.code_at(dataset.expr), Opcode::Str) {
         return Some(if gesture_spec(plan.str(StrId(id))).is_some() {
             Gesture::Present
         } else {
@@ -685,6 +832,15 @@ fn gesture_owner<const PRESENCE: bool>(plan: &Plan, node: &NodesRow) -> Option<G
         });
     }
     gesture_dataset::<PRESENCE>(plan, node.arm, dataset.expr)
+}
+
+pub fn pane_layout(dataset: &str) -> Option<String> {
+    exact_core_eval::native_props::string_property(dataset, "pane-layout").filter(|mode| {
+        matches!(
+            mode.as_str(),
+            "split" | "horizontal" | "vertical" | "overlay"
+        )
+    })
 }
 
 pub fn gesture_spec(dataset: &str) -> Option<String> {
@@ -698,7 +854,7 @@ fn gesture_dataset<const PRESENCE: bool>(
     arm: Option<exact_plan::ArmsId>,
     code: exact_plan::Code,
 ) -> Option<Gesture> {
-    use exact_plan::{bytecode::instructions, Opcode as Op, Stdlib, TypeKind, TypesId};
+    use exact_plan::{bytecode::instructions_of, Opcode as Op, Stdlib, TypeKind, TypesId};
     #[derive(Clone, Copy, PartialEq)]
     enum Input {
         Literal(bool),
@@ -726,7 +882,7 @@ fn gesture_dataset<const PRESENCE: bool>(
     let mut joins: BTreeMap<usize, Vec<Input>> = BTreeMap::new();
     let mut callback_end = 0;
     let mut falls_through = true;
-    let mut ops = instructions(plan.code(code));
+    let mut ops = instructions_of(plan.code_at(code));
     while let Some(instruction) = ops.next() {
         let op = instruction.ok()?;
         if op.pc < callback_end {

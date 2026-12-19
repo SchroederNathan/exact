@@ -2,6 +2,7 @@
 pub(super) mod clipboard;
 mod load;
 mod network;
+mod retained;
 mod store;
 
 use super::*;
@@ -237,6 +238,10 @@ fn exercise_scroll_actions(worker: bool) {
       scrollIntoView("inbox", rowId, offset=-7)
   action reveal
     scrollIntoView("page-end", inline="end")
+  action nudge
+    scrollBy("strip", 200, 0)
+    scrollBy("inbox", 0, -16)
+    scrollBy("strip", -48, 0)
   action paged(x: number, y: number, e: ScrollEvent)
     page = `${x}:${y}:${e.scrollLeft}:${e.scrollWidth}:${e.clientWidth}`
   view
@@ -256,7 +261,7 @@ fn exercise_scroll_actions(worker: bool) {
         text `${inset}` testId="inset"
         text position testId="reading"
       text page testId="page"
-      scroll width=240 height=60 border-radius=12 overflow-x="auto" overflow-y="hidden" scroll=paged testId="strip" scroll-padding-right=20
+      scroll id="strip" width=240 height=60 border-radius=12 overflow-x="auto" overflow-y="hidden" scroll=paged testId="strip" scroll-padding-right=20
         row width=720 height=40 flex-shrink=0
           text "Pages" width=540
           column id="page-end" scroll-margin-right=8 width=40 height=40
@@ -270,6 +275,10 @@ fn exercise_scroll_actions(worker: bool) {
         button "Earlier" press=seek("r50", 4) testId="earlier"
         button "Missing" press=seek("absent", 2) testId="missing"
         button "Reveal" press=reveal testId="reveal"
+        button "Nudge" press=nudge testId="nudge"
+      scroll width=240 height=40 flex-shrink=0 display="flex" overflow-x="auto" overflow-y="auto" flex-direction=(stage == 1 ? "column" : "row") scroll=paged testId="inset-strip"
+        -exact-scroll-content-inset="10px 84px 10px 16px"
+        column width=220 height=40 flex-shrink=0
       button "Change targets" press=advance testId="advance"
       text `${stage}` testId="stage"
       scroll width=200 height=40 overflow-x="auto" overflow-y="hidden" scroll-snap-type=(stage == 3 ? "x proximity" : "x mandatory") testId="pages"
@@ -286,6 +295,8 @@ fn exercise_scroll_actions(worker: bool) {
           column width=(stage == 0 ? 180 : 190) height=40
           column width=(stage == 3 ? 370 : 200) height=40 scroll-margin-left=3 scroll-margin-right=(stage == 2 ? 7 : 2) scroll-snap-align="start"
       scroll width=40 height=60 flex-shrink=0 scroll-snap-type=(stage == 3 ? "y proximity" : "y mandatory") scroll-padding-top="10%" scroll-padding-bottom=2 testId="chapters"
+        -exact-scroll-content-inset="-6px 0px -2px"
+        -exact-scroll-indicator-adjustment="none"
         column width=40 height=320 flex-shrink=0
           column height=140
           column height=20 scroll-margin-top=3 scroll-margin-bottom=-1 scroll-snap-align=(stage == 0 ? "start" : stage == 1 ? "center" : "end")
@@ -421,6 +432,173 @@ fn exercise_search(worker: bool) {
         include_str!("search.contract"),
         include_str!("SearchWindow.swift"),
     );
+}
+
+#[test]
+#[ignore = "moves an inspector between the detail split and a sheet"]
+fn inspector_on_main() {
+    exercise_inspector(false);
+}
+
+#[test]
+#[ignore = "moves an inspector between the detail split and a sheet"]
+fn inspector_on_worker() {
+    exercise_inspector(true);
+}
+
+fn exercise_inspector(worker: bool) {
+    // A hierarchy reader selects a different resize path from a plain window.
+    let source = include_str!("inspector.contract");
+    let plain = source
+        .lines()
+        .filter(|line| !line.contains("exactNativeChain(") && !line.contains("firstTop(chain)"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let padded = source.replace(
+        r#"list id="info-list" padding-bottom=(spacing == 2 ? 84 : 0)"#,
+        r#"list id="info-list" padding-bottom="min(20px, var(--exact-safe-area-inset-bottom, 0px))""#,
+    );
+    for (contract, chain, pays) in [
+        (source, true, false),
+        (plain.as_str(), false, false),
+        (padded.as_str(), true, true),
+    ] {
+        let window = include_str!("InspectorWindow.swift");
+        exercise_list_fixture(
+            worker,
+            "Inspector",
+            contract,
+            &format!("private let checksChain = {chain}\nprivate let padded = {pays}\n{window}"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "compares nested sheets with the immediate presenter and document"]
+fn nested_sheet_chain() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "SheetChain",
+            include_str!("sheet-chain.contract"),
+            include_str!("SheetChain.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "compares a viewport-only resource with a fixed-size AppKit content view"]
+fn viewport_edges_without_fit_or_style_reads() {
+    let source = r#"type Viewport = { safeAreaTop: number, safeAreaRight: number, safeAreaBottom: number, safeAreaLeft: number }
+component App:
+  resource vp = exactViewport() as shape Viewport
+  state rows = range(80)
+  view:
+    column:
+      text `${vp.safeAreaTop},${vp.safeAreaRight},${vp.safeAreaBottom},${vp.safeAreaLeft}` testId="edges"
+      list virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40:
+        for i in rows key=`r${i}`:
+          row height=40:
+            text `Message ${i}`
+"#;
+    let nested = source.replace(
+        "testId=\"edges\"",
+        "testId=\"edges\" viewport-fit=\"cover\"",
+    );
+    for worker in [false, true] {
+        for document in [source, nested.as_str()] {
+            exercise_list_fixture(
+                worker,
+                "ViewportEdges",
+                document,
+                include_str!("ViewportEdges.swift"),
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "compares view, window and screen edges with AppKit"]
+fn window_content_and_screen_insets() {
+    let source = r#"
+type Rect = { x: number, y: number, width: number, height: number }
+type Insets = { top: number, right: number, bottom: number, left: number }
+type ChainEntry = { number: number?, relation: string?, kinds: string[], frame: Rect?, insets: Insets? }
+type Chain = { available: bool, generation: number, entries: ChainEntry[]? }
+fn raw(e: ChainEntry) -> number = match e.insets { case some(i) => i.top, case none => -1 }
+fn entriesOf(c: Chain) -> ChainEntry[] = match c.entries { case some(list) => list, case none => [] }
+fn relationTop(c: Chain, kind: string) -> number = match entriesOf(c).filter(e => match e.relation { case some(r) => r == kind, case none => false }).at(0) { case some(e) => raw(e), case none => -2 }
+fn firstTop(c: Chain) -> number = match c.entries { case some(es) => match es.at(0) { case some(e) => raw(e), case none => -2 }, case none => -3 }
+type ScrollReading = { adjustedContentInset: Insets }
+type ScrollBox = { scroll: ScrollReading? }
+fn describe(e: Insets) -> string = `${e.top},${e.right},${e.bottom},${e.left}`
+type Box = { available: bool, generation: number, frame: Rect? }
+fn heightOf(b: Box) -> number = match b.frame { case some(r) => r.height, case none => -1 }
+component App
+  resource port = exactGeometry("measured") as shape ScrollBox
+  resource chain = exactNativeChain("sa-mac-content") as shape Chain
+  resource content = exactGeometry("sa-mac-content") as shape Box
+  resource screen = exactGeometry("sa-mac-screen") as shape Box
+  state covered = false
+  state margins = false
+  action adjust
+    margins = !margins
+  state rows = range(80)
+  state answer = ""
+  action sample
+    let box = frame("badge")
+    answer = `${round(box.x)},${round(box.y)},${round(box.width)},${round(box.height)}`
+  action toggle
+    covered = !covered
+  view
+    main viewport-fit=(covered ? "cover" : "auto") width="100%" height="100%"
+      column id="sa-mac-content" height="var(--exact-window-content-safe-area-inset-top, 1px)" testId="content"
+      column id="sa-mac-screen" height="var(--exact-screen-safe-area-inset-top, 1px)" testId="screen"
+      text `${round(heightOf(content))},${round(heightOf(screen))}` testId="readout"
+      text `${round(relationTop(chain, "window-content"))},${round(relationTop(chain, "screen"))},${round(firstTop(chain))}` testId="native"
+      column height="env(safe-area-inset-top)" testId="view"
+      column width=100 height=80 scale=0.5 translate="10% 25%"
+        column id="badge" width=40 height=20 translate="6px 4px" rotate="90deg" testId="badge"
+      text answer testId="answer"
+      button "Sample" press=sample testId="sample"
+      button "Toggle" press=toggle testId="toggle"
+      button "Adjust" press=adjust testId="adjust"
+      text (match port.scroll { case some(s) => describe(s.adjustedContentInset), case none => "absent" }) testId="adjusted"
+      list id="measured" virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40 testId="port"
+        -exact-scroll-content-inset=(margins ? "12px 4px 14px 6px" : "unset")
+        -exact-scroll-indicator-adjustment=(margins ? "none" : "unset")
+        -exact-scroll-vertical-indicator-insets=(margins ? "18px 90px 17px" : "unset")
+        -exact-scroll-horizontal-indicator-insets=(margins ? "80px 11px 70px 8px" : "unset")
+        for i in rows key=`r${i}`
+          row height=40
+            text `Message ${i}`
+"#;
+    for worker in [false, true] {
+        exercise_list_fixture(worker, "Bands", source, include_str!("WindowInsets.swift"));
+    }
+}
+
+#[test]
+#[ignore = "checks region-only style reads in a split window"]
+fn header_search_regions() {
+    let source = include_str!("search.contract")
+        .replace(
+            "var(--exact-safe-area-inset-left)",
+            "var(--exact-layout-margins-inset-left, 9px)",
+        )
+        .replace(
+            "var(--exact-safe-area-inset-right)",
+            "env(-exact-readable-content-corners-inset-right, 9px)",
+        );
+    assert!(!source.contains("--exact-safe-area-inset-"));
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "Regions",
+            &source,
+            include_str!("SearchWindow.swift"),
+        );
+    }
 }
 
 #[test]
@@ -614,6 +792,27 @@ fn list_shaped_text_on_appkit() {
     );
 }
 
+#[test]
+#[ignore = "runs the offscreen AppKit scroll position fixture on the worker"]
+fn authored_positions_on_worker() {
+    authored_positions(true);
+}
+
+#[test]
+#[ignore = "runs the offscreen AppKit scroll position fixture on the captured session"]
+fn authored_positions_on_main() {
+    authored_positions(false);
+}
+
+fn authored_positions(worker: bool) {
+    exercise_list_fixture(
+        worker,
+        "Positions",
+        include_str!("positions.contract"),
+        include_str!("PositionsWindow.swift"),
+    );
+}
+
 fn exercise_list_fixture(
     worker: bool,
     case: &str,
@@ -621,6 +820,7 @@ fn exercise_list_fixture(
     fixture: &str,
 ) -> tempfile::TempDir {
     let name = format!("List{case}");
+    let compact_toolbar = worker && matches!(case, "Search" | "Regions");
     let app = tempfile::tempdir().unwrap();
     let dir = app.path();
     fs::write(dir.join("app.contract"), contract).unwrap();
@@ -640,7 +840,7 @@ fn exercise_list_fixture(
         dir.join("app.json"),
         serde_json::json!({
             "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
-            "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows"}}}
+            "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows", "compactToolbar":compact_toolbar}}}
         })
         .to_string(),
     )
@@ -792,9 +992,9 @@ fn mail_replay_attaches_to_the_shipping_entry() {
 pub(super) fn live_bridge(root: &Path, worker: bool) -> PathBuf {
     let bridge = root.join("MailBridge.h");
     let query = if worker {
-        r#"bool exact_worker_draft_ready(void *);
+        r#"bool exact_worker_settled(void *, bool);
 static inline bool mailSessionSettled(void *session) {
-  return exact_worker_draft_ready(session);
+  return exact_worker_settled(session, true);
 }"#
     } else {
         "static inline bool mailSessionSettled(void *session) { return true; }"
@@ -982,7 +1182,12 @@ fn exercise_collection_sides(worker: bool) {
 keyframes appear:
   from opacity=0
 keyframes vanish:
-  to opacity=0
+  to opacity=0 translate="0% 50%"
+keyframes spin:
+  from rotate="0deg"
+  to rotate="360deg"
+keyframes rise:
+  from opacity=0 translate="10px 8px"
 
 routes nav:
   home "/" split width=280 minWidth=800:
@@ -1039,7 +1244,7 @@ component Cards:
     view display="grid" grid-template-columns=`repeat(auto-fill, minmax(${min}px, 1fr))` gap=14 justify-items="center":
       view position="relative" width="100%" max-width=320 aspect-ratio=1 background-color="blue" testId="first":
         view position="absolute" inset=0 scale=(step == 0 ? 0.5 : step == 1 ? 1 : step == 2 ? -0.5 : 0) transform-origin="0 0" transition=(still ? "none" : "scale 350ms ease") testId="cover" background-color="green":
-          button "Cover" width="100%" height="100%" press=toggle testId="tile" background-color="orange"
+          button "Cover" width="100%" height="100%" press=toggle testId="tile" background-color="red"
       button "Toggle" press=toggle width="100%" max-width=320 aspect-ratio=1 background-color="red" testId="second"
       button "Reverse" press=reverse width="100%" max-width=320 aspect-ratio=1 background-color="green" testId="third"
       view width=(wide ? 240 : 120) height=100 background-color="blue" testId="pivot" box-shadow="0 2px 6px rgba(0, 0, 0, 0.12), 0 1px 3px black" scale=(step == 1 ? 1 : 0.5) opacity=(step == 1 ? 1 : 0.25) transform-origin="100% 100%" transition=(still ? "none" : "scale 350ms ease, opacity 350ms ease")
@@ -1064,10 +1269,14 @@ component Cards:
         if visible:
           view position="absolute" left=5 top=3 width=90 height=40 background-color="green" opacity=0.8 testId="badge":
             animation=(still ? "none" : "appear 200ms ease both")
-            -exact-exit-animation=(still ? "none" : "vanish 350ms ease both")
+            -exact-exit-animation=(still ? "none" : "vanish 350ms ease both, spin 350ms linear, spin 350ms ease")
             view position="absolute" top=0 right=0 width=30 height=14 background-color="red" testId="stripe"
             button "Remove" press=fade testId="removeBadge" width=40 height=35
+      view width=76 height=76 backgroundMaterial=(visible ? "glass" : "none") border-radius=24 testId="medal"
       button "Fade" testId="fade" press=fade
+      view width=20 height=20 background-color="red" testId="spinner"
+        animation=(visible ? "spin 800ms linear infinite" : "spin 800ms linear infinite, spin 400ms linear infinite")
+      view width=80 height=30 background-color="blue" testId="toast" translate="10px 0px" animation="rise 200ms ease-out both"
       row width=160 height=55:
         for name in (swapped ? ["lake", "park"] : ["park", "lake"]) key=name:
           view testId=name width=(wide ? 75 : 60) height=(wide ? 50 : 40) background-color="blue"

@@ -151,6 +151,16 @@ pub(super) fn check_source(
             let compiled = session.check_target(&path, platform, &mut report.files);
             match compiled {
                 Ok(ported) => match ported {
+                    contract::PortCompiled::Ordinary(plan, map) if host == "ios" => {
+                        match exact_apple_tool::build::fixed_answers(map.compiled_app_root(), plan)
+                        {
+                            Ok(plan) => Some((host, plan, map, false)),
+                            Err(why) => {
+                                target_findings.push(Diagnostic::new(ids::CHECK_FINDING, why));
+                                None
+                            }
+                        }
+                    }
                     contract::PortCompiled::Ordinary(plan, map) => Some((host, plan, map, false)),
                     contract::PortCompiled::Collection(coll) if host == "ios" => {
                         match exact_apple_tool::build::admit_ios_collection(&path, coll) {
@@ -168,7 +178,8 @@ pub(super) fn check_source(
                             super::linux::collection(
                                 coll.map.compiled_app_root(),
                                 coll.envelope,
-                                coll.plan.account_partition().is_some(),
+                                &coll.plan,
+                                false,
                                 false,
                             )
                             .map(|_| ())
@@ -211,9 +222,9 @@ pub(super) fn check_source(
     let mut error_count = report.error_count();
     let mut findings = Vec::with_capacity(report.diagnostics.len());
     let mut holes = Vec::new();
-    let mut text_lines = Vec::with_capacity(report.diagnostics.len());
+    let mut unmapped = Vec::new();
     let mut overall_ok = report.ok;
-    let mut activities = false;
+    let mut activities = None;
     let mut regions = None;
 
     let mut ranges = std::collections::BTreeMap::new();
@@ -226,7 +237,7 @@ pub(super) fn check_source(
         } else {
             err.message.clone()
         };
-        let mut diag = Diagnostic::new(id, message.clone());
+        let mut diag = Diagnostic::new(id, message);
         let file = err.file.as_deref().unwrap_or(Path::new(&report.file));
         let key = file.to_string_lossy();
         let rel_file = rel_display(&request.cwd, &key);
@@ -264,7 +275,9 @@ pub(super) fn check_source(
         }
         diag.fixes
             .extend(item.fixes.iter().map(|fix| to_diag_fix(&request.cwd, fix)));
-        text_lines.push(format!("{rel_file}:{}: {message}", err.span.line));
+        if diag.range.is_none() {
+            unmapped.push(format!("{rel_file}:{}: {}", err.span.line, id.name));
+        }
         findings.push(diag);
     }
 
@@ -282,13 +295,6 @@ pub(super) fn check_source(
                 let file = path.parent().unwrap_or(&request.cwd).join(&range.file);
                 range.file = rel_display(&request.cwd, &file.to_string_lossy());
             }
-            text_lines.push(format!(
-                "{}:{}: {}",
-                range.file, range.line, diagnostic.message
-            ));
-        } else {
-            let host = request.host.as_deref().unwrap_or_default();
-            text_lines.push(format!("{target} ({host}): {}", diagnostic.message));
         }
         findings.push(diagnostic);
     }
@@ -298,9 +304,9 @@ pub(super) fn check_source(
             plan: &plan,
             map: &map,
             cwd: &request.cwd,
-            target,
             host,
         };
+        let mut gaps = None;
         if host != "linux" && (preview || !is_origin) {
             let mut admission_sites = admit::Sites::new();
             let column = if host == "ios" {
@@ -317,7 +323,8 @@ pub(super) fn check_source(
             } else {
                 exact_core_link::dynamic_images(column)
                     .with_clipboard_writer(exact_core_plan::clipboard_writer_required(&plan))
-                    .with_wakelock(matches!(host, "ios" | "android"))
+                    .with_wakelock(matches!(host, "ios" | "macos" | "android"))
+                    .with_orientationlock(host == "ios")
             };
             let admission_host = match host {
                 "macos" => AdmissionHost::AppKit,
@@ -332,30 +339,45 @@ pub(super) fn check_source(
                     .insert(id);
             });
             match admission {
-                Ok(adm) if !adm.missing.is_empty() => admit::push_admission_missing(
-                    &ctx,
-                    &adm.missing,
-                    &admission_sites,
-                    |k| match (preview, host, k) {
-                        (true, _, _) => None,
-                        (_, "android", "value.style.rotate" | "value.style.rotate_axis") => {
-                            Some(CANVAS_ROTATION.into())
-                        }
-                        _ => exact_macos::format_refusal_guidance(k).1,
-                    },
-                    &mut findings,
-                    &mut text_lines,
-                    &mut error_count,
-                ),
+                Ok(adm) if !adm.missing.is_empty() => gaps = Some((adm.missing, admission_sites)),
                 Err(err) => {
                     error_count += 1;
-                    text_lines.push(format!("{target} ({host}): {err}"));
                     findings.push(Diagnostic::new(ids::CHECK_FINDING, err.to_string()));
                 }
                 _ => {}
             }
         }
-        let engine_admitted = error_count == 0;
+        let engine_admitted = error_count == 0 && gaps.is_none();
+        let ios_refusals = if host == "ios" {
+            exact_apple_tool::admit::check_ios_plan(&plan, app_dir, is_origin, engine_admitted)
+                .err()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if let Some((mut missing, mut sites)) = gaps {
+            admit::prefer_style_refusals(&mut missing, &mut sites, &ios_refusals);
+            admit::push_admission_missing(
+                &ctx,
+                &missing,
+                &sites,
+                |k| match (preview, host, k) {
+                    (true, _, _) => None,
+                    (_, "android", "value.style.rotate" | "value.style.rotate_axis") => {
+                        Some(CANVAS_ROTATION.into())
+                    }
+                    _ => exact_macos::format_refusal_guidance(k).1,
+                },
+                &mut findings,
+                &mut error_count,
+            );
+        }
+        if !is_origin {
+            if let Some(diagnostic) = admit::app_grants(&ctx) {
+                findings.push(diagnostic);
+                error_count += 1;
+            }
+        }
         let previous = findings.len();
         let mut refuse = |message: String, key: Option<String>, hint: Option<String>, sites| {
             let ranges = admit::refusal_ranges(&ctx, key.as_deref(), &sites);
@@ -363,32 +385,46 @@ pub(super) fn check_source(
                 return;
             }
             error_count += 1;
-            findings.push(admit::host_finding(
-                &ctx,
-                message,
-                key,
-                hint,
-                ranges,
-                &mut text_lines,
-            ));
+            findings.push(admit::host_finding(message, key, hint, ranges));
         };
         if host == "linux" {
             if !is_origin {
-                match super::linux::ordinary(app_dir, &plan, false, false) {
-                    Ok((app, _)) => {
-                        activities = app.provider(&plan).has_activities();
+                match super::linux::check(app_dir, &plan) {
+                    Ok(app) => {
+                        if app.provider(&plan).has_activities() {
+                            use exact_linux_api::activity;
+                            activities = Some((activity::summary(&app), activity::report(&app)));
+                        }
                         regions = app.regions;
                     }
                     Err(message) => refuse(message, None, None, Default::default()),
                 }
             }
         } else if host == "android" {
+            for issue in exact_core_link::android_style_refusals(&plan) {
+                refuse(
+                    issue.message,
+                    Some(issue.key),
+                    Some(issue.repair),
+                    issue.sites,
+                );
+            }
             if exact_core_plan::any_command(&plan, admit::element_reveal) {
                 refuse(
                     "Android does not support `scrollIntoView(id)` for elements.".into(),
                     Some("command.scrollIntoView".into()),
                     None,
                     Default::default(),
+                );
+            }
+            let paths = admit::bound_path_sites(&plan);
+            if !paths.is_empty() {
+                let fix = "Use literal geometry. You can bind fill, stroke or color to state.";
+                refuse(
+                    format!("Android cannot draw an SVG path with a dynamic d attribute. {fix}"),
+                    Some("host.android.vector".into()),
+                    Some(fix.into()),
+                    paths,
                 );
             }
             let files: std::collections::BTreeSet<_> = exact_core_plan::file_inputs(&plan)
@@ -420,15 +456,10 @@ pub(super) fn check_source(
                     refuse(r.message, r.key, r.guidance, r.sites);
                 }
             }
-        } else if host == "ios" {
-            if let Err(refusals) =
-                exact_apple_tool::admit::check_ios_plan(&plan, app_dir, is_origin, engine_admitted)
-            {
-                for r in refusals {
-                    let sites = r.sites();
-                    refuse(r.message, r.key, r.guidance, sites);
-                }
-            }
+        }
+        for r in ios_refusals {
+            let sites = r.sites();
+            refuse(r.message, r.key, r.guidance, sites);
         }
         overall_ok = error_count == 0;
     }
@@ -439,10 +470,10 @@ pub(super) fn check_source(
             None => format!("{target}: ok"),
         }
     } else {
-        text_lines.join("\n")
+        unmapped.join("\n")
     };
-    if activities {
-        text.push_str(&format!("\n{}", exact_linux_api::activity::LIFETIME));
+    if let Some((message, _)) = &activities {
+        text.push_str(&format!("\n{message}"));
     }
     if let Some(profile) = regions {
         text.push_str(&format!("\n{}", profile.summary()));
@@ -451,8 +482,8 @@ pub(super) fn check_source(
         json!({ "file": target, "ok": overall_ok, "errors": error_count, "holes": holes, "grammar": null }),
         text,
     );
-    if activities {
-        out.result["activities"] = exact_linux_api::activity::report();
+    if let Some((_, report)) = activities {
+        out.result["activities"] = report;
     }
     if let Some(profile) = regions {
         out.result["regions"] = profile.report();

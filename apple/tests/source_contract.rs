@@ -113,7 +113,7 @@ fn before_ios_17_identifier_containers_leave_the_voiceover_projection_alone() {
     assert!(!projection(&seed));
     assert!(identifiers.contains("view.accessibilityIdentifier = identifier"));
     let access = include_str!("../swift/Accessibility.swift");
-    assert!(access.contains("return [element] + (role.control ? [] : children())"));
+    assert!(access.contains("return [element] + (role.hidesChildren ? [] : children())"));
 }
 
 #[test]
@@ -165,6 +165,7 @@ fn swift_files_are_formatted() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let entries = [
         "swift",
+        "controls",
         "auth/swift",
         "account-origin/swift",
         "row-raster",
@@ -173,6 +174,7 @@ fn swift_files_are_formatted() {
         "native-views",
         "glass",
         "shadow",
+        "system-bars",
         "motion",
         "list-placement",
         "tabs",
@@ -461,20 +463,45 @@ fn retired_swift_seeds_have_full_out_of_band_parity() {
 }
 
 #[test]
-fn startup_and_input_count_toward_total_swift_and_presenters_count_toward_both_limits() {
-    for reader in ["OriginStartup.swift", "LaunchMark.swift", "LinkOffer.swift"] {
+fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits() {
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("swift");
+    for reader in [
+        "OriginStartup.swift",
+        "LaunchMark.swift",
+        "WallClock.swift",
+        "AutomationScroll.swift",
+        "GestureScroll.swift",
+        "ScrollTouch.swift",
+        "ScrollButton.swift",
+        "DeleteDismissal.swift",
+        "LinkOffer.swift",
+        "FieldKeys.swift",
+        "SessionChain.swift",
+        "NativeChain.swift",
+        "ViewGeometry.swift",
+    ] {
         assert!(
-            NON_APPLIER.contains(&reader),
-            "{reader} only reads the scene"
+            host.join(reader).is_file(),
+            "{reader} belongs to the Swift host"
         );
+        assert!(NON_APPLIER.contains(&reader), "{reader} observes the host");
     }
     for presenter in [
+        "Chrome.swift",
+        "Style.swift",
+        "Button.swift",
+        "Href.swift",
         "DragLinks.swift",
         "TextArea.swift",
+        "Field.swift",
         "HeaderSearch.swift",
         "SearchResults.swift",
         "Inspector.swift",
     ] {
+        assert!(
+            host.join(presenter).is_file(),
+            "{presenter} belongs to the Swift host"
+        );
         assert!(
             !NON_APPLIER.contains(&presenter),
             "{presenter} applies revisions"
@@ -499,11 +526,10 @@ fn origin_startup_declares_main_actor_isolation() {
 fn cover_saves_scroll_attachment_before_resize_without_inset_padding() {
     let applier = include_str!("../swift/ApplierApply.swift");
     let (_, resize) = applier
-        .split_once("if scroll.contentSize != size {")
+        .split_once("guard scroll.contentSize != size else { return }")
         .unwrap();
     let (before, _) = resize.split_once("scroll.contentSize = size").unwrap();
-    let guard =
-        "if scrollInsets.cover || usesScrollPadding(self) { positions[id] = .init(scroll) }";
+    let guard = "if positions[id] == nil, scrollInsets.cover || usesScrollPadding(self) { positions[id] = .init(scroll) }";
     let captures = |s: &str| {
         s.split_whitespace()
             .collect::<Vec<_>>()
@@ -570,18 +596,17 @@ fn apple_multi_window_and_split_host_w1_invariants_hold_1212_003() {
     assert!(!split.contains("defaultSidebarWidth"));
 
     // 3. Retired ModalOnCompact groups are dismissed & cleared before column sync.
-    let dismiss_pos = nav
-        .find("modals.retire(")
-        .filter(|&pos| {
-            nav[pos + "modals.retire(".len()..]
-                .trim_start()
-                .starts_with("keeping:")
-        })
-        .expect("modals.retire(keeping: ...) call in presentEntries");
-    let sync_pos = nav
-        .find("syncSplitColumns(")
-        .expect("syncSplitColumns call in presentEntries");
-    assert!(dismiss_pos < sync_pos);
+    let method = |signature: &str| {
+        let (_, body) = nav.split_once(signature).unwrap();
+        body.split_once("\n  }").unwrap().0
+    };
+    let present = method("func presentEntries(");
+    let (before_sync, _) = present.split_once("syncSplitColumns(").unwrap();
+    assert!(before_sync.contains("retireModals(keeping: desiredModalGroups,"));
+    let retire = method("private func retireModals(");
+    let (before_dismiss, arguments) = retire.split_once("modals.retire(").unwrap();
+    assert!(before_dismiss.contains("clearModalInteractiveState(group, nav)"));
+    assert!(arguments.trim_start().starts_with("keeping: keeping,"));
 
     // 4. WindowHost tracks committedScene, rejects exact:new:*, uses exact.window.open, and
     // defers single-window fallback via DispatchQueue.main.async.
@@ -753,6 +778,63 @@ import CoreGraphics
 let base = FileManager.default.temporaryDirectory.appendingPathComponent("exic-check-\(UUID().uuidString)")
 let cache = ImageDiskCache(partition: "test", maxBytes: 4 * 1024 * 1024, baseDirectory: base)
 let url = URL(string: "https://cdn.example/hero.jpg")!
+let interests = NearbyImageInterests()
+var startedPhotos = [UUID]()
+var attempted = [URL]()
+var stopped = [UUID]()
+var finishes = [() -> Void]()
+func startPhoto(_ url: URL, _ done: @escaping () -> Void) -> UUID {
+  let id = UUID()
+  startedPhotos.append(id)
+  attempted.append(url)
+  finishes.append(done)
+  return id
+}
+func stopPhoto(_ url: URL, _ ticket: UUID) { stopped.append(ticket) }
+interests.replace([url, url], start: startPhoto, cancel: stopPhoto)
+interests.replace([url], start: startPhoto, cancel: stopPhoto)
+interests.replace([url], start: nil, cancel: stopPhoto)
+precondition(startedPhotos.count == 1 && stopped.isEmpty)
+interests.replace([], start: nil, cancel: stopPhoto)
+precondition(stopped == startedPhotos && interests.isEmpty)
+let other = url.appendingPathComponent("other")
+interests.replace([url, other], start: startPhoto, cancel: stopPhoto)
+precondition(attempted == [url, other])
+finishes[0]()
+precondition(!interests.isEmpty)
+finishes[1]()
+precondition(interests.isEmpty && stopped.count == 1)
+let cached = url.appendingPathComponent("cached")
+interests.replace([cached, cached], start: { image, done in
+  attempted.append(image)
+  done()
+  return UUID()
+}, cancel: stopPhoto)
+precondition(interests.isEmpty && attempted == [url, other, cached])
+let coldPhotos = (0..<12).map { url.appendingPathComponent("\($0)") }
+interests.replace([other, cached] + coldPhotos, start: startPhoto, cancel: stopPhoto)
+let firstTwelve = Array(([url, other, cached] + coldPhotos).prefix(12))
+precondition(attempted == firstTwelve && !interests.exhausted, "wrong speculative limit")
+interests.replace([], start: nil, cancel: stopPhoto)
+precondition(interests.exhausted && stopped.count == 10)
+interests.replace(coldPhotos, start: startPhoto, cancel: stopPhoto)
+precondition(attempted == firstTwelve)
+let fresh = NearbyImageInterests()
+fresh.replace([url], start: startPhoto, cancel: stopPhoto)
+precondition(attempted == firstTwelve + [url] && !fresh.exhausted)
+precondition(ImagePriority.visible > .nearby && ImagePriority.nearby > .lookahead)
+for active in 0...24 {
+  for (priority, cap) in [(ImagePriority.visible, 24), (.nearby, 6), (.lookahead, 6), (.behind, 6), (.prefetch, 6)] {
+    precondition(priority.canFetch(active: active, limit: 24, lookahead: 6) == (active < cap), "wrong fetch cap at \(active)")
+  }
+}
+let next = "https://cdn.example/next.jpg"
+precondition(nearbyImageURL(next, from: url)?.absoluteString == next)
+for blocked in ["//cdn.example/next.jpg", "https://other.example/next.jpg",
+                "http://cdn.example/next.jpg", "https://cdn.example:8181/next.jpg",
+                "https://user@cdn.example/next.jpg", "https://cdn.example@other.example/file"] {
+  precondition(nearbyImageURL(blocked, from: url) == nil, blocked)
+}
 let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Cache-Control": "max-age=60"])
 cache.storeSync(url, response: resp, data: Data("img-bytes".utf8))
 
@@ -1052,11 +1134,27 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     let tabs = include_str!("../tabs/TabBarHost.swift");
     assert!(tabs.contains("var searchAssigned = false"));
     assert!(tabs.contains("if spec.isSearch && !searchAssigned"));
-    assert!(tabs.contains("if #unavailable(iOS 18.4), let barItems = tbc.tabBar.items"));
+    // On iOS 18.0–18.3, disabling the last authored tab must leave UIKit’s More item enabled.
+    assert!(tabs.contains("items.count < slotControllers.count ? items.dropLast() : items[...]"));
+    let (_, legacy_tabs) = tabs
+        .split_once("if #unavailable(iOS 18.4), let barItems = authoredItems(in: tbc)")
+        .unwrap();
+    assert!(legacy_tabs.contains("barItems[idx].isEnabled = !spec.disabled"));
     assert!(tabs.contains("view.autoresizingMask = []"));
     assert!(tabs.contains("layer.removeFromSuperlayer()"));
     assert!(tabs.contains("multiColumn = session.splitColumnCount(outletNode) > 1"));
-    assert!(tabs.contains("if selectedTabIndex >= 0 && selectedTabIndex < slotControllers.count"));
+    let fallback = tabs
+        .split_once("private func activeContainerController(")
+        .unwrap()
+        .1
+        .split_once("\n  }")
+        .unwrap()
+        .0;
+    assert!(fallback.contains("if slotControllers.indices.contains(selectedTabIndex)"));
+    assert!(fallback.contains("return slotControllers[selectedTabIndex]"));
+    assert!(fallback
+        .trim_end()
+        .ends_with("return slotControllers.first"));
 
     // 4. SceneTextArea: FieldCompletion + FieldKeys support, UIScrollView exclusions, recycle reset.
     let area = include_str!("../swift/TextArea.swift");
@@ -1111,7 +1209,9 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(!vec_host.contains("wire.hashValue"));
     assert!(vec_host.contains("var interactiveScrub = false"));
     assert!(vec_view.contains("private var scrubRecognizer: UIPanGestureRecognizer?"));
-    assert!(recycle.contains("label.numberOfLines, label.textColor, label.lineBreakMode"));
+    assert!(recycle.contains("label.numberOfLines, label.lineBreakMode, label.textAlignment"));
+    assert!(recycle.contains("var colour = UIColor.label"));
+    assert!(recycle.contains("if label.textColor != colour { label.textColor = colour }"));
     assert!(recycle.contains("layer.maskedCorners = ["));
     assert!(recycle.contains("resetPooledLayerScope(layer)"));
     assert!(scopes.contains("func resetPooledLayerScope(_ layer: CALayer)"));
@@ -1192,6 +1292,7 @@ class UIViewController {}
 FALLBACK
 SUPPORT
 struct UIWindowScene {}
+func makeWindowScreen(_ scene: UIWindowScene) -> ScreenController { ScreenController() }
 struct Context { let url: URL }
 struct Options { let userActivities: [NSUserActivity]; let urlContexts: [Context] }
 struct Session { let stateRestorationActivity: NSUserActivity? }

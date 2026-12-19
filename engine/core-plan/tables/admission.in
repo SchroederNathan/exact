@@ -31,6 +31,7 @@ admission! {
         Virtualized,
         InitialItemCount,
         ReachMargin,
+        // Screen requests stay refused unless the target links their respective consumers.
         Wakelock,
         Orientationlock,
         Decorations,
@@ -42,7 +43,7 @@ admission! {
     }
     native_readers {
         (1, [Autocapitalize, Autocomplete, Autocorrect, EnterKeyHint, InputMode, Markup, Multiple, Spellcheck, SmartQuotes, SmartDashes, TextReplacement]),
-        (2, [ViewportFit]),
+        (2, [ViewportFit, StatusBarStyle, SystemBarsHidden, ScrollInsetAdjustment, ScrollIndicatorAdjustment, ScrollContentInset, ScrollVerticalIndicatorInsets, ScrollHorizontalIndicatorInsets, LayoutMargins, DirectionalLayoutMargins, PreservesSuperviewLayoutMargins, InsetsLayoutMarginsFromSafeArea, RespectsSystemMinimumLayoutMargins]),
         (8, [DisabledStyled]),
         (16, [Closedby, NavigationDetent, NavigationGrabber]),
         (32, [Destructive, AlertPart, Commandfor, Command, Popover, Popovertarget, Popovertargetaction]),
@@ -253,6 +254,10 @@ admission! {
         ("style.corner_shape", Metadata),
         ("style.position_area", Metadata),
         ("style.touch_action", Metadata),
+        ("style.hit_slop_top", Metadata),
+        ("style.hit_slop_right", Metadata),
+        ("style.hit_slop_bottom", Metadata),
+        ("style.hit_slop_left", Metadata),
         ("style.grid_template_columns", Style(P::GRID_COLUMNS)),
         ("style.grid_column", Style(P::GRID_COLUMN)),
         ("style.grid_row", Style(P::GRID_ROW)),
@@ -369,12 +374,12 @@ admission! {
         ContentVisibility,
         ContainIntrinsicHeight,
     }
-    // Literal none leaves a plain label unchanged. A passive box can also
-    // omit its outline. Literal user-select="text" selects a paragraph on
-    // UIKit and AppKit or a group of labels on UIKit.
+    // Literal none leaves plain labels and the listed UIKit controls unchanged.
+    // A passive box can suppress its outline or exclude its contents
+    // from a UIKit selection group.
     plain_text_none {
         UserSelect,
-        OutlineStyle,
+        OutlineStyle => uikit(TextInput),
     }
     // A call the guard of a style binding of two closed values may make: the style, and
     // the standard function. A panel shown by its route's top entry is such a binding
@@ -401,10 +406,18 @@ admission! {
         (PressHaptic, Length),
         (Display, Top),
         (Display, First),
+        (Display, At),
         (Display, Length),
+        (Width, Length),
         (TextColor, First),
         (TextColor, Includes),
         (TextColor, Top),
+        (TextColor, Trim),
+        (TextColor, IsEmpty),
+        (TextColor, Length),
+        (TintColor, Trim),
+        (TintColor, IsEmpty),
+        (TintColor, Length),
         (BackgroundColor, First),
         (BackgroundColor, Includes),
         (BackgroundColor, StartsWith),
@@ -420,6 +433,10 @@ admission! {
         (BorderColorRight, First),
         (BorderColorBottom, First),
         (BorderColorLeft, First),
+        (BorderColorTop, Includes),
+        (BorderColorRight, Includes),
+        (BorderColorBottom, Includes),
+        (BorderColorLeft, Includes),
     }
     lists {
         ("node.List", Node(LayoutKind::Scroll)),

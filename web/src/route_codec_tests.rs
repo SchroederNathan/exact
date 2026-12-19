@@ -821,23 +821,35 @@ console.log(JSON.stringify({{
     let session_js = crate::routes::session(&plan, true, false, false, (false, false)).unwrap();
     // Extract routeMove & helpers by running in a tiny stubbed environment.
     let session_script = format!(
-        r#"(() => {{
+        r#"((pathname) => {{
 {codec_js}
-let s{signed_in_var} = true;
-let s{locked_var} = false;
-const r = {{ isConnected: false, querySelector: () => null }};
+const r = {{ isConnected: false, querySelector: () => null,
+  set textContent(text) {{ throw Error('session refused the initial URL: '+text); }}
+}};
 globalThis.navigation = {{
   currentEntry: {{ key: 'k0', index: 0, getState: () => ({{}}) }},
   entries: () => [],
   updateCurrentEntry() {{}},
   addEventListener() {{}},
 }};
-const location = {{ pathname: '/', search: '', hash: '', origin: 'http://localhost' }};
+const location = {{ pathname, search: '', hash: '', origin: 'http://localhost' }};
 const history = {{ pushState() {{}}, replaceState() {{}} }};
 const addEventListener = () => {{}};
 const routeRetire = () => {{}};
 const turn = fn => fn();
 {session_js}
+let s{signed_in_var} = false;
+let s{locked_var} = false;
+{guards_js}
+routeGuardEnforce();
+if(pathname==='/notes/1'){{
+  if(routeTop()[1]!=='login'||routeTop()[2]!=='/login?next=%2Fnotes%2F1')
+    throw Error('signed-out initial URL did not redirect: '+JSON.stringify(routeTop()));
+  return;
+}}
+if(routeTop()[1]!=='notes')throw Error('a guarded detail prevented opening the root');
+if(routeMove('open',nav,'/notes/1').stack.at(-1)[1]!=='login')throw Error('signed-out visit admitted');
+s{signed_in_var} = true;
 let st = routeMove('open', nav, '/notes/1?edit=false&rev=a#h1');
 const v1 = st.stack.at(-1)[0];
 const frag1 = st.stack.at(-1)[5];
@@ -859,9 +871,11 @@ const nextBeforeReset = st.next;
 st = routeMove('reset', st, '/login');
 const vReset = st.stack.at(-1)[0];
 console.log(JSON.stringify({{ v1, frag1, v1Same, frag2, v1NewRev, v2, depthBefore, depthAfterRev, depthAfterPath, nextBeforeReset, vReset, resetLen: st.stack.length }}));
-}})();
+}})
 "#
     );
+    let session_script =
+        format!("const openSession = {session_script}; openSession('/notes/1'); openSession('/');");
     let out2 = crate::tests::bun::run(&session_script);
     assert!(
         out2.status.success(),
@@ -895,7 +909,11 @@ console.log(JSON.stringify({{ v1, frag1, v1Same, frag2, v1NewRev, v2, depthBefor
 
 #[test]
 fn tabs_without_query_keys_encode_just_the_checked_context() {
-    let compiled = contract::compile(include_str!("../tests/workloads/routes.contract")).unwrap();
+    let source = include_str!("../tests/workloads/routes.contract");
+    let single = contract::compile(source).unwrap();
+    let sole = CodecSpec::from_plan(&Plan::new(&single));
+    let source = source.replace("  notfound", "    saved \"/saved\"\n  notfound");
+    let compiled = contract::compile(&source).unwrap();
     let plan = Plan::new(&compiled);
     let spec = CodecSpec::from_plan(&plan);
     let cases = [
@@ -907,6 +925,9 @@ fn tabs_without_query_keys_encode_just_the_checked_context() {
         ("/items/7?id=8", false),
         ("/items/7?_context=%2F&_context=%2Fother", false),
         ("/items/7?_context=%2Fitems%2F1", false),
+        ("/saved?_context=%2Fother", false),
+        ("/saved?_context=%2F", false),
+        ("/other?_context=%2F", false),
     ];
     for opening in [false, true] {
         let js = emit(&spec, opening);
@@ -922,6 +943,20 @@ fn tabs_without_query_keys_encode_just_the_checked_context() {
         assert_eq!(decoded[5]["reason"], "Duplicate");
         assert_eq!(decoded[6]["reason"], "Duplicate");
         assert_eq!(decoded[7]["reason"], "Placement");
+        assert_eq!(decoded[8]["url"], "/saved");
+        assert_eq!(decoded[9]["url"], "/saved?_context=%2F");
+        assert_eq!(decoded[10]["reason"], "Placement");
+        assert_eq!(js.matches(r#"["home","other"]"#).count(), 1);
+        assert!(emit(&sole, opening).contains(r#""contexts":["home","other"]"#));
+        let mut detached = spec.clone();
+        detached
+            .routes
+            .iter_mut()
+            .find(|r| r.name == "saved")
+            .unwrap()
+            .parent = None;
+        let entry = eval_js_codec(&emit(&detached, opening), &[cases[8]]);
+        assert_eq!(entry[0]["url"], "/saved?_context=%2Fother");
         assert!(!js.contains("const qPairs="));
     }
 }
@@ -988,7 +1023,9 @@ console.log(JSON.stringify(out));
                 );
             }
             (rust_res, js_ok) => {
-                panic!("Rust vs JS outcome mismatch on {raw}: rust={rust_res:?}, js={js_ok:?} ({js_res})");
+                panic!(
+                    "Rust vs JS outcome mismatch on {raw}: rust={rust_res:?}, js={js_ok:?} ({js_res})"
+                );
             }
         }
     }
@@ -1000,6 +1037,127 @@ console.log(JSON.stringify(out));
             .iter()
             .any(|row| row["pattern"] == "/p/:id" && row["redirect"] == "/product/:id"),
         "routes.json must include static redirect rows: {routes_json:?}"
+    );
+}
+
+#[test]
+fn guarded_tab_selection_uses_the_writes_of_the_same_turn() {
+    check_guarded_tabs(
+        r#"routes nav:
+  tab home "/"
+  tab other "/other":
+    when allowed else redirect home
+
+component App:
+  state allowed = false
+  action visit:
+    allowed = true
+    nav = select(nav, "other")
+  view:
+    button top(nav).name press=visit
+"#,
+        &[
+            ("/", false),
+            ("/", true),
+            ("/other", false),
+            ("/other", true),
+        ],
+        r#"function expectTab(name, url) {
+  routeGuardEnforce();
+  const top = routeTop();
+  if (nav.tab !== name || top[1] !== name || top[2] !== url)
+    throw Error('expected ' + name + ' from ' + pathname + ', got ' + JSON.stringify(top));
+}
+expectTab('home', '/');
+// A transactional action stages its slot writes until the body returns.
+edits.push([0, grant]);
+nav = routeMove('select', nav, 'other');
+for (const [, value] of edits) s0 = value;
+if (grant) expectTab('other', '/other');
+else expectTab('home', '/');
+"#,
+    );
+}
+
+#[test]
+fn guard_redirect_prunes_the_tab_it_leaves_before_the_next_selection() {
+    check_guarded_tabs(
+        r#"routes nav:
+  tab home "/"
+  tab library "/library":
+    details "/library/details":
+      when allowed else redirect home
+    shelf "/library/shelf":
+      item "/library/shelf/item":
+        when allowed else redirect home
+        preview "/library/shelf/item/preview"
+
+component App:
+  state allowed = true
+  action visit:
+    nav = select(nav, "library")
+  view:
+    button top(nav).name press=visit
+"#,
+        &[
+            ("/library/details", true),
+            ("/library/shelf/item/preview", true),
+        ],
+        r#"s0 = grant;
+routeGuardEnforce();
+const deep = pathname.endsWith('/preview');
+const expected = deep ? '/library/shelf' : '/library';
+const before = nav;
+const keep = deep ? 2 : 1;
+const lastAllowed = before.stack[keep - 1];
+if (routeTop()[2] !== pathname || lastAllowed[2] !== expected) throw Error('wrong initial stack');
+s0 = false;
+routeGuardEnforce();
+if (nav.tab !== 'home' || routeTop()[2] !== '/') throw Error('missed redirect');
+if (before.stack.length !== (deep ? 4 : 2)) throw Error('changed previous navigation snapshot');
+const retained = routeTab(nav.tabs, 'library')[1];
+if (retained.length !== keep || retained.some((entry, i) => entry !== before.stack[i])) throw Error('stale library history');
+nav = routeMove('select', nav, 'library');
+routeGuardEnforce();
+if (routeTop() !== lastAllowed || routeTop()[2] !== expected) throw Error('lost first selection');
+"#,
+    );
+}
+
+fn check_guarded_tabs(source: &str, cases: &[(&str, bool)], check: &str) {
+    let cases = serde_json::to_string(cases).unwrap();
+    let compiled = contract::compile(source).unwrap();
+    let mut script = String::new();
+    for development in [true, false] {
+        let mut plan = Plan::new(&compiled);
+        plan.facts.development = development;
+        let reached = crate::active::reached(&plan);
+        assert_eq!(reached.len(), 1);
+        assert_eq!(plan.str(plan.slots[reached[0] as usize].name), "allowed");
+        let codec = emit_for_plan(&plan);
+        let session = crate::routes::session(&plan, false, false, false, (false, false)).unwrap();
+        let guards = emit_guards(&plan, &reached).unwrap();
+        script.push_str(&format!(
+            r#"for (const [pathname, grant] of {cases}) (() => {{
+const location = {{pathname, search: '', hash: '', origin: 'http://localhost'}};
+const history = {{state: null}}, addEventListener = () => {{}};
+const BroadcastChannel = null, localStorage = null, sessionStorage = null;
+const r = {{set textContent(text) {{ throw Error('initial URL refused: ' + text); }} }};
+{codec}
+{session}
+let s0 = false;
+const edits = [];
+{guards}
+{check}
+}})();
+"#
+        ));
+    }
+    let output = crate::tests::bun::run(&script);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -1162,4 +1320,129 @@ if(refused?.reason!=='UnknownRoute'||refused.detail!=='item')throw Error('shadow
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn reserved_literal_precedence_is_opt_in_and_both_codecs_agree_on_back() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  home "/"
+    create "/items/new"
+    item "/items/:id"
+      edit "/items/:id/edit"
+component App:
+  view:
+    text top(nav).name
+"#,
+    )
+    .unwrap();
+
+    // Without web_routes.reserved_literals, literal-over-capture overlap is refused.
+    let plain_plan = Plan::new(&compiled);
+    let plain_params = super::super::location_params(&plain_plan);
+    let plain_rows = super::super::location_rows(&plain_plan, &plain_params);
+    assert!(exact_location::Routes::new(&plain_rows).is_err());
+    assert!(!CodecSpec::from_plan(&plain_plan).reserve_literals);
+    assert!(!emit_for_plan(&plain_plan).contains("reservedPaths"));
+
+    // With web_routes.reserved_literals enabled, literal wins its exact URL, shadowed capture
+    // cannot generate that URL, and both Rust and browser codecs agree on Back (omitting the
+    // shadowed ancestor for /items/new/edit while keeping it for /items/newer/edit).
+    let mut plan = Plan::new(&compiled);
+    read_options(&mut plan, &json!({"web_routes":{"reserved_literals":true}})).unwrap();
+    assert!(CodecSpec::from_plan(&plan).reserve_literals);
+    let params = super::super::location_params(&plan);
+    let rows = super::super::location_rows(&plan, &params);
+    let table = exact_location::Routes::with_reserved_literals(&rows).unwrap();
+
+    assert_eq!(
+        table.open("/items/new").unwrap().destination().route(),
+        "create"
+    );
+    assert_eq!(
+        table.open("/items/newer").unwrap().destination().route(),
+        "item"
+    );
+    let shadowed = [(
+        "id".to_owned(),
+        exact_location::Parameter::Text("new".to_owned()),
+    )]
+    .into();
+    let refusal = table.destination("item", shadowed).unwrap_err();
+    assert_eq!(refusal.reason, exact_location::Reason::UnknownRoute);
+    assert_eq!(refusal.detail, "item");
+
+    let rust_chain = |url: &str| -> Vec<(String, String)> {
+        let loc = table.open(url).unwrap();
+        table
+            .declared_chain(&loc)
+            .unwrap()
+            .into_iter()
+            .map(|d| {
+                let route = d.route().to_owned();
+                let step = table.location(d, None, BTreeMap::new()).unwrap();
+                (route, table.url(&step).unwrap())
+            })
+            .collect()
+    };
+    let rust_shadowed_back = rust_chain("/items/new/edit");
+    let rust_normal_back = rust_chain("/items/newer/edit");
+    assert_eq!(
+        rust_shadowed_back,
+        vec![
+            ("home".into(), "/".into()),
+            ("edit".into(), "/items/new/edit".into()),
+        ]
+    );
+    assert_eq!(
+        rust_normal_back,
+        vec![
+            ("home".into(), "/".into()),
+            ("item".into(), "/items/newer".into()),
+            ("edit".into(), "/items/newer/edit".into()),
+        ]
+    );
+
+    let mut js = emit_for_plan(&plan);
+    js.push('\n');
+    js.push_str(include_str!("route-ancestor.js"));
+    js.push_str(
+        r#"
+function browserChain(raw) {
+  const d = routeURL(raw);
+  const chain = [[d.row.name, d.url]];
+  for (let row = routeRows[d.row.parent]; row; row = routeRows[row.parent]) {
+    const anc = routeAncestor(row, d.params);
+    if (anc) chain.push([anc.row.name, anc.url]);
+  }
+  return chain.reverse();
+}
+if (routeURL('/items/new').row.name !== 'create') throw Error('literal did not win');
+const item = routeRows.find(r => r.name === 'item');
+let refused;
+try { routePathname(item, { id: 'new' }); } catch (e) { refused = e; }
+if (refused?.reason !== 'UnknownRoute' || refused.detail !== 'item') throw Error('shadowed capture allowed');
+console.log(JSON.stringify({
+  shadowed: browserChain('/items/new/edit'),
+  normal: browserChain('/items/newer/edit'),
+}));
+"#,
+    );
+    let output = crate::tests::bun::run(&js);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: Json = serde_json::from_slice(&output.stdout).unwrap();
+    let to_pairs = |key: &str| -> Vec<(String, String)> {
+        parsed[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e[0].as_str().unwrap().into(), e[1].as_str().unwrap().into()))
+            .collect()
+    };
+    assert_eq!(to_pairs("shadowed"), rust_shadowed_back);
+    assert_eq!(to_pairs("normal"), rust_normal_back);
 }

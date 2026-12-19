@@ -10,7 +10,7 @@ mod children;
 pub(crate) use children::Bookmarks;
 pub use children::{ChildAnswers, ChildResume, CompletedChildren, SavedChildren};
 mod observe;
-pub(crate) use observe::{parent_summary_eq, IntrinsicAnswer, ObservedAnswer, ObservedNode};
+pub(crate) use observe::{parent_summary_eq, IntrinsicAnswer, ObservedEntry, ObservedNode};
 mod revalidate;
 mod rollback;
 mod state;
@@ -48,16 +48,23 @@ impl RevalidationResult {
     }
 }
 
+type Displaced = (NodeKey, Option<NodeCache>, Option<LeafMemo>);
+
 pub(crate) enum TxnUndo {
     Insert {
         key: NodeKey,
         grew_slots: bool,
+        displaced: Option<Box<Displaced>>,
         parent_epoch: Option<(NodeKey, Epoch)>,
     },
     Fields {
         key: NodeKey,
         snapshot: Box<crate::style::NodeFieldsSnapshot>,
         parent_epoch: Option<(NodeKey, Epoch)>,
+    },
+    Leaf {
+        key: NodeKey,
+        epoch: Epoch,
     },
     Epoch {
         key: NodeKey,
@@ -210,6 +217,7 @@ pub(crate) struct TxnState {
     pub(crate) turn_begun: bool,
     pub(crate) flushed_since_turn: bool,
     pub(crate) dirty: Chunked<NodeKey>,
+    other_dirty: bool,
     pub(crate) dirty_set: NodeMarks,
     pub(crate) undo: Chunked<TxnUndo>,
     pub(crate) observed_saved: NodeMarks,
@@ -229,7 +237,7 @@ pub(crate) struct TxnState {
     /// read, above the root each walk holds a reference to.
     pub(crate) retiring: Vec<Retiring>,
     /// A removal whose box is out of the tree and whose children are being orphaned.
-    removing: Option<Box<Removing>>,
+    removing: Option<Removing>,
     /// A boundary's newly solved layout that changed its parent summary. The
     /// parent can take it from cache in this flush with the very same child observations.
     /// A change that goes up a chain adds a box a level: the table grows a page at a
@@ -237,7 +245,8 @@ pub(crate) struct TxnState {
     pub(crate) isolated: crate::pages::Pages<(FragmentId, u64)>,
     scratch_heap: BinaryHeap<(usize, NodeKey)>,
     scratch_queued: NodeMarks,
-    scratch_solved: NodeMarks,
+    /// Transient partial multi-question prefix matches during one revalidation pass.
+    pub(crate) pending_obs: crate::no_std_collections::HashMap<NodeKey, (Epoch, u64, u8)>,
 }
 
 pub(crate) enum Retiring {
@@ -256,7 +265,7 @@ impl Retiring {
 }
 
 struct Removing {
-    removed: crate::style::RemovedNode,
+    removed: Box<crate::style::RemovedNode>,
     crossed: Vec<NodeKey>,
     observed: Option<Box<ObservedNode>>,
     accepted_root: Option<(SpaceId, Solver, FragmentId)>,
@@ -277,9 +286,9 @@ impl TxnState {
                 observed,
                 accepted_root,
                 ..
-            } = *removing;
+            } = removing;
             self.undo.push(TxnUndo::Remove {
-                removed: Box::new(removed),
+                removed,
                 observed,
                 accepted_root,
             });
@@ -290,6 +299,10 @@ impl TxnState {
     }
 
     fn mark_dirty(&mut self, node: NodeKey) {
+        self.other_dirty = true;
+        self.queue(node);
+    }
+    fn queue(&mut self, node: NodeKey) {
         if self.dirty_set.insert(node) {
             self.dirty.push(node);
         }
@@ -298,7 +311,6 @@ impl TxnState {
     pub(crate) fn reclaim_marks(&mut self, arena: &FragmentArena) {
         for marks in [
             &mut self.scratch_queued,
-            &mut self.scratch_solved,
             &mut self.dirty_set,
             &mut self.recycled,
             &mut self.observed_saved,
@@ -317,11 +329,16 @@ impl TxnState {
         const KEPT: usize = 64;
         self.undo.settle();
         self.dirty.settle();
+        self.other_dirty = false;
         if self.removed_on_commit.capacity() > KEPT {
             self.removed_on_commit = Vec::new();
         }
         if self.scratch_heap.capacity() > KEPT {
             self.scratch_heap = BinaryHeap::new();
+        }
+        self.pending_obs.clear();
+        if self.pending_obs.capacity() > KEPT {
+            self.pending_obs = Default::default();
         }
         self.legacy_saved = false;
         self.removed_on_commit.clear();
@@ -336,6 +353,7 @@ impl TxnState {
 impl LayoutJob {
     fn clear_txn(&mut self) {
         self.state.txn.clear();
+        self.tree.clear_shared_dependencies();
         if let Some(table) = &mut self.tree.leaves {
             table.clear_saved(64);
         }
@@ -374,11 +392,8 @@ impl<T: LayoutTree> LayoutJob<T> {
         {
             return;
         }
-        let old = self
-            .state
-            .caches
-            .observation(&key)
-            .map(|obs| Box::new(obs.clone_retaining(&self.state.arena)));
+        let obs = self.state.caches.observation(&key);
+        let old = obs.map(|o| Box::new(o.clone_retaining(&self.state.arena)));
         self.state.txn.undo.push(TxnUndo::Observed { key, old });
     }
 }
@@ -436,7 +451,7 @@ impl LayoutJob {
             *self.state.patched_above.get_or_insert_with(p, || 0) += 1;
             let entry = self.state.patched_live.get_mut(&node);
             entry.expect("the entry made above").1.push(p);
-            parent = self.state.caches.observation(&p).and_then(|o| o.parent);
+            parent = self.state.caches.observation(&p).and_then(|o| o.parent());
             walked += 1;
             if walked % LEVELS == 0 {
                 slices.charge().await;
@@ -614,8 +629,21 @@ impl LayoutJob {
             if !grew_slots && (key.index as usize) < self.state.txn.initial_slots {
                 self.state.txn.recycled.insert(key);
             }
+            let displaced = if grew_slots || self.state.txn.removed_on_commit.is_empty() {
+                None
+            } else {
+                // Removal advanced the generation once. Keep both generations out of overflow.
+                let old = NodeKey {
+                    generation: key.generation - 1,
+                    ..key
+                };
+                let cache = self.state.caches.remove(&old);
+                let memo = self.state.leaf_memos.remove(&old);
+                (cache.is_some() || memo.is_some()).then(|| Box::new((old, cache, memo)))
+            };
             self.state.txn.undo.push(TxnUndo::Insert {
                 key,
+                displaced,
                 grew_slots,
                 parent_epoch,
             });
@@ -657,13 +685,15 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_style");
-        self.state.bookmarks.remove(&self.state.arena, &key);
         let observed = self.state.caches.observation(&key);
-        let placed_by = observed.and_then(|o| o.parent);
+        let placed_by = observed.and_then(|o| o.parent());
         let prev_size = observed
-            .and_then(|o| o.accepted)
+            .and_then(|o| o.accepted())
             .map(|fid| self.state.arena.with(fid, |f| f.size));
         self.ensure_txn_turn();
+        self.state
+            .bookmarks
+            .restyle(&self.state.arena, &self.tree, key, &style);
         self.save_fields(key, true);
         let mut crossed = Vec::new();
         let change = self
@@ -704,20 +734,28 @@ impl LayoutJob {
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
         self.ensure_txn_turn();
-        self.save_fields(key, true);
         // Replacing a source can withdraw the guarantee under which flex reused
         // its natural answer as final. Its parent must establish a new contract.
-        let contract_changed = self
-            .tree
-            .measured_leaf(key)
+        let prior = self.tree.measured_leaf(key);
+        let contract_changed = prior
             .zip(source.as_ref())
-            .is_some_and(|(a, b)| a.natural_block_is_final() != b.natural_block_is_final());
+            .map(|(a, b)| a.natural_block_is_final() != b.natural_block_is_final());
+        // A posted replacement under the same contract changes only the source and epoch.
+        if contract_changed == Some(false) && self.state.txn.active && !self.state.txn.inserted(key)
+        {
+            let epoch = self.tree.epoch(key);
+            assert!(self.tree.leaves.as_mut().unwrap().save(key));
+            self.state.txn.undo.push(TxnUndo::Leaf { key, epoch });
+            self.state.txn.queue(key);
+        } else {
+            self.save_fields(key, true);
+            self.state.txn.mark_dirty(key);
+        }
         let added = source.is_some();
         let local_only = self.tree.replace_measured_leaf_local(key, source);
-        self.state.txn.mark_dirty(key);
         if !local_only {
             self.changed_leaf_membership(key, added);
-        } else if contract_changed {
+        } else if contract_changed == Some(true) {
             if let Some(p) = self.tree.parent(key) {
                 self.state.bookmarks.remove(&self.state.arena, &p);
                 self.touch_local_with_undo(p);
@@ -861,12 +899,12 @@ impl LayoutJob {
         if let Some(p) = parent {
             self.state.txn.mark_dirty(p);
         }
-        self.state.txn.removing = Some(Box::new(Removing {
-            removed,
+        self.state.txn.removing = Some(Removing {
+            removed: Box::new(removed),
             crossed,
             observed,
             accepted_root,
-        }));
+        });
     }
 
     /// Orphans up to 64 of the removed box's children; whether the removal is complete.
@@ -887,11 +925,11 @@ impl LayoutJob {
             crossed,
             observed,
             accepted_root,
-        } = *removing;
+        } = removing;
         let key = removed.key;
         if self.state.txn.active {
             self.state.txn.undo.push(TxnUndo::Remove {
-                removed: Box::new(removed),
+                removed,
                 observed,
                 accepted_root,
             });
@@ -980,7 +1018,6 @@ impl LayoutJob {
             if w.pending_ask.is_some() {
                 let mut w = self.state.current.take().unwrap();
                 let q = w.pending_ask.take().unwrap();
-                w.clear_answer(&self.state.arena);
                 if let Err(e) = self.ask(&mut w, q, Some(budget)) {
                     self.state.retire(w);
                     return Err(e);
@@ -1031,31 +1068,11 @@ impl LayoutJob {
                         counts.measured_leaf_questions +=
                             u32::from(self.tree.has_measured_leaf(q.node));
                     }
-                    let mut w = self.state.current.take().unwrap();
+                    // Consume the previous answer now, even if the next question
+                    // has to wait for a fresh budget.
+                    let w = self.state.current.as_mut().unwrap();
                     w.clear_answer(&self.state.arena);
-                    if budget.remaining == 0 {
-                        w.pending_ask = Some(q);
-                        self.state.current = Some(w);
-                        return Ok(None);
-                    }
-                    if let Err(e) = self.ask(&mut w, q, Some(budget)) {
-                        self.state.retire(w);
-                        return Err(e);
-                    }
-                    let (cold_q, cold_leaf) = w.cold_obs.take_counts();
-                    if cold_q != 0 {
-                        counts.child_questions = counts.child_questions.saturating_add(cold_q);
-                        #[cfg(debug_assertions)]
-                        {
-                            budget.layout_work.child_questions =
-                                budget.layout_work.child_questions.saturating_add(cold_q);
-                            counts.measured_leaf_questions =
-                                counts.measured_leaf_questions.saturating_add(cold_leaf);
-                        }
-                        #[cfg(not(debug_assertions))]
-                        let _ = cold_leaf;
-                    }
-                    self.state.current = Some(w);
+                    w.pending_ask = Some(q);
                 }
                 FrameStep::Refuse(error) => {
                     let w = self.state.current.take().unwrap();
@@ -1150,7 +1167,7 @@ impl LayoutJob {
                     if let Some(parent) = w.stack.last_mut() {
                         parent.provisional = parent.provisional.max(provisional);
                     }
-                    if self.registry.is_default() {
+                    if frame.poolable {
                         w.recycle_frame(frame.solver_id, frame.solver);
                     }
                     if w.stack.is_empty() {
@@ -1196,7 +1213,7 @@ impl LayoutJob {
             let Some(obs) = self.state.caches.observation(&id) else {
                 break;
             };
-            node = obs.parent;
+            node = obs.parent();
             if !obs.has_patched_descendant {
                 self.save_observed_for_txn(id);
                 self.state.any_patched_descendant = true;
@@ -1219,6 +1236,6 @@ impl LayoutJob {
         self.state
             .caches
             .observation(&node)
-            .and_then(|o| o.accepted)
+            .and_then(|o| o.accepted())
     }
 }

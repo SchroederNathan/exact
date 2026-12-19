@@ -4,6 +4,52 @@
 use exact_js_admit::*;
 
 #[test]
+fn seeded_native_intl_distinguishes_type_names_and_runtime_values() {
+    let check = |src: &str| check_standalone(src, GrantedCapabilities::default());
+    check("export function read(Intl: string): string { return Intl; }").unwrap();
+    check("export function read(f: Intl.NumberFormat) { return f.format(1); }").unwrap();
+    for expression in [
+        "globalThis.Intl.NumberFormat",
+        "globalThis['Intl'].DateTimeFormat",
+        "Intl.DateTimeFormat",
+        "value.toLocaleDateString('en-US')",
+        "value.toLocaleTimeString('en-US')",
+    ] {
+        let source = format!("export function read(value: Date) {{\n  return {expression};\n}}");
+        let finding = check(&source).expect_err(expression);
+        assert_eq!(finding.line, 2);
+        assert!(finding.reason.contains("formatDate"), "{finding:?}");
+    }
+}
+
+#[test]
+fn seeded_sqlite_open_is_refused_only_as_a_grant() {
+    let parse = |text: &str| entry_source("app.ts".as_ref(), text, Default::default());
+    let control = r#"
+        const example = "sqlite.open app:/data/items.db";
+        export const grants = `clock
+            # sqlite.open app:/data/items.db
+            secret.keep sqlite.open
+            crypto.random`;
+    "#;
+    let (_, granted) = parse(control).unwrap();
+    assert!(granted.clock && granted.crypto_random);
+    for entry in [
+        r#"export const grants = "sqlite.open app:/data/items.db";"#,
+        r#"export const grants = `clock
+            sqlite.open\tapp:/data/items.db
+            crypto.random`;"#,
+        r#"export const grants = 'clock\nsqlite\u002eopen app:/data/items.db';"#,
+    ] {
+        let error = parse(entry).unwrap_err();
+        assert!(
+            error.contains("sqlite.open") && error.contains("Remove"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn guarded_probes_safe_math_and_granted_e14_globals_admitted_across_origins() {
     let src = r#"
         export const hasWindow = typeof window !== "undefined";
@@ -50,6 +96,34 @@ fn guarded_probes_safe_math_and_granted_e14_globals_admitted_across_origins() {
         assert!(rep.passed(), "expected pass for {origin:?}: {rep:?}");
         assert_eq!(rep.guarded_probes.len(), 3);
         assert_eq!(rep.bridged_e14.len(), 3);
+    }
+}
+
+#[test]
+fn seeded_stateless_entry_refuses_timer_grants() {
+    let path = std::path::Path::new("app.ts");
+    let delay = r#"export const grants = "clock\ntimers\ncrypto.random";
+        export async function delay() {
+            return new Promise(done => setTimeout(() => done("ready"), 10));
+        }"#;
+    let error = check_app_grants(delay).unwrap_err();
+    assert_eq!(&delay[error.range], delay.lines().next().unwrap());
+    assert!(error.message.contains("timers") && error.message.contains("stateless"));
+    assert!(error.message.contains("after("));
+
+    let supplied = GrantedCapabilities {
+        timers: true,
+        ..Default::default()
+    };
+    for (source, grants) in [
+        (delay, Default::default()),
+        ("export const grants = `timers`;", Default::default()),
+        ("export function run() {}", supplied),
+    ] {
+        assert_eq!(
+            entry_source(path, source, grants).unwrap_err(),
+            error.message
+        );
     }
 }
 
@@ -566,4 +640,89 @@ fn digest_requires_a_direct_call_and_crypto_grant() {
         rewritten.contains("ExactForbiddenGlobalError(\"crypto.subtle.digest\")"),
         "{rewritten}"
     );
+}
+
+#[test]
+fn seeded_array_annotations_leave_runtime_keys_checked() {
+    let src = r#"
+        export function collect(key: number, first: string[], ...args: unknown[]): unknown[] {
+            const result: unknown[] = [first, ...args];
+            return result;
+        }
+    "#;
+    let check = |source| admit_source(source, ModuleOrigin::AppAuthored, Default::default());
+    let report = check(src);
+    assert!(report.passed(), "{report:?}");
+
+    let indexed = src.replace("return result", "return [result[key]]");
+    let report = check(&indexed);
+    let [key] = report.findings.as_slice() else {
+        panic!("{report:?}");
+    };
+    assert_eq!(key.symbol, "[<dynamic>]");
+    assert_eq!(&indexed[key.byte_start..key.byte_end], "[key]");
+    assert!(!check("function f(args) { return args[]; }").passed());
+}
+
+#[test]
+fn seeded_numeric_indices() {
+    let numeric = [
+        "for (let i = 0; i < 2; i++) a[i] = i;",
+        "function f(a) { const start = 1, offset = 2; return a[start + offset]; }",
+        "function f(a) { const i = -1; return a[i]; }",
+        "function f(a) { for (var b = a, i = 0; i < 3; i++) a[i] = b[i]; }",
+        "function f(a) { for (let i = 2; i >= 0; --i) a[i]++; }",
+        "function f(a) { for (var i = -1, n = a.length; ++i < n;) a[i] = i; }",
+        "function f(a) { let i = 0; i += 1; return a?.[i]; }",
+        "function f(a) { const i = 1; return () => a[i]; }",
+        "function f(a) { var i = 1; i = 3; i -= 2; return a[i + 1]; }",
+        "function f(a) { let i = 0; a[i++] = a[++i]; }",
+        "function f(a) { for (let i = a.length - 1; i >= 0; i--) a[i]; }",
+        "function f(a, flag) { return a[flag ? a.length - 1 : 0]; }",
+        "function f(a, flag) { if (flag) for (var i = 1; i > 0; i--) a[i]; }",
+        "function f(a) { let i = 0; { let i = 'word'; i = 'other'; } return a[i]; }",
+    ];
+    let unknown = [
+        "function f(a, i) { return a[i]; }",
+        "function f(a) { let i = 0; return i => a[i]; }",
+        "function f(a) { let i = 0; a[i]; i = 'word'; }",
+        "function f(a) { let i = 0; function set(x) { i = x; } return a[i]; }",
+        "function f(a) { let i = 0; i += 's'; return a[i]; }",
+        "function f(a) { let i = 0; [i] = a; return a[i]; }",
+        "function f(a) { let i = 0; for (i of a) a[i]; }",
+        "function f(a) { const [i] = [0]; return a[i]; }",
+        "function f(a) { const i = 0; return i[a]; }",
+        "function f(a) { const i = 0; return { [i]: a }; }",
+        "function f(a) { var i = 'word'; for (var i = 0; i < 3; i++) a[i]; }",
+        "function f(a) { a[i]; for (var i = 0; i < 3; i++) {} }",
+        "function f(a) { var i = 0; return () => a[i]; }",
+        "function f(a, flag) { if (flag) var i = 0; return a[i]; }",
+        "function f(a, flag) { if (flag) for (var i = 0; i < 3; i++) {} return a[i]; }",
+        "function f(a, i) { var i = 0; return a[i]; }",
+        "function f(a, i) { return a[i + 1]; }",
+        "function f(a, i) { return a[i++]; }",
+        "function f(a) { let i = 0; ({ i } = a); return a[i]; }",
+        "function f(a) { let i = 0; for (i in a) a[i]; }",
+        "function f(a) { const i = 0; return a[i + '0']; }",
+        "function f(a, i) { return a[i ? 0 : 'word']; }",
+        "function f(a, i) { return a[a[i] - 1]; }",
+        "let i = 0; function f(a) { return a[i]; }",
+        "function f(a) { let i = 0; return a[i];",
+    ];
+
+    for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        for src in unknown {
+            let report = admit_source(src, origin, Default::default());
+            assert!(
+                report.findings.iter().any(|f| f.symbol == "[<dynamic>]"),
+                "{origin:?} {src} {report:?}"
+            );
+        }
+        for src in numeric {
+            let (out, report) = admit_and_rewrite_traps(src, origin, Default::default())
+                .unwrap_or_else(|e| panic!("{origin:?} {src} {e:?}"));
+            assert!(report.passed());
+            assert_eq!(out, src);
+        }
+    }
 }

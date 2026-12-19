@@ -1,5 +1,53 @@
 //! Optional native scene readers selected from property and style declarations.
-use exact_plan::{BindingKind, Plan};
+use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, StrId};
+
+/// Ordinals of the lift background on a native DragOffer (LLP 1263.003).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum LiftBackground {
+    #[default]
+    Auto,
+    Transparent,
+    Background,
+    Grouped,
+    SecondaryGrouped,
+    TertiaryGrouped,
+}
+
+impl LiftBackground {
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "auto" => Self::Auto,
+            "transparent" => Self::Transparent,
+            "-exact-background" => Self::Background,
+            "-exact-grouped-background" => Self::Grouped,
+            "-exact-secondary-grouped-background" => Self::SecondaryGrouped,
+            "-exact-tertiary-grouped-background" => Self::TertiaryGrouped,
+            _ => return None,
+        })
+    }
+}
+
+/// Asset paths must resolve inside the app bundle on every host.
+pub fn bundled_tab_icon(src: &str) -> bool {
+    src.starts_with("assets/")
+        && src.ends_with(".png")
+        && !src.split('/').any(|part| matches!(part, "" | "." | ".."))
+}
+
+/// Native fields accept a password or a keyboard from the scene table.
+/// Live type changes use the field hint reader's fallback (LLP 1246.000).
+pub fn unsupported_field_type<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
+    if b.kind != BindingKind::Prop || b.id != crate::vocab::PropId::Type as u16 {
+        return None;
+    }
+    let word = p.str(StrId(crate::direct(&p.code_at(b.expr), Opcode::Str)?));
+    (!word.eq_ignore_ascii_case("password")
+        && !crate::catalog::KEYBOARDS
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(word)))
+    .then_some(word)
+}
 
 /// The builder and mounted link resolve the same Settings command (LLP 1253.001).
 pub fn appkit_settings_shortcut(keys: &str) -> bool {
@@ -69,11 +117,19 @@ const SNAP: u8 = 64;
 #[cfg(not(exact_core_no_std))]
 const PRESENTATION: u8 = 128;
 
-/// The literal fit is available before any view has been mounted.
-pub fn literal_viewport_cover(plan: &Plan, b: &exact_plan::BindingsRow) -> bool {
-    b.kind == BindingKind::Prop
-        && b.id == crate::vocab::PropId::ViewportFit as u16
-        && crate::literal_value(plan, b).is_some_and(|value| value.as_str() == Some("cover"))
+/// Before the first scene, only a literal on the unconditional root can request cover.
+pub fn opening_viewport_cover(plan: &Plan) -> bool {
+    let Some(root) = plan.nodes.iter().find(|node| {
+        node.parent.is_none() && node.arm.is_none() && node.surface.is_none() && node.order == 0
+    }) else {
+        return false;
+    };
+    root.bindings.iter().any(|id| {
+        let b = plan.binding(id);
+        b.kind == BindingKind::Prop
+            && b.id == crate::vocab::PropId::ViewportFit as u16
+            && crate::literal_value(plan, &b).is_some_and(|v| v.as_str() == Some("cover"))
+    })
 }
 
 /// A hostless native scene run can explicitly request the iOS column.
@@ -93,15 +149,18 @@ pub(crate) fn handlers(plan: &Plan, selection: bool) -> u8 {
     0
 }
 
+pub fn needs_sheet_headers(plan: &Plan) -> bool {
+    !crate::tags::sheet_headers(plan).is_empty()
+}
+
+pub fn uses_scroll_snap(plan: &Plan) -> bool {
+    selection_for_native(plan, false) & SNAP != 0
+}
+
 pub fn selection(plan: &Plan) -> u8 {
-    #[cfg(exact_native)]
-    return plan
-        .bindings
-        .iter()
-        .fold(handlers(plan, true), |mask, b| mask | binding(&b));
-    #[cfg(not(exact_native))]
-    {
-        let _ = plan;
+    if cfg!(exact_native) {
+        selection_for_native(plan, cfg!(exact_scene_admission))
+    } else {
         0
     }
 }
@@ -145,32 +204,111 @@ fn binding_for(b: &exact_plan::BindingsRow, reader: impl FnOnce(u16) -> u8) -> u
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct NativeTables {
-    mask: u8,
-    #[cfg(any(not(exact_native), target_os = "linux"))]
-    pub(crate) host: crate::AdmissionHost,
-    #[cfg(exact_native)]
-    check: Option<fn(&Plan, bool, &mut crate::Admission)>,
-    #[cfg(exact_native)]
-    pub field: Option<rows::Field>,
-    #[cfg(exact_native)]
-    pub viewport: Option<rows::Reader>,
-    #[cfg(all(exact_native, exact_scene_admission))]
-    pub title: Option<rows::Reader>,
-    #[cfg(exact_native)]
-    pub effect: Option<rows::Effect>,
-    #[cfg(exact_native)]
-    pub dialog: Option<rows::Dialog>,
-    #[cfg(exact_native)]
-    pub dialog_part: Option<rows::Part>,
-    #[cfg(exact_native)]
-    pub snap: Option<rows::Snap>,
-    #[cfg(exact_native)]
-    pub presentation: Option<fn(&Plan) -> crate::presentation::Policies>,
+// Derive link selection and admission from the same reader list. A selected
+// bit cannot admit a decoded plan if the host removed its reader.
+macro_rules! native_readers {
+    ($( $(#[$attr:meta])* $field:ident: $ty:ty = $bit:ident => $reader:path; )*) => {
+        #[derive(Clone, Copy)]
+        pub struct NativeTables {
+            #[cfg(feature = "gtk-live")]
+            pub(crate) live_delivery: bool,
+            mask: u8,
+            pub(crate) sheet_headers: Option<crate::tags::PrepareHeaders>,
+            pub(crate) style_snapshot: bool,
+            pub selectable_paragraphs: bool,
+            /// Transitions can link the presentation reader without the UIKit interaction.
+            pub selection_groups: bool,
+            #[cfg(any(not(exact_native), target_os = "linux"))]
+            pub(crate) host: crate::AdmissionHost,
+            #[cfg(exact_native)]
+            check: Option<fn(&Plan, bool, &mut crate::Admission)>,
+            $(
+                #[cfg(exact_native)]
+                $(#[$attr])*
+                pub $field: Option<$ty>,
+            )*
+        }
+
+        impl NativeTables {
+            pub const fn select<const MASK: u8>() -> Self {
+                Self {
+                    #[cfg(feature = "gtk-live")]
+                    live_delivery: false,
+                    mask: MASK,
+                    sheet_headers: None,
+                    style_snapshot: false,
+                    selectable_paragraphs: false,
+                    selection_groups: false,
+                    #[cfg(any(not(exact_native), target_os = "linux"))]
+                    host: crate::AdmissionHost::CURRENT,
+                    #[cfg(exact_native)]
+                    check: if MASK & (FIELD | VIEWPORT | DIALOG | DIALOG_PART) != 0 {
+                        Some(rows::check::<MASK>)
+                    } else {
+                        None
+                    },
+                    $(
+                        #[cfg(exact_native)]
+                        $(#[$attr])*
+                        $field: if MASK & $bit != 0 { Some($reader) } else { None },
+                    )*
+                }
+            }
+
+            pub const fn mask(self) -> u8 {
+                #[cfg(not(exact_native))]
+                return self.mask;
+                #[cfg(exact_native)]
+                {
+                    let mut installed = 0;
+                    $(
+                        $(#[$attr])*
+                        if self.$field.is_some() {
+                            installed |= $bit;
+                        }
+                    )*
+                    self.mask & installed
+                }
+            }
+        }
+    };
+}
+
+native_readers! {
+    field: rows::Field = FIELD => rows::field;
+    viewport: rows::Viewport = VIEWPORT => rows::viewport;
+    #[cfg(exact_scene_admission)]
+    title: rows::Reader = TITLE => rows::title;
+    effect: rows::Effect = EFFECT => rows::effect;
+    dialog: rows::Dialog = DIALOG => rows::dialog;
+    dialog_part: rows::Part = DIALOG_PART => rows::part;
+    snap: rows::Snap = SNAP => rows::snap;
+    presentation: fn(&Plan, Option<crate::StyleLink>) -> crate::presentation::Policies
+        = PRESENTATION => crate::presentation::resolve_with;
 }
 
 impl NativeTables {
+    pub const DYNAMIC: Self = Self::select::<{ u8::MAX }>()
+        .with_selection(true, true)
+        .with_sheet_headers();
+
+    /// The hostless style reader observes authored values through DevStyleSnapshot.
+    pub const STYLE_SNAPSHOT: Self = Self {
+        style_snapshot: true,
+        ..Self::DYNAMIC
+    };
+
+    pub const fn with_sheet_headers(mut self) -> Self {
+        self.sheet_headers = Some(crate::tags::prepare_headers);
+        self
+    }
+
+    pub const fn with_selection(mut self, paragraphs: bool, groups: bool) -> Self {
+        self.selectable_paragraphs = paragraphs;
+        self.selection_groups = groups;
+        self
+    }
+
     /// The desktop resolves scroll spacing on the same computed boxes as native hosts.
     pub const GTK: Self = Self {
         #[cfg(any(not(exact_native), target_os = "linux"))]
@@ -178,83 +316,24 @@ impl NativeTables {
         ..Self::select::<{ u8::MAX }>()
     };
 
+    /// Only a GTK presenter with a signed update store can check for a replacement.
+    #[cfg(feature = "gtk-live")]
+    pub const GTK_LIVE: Self = Self {
+        live_delivery: true,
+        ..Self::GTK
+    };
+
     /// The test runner can admit a native scene without installing a presenter.
     #[cfg(not(exact_native))]
     pub const UIKIT_TEST: Self = Self {
         host: crate::AdmissionHost::UIKit,
-        ..Self::select::<{ u8::MAX }>()
+        ..Self::DYNAMIC
     };
 
-    pub const fn select<const MASK: u8>() -> Self {
-        Self {
-            mask: MASK,
-            #[cfg(any(not(exact_native), target_os = "linux"))]
-            host: crate::AdmissionHost::CURRENT,
-            #[cfg(exact_native)]
-            presentation: if MASK & PRESENTATION != 0 {
-                Some(crate::presentation::resolve)
-            } else {
-                None
-            },
-            #[cfg(exact_native)]
-            check: if MASK & (FIELD | VIEWPORT | DIALOG | DIALOG_PART) != 0 {
-                Some(rows::check::<MASK>)
-            } else {
-                None
-            },
-            #[cfg(exact_native)]
-            field: if MASK & FIELD != 0 {
-                Some(rows::field)
-            } else {
-                None
-            },
-            #[cfg(exact_native)]
-            viewport: if MASK & VIEWPORT != 0 {
-                Some(rows::viewport)
-            } else {
-                None
-            },
-            #[cfg(all(exact_native, exact_scene_admission))]
-            title: if MASK & TITLE != 0 {
-                Some(rows::title)
-            } else {
-                None
-            },
-            #[cfg(exact_native)]
-            effect: if MASK & EFFECT != 0 {
-                Some(rows::effect)
-            } else {
-                None
-            },
-            #[cfg(exact_native)]
-            dialog: if MASK & DIALOG != 0 {
-                Some(rows::dialog)
-            } else {
-                None
-            },
-            #[cfg(exact_native)]
-            dialog_part: if MASK & DIALOG_PART != 0 {
-                Some(rows::part)
-            } else {
-                None
-            },
-            #[cfg(exact_native)]
-            snap: if MASK & SNAP != 0 {
-                Some(rows::snap)
-            } else {
-                None
-            },
-        }
-    }
-
-    pub const fn mask(self) -> u8 {
-        self.mask
-    }
-
     #[cfg(exact_native)]
-    pub(crate) fn admit(self, plan: &Plan, uikit: bool, admission: &mut crate::Admission) {
+    pub(crate) fn admit(self, plan: &Plan, apple: bool, admission: &mut crate::Admission) {
         if let Some(check) = self.check {
-            check(plan, uikit, admission);
+            check(plan, apple, admission);
         }
     }
 }
@@ -269,24 +348,10 @@ fn grabber(value: &str) -> Option<u32> {
     }
 }
 
-/// The build tool checks the same closed choices as the mounted UIKit reader.
-#[cfg(not(exact_core_no_std))]
-pub(crate) fn check_sheet(
-    plan: &Plan,
-    node: &exact_plan::NodesRow,
-    binding: &exact_plan::BindingsRow,
-    uikit: bool,
-    admission: &mut crate::Admission,
-) {
-    use exact_schema::PropId;
-    let valid: fn(&str) -> bool = match PropId::from_wire(binding.id) {
-        Some(PropId::NavigationDetent) => |s| exact_schema::detents::validate(s).is_ok(),
-        Some(PropId::NavigationGrabber) => |s| grabber(s).is_some(),
-        _ => return,
-    };
-    if !uikit
-        || !crate::sites::dialog_block(plan, node)
-        || node.bindings.iter().any(|id| {
+pub(crate) fn sheet_dialog(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    use crate::vocab::PropId;
+    crate::sites::dialog_block(plan, node)
+        && !node.bindings.iter().any(|id| {
             let b = plan.binding(id);
             if b.kind != BindingKind::Prop {
                 return false;
@@ -302,7 +367,24 @@ pub(crate) fn check_sheet(
                 _ => false,
             }
         })
-    {
+}
+
+/// The build tool checks the same closed choices as the mounted Apple readers.
+#[cfg(not(exact_core_no_std))]
+pub(crate) fn check_sheet(
+    plan: &Plan,
+    node: &exact_plan::NodesRow,
+    binding: &exact_plan::BindingsRow,
+    apple: bool,
+    admission: &mut crate::Admission,
+) {
+    use exact_schema::PropId;
+    let valid: fn(&str) -> bool = match PropId::from_wire(binding.id) {
+        Some(PropId::NavigationDetent) => |s| exact_schema::detents::validate(s).is_ok(),
+        Some(PropId::NavigationGrabber) => |s| grabber(s).is_some(),
+        _ => return,
+    };
+    if !apple || !sheet_dialog(plan, node) {
         *admission
             .missing
             .entry(crate::binding_name(binding))
@@ -349,7 +431,7 @@ mod rows {
 
     pub(super) fn check<const MASK: u8>(
         plan: &super::Plan,
-        uikit: bool,
+        apple: bool,
         admission: &mut crate::Admission,
     ) {
         let mut targets = None;
@@ -399,7 +481,7 @@ mod rows {
                     Some(PropId::NavigationDetent | PropId::NavigationGrabber)
                         if MASK & super::DIALOG != 0 =>
                     {
-                        super::check_sheet(plan, &node, &binding, uikit, admission);
+                        super::check_sheet(plan, &node, &binding, apple, admission);
                         continue;
                     }
                     Some(PropId::Closedby) if MASK & super::DIALOG != 0 => {
@@ -462,7 +544,7 @@ mod rows {
                     .filter(|b| b.kind == super::BindingKind::Prop && b.id == PropId::Id as u16)
                     .last();
                 let Some(binding) = binding else { continue };
-                if let Some(id) = crate::direct(plan.code(binding.expr), exact_plan::Opcode::Str) {
+                if let Some(id) = crate::direct(&plan.code_at(binding.expr), super::Opcode::Str) {
                     targets
                         .literal
                         .record(plan.str(exact_plan::StrId(id)).to_owned(), index as u32);
@@ -485,6 +567,8 @@ mod rows {
         }
     }
 
+    pub type Viewport = fn(&Properties, u32, bool, &mut Sides) -> Result<(), String>;
+    #[cfg(exact_scene_admission)]
     pub type Reader = fn(&Properties, u32, &mut Sides) -> Result<(), String>;
     pub type Field = fn(&Properties, &str, &mut FieldHints) -> Result<(), String>;
     pub type Effect = fn(u32, Option<f32>, Option<bool>, bool, &mut Sides);
@@ -625,11 +709,124 @@ mod rows {
         Ok((content, off))
     }
 
-    pub(super) fn viewport(props: &Properties, node: u32, sides: &mut Sides) -> Result<(), String> {
+    pub(super) fn viewport(
+        props: &Properties,
+        node: u32,
+        root: bool,
+        sides: &mut Sides,
+    ) -> Result<(), String> {
         if let Some(value) = word(props, PropId::ViewportFit)? {
             let cover = viewport_cover(&value)?;
-            let row = exact_scene::ViewportFit::new(node, cover);
-            exact_scene::ViewportFit::of_mut(sides).insert(row.key(), (row, String::new()));
+            if root {
+                let row = exact_scene::ViewportFit::new(node, cover);
+                exact_scene::ViewportFit::of_mut(sides).insert(row.key(), (row, String::new()));
+            }
+        }
+        if let Some(set) = props.carried() {
+            // Skip inset declarations for the common case without native inset overrides.
+            let last = set.rows().last().map_or(0, |(key, _)| *key);
+            if last >= PropId::ScrollInsetAdjustment as u16 {
+                use exact_schema::safe_area::{
+                    inset_value, InsetValue, MARGIN_PROPERTIES, SCROLL_PROPERTIES,
+                };
+                let read = |key: PropId| {
+                    let Value::Str(text) = set.get(key as u16)? else {
+                        return None;
+                    };
+                    text.with_str(|value| inset_value(key, value))
+                };
+                let choice = |value| match value {
+                    Some(InsetValue::Policy(n)) => n,
+                    _ => 0,
+                };
+                let edges = |value| match value {
+                    Some(InsetValue::Edges(edges)) => edges,
+                    _ => [0.; 4],
+                };
+                if let Some(value) = read(PropId::RespectsSystemMinimumLayoutMargins) {
+                    let row = exact_scene::ControllerMargins::new(node, choice(Some(value)));
+                    exact_scene::ControllerMargins::of_mut(sides)
+                        .insert(row.key(), (row, String::new()));
+                }
+                if last >= PropId::LayoutMargins as u16 {
+                    let values = MARGIN_PROPERTIES.map(read);
+                    // Keep a declared unset on the view tier. UIKit's getters
+                    // already include the safe area after attachment.
+                    if values.iter().any(Option::is_some) {
+                        let [physical, directional, preserve, safe] = values;
+                        let (mode, margins) = match (physical, directional) {
+                            (Some(InsetValue::Edges(v)), _) => (1, v),
+                            (_, Some(InsetValue::Edges(v))) => (2, v),
+                            _ => (0, [0.; 4]),
+                        };
+                        let [top, first, bottom, second] = margins;
+                        let row = exact_scene::ViewMargins::new(
+                            node,
+                            mode,
+                            choice(preserve),
+                            choice(safe),
+                            top,
+                            first,
+                            bottom,
+                            second,
+                        );
+                        exact_scene::ViewMargins::of_mut(sides)
+                            .insert(row.key(), (row, String::new()));
+                    }
+                }
+                let values =
+                    SCROLL_PROPERTIES.map(|key| read(key).filter(|v| *v != InsetValue::Unset));
+                if values.iter().any(Option::is_some) {
+                    let [mode, indicators, content, vertical, horizontal] = values;
+                    let [ct, cr, cb, cl] = edges(content);
+                    let [vt, vr, vb, vl] = edges(vertical);
+                    let [ht, hr, hb, hl] = edges(horizontal);
+                    let row = exact_scene::ScrollPolicy::new(
+                        node,
+                        choice(mode),
+                        choice(indicators),
+                        ct,
+                        cr,
+                        cb,
+                        cl,
+                        vt,
+                        vr,
+                        vb,
+                        vl,
+                        ht,
+                        hr,
+                        hb,
+                        hl,
+                    );
+                    exact_scene::ScrollPolicy::of_mut(sides)
+                        .insert(row.key(), (row, String::new()));
+                }
+            }
+            let code = |key: PropId, choices: &[&str]| {
+                let Some(Value::Str(text)) = set.get(key as u16) else {
+                    return 0;
+                };
+                text.with_str(|s| {
+                    choices
+                        .iter()
+                        .position(|&v| s == v)
+                        .map_or(0, |i| i as u32 + 1)
+                })
+            };
+            let style = code(
+                PropId::StatusBarStyle,
+                &["auto", "light-content", "dark-content"],
+            );
+            let visibility = match set.get(PropId::SystemBarsHidden as u16) {
+                Some(Value::Bool(false)) => 1,
+                Some(Value::Bool(true)) => 2,
+                _ => 0,
+            };
+            if style != 0 || visibility != 0 {
+                let fade = code(PropId::StatusBarAnimation, &["fade"]);
+                let row = exact_scene::SystemBars::new(node, style, visibility, fade);
+                exact_scene::SystemBars::of_mut(sides).insert(row.key(), (row, String::new()));
+            }
         }
         Ok(())
     }
@@ -780,7 +977,7 @@ pub fn binding_is_refreshing(p: &Plan, id: exact_plan::BindingsId) -> bool {
     let b = p.binding(id);
     b.kind == BindingKind::Prop
         && b.id == crate::vocab::PropId::Refreshing as u16
-        && p.code(b.expr)
+        && p.code_at(b.expr)
             != [
                 exact_plan::Opcode::None as u8,
                 exact_plan::Opcode::Return as u8,

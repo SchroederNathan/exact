@@ -24,103 +24,25 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
-    /// End a recorded turn on the development state, and answer whether it keeps a detail
-    /// for the turn. A clock step ends each of its turns here while it still holds the
-    /// session, so a replay, which runs one turn at a time, ends them at the same places.
-    pub(crate) fn dev_turn(
-        inspect: &mut InspectionState,
-        session: &mut Session<DATA, SELECT>,
-        view: &mut PublicationState<SELECT>,
-        admitted: &Admitted<DATA, SELECT>,
-    ) -> bool {
-        let Some(dev) = inspect.dev.as_mut() else {
-            return false;
-        };
-        if let Some(held) = dev.scroll_requests.take() {
-            let (requests, moved) = Self::settle_scrollers(held, session, view);
-            dev.scroll_requests = Some(requests);
-            if moved {
-                Self::refresh_frames(session, view, inspect.dev.as_deref(), admitted);
-            }
-        }
-        true
-    }
-
-    pub(crate) fn apply_authored_offsets(&mut self) {
-        if let Some(session) = self.session.as_mut() {
-            Self::dev_turn(&mut self.inspect, session, &mut self.view, &self.admitted);
-        }
-    }
-
-    /// Give the session the frames `sync_geometry_frames` gives it, after an offset moved.
-    /// A clock step reads its frames once before its first turn and a replay before each
-    /// turn, so a later turn of the step would otherwise read a moved scroller's content
-    /// where the step began.
-    fn refresh_frames(
-        session: &mut Session<DATA, SELECT>,
-        view: &PublicationState<SELECT>,
-        dev: Option<&DevState>,
-        admitted: &Admitted<DATA, SELECT>,
-    ) {
-        if !session.needs_geometry(admitted.used()) {
+    pub(super) fn apply_authored_offsets(&mut self) {
+        let Some(dev) = self.inspect.dev.as_mut() else {
             return;
-        }
-        let walked;
-        let tables = match &view.last {
-            Some(last) => &last.tables,
-            None => match Self::walked(session, view, dev) {
-                Ok(tables) => {
-                    walked = tables;
-                    &walked
-                }
-                Err(_) => return,
-            },
         };
-        let reader = session.reader();
-        let mut origins = BTreeMap::new();
-        let mut frames = BTreeMap::new();
-        for node in tables.items.iter().map(|item| &item.node) {
-            let Some(row) = reader.resolve(node.node).and_then(|id| reader.get(id)) else {
-                continue;
-            };
-            let parent = row.layout.and_then(|layout| layout.parent);
-            let origin = parent.and_then(|parent| origins.get(&parent).copied());
-            let (left, top): (f64, f64) = origin.unwrap_or_default();
-            let (x, y) = (left + f64::from(node.x), top + f64::from(node.y));
-            // The port stays in place. Only its children travel with the document.
-            let [across, down] = match node.flags & exact_scene::flag::SCROLLS {
-                0 => [0.; 2],
-                _ => Self::travel(session, &view.numbers, row.id),
-            };
-            origins.insert(row.id, (x - across, y - down));
-            if let Ok(Some(id)) = row.properties.owned(StringProperty::Id) {
-                if !id.is_empty() {
-                    let size = [node.width, node.height].map(f64::from);
-                    frames.insert(id, [x, y, size[0], size[1]]);
-                }
+        let session = self.session.as_mut().expect("open test");
+        let mut moved = false;
+        if session.hostless_lists() {
+            match session.place_authored_lists() {
+                Ok(placed) => moved = placed,
+                Err(error) => dev.list_error = Some(format!("list placement failed: {error:?}")),
             }
         }
-        session.set_geometry_frames(frames);
-    }
-
-    /// How far a scroller's content has travelled across and down.
-    fn travel(
-        session: &Session<DATA, SELECT>,
-        numbers: &exact_core::scene_names::NodeNumbers,
-        id: exact_core::SlotId,
-    ) -> [f64; 2] {
-        if let Some((top, _)) = session.observed_window_position(id) {
-            return [0., top];
+        if let Some(held) = dev.scroll_requests.take() {
+            let (requests, scrolled) = Self::settle_scrollers(held, session, &mut self.view);
+            dev.scroll_requests = Some(requests);
+            moved |= scrolled;
         }
-        let offset = numbers.scroll_offset(id);
-        let horizontal = offset != 0.
-            && session
-                .core()
-                .computed_style(id)
-                .is_some_and(|style| Self::horizontal_scroll(&style));
-        match horizontal {
-            true => [offset, 0.],
-            false => [0., offset],
+        if moved {
+            self.view.forget_frames();
         }
     }
 
@@ -165,7 +87,7 @@ where
             }
             let horizontal = core
                 .computed_style(id)
-                .is_some_and(|style| Self::horizontal_scroll(&style));
+                .is_some_and(|style| style.horizontal_scroll());
             let (axis, maximum) = match (horizontal, bounds.travel()) {
                 (true, (across, _)) => (0, across),
                 (false, (_, down)) => (1, down),

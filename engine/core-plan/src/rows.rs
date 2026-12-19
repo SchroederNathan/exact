@@ -7,7 +7,7 @@ use exact_plan::Plan;
 impl crate::Links {
     fn controls_support<const SELECT: u32>(&self, key: &str, host: crate::AdmissionHost) -> bool {
         if key == "value.style.outline_style" {
-            return self.property_mask & crate::STYLE_SNAPSHOT != 0
+            return self.native.is_some_and(|n| n.style_snapshot)
                 && self.product.is_none()
                 && host == crate::AdmissionHost::Portable
                 && !crate::native_tables::uikit_scene(host, self.style_column);
@@ -26,17 +26,20 @@ impl crate::Links {
         // Host controls cannot replace a missing style link or presenter.
         if matches!(
             key,
-            "style.value-unlinked"
+            "prop.native-tables-unlinked"
+                | "style.value-unlinked"
                 | support::VISIBILITY_KEY
                 | "value.style.visibility"
                 | "style.outline_style"
                 | "style.rotate"
                 | "style.rotate_axis"
+                | "style.user_select"
                 | "value.style.layout_transition"
                 | "value.style.press_haptic"
                 | "value.style.rotate"
                 | "value.style.rotate_axis"
                 | "value.style.transform_origin"
+                | "value.style.user_select"
         ) {
             return false;
         }
@@ -74,6 +77,14 @@ impl crate::Links {
                     || (DATA && support::MUTATION_WORK.contains(&key))
                     || (data.is_some_and(|d| d.viewport.is_some())
                         && matches!(key, "resource.exactViewport" | "completion.exactViewport"))
+                    || (data.is_some_and(|d| d.geometry.is_some())
+                        && matches!(
+                            key,
+                            "resource.exactGeometry"
+                                | "completion.exactGeometry"
+                                | "resource.exactNativeChain"
+                                | "completion.exactNativeChain"
+                        ))
                     || (routed && key == "command.openWindow")
                     || controls.is_some_and(|host| self.controls_support::<SELECT>(key, host))
                     || (data.is_some_and(|d| d.terminal_surface.is_some())

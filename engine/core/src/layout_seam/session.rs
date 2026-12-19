@@ -31,6 +31,91 @@ impl StoredStyle {
     }
 }
 
+impl LayoutRow {
+    #[inline]
+    pub(crate) fn try_copy(&self) -> Result<Self, CoreFault> {
+        Ok(Self {
+            text: self.text.clone(),
+            site: self.site.clone(),
+            state: self.state.try_copy()?,
+            style: self.style.clone(),
+            subscribers: self.subscribers.try_copy()?,
+            inline: self.inline.try_copy()?,
+            interior: self
+                .interior
+                .as_deref()
+                .map(|[v]| try_box(*v))
+                .transpose()?,
+            ..*self
+        })
+    }
+    pub(super) fn output(&self) -> LayoutOutput {
+        use crate::style_ir::StyleValue::{Auto, Length};
+        let style = &*self.style.get();
+        let sticky_top = style.position == 3
+            && matches!(style.insets, [Length(0), Auto, Auto, Auto])
+            && matches!(style.margin, [Length(0), _, Length(0), _]);
+        let pinned_bottom = cfg!(exact_native)
+            && style.position == 2
+            && style.insets[0] == Auto
+            && style.insets[2] != Auto;
+        LayoutOutput {
+            precise: None,
+            #[cfg(exact_typography)]
+            content_baseline: self.content_baseline,
+            text: style.text,
+            appearance: style.appearance
+                | (u8::from(style.appearance != 0 && style.written(StylePropId::APPEARANCE)) << 3)
+                | (u8::from(style.position == 3) << 4)
+                | (u8::from(sticky_top) << 5)
+                | if pinned_bottom {
+                    LayoutOutput::PINNED_BOTTOM
+                } else {
+                    0
+                },
+            relative: style.relative,
+            parent: self.parent,
+            rect: self.rect,
+            baseline: self.baseline,
+            color: style.color,
+            dark: style.dark,
+            font_size: style.font_size,
+            direction: style.direction,
+            display: style.display,
+        }
+    }
+    pub(super) fn extended(
+        &self,
+        borders: Option<BorderReader>,
+        body: BodyFont,
+    ) -> Option<Extended> {
+        let e = Extended {
+            paint_body: if self.reads_body {
+                body.points().to_bits()
+            } else {
+                0
+            },
+            border: borders.map_or_else(Default::default, |read| read(&self.style.get())),
+            #[cfg(exact_native)]
+            field_insets: match self.interior.as_deref() {
+                Some([LayoutInterior::FieldInsets(edges)]) => *edges,
+                _ => [0; 4],
+            },
+            scroll_bounds: match self.interior.as_deref() {
+                Some([LayoutInterior::Scroll(bounds)]) => *bounds,
+                _ => ScrollBounds::default(),
+            },
+            typography: self.style.get().typography(),
+            interactive: self.style.get().interactive(),
+            #[cfg(exact_typography)]
+            decoration: self.style.get().effective_decoration(),
+            snap: self.style.get().snap(),
+            scroll_flags: self.scroll_flags(),
+        };
+        (e.bits() != 0 || e.has_extra()).then_some(e)
+    }
+}
+
 /// Only replacing a winning inline pixel length by another preserves
 /// the cascade, including its authored bits and inheritance subscriptions.
 #[derive(Clone, Copy)]
@@ -92,6 +177,32 @@ impl LayoutSeam {
         self.sync_paragraph_runs(id, None, driver)
     }
 
+    /// Share identical non-empty inline declarations between a repeated row and its peer.
+    pub(crate) fn share_inline_style(&mut self, id: SlotId, peer: SlotId) {
+        if id == peer || id.slot == peer.slot {
+            return;
+        }
+        let equal = match (self.rows.get(id), self.rows.get(peer)) {
+            (Some(a), Some(b)) => !a.inline.is_empty() && a.inline == b.inline,
+            _ => false,
+        };
+        if !equal {
+            return;
+        }
+        let mut peer_inline = {
+            let Some((_, row)) = self.rows.rows.get_mut(peer.slot).and_then(Option::as_mut) else {
+                return;
+            };
+            core::mem::take(&mut row.inline)
+        };
+        if let Some((_, row)) = self.rows.rows.get_mut(id.slot).and_then(Option::as_mut) {
+            row.inline.share_with(&mut peer_inline);
+        }
+        if let Some((_, row)) = self.rows.rows.get_mut(peer.slot).and_then(Option::as_mut) {
+            row.inline = peer_inline;
+        }
+    }
+
     /// Only a completed peer with the same cascade inputs can supply a result.
     /// Both rows are live in this session and use its current fonts and environment.
     fn matching_style(&self, id: SlotId, peer: SlotId) -> Option<Shared> {
@@ -149,27 +260,30 @@ enum HostText {
     Custom(Box<dyn TextMeasurer>),
 }
 
-/// Cloneable, `'static` handle to the session's host text measurer.
+/// Host measurements shared by the session's layout leaves.
 #[derive(Default, Clone)]
-pub struct TextSource(
-    Option<Rc<HostText>>,
-    #[cfg(exact_button_metrics)] Option<Rc<ButtonMetrics>>,
-);
+pub struct TextSource {
+    host: Option<Rc<HostText>>,
+    #[cfg(exact_button_metrics)]
+    buttons: Option<Rc<ButtonMetrics>>,
+    #[cfg(exact_switch_control)]
+    pub switch_size: Option<[i32; 2]>,
+}
 
 impl TextSource {
     #[cfg(exact_button_metrics)]
     pub fn buttons(&self) -> Option<&Rc<ButtonMetrics>> {
-        self.1.as_ref()
+        self.buttons.as_ref()
     }
 
     /// The session uses the built-in hostless grid.
     pub fn uses_default_grid(&self) -> bool {
-        self.0.is_none()
+        self.host.is_none()
     }
 
     /// The session uses a custom host `TextMeasurer` rather than the built-in grid or platform host.
     pub fn uses_custom_measurer(&self) -> bool {
-        matches!(self.0.as_deref(), Some(HostText::Custom(_)))
+        matches!(self.host.as_deref(), Some(HostText::Custom(_)))
     }
 }
 
@@ -177,7 +291,7 @@ impl core::ops::Deref for TextSource {
     type Target = dyn TextMeasurer;
 
     fn deref(&self) -> &Self::Target {
-        match self.0.as_deref() {
+        match self.host.as_deref() {
             Some(HostText::Platform(host)) => host,
             Some(HostText::Custom(host)) => host.as_ref(),
             None => &MONOSPACE,
@@ -228,6 +342,8 @@ pub type ShaperAttachHook =
 
 /// Inputs consumed when booting a fresh layout session.
 pub struct SessionInputs {
+    #[cfg(exact_mac_markdown)]
+    pub markdown_runs: Option<MarkdownRuns>,
     /// Host dimensions before rounding the layout constraints.
     pub viewport_points: Option<[f32; 2]>,
     pub insets: [i32; 4],
@@ -239,6 +355,8 @@ pub struct SessionInputs {
     pub measure: Option<MeasurePoints>,
     #[cfg(exact_button_metrics)]
     pub buttons: Option<Rc<ButtonMetrics>>,
+    #[cfg(exact_switch_control)]
+    pub switch_size: Option<[i32; 2]>,
     pub column: named::FontColumn,
     pub body: BodyFont,
     pub border_grid: Option<BorderGrid>,
@@ -254,6 +372,8 @@ impl From<u64> for SessionInputs {
     fn from(id: u64) -> Self {
         Self {
             id,
+            #[cfg(exact_mac_markdown)]
+            markdown_runs: None,
             viewport_points: None,
             insets: [0; 4],
             layout_env: None,
@@ -261,6 +381,8 @@ impl From<u64> for SessionInputs {
             measure: None,
             #[cfg(exact_button_metrics)]
             buttons: None,
+            #[cfg(exact_switch_control)]
+            switch_size: None,
             column: Default::default(),
             body: Default::default(),
             border_grid: None,
@@ -276,23 +398,8 @@ impl From<u64> for SessionInputs {
 impl SessionInputs {
     pub fn with_column(id: u64, index: usize) -> Option<Self> {
         Some(Self {
-            id,
-            viewport_points: None,
-            insets: [0; 4],
-            layout_env: None,
-            viewport_preferences: 0,
-            measure: None,
-            #[cfg(exact_button_metrics)]
-            buttons: None,
             column: named::FontColumn::from_index(index)?,
-            body: Default::default(),
-            border_grid: None,
-            driver: None,
-            native_button_sizing: false,
-            #[cfg(exact_tier2_text)]
-            driver_instance: None,
-            #[cfg(exact_tier2_text)]
-            shaper_attach: None,
+            ..Self::from(id)
         })
     }
     /// A session with every link: the border reader and the named styles' reader.
@@ -310,14 +417,20 @@ impl SessionInputs {
         let mut result = CoreSession::with_borders(self.id, borders);
         result.layout.link(self.column, styles);
         result.layout.body = self.body;
-        result.layout.border_grid = self.border_grid;
-        result.layout_links.text.0 = self
-            .measure
-            .map(|f| Rc::new(HostText::Platform(points::PlatformText(f))));
-        #[cfg(exact_button_metrics)]
+        #[cfg(exact_mac_markdown)]
         {
-            result.layout_links.text.1 = self.buttons;
+            result.layout.markdown_runs = self.markdown_runs;
         }
+        result.layout.border_grid = self.border_grid;
+        result.layout_links.text = TextSource {
+            host: self
+                .measure
+                .map(|f| Rc::new(HostText::Platform(points::PlatformText(f)))),
+            #[cfg(exact_button_metrics)]
+            buttons: self.buttons,
+            #[cfg(exact_switch_control)]
+            switch_size: self.switch_size,
+        };
         result.layout_links.native_button_sizing = self.native_button_sizing;
         result.set_layout_factory(self.driver);
         result
@@ -397,7 +510,7 @@ impl CoreSession {
     }
     pub fn with_text_measurer(session_id: u64, measurer: Box<dyn TextMeasurer>) -> Self {
         let mut s = Self::new(session_id);
-        s.layout_links.text.0 = Some(Rc::new(HostText::Custom(measurer)));
+        s.layout_links.text.host = Some(Rc::new(HostText::Custom(measurer)));
         s
     }
     /// The layout driver reported scrollport bounds on flush. A scroll reads only the settled row.
@@ -465,9 +578,9 @@ impl CoreSession {
         &mut self,
         next: Rc<ButtonMetrics>,
     ) -> Result<(), crate::CoreVerdict> {
-        let old = self.layout_links.text.1.replace(next);
+        let old = self.layout_links.text.buttons.replace(next);
         if let Err(fault) = self.remeasure_text() {
-            self.layout_links.text.1 = old;
+            self.layout_links.text.buttons = old;
             return Err(fault);
         }
         Ok(())
@@ -602,6 +715,10 @@ impl Turn<'_> {
     pub fn text_present(&mut self, id: SlotId, present: bool) -> Result<(), CoreFault> {
         self.change_kind(id, LayoutKind::AbsentText, LayoutKind::Text, present)
     }
+    /// An invalid interval has no value and measures as an activity indicator.
+    pub fn progress_present(&mut self, id: SlotId, present: bool) -> Result<(), CoreFault> {
+        self.change_kind(id, LayoutKind::Progress, LayoutKind::ProgressBar, present)
+    }
     pub(crate) fn field_multiline(&mut self, id: SlotId, multiline: bool) -> Result<(), CoreFault> {
         self.change_kind(id, LayoutKind::Field, LayoutKind::TextArea, multiline)
     }
@@ -647,10 +764,27 @@ impl Turn<'_> {
             if !matches!(row.kind, LayoutKind::Text | LayoutKind::AbsentText) {
                 return Ok(());
             }
+            // A live time owns the run while formatted. Keep its fallback
+            // mounted so a later invalid instant can reveal it again.
+            if row.formatted_time != reservation.is_some() {
+                s.layout.edit(id, &mut s.scratch.journal)?.formatted_time = reservation.is_some();
+                s.layout
+                    .sync_paragraph_runs(id, None, &mut s.layout_links.driver)?;
+            }
             if let Some(driver) = s.layout_links.driver.as_mut() {
                 driver.set_text_reservation(id, reservation)?;
             }
             s.layout.needs_flush = true;
+            Ok(())
+        })
+    }
+    /// The source stays available for bindings when a label switches markup.
+    #[cfg(not(exact_mac_markdown))]
+    pub fn set_markdown(&mut self, id: SlotId, enabled: bool) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            if let Some(driver) = s.layout_links.driver.as_mut() {
+                s.layout.needs_flush |= driver.set_markdown(id, enabled)?;
+            }
             Ok(())
         })
     }
@@ -731,6 +865,21 @@ impl Turn<'_> {
             Ok(())
         })
     }
+    pub fn set_view_regions(
+        &mut self,
+        id: SlotId,
+        generation: u32,
+        bands: Option<[[i32; 4]; 4]>,
+    ) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            if let Some(driver) = s.layout_links.driver.as_mut() {
+                driver.set_view_regions(id, generation, bands);
+                s.layout.needs_flush = true;
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_owner(
         &mut self,
         id: SlotId,
@@ -878,19 +1027,20 @@ impl Turn<'_> {
         property: StylePropId,
         value: Option<StyleOperand>,
     ) -> Result<(), CoreFault> {
-        let collecting = self.style_run.is_some_and(|(target, _)| target == id);
+        let run = self.style_run.filter(|(target, _, _)| *target == id);
         let change = self.stage(|s| {
             let row = s.layout.edit(id, &mut s.scratch.journal)?;
             let pixel =
                 |operand| matches!(operand, Some(StyleOperand::Value(StyleValue::Length(_))));
-            let offset = collecting
+            let offset = run.is_some()
                 && matches!(
                     property,
                     StylePropId::TOP | StylePropId::RIGHT | StylePropId::BOTTOM | StylePropId::LEFT
                 )
                 && pixel(value)
                 && pixel(row.inline.get(property));
-            Ok(if !row.inline.set(property, value)? {
+            let initial = run.map_or(1, |(_, _, n)| n);
+            Ok(if !row.inline.set(property, value, initial)? {
                 InlineChanges::Clean
             } else if offset {
                 InlineChanges::Offsets(1 << (property.0 - StylePropId::TOP.0))
@@ -901,7 +1051,7 @@ impl Turn<'_> {
         if matches!(change, InlineChanges::Clean) {
             return Ok(());
         }
-        if let Some((target, changes)) = &mut self.style_run {
+        if let Some((target, changes, _)) = &mut self.style_run {
             if *target == id {
                 *changes = changes.merge(change);
                 return Ok(());
@@ -912,6 +1062,9 @@ impl Turn<'_> {
 
     fn restyle_box(&mut self, id: SlotId, peer: Option<SlotId>) -> Result<(), CoreFault> {
         self.stage(|s| {
+            if let Some(other) = peer {
+                s.layout.share_inline_style(id, other);
+            }
             let ready = peer.and_then(|other| s.layout.matching_style(id, other));
             s.layout.restyle_from(
                 id,
@@ -922,17 +1075,26 @@ impl Turn<'_> {
         })
     }
 
+    pub(crate) fn share_inline_style(&mut self, id: SlotId, peer: Option<SlotId>) {
+        if let Some(other) = peer {
+            self.session.layout.share_inline_style(id, other);
+        }
+    }
+
     /// Bound declarations are validated and journaled in order. Only the
     /// resulting cascade can be observed by the following field or child.
     pub(crate) fn with_style_run(
         &mut self,
         id: SlotId,
         peer: Option<SlotId>,
+        declarations: usize,
         publish: impl FnOnce(&mut Self) -> Result<(), CoreFault>,
     ) -> Result<(), CoreFault> {
-        let previous = self.style_run.replace((id, InlineChanges::Clean));
+        // Several bindings may write one property. Bound unused room even on a long run.
+        let initial = declarations.clamp(1, 16) as u8;
+        let previous = self.style_run.replace((id, InlineChanges::Clean, initial));
         let result = publish(self);
-        let changes = self.style_run.map(|(_, changes)| changes);
+        let changes = self.style_run.map(|(_, changes, _)| changes);
         self.style_run = previous;
         self.guarded(|_| result)?;
         match changes {

@@ -290,6 +290,46 @@ mod native_projection {
         assert!(scene.row::<exact_scene::Transform>(still).is_none());
     }
 
+    #[cfg(exact_host_appkit)]
+    #[test]
+    fn appkit_closed_computed_rotation_follows_its_state() {
+        let plan = compile(
+            r#"component App:
+  state step = 0
+  action next:
+    step = step + 1
+  view:
+    column:
+      button "Next" press=next testId="next"
+      text "Chevron" testId="chevron" rotate=(step == 1 ? "0 0 -1 0.25turn" : step == 2 ? "none" : "0deg")
+"#,
+        );
+        let host = HostInputs {
+            viewport: exact_engine_api::DEFAULT_VIEWPORT,
+            platform: Box::new(FixedMeasure),
+            column: StyleColumn::Web,
+        };
+        let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+        let mut scene = Snapshot::default();
+        engine.open("/").unwrap();
+        apply_next(&mut engine, &mut scene);
+        let [next, chevron] = ["next", "chevron"].map(|id| find_by_test_id(&mut engine, id));
+        let mut poses = Vec::new();
+        for press in 0..3 {
+            let row = scene.row::<exact_scene::Transform>(chevron);
+            poses.push(row.map(|(r, _)| [r.axis_x, r.axis_y, r.axis_z, r.angle]));
+            if press < 2 {
+                assert_eq!(engine.post(Event::Press { node: next }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+                apply_next(&mut engine, &mut scene);
+            }
+        }
+        assert_eq!(poses[1], Some([0., 0., -1., 90.]));
+        for still in [poses[0], poses[2]] {
+            assert!(still.is_none_or(|pose| pose[3] == 0.), "{poses:?}");
+        }
+    }
+
     #[cfg(not(exact_host_appkit))]
     mod rotations {
         use super::*;
@@ -600,6 +640,27 @@ component Panel:
         }
 
         #[test]
+        fn photo_release_distinguishes_zero_rotation_from_an_unbound_angle() {
+            let (mut engine, scene) = open_ios(
+                r#"component App:
+  state size = 1
+  action released(x: number, y: number, s: number, vx: number, vy: number, vs: number):
+    size = s
+  view:
+    column:
+      view testId="free" gesture="photo-transform()" transformrelease=released scale=size
+      view testId="upright" gesture="photo-transform()" transformrelease=released scale=size rotate=0
+"#,
+            );
+            for (name, bound) in [("free", false), ("upright", true)] {
+                let id = find_by_test_id(&mut engine, name);
+                let row = scene.row::<exact_scene::Gesture>(id).unwrap().0;
+                assert_eq!(row.style_mask & 4 != 0, bound, "{name}");
+                assert_eq!(row.rotate, 0.);
+            }
+        }
+
+        #[test]
         fn uikit_rotation_selects_numeric_degrees_and_resets_a_gesture() {
             let (mut engine, mut scene) = open_ios(
                 r#"component App:
@@ -629,6 +690,35 @@ component Panel:
                 let row = scene.row::<exact_scene::Gesture>(pan).unwrap().0;
                 assert_ne!(row.style_mask & 4, 0);
                 assert_eq!(row.rotate, gesture);
+            }
+        }
+
+        #[test]
+        fn uikit_rotation_turns_only_the_expanded_keyed_disclosure() {
+            let (mut engine, mut scene) = open_ios(
+                r#"component App:
+  state rows = ["a", "b"]
+  state selected = ""
+  action toggle(key: string):
+    selected = selected == key ? "" : key
+  view:
+    column:
+      for r in rows key=r:
+        button r testId=`toggle-${r}` press=toggle(r)
+        Disclosure(label=r, expanded=(r == selected))
+component Disclosure(label: string, expanded: bool):
+  view:
+    image "symbol:forward-chevron" width=10 height=10 testId=label rotate=(expanded ? "90deg" : "0deg")
+"#,
+            );
+            let [toggle, a, b] = ["toggle-b", "a", "b"].map(|id| find_by_test_id(&mut engine, id));
+            let poses = |scene: &Snapshot| [a, b].map(|node| rotation(scene, node));
+            assert_eq!(poses(&scene), [None, None]);
+            for expected in [Some(([0., 0., 1.], 90.)), None] {
+                assert_eq!(engine.post(Event::Press { node: toggle }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+                apply_next(&mut engine, &mut scene);
+                assert_eq!(poses(&scene), [None, expected]);
             }
         }
 

@@ -38,12 +38,13 @@ pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     if condition == no && (no.contains('?') || no.contains("||") || no.contains("&&")) {
         return format!("({no}&&{yes})");
     }
-    if condition
-        .strip_prefix("(!")
-        .and_then(|s| s.strip_suffix(')'))
-        == Some(no)
-    {
+    let test = condition.strip_suffix(')').unwrap_or_default();
+    if test.strip_prefix("(!") == Some(no) {
         return format!("({no}||{yes})");
+    }
+    // $num returns a number or null. Its fallback must stay lazy even for zero.
+    if yes.starts_with("$num(") && condition == format!("({yes}!==null)") {
+        return format!("({yes}??{no})");
     }
     format!("({condition}?{yes}:{no})")
 }
@@ -103,6 +104,7 @@ pub(super) fn merge_entries(
     yes: Vec<Entry>,
     test: &Entry,
     mut arms: Option<(&mut String, &mut String, String)>,
+    scope: &super::Scope,
 ) -> Checked<()> {
     if no.len() != yes.len() {
         return Err("resource conditional arms need equal stack and local shapes".into());
@@ -114,6 +116,7 @@ pub(super) fn merge_entries(
         no.needs_resource_projection |= yes.needs_resource_projection;
         let (yes_js, no_js) = (source(&yes), source(no));
         if yes_js != no_js {
+            scope.spend(test.js.len() + yes_js.len() + no_js.len())?;
             let js = if let Some((yes, no, prefix)) = arms.as_mut() {
                 let name = format!("{prefix}{index}");
                 yes.push_str(&format!("var {name}={yes_js};"));
@@ -222,27 +225,26 @@ pub(crate) fn event_arguments(
     site: &str,
     body: String,
 ) -> String {
-    if plan.view_event_name(handler).is_some() {
-        let params = plan
-            .action(handler.action)
-            .params
-            .iter()
+    let action = plan.action(handler.action);
+    let (args, body) = if let Some((_, bound)) = plan.view_event(handler) {
+        let payload = (bound.len..action.params.len)
             .enumerate()
-            .map(|(i, _)| format!("const p{i}=e.args[{i}];"))
+            .map(|(i, param)| format!("const p{param}=e.args[{i}];"))
             .collect::<String>();
-        return params + &body;
-    }
-    let authored = handler.args.len as usize;
+        (bound, payload + &body)
+    } else {
+        (handler.args, body)
+    };
+    let authored = args.len as usize;
     if authored == 0 {
         return body;
     }
-    let action = plan.action(handler.action);
     let mut scope = scope.clone();
     scope.ordered = true;
     let mut parameters = Vec::with_capacity(authored);
     let mut values = Vec::with_capacity(authored);
     let mut checks = String::new();
-    for (index, (arg, param)) in handler.args.iter().zip(action.params.iter()).enumerate() {
+    for (index, (arg, param)) in args.iter().zip(action.params.iter()).enumerate() {
         let code = plan.arg(arg).expr;
         let param = plan.param(param);
         let name = plan.str(param.name);
@@ -417,6 +419,22 @@ fn page_list_call(plan: &Plan, f: Stdlib, args: &[Entry]) -> Checked<Entry> {
     Ok(value)
 }
 
+/// The compiler supplies an empty string for the default locale and omitted digits.
+pub(crate) fn check_format<'a>(f: Stdlib, text: impl Fn(usize) -> Option<&'a str>) -> Checked<()> {
+    if !f.localized() {
+        return Ok(());
+    }
+    let default_locale = text(f.arity() - 1) == Some("");
+    if f == Stdlib::FormatNumber {
+        if !default_locale || text(1) != Some("decimal") || text(2) != Some("") {
+            return Err(r#"For changing numbers on the web, use formatNumber(n, "decimal") with the default en-US locale"#.into());
+        }
+    } else if !default_locale {
+        return Err(format!("{f:?} in a format locale's table"));
+    }
+    Ok(())
+}
+
 /// A standard call, folded where its arguments are constant, else printed by its disposition.
 pub(super) fn call(
     plan: &Plan,
@@ -468,11 +486,7 @@ pub(super) fn call(
             });
         }
     }
-    if f.localized() && args.last().and_then(|a| a.value.as_ref()?.as_str()) != Some("") {
-        return Err(format!(
-            "resource standard function:{f:?} in a format locale's table"
-        ));
-    }
+    check_format(f, |i| args[i].value.as_ref()?.as_str())?;
     let lists = [
         Stdlib::Concat,
         Stdlib::Flat,
@@ -495,10 +509,6 @@ pub(super) fn call(
                 option,
                 ..entry(print(form, &args), !option && !lists.contains(&f))
             })
-        }
-        Disposition::Elsewhere(_) if f == Stdlib::FormatDate => {
-            Helper::Date.require(plan);
-            Ok(entry(print("$date({0},{1},{2})", &args), true))
         }
         Disposition::Elsewhere(_) if f == Stdlib::QuerySelectorAll => {
             Helper::SelectIds.require(plan);

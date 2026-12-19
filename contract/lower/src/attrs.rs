@@ -100,6 +100,26 @@ fn canonical_control_size(value: &mut Expr) {
     }
 }
 
+// Inlining leaves a typed `none` where an optional prop was omitted. Emit
+// the literal fallback alone for `??` and for a match that clears the row.
+// Keep the original attribute for validation and source locations.
+fn style_fallback(value: &Expr) -> Option<&Expr> {
+    let Expr::Match {
+        subject,
+        var,
+        some,
+        none,
+        ..
+    } = value
+    else {
+        return None;
+    };
+    let absent = matches!(&**subject, Expr::Typed(e, ..) if matches!(**e, Expr::None(_)));
+    let identity = matches!(&**some, Expr::Ident(name, _) if name == var);
+    let clear = matches!(**some, Expr::None(_));
+    (absent && (identity || clear) && matches!(**none, Expr::Str(..))).then_some(none)
+}
+
 impl Lowerer<'_> {
     fn encode_drag_list(
         &mut self,
@@ -398,6 +418,45 @@ impl Lowerer<'_> {
                 a.span,
             );
         }
+        if let tags::AttrTarget::Prop(prop) = target {
+            use exact_kernel_style::safe_area::{
+                inset_value, MARGIN_PROPERTIES, SCROLL_PROPERTIES,
+            };
+            let scroll = SCROLL_PROPERTIES.contains(&prop);
+            if scroll
+                || MARGIN_PROPERTIES.contains(&prop)
+                || prop == exact_kernel_style::PropId::RespectsSystemMinimumLayoutMargins
+            {
+                if scroll && !matches!(tag, "scroll" | "list") {
+                    return err(
+                        "lower-attr-tag",
+                        format!("`{}` belongs to a scroll port", a.name),
+                        a.span,
+                    );
+                }
+                if let Expr::Str(word, _) = &a.value {
+                    if inset_value(prop, word).is_none() {
+                        let expected = match prop {
+                            exact_kernel_style::PropId::ScrollInsetAdjustment => {
+                                "automatic, scrollable-axes, always or never"
+                            }
+                            exact_kernel_style::PropId::ScrollIndicatorAdjustment => "auto or none",
+                            exact_kernel_style::PropId::LayoutMargins
+                            | exact_kernel_style::PropId::DirectionalLayoutMargins => {
+                                "one to four point or px lengths"
+                            }
+                            _ if !scroll => "true or false",
+                            _ => "one to four signed px lengths or zero",
+                        };
+                        return err(
+                            "lower-attr-value",
+                            format!("`{}` takes {expected}, or unset", a.name),
+                            a.span,
+                        );
+                    }
+                }
+            }
+        }
         if a.name == "document" && tag != "scroll" {
             return err(
                 "lower-attr-tag",
@@ -514,19 +573,8 @@ impl Lowerer<'_> {
                 };
                 let a = written.as_ref().map_or(a, |m| &m[0]);
                 let code = if a.name == "-exact-safe-area-ignore" {
-                    self.check_style(a, rows, &Ty::String, font, scope)?;
-                    let Expr::Str(words, span) = &a.value else {
-                        unreachable!()
-                    };
-                    let value = if words
-                        .split_ascii_whitespace()
-                        .any(|s| matches!(s, "container" | "keyboard"))
-                    {
-                        words.clone()
-                    } else {
-                        format!("container keyboard {words}")
-                    };
-                    self.typed_code(&Expr::Str(value, *span), scope, locals)?.0
+                    let (wire, _) = values::safe_area_ignore(&a.value)?;
+                    self.typed_code(&wire, scope, locals)?.0
                 } else if syntax == StyleSyntax::IntrinsicHeight {
                     let ty = contract_types::infer(&a.value, scope, &self.types.shapes)
                         .unwrap_or(Ty::Unknown);
@@ -536,8 +584,15 @@ impl Lowerer<'_> {
                     )?;
                     self.typed_code(&wire_value, scope, locals)?.0
                 } else {
+                    // Preserve a shared derive when it already supplies the whole binding.
+                    let value = match style_fallback(&a.value) {
+                        Some(fallback) if self.shared_expression(&a.value, scope)?.is_none() => {
+                            fallback
+                        }
+                        _ => &a.value,
+                    };
                     let (code, ty) =
-                        self.typed_value(&a.value, scope, locals, syntax == StyleSyntax::Motion)?;
+                        self.typed_value(value, scope, locals, syntax == StyleSyntax::Motion)?;
                     self.check_style(a, rows, &ty, font, scope)?;
                     code
                 };
@@ -666,9 +721,21 @@ impl Lowerer<'_> {
 pub(super) fn check_owner_clearance(expanded: &[Attr]) -> Result<(), LowerError> {
     if let Some(a) = expanded
         .iter()
+        .find(|a| a.name == "-exact-directional-layout-margins")
+    {
+        if expanded.iter().any(|b| b.name == "-exact-layout-margins") {
+            return err(
+                "lower-attr-value",
+                "Choose either physical or directional layout margins on a view",
+                a.span,
+            );
+        }
+    }
+    if let Some(a) = expanded
+        .iter()
         .find(|a| a.name == "-exact-safe-area-ignore")
     {
-        let aligned = matches!(&a.value, contract_syntax::Expr::Str(s, _) if exact_kernel_style::safe_area::Ignore::parse(s).is_some_and(|i| i.align_bottom));
+        let (_, aligned) = values::safe_area_ignore(&a.value)?;
         if (aligned && expanded.iter().any(|b| b.name == "navigationKey"))
             || expanded
                 .iter()

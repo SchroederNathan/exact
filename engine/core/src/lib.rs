@@ -19,6 +19,8 @@ pub mod scene_delta;
 mod scene_delta_host;
 pub use scene_delta_host::HostPublication;
 pub mod scene_names;
+mod sha256;
+pub use sha256::sha256;
 mod shared;
 pub mod slot;
 pub mod splices;
@@ -48,6 +50,7 @@ use vm::{MiniPlan, OpcodeTable, PlanLoader, VmBudget};
 pub struct SplitSites {
     /// `(slot, visit_id)` for every mounted or staged node with a numeric `NavigationKey`.
     pub keyed: Vec<(SlotId, u64)>,
+    pub presentations: alloc::collections::BTreeMap<SlotId, Text>,
     /// Every mounted or staged node carrying `navigationSplit="placeholder"`.
     pub placeholders: Vec<SlotId>,
     /// Every mounted or staged node carrying `NavigationBack`.
@@ -523,7 +526,7 @@ impl CoreSession {
                 &mut self.counters,
             )?;
         }
-        let mut changed = self.orders_changed(epoch)?;
+        let mut changed = false;
         for write in &self.scratch.writes[mark.writes..] {
             let id = match write {
                 Write::Create(id, _)
@@ -626,6 +629,11 @@ impl CoreSession {
                 &mut self.counters,
             )?;
         }
+        // Every splice has already been validated and staged. Comparing
+        // orders again matters only if no node advanced the head.
+        if !changed {
+            changed = self.orders_changed(epoch)?;
+        }
         self.timers.try_reserve(self.scratch.timers.len())?;
         let additional = self.scratch.effects.len() - mark.effects;
         if self
@@ -646,6 +654,8 @@ impl CoreSession {
 pub enum TimeWrite<'a> {
     Tag(Option<&'a str>),
     Datetime(Option<f64>),
+    Start(Option<f64>),
+    End(Option<f64>),
     Format(Option<&'a str>),
     Removed,
 }
@@ -655,7 +665,7 @@ pub struct Turn<'a> {
     session: &'a mut CoreSession,
     baked: Option<&'a dyn style_ir::literal::Baked>,
     fault: Option<CoreFault>,
-    style_run: Option<(SlotId, layout_seam::InlineChanges)>,
+    style_run: Option<(SlotId, layout_seam::InlineChanges, u8)>,
 }
 impl Turn<'_> {
     /// Use the mounting plan's parsed constants while publishing this turn's fields.
@@ -677,6 +687,16 @@ impl Turn<'_> {
         self.fault = scoped.fault;
         self.style_run = scoped.style_run;
         result
+    }
+    /// The plan's typed declaration, including the current host's metric column.
+    pub fn baked_style(
+        &self,
+        declaration: Option<u32>,
+        property: style_ir::StylePropId,
+        written: bool,
+        value: style_ir::literal::Literal<'_>,
+    ) -> Option<style_ir::StyleValue> {
+        self.baked?.get(declaration, property, written, value)
     }
     pub fn table_work(&self) -> &table_work::TableWork {
         &self.session.table
@@ -826,14 +846,46 @@ impl Turn<'_> {
             }
         }
     }
+    /// The last bar write wins, including a reset to the default appearance.
+    pub fn staged_transparent_bar(&self, slot: SlotId) -> Option<bool> {
+        use scene_delta::{Properties, PropertyWrite, StringProperty};
+        self.session
+            .scratch
+            .writes
+            .iter()
+            .rev()
+            .find_map(|write| match write {
+                Write::Property(
+                    id,
+                    PropertyWrite::String(StringProperty::NavigationBar, value),
+                ) if *id == slot => Some(
+                    value
+                        .as_ref()
+                        .is_some_and(|word| word.with_str(Properties::navigation_mode) == Ok(2)),
+                ),
+                _ => None,
+            })
+    }
+    pub fn pane_requests_changed(&self, presentation: u16) -> bool {
+        use scene_delta::{PropertyWrite, StringProperty};
+        self.session.scratch.writes.iter().any(|write| match write {
+            Write::Remove(_)
+            | Write::Property(_, PropertyWrite::String(StringProperty::NavigationKey, _)) => true,
+            Write::Property(_, PropertyWrite::Section(change)) => {
+                change.column().is_some_and(|(id, _)| id == presentation)
+            }
+            _ => false,
+        })
+    }
     /// Collect mounted and in-turn staged split-pane sites (`NavigationKey` panes,
     /// `navigationSplit="placeholder"` boxes, and `NavigationBack` outlets) before
     /// `flush_layout()` so per-column width constraints apply in one layout turn
     /// (`LLP 1212.003` D1, `P1`).
-    pub fn split_sites(&self, split_prop: u16) -> SplitSites {
+    pub fn split_sites(&self, split_prop: u16, presentation: u16) -> SplitSites {
         use alloc::collections::{BTreeMap, BTreeSet};
         use scene_delta::{columns::Value as ColValue, PropertyWrite, StringProperty};
         let mut keyed = BTreeMap::<SlotId, u64>::new();
+        let mut presentations = BTreeMap::new();
         let mut placeholders = BTreeSet::<SlotId>::new();
         let mut outlets = BTreeSet::<SlotId>::new();
         let reader = &self.session.scene.reader;
@@ -853,16 +905,20 @@ impl Turn<'_> {
             {
                 outlets.insert(node.id);
             }
-            if node.properties.carried().is_some_and(
-                |set| matches!(set.get(split_prop), Some(ColValue::Str(t)) if *t == "placeholder"),
-            ) {
-                placeholders.insert(node.id);
+            if let Some(set) = node.properties.carried() {
+                if matches!(set.get(split_prop), Some(ColValue::Str(t)) if *t == "placeholder") {
+                    placeholders.insert(node.id);
+                }
+                if let Some(ColValue::Str(text)) = set.get(presentation) {
+                    presentations.insert(node.id, text.clone());
+                }
             }
         }
         for write in &self.session.scratch.writes {
             match write {
                 Write::Remove(id) => {
                     keyed.remove(id);
+                    presentations.remove(id);
                     placeholders.remove(id);
                     outlets.remove(id);
                 }
@@ -892,7 +948,13 @@ impl Turn<'_> {
                 }
                 Write::Property(id, PropertyWrite::Section(change)) => {
                     if let Some((col, value)) = change.column() {
-                        if col == split_prop {
+                        if col == presentation {
+                            if let Some(ColValue::Str(text)) = value {
+                                presentations.insert(*id, text.clone());
+                            } else {
+                                presentations.remove(id);
+                            }
+                        } else if col == split_prop {
                             if matches!(value, Some(ColValue::Str(t)) if *t == "placeholder") {
                                 placeholders.insert(*id);
                             } else {
@@ -906,6 +968,7 @@ impl Turn<'_> {
         }
         SplitSites {
             keyed: keyed.into_iter().collect(),
+            presentations,
             placeholders: placeholders.into_iter().collect(),
             outlets: outlets.into_iter().collect(),
         }
@@ -1004,11 +1067,12 @@ impl Turn<'_> {
                     || (popovers.contains(slot) && alerts.contains(slot)))
         })
     }
-    /// Inspect staged semantic-tag, datetime, time-format, and removal writes in this turn.
+    /// Inspect staged time and interval bindings before publishing the turn.
     pub fn for_each_time_write(
         &self,
         datetime_col: u16,
         format_col: u16,
+        [start, end]: [u16; 2],
         mut f: impl FnMut(SlotId, TimeWrite<'_>),
     ) {
         for write in &self.session.scratch.writes {
@@ -1026,14 +1090,25 @@ impl Turn<'_> {
                 },
                 Write::Property(id, scene_delta::PropertyWrite::Section(staged)) => {
                     if let Some((col, value)) = staged.column() {
-                        if col == datetime_col {
+                        if col == datetime_col || col == start || col == end {
                             let dt = match value {
                                 Some(scene_delta::columns::Value::Float(bits)) => {
                                     Some(f64::from_bits(*bits))
                                 }
                                 _ => None,
                             };
-                            f(*id, TimeWrite::Datetime(dt));
+                            if col == datetime_col {
+                                f(*id, TimeWrite::Datetime(dt));
+                            } else if self.session.layout.is_progress(*id) {
+                                f(
+                                    *id,
+                                    if col == start {
+                                        TimeWrite::Start(dt)
+                                    } else {
+                                        TimeWrite::End(dt)
+                                    },
+                                );
+                            }
                         } else if col == format_col {
                             match value {
                                 Some(scene_delta::columns::Value::Str(t)) => {

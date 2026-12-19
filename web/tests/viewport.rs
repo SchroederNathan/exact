@@ -55,6 +55,47 @@ fn publish(
     (temp, result)
 }
 #[test]
+fn screen_reader_status_is_unknown_in_browser_documents() {
+    let source = r#"type Window = { screenReader: string }
+component App:
+  resource viewport = exactViewport() as shape Window
+  view:
+    text viewport.screenReader
+"#;
+    for development in [false, true] {
+        let (temp, result) = publish("reader", source, false, development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = std::fs::read_to_string(temp.path().join("reader/index.html")).unwrap();
+        assert!(html.contains(">unknown<"));
+        let wrong = source.replace("screenReader: string", "screenReader: number");
+        let (_, result) = publish("reader", &wrong, false, development);
+        assert!(result.findings.iter().any(|finding| finding
+            .message
+            .contains("declare viewport.screenReader as string")
+            && finding.range.is_some()));
+    }
+}
+
+#[test]
+fn arrangement_availability_is_false_in_browser_documents() {
+    let source = r#"type Window = { arrangementAvailable: bool }
+component App:
+  resource viewport = exactViewport() as shape Window
+  view:
+    text (viewport.arrangementAvailable ? "Native panes" : "Authored panes")
+"#;
+    for development in [false, true] {
+        let (temp, result) = publish("panes", source, false, development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = std::fs::read_to_string(temp.path().join("panes/index.html")).unwrap();
+        assert!(html.contains(">Authored panes<"));
+        let wrong = source.replace(": bool", ": number");
+        let (_, refusal) = publish("invalid", &wrong, false, development);
+        assert_ne!(refusal.exit_code, 0);
+    }
+}
+
+#[test]
 fn viewport_unprovided_fields_and_embedded_mounts_are_refused() {
     let declarations = include_str!("fixtures/viewport/unprovided.contract");
     for field in exact_plan_analysis::viewport::FIELDS.iter().filter(|f| {
@@ -64,12 +105,18 @@ fn viewport_unprovided_fields_and_embedded_mounts_are_refused() {
             "devicePixelRatio",
             "pointer",
             "accessibilityTextSize",
+            "arrangementAvailable",
+            "screenReader",
             "prefersColorScheme",
+            "prefersContrast",
             "prefersReducedMotion",
             "prefersReducedTransparency",
             "displayMode",
             "keyboardHeight",
+            "safeAreaTop",
+            "safeAreaRight",
             "safeAreaBottom",
+            "safeAreaLeft",
         ]
         .contains(f)
             && !TOPOLOGY_FIELDS.iter().any(|(field, ..)| field == *f)
@@ -101,9 +148,14 @@ fn viewport_unprovided_fields_and_embedded_mounts_are_refused() {
             );
         }
     }
-    for (field, ty, _) in [("width", "number", "390"), ("height", "number", "844")]
-        .into_iter()
-        .chain(TOPOLOGY_FIELDS)
+    for (field, ty, _) in [
+        ("width", "number", "390"),
+        ("height", "number", "844"),
+        ("screenReader", "string", "unknown"),
+        ("prefersContrast", "string", "no-preference"),
+    ]
+    .into_iter()
+    .chain(TOPOLOGY_FIELDS)
     {
         let source = format!("type Window = {{ {field}: {ty} }}\ncomponent App:\n  resource viewport = exactViewport() as shape Window\n  view:\n    text `${{viewport.{field}}}`\n");
         let (_, result) = publish("embedded", &source, true, false);
@@ -280,6 +332,7 @@ fn viewport_publication() {
         "presence",
         "style",
         "motion",
+        "contrast",
         "data",
         "gated",
         "refused",
@@ -408,9 +461,58 @@ fn emit(name: &str, source: &str, development: bool) {
 }
 
 #[test]
+fn safe_area_bands_are_selected_only_by_live_edge_reads() {
+    let edges = [
+        "safeAreaTop",
+        "safeAreaRight",
+        "safeAreaBottom",
+        "safeAreaLeft",
+    ];
+    for development in [false, true] {
+        let shape = WIDTH_ONLY.replace(
+            "width: number,",
+            "width: number, keyboardHeight: number, safeAreaTop: number, safeAreaRight: number, safeAreaBottom: number, safeAreaLeft: number,",
+        );
+        for field in ["width", "keyboardHeight"].into_iter().chain(edges) {
+            let source = shape.replace("viewport.width", &format!("viewport.{field}"));
+            let (temp, result) = publish("site", &source, false, development);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+            for edge in edges {
+                let side = edge.strip_prefix("safeArea").unwrap().to_lowercase();
+                assert_eq!(
+                    html.contains(&format!("env(safe-area-inset-{side}")),
+                    field == edge,
+                    "{field} selects {edge}"
+                );
+            }
+            if edges.contains(&field) {
+                let (_, invalid) = publish(
+                    "wrong",
+                    &source.replace(&format!("{field}: number"), &format!("{field}: string")),
+                    false,
+                    development,
+                );
+                assert!(
+                    invalid.findings.iter().any(|f| f
+                        .message
+                        .contains(&format!("declare viewport.{field} as number"))),
+                    "{field} must be numeric"
+                );
+            }
+            assert_eq!(
+                html.contains("keyboard?.boundingRect"),
+                field == "keyboardHeight",
+                "{field}"
+            );
+        }
+    }
+}
+
+#[test]
 fn viewport_without_reads_has_no_helper_or_listener() {
     let plain = "component App:\n  view:\n    text \"Hello\"\n";
-    let unused = "type Window = {\n  width: number,\n}\ncomponent App:\n  resource viewport = exactViewport() as shape Window\n  view:\n    text \"Hello\"\n";
+    let unused = "type Window = {\n  width: number,\n  prefersContrast: string,\n}\ncomponent App:\n  resource viewport = exactViewport() as shape Window\n  view:\n    text \"Hello\"\n";
     for roots in [1, 2] {
         let routes = format!(
             "routes nav:\n  home \"/\" render=build\n{}",

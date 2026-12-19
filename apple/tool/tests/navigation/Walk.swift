@@ -5,9 +5,12 @@ import UIKit
     private static let key = unsafeBitCast(FieldWriteProbe.self, to: UnsafeRawPointer.self)
     private var observation: NSKeyValueObservation?
     var writes = 0
+    lazy var change = UIAction { [weak self] _ in self?.writes += 1 }
 
     init(_ field: UITextField) {
       observation = field.observe(\.text) { [weak self] _, _ in self?.writes += 1 }
+      // Live replacements send editingChanged without calling the text setter.
+      field.addAction(change, for: .editingChanged)
       objc_setAssociatedObject(field, Self.key, self, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
 
@@ -16,23 +19,6 @@ import UIKit
     }
   }
 #endif
-
-final class WalkKeyboard {
-  private var observers = [NSObjectProtocol]()
-  private(set) var shows = 0, hides = 0
-  init() {
-    let center = NotificationCenter.default
-    observers = [
-      center.addObserver(
-        forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main
-      ) { [weak self] _ in self?.shows += 1 },
-      center.addObserver(
-        forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main
-      ) { [weak self] _ in self?.hides += 1 },
-    ]
-  }
-  deinit { observers.forEach(NotificationCenter.default.removeObserver) }
-}
 
 #if APPEARANCE && DEVELOPMENT
   extension SessionView {
@@ -78,6 +64,24 @@ extension FrameObserver {
         walkNext += 1
         walkStart = CACurrentMediaTime()
         try drive(step, controller, h, window)
+        if let label = step["check-safe-top"] {
+          let checkpoint = walkNext - 1
+          var positions: [[CGFloat]] = []
+          func sample() {
+            guard self.walk.count == checkpoint + 1,
+              let top = h.navigation.values.first?.topViewController?.viewIfLoaded,
+              let button = h.views.values.first(where: { $0.accessibilityLabel == label })
+            else { return }
+            let guide = top.safeAreaLayoutGuide.layoutFrame
+            let position = [guide.minY, button.convert(button.bounds, to: top).minY]
+            if positions.last != position {
+              positions.append(position)
+              self.walk[checkpoint]["safeTops"] = positions
+            }
+            afterFrameCommit(sample)
+          }
+          afterFrameCommit(sample)
+        }
         ticks = 0
         return true
       }
@@ -249,12 +253,22 @@ extension FrameObserver {
         ]
       }
       var reading: [String: Any] = [
-        "labels": labels, "refusal": h.failure?.text ?? "",
+        "statusStyle": controller.preferredStatusBarStyle.rawValue,
+        "barsHidden": controller.prefersStatusBarHidden,
         "milliseconds": (CACurrentMediaTime() - walkStart) * 1000,
       ]
-      if let session = h.session {
-        reading["url"] = stringBytes { exact_session_url(session, $0) }
+      reading["labels"] = labels
+      reading["refusal"] = h.failure?.text ?? ""
+      if let sheet = controller.presentedViewController {
+        reading["sheetBarsHidden"] = sheet.prefersStatusBarHidden
+        if let stack = sheet as? UINavigationController,
+          let page = stack.topViewController?.viewIfLoaded
+        {
+          reading["sheetContentFrame"] = rect(
+            page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
+        }
       }
+      reading["url"] = h.session.map { session in stringBytes { exact_session_url(session, $0) } }
       #if CLOCK
         if steps.contains(where: { $0["observe-wake-pair"] != nil }), let snapshot = h.snapshot {
           reading["clockWakes"] = h.wake.wakes
@@ -290,6 +304,18 @@ extension FrameObserver {
       }),
         let parent = nav.view.superview, let top = nav.topViewController?.view
       {
+        if let port = nav.topViewController?.contentScrollView(for: .top) {
+          let adjusted = port.adjustedContentInset
+          let track = port.verticalScrollIndicatorInsets
+          reading["contentScroll"] = [
+            "frame": rect(port.convert(port.bounds, to: window)),
+            "mode": port.contentInsetAdjustmentBehavior.rawValue,
+            "adjusted": [adjusted.top, adjusted.bottom],
+            "offset": port.contentOffset.y,
+            "automatic": port.automaticallyAdjustsScrollIndicatorInsets,
+            "vertical": [track.top, track.bottom],
+          ]
+        }
         let presented = controller.presentedViewController?.view
         reading["stack"] = [
           "parent": String(describing: type(of: parent)),
@@ -996,26 +1022,27 @@ extension FrameObserver {
         _ = FieldWriteProbe(field)
       }
       if let edit = editField(h, named: step["editor"] ?? "Edit") {
-        if step["secure-editor-trait"] != nil {
+        let probe = FieldWriteProbe.attached(to: edit)
+        func undeliveredEdit(_ inject: () -> Void) {
           let action = #selector(SessionView.edit(_:))
           edit.removeTarget(h, action: action, for: .editingChanged)
-          edit.isSecureTextEntry = true
+          if let probe { edit.removeAction(probe.change, for: .editingChanged) }
+          inject()
+          if let probe { edit.addAction(probe.change, for: .editingChanged) }
           edit.addTarget(h, action: action, for: .editingChanged)
         }
-        if let text = step["append-text"], let probe = FieldWriteProbe.attached(to: edit) {
+        if step["secure-editor-trait"] != nil {
+          undeliveredEdit { edit.isSecureTextEntry = true }
+        }
+        if let text = step["append-text"], let probe {
           guard edit.isFirstResponder || edit.becomeFirstResponder() else {
             throw NSError(domain: "echo walk needs a focused editor", code: 1)
           }
-          let action = #selector(SessionView.edit(_:))
-          edit.removeTarget(h, action: action, for: .editingChanged)
-          edit.insertText(text)
-          edit.addTarget(h, action: action, for: .editingChanged)
+          undeliveredEdit { edit.insertText(text) }
           edit.sendActions(for: .editingChanged)
           if let held = step["type-before-answer"] {
             let checkpoint = walk.count - 1
-            edit.removeTarget(h, action: action, for: .editingChanged)
-            edit.insertText(held)
-            edit.addTarget(h, action: action, for: .editingChanged)
+            undeliveredEdit { edit.insertText(held) }
             if step["deliver-held"] != nil { edit.sendActions(for: .editingChanged) }
             if step["refocus-before-answer"] != nil {
               guard edit.resignFirstResponder(), edit.becomeFirstResponder() else {
@@ -1091,12 +1118,12 @@ extension FrameObserver {
           }
         }
         if let value = step["candidate"] {
-          let action = #selector(SessionView.edit(_:))
-          edit.removeTarget(h, action: action, for: .editingChanged)
-          edit.setMarkedText(value, selectedRange: NSRange(location: 1, length: 0))
-          edit.unmarkText()
-          edit.selectedTextRange = edit.textRange(from: edit.endOfDocument, to: edit.endOfDocument)
-          edit.addTarget(h, action: action, for: .editingChanged)
+          undeliveredEdit {
+            edit.setMarkedText(value, selectedRange: NSRange(location: 1, length: 0))
+            edit.unmarkText()
+            edit.selectedTextRange = edit.textRange(
+              from: edit.endOfDocument, to: edit.endOfDocument)
+          }
           edit.sendActions(for: .editingChanged)
         }
         if let value = step["edit"] {
@@ -1163,18 +1190,14 @@ extension FrameObserver {
                 replacementString: value) == true
             else { throw NSError(domain: "UIKit must permit the marked readonly edit", code: 1) }
           }
-          let action = #selector(SessionView.edit(_:))
-          if step["compose-undelivered"] != nil {
-            edit.removeTarget(h, action: action, for: .editingChanged)
+          func compose() {
+            if step["replace-composition"] != nil {
+              edit.selectedTextRange = edit.textRange(
+                from: edit.beginningOfDocument, to: edit.endOfDocument)
+            }
+            edit.setMarkedText(value, selectedRange: NSRange(location: 1, length: 0))
           }
-          if step["replace-composition"] != nil {
-            edit.selectedTextRange = edit.textRange(
-              from: edit.beginningOfDocument, to: edit.endOfDocument)
-          }
-          edit.setMarkedText(value, selectedRange: NSRange(location: 1, length: 0))
-          if step["compose-undelivered"] != nil {
-            edit.addTarget(h, action: action, for: .editingChanged)
-          }
+          if step["compose-undelivered"] != nil { undeliveredEdit(compose) } else { compose() }
         }
         if step["deliver-marked"] != nil { edit.sendActions(for: .editingChanged) }
         if step["drop-composition-capture"] != nil {
@@ -1186,10 +1209,7 @@ extension FrameObserver {
         }
         if step["unmark"] != nil || step["commit-marked"] != nil {
           // Ending composition need not deliver another edit.
-          let action = #selector(SessionView.edit(_:))
-          edit.removeTarget(h, action: action, for: .editingChanged)
-          edit.unmarkText()
-          edit.addTarget(h, action: action, for: .editingChanged)
+          undeliveredEdit { edit.unmarkText() }
           if step["reconcile-selection"] != nil {
             edit.delegate?.textFieldDidChangeSelection?(edit)
           }
@@ -1449,32 +1469,6 @@ extension FrameObserver {
           }
         #endif
       }
-    }
-  #endif
-  #if FIELD
-    private func completeField(_ field: UITextField, _ host: SessionView, seed: String?) {
-      if seed == "omit" {
-        field.removeTarget(host, action: nil, for: .editingDidEnd)
-      }
-      #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
-        if seed == "capture" {
-          let id = UInt32(clamping: field.tag)
-          let hadCapture = host.changeDrafts[id]?.capture.isSecure == true
-          walk[walk.count - 1]["completionCaptureSeed"] = hadCapture && !field.isSecureTextEntry
-          host.changeDrafts[id]?.capture = FieldCapture()
-        }
-      #endif
-      field.resignFirstResponder()
-    }
-    private func editField(_ host: SessionView, named label: String = "Edit") -> UITextField? {
-      host.views.values.first { $0.accessibilityLabel == label } as? UITextField
-    }
-    private func selection(_ field: UITextField) -> [Int] {
-      guard let range = field.selectedTextRange else { return [] }
-      return [
-        field.offset(from: field.beginningOfDocument, to: range.start),
-        field.offset(from: field.beginningOfDocument, to: range.end),
-      ]
     }
   #endif
 }

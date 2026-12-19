@@ -1,8 +1,12 @@
 use super::*;
 
+const OUTLINE: Links = include!(concat!(env!("OUT_DIR"), "/outline.with.rs"));
+pub(super) const ROW: u32 = OUTLINE.selection() & exact_core_plan::UNREAD_ROWS;
+
 #[test]
 fn an_outline_only_product_skips_selection_lookups() {
     use exact_kernel_style::StyleId;
+    assert_eq!(ROW.count_ones(), 1);
     let plan = Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/outline.plan"))).unwrap();
     let (node, mut binding) = plan
         .nodes

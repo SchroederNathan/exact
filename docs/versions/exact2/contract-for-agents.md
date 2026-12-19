@@ -2208,7 +2208,7 @@ Both tokens are credentials. Keep them in data code; never return them in
 a Contract answer, put them in state, or log them. Answers are kept and
 shown by the agent. The return types warn about this in their documentation;
 they are ordinary strings, with no compiler warning or runtime filter that
-prevents a credential from entering an answer (LLP 1018 D5, LLP 1157 D7).
+prevents a credential from entering an answer (LLP 1018 D5).
 
 With a token in hand, the caller owns where and how it is sent:
 
@@ -2514,7 +2514,7 @@ See the [Android sign-in options](../packages/sign-in/README.md).
 ### Convex live queries
 
 The `convex` recipe is the code for `@exact/convex`; this is what it leaves
-out (LLP 1157).
+out.
 
 - **The deployment's address.** `convex(address, …)` takes its `CONVEX_URL`
   (`https:`) or the same origin as a socket's (`wss:`), so one build-time
@@ -2946,8 +2946,7 @@ if (!res.ok) throw new Error((await res.json()).message);
   paths, and Realtime's socket factory reads `process`. The umbrella client
   with `accessToken` would serve tables, Storage and Functions, at 403 KB of
   web JavaScript to these three packages' 92 KB.
-- **Realtime.** Its socket outlives an answer; `QUEUE.md`, "A stream that can
-  send: Supabase Realtime without polling".
+- **Realtime.** The socket lasts longer than a single answer.
 
 ### Child processes (`@exact/child-process`)
 
@@ -2971,8 +2970,9 @@ processes".
 
 A `tool` line offers a root action to callers outside the app: the agent
 driver, and, through its face in `app.json` `intents.tools`, Siri and
-Shortcuts (App Intents) and a browser's agent
-([WebMCP](https://webmachinelearning.github.io/webmcp/)). Every door
+Shortcuts (App Intents), Android's assistants
+([AppFunctions](https://developer.android.com/ai/appfunctions)) and a
+browser's agent ([WebMCP](https://webmachinelearning.github.io/webmcp/)). Every door
 answers one envelope (LLP 1111 D4), and `state.intents.calls` keeps the
 last twenty with their `door`:
 
@@ -3000,8 +3000,7 @@ cancelling an intent's task, cancels the call (the door sends
 commit has landed and what it started is the app's to finish; its record
 says `cancelled: true`, and the journal that the caller left.
 
-**A face's doors.** `doors` defaults to `apple`, `android` (AppFunctions: not
-built yet) and `web`; a `destroys` tool's is `apple` alone. `mcp` (MCP clients
+**A face's doors.** `doors` defaults to `apple`, `android` and `web`; a `destroys` tool's is `apple` alone. `mcp` (MCP clients
 on the same Mac) is never a default, and a `destroys` tool may name it. A face
 that names `apple`, `android` or `web` takes and returns only strings, numbers,
 bools and enums, else `intents-face-type`; a face that names only `mcp` keeps the
@@ -3058,6 +3057,26 @@ offers to open the app.
   a scanner that reads the page's scripts without running them finds every
   tool's schemas and annotations there.
 
+**On Android 16 and later**, the APK's generated `AppFunctionService`
+offers one function per tool whose face names `android`. An assistant
+with permission to call app functions uses `exact.app.ExactAppFunctions#<tool>`.
+
+- The assistant sees the face's title and the tool's description, plus each
+  parameter's title and description. An integer parameter uses `Long` and
+  other numbers use `Double`.
+- For an entity, supply an id or title. An exact id wins. Otherwise the text
+  must occur in the title or description of exactly one indexed entry of
+  that kind (`@exact/search-index`), ignoring case and accents. The tool
+  receives its id. An ambiguous argument returns up to five matching titles.
+- A call uses the running session or starts one without a window. Cancelling
+  its coroutine cancels the call. The function is disabled while the tool's
+  `available when` is false.
+- `ok` returns the value. An `AppFunctionException` carries the message for
+  other outcomes. The reasons `arguments`, `unavailable`, `busy` and
+  `cancelled` map to invalid argument, disabled, limit exceeded and cancelled
+  respectively. Other failures use the app's unknown error. A tool that
+  fails through `fails when` can return a nonblank string as the message.
+
 An app may also declare its own `AppIntent` in `modules/apple/*.swift` or a module's
 `apple/launch/*.swift`. Apple builds extract those modules' constants and combine their
 metadata with generated faces in the app's `Metadata.appintents`, even with no faced tools.
@@ -3091,7 +3110,7 @@ The generated action copies the file before calling the tool; only the path cros
 The tool receives an `app:/tmp/picked/…` path, as a file input does. Each file is at most 64 MiB;
 the copy lasts until the next process launch, including after the caller cancels. Read it under
 `fs.read app:/tmp/picked`, or copy it to durable app storage before returning if it must survive.
-WebMCP takes JSON arguments with no file handoff, and AppFunctions' door is not built;
+WebMCP and AppFunctions take their arguments as values, with no file handoff;
 a file face naming either is refused at build time. The call's existing time bounds stay the same.
 
 ### Global shortcuts
@@ -3233,7 +3252,7 @@ centred (`text-align: center`). Give a sized button no alignment rows; write
 `text-align="start"` on a list row or card made of a button.
 
 Use the CSS and HTML vocabulary. Defaults matter: a bare box is block and
-content-box, while `row` and `column` supply flex styles. Do not emit React Native
+content-box, while `row` and `column` supply flex styles. Avoid unsupported
 property names, invented CSS aliases, or unknown HTML tags. Read the schema and
 tag mapping for admitted properties and units. CSS standard behavior does not
 imply that every browser API is implemented on every host.
@@ -6526,7 +6545,7 @@ main navigationKey=`${top(nav).id}` navigationBack="close" navigate=follow displ
   `screenshot <png> window` shows the whole window.
 - A sheet's heights are `navigationDetent`, space-separated words: `large`,
   `medium`, a point height, a percentage of the sheet's maximum height (`"45%"`,
-  React Native's `sheetAllowedDetents: [0.45]`; above 0% and at most 100%) or
+  for example, which must be above 0% and at most 100%) or
   `fit-content` (the route's content height; a menu or
   a short dialog), which goes alone, as `"fit-content large"`, or last after
   ascending stops below `large` as a content-height ceiling (e.g.
@@ -6654,7 +6673,7 @@ JSON-LD. A page's own title and metas stay its `head` element's.
   { "link": { "rel": "preconnect", "href": "https://www.google-analytics.com" } },
   { "script": { "async": true, "src": "https://www.googletagmanager.com/gtag/js?id=G-XXXXXXXXXX" } },
   { "script": { "text": "window.dataLayer = window.dataLayer || []; function gtag() { dataLayer.push(arguments); } gtag('js', new Date()); gtag('config', 'G-XXXXXXXXXX');" } },
-  { "script": { "type": "application/ld+json", "text": { "@context": "https://schema.org", "@type": "WebSite", "name": "Euxy", "url": "https://euxy.example/" } } }
+  { "script": { "type": "application/ld+json", "text": { "@context": "https://schema.org", "@type": "WebSite", "name": "Sample", "url": "https://sample.example/" } } }
 ] } }
 ```
 
@@ -7428,8 +7447,8 @@ delivered, not that UIKit recognized it, so read the action's effect (the keyboa
 
 ### A confirmation
 
-"Remove book?" with a message, Cancel and a destructive Remove (React Native's
-`Alert.alert`) is a `dialog role="alertdialog"`: its `aria-label` is the
+"Remove book?" with a message, Cancel and a destructive Remove uses
+a `dialog role="alertdialog"`. Its `aria-label` is the
 title, a `text` the message, each action a `button` with `press` that closes
 it, and one Cancel, a closing `button` without `press`. Open it from a button
 (`commandfor="<id>" command="show-modal"`) or from any action with
@@ -9869,7 +9888,7 @@ that restates a constant is weaker evidence than the user's actual sequence.
 | Copying an action's statements into another | Call it: `arrive(path)`; the callee runs in the same commit |
 | A helper that reads a slot its caller just assigned | Pass the value: `follow(next)` (`analyze-read-after-assign`) |
 | `button press=add` with no child, or only an `image "symbol:…"` (`lower-button-unlabelled`) | Its words in it (`text "Add"`), or `aria-label="Add"` on a symbol-only button |
-| A `button` inside a `button`, as a React Native `Pressable` in another (`lower-nested-button`): a press is the inner one's alone, but the outer's accessible name reads both ("Note Listen") | A `row` of the outer's content as one `button` (`flex=1`) and the inner one beside it |
+| A `button` inside a `button` (`lower-nested-button`): a press is the inner one's alone, but the outer's accessible name reads both ("Note Listen") | A `row` of the outer's content as one `button` (`flex=1`) and the inner one beside it |
 | A heading at the top of a route's content that says its `header` heading again, which shows twice under the iOS bar (`lower-title-twice`) | Drop it; the bar's title names the screen. A heading below names a section: `text "Results" role="heading" aria-level=2` |
 | An SVG `use` whose literal `href="#id"` targets a `foreignObject` or a subtree containing one (`lower-svg-use-foreign-object`). Only unconditional literal SVG ids from one source definition resolve. Repeated copies must all contain a `foreignObject`; a conditional copy, a copy without one, ids from different source definitions, dynamic hrefs and dynamic ids stay quiet. References inside the target are not followed | A `foreignObject` draws nothing through `use`. Place it directly in the SVG for the web; native hosts refuse it. For content on every host, position an ordinary box over the SVG |
 | A list and its detail (or a form) swapped by `if showingDetail` / `else` or complementary sibling `if`s (also with the same viewport-only `or` term), each with its heading, at the top of the view or inside a route; or pages named by one state, `page == "detail"`, in three arms or sibling `if`s or more, with or without headings (`lower-screen-by-state`). A tab bar's state, a radio group's, and a slot component's choice of how to wrap its `children` (the same content in a canvas or a plain scroll) stay quiet | Each screen a route: `routes`, a row that `push`es its detail, `back` to return; the web gets Back, reload and links, and a wide window the split where the list's route asks, `navigationSplit="split"` (`contract vocab screen`) |
@@ -9926,7 +9945,7 @@ Before reporting an app change done:
 For learning, continue with the [human guide](contract-for-humans.md). For exact
 syntax and vocabulary, use the [grammar reference](contract-grammar.md). For a
 new feature, start from the corresponding compiler fixture rather than memory
-of JavaScript, React Native, or the predecessor's Contract language.
+of JavaScript or the predecessor's Contract language.
 
 ## CSS layout and painting
 
@@ -10057,7 +10076,7 @@ can nest, add or subtract lengths, and multiply or divide by a number:
 `bottom="calc(clamp(15px, env(safe-area-inset-bottom), 60px) + 59px)"`,
 `width="min(50%, calc(100vw - 2 * env(safe-area-inset-left)))"`.
 `clamp()` takes `none` for either bound (`clamp(none, 20px, 50px)`). CSS's
-order is `clamp(MIN, VAL, MAX)`, not React Native's `clamp(value, min, max)`.
+order is `clamp(MIN, VAL, MAX)`. Put the preferred value in the middle.
 Native hosts resolve percentages during layout and update calculations when
 insets or viewport dimensions change. The web uses CSS functions directly.
 The insets are the document's: on the web the browser's, and on a native host the
@@ -10384,7 +10403,7 @@ families in order for each glyph, then use platform fallback. On Android a
 bare symbol (no text or emoji selector) takes the first system family that
 covers it, in Android's own font order, so it can draw as text or as emoji as
 Android would; an explicit selector keeps its presentation.
-Under Charlie's 2026-10-11 ruling, a string from state or data may also name
+A string from state or data may also name
 an installed or generic family list, as in `font-family=family`. The JS web
 target applies it as CSS; macOS, iOS and Linux register session-scoped stacks
 and resolve installed faces when the string changes. An invalid list (an
@@ -10926,8 +10945,8 @@ colour. An entry named like a role (`-exact-secondary-label`, or LLP 1095 D4's
 bare `secondary-label`, or `Canvas`) overrides that role where a row names it.
 Cycles, and a name inside `light-dark()`, are refused (LLP 1095 D4).
 
-An old design is refused with `rename app.tamber to app.forma`. Change its header
-to `forma <name>` and its manifest's `tamber` key to `forma` too, if present.
+For an older design file, rename it to `app.forma`, change its header to
+`forma <name>` and rename the manifest's design key to `forma` if present.
 The old CLI verb refuses with the command to use: `bun exact.mjs forma`.
 
 An app with a brand, or modes the person picks, writes its design in

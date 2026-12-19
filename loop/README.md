@@ -453,7 +453,10 @@ that line and every other trailer are scanned.
 `loop/tables/privacy-exemptions.toml` declares intended fixture shapes by file
 or directory, category, optional line regex and reason. Each row reports its
 exempted line count; a row matching no finding fails as `unused-exemption` at
-its own header line.
+its own header line. The site’s public product labels, icon names and
+protocol literals use anchored patterns for the named file. If a local
+checkout lacks the external list, it checks for stale rows only in categories
+it can scan. The queue requires all categories and checks every row.
 
 The external deny-list uses category, tab, Rust regex, one rule per line,
 matched case-insensitively, with hash-prefixed comments. `EXACT3_PRIVACY_DENY`,
@@ -608,6 +611,17 @@ changed control-file object. With D paths changed in the merged tree, at most
 traversal and the existing work of discovering inputs and looking up receipts.
 
 ## Hourly
+
+### Windows desktop checks
+
+On a dedicated Windows 11 desktop, start the Linux dispatcher from the
+Windows Subsystem for Linux in a checkout accessible to Windows Cargo.
+The two Windows desktop units run `cargo.exe` with the native MSVC toolchain.
+Set `EXACT_WINDOWS_DESKTOP=1` only for an unlocked test session with Japanese
+input, English spelling and color emoji. The tests send system input and
+use the clipboard. Set `EXACT_WINDOWS_GPU=1` for the hardware graphics checks.
+Both units reserve `windows-desktop` and run tests serially. Missing capabilities
+appear as unmet requirements. The editing cost checks run without a desktop.
 
 ### Seeded defects
 

@@ -1,17 +1,17 @@
 import { assertBunVersion } from './bun-pin.mjs';
 import assert from 'node:assert/strict';
 import { copyFile as copyDisk, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, statfs, writeFile as writeDisk } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { inspectWasm } from '../../gpu/ring/tests/wasm-bytes.mjs';
 import { assertNoPost } from '../post/tests/linked.mjs';
-import { demangle, stripNames, ledger, compareLedger, assertNoOrderedMap } from './build-ledger.mjs';
+import { demangle, stripNames, ledger, compareLedger, assertNoOrderedMap, orderedMapHint } from './build-ledger.mjs';
 import { placeStart } from './head.mjs';
 import { publication } from './plain.mjs';
 import { assertNoDevelopment } from './development-scan.mjs';
 import { checkContent, commandsFrom } from '../dev/content.mjs';
-import { placeOf, seedHeld, withPageContent } from '../dev/place.mjs';
+import { pageHeaders, placeOf, seedHeld, withPageContent } from '../dev/place.mjs';
 
 assertBunVersion();
 const { rolldown } = await import('./bundler-pin.mjs');
@@ -95,20 +95,20 @@ export function assertNothingDescriptive(names, wasm) {
   if (wasm?.includes(DESCRIBED)) found.push('the data of a type\'s notes for tools (its marker)');
   assert.deepEqual(found, [], `a delivery holds the authoring description: ${found.join(', ')}; fix: call \`authoring::describe\` from a native program alone, and walk an \`Authored\` list in a delivery with a \`Listing\` that takes no name or shape`);
 }
-export function assertNoNames(wasm, names, held) {
+export function assertNoNames(wasm, names, held, toolchain = 'release') {
   const found = [...new Set(Object.values(names))].filter(name => name.length >= 4 && wasm.includes(Buffer.from(name))).sort();
-  const extra = found.find((name, i) => name !== held[i] && !held.includes(name));
-  let message = `delivery wasm names ${found.join(', ')} checked against the list ${held.join(', ')}. fix: remove stale entries from namesHeld and keep it sorted`;
-  if (extra) {
-    const at = wasm.indexOf(extra), end = at + Buffer.byteLength(extra);
+  const added = found.filter(name => !held.includes(name)), removed = held.filter(name => !found.includes(name)).sort();
+  let message = `Checked ${toolchain} Wasm against the list in namesHeld. Added ${JSON.stringify(added)}, removed ${JSON.stringify(removed)}.`;
+  if (added.length) {
+    const extra = added[0], at = wasm.indexOf(extra), end = at + Buffer.byteLength(extra);
     const boundary = /[\p{C}\p{Zl}\p{Zp}\uFFFD]/u;
     const left = wasm.toString('utf8', Math.max(0, at - 32), at).split(boundary).at(-1);
     const right = wasm.toString('utf8', end, end + 32).split(boundary)[0];
-    const match = `${JSON.stringify(extra)} at byte ${at}`;
-    message = left || right
-      ? `delivery wasm matched ${match} near ${JSON.stringify(left + extra + right)}. This can be a substring of game text. fix: reword a matching label or use data::shown for a diagnostic name`
-      : `delivery wasm holds names the sidecar owns: ${match}. fix: use data::shown for a type name`;
-  }
+    const match = `${JSON.stringify(extra)} at byte ${at}`, near = `${match} near ${JSON.stringify(left + extra + right)}.`;
+    if (/[_\p{ID_Start}]\p{ID_Continue}*::$/u.test(left)) message += ` ${near} This looks like a Rust path. fix: give custom looks a public name with Registrar::named_look or use data::shown for a diagnostic name`;
+    else if (left || right) message += ` ${near} This can be a substring of game text. fix: reword a matching label or use data::shown for a diagnostic name`;
+    else message += ` delivery wasm holds names the sidecar owns: ${match}. fix: use data::shown for a type name`;
+  } else message += ' fix: remove stale or duplicate entries from namesHeld and keep it sorted';
   assert.deepEqual(found, held, message);
 }
 export const AUDIO_LIST = 'exact-game-audio::exact_game_audio', POST_LISTS = 'exact-game-post::', HEARD_SET = /^<exact_game_audio::sound::heard::Heard>::set\b/;
@@ -118,8 +118,8 @@ export const frameComputeCommands = names => names.some(name => /(?:Registrar>?:
 export const wireMode = (source, reading) => source.replace(/const strict = .+; let offset = 0;/, `const strict = ${reading}, sizing = false, reading = ${reading}; let offset = 0;`).replace('function encode(value, shape, bytes)', reading ? 'function encode(value, shape, bytes)' : 'function encode(value, shape)');
 export const soundGate = (source, sounds, assets = false, embed = false, bridge = false, gamepad = false, osText = false) => `const SOUND = ${sounds}, ASSETS = ${assets}, EMBED = ${embed}, BRIDGE = ${bridge}, GAMEPAD = ${gamepad}, OS_TEXT = ${osText};\n${source}`;
 export function startEarly(html, say = reason => console.error(`the page's head is not read with confidence (${reason}), so its worker starts at open; fix: end what the head leaves open`), place = placeStart) {
-  assert(html.includes('<meta charset="utf-8">'), 'a page\'s HTML has no <meta charset="utf-8">; fix: begin it with one, which the start\'s head follows');
-  const { at, unsure } = place(html);
+  const { at, unsure, missingCharset } = place(html);
+  assert(!missingCharset, 'the page head has no <meta charset="utf-8"> as its first encoding declaration. Start the head with one UTF-8 declaration and remove duplicates.');
   if (unsure) return (say(unsure), html);
   return `${html.slice(0, at)}<link rel="modulepreload" href="./host.mjs"><script data-worker>{const s=document.currentScript,u=new URL('./worker.mjs',document.baseURI).href,w=s.worker=new Worker(u,{type:'module'});w.url=u;w.onerror=e=>{e.preventDefault();w.failed=e};const h=()=>{s.worker?.terminate();delete s.worker};s.end=()=>removeEventListener('pagehide',h);addEventListener('pagehide',h)}</script>${html.slice(at)}`;
 }
@@ -149,8 +149,8 @@ function floatFormattingHint(wasm, functions) {
 export function assertKindCeilings(kinds, allow = {}, wasm, functions = []) {
   const errors = [];
   for (const [kind, limit, hint] of [
-    ['ordered map', allow.ordered ?? 12_000, 'fix: replace the standard ordered map with the shared engine index'],
-    ['slice sort', allow.sort ?? 9_000, 'fix: check sort_unstable_by_key and sort_by_key. For small bounded lists, try ordered insertion or reuse a sorted index. Preserve tie order where required'],
+    ['ordered map', allow.ordered ?? 12_000, orderedMapHint],
+    ['slice sort', allow.sort ?? 9_000, 'fix: check sort_unstable_by_key and sort_by_key. Try exact_game_core::data::shared_sort_by with a comparator or shared_sort_by_key with a u64 key. Both preserve tie order. For small bounded lists, try ordered insertion or reuse a sorted index'],
     ['float formatting', allow.float ?? 0],
   ]) {
     const bytes = kinds[kind]?.bytes ?? 0;
@@ -252,6 +252,7 @@ export function resolveTimestamps(game, development, argv = []) {
   const on = argv.lastIndexOf('--timestamps'), off = argv.lastIndexOf('--no-timestamps');
   return on !== off ? on > off : typeof game.timestamps === 'boolean' ? game.timestamps : development;
 }
+export const withoutWarmup = source => withoutFlag(source, null, 'WARMUP');
 export function withoutTimestamps(source) {
   const out = withoutFlag(source, 'gpuTimestamps', 'TIMESTAMPS');
   assert(!/timestamp-query|createQuerySet|resolveQuerySet|timestampWrites/.test(out), 'a timestamps gate was not removed; fix: guard timestamp code behind gpuTimestamps');
@@ -267,7 +268,7 @@ export function withoutCompute(source, checkRing = true) {
 export function gateSeams(sources, game, sound, assets, bridge = false, warmup = false) {
   if (!warmup) {
     for (const id of ['./worker.mjs', './ring/ring.mjs']) {
-      if (sources[id]) sources[id] = withoutFlag(sources[id], null, 'WARMUP');
+      if (sources[id]) sources[id] = withoutWarmup(sources[id]);
     }
   }
   const bare = { sound: {}, assets: {}, embed: {}, gamepad: {}, osText: {}, timestamps: {} }, names = ['./host.mjs', './worker.mjs'], osText = !!game.osText;
@@ -473,6 +474,13 @@ export const deviceFeatures = names => ({
 export function assertBridgeExports(exports) {
   assert(!exports.includes('bridge_new') || exports.includes('bridge_history'), 'the page exports bridge_new without bridge_history; fix: add bridge_history(s, reader) -> u64 = reader.history(s) to the custom calls! list, or use exact_game_web::export_bridge!()');
 }
+export function bridgeImports(shapes) {
+  const fields = ['publications', 'messagesIn', 'messagesOut', 'bridgeWire', 'actions'];
+  const names = new Bun.Transpiler({ loader: 'js' }).scan(shapes).exports;
+  const missing = fields.filter(field => !names.includes(field));
+  assert(!missing.length, `the page exports bridge_new but its schema is missing ${missing.join(', ')}; fix: in examples/schema.rs use exact_game_web::schema::Bridge::new(&ACTIONS).print::<TheGame>(SEED) with your action list or &[] for none`);
+  return `import { encode, decode, encodedSize } from './wire.mjs'; import { ${fields.join(', ')} } from './schema.mjs';`;
+}
 export function assertNoDevelopmentLooks(bytes) {
   const exports = WebAssembly.Module.exports(new WebAssembly.Module(bytes)).map(e => e.name), { names } = functionsOf(inspectWasm(bytes));
   assert(!exports.includes('looks') && !names.some(n => /::look_rows::|lend_look_rows|install_look_(rows|part)/.test(n)), 'delivery holds development look installation; fix: bake constants and compile out the install path');
@@ -510,7 +518,7 @@ export async function assertFreeSpace(destination, read = statfs, path = destina
   const where = checked === destination ? destination : `${destination} (checked ${checked})`;
   throw Object.assign(Error(`disk capacity for ${where} is ${Math.floor(gib * 100) / 100} GiB free, below the 15 GiB minimum. fix: free space on this volume and retry`), { name: 'DiskCapacityError' });
 }
-/** Serves a build; `seen` is told each path asked for. */
+export { pageHeaders };
 export function serve(port, root, seen = () => {}) {
   return Bun.serve({ port, hostname: '127.0.0.1', async fetch(request) {
     const pathname = decodeURIComponent(new URL(request.url).pathname), answered = await seen(pathname);
@@ -518,7 +526,7 @@ export function serve(port, root, seen = () => {}) {
     const file = servedFile(root, pathname);
     if (!file) return new Response('Forbidden', { status: 403 });
     const body = Bun.file(file); if (!await body.exists()) return new Response('Not found', { status: 404 });
-    return new Response(body, { headers: { 'Content-Type': ({ '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' })[extname(file)] ?? 'application/octet-stream' } });
+    return new Response(body, { headers: pageHeaders(body) });
   } });
 }
 /** Refuses protected output directories; all paths must already be canonical, and any .git entry counts. */
@@ -642,14 +650,12 @@ async function buildPage(argv, game, place) {
   const commandMarkers = JSON.parse(commandLine[1]);
   const [shapes, namesLine] = schema.replace(commandLine[0] + '\n', '').split('\nexport const names = ');
   const sidecar = JSON.parse(namesLine.replace(/;$/, ''));
-  const wasmBuild = (example, pkg = game.package) => pageWasm(['build', '--manifest-path', place.manifest, '-p', pkg, ...(example ? ['--example', example] : ['--lib']), ...optimizations, '--target', 'wasm32-unknown-unknown', ...(development ? [] : ['--release']), '--locked', ...(toolchain.nightly ? NIGHTLY_CARGO : [])], pkg, example, { ...env, EXACT_GAME_WEB_POST: development || hasPost(sidecar) ? '1' : '0' }, !development, cwd);
+  const wasmBuild = (example, { manifest, pkg } = { manifest: place.manifest, pkg: game.package }) => pageWasm(['build', '--manifest-path', manifest, '-p', pkg, ...(example ? ['--example', example] : ['--lib']), ...optimizations, '--target', 'wasm32-unknown-unknown', ...(development ? [] : ['--release']), '--locked', ...(toolchain.nightly ? NIGHTLY_CARGO : [])], pkg, example, { ...env, EXACT_GAME_WEB_POST: development || hasPost(sidecar) ? '1' : '0' }, !development, cwd);
   const sourcePath = await ownCopy(await wasmBuild(game.entry));
   const profile = development ? 'debug' : 'release';
   const compiler = await readFile(sourcePath), compilerModule = await WebAssembly.compile(compiler);
-  const schemaBuild = `${dist}/.bridge-schema.mjs`;
-  if (game.embed || game.away) await writeFile(schemaBuild, shapes);
-  const schemaValues = (game.embed || game.away) && await import(schemaBuild);
-  if (game.embed || game.away) { await rm(schemaBuild); written.delete(output(schemaBuild)); }
+  const schemaValues = (game.embed || game.away)
+    && await import(`data:text/javascript;base64,${Buffer.from(shapes).toString('base64')}`);
   if (game.away) assert(schemaValues.messagesIn?.[game.away.topic] === 'U64', 'away topic must take U64 milliseconds; fix: export its message shape');
   await writeFile(`${dist}/names.json`, JSON.stringify(sidecar));
   const exports = WebAssembly.Module.exports(compilerModule).map(e => e.name);
@@ -676,7 +682,7 @@ async function buildPage(argv, game, place) {
   const wasmImports = WebAssembly.Module.imports(module);
   if (game.osText) assert(wasmImports.every(i => i.module === 'exact_os_text' && ['shape_line', 'rasterize_glyph'].includes(i.name) && i.kind === 'function'), `osText wasm imports only exact_os_text::{shape_line, rasterize_glyph}, got ${JSON.stringify(wasmImports)}`);
   else assert.deepEqual(wasmImports, [], 'wasm has no imports');
-  if (!development) assertNoNames(wasm, sidecar, game.namesHeld?.[toolchain.kind] ?? []);
+  if (!development) assertNoNames(wasm, sidecar, game.namesHeld?.[toolchain.kind] ?? [], toolchain.name);
   const frameRate = development || game.frameRate;
   const messages = protocolOf(JSON.parse(await readFile('game/web/messages.json', 'utf8')), [...(heard ? ['sound'] : []), ...(bridge ? ['bridge'] : []), ...(game.away ? ['away'] : []), ...(game.devices ? ['devices'] : []), ...(game.pointerLock || game.wheel ? ['pointerLock'] : []), ...(development && game.looks ? ['looks'] : []), ...(development ? ['development'] : []), ...(frameRate ? ['frames'] : [])]);
   const protocol = rows => `// Generated from messages.json.\nexport const messages = ${JSON.stringify(rows)};\n`;
@@ -705,7 +711,7 @@ async function buildPage(argv, game, place) {
   const html = startEarly(await readFile(game.html ? join(game.dir, game.html) : 'game/web/index.html', 'utf8'));
   const checkModule = game.check?.module && `./${basename(game.check.module)}`;
   if (checkModule) baseSources[checkModule] = await readFile(join(game.dir, game.check.module), 'utf8');
-  baseSources['./host.mjs'] = baseSources['./host.mjs'].replace('/* BRIDGE_IMPORTS */', bridge ? "import { encode, decode, encodedSize } from './wire.mjs'; import { publications, messagesIn, messagesOut, bridgeWire, actions } from './schema.mjs';" : '');
+  baseSources['./host.mjs'] = baseSources['./host.mjs'].replace('/* BRIDGE_IMPORTS */', bridge ? bridgeImports(shapes) : '');
   if (bridge) {
     baseSources['./worker-wire.mjs'] = wireMode(baseSources['./wire.mjs'], false);
     baseSources['./bridge-read.mjs'] = wireMode(baseSources['./wire.mjs'], true);
@@ -775,7 +781,7 @@ async function buildPage(argv, game, place) {
   let mixer;
   if (heard) {
     const plain = argv.includes('--seed-plain-mixer') || !functionsOf(inspectWasm(compiler)).names.some(name => HEARD_SET.test(name));
-    const mixerPath = await wasmBuild(plain ? 'mixer_plain' : 'mixer', 'exact-game-audio-web');
+    const mixerPath = await wasmBuild(plain ? 'mixer_plain' : 'mixer', place.mixer);
     const mixerNamed = await optimizeWasm(mixerPath, development, { check: bytes => assertCompilerLinks(bytes, { game, kind: toolchain.kind, mixer: true }) }), mixerWasm = stripNames(mixerNamed);
     assert(!plain || !functionsOf(inspectWasm(mixerNamed)).names.some(name => HEARD_SET.test(name) || /^(<exact_game_audio::(voice::Poles|sound::Distance)>::|exact_game_audio::(sound::(falloff|read_heard)|voice::render)\b)/.test(name)), 'mixer_plain.wasm links a filter or a distance model; fix: reach them only from Mixer::new and Audio::decode');
     assert.deepEqual(WebAssembly.Module.imports(await WebAssembly.compile(mixerWasm)), [], 'mixer.wasm has no imports');
@@ -804,9 +810,6 @@ async function buildPage(argv, game, place) {
   const records = place.records();
   const at = argv.indexOf('--record-allowance'), tierAllowance = at < 0 ? undefined : { bytes: Number(argv[at + 1]), for: argv[at + 2] };
   assert(!tierAllowance || allowanceValid(tierAllowance), '--record-allowance needs whole kibibytes and a reason; fix: pass --record-allowance <a multiple of 1024> "what exceeds the tier"');
-  if (recording && !records[recordKind]) {
-    assert(total.brotli <= tierLimit(game.ceiling, { tierAllowance }), `the first ${recordKind} record is ${total.brotli} bytes, above its ceiling of ${game.ceiling}; fix: remove the bytes, or pass --record-allowance ${(Math.floor((total.brotli - game.ceiling) / 1024) + 1) * 1024} "what exceeds the tier", which is kept in the row and goes in the allowances of game/web/tests/bytes.test.mjs`);
-  }
   const ledgers = JSON.parse(await readFile('game/web/bytes-ledger-recorded.json', 'utf8'));
   const ledgerDelta = compareLedger(wasmLedger, recording && ledgerKind ? wasmLedger : ledgers[ledgerKind], ledgerKind, recordCommand);
   await writeFile(`${dist}/ledger.json`, JSON.stringify({ ...wasmLedger, delta: ledgerDelta }, null, 2) + '\n');
@@ -815,6 +818,9 @@ async function buildPage(argv, game, place) {
   await verifyByteTable(dist, byteTable);
   await writeDisk(claim + '.next', JSON.stringify(byteTable, null, 2) + '\n');
   await rename(claim + '.next', claim);
+  const limit = tierLimit(game.ceiling, { tierAllowance });
+  if (recording && !records[recordKind] && total.brotli > limit)
+    throw Error(`the first ${recordKind} record is ${total.brotli} Brotli bytes, above the limit of ${limit} (ceiling ${game.ceiling}, allowance ${tierAllowance?.bytes ?? 0}, path slack ${SLACK}). See ${claim} for files and ${dist}/ledger.json for raw Wasm sizes. fix: remove ${total.brotli - limit} Brotli bytes${game.own ? '' : `, or pass --record-allowance ${Math.ceil((total.brotli - game.ceiling - SLACK) / 1024) * 1024} "what exceeds the tier"`}`);
   if (argv.includes('--check') && game.check?.example) {
     const { example, wasm: probe, instrument: instrumented } = game.check, { instrument, probing, pictureCheck, soundCheck } = await import('./tests/inject.mjs');
     await mkdir(`${dist}/check`, { recursive: true });
@@ -845,7 +851,7 @@ async function buildPage(argv, game, place) {
 }
 
 if (import.meta.main) {
-  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log(`usage: bun game/web/build.mjs --game <${Object.keys(games).join(' | ')} | the directory of a page.mjs> [--development] [--toolchain stable|nightly] [--check [--store]] [--webgpu hardware|software] [--bytes] [--record [--record-allowance bytes "reason"]] [--serve]`);
+  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log(`usage: bun game/web/build.mjs --game <${Object.keys(games).join(' | ')} | the directory of a page.mjs> [--development] [--toolchain stable|nightly-YYYY-MM-DD|nightly] [--check [--store]] [--webgpu hardware|software] [--bytes] [--record [--record-allowance bytes "reason"]] [--serve]\nRelease builds default to --toolchain ${NIGHTLY} unless EXACT_GAME_WEB_TOOLCHAIN is set.\n--toolchain nightly selects Rust's rolling nightly.`);
   else {
     const { game, dist } = await build();
     if (process.argv.includes('--serve')) console.log(`${game.title}: http://127.0.0.1:${serve(8000, dist).port}`);

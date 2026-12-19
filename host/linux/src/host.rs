@@ -25,6 +25,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub mod height;
+mod mount;
+#[cfg(all(target_os = "linux", feature = "signed-live"))]
+pub(crate) use mount::Request;
 mod pointer;
 mod stage;
 mod typing;
@@ -103,6 +106,9 @@ pub trait Http {
 
     fn finished(&mut self, _capability: &Capability) {}
 
+    #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
+    fn window_epoch(&mut self, _epoch: u64) {}
+
     /// A device or network request can return its answer from another thread.
     fn submit(&mut self, work: &exact_engine_api::Work<Capability>, answer: HttpAnswer) {
         answer.give(self.fetch(&work.method, &work.url, &work.body));
@@ -158,10 +164,22 @@ struct Editing {
 }
 
 /// What an action asks of a node it names.
-#[derive(Clone, Copy)]
-enum Aimed {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Aimed {
     Focus,
     Reveal,
+    #[cfg(feature = "commands")]
+    Edit(exact_core_engine::EditorCommand),
+}
+
+#[cfg(feature = "commands")]
+pub(crate) fn editor_node(scene: &TerminalCompanion, id: &str) -> Option<u32> {
+    let mut nodes = scene
+        .nodes
+        .iter()
+        .filter(|(_, m)| m.id.as_deref() == Some(id));
+    let (&first, _) = nodes.next()?;
+    nodes.next().is_none().then_some(first)
 }
 
 /// Of the stops given, each with its box, the one the focus moves to from a box in a
@@ -174,6 +192,17 @@ pub(crate) type Media = (
     Vec<exact_core_engine::VectorNodeRow>,
 );
 
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+pub(crate) fn media_for(plan: &exact_plan::Plan) -> Option<Box<Media>> {
+    plan.nodes
+        .iter()
+        .any(|node| {
+            use exact_core_plan::vocab::NodeType;
+            node.node_type == NodeType::Image as u8 || node.node_type == NodeType::Svg as u8
+        })
+        .then(Box::default)
+}
+
 /// A session's engine with the product's selections (`exact_core_engine::CoreEngine`).
 pub struct Host<
     C: Calls = (),
@@ -184,7 +213,9 @@ pub struct Host<
     const SELECT: u32 = { u32::MAX },
 > {
     pub(crate) engine: CoreEngine<DATA, EDITS, ROUTES, SELECT>,
-    #[cfg(all(target_os = "linux", feature = "desktop", feature = "query-clock"))]
+    #[cfg(all(target_os = "linux", feature = "signed-live"))]
+    pub(crate) delivery: Option<mount::Request>,
+    #[cfg(all(target_os = "linux", feature = "desktop", feature = "wall-clock"))]
     pub(crate) wall: Option<Box<crate::desktop::wall::Clock>>,
     #[cfg(all(target_os = "linux", feature = "activities"))]
     pub(crate) activities: Option<Box<crate::desktop::activity::Service>>,
@@ -218,12 +249,13 @@ pub struct Host<
     aimed: Vec<(Aimed, String)>,
     #[cfg(feature = "providers")]
     pub(crate) view_commands: Vec<crate::providers::ViewCommand>,
-    native_aim: Option<Vec<(u32, bool)>>,
+    native_aim: Option<Vec<(u32, Aimed)>>,
     editor: Option<Editing>,
     blur: Option<Editor>,
     closed: bool,
     /// What is presented no longer shows the session: a new frame is due.
     stale: bool,
+    pub(crate) deliveries: u64,
     /// The focus search an arrow runs.
     search: Search,
     /// The app's pictures, and the one it last gave for each image source.
@@ -325,87 +357,6 @@ where
         Self::start_measured(plan, (1, url, |_| {}), calls, http, size, links, platform)
     }
 
-    pub(crate) fn start_measured(
-        plan: impl exact_core_plan::IntoPlan,
-        (session, url, configure): (
-            u64,
-            &str,
-            impl FnOnce(&mut CoreEngine<DATA, EDITS, ROUTES, SELECT>),
-        ),
-        calls: C,
-        http: H,
-        size: (u32, u32),
-        links: Links,
-        platform: Box<dyn exact_scene::text::StyledPlatform>,
-    ) -> Result<Self, String> {
-        let plan = plan.into_plan();
-        let inputs = HostInputs {
-            viewport: viewport(size),
-            platform,
-            column: StyleColumn::Neutral,
-        };
-        #[cfg(all(target_os = "linux", feature = "desktop"))]
-        let media = plan
-            .nodes
-            .iter()
-            .any(|node| {
-                use exact_core_plan::vocab::NodeType;
-                node.node_type == NodeType::Image as u8 || node.node_type == NodeType::Svg as u8
-            })
-            .then(Box::default);
-        let mut engine = CoreEngine::product(plan, session, inputs, links)?;
-        configure(&mut engine);
-        engine.open(url).map_err(|refusal| format!("{refusal:?}"))?;
-        Ok(Self {
-            engine,
-            #[cfg(all(target_os = "linux", feature = "desktop", feature = "query-clock"))]
-            wall: None,
-            #[cfg(all(target_os = "linux", feature = "activities"))]
-            activities: None,
-            calls,
-            http,
-            mailbox: Arc::default(),
-            asked: HashMap::new(),
-            calls_asked: 0,
-            size,
-            snapshot: Snapshot::default(),
-            navigation: Default::default(),
-            companion: TerminalCompanion::default(),
-            sheet: None,
-            menus: Default::default(),
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
-            media,
-            unshown: None,
-            awaiting_display: false,
-            presented: None,
-            focus: None,
-            scroll: HashMap::new(),
-            typed: HashMap::new(),
-            prevented: false,
-            posted: false,
-            aimed: Vec::new(),
-            #[cfg(feature = "providers")]
-            view_commands: Vec::new(),
-            native_aim: None,
-            editor: None,
-            blur: None,
-            closed: false,
-            stale: true,
-            search: |direction, from, stops| nearest(direction, from, stops.iter().copied()),
-            pictures: None,
-            given: HashMap::new(),
-            keyboard: None,
-            typing: None,
-            leave: None,
-            keys: Keys::Keyboard,
-            modifiers: 0,
-            ring: true,
-            slop: TOUCH_SLOP,
-            pressed: None,
-            contact: None,
-        })
-    }
-
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
     }
@@ -482,16 +433,23 @@ where
 
     /// Lay the session out again for a display of `size` pixels.
     pub fn resize(&mut self, size: (u32, u32)) -> Result<(), String> {
+        self.resize_scaled(size, 1.)
+    }
+
+    pub fn resize_scaled(&mut self, size: (u32, u32), text_scale: f32) -> Result<(), String> {
         if self.size != size {
             self.cancel_height()?;
         }
-        self.set_viewport(size);
+        self.set_viewport(size, text_scale);
         self.settle()
     }
 
-    pub(crate) fn set_viewport(&mut self, size: (u32, u32)) {
+    pub(crate) fn set_viewport(&mut self, size: (u32, u32), text_scale: f32) {
         self.size = size;
-        self.engine.resize(viewport(size));
+        self.engine.resize(Viewport {
+            font: font::SIZE * text_scale,
+            ..viewport(size)
+        });
         self.stale = true;
     }
 
@@ -533,6 +491,7 @@ where
             }
             // What a function answered at once is here already; the rest arrives later.
             let mail = self.mailbox.take();
+            self.deliveries += mail.len() as u64;
             let quiet =
                 calls.is_empty() && work.is_empty() && commands.is_empty() && mail.is_empty();
             for arrived in mail {
@@ -554,6 +513,8 @@ where
                     }
                 }
             }
+            #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
+            self.http.window_epoch(self.engine.seen_auth_epoch());
             for item in work {
                 let answer = HttpAnswer::to(item.capability.clone(), &self.mailbox);
                 self.http.submit(&item, answer);
@@ -652,11 +613,14 @@ where
             self.stale = true;
         }
         for (name, target) in std::mem::take(&mut self.aimed) {
-            let Some(node) = self.find(&target) else {
-                continue;
+            let node = match name {
+                #[cfg(feature = "commands")]
+                Aimed::Edit(_) => editor_node(&self.companion, &target),
+                _ => self.find(&target),
             };
+            let Some(node) = node else { continue };
             if let Some(requests) = &mut self.native_aim {
-                requests.push((node, matches!(name, Aimed::Focus)));
+                requests.push((node, name));
                 self.stale = true;
                 continue;
             }
@@ -666,6 +630,8 @@ where
                     self.stale = true;
                 }
                 Aimed::Reveal => self.reveal(node),
+                #[cfg(feature = "commands")]
+                Aimed::Edit(_) => (),
             }
         }
         Ok(())
@@ -696,12 +662,14 @@ where
             value => std::slice::from_ref(value),
         };
         #[cfg(all(target_os = "linux", feature = "activities"))]
-        if exact_linux_api::activity::is_send(&call.source) {
-            return match &mut self.activities {
-                Some(service) => service.call(&call.source, args, answer),
-                None => answer.give(Err("local activities require a presenter".into())),
-            };
-        }
+        let Some(answer) = crate::desktop::activity::dispatch(
+            self.activities.as_deref_mut(),
+            &call.source,
+            args,
+            answer,
+        ) else {
+            return;
+        };
         #[cfg(feature = "providers")]
         if let Some(cmd) = self.calls.view_command(&call.source, args) {
             if self.view_commands.len() >= 32 {
@@ -736,8 +704,19 @@ where
     /// A command a committed action gave the host. One that names a node waits until the
     /// revision that may hold the node is applied ([`Host::take`]).
     fn command(&mut self, name: &str, arguments: &[Value]) {
+        #[cfg(feature = "commands")]
+        if let Some((id, edit)) = exact_core_engine::EditorCommand::read(name, arguments) {
+            self.aimed.push((Aimed::Edit(edit), id));
+            return;
+        }
         let word = |at: usize| arguments.get(at).and_then(Value::as_str);
         match (name, word(0)) {
+            #[cfg(all(target_os = "linux", feature = "signed-live"))]
+            ("deliveryCheck", _) if arguments.is_empty() => self.delivery = Some(Request::Check),
+            #[cfg(all(target_os = "linux", feature = "signed-live"))]
+            ("deliveryActivate", _) if arguments.is_empty() => {
+                self.delivery = Some(Request::Activate)
+            }
             ("preventDefault", _) => self.prevented = true,
             ("close", None | Some("")) => self.closed = true,
             ("close", Some(dialog)) => {
@@ -985,10 +964,7 @@ where
         {
             let fragment = path.split_once('#').map(|(_, part)| part.to_owned());
             if self.engine.open(path).is_ok() {
-                if let Some(target) = fragment {
-                    self.aimed.push((Aimed::Reveal, target));
-                }
-                self.settle()?;
+                self.finish_link(fragment)?;
             }
             return Ok(());
         }
@@ -1009,6 +985,13 @@ where
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn finish_link(&mut self, fragment: Option<String>) -> Result<(), String> {
+        if let Some(target) = fragment {
+            self.aimed.push((Aimed::Reveal, target));
+        }
+        self.settle()
     }
 
     fn menu_binding(&self, node: u32) -> Option<exact_core_engine::terminal_menus::Binding> {
@@ -1336,8 +1319,8 @@ where
         }
     }
 
-    /// Transfer focus and reveal requests to the presenter that owns the scroll offsets.
-    pub fn take_native_aim(&mut self) -> Vec<(u32, bool)> {
+    /// Transfer ordered focus, reveal and editor requests to the native presenter.
+    pub fn take_native_aim(&mut self) -> Vec<(u32, Aimed)> {
         std::mem::take(self.native_aim.get_or_insert_with(Vec::new))
     }
 
@@ -1355,12 +1338,31 @@ where
         {
             return Ok(());
         }
+        // A queued offset can already be covered by the latest refill.
+        // A second, shorter step could otherwise retire visible rows.
+        if self
+            .scroll_quiet_interval(node)
+            .is_some_and(|(lo, hi)| (lo..hi).contains(&position.offset))
+        {
+            return Ok(());
+        }
         self.engine.post(Event::Scroll {
             node,
             motion: ScrollMotion::Offset(position.offset),
             position: Some(position),
         });
         self.settle()
+    }
+
+    /// Move the single root scroller to an absolute display position.
+    pub fn scroll_root(&mut self, offset: u32) -> Result<(), String> {
+        if let &[root] = self.snapshot.roots() {
+            if let Some((_, port, content)) = self.port(root) {
+                self.scroll_to(root, offset as f32, port, content);
+                return self.settle();
+            }
+        }
+        Ok(())
     }
 
     /// A scroller's top in the window, its port's height and its content's.

@@ -39,6 +39,7 @@ use exact_layout::*;
 use no_std_prelude::*;
 
 mod convert;
+mod drivers;
 mod inline;
 mod leaf;
 pub mod math;
@@ -47,23 +48,23 @@ mod state;
 mod table;
 pub mod templates;
 mod text_edit;
+mod text_root;
 mod undo;
 mod unmount;
+pub use drivers::*;
 pub use inline::{
-    attach_shaper, attach_shaper_with_label_breaks, driver_all_tier2, driver_all_with_inline,
-    driver_block_buttons_tier2, driver_block_tier2, driver_block_with_inline,
-    driver_flex_buttons_tier2, driver_flex_tier2, driver_grid_buttons_tier2,
-    driver_grid_flex_tier2, driver_grid_rows_buttons_tier2, driver_grid_rows_tier2,
-    driver_grid_tier2, driver_rows_buttons_tier2, driver_rows_tier2,
+    attach_shaper, attach_shaper_with_label_breaks, driver_all_with_inline,
+    driver_block_with_inline,
 };
 pub use leaf::with_typography;
 #[cfg(test)]
 use leaf::CoreLeaf;
 pub use math::{with_math, MathResolver};
 use modal::{refused, viewport_style};
-use state::{FlushMarks, Receipts, RootMeta};
+use state::{FlushMarks, PublishedDelta, Receipts, RootMeta};
 pub use terminal::driver_terminal;
 use text_edit::{DriverText, TextEdit};
+pub use text_root::driver_text_root;
 use undo::{DriverUndo, UndoLog};
 
 fn slot_key(slot: SlotId) -> NodeKey {
@@ -73,130 +74,11 @@ fn slot_key(slot: SlotId) -> NodeKey {
     }
 }
 
+// A repeated row can evict its first style before the next row starts.
+// Search twice this many styles during a turn, then keep only the newest eight.
+const KEPT_STYLES: usize = 8;
+
 type ButtonMap = Rc<RefCell<HashMap<NodeKey, (bool, Solver)>>>;
-
-/// Block-only driver without inline text shaping (links `exact-layout` + `exact-layout-block`
-/// block flow only; zero `exact-text`, zero `flex`, zero `grid`, zero `ButtonFrame`).
-pub fn driver_block_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    reg.register_measured_leaves();
-    Box::new(CoreLayoutDriver::new(reg, None))
-}
-
-/// Block + flex driver without inline text shaping and without `ButtonFrame`.
-pub fn driver_flex_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    reg.flex = exact_layout_flex::measured_flex_factory;
-    reg.register_measured_leaves();
-    Box::new(CoreLayoutDriver::new(reg, None))
-}
-
-/// Block + `ButtonFrame` driver without inline text shaping or flex/grid.
-pub fn driver_block_buttons_without_inline() -> Box<dyn LayoutDriver> {
-    let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
-    let reg = with_buttons(
-        exact_layout_block::block_factory_with_measured_leaves,
-        None,
-        false,
-        buttons.clone(),
-    );
-    Box::new(CoreLayoutDriver::new(reg, Some(buttons)))
-}
-
-/// Block + flex + `ButtonFrame` driver without inline text shaping.
-pub fn driver_flex_buttons_without_inline() -> Box<dyn LayoutDriver> {
-    let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
-    let reg = with_buttons(
-        exact_layout_block::block_factory_with_measured_leaves,
-        Some(exact_layout_flex::measured_flex_factory),
-        false,
-        buttons.clone(),
-    );
-    Box::new(CoreLayoutDriver::new(reg, Some(buttons)))
-}
-
-/// Block + grid driver without inline text shaping, flex or `ButtonFrame`.
-pub fn driver_grid_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    table::register_grid_and_table(&mut reg);
-    reg.register_measured_leaves();
-    Box::new(CoreLayoutDriver::new(reg, None))
-}
-
-/// Block + grid + flex driver without inline text shaping or `ButtonFrame`.
-pub fn driver_grid_flex_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    reg.flex = exact_layout_flex::measured_flex_factory;
-    table::register_grid_and_table(&mut reg);
-    reg.register_measured_leaves();
-    Box::new(CoreLayoutDriver::new(reg, None))
-}
-
-/// Block + grid + `ButtonFrame` driver without inline text shaping or flex.
-pub fn driver_grid_buttons_without_inline() -> Box<dyn LayoutDriver> {
-    let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
-    let reg = with_buttons(
-        exact_layout_block::block_factory_with_measured_leaves,
-        None,
-        true,
-        buttons.clone(),
-    );
-    Box::new(CoreLayoutDriver::new(reg, Some(buttons)))
-}
-
-/// Full solver set (block + flex + grid + `ButtonFrame`) without inline text shaping.
-pub fn driver_all_without_inline() -> Box<dyn LayoutDriver> {
-    Box::new(inspectable_driver())
-}
-
-/// The full solver set's driver as its own type, for a check that reads its tables.
-pub fn inspectable_driver() -> CoreLayoutDriver {
-    let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
-    let reg = with_buttons(
-        exact_layout_block::block_factory_with_measured_leaves,
-        Some(exact_layout_flex::measured_flex_factory),
-        true,
-        buttons.clone(),
-    );
-    CoreLayoutDriver::new(reg, Some(buttons))
-}
-
-fn with_buttons(
-    block: SolverFactory,
-    flex: Option<SolverFactory>,
-    grid: bool,
-    buttons: ButtonMap,
-) -> SolverRegistry {
-    let mut reg = SolverRegistry::new(block);
-    if let Some(flex) = flex {
-        reg.flex = flex;
-    }
-    if grid {
-        table::register_grid_and_table(&mut reg);
-    }
-    let flex_factory = reg.flex;
-    let grid_factory = reg.grid;
-    let buttons_active = buttons.clone();
-    reg = reg.with_guarded_configured_factory(
-        move || !buttons_active.borrow().is_empty(),
-        move |q| {
-            let &(fits, inner) = buttons.borrow().get(&q.node)?;
-            let node = q.node;
-            let factory: SolverFactory = match inner {
-                Solver::Flex => flex_factory,
-                Solver::Grid => grid_factory,
-                _ => block,
-            };
-            Some(Ok(Box::new(exact_layout_block::ButtonFrame::new(
-                &q.kind,
-                fits,
-                move |k| factory(node, k),
-            ))))
-        },
-    );
-    reg.register_measured_leaves();
-    reg
-}
 
 #[derive(Clone)]
 struct NodeMeta {
@@ -209,32 +91,24 @@ struct NodeMeta {
     /// Held only by a root or a box told its space: most boxes are neither.
     root: Option<Box<RootMeta>>,
     is_caption: bool,
+    markdown: bool,
     /// Children without solver boxes, in display order. Shared with the undo record.
     captions: Option<Rc<Vec<SlotId>>>,
     placed_parent: Option<NodeKey>,
     placed_offset: LayoutPoint,
     size: LayoutSize,
     baseline: LayoutUnit,
-    interior: Option<Box<LayoutInterior>>,
+    interior: Option<Rc<LayoutInterior>>,
     participates: bool,
-    /// The cell its measured leaf writes its first line's baseline to at each
-    /// measurement, kept or not.
-    first_line: Option<Rc<Cell<i32>>>,
-    /// That baseline as of the last layout of this box a flush read: a measurement of
-    /// a turn that is rolled back moves the cell and not this.
+    /// Baseline published by the last flush, independent of later speculative measurements.
     first_baseline: i32,
     leaf_stale: bool,
-    last_delta: Option<LayoutDelta>,
+    last_delta: Option<PublishedDelta>,
 }
+const _: () = assert!(core::mem::size_of::<NodeMeta>() <= 176);
 
-/// A box made for a slot: its key, a root's viewport, its shared style and the cell
-/// its measured leaf writes its first line to.
-type NewBox = (
-    NodeKey,
-    Option<NodeKey>,
-    Rc<ComputedStyle>,
-    Option<Rc<Cell<i32>>>,
-);
+/// A slot's box, optional root viewport and shared style.
+type NewBox = (NodeKey, Option<NodeKey>, Rc<ComputedStyle>);
 
 struct DriverJob(Option<LayoutSession>);
 impl core::ops::Deref for DriverJob {
@@ -262,12 +136,13 @@ pub struct CoreLayoutDriver {
     asked: Rc<Cell<u64>>,
     txn_active: bool,
     rollback_count: Option<usize>,
-    /// Leaves replaced since the last flush, published again whatever the receipts
-    /// name: a first line can move while its box does not.
+    /// Recheck these boxes even without a solver receipt. A new leaf can move
+    /// its first line and a change of controller can move the local origin.
     releafed: Vec<SlotId>,
     undo: UndoLog,
     text_edit: Option<TextEdit>,
     meta_saved: NodeMarks,
+    text_saved: NodeMarks,
     /// The styles of the boxes most recently styled, most recent last.
     styled: Vec<(LayoutKind, Rc<ComputedStyle>, Rc<BoxStyle>)>,
     /// Those styles as the turn found them, once it first changed them: a style the
@@ -307,7 +182,7 @@ pub struct CoreLayoutDriver {
     dirty_buttons: BTreeSet<SlotId>,
     dirty_buttons_before: Option<BTreeSet<SlotId>>,
     /// An unmount some of whose box's children are still to be made roots.
-    unmounting: Option<Box<unmount::Unmounting>>,
+    unmounting: Option<unmount::Unmounting>,
     columns: Option<templates::Columns>,
     typography: Option<leaf::Typography>,
     late_shaper: Option<inline::LateShaperSlot>,
@@ -353,6 +228,7 @@ impl CoreLayoutDriver {
         core::mem::take(&mut self.undo).retire(arena);
         arena.retire_values(core::mem::take(&mut self.abs_nodes));
         self.meta_saved.reclaim(arena);
+        self.text_saved.reclaim(arena);
         if let Some(edit) = self.text_edit.take() {
             edit.retire(arena);
         }
@@ -378,6 +254,8 @@ impl CoreLayoutDriver {
         }
         self.txn_active = false;
         self.observations_before = None;
+        self.styled
+            .drain(..self.styled.len().saturating_sub(KEPT_STYLES));
         self.styled_before = None;
         self.intrinsic_before = None;
         self.reservations_before = None;
@@ -391,6 +269,7 @@ impl CoreLayoutDriver {
         self.dirty_buttons_before = None;
         self.commit_inline();
         self.meta_saved.reclaim(self.job.arena());
+        self.text_saved.reclaim(self.job.arena());
         self.undo.settle();
         self.poll_releases();
         true
@@ -414,6 +293,7 @@ impl CoreLayoutDriver {
         self.txn_active = false;
         self.observations = self.observations_before.take();
         self.meta_saved.reclaim(self.job.arena());
+        self.text_saved.reclaim(self.job.arena());
         // A leaf the turn replaced is put back: nothing is to be published again.
         self.releafed.clear();
         if let Some(styled) = self.styled_before.take() {
@@ -471,6 +351,11 @@ impl CoreLayoutDriver {
                 if was_abs {
                     self.abs_nodes.remove(&slot);
                 }
+            }
+            DriverUndo::Text { slot, text, stale } => {
+                let meta = self.nodes.find_mut(&slot_key(slot)).unwrap();
+                meta.text = text;
+                meta.leaf_stale = stale;
             }
             DriverUndo::Meta { slot, old } => {
                 self.nodes.insert(slot_key(slot), old);
@@ -556,6 +441,7 @@ impl CoreLayoutDriver {
             undo: UndoLog::default(),
             text_edit: None,
             meta_saved: NodeMarks::default(),
+            text_saved: NodeMarks::default(),
             styled: Vec::new(),
             styled_before: None,
             intrinsic: BTreeMap::new(),
@@ -671,6 +557,7 @@ impl CoreLayoutDriver {
         kind: LayoutKind,
         style: &ComputedStyle,
         text: &DriverText,
+        markdown: bool,
         parent: Option<NodeKey>,
         space: Constraints,
     ) -> Result<NewBox, CoreFault> {
@@ -680,18 +567,16 @@ impl CoreLayoutDriver {
             (parent.is_none() || modal).then(|| self.job.txn_insert(None, viewport_style(space)));
         let host = if modal { viewport } else { parent.or(viewport) };
         let key = self.job.txn_insert_shared(host, box_style.clone());
-        let mut first_line = None;
         if self.uses_measured_leaf(kind, style) {
-            let (leaf, cell) = self.make_leaf(id, kind, style, text);
+            let leaf = self.make_leaf(id, kind, style, text, markdown);
             self.job.txn_set_leaf(key, Some(leaf));
-            first_line = Some(cell);
         } else {
             self.sync_inline_text(key, kind, style, text);
         }
         if kind == LayoutKind::ButtonBox {
             self.update_button_registration(key, kind, &box_style);
         }
-        Ok((key, viewport, shared, first_line))
+        Ok((key, viewport, shared))
     }
 
     /// A caption that leaves its button becomes a box of the solvers: a root in a
@@ -707,9 +592,10 @@ impl CoreLayoutDriver {
         };
         let (kind, style, text) = (meta.kind, meta.style.clone(), meta.text.clone());
         let space = meta.root_space().unwrap_or_default();
+        let markdown = meta.markdown;
         self.save_meta(slot);
-        let (key, viewport, shared, first_line) =
-            self.new_box(slot, kind, &style, &text, parent, space)?;
+        let (key, viewport, shared) =
+            self.new_box(slot, kind, &style, &text, markdown, parent, space)?;
         self.key_to_slot.insert(key, slot);
         if self.txn_active {
             self.undo.push(DriverUndo::Keyed(key));
@@ -717,7 +603,6 @@ impl CoreLayoutDriver {
         let is_leaf = self.uses_measured_leaf(kind, &style);
         let meta = self.nodes.find_mut(&slot_key(slot)).unwrap();
         (meta.key, meta.is_caption, meta.style) = (Some(key), false, shared);
-        meta.first_line = first_line;
         if is_leaf {
             self.releafed.push(slot);
         }
@@ -769,18 +654,6 @@ impl CoreLayoutDriver {
     /// The solvers' key of a slot's box; a caption has none.
     fn key_of(&self, slot: SlotId) -> Option<NodeKey> {
         self.nodes.find(&slot_key(slot)).and_then(|meta| meta.key)
-    }
-
-    /// Record where the solver placed a box, and whether that is in its parent.
-    fn place(&mut self, slot: SlotId, placed_parent: Option<NodeKey>, offset: LayoutPoint) {
-        let Some(meta) = self.nodes.find_mut(&slot_key(slot)) else {
-            return;
-        };
-        meta.placed_parent = placed_parent;
-        meta.placed_offset = offset;
-        let parent = meta.parent;
-        let in_parent = parent.and_then(|p| self.key_of(p));
-        self.set_abs(slot, parent.is_some() && placed_parent != in_parent);
     }
 
     fn set_abs(&mut self, slot: SlotId, is_abs: bool) {
@@ -847,22 +720,19 @@ impl CoreLayoutDriver {
                 return Ok(pair);
             }
         }
-        const KEPT: usize = 8;
+        // Reject distinct widths before comparing the entire style.
         let same = |(k, computed, _): &(LayoutKind, Rc<ComputedStyle>, _)| {
-            *k == kind && **computed == *style
+            *k == kind && computed.width == style.width && **computed == *style
         };
         if self.txn_active && self.styled_before.is_none() {
             self.styled_before = Some(self.styled.clone());
         }
         if let Some(at) = self.styled.iter().rposition(same) {
-            if at + 1 != self.styled.len() {
-                let found = self.styled.remove(at);
-                self.styled.push(found);
-            }
+            self.styled[at..].rotate_left(1);
         } else {
             let mut solved = self.box_style(kind, style)?;
             solved.overflow = Overflow::computed_pair(solved.overflow);
-            if self.styled.len() == KEPT {
+            if self.styled.len() == 2 * KEPT_STYLES {
                 self.styled.remove(0);
             }
             self.styled
@@ -916,6 +786,7 @@ impl LayoutDriver for CoreLayoutDriver {
         self.releafed.clear();
         debug_assert!(self.undo.is_empty());
         debug_assert!(self.meta_saved.is_empty());
+        debug_assert!(self.text_saved.is_empty());
     }
 
     fn commit(&mut self) -> bool {
@@ -990,6 +861,7 @@ impl LayoutDriver for CoreLayoutDriver {
                 text,
                 root: NodeMeta::root(root_space, None),
                 is_caption: true,
+                markdown: false,
                 captions: None,
                 placed_parent: None,
                 placed_offset: LayoutPoint::default(),
@@ -997,7 +869,6 @@ impl LayoutDriver for CoreLayoutDriver {
                 baseline: LayoutUnit::ZERO,
                 interior: None,
                 participates: false,
-                first_line: None,
                 first_baseline: 0,
                 leaf_stale: false,
                 last_delta: None,
@@ -1029,8 +900,8 @@ impl LayoutDriver for CoreLayoutDriver {
         if parent.is_none() {
             self.set_viewport_space(space);
         }
-        let (key, viewport, shared, first_line) =
-            self.new_box(id, kind, style, &text, parent_key, space)?;
+        let (key, viewport, shared) =
+            self.new_box(id, kind, style, &text, false, parent_key, space)?;
         let was_root = viewport.is_some();
         if was_root {
             self.roots.push(id);
@@ -1046,6 +917,7 @@ impl LayoutDriver for CoreLayoutDriver {
                 text,
                 root: NodeMeta::root(meta_space, viewport),
                 is_caption: false,
+                markdown: false,
                 captions: None,
                 placed_parent: None,
                 placed_offset: LayoutPoint::default(),
@@ -1053,7 +925,6 @@ impl LayoutDriver for CoreLayoutDriver {
                 baseline: LayoutUnit::ZERO,
                 interior: None,
                 participates: false,
-                first_line,
                 first_baseline: 0,
                 leaf_stale: false,
                 last_delta: None,
@@ -1177,7 +1048,7 @@ impl LayoutDriver for CoreLayoutDriver {
                         && meta.style.text_transform() != style.text_transform()
                 });
         self.save_meta(id);
-        let (shared, box_style) = self.styled_for(id, kind, style)?;
+        let (shared, box_style) = self.restyle_reader(id, kind, style)?;
         self.nodes.find_mut(&slot_key(id)).unwrap().style = shared.clone();
         self.update_button_registration(key, kind, &box_style);
         let display = self.job.tree().style(key).display;
@@ -1266,6 +1137,7 @@ impl LayoutDriver for CoreLayoutDriver {
         }
         let key = meta.key.ok_or(CoreFault::StaleSlot)?;
         let old_kind = meta.kind;
+        let markdown = meta.markdown;
         let style = meta.style.clone();
         let text = meta.text.clone();
         self.save_meta(id);
@@ -1277,21 +1149,39 @@ impl LayoutDriver for CoreLayoutDriver {
         self.update_button_registration(key, kind, &box_style);
         self.job.txn_set_shared_style(key, box_style);
         self.clear_inline_on_kind(id, key, kind, &style);
-        let first_line = if self.uses_measured_leaf(kind, &style) {
-            let (leaf, cell) = self.make_leaf(id, kind, &style, &text);
+        if self.uses_measured_leaf(kind, &style) {
+            let leaf = self.make_leaf(id, kind, &style, &text, markdown);
             self.job.txn_set_leaf(key, Some(leaf));
-            Some(cell)
         } else {
             self.job.txn_set_leaf(key, None);
             self.sync_slot_inline_text(id)?;
-            None
-        };
+        }
         let meta = self.nodes.find_mut(&slot_key(id)).unwrap();
-        meta.first_line = first_line;
         meta.leaf_stale = false;
         self.releafed.push(id);
         self.table_on_kind(id, old_kind, kind);
         Ok(())
+    }
+
+    fn set_markdown(&mut self, id: SlotId, enabled: bool) -> Result<bool, CoreFault> {
+        unmounted!(self, "set_markdown");
+        let Some(meta) = self.nodes.find(&slot_key(id)) else {
+            return Ok(false);
+        };
+        if meta.markdown == enabled
+            || !matches!(meta.kind, LayoutKind::Text | LayoutKind::AbsentText)
+        {
+            return Ok(false);
+        }
+        let key = meta
+            .key
+            .filter(|_| self.uses_measured_leaf(meta.kind, &meta.style));
+        self.save_meta(id);
+        self.nodes.find_mut(&slot_key(id)).unwrap().markdown = enabled;
+        if let Some(key) = key {
+            self.refresh_leaf(id, key);
+        }
+        Ok(key.is_some())
     }
 
     fn set_text_runs(
@@ -1356,17 +1246,15 @@ impl LayoutDriver for CoreLayoutDriver {
         owner: Option<exact_core::layout_seam::OwnerBlock>,
         container: Option<(i32, Option<i32>)>,
     ) {
-        let state = Rc::make_mut(self.observations.get_or_insert_with(Default::default));
-        if let Some(size) = container {
-            state.containers.insert(id, size);
-        } else {
-            state.containers.remove(&id);
-        }
-        if let Some(report) = owner {
-            state.owners.insert(id, report);
-        } else {
-            state.owners.remove(&id);
-        }
+        self.record_owner(id, owner, container)
+    }
+    fn view_regions(
+        &self,
+    ) -> Option<&BTreeMap<SlotId, exact_core::layout_seam::driver::ViewRegions>> {
+        Some(&self.observations.as_ref()?.views)
+    }
+    fn set_view_regions(&mut self, id: SlotId, generation: u32, bands: Option<[[i32; 4]; 4]>) {
+        self.record_view_regions(id, generation, bands)
     }
 
     fn set_covered(&mut self, id: SlotId, covered: bool) -> Result<(), CoreFault> {
@@ -1461,10 +1349,5 @@ impl Drop for CoreLayoutDriver {
         drop(self.detach());
     }
 }
-
-pub use modal::{
-    driver_grid_rows_buttons_without_inline, driver_grid_rows_without_inline,
-    driver_rows_buttons_without_inline, driver_rows_without_inline,
-};
 
 pub mod terminal;

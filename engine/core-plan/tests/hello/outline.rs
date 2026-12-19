@@ -30,7 +30,7 @@ fn plain_text_accepts_only_inert_selection_and_outline_literals() {
             let mac = exact_core_link::DYNAMIC.admit_appkit(&control).unwrap();
             assert_eq!(
                 mac.missing.contains_key(&format!("value.style.{key}")),
-                name != "outline-style",
+                name != "outline-style" && node.starts_with("input"),
                 "{node} {name}"
             );
             let missing = portable_refusals(&control);
@@ -148,10 +148,19 @@ fn only_the_hostless_style_snapshot_can_inspect_a_computed_outline() {
         .selection()
     };
     let selection = unstyled(links);
-    links.property_mask |= exact_core_plan::STYLE_SNAPSHOT;
+    assert_eq!(
+        missing(links.with_orientationlock(true), Portable).get(key),
+        Some(&1)
+    );
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::STYLE_SNAPSHOT);
     assert_eq!(unstyled(links), selection);
     assert!(missing(links, Portable).is_empty());
-    for host in [UIKit, AppKit, AndroidCanvas] {
+    for host in [
+        UIKit,
+        AppKit,
+        AndroidCanvas,
+        exact_core_plan::AdmissionHost::Gtk,
+    ] {
         assert_eq!(missing(links, host).get(key), Some(&1));
     }
     let mut product = links;
@@ -174,6 +183,7 @@ fn a_passive_view_needs_no_outline_presenter() {
     use exact_core_plan::AdmissionHost::{AndroidCanvas, AppKit, Portable, UIKit};
     for element in [
         r#"view outline-style="none""#,
+        r#"view role="button" aria-label="Status" outline="none""#,
         r#"column outline="none":
       text "Caption""#,
         r#"column:

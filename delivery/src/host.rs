@@ -1,7 +1,8 @@
-//! Session-scoped host delivery controller shared by Apple and Android hosts
+//! Session-scoped host delivery controller shared by native hosts
 //! (LLP 1172.014 E1, E3, E4, E5; LLP 1193 D1; P11, P12).
 #![forbid(unsafe_code)]
 
+pub use crate::boot::STABILITY_MS;
 use crate::{
     decode_hex, encode_hex, ActiveRelease, BinaryEnvelope, Blob, BlobDigest, BootId,
     BundleManifest, CrashMarker, Delivery, DeliveryBootstrap, EmbeddedBundle, Error, Generation,
@@ -156,20 +157,60 @@ impl HostSession {
     /// Opens the delivery store, resolves the active release (demoting after crash loops),
     /// and pins the active generation for verified on-demand asset reads.
     pub fn launch(config: HostConfig, prior: PriorTermination) -> Result<Self> {
+        Self::launch_inner(config, prior, None)
+    }
+
+    /// Check caller input on the pinned selection before recording a boot
+    /// attempt. Reject only caller mistakes. A broken asset or invalid app
+    /// still needs ordinary startup failure accounting.
+    pub fn launch_admitting(
+        config: HostConfig,
+        prior: PriorTermination,
+        mut accepts: impl FnMut(&Generation) -> bool,
+    ) -> Result<Self> {
+        Self::launch_inner(config, prior, Some(&mut accepts))
+    }
+
+    fn launch_inner(
+        config: HostConfig,
+        prior: PriorTermination,
+        accepts: Option<&mut dyn FnMut(&Generation) -> bool>,
+    ) -> Result<Self> {
         let embedded = EmbeddedBundle {
             directory: config.embedded_dir,
             schema: config.embedded_schema,
             assets: Arc::new(config.embedded_assets),
         };
-        let (mut store, launch) = Delivery::open_and_begin_launch_with_termination(
+        let (mut store, lock, before) = Delivery::open_locked(
             &config.store_root,
             config.envelope,
             embedded,
             config.bootstrap.into_trust_state(),
-            config.schema_version,
-            prior,
         )?;
-        let generation = store.open_generation(launch.active)?;
+        let version = config.schema_version;
+        let mut pinned = None;
+        let launch = match accepts {
+            None => store.begin_launch_locked(lock, before, version, prior)?,
+            Some(check) => {
+                let mut inspect = |candidate: Result<Generation>| {
+                    let accepted = candidate.as_ref().map_or(true, &mut *check);
+                    pinned = Some(candidate);
+                    accepted
+                };
+                let launch =
+                    store.begin_checked(lock, before, version, prior, Some(&mut inspect))?;
+                // A different process can already own the selected boot.
+                if pinned.is_none() {
+                    let selected = store.open_generation(launch.active)?;
+                    if !check(&selected) {
+                        return Err(Error::LaunchRefused);
+                    }
+                    pinned = Some(Ok(selected));
+                }
+                launch
+            }
+        };
+        let generation = pinned.unwrap_or_else(|| store.open_generation(launch.active))?;
         let marker = CrashMarkerSlot::default();
         if let Some(id) = launch.boot_id {
             marker.set(Some(store.crash_marker(id)?));
@@ -180,7 +221,7 @@ impl HostSession {
             generation: Some(generation),
             suspended: None,
             marker,
-            schema_version: config.schema_version,
+            schema_version: version,
             first_pixel_ms: None,
             healthy: false,
             live_attempt: None,
@@ -334,17 +375,25 @@ impl HostSession {
         Ok(())
     }
 
+    /// Quarantine an owned launch whose session constructor refused the plan.
+    /// A staged fallback gets its own attempt so the host can check it too.
+    pub fn reject_launch(&mut self) -> Result<ActiveRelease> {
+        self.recover("session-creation", None)
+    }
+
     /// Demotes a live replacement that cannot draw its first frame, or an
     /// unhealthy staged release inside the post-first-pixel stability window,
     /// and re-pins the recovered release so subsequent reads reflect it immediately. The launch
     /// takes the boot record's new activation epoch, so a later suspension resumes against it.
     pub fn report_unhealthy(&mut self, reason: &str, now_ms: u64) -> Result<ActiveRelease> {
-        let Some(id) = self.launch.boot_id else {
-            return match self.launch.active {
-                ActiveRelease::Embedded => Ok(ActiveRelease::Embedded),
-                ActiveRelease::Staged(_) => Err(Error::StaleBoot),
-            };
-        };
+        if self.launch.active == ActiveRelease::Embedded {
+            return Ok(ActiveRelease::Embedded);
+        }
+        self.recover(reason, Some(now_ms))
+    }
+
+    fn recover(&mut self, reason: &str, now_ms: Option<u64>) -> Result<ActiveRelease> {
+        let id = self.launch.boot_id.ok_or(Error::StaleBoot)?;
         let next = self.store.report_unhealthy_launch(
             id,
             reason,
@@ -362,6 +411,9 @@ impl HostSession {
         // reads fail instead of serving the demoted release.
         self.generation = None;
         self.generation = Some(self.store.open_generation(active)?);
+        if let Some(id) = self.launch.boot_id {
+            self.marker.set(Some(self.store.crash_marker(id)?));
+        }
         Ok(active)
     }
 
@@ -464,6 +516,32 @@ impl HostSession {
         self.store.stage_blob(id, digest, reader)
     }
 
+    /// Inspect a possible handoff without claiming its boot. Activation must
+    /// still name this exact release and revalidate it in `adopt_live`.
+    pub fn live_offer(&mut self) -> Result<Option<(ReleaseId, Generation)>> {
+        if !self.healthy || self.first_pixel_ms.is_none() {
+            return Ok(None);
+        }
+        let selected = self.store.select_launch()?;
+        let ActiveRelease::Staged(id) = selected else {
+            return Ok(None);
+        };
+        match self
+            .store
+            .live_selection(self.launch.active, selected, self.schema_version)
+        {
+            Ok(_) => {}
+            Err(Error::StaleRelease) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        let old = self.generation.as_ref().ok_or(Error::StaleRelease)?;
+        let generation = self.store.open_generation(selected)?;
+        if old.live_contract()? != generation.live_contract()? {
+            return Ok(None);
+        }
+        Ok(Some((id, generation)))
+    }
+
     /// At a serialized host boundary, prepare a replacement without side effects.
     /// Returns the retired value. Refusals preserve the running mount.
     /// Keep that value through the health window. Bind the new crash slot and
@@ -474,6 +552,18 @@ impl HostSession {
         mounted: &mut T,
         prepare: impl FnOnce(&Generation, &T) -> Result<T>,
     ) -> Result<T> {
+        self.adopt_live_pinned(expected, mounted, prepare)
+            .map(|(retired, _)| retired)
+    }
+
+    /// Retain the old file pin with the retired value. Once the selection
+    /// advances, a second open of the old release would be stale.
+    pub fn adopt_live_pinned<T>(
+        &mut self,
+        expected: ReleaseId,
+        mounted: &mut T,
+        prepare: impl FnOnce(&Generation, &T) -> Result<T>,
+    ) -> Result<(T, Generation)> {
         if self.first_pixel_ms.is_none() || !self.healthy {
             return Err(Error::BootStage);
         }
@@ -498,10 +588,13 @@ impl HostSession {
         self.marker.set(Some(marker));
         self.live_attempt = launch.boot_id;
         self.launch = launch;
-        self.generation = Some(generation);
+        let pin = self
+            .generation
+            .replace(generation)
+            .expect("checked mounted generation");
         self.first_pixel_ms = None;
         self.healthy = false;
-        Ok(std::mem::replace(mounted, replacement))
+        Ok((std::mem::replace(mounted, replacement), pin))
     }
 
     /// Phase 3 of streaming staging: promotes the fully staged release for the next launch.

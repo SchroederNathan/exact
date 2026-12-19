@@ -473,7 +473,7 @@ pub fn show<C: Canvas>(
                 due: true,
                 last: String::new(),
             };
-            worker::drive::<false>(
+            worker::drive::<false, _>(
                 mounted,
                 Default::default(),
                 Default::default(),
@@ -481,6 +481,8 @@ pub fn show<C: Canvas>(
                 row,
                 origin,
                 channels,
+                #[cfg(feature = "signed-live")]
+                None,
             )
         },
     )
@@ -544,10 +546,6 @@ impl<C: Canvas> Mounted<C> {
     }
 }
 impl<C: Canvas> Backend for Mounted<C> {
-    fn durable(&self) -> bool {
-        self.keep
-    }
-
     fn close(&mut self) -> Result<(), String> {
         self.cancel()?;
         self.save(true)
@@ -602,7 +600,7 @@ impl<C: Canvas> Backend for Mounted<C> {
             self.cancel()?;
             // Publish size and record in one revision. Taking either alone
             // would leave the HUD one frame behind a continuously changing world.
-            self.host.set_viewport(worker::dimensions(w, h)?);
+            self.host.set_viewport(worker::dimensions(w, h)?, 1.);
             return Ok(());
         }
         if matches!(action, Action::Press(_)) {

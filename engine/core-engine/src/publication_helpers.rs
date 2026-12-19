@@ -2,6 +2,28 @@
 //! (split from `publication.rs` to stay under the 1,500-line source cap).
 use super::*;
 
+// An unpainted box normally has no UIView. Give a local region reader a
+// default margin row, replaced below by any authored margin inputs.
+#[cfg(exact_native)]
+pub(super) fn mount_view_reader(
+    core: &exact_core::CoreSession,
+    slot: SlotId,
+    node: u32,
+    sides: &mut exact_scene::Sides,
+) {
+    if core
+        .layout_driver()
+        .and_then(|d| d.view_regions())
+        .and_then(|v| v.get(&slot))
+        .is_some_and(|r| r.edges != 0)
+    {
+        side(
+            sides,
+            exact_scene::ViewMargins::new(node, 0, 0, 0, 0., 0., 0., 0.),
+        );
+    }
+}
+
 impl<const SELECT: u32> Sites<SELECT> {
     pub(super) fn repeated_site(&self, declared: exact_plan::NodesId) -> Option<(Kind, Site)> {
         let read = || {
@@ -17,7 +39,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         };
         // Only declaration facts are shared. A control's live role and value
         // still select its kind each time the row is projected.
-        #[cfg(exact_host_appkit)]
+        #[cfg(any(exact_host_appkit, all(target_os = "linux", not(exact_core_no_std))))]
         if const { SELECT & exact_core_plan::WINDOWS != 0 } {
             return *self
                 .repeated
@@ -45,7 +67,20 @@ pub(super) fn header_flags<const SELECT: u32>(
     }
 }
 
-pub(super) fn editor_flags(row: &TextNode) -> u32 {
+pub(super) fn custom_radio_group<const SELECT: u32>(role: u32, row: &TextNode) -> bool {
+    SELECT & exact_core_plan::PROPERTY_WORDS != 0
+        && role == exact_scene::Role::Radiogroup as u32
+        && row.layout.is_some_and(|layout| layout.appearance & 3 == 2)
+}
+
+pub(super) fn editor_flags(kind: Kind, row: &TextNode) -> u32 {
+    #[cfg(all(exact_native, exact_date_input))]
+    if kind == Kind::Date && row.properties.flag(PropId::Editable as u16) == Some(false) {
+        return exact_scene::flag::FIELDREADONLY;
+    }
+    if kind != Kind::Field {
+        return 0;
+    }
     let mut flags = 0;
     if row
         .properties
@@ -56,7 +91,7 @@ pub(super) fn editor_flags(row: &TextNode) -> u32 {
     }
     // The low two bits hold the computed appearance, including an implied
     // none when an authored background or border resolves to transparent.
-    if cfg!(exact_host_appkit) && row.layout.is_some_and(|layout| layout.appearance & 3 == 2) {
+    if row.layout.is_some_and(|layout| layout.appearance & 3 == 2) {
         flags |= exact_scene::flag::FIELDBARE;
     }
     flags

@@ -171,10 +171,38 @@ fn core_engine_carries_authored_accessibility_state_directly() {
 }
 
 #[test]
-fn a_checked_switch_button_presents_on_uikit_and_toggles_in_place() {
+fn labelled_artwork_has_one_authored_image_role_without_an_image_node() {
     let plan = contract::compile(
-        "component App:\n  state on = false\n  action flip:\n    on = !on\n  view:\n    button \"Enabled\" role=\"switch\" aria-checked=on press=flip\n",
+        r#"component App:
+  view:
+    column role="img" aria-label="Chart":
+      text "Example"
+"#,
     )
+    .unwrap();
+    let mut s =
+        Session::boot::<true>(&plan.encode(), 1, 390., 800., 17., Box::new(Measured)).unwrap();
+    let mut held = Snapshot::default();
+    presented(&mut s, &mut held);
+    let chart = named(&held, "Chart");
+    assert_eq!(held.role(chart).unwrap().name(), "image");
+    let item = held.item(chart).unwrap();
+    assert_eq!(item.node.kind, exact_scene::Kind::Box as u32);
+    assert_eq!(item.children.len(), 1);
+    assert_eq!(held.name(item.children[0]).as_deref(), Some("Example"));
+}
+
+#[test]
+fn checked_buttons_present_on_uikit_and_toggle_in_place() {
+    for (name, role) in [("switch", Role::Switch), ("checkbox", Role::Checkbox)] {
+        check_toggle(name, role);
+    }
+}
+
+fn check_toggle(name: &str, role: Role) {
+    let plan = contract::compile(&format!(
+        "component App:\n  state on = false\n  action flip:\n    on = !on\n  view:\n    button \"Enabled\" role=\"{name}\" aria-checked=on press=flip\n",
+    ))
     .unwrap();
     let mut s =
         Session::boot::<true>(&plan.encode(), 1, 390., 800., 17., Box::new(Measured)).unwrap();
@@ -185,7 +213,7 @@ fn a_checked_switch_button_presents_on_uikit_and_toggles_in_place() {
         held.item(button).unwrap().node.kind,
         exact_scene::Kind::Pressable as u32
     );
-    assert_eq!(held.role(button), Some(Role::Switch));
+    assert_eq!(held.role(button), Some(role));
     assert_eq!(row(&held, button).0.state, 0);
     let generation = held.item(button).unwrap().node.generation;
 
@@ -193,7 +221,48 @@ fn a_checked_switch_button_presents_on_uikit_and_toggles_in_place() {
         let delta = press(&mut s, &mut held, "Enabled");
         assert_eq!(delta.header.whole, 0);
         assert_eq!(held.item(button).unwrap().node.generation, generation);
-        assert_eq!(held.role(button), Some(Role::Switch));
+        assert_eq!(held.role(button), Some(role));
         assert_eq!(row(&held, button).0.state, expected);
     }
+}
+
+#[test]
+fn radio_groups_keep_their_own_appearance_and_checked_buttons() {
+    let plan =
+        contract::compile(include_str!("../tool/tests/accessibility/radio.contract")).unwrap();
+    let mut session =
+        Session::boot::<true>(&plan.encode(), 1, 390., 800., 17., Box::new(Measured)).unwrap();
+    let mut scene = Snapshot::default();
+    presented(&mut session, &mut scene);
+    let mode = named(&scene, "Mode");
+    let custom = named(&scene, "Custom");
+    assert_eq!(row(&scene, mode).0.state, 0);
+    assert_eq!(row(&scene, custom).0.state, state::CUSTOMRADIOGROUP);
+    let a = named(&scene, "A");
+    let b = named(&scene, "B");
+    assert_eq!(scene.item(mode).unwrap().children, [a, b]);
+    for id in [mode, a, b] {
+        assert!(scene.row::<exact_scene::Paint>(id).is_none());
+        assert!(scene.row::<exact_scene::ClipRect>(id).is_none());
+    }
+    let button = |name| {
+        let node = scene.item(named(&scene, name)).unwrap().node;
+        assert_eq!(node.kind, exact_scene::Kind::Button as u32, "{name}");
+        node
+    };
+    let reverse_b = button("Reverse B");
+    assert!(button("Reverse A").x > reverse_b.x);
+    assert_ne!(reverse_b.flags & exact_scene::flag::DISABLED, 0);
+    assert_eq!(row(&scene, a).0.state, state::CHECKED);
+    press(&mut session, &mut scene, "B");
+    assert_eq!(row(&scene, a).0.state, 0);
+    assert_eq!(row(&scene, b).0.state, state::CHECKED);
+    assert_eq!(scene.name(b).as_deref(), Some("B"));
+    let label = scene.item(a).unwrap().children[0];
+    assert_eq!(scene.name(label).as_deref(), Some("Again"));
+    assert_eq!(scene.name(a).as_deref(), Some("A"));
+    let enabled = scene.item(named(&scene, "Reverse B")).unwrap().node;
+    assert_eq!(enabled.flags & exact_scene::flag::DISABLED, 0);
+    press(&mut session, &mut scene, "Toggle choices");
+    assert!(scene.item(mode).is_none());
 }

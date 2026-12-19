@@ -13,16 +13,21 @@ struct ExactContentOwnerId {
   let generation: UInt32
 }
 
-struct ExactSceneChrome { let header: UInt32 = 11 }
+struct ExactSceneChrome {
+  let header: UInt32 = 11
+  let large: UInt32 = 0
+  let scroll: UInt32 = 0
+}
 struct ExactSceneChromeItem {
   let route: UInt32 = 10
-  let flags = 4
+  var flags: UInt32 = 4
   let results: UInt32
 }
 enum Table { case chrome, chromeitem }
 final class Snapshot {
   var entries = [ExactSceneEntry()]
   var target: UInt32 = 20
+  var searchFlags: UInt32 = 4
   var generation: UInt32 = 1
   func children(_ id: UInt32) -> [UInt32] { [12] }
   func node(_ id: UInt32) -> ExactContentOwnerId? {
@@ -30,8 +35,12 @@ final class Snapshot {
   }
   func row<T>(_ id: UInt32, _ table: Table) -> T? {
     if table == .chrome { return ExactSceneChrome() as? T }
-    return ExactSceneChromeItem(results: target) as? T
+    return ExactSceneChromeItem(flags: searchFlags, results: target) as? T
   }
+}
+
+enum KeyboardHost {
+  static func firstResponder(in window: UIWindow) -> UIView? { nil }
 }
 
 enum FoldHost {
@@ -74,9 +83,10 @@ final class SessionView: UIView {
 
 final class Search: UISearchController {
   override var isActive: Bool {
-    get { true }
-    set {}
+    get { probeActive }
+    set { probeActive = newValue }
   }
+  var probeActive = true
 }
 
 typealias ExactSceneNode = ExactContentOwnerId
@@ -149,6 +159,23 @@ func checkSearchClear() {
   let bar = controller.searchBar
   let field = bar.searchTextField
   let events = bar.delegate!
+  let reference = UISearchController(searchResultsController: nil)
+  let native = reference.searchBar.searchTextField
+  func apply(_ flags: UInt32, _ keyboard: UIKeyboardType, _ correction: UITextAutocorrectionType) {
+    scene.searchFlags = 4 | flags
+    var layout = UIKeyboardType.webSearch
+    var correct = UITextAutocorrectionType.default
+    searchKeyboardDefaults(field, &layout, &correct)
+    field.keyboardType = layout
+    field.autocorrectionType = correct
+    precondition(field.keyboardType == keyboard, "search replaced the keyboard")
+    precondition(field.autocorrectionType == correction, "search replaced autocorrection")
+  }
+  apply(0, native.keyboardType, native.autocorrectionType)
+  apply(8, .webSearch, native.autocorrectionType)
+  apply(16, native.keyboardType, .default)
+  apply(24, .webSearch, .default)
+  apply(0, native.keyboardType, native.autocorrectionType)
   func enter(_ word: String) {
     field.text = word
     events.searchBar?(bar, textDidChange: word)
@@ -265,6 +292,11 @@ enum Probe {
     host.frame.size = CGSize(width: 400, height: 800)
     host.layoutEntries()
     let results = resultParent(host, 21)!
+    func checkRoute() {
+      precondition(searchScrollRoute(results) == 10, "results lost their search route")
+      precondition(searchScrollRoute(source.view) == nil, "search claimed its containing view")
+    }
+    checkRoute()
     precondition(results.superview === source.view && !results.isHidden)
     precondition(coveredSearchRoots(host)?.isEmpty == true, "compact results hid their own route")
     precondition(results.layer.zPosition >= sidebar.layer.zPosition, "sidebar covers results")
@@ -284,21 +316,78 @@ enum Probe {
     host.controllers[detail.visit] = page
     split.addChild(primary)
     split.addChild(secondary)
-    page.view.frame = CGRect(x: 0, y: 0, width: 670, height: 600)
+    secondary.loadViewIfNeeded()
+    secondary.setNavigationBarHidden(true, animated: false)
+    host.layoutEntries()
+    let pane = secondary.topViewController!
+    precondition(
+      pane.view === results && secondary.viewControllers.count == 1,
+      "results did not own the native detail stack")
+    precondition(
+      pane.navigationItem.title == "Search Results"
+        && pane.navigationItem.largeTitleDisplayMode == .always
+        && secondary.navigationBar.prefersLargeTitles && !secondary.isNavigationBarHidden,
+      "missing native results title")
+    precondition(!secondary.view.accessibilityElementsHidden, "result ancestor hidden")
+    for width: CGFloat in [670, 410] {
+      secondary.view.frame = CGRect(x: 0, y: 0, width: width, height: 600)
+      secondary.view.layoutIfNeeded()
+      precondition(results.bounds.width == width, "results missed a native column resize")
+    }
+    precondition(coveredSearchRoots(host) == [40], "covered detail returned under results")
+    checkRoute()
+    let destination = UIViewController()
+    let pushed = ExactSceneEntry(node: 50, visit: 3, column: 1)
+    scene.entries.append(pushed)
+    host.controllers[pushed.visit] = destination
+    let projected = searchDetailStack(secondary, [page, destination])
+    precondition(
+      projected == [pane, destination] && searchDetailBase(pane) == detail.visit
+        && searchDetailRoot(secondary) === pane,
+      "Back lost its native search destination")
+    secondary.setViewControllers(projected!, animated: false)
+    host.layoutEntries()
+    precondition(coveredSearchRoots(host) == [21], "a pushed destination exposed the results")
+    precondition(searchDetailRoot(secondary) === pane, "a push lost the large-title root")
+    let popped = secondary.popViewController(animated: false)
+    scene.entries.removeLast()
     host.layoutEntries()
     precondition(
-      results.superview === page.view && results.frame == page.view.bounds,
-      "results kept the proposed sidebar width")
-    precondition(!secondary.view.accessibilityElementsHidden, "result ancestor hidden")
-    precondition(coveredSearchRoots(host) == [40], "covered detail returned under results")
-    page.view.frame.size.width = 410
-    precondition(results.frame == page.view.bounds, "results missed a native column resize")
+      popped === destination && secondary.topViewController === pane
+        && coveredSearchRoots(host) == [40], "Back restored the covered detail")
+    search.isActive = false
+    host.layoutEntries()
+    precondition(
+      secondary.viewControllers == [page] && secondary.isNavigationBarHidden
+        && !secondary.navigationBar.prefersLargeTitles && page.navigationItem.title == nil,
+      "dismissal changed the covered page")
+    precondition(
+      pane.parent == nil && coveredSearchRoots(host) == [21], "dismissed results were remounted")
+    search.isActive = true
+    host.layoutEntries()
+    precondition(secondary.topViewController === pane, "search replaced the result controller")
     primary.removeFromParent()
     host.layoutEntries()
     precondition(
       results.superview === host && results.frame.minX == 320,
       "separate columns lost their projected bounds")
     precondition(resultParent(host, 21) === results, "column change replaced results")
+    checkRoute()
+    search.isActive = false
+    host.layoutEntries()
+    scene.entries.removeLast()
+    let empty = UIViewController()
+    secondary.setViewControllers([empty], animated: false)
+    split.addChild(primary)
+    search.isActive = true
+    host.layoutEntries()
+    precondition(
+      searchDetailStack(secondary, [destination]) == [pane, destination]
+        && searchDetailStack(secondary, []) == [pane] && searchDetailBase(pane) == 0,
+      "an empty detail became a Back step")
+    search.isActive = false
+    host.layoutEntries()
+    precondition(secondary.viewControllers == [empty], "dismissal replaced the blank detail")
     print("Search replacement passed")
   }
 }

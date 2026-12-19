@@ -100,22 +100,32 @@ where
 
     /// Only actions that read geometry need the current root-relative frames.
     pub(super) fn sync_geometry_frames(&mut self) {
+        if let Some(session) = &mut self.session {
+            Self::refresh_frames(session, &mut self.view, &self.inspect, &self.admitted);
+        }
+    }
+
+    pub(super) fn refresh_frames(
+        session: &mut Session<DATA, SELECT>,
+        view: &mut PublicationState<SELECT>,
+        _inspect: &InspectionState,
+        admitted: &Admitted<DATA, SELECT>,
+    ) {
         use exact_core::scene_delta::StringProperty;
-        let Some(session) = &self.session else {
-            return;
-        };
-        if !session.needs_geometry(self.admitted.used()) {
+        use std::collections::BTreeMap;
+        let epoch = session.core().scene_base().head;
+        if !session.needs_geometry(admitted.used()) {
             return;
         }
         // A hostless session can run actions without ever taking a revision.
-        // Read the same settled boxes as a layout assertion in that case.
         #[cfg(all(feature = "development", not(exact_core_product)))]
         let walked;
-        let tables = match &self.view.last {
-            Some(view) => &view.tables,
+        let tables = match &view.last {
+            Some(_) if view.frame_epoch == Some(epoch) => return,
+            Some(last) => &last.tables,
             #[cfg(all(feature = "development", not(exact_core_product)))]
-            None if self.inspect.dev.is_some() => {
-                let Ok(Some(current)) = self.walk() else {
+            None if _inspect.dev.is_some() => {
+                let Ok(current) = Self::walked(session, view, _inspect.dev.as_deref()) else {
                     return;
                 };
                 walked = current;
@@ -123,46 +133,91 @@ where
             }
             None => return,
         };
-        let session = self.session.as_mut().expect("open session");
         let reader = session.reader();
-        let mut content_origins = std::collections::BTreeMap::new();
-        let mut frames = std::collections::BTreeMap::new();
-        for item in &tables.items {
-            let n = &item.node;
-            if let Some(row) = reader.resolve(n.node).and_then(|id| reader.get(id)) {
-                let parent = row.layout.and_then(|l| l.parent);
-                let (px, py) = parent
-                    .and_then(|p| content_origins.get(&p).copied())
-                    .unwrap_or_default();
-                let (x, y) = (px + n.x as f64, py + n.y as f64);
-                // The port stays in place. Only its children travel with the document.
-                let mut content = (x, y);
-                if n.flags & exact_scene::flag::SCROLLS != 0 {
-                    if let Some((top, _)) = session.observed_window_position(row.id) {
-                        content.1 -= top;
-                    } else {
-                        let offset = self.view.numbers.scroll_offset(row.id);
-                        if offset != 0.
-                            && session
-                                .core()
-                                .computed_style(row.id)
-                                .is_some_and(|style| Self::horizontal_scroll(&style))
-                        {
-                            content.0 -= offset;
-                        } else {
-                            content.1 -= offset;
-                        }
-                    }
-                }
-                content_origins.insert(row.id, content);
-                if let Ok(Some(id)) = row.properties.owned(StringProperty::Id) {
-                    if !id.is_empty() {
-                        frames.insert(id, [x, y, n.width as f64, n.height as f64]);
-                    }
+        let mut origins = BTreeMap::new();
+        let mut layout = BTreeMap::new();
+        let mut transformed = BTreeMap::new();
+        let mut placements = BTreeMap::<_, Placement>::new();
+        for node in tables.items.iter().map(|item| &item.node) {
+            let Some(row) = reader.resolve(node.node).and_then(|id| reader.get(id)) else {
+                continue;
+            };
+            let parent = row.layout.and_then(|l| l.parent);
+            let (px, py): (f64, f64) = parent
+                .and_then(|p| origins.get(&p).copied())
+                .unwrap_or_default();
+            let [dx, dy, width, height] = [node.x, node.y, node.width, node.height].map(f64::from);
+            let (x, y) = (px + dx, py + dy);
+            let mut placement = parent.and_then(|p| placements.get(&p).copied());
+            if let Some(map) = &mut placement {
+                map.shift(dx, dy);
+            }
+            #[cfg(exact_native)]
+            if let Some((transform, _)) = tables.sides.transforms.get(&u64::from(node.node)) {
+                // A row can carry just the transition policy.
+                if transform.scale != 1.
+                    || transform.angle != 0.
+                    || [
+                        transform.tx,
+                        transform.ty,
+                        transform.tx_pct,
+                        transform.ty_pct,
+                    ] != [0.; 4]
+                {
+                    placement
+                        .get_or_insert_with(|| Placement::at(x, y))
+                        .transform(transform, width, height);
                 }
             }
+            if let Ok(Some(id)) = row.properties.owned(StringProperty::Id) {
+                if !id.is_empty() {
+                    let rect = [x, y, width, height];
+                    match placement.map(|map| map.frame(width, height)) {
+                        Some(bounds) if bounds != rect => {
+                            transformed.insert(id.clone(), bounds);
+                        }
+                        _ => {
+                            transformed.remove(&id);
+                        }
+                    }
+                    layout.insert(id, rect);
+                }
+            }
+            // Only descendants travel with the document, in the port's own axes.
+            let [across, down] = if node.flags & exact_scene::flag::SCROLLS != 0 {
+                Self::travel(session, &view.numbers, row.id)
+            } else {
+                [0.; 2]
+            };
+            origins.insert(row.id, (x - across, y - down));
+            if let Some(mut map) = placement {
+                map.shift(-across, -down);
+                placements.insert(row.id, map);
+            }
         }
-        session.set_geometry_frames(frames);
+        session.set_action_frames(layout, transformed);
+        view.frame_epoch = view.last.as_ref().map(|_| epoch);
+    }
+
+    /// How far a scroller's content has travelled across and down.
+    pub(crate) fn travel(
+        session: &Session<DATA, SELECT>,
+        numbers: &exact_core::scene_names::NodeNumbers,
+        id: exact_core::SlotId,
+    ) -> [f64; 2] {
+        if let Some((top, _)) = session.observed_window_position(id) {
+            return [0., top];
+        }
+        let offset = numbers.scroll_offset(id);
+        let horizontal = offset != 0.
+            && session
+                .core()
+                .computed_style(id)
+                .is_some_and(|style| style.horizontal_scroll());
+        match horizontal {
+            true => [offset, 0.],
+            false => [0., offset],
+        }
     }
 
     /// Enable account mode on the open session and return its 32-hex-digit header seal.
@@ -206,8 +261,8 @@ where
                 &self.view.covered,
             );
         }
-        let webpage_origin = self.window.webpage_origin.clone();
-        let (did_reset, opened) = Self::collect_window_commit(session, webpage_origin.as_deref());
+        let (did_reset, opened) =
+            Self::collect_window_commit(session, &mut self.view, &self.window);
         self.view.status.changed(routed);
         self.apply_window_commit(routed, did_reset, opened);
         Ok(())
@@ -235,6 +290,19 @@ where
             .map_or_else(Vec::new, Session::failed_resources)
     }
 
+    /// The committed failure of a named send, including a reply that failed to decode.
+    pub fn failed_send(&self, name: &str) -> Option<String> {
+        let (_, Value::Option(Some(failure))) = self.session.as_ref()?.mutation_snapshot(name)?
+        else {
+            return None;
+        };
+        let message = match failure.as_ref() {
+            Value::Record(fields) => fields.get(1).and_then(Value::as_str),
+            _ => None,
+        };
+        Some(message.unwrap_or("failed").to_owned())
+    }
+
     /// Append a line to the open session's journal buffer.
     pub fn push_log(&mut self, line: String) {
         if let Some(session) = self.session.as_mut() {
@@ -257,7 +325,6 @@ where
             return Verdict::Ended;
         };
         let index = self.log.forgotten + self.log.turns.len() as u64;
-        let webpage_origin = self.window.webpage_origin.clone();
         match session.write_slots(writes, journal_lines) {
             Ok(changed) => {
                 let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
@@ -272,7 +339,7 @@ where
                     );
                 }
                 let (did_reset, opened) =
-                    Self::collect_window_commit(session, webpage_origin.as_deref());
+                    Self::collect_window_commit(session, &mut self.view, &self.window);
                 self.view.status.changed(routed);
                 let recorded: Vec<Write> = changed
                     .into_iter()
@@ -409,73 +476,45 @@ where
         }
     }
 
-    /// Return all currently mounted scrollable (`List` or `ScrollView`) host node IDs in preorder.
-    pub fn scrollable(&self) -> Vec<u32> {
-        let Some(session) = self.session.as_ref() else {
-            return Vec::new();
-        };
-        let core = session.core();
-        let reader = session.reader();
-        let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
-        let mut out = Vec::new();
-        while let Some(slot) = stack.pop() {
-            let is_scroll = self
-                .view
-                .sites
-                .site(core, slot)
-                .filter(|(_, s)| s.declaration != exact_core_plan::lists::VIEW)
-                .is_some_and(|(_, s)| {
-                    let kind = self.plan.node(exact_plan::NodesId(s.declaration)).node_type;
-                    kind == exact_core_plan::vocab::NodeType::List as u8
-                        || kind == exact_core_plan::vocab::NodeType::ScrollView as u8
-                });
-            if is_scroll {
-                if let Some(host_id) = reader.number(slot) {
-                    out.push(host_id);
-                }
-            }
-            let order = reader.child_order(slot);
-            for i in (0..order.len()).rev() {
-                if let Some(child) = order.get(i) {
-                    stack.push(child);
-                }
-            }
-        }
-        out
+    pub(super) fn mounted_slots<'a>(
+        &self,
+        reader: &'a exact_core::scene_delta::ReaderProjection,
+    ) -> impl Iterator<Item = exact_core::SlotId> + 'a {
+        let mut stack: Vec<_> = self.view.sites.roots.iter().rev().copied().collect();
+        std::iter::from_fn(move || {
+            let slot = stack.pop()?;
+            let children = reader.child_order(slot);
+            stack.extend((0..children.len()).rev().filter_map(|i| children.get(i)));
+            Some(slot)
+        })
     }
 
-    /// Return all currently mounted image (`NodeType::Image`) host node IDs in preorder.
-    pub fn image_nodes(&self) -> Vec<u32> {
+    fn mounted_nodes(&self, kinds: &[u8]) -> Vec<u32> {
         let Some(session) = self.session.as_ref() else {
             return Vec::new();
         };
-        let core = session.core();
         let reader = session.reader();
-        let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
-        let mut out = Vec::new();
-        while let Some(slot) = stack.pop() {
-            let is_image = self
-                .view
-                .sites
-                .site(core, slot)
-                .filter(|(_, s)| s.declaration != exact_core_plan::lists::VIEW)
-                .is_some_and(|(_, s)| {
-                    self.plan.node(exact_plan::NodesId(s.declaration)).node_type
-                        == exact_core_plan::vocab::NodeType::Image as u8
-                });
-            if is_image {
-                if let Some(host_id) = reader.number(slot) {
-                    out.push(host_id);
+        self.mounted_slots(&reader)
+            .filter_map(|slot| {
+                let (_, site) = self.view.sites.site(session.core(), slot)?;
+                if kinds.contains(&site.node_type) {
+                    reader.number(slot)
+                } else {
+                    None
                 }
-            }
-            let order = reader.child_order(slot);
-            for i in (0..order.len()).rev() {
-                if let Some(child) = order.get(i) {
-                    stack.push(child);
-                }
-            }
-        }
-        out
+            })
+            .collect()
+    }
+
+    /// Return mounted lists and scroll views in display order.
+    pub fn scrollable(&self) -> Vec<u32> {
+        use exact_core_plan::vocab::NodeType;
+        self.mounted_nodes(&[NodeType::List as u8, NodeType::ScrollView as u8])
+    }
+
+    /// Return mounted images in display order.
+    pub fn image_nodes(&self) -> Vec<u32> {
+        self.mounted_nodes(&[exact_core_plan::vocab::NodeType::Image as u8])
     }
 
     /// Replay a journaled event (preserving admitted observation generation mapping when active).
@@ -715,6 +754,77 @@ where
         for event in events {
             let _ = self.enqueue(event, false, false);
         }
+    }
+}
+
+/// Keep the local axes until the reader asks for a bounding box. Taking
+/// bounds at each ancestor would inflate a child under opposite rotations.
+#[derive(Clone, Copy)]
+struct Placement {
+    origin: [f64; 2],
+    axes: [f64; 4],
+}
+
+impl Placement {
+    #[cfg(exact_native)]
+    fn at(x: f64, y: f64) -> Self {
+        Self {
+            origin: [x, y],
+            axes: [1., 0., 0., 1.],
+        }
+    }
+
+    fn vector(&self, x: f64, y: f64) -> [f64; 2] {
+        let [a, b, c, d] = self.axes;
+        [a * x + c * y, b * x + d * y]
+    }
+
+    fn shift(&mut self, x: f64, y: f64) {
+        let [dx, dy] = self.vector(x, y);
+        self.origin[0] += dx;
+        self.origin[1] += dy;
+    }
+
+    #[cfg(exact_native)]
+    fn transform(&mut self, row: &exact_scene::Transform, width: f64, height: f64) {
+        let tx = f64::from(row.tx) + f64::from(row.tx_pct) * 0.01 * width;
+        let ty = f64::from(row.ty) + f64::from(row.ty_pct) * 0.01 * height;
+        let [dx, dy] = self.vector(tx, ty);
+        self.origin[0] += dx;
+        self.origin[1] += dy;
+        if row.angle == 0. && row.scale == 1. {
+            return;
+        }
+        // The published translation already includes any noncentral scale pivot.
+        let half = self.vector(width / 2., height / 2.);
+        let scale = f64::from(row.scale);
+        if row.angle != 0. {
+            // Project the axis rotation onto the layer plane.
+            let axis = [row.axis_x, row.axis_y, row.axis_z].map(f64::from);
+            let length = axis.iter().map(|n| n * n).sum::<f64>().sqrt();
+            let [x, y, z] = axis.map(|n| n / length);
+            let (sin, cos) = (f64::from(row.angle) % 360.).to_radians().sin_cos();
+            let k = 1. - cos;
+            let [a, b] = self.vector(cos + k * x * x, k * x * y + sin * z);
+            let [c, d] = self.vector(k * x * y - sin * z, cos + k * y * y);
+            self.axes = [a, b, c, d];
+        }
+        self.axes = self.axes.map(|n| scale * n);
+        let next = self.vector(width / 2., height / 2.);
+        self.origin[0] += half[0] - next[0];
+        self.origin[1] += half[1] - next[1];
+    }
+
+    fn frame(&self, width: f64, height: f64) -> [f64; 4] {
+        let [a, b, c, d] = self.axes;
+        let (ax, ay) = (a * width, b * width);
+        let (bx, by) = (c * height, d * height);
+        [
+            self.origin[0] + ax.min(0.) + bx.min(0.),
+            self.origin[1] + ay.min(0.) + by.min(0.),
+            ax.abs() + bx.abs(),
+            ay.abs() + by.abs(),
+        ]
     }
 }
 

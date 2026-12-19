@@ -2,6 +2,42 @@ use exact_core::layout_seam::Constraints;
 use exact_core_plan::StyleColumn;
 
 #[test]
+fn only_uikit_admits_unconditional_length_aliases_to_one_base_name() {
+    use exact_core_plan::AdmissionHost::{AndroidCanvas, AppKit, Gtk, UIKit};
+    let links = exact_core_link::dynamic(StyleColumn::Web);
+    let sample =
+        contract::compile("component App:\n  view:\n    view padding-left=\"4px\"\n").unwrap();
+    let slot = sample.strings.iter().position(|s| s == "4px").unwrap();
+    let plan = |value: &str, kind, role: &str, axis, slices: &[&str]| {
+        let mut p = sample.clone();
+        p.strings.set(slot, "card.inset");
+        let mut builder = exact_plan::builder::PlanBuilder::from_plan(p);
+        if axis {
+            builder.axis("mode", &["compact", "wide"]);
+        }
+        builder.theme_token("card.inset", role, value, kind, slices);
+        builder.finish().unwrap()
+    };
+    let missing = |host, p: &exact_plan::Plan| links.admit_on(host, p, |_, _| {}).unwrap().missing;
+    for bad in [
+        plan("calc(space.xs * 2)", 1, "", false, &[]),
+        plan("space.huge", 1, "", false, &[]),
+        plan("space.xs", 2, "", false, &[]),
+        plan("space.xs", 1, "AccentColor", false, &[]),
+        plan("space.xs", 1, "", true, &[]),
+        plan("space.xs", 1, "", false, &["space.xs", "space.md"]),
+    ] {
+        assert_eq!(missing(UIKit, &bad).get("theme.contextual"), Some(&1));
+    }
+    let alias = plan("space.xs", 1, "", false, &[]);
+    for host in [AppKit, AndroidCanvas, Gtk] {
+        assert_eq!(missing(host, &alias).get("theme.contextual"), Some(&1));
+    }
+    let gaps = missing(UIKit, &alias);
+    assert!(gaps.is_empty(), "{gaps:?}");
+}
+
+#[test]
 fn fractional_percent_literals_stay_exact_in_closed_choices() {
     use exact_kernel_style::StyleId;
     use exact_plan::{BindingKind, Value};
@@ -350,4 +386,335 @@ fn root_paint_subscriptions_follow_a_design_replacement() {
         let paint = s.style_reader().paint(0, &row, [80., 60.]).unwrap();
         assert_eq!(paint.corners, [[radius; 2]; 4]);
     }
+}
+
+#[test]
+fn closed_rem_box_bindings_emit_body_readers_and_track_root_font_changes() {
+    use exact_core::style_ir::{BodyFont, StyleValue};
+    use exact_plan::ActionsId;
+
+    let source = r#"component App:
+  state open = true
+  action toggle:
+    open = !open
+  view:
+    column font-size=12 gap=(open ? "0.25rem" : "0.5rem") testId="stack":
+      view position="relative" height=(open ? "2.5rem" : "1.75rem") padding-left=(open ? "0.75rem" : "0px") margin-top=(open ? "-0.25rem" : "0px") min-width=(open ? "10rem" : "4rem") top=(open ? "-0.5rem" : "0px") testId="box"
+      button "Toggle" press=toggle
+"#;
+    let plan = contract::compile(source).unwrap();
+    let admission = exact_core_link::admit(&plan).unwrap();
+    assert!(admission.missing.is_empty(), "{:?}", admission.missing);
+
+    for links in [
+        exact_core_link::emit(&plan).unwrap(),
+        exact_core_link::emit_appkit(&plan, false, false, false, false).unwrap(),
+        exact_core_link::emit_uikit(&plan, false, false, false, false).unwrap(),
+    ] {
+        assert!(
+            links.contains("exact_core::style_ir::named::BODY_READERS"),
+            "{links}"
+        );
+        for n in [2.5f32, 1.75, 0.75, -0.25, 0.25, 0.5, 10.0, 4.0, -0.5] {
+            let expected = format!("Set(Rem({}))", n.to_bits());
+            assert!(links.contains(&expected), "missing {expected} in:\n{links}");
+        }
+    }
+
+    let plain_px = contract::compile(
+        r#"component App:
+  state open = true
+  action toggle:
+    open = !open
+  view:
+    column font-size=12:
+      view height=(open ? "20px" : "10px")
+      button "Toggle" press=toggle
+"#,
+    )
+    .unwrap();
+    let plain_links = exact_core_link::emit(&plain_px).unwrap();
+    assert!(!plain_links.contains("BODY_READERS"), "{plain_links}");
+    assert!(!plain_links.contains("Set(Rem("), "{plain_links}");
+
+    let hello = contract::compile(include_str!("../../../../apps/hello/app.contract")).unwrap();
+    let hello_links = exact_core_link::emit(&hello).unwrap();
+    assert!(!hello_links.contains("BODY_READERS"), "{hello_links}");
+    assert!(!hello_links.contains("Set(Rem("), "{hello_links}");
+
+    let space = Constraints::new(400 * 64, 600 * 64);
+    let points = |v: f32| StyleValue::Points(v.to_bits());
+    for column in [StyleColumn::Web, StyleColumn::Ios, StyleColumn::Mac] {
+        let mut session = exact_core_link::boot(&plan, 1, space, column).unwrap();
+        let root = session.reader().node_at(0).unwrap().id;
+        let stack = session.target("stack").unwrap();
+        let boxed = session.target("box").unwrap();
+
+        for body_pts in [16.0f32, 24.0] {
+            if body_pts != 16.0 {
+                session
+                    .resize_session(&[root], space, BodyFont::from_points(body_pts).unwrap())
+                    .unwrap();
+            }
+            let stack_style = session.core().computed_style(stack).unwrap();
+            assert_eq!(stack_style.gap, [points(body_pts * 0.25); 2], "{column:?}");
+            let box_style = session.core().computed_style(boxed).unwrap();
+            assert_eq!(box_style.height, points(body_pts * 2.5), "{column:?}");
+            assert_eq!(box_style.padding[3], points(body_pts * 0.75), "{column:?}");
+            assert_eq!(box_style.margin[0], points(body_pts * -0.25), "{column:?}");
+            assert_eq!(
+                box_style.limits[0][0],
+                points(body_pts * 10.0),
+                "{column:?}"
+            );
+            assert_eq!(box_style.insets[0], points(body_pts * -0.5), "{column:?}");
+        }
+
+        session.action(ActionsId(0), &[]).unwrap();
+        let body_pts = 20.0f32;
+        session
+            .resize_session(&[root], space, BodyFont::from_points(body_pts).unwrap())
+            .unwrap();
+        let stack_style = session.core().computed_style(stack).unwrap();
+        assert_eq!(stack_style.gap, [points(body_pts * 0.5); 2], "{column:?}");
+        let box_style = session.core().computed_style(boxed).unwrap();
+        assert_eq!(box_style.height, points(body_pts * 1.75), "{column:?}");
+        assert_eq!(box_style.padding[3], StyleValue::Length(0), "{column:?}");
+        assert_eq!(box_style.margin[0], StyleValue::Length(0), "{column:?}");
+        assert_eq!(box_style.limits[0][0], points(body_pts * 4.0), "{column:?}");
+        assert_eq!(box_style.insets[0], StyleValue::Length(0), "{column:?}");
+    }
+}
+
+#[test]
+fn negative_and_unsupported_rem_box_bindings_fail_closed() {
+    use exact_core_plan::{Declaration, StyleValue};
+    use exact_kernel_style::StyleId;
+    use exact_plan::{BindingKind, Value};
+
+    // Border widths do not accept StyleValue::Rem in StylePropId::accepts.
+    let border_rem = contract::compile(
+        r#"component App:
+  state thick = false
+  view:
+    view border-top-style="solid" border-top-width=(thick ? "0.25rem" : "1px")
+"#,
+    )
+    .unwrap();
+    let missing = exact_core_link::admit(&border_rem).unwrap().missing;
+    assert_eq!(
+        missing.get("style-binding.computed"),
+        Some(&1),
+        "{missing:?}"
+    );
+    assert!(exact_core_link::emit(&border_rem).is_err());
+
+    // Negative rem lengths on unsigned box properties are rejected by Contract lowering,
+    // fail closed in open parsing, never lower as Set(Rem(_)), and are refused in
+    // wire-level regional closed choices.
+    for (prop_name, style_id, apple_host) in [
+        ("height", StyleId::Height, false),
+        ("padding-left", StyleId::PaddingLeft, false),
+        ("min-width", StyleId::MinWidth, false),
+        ("row-gap", StyleId::RowGap, false),
+        ("scroll-padding-top", StyleId::ScrollPaddingTop, true),
+    ] {
+        let neg_source = format!(
+            r#"component App:
+  state show = true
+  state open = false
+  view:
+    column:
+      if show:
+        view {prop_name}=(open ? "-1rem" : "1rem")
+"#
+        );
+        assert!(contract::compile(&neg_source).is_err(), "{prop_name}");
+
+        let mut regional = contract::compile(&neg_source.replace("\"-1rem\"", "\"2rem\"")).unwrap();
+        let binding = regional
+            .bindings
+            .iter()
+            .find(|b| b.kind == BindingKind::Style && b.id == style_id as u16)
+            .unwrap();
+        assert!(
+            matches!(
+                exact_core_link::parse_style(&regional, &binding, &Value::str("-1rem")),
+                Some(Declaration::Invalid(_)) | None
+            ),
+            "{prop_name}"
+        );
+        assert_eq!(
+            exact_core_plan::parse_scalar_open(&regional, &binding, &Value::str("-1rem")),
+            None,
+            "{prop_name}"
+        );
+        assert_eq!(
+            exact_core_link::parse_style(&regional, &binding, &Value::str("1rem")),
+            Some(Declaration::Set(StyleValue::Rem(1.0f32.to_bits()))),
+            "{prop_name}"
+        );
+        assert_eq!(
+            exact_core_plan::parse_scalar_open(&regional, &binding, &Value::str("1rem")),
+            Some(Declaration::Set(StyleValue::Rem(1.0f32.to_bits()))),
+            "{prop_name}"
+        );
+        let admit_plan = |plan: &exact_plan::Plan| {
+            if apple_host {
+                exact_core_link::DYNAMIC.admit_appkit(plan).unwrap()
+            } else {
+                exact_core_link::admit(plan).unwrap()
+            }
+        };
+        assert!(
+            admit_plan(&regional).missing.is_empty(),
+            "{prop_name}: {:?}",
+            admit_plan(&regional).missing
+        );
+        let idx = regional.strings.iter().position(|s| s == "2rem").unwrap();
+        regional.strings.set(idx, "-1rem");
+        let missing = admit_plan(&regional).missing;
+        assert_eq!(
+            missing.get("style-binding.computed"),
+            Some(&1),
+            "{prop_name}: {missing:?}"
+        );
+    }
+
+    // Signed box properties admit negative rem lengths consistently in both parsers.
+    for (prop_name, style_id, apple_host) in [
+        ("margin-top", StyleId::MarginTop, false),
+        ("top", StyleId::Top, false),
+        ("scroll-margin-top", StyleId::ScrollMarginTop, true),
+    ] {
+        let signed = contract::compile(&format!(
+            r#"component App:
+  state open = false
+  view:
+    view position="relative" {prop_name}=(open ? "-0.25rem" : "0px")
+"#
+        ))
+        .unwrap();
+        let binding = signed
+            .bindings
+            .iter()
+            .find(|b| b.kind == BindingKind::Style && b.id == style_id as u16)
+            .unwrap();
+        let expected = Some(Declaration::Set(StyleValue::Rem((-0.25f32).to_bits())));
+        assert_eq!(
+            exact_core_link::parse_style(&signed, &binding, &Value::str("-0.25rem")),
+            expected,
+            "{prop_name}"
+        );
+        assert_eq!(
+            exact_core_plan::parse_scalar_open(&signed, &binding, &Value::str("-0.25rem")),
+            expected,
+            "{prop_name}"
+        );
+        let missing = if apple_host {
+            exact_core_link::DYNAMIC
+                .admit_appkit(&signed)
+                .unwrap()
+                .missing
+        } else {
+            exact_core_link::admit(&signed).unwrap().missing
+        };
+        assert!(missing.is_empty(), "{prop_name}: {missing:?}");
+    }
+}
+
+#[test]
+fn grouped_button_with_bound_disabled_links_both_ink_choices_on_ios() {
+    for disabled in [
+        "busy",
+        r#"draft.trim() == """#,
+        "draft.trim().isEmpty()",
+        "draft.trim().length == 0",
+    ] {
+        let source = format!(
+            r#"component App
+  state busy = true
+  state draft = ""
+  action toggle
+    busy = !busy
+  view
+    list listStyle="inset-grouped" flex=1
+      section
+        button "Continue" press=toggle disabled=({disabled})
+        button press=toggle disabled=({disabled})
+          image "symbol:sf/star"
+          text "Star"
+        button "Delete" press=toggle destructive=true disabled=({disabled})
+        button "Toggle" press=toggle
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        exact_core_link::admit_ios(&plan, false).unwrap();
+        let links = exact_core_link::emit_uikit(&plan, false, true, true, true).unwrap();
+        assert!(!links.contains("parse_scalar_open"), "{disabled}");
+    }
+}
+
+#[test]
+fn a_class_choice_restores_the_separator_hairline() {
+    let plan = contract::compile(
+        r#"style Wide
+  border-width=2
+style Plain
+  opacity=1
+component App
+  state wide = false
+  action toggle
+    wide = !wide
+  view
+    hr class=(wide ? Wide : Plain)
+"#,
+    )
+    .unwrap();
+    let mut session = exact_core_link::boot(
+        plan.clone(),
+        1,
+        Constraints::new(320 * 64, 640 * 64),
+        StyleColumn::Ios,
+    )
+    .unwrap();
+    for width in [1., 2., 1.] {
+        let id = session.reader().node_at(0).unwrap().id;
+        let border = session.core().computed_style(id).unwrap().painted_border();
+        assert_eq!(border[0], width);
+        session.action(exact_plan::ActionsId(0), &[]).unwrap();
+    }
+    assert!(exact_core_link::emit(&plan).unwrap().contains("Hairline"));
+}
+
+#[test]
+fn switching_to_scale_clears_the_rotation() {
+    use exact_core_plan::paint::Rotation;
+    let plan = contract::compile(
+        r#"component App
+  state turned = true
+  action toggle
+    turned = !turned
+  view
+    view transform=(turned ? "rotate(90deg)" : "scale(0.8)")
+"#,
+    )
+    .unwrap();
+    let mut links = exact_core_link::dynamic(StyleColumn::Ios);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    let mut session =
+        exact_core_plan::boot_selected(&plan, 1, Default::default(), "/", 0., links).unwrap();
+    for turned in [true, false, true] {
+        let row = session.reader().node_at(0).unwrap();
+        let paint = session.style_reader().paint(0, &row, [40., 20.]).unwrap();
+        let rotation = paint.rotation.unwrap();
+        if turned {
+            assert_eq!(rotation.transform(), ([0., 0., 1.], 90.));
+        } else {
+            assert!(matches!(rotation, Rotation::Clear));
+        }
+        session.action(exact_plan::ActionsId(0), &[]).unwrap();
+    }
+    let product = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+    assert!(product.contains("PaintOp::clear_rotation()"));
 }

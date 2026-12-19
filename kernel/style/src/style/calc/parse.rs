@@ -2,8 +2,8 @@
 //! (CSS Values 4 §10.8–§10.10). `cssparser` handles CSS tokenization; numeric
 //! values are read from the source as `f64` because its tokens store `f32`.
 //!
-//! Unsupported: `em`/`rem` (font resolution happens after commit) and unit
-//! algebra beyond multiplying or dividing a length by a number.
+//! These calculations exclude `em`. Products and quotients can scale
+//! a length by a number.
 
 use super::super::env::{self, EnvRefusal};
 use super::super::{Dimension, ViewportUnit};
@@ -142,12 +142,25 @@ pub fn parse(text: &str) -> Result<Option<Dimension>, Refused> {
 }
 
 pub(crate) fn font_length(text: &str, id: crate::StyleId) -> Option<super::Comparison> {
+    font_tree(text, id, None).map(super::Comparison::intern)
+}
+
+/// Parse a font size around one interpolated CSS number. Only a complete
+/// pixel token at the join can supply the input. Keep it live through folding.
+pub fn font_size_template(prefix: &str, suffix: &str) -> Option<Node> {
+    let text = format!("{prefix}0{suffix}");
+    let tree = font_tree(&text, crate::StyleId::FontSize, Some(prefix.len()))?;
+    tree.any(&|n| matches!(n, Node::Env(EnvTerm::InputPx)))
+        .then_some(tree)
+}
+
+fn font_tree(text: &str, id: crate::StyleId, input: Option<usize>) -> Option<Node> {
     if !top_function(text).is_some_and(|name| FUNCTIONS.contains(&name.as_str())) {
         return None;
     }
-    let tree = calculation(text, true, Mode::Font).ok()?;
+    let tree = calculation(text, true, Mode::Font(input)).ok()?;
     tree.font_operands(id)
-        .then(|| super::Comparison::intern(super::simplify::simplify(tree)))
+        .then(|| super::simplify::simplify(tree))
 }
 
 /// Grid's length-percentage calculations use the same grammar and limits,
@@ -176,7 +189,7 @@ pub(super) fn tree(text: &str) -> Option<Node> {
 enum Mode {
     Length,
     Grid,
-    Font,
+    Font(Option<usize>),
     Owner,
     WithoutKeyboard,
 }
@@ -357,7 +370,7 @@ impl Calc {
         {
             return why(p, "grid calculations take only px, rem and %");
         }
-        if self.mode == Mode::Font
+        if matches!(self.mode, Mode::Font(_))
             && matches!(&token, Token::Dimension { unit, .. }
             if unit.eq_ignore_ascii_case("ch") || unit.eq_ignore_ascii_case("lh"))
         {
@@ -403,6 +416,11 @@ impl Calc {
             }
             Token::Dimension { unit, .. } => {
                 self.count(p)?;
+                if self.mode == Mode::Font(Some(start.byte_index()))
+                    && text.eq_ignore_ascii_case("0px")
+                {
+                    return Ok((Node::Env(EnvTerm::InputPx), Ty::Length));
+                }
                 let n = number_of(text);
                 let lower = unit.to_ascii_lowercase();
                 let px_per = match lower.as_str() {
@@ -523,8 +541,26 @@ impl Calc {
     /// wins over the fallback. The plain kernel has no keyboard obstruction.
     fn var<'i>(&mut self, p: &mut Parser<'i, '_>) -> Parsed<'i, (Node, Ty)> {
         self.count(p)?;
-        let Ok(name) = p.expect_ident() else {
+        let Ok(name) = p.expect_ident_cloned() else {
             return why(p, refusal::VAR);
+        };
+        let fallback = if p.is_exhausted() {
+            None
+        } else {
+            if !matches!(self.mode, Mode::Owner | Mode::WithoutKeyboard) {
+                return why(p, refusal::VAR_FALLBACK);
+            }
+            p.expect_comma()?;
+            self.owner_read = true;
+            Some(match p.next()? {
+                Token::Number { value: 0., .. } => 0.,
+                Token::Dimension { value, unit, .. }
+                    if value.is_finite() && unit.eq_ignore_ascii_case("px") =>
+                {
+                    *value
+                }
+                _ => return why(p, refusal::VAR_FALLBACK),
+            })
         };
         let node = if let Some(edge) = name
             .strip_prefix(env::LOCAL_PREFIX)
@@ -539,6 +575,20 @@ impl Calc {
                 Mode::WithoutKeyboard => Node::Env(EnvTerm::Local(edge)),
                 _ => return why(p, refusal::VAR),
             }
+        } else if let Some((screen, edge)) = env::window_inset(&name) {
+            self.owner_read = true;
+            match self.mode {
+                Mode::Owner => Node::Env(EnvTerm::WindowInset(
+                    screen,
+                    edge,
+                    fallback.map(f32::to_bits),
+                )),
+                Mode::WithoutKeyboard => match fallback {
+                    Some(v) => Node::Value(f64::from(v), Unit::Px),
+                    None => return why(p, refusal::VAR),
+                },
+                _ => return why(p, refusal::VAR),
+            }
         } else if name.as_ref() == env::KEYBOARD_BOTTOM {
             self.owner_read = true;
             match self.mode {
@@ -549,19 +599,6 @@ impl Calc {
         } else {
             return why(p, refusal::VAR);
         };
-        if !p.is_exhausted() {
-            if !matches!(self.mode, Mode::Owner | Mode::WithoutKeyboard) {
-                return why(p, refusal::VAR_FALLBACK);
-            }
-            p.expect_comma()?;
-            match p.next()? {
-                Token::Number { value: 0., .. } => {}
-                Token::Dimension { value, unit, .. }
-                    if value.is_finite() && unit.eq_ignore_ascii_case("px") => {}
-                _ => return why(p, refusal::VAR_FALLBACK),
-            }
-            self.owner_read = true;
-        }
         Ok((node, Ty::Length))
     }
 
@@ -577,11 +614,40 @@ impl Calc {
             }
             fail => p.new_custom_error(fail),
         })?;
-        if fallback.is_some() {
+        let Some(fallback) = fallback else {
+            return Ok((Node::Env(term), Ty::Length));
+        };
+        if self.mode != Mode::Owner {
             return why(p, refusal::FALLBACK);
         }
+        self.owner_read = true;
+        // Core always supplies the safe area. A missing region inherits
+        // that edge. Segments can be undefined. A title-bar area keeps a
+        // px or percentage fallback for a host that reports none.
+        let term = match term {
+            EnvTerm::Inset(_) | EnvTerm::Region(..) => term,
+            EnvTerm::TitleBar(var) => match title_bar_fallback(&fallback) {
+                Some((percent, px)) => EnvTerm::TitleBarOr(var, percent.to_bits(), px.to_bits()),
+                None => return why(p, refusal::FALLBACK),
+            },
+            _ => return why(p, refusal::FALLBACK),
+        };
         Ok((Node::Env(term), Ty::Length))
     }
+}
+
+/// A title-bar fallback a host can read without a font, `0`, px or a
+/// percentage, as `(percent, px)`.
+fn title_bar_fallback(text: &str) -> Option<(f32, f32)> {
+    let mut input = ParserInput::new(text);
+    let mut p = Parser::new(&mut input);
+    let value = match p.next().ok()? {
+        Token::Number { value: 0., .. } => (0., 0.),
+        Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => (0., *value),
+        Token::Percentage { unit_value, .. } => (unit_value * 100., 0.),
+        _ => return None,
+    };
+    (value.0.is_finite() && value.1.is_finite() && p.is_exhausted()).then_some(value)
 }
 
 /// Whether a length text holds an `env()` with a fallback, so CSS

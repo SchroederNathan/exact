@@ -21,9 +21,9 @@ use exact_plan::{Plan, RoutePresentation, Value};
 use exact_route::Tab;
 pub use exact_route::{
     active_split_layout, compute_column_rects, encode_uri_component, open,
-    project_stacks_for_viewport, replace_entity, reset, top, ActiveSplitLayout, ColumnRect, Entry,
-    HingeRect, Router, SplitSpec, StackPresentation, Table, ViewportGeometry, WidthClass,
-    PLACEHOLDER_VISIT_BIT,
+    project_stacks_for_viewport, project_stacks_with_presentation_requests, replace_entity, reset,
+    top, ActiveSplitLayout, ColumnRect, Entry, HingeRect, Router, SplitSpec, StackPresentation,
+    Table, ViewportGeometry, WidthClass, PLACEHOLDER_VISIT_BIT,
 };
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
@@ -602,9 +602,14 @@ impl Routes {
     pub fn from_launch_rooted(p: &Plan, location: &str) -> Result<(Self, Value), String> {
         Self::boot(p, location, true)
     }
-    fn boot(p: &Plan, location: &str, rooted: bool) -> Result<(Self, Value), String> {
+    /// Read visits under the same stack rules as the window that owns them.
+    pub fn for_window(p: &Plan, rooted: bool) -> Result<Self, String> {
         let mut routes = Self::new(p)?;
         routes.rooted = rooted;
+        Ok(routes)
+    }
+    fn boot(p: &Plan, location: &str, rooted: bool) -> Result<(Self, Value), String> {
+        let mut routes = Self::for_window(p, rooted)?;
         let initial = routes.open_initial(location, rooted).or_else(|message| {
             routes.refused = Some(format!("router launch refused: {message}"));
             routes.open_initial("/", rooted)
@@ -751,6 +756,13 @@ impl Routes {
             (name.as_str()? == tab).then_some(stack.as_slice())
         })
     }
+    /// Read the selected visit without cloning the router on every drag update.
+    pub fn top_visit(&self, value: &Value) -> Option<u64> {
+        fields(Self::current_stack(value)?.last()?)?
+            .first()
+            .and_then(integer)
+    }
+
     /// Borrowed visit id at the top of the selected stack when its depth exceeds 1,
     /// matching `exact_route::back()` without cloning the router value.
     pub fn back_top_visit(&self, value: &Value) -> Option<u64> {

@@ -179,6 +179,19 @@ fn scoped_scheme_repaints_the_native_border_and_separator() -> Result<()> {
 }
 
 #[test]
+#[ignore = "checks automatic safe-area paint and hit targets on an iOS simulator"]
+fn automatic_viewport_follows_the_opaque_root() -> Result<()> {
+    check_paint_colours(
+        include_str!("viewport.contract"),
+        "--paint-viewport",
+        |row| {
+            assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+            assert_eq!(row["comparisons"], 21, "{row}");
+        },
+    )
+}
+
+#[test]
 #[ignore = "changes the native window appearance with a nested light scope"]
 fn window_appearance_repaints_inherited_layers_and_respects_a_pinned_scope() -> Result<()> {
     check_paint_colours(include_str!("window.contract"), "--paint-window", |row| {
@@ -227,7 +240,7 @@ fn window_appearance_repaints_inherited_layers_and_respects_a_pinned_scope() -> 
 fn inline_runs_keep_spacing_weight_and_ink_on_the_owning_label() -> Result<()> {
     fn check(row: &Value) {
         assert_eq!(row["failures"], serde_json::json!([]), "{row}");
-        assert_eq!(row["comparisons"], 75, "{row}");
+        assert_eq!(row["comparisons"], 81, "{row}");
     }
     let source = include_str!("inline.contract");
     check_paint_colours(source, "--paint-runs", check)?;
@@ -235,6 +248,29 @@ fn inline_runs_keep_spacing_weight_and_ink_on_the_owning_label() -> Result<()> {
     let flat = source.replace("        text \"decoration\" aria-hidden=true\n", "");
     assert_ne!(flat, source);
     check_paint_colours(&flat, "--paint-runs", check)
+}
+
+#[test]
+#[ignore = "renders a shaped paragraph on the iOS simulator"]
+fn shaped_search_match_loses_its_highlight_when_only_the_background_changes() -> Result<()> {
+    let source = r##"component App:
+  state stage = 0
+  action advance:
+    stage = stage + 1
+  view:
+    column:
+      text "Control" text-wrap="balance"
+      text testId="runs" font-size=20:
+        text "Café "
+        text "Match" background-color=(stage == 0 ? "#ffdd00" : "transparent")
+        text " Three"
+      button press=advance:
+        text "Advance"
+"##;
+    check_paint_colours(source, "--paint-glyphs", |row| {
+        assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+        assert_eq!(row["comparisons"], 4, "{row}");
+    })
 }
 
 fn check_paint_colours(fixture: &str, mode: &str, check: impl Fn(&Value)) -> Result<()> {

@@ -3,11 +3,14 @@ struct AppWindowUpdates {
   typealias Update = (kind: UInt32, arg: UInt32, value: Bool, request: UInt64, generation: UInt32)
   private var applying = false
 
-  @MainActor func drain(_ host: SessionView, _ session: UnsafeMutableRawPointer) -> Bool {
+  @MainActor func drain(
+    _ host: SessionView, _ session: UnsafeMutableRawPointer,
+    _ shown: UnsafePointer<ExactSceneAcknowledgement>? = nil
+  ) -> Bool {
     guard !applying else { return false }
     var updates: [Update] = []
     withUnsafeMutablePointer(to: &updates) { buffer in
-      exact_worker_take_window_updates(session, buffer) {
+      exact_worker_take_window_updates(session, shown, buffer) {
         context, kind, arg, value, request, generation in
         context!.assumingMemoryBound(to: [Update].self).pointee.append(
           (kind, arg, value, request, generation))
@@ -18,8 +21,11 @@ struct AppWindowUpdates {
     defer { host.windowUpdates.applying = false }
     var reveal = MacReveal()
     var url = MacURLCommand()
+    var replacement = MacTextReplacement()
     for update in updates {
-      if !url.consume(host, update.kind, update.arg) {
+      if !replacement.consume(host, update.kind, update.arg)
+        && !url.consume(host, update.kind, update.arg)
+      {
         if update.kind == 0 {
           applyWorkerDialog(host, update)
         } else {

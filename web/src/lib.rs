@@ -592,8 +592,8 @@ fn prepare_inner(
     if plan.facts.replies.enabled()
         && (snapshot.is_some()
             || options.fragment.is_some()
-            || plan.router.is_some() && plan.facts.replies.has_streams()
-            || static_pages::has_static_pages(&plan))
+            || (plan.router.is_some() || static_pages::has_static_pages(&plan))
+                && plan.facts.replies.has_streams())
     {
         return Err(refusal(
             INPUT,
@@ -629,7 +629,7 @@ fn prepare_inner(
         &mut assets,
         options.fragment.is_some() || snapshot.is_some(),
     )?;
-    modules::Modules::init(manifest, &mut plan, map, &app, census, &mut assets)?;
+    modules::Modules::init(manifest, &mut plan, map, &app, census, &mut assets, resolve)?;
     for (file, bytes) in &assets {
         if let Some(path) = file.strip_prefix("exact-app-modules/") {
             external_inputs.insert(format!("modules/web/{path}"), bytes.clone());
@@ -985,7 +985,7 @@ fn prepare_inner(
                     && routed
                     && options.fragment.is_none()
                     && census.embed.is_none()
-                    && (!options.development || all_tabs.enabled)
+                    && (!options.development || all_tabs.script.is_some())
                     && snapshot.is_none()
                     && !window_mode::enabled(&plan)
                     && !route_draws)
@@ -1008,7 +1008,7 @@ fn prepare_inner(
                     || window_mode::enabled(&plan);
                 let activates = !census.native && publishes_runtime;
                 let grouped = grouped::selected(document_plan);
-                let can_change_route = (all_tabs.enabled || grouped)
+                let can_change_route = (all_tabs.script.is_some() || grouped)
                     && plan.router.is_some()
                     && !native
                     && publishes_runtime
@@ -1019,7 +1019,7 @@ fn prepare_inner(
                         || regions::continues(&plan, &runner).map_err(projection::unsupported)?);
                 let mut route_arms: Option<BTreeMap<u32, usize>> = None;
                 let current;
-                let tabs = if all_tabs.enabled && plan.router.is_some() {
+                let tabs = if all_tabs.script.is_some() && plan.router.is_some() {
                     if can_change_route && !tx_split {
                         &all_tabs
                     } else {
@@ -1035,8 +1035,14 @@ fn prepare_inner(
                     &all_tabs
                 };
                 census.authored_tab_keys.clone_from(&tabs.authored);
-                if tabs.enabled {
-                    tabs_by_document.insert(file.clone(), !tabs.authored.is_empty());
+                // Sibling templates share the first installed listener.
+                let script = if tx_split {
+                    tabs.script.and(all_tabs.script)
+                } else {
+                    tabs.script
+                };
+                if let Some(script) = script {
+                    tabs_by_document.insert(file.clone(), script);
                 }
                 let mut projection_plan = plan::Plan::for_projection(&plan, runner.plan());
                 projection_plan.facts.embed_non_doc.set(
@@ -1200,6 +1206,12 @@ fn prepare_inner(
         }
         layout_css.push_str(html_css(pointer, HtmlCss::StyleElement).as_ref());
         layout_css.push_str(html_css(&page.part_style, HtmlCss::StyleElement).as_ref());
+        let sheets = if census.embed.is_none() && census.fragment.is_none() {
+            routes::split::sheet_style(&plan)
+        } else {
+            ""
+        };
+        layout_css.push_str(sheets);
         layout_css.push_str(html_css(&page.animation_style, HtmlCss::StyleElement).as_ref());
         layout_css.push_str(html_css(&page.grouped_style, HtmlCss::StyleElement).as_ref());
         layout_css.push_str(html_css(&page.drag_style, HtmlCss::StyleElement).as_ref());
@@ -1213,9 +1225,10 @@ fn prepare_inner(
             | projection::styles::reads_local_inset(&page.grouped_style);
         if insets != 0 {
             let selector = options.fragment.as_ref().map_or(":root", |_| ":scope");
-            local_insets(&mut layout_css, selector, insets);
+            local_insets(&mut layout_css, selector, insets, !sheets.is_empty());
         }
-        let route_css = if page.covered && page.split_style.is_empty() {
+        let cover = page.covered || census.embed.is_some() && routes::joined(&plan);
+        let route_css = if cover && page.split_style.is_empty() {
             output::covering_css(output::plan_has_tabpanel(&plan))
         } else {
             &page.split_style
@@ -1358,9 +1371,9 @@ fn prepare_inner(
     let mut tab_scripted = std::collections::BTreeSet::new();
     for file in &document_files {
         let bytes = files.get_mut(file).expect("a published document exists");
-        if let Some(authored) = tabs_by_document.remove(file) {
+        if let Some(script) = tabs_by_document.remove(file) {
             tab_scripted.insert(file.clone());
-            tab_keys::emit(bytes, options.fragment.as_deref(), authored);
+            tab_keys::emit(bytes, options.fragment.as_deref(), script);
         }
         if options.fragment.is_none() {
             bytes.extend_from_slice(output::DOCUMENT_END.as_bytes());

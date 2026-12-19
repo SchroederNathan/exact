@@ -77,7 +77,7 @@ fn engine_for(
         | exact_core_plan::IMAGES
         | exact_core_plan::CONTROLS;
     if inspect_styles {
-        links.property_mask |= exact_core_plan::STYLE_SNAPSHOT;
+        links.native = Some(&exact_core_plan::native_tables::NativeTables::STYLE_SNAPSHOT);
     }
     if let Some(routes) = links.routes {
         links.routes = Some(exact_core_engine::session_routes(routes));

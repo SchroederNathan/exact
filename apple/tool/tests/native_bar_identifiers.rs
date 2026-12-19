@@ -227,7 +227,7 @@ enum SceneTable: UInt32 {
   case tabbaritem = 5
 }
 
-enum SceneRole: UInt32 { case none = 0, button = 1, list, listitem }
+enum SceneRole: UInt32 { case none = 0, button = 1, list, listitem, group }
 enum SceneKind: UInt32 { case button, field }
 
 struct ExactSceneEntry {
@@ -270,6 +270,7 @@ struct ExactSceneTabBar {
   var accessory: UInt32
   var hidden: UInt32
   var selected_index: UInt32
+  var minimize: UInt32 = 0
   var count: UInt32
 }
 
@@ -425,7 +426,7 @@ func check(_ cond: Bool, _ msg: String) {
 @main
 enum Main {
   @MainActor
-  static func main() {
+  static func main() async {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let rootVC = UIViewController()
     let session = SessionView(frame: window.bounds)
@@ -535,10 +536,37 @@ enum Main {
     )
 
     // Verify TabBarHost exposed home-tab on UITab / UITabBarItem.
-    let initialTabBar = session.tabBarAccessibleView() as? UITabBar
-    check(initialTabBar != nil, "TabBarHost must expose visible UITabBar")
     let initialTbc = rootVC.children.compactMap { $0 as? UITabBarController }.first
     check(initialTbc != nil, "UITabBarController must be attached")
+    if #available(iOS 26.0, *), let tabs = initialTbc {
+      check(tabs.tabBarMinimizeBehavior == .automatic, "omitted policy uses UIKit default")
+      let policies: [UITabBarController.MinimizeBehavior] = [.automatic, .never, .onScrollDown, .onScrollUp]
+      for index in [1, 2, 3, 0] {
+        snap.tabBars[40]?.minimize = UInt32(index)
+        session.syncTabBarHost()
+        check(tabs.tabBarMinimizeBehavior == policies[index], "tab minimization must follow state")
+      }
+      tabs.tabBarMinimizeBehavior = .never
+      session.syncTabBarHost()
+      check(tabs.tabBarMinimizeBehavior == .never, "unchanged policy must preserve native override")
+    }
+    // UIKit may put Back and tabs in a shared strip outside the selected page.
+    let container = initialTbc!.view!
+    let strip = UIToolbar()
+    let hiddenStrip = UIToolbar()
+    hiddenStrip.isHidden = true
+    container.addSubview(strip)
+    container.addSubview(hiddenStrip)
+    let initialTabBar = initialTbc?.tabBar
+    let roots = session.tabBarAccessibleViews()
+    check(roots.filter { initialTabBar!.isDescendant(of: $0) }.count == 1,
+      "TabBarHost must expose the visible tab bar once")
+    check(roots.filter { strip.isDescendant(of: $0) }.count == 1,
+      "publish the tab controller's separate strip exactly once")
+    check(!roots.contains { hiddenStrip.isDescendant(of: $0) || nav.view.isDescendant(of: $0) },
+      "leave hidden controls and the separately published page out of the strip")
+    strip.removeFromSuperview()
+    hiddenStrip.removeFromSuperview()
     if #available(iOS 18.0, *) {
       check(
         initialTbc!.tabs[0].accessibilityIdentifier == "home-tab",
@@ -631,6 +659,55 @@ enum Main {
       )
     }
 
+    if #available(iOS 26.0, *), let controller = clearedTbc {
+      let host = TabBarHost.attached(to: session)!
+      let count = session.pressed.count
+      let allowed = host.tabBarController(controller, shouldSelectTab: controller.tabs[1])
+      check(allowed == !UIAccessibility.isReduceMotionEnabled,
+            "a glass tap must continue the native animation when motion is enabled")
+      check(session.pressed.count == count + 1 && session.pressed.last?.0 == 42,
+            "a tab tap must send one press to the authored control")
+      // Simulate UIKit accepting the tap, but no engine revision following the press.
+      if allowed { controller.selectedTab = controller.tabs[1] }
+      await withCheckedContinuation { done in
+        DispatchQueue.main.async { done.resume() }
+      }
+      check(controller.selectedIndex == 0 && nav.view.window === window,
+            "a refused press must restore the original tab and its content")
+
+      // A later programmatic change must still animate.
+      var animated: Bool?
+      let selection = controller.observe(\.selectedTab, options: [.prior]) { _, change in
+        if change.isPrior { animated = UIView.areAnimationsEnabled }
+      }
+      snap.tabBars[40]?.selected_index = 1
+      snap.tabBarItems[41]?.flags = 0
+      snap.tabBarItems[42]?.flags = 1
+      session.syncTabBarHost()
+      selection.invalidate()
+      guard let target = controller.selectedViewController else { fatalError("missing tab") }
+      check(controller.selectedIndex == 1 && nav.parent === target && nav.view.superview === target.view,
+            "the committed tab must immediately own the navigation stack")
+      if nav.view.window !== window {
+        // UIKit can start the transition before it attaches the destination.
+        guard let transition = controller.transitionCoordinator, transition.isAnimated,
+          transition.viewController(forKey: .to) === target,
+          let source = transition.viewController(forKey: .from)?.viewIfLoaded,
+          source.window === window
+        else { fatalError("detached stack without a native tab transition") }
+        let frames = source.subviews.filter { view in
+          view.frame == source.bounds && !view.isHidden && view.alpha == 1
+            && !view.isUserInteractionEnabled && view.accessibilityElementsHidden
+        }
+        check(frames.count == 1, "the visible tab needs one preview during the handoff")
+        let children = source.subviews
+        session.syncTabBarHost()
+        check(source.subviews == children, "an unchanged sync replaced the outgoing preview")
+      }
+      check(animated == !UIAccessibility.isReduceMotionEnabled,
+            "a visible tab change must respect the system motion preference")
+    }
+
     // 5. Hiding navigation bar restores authored identifier onto body button.
     session.testIdentifiers.names[30] = (slot: 1, value: "authored-back")
     session.updateTestIdentifier(30)
@@ -652,6 +729,59 @@ enum Main {
     snap.nodes[30] = nil
     session.applyNavigationChrome(changed: false, coverage: [], nodesRemoved: true)
     check(!session.chromeOwnsBackTestIdentifier(30), "removed controls must release their Back binding")
+
+    if #available(iOS 18.0, *) {
+      session.testIdentifiers.names[45] = (slot: 1, value: "overflow")
+      snap.tabBars[40]?.count = 7
+      for id: UInt32 in 43...47 {
+        snap.nodes[id] = ExactSceneNode(node: id, generation: 1)
+        snap.kids[40]?.append(id)
+        snap.tabBarItems[id] = ExactSceneTabBarItem(node: id, bar: 40, ordinal: id - 41, flags: 0)
+        snap.store.texts[(UInt64(SceneTable.tabbaritem.rawValue) << 32) | UInt64(id)] = "5:Extra4:book0:"
+      }
+      session.syncTabBarHost()
+      guard let c = rootVC.children.compactMap({ $0 as? UITabBarController }).first,
+        c.tabs.count == 7
+      else { fatalError("missing overflow tabs") }
+      c.view.layoutIfNeeded()
+      let more = c.moreNavigationController
+      if c.tabBar.items?.last === more.tabBarItem {
+        check(more.tabBarItem.accessibilityIdentifier != "overflow", "More took a tab identifier")
+        c.selectedViewController = more
+        c.view.layoutIfNeeded()
+        check(session.tabBarAccessibleViews().contains(c.view), "More must expose the list of tabs")
+        let before = session.pressed.count
+        func list(in view: UIView) -> UITableView? {
+          if let table = view as? UITableView { return table }
+          for child in view.subviews {
+            if let table = list(in: child) { return table }
+          }
+          return nil
+        }
+        guard let table = list(in: more.view) else { fatalError("missing More list") }
+        let path = IndexPath(row: 0, section: 0)
+        table.selectRow(at: path, animated: false, scrollPosition: .none)
+        UIView.performWithoutAnimation {
+          table.delegate?.tableView?(table, didSelectRowAt: path)
+          more.view.layoutIfNeeded()
+        }
+        await withCheckedContinuation { done in
+          DispatchQueue.main.async { done.resume() }
+        }
+        check(session.pressed.count == before + 1 && session.pressed.last?.0 == 45,
+              "a More row must dispatch one press to its own tab")
+        snap.tabBars[40]?.selected_index = 4
+        snap.tabBarItems[42]?.flags = 0
+        snap.tabBarItems[45]?.flags = 1
+        session.syncTabBarHost()
+        check(nav.parent === more.topViewController && session.pressed.count == before + 1,
+              "commit must adopt the visible slot without another press")
+        check(more.isNavigationBarHidden, "the detail must have a single Back control")
+        nav.popViewController(animated: false)
+        session.layoutTabBarHost()
+        check(!more.isNavigationBarHidden, "the root must restore the way back to More")
+      }
+    }
 
     print("NATIVE_BAR_IDENTIFIERS_SIM_PASSED")
     exit(0)
@@ -744,6 +874,26 @@ fn native_back_and_tab_bar_identifiers_bind_rename_clear_with_w1_seeds() {
         res.status.success() && stdout.contains("NATIVE_BAR_IDENTIFIERS_SIM_PASSED"),
         "native bar identifiers probe failed:\nstatus={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
         res.status
+    );
+
+    let strip_anchor = "    return chrome\n";
+    assert_eq!(tabs_src.matches(strip_anchor).count(), 1);
+    let strip_path = tmp.path().join("TabStripMutation.swift");
+    let strip_bin = tmp.path().join("mutated_strip");
+    fs::write(
+        &strip_path,
+        tabs_src.replace(strip_anchor, "    return [tbc.tabBar]\n"),
+    )
+    .unwrap();
+    compile_swift(
+        &[&chrome_path, &ids_path, &strip_path, &harness_path],
+        &defines,
+        &strip_bin,
+    );
+    let result = run_on_sim(&sim, &strip_bin);
+    assert!(
+        !result.status.success()
+            && String::from_utf8_lossy(&result.stderr).contains("separate strip exactly once")
     );
 
     for (anchor, replacement, failure) in [
@@ -842,7 +992,7 @@ fn link_menu_tracks_the_opening_and_live_submenu() {
 import UIKit
 
 enum SceneTable { case invocation, authored, dialogpart, contextmenu }
-enum SceneFlag { static let disabled: UInt32 = 1 }
+enum SceneFlag { static let disabled: UInt32 = 1, authoredInert: UInt32 = 2 }
 enum SceneState { static let displayNone: UInt32 = 1, checked: UInt32 = 2 }
 enum Event { case activate, contextmenu }
 struct ExactSceneAuthored { var state: UInt32 }
@@ -853,25 +1003,44 @@ struct ExactSceneInvocation {
 struct ExactSceneContextMenu { var target: UInt32 }
 struct ExactSceneDialogPart { var owner: UInt32, part: UInt32 = 4, style: UInt32 = 0 }
 struct ExactSceneNode { var node: UInt32, generation: UInt32 = 1, flags: UInt32 = 0 }
+struct ExactSceneEntry { var visit: UInt64 }
 
 final class Snapshot {
   var header = (session: 1, generation: 1, revision: 1)
-  var submenu: UInt32 = 4
+  var submenu: UInt32? = 4
+  var binding: UInt32 = 2
+  var covered = false
+  var menuInert = false
+  var generation: UInt32 = 1
+  var menuParent: Int64 = 1
+  var groupParent: Int64 = 2
   var destination = "/lake"
   var enabled = true
   var checked = false
   func hrefValue(_ id: UInt32) -> String { destination }
   func node(_ id: UInt32) -> ExactSceneNode? {
-    ExactSceneNode(node: id, flags: id == 3 && !enabled ? 1 : 0)
+    let flags: UInt32 = id == 2 && menuInert ? SceneFlag.authoredInert : 0
+    return ExactSceneNode(node: id, generation: id == 3 ? generation : 1,
+      flags: id == 3 && !enabled ? SceneFlag.disabled : flags)
   }
   func children(_ id: UInt32) -> [UInt32] { id == 2 ? [3, 4] : [5] }
-  func parent(_ id: UInt32) -> Int64 { id == 5 ? 4 : 2 }
+  func parent(_ id: UInt32) -> Int64 {
+    if id == 2 { return menuParent }
+    if id == 4 { return groupParent }
+    return id == 5 ? 4 : 2
+  }
   func name(_ id: UInt32) -> String { id == 3 ? "Collections" : "Trip" }
-  func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { generation == 1 }
+  func inert(_ id: UInt32) -> Bool { covered }
+  func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool {
+    !inert(id) && node(id)?.generation == generation
+  }
   func nativeTarget(_ id: UInt32) -> UInt32? { id }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
-    case .invocation: return id == 3 ? ExactSceneInvocation(target: submenu) as? T : nil
+    case .invocation:
+      if id == 7 { return ExactSceneInvocation(target: binding) as? T }
+      if id == 3, let submenu { return ExactSceneInvocation(target: submenu) as? T }
+      return nil
     case .contextmenu: return ExactSceneContextMenu(target: 2) as? T
     case .dialogpart: return id == 4 ? nil : ExactSceneDialogPart(owner: id == 3 ? 2 : 4) as? T
     case .authored: return ExactSceneAuthored(state: checked ? 2 : 0) as? T
@@ -891,20 +1060,129 @@ final class SessionView: UIView {
     return true
   }
   func runPosted(shown: Bool, completion: @escaping (Bool) -> Void) { completion(true) }
+  let item = UIBarButtonItem()
+  let nav = UINavigationController()
+  let controllers: [UInt64: UIViewController] = [10: UIViewController(), 20: UIViewController()]
+  var entries: [ExactSceneEntry] = []
+  func popStack(_ nav: UINavigationController) -> (UInt32, [ExactSceneEntry])? {
+    nav === self.nav ? (1, entries) : nil
+  }
   func sharingBarItem(_ id: UInt32, in window: UIWindow) -> (UIViewController, UIBarButtonItem)? {
-    nil
+    guard let home = controllers[10], nav.topViewController === home else { return nil }
+    return (home, item)
   }
 }
 
 @MainActor func menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> UIImage? { nil }
 
 @main enum Test {
+  @MainActor static func checkBarReturn(_ host: SessionView, _ scene: Snapshot) {
+    host.nav.setViewControllers([host.controllers[10]!, host.controllers[20]!], animated: false)
+    host.nav.popViewController(animated: false)
+    let home = ExactSceneEntry(visit: 10)
+    let detail = ExactSceneEntry(visit: 20)
+    func barChoice() -> UIAction {
+      let first = barMenuElements(host, 7, host.item).first!
+      return ((first as? UIMenu)?.children.first ?? first) as! UIAction
+    }
+    func choose(_ action: UIAction) {
+      UIButton(primaryAction: action).sendActions(for: .primaryActionTriggered)
+    }
+    func returningChoice() -> UIAction {
+      host.entries = [home, detail]
+      scene.covered = true
+      let action = barChoice()
+      precondition(!action.attributes.contains(.disabled), "first opening captured the departing page")
+      return action
+    }
+    func finishPop() {
+      host.entries = [home]
+      scene.covered = false
+      BarPop.settle(host, true)
+    }
+    scene.submenu = nil
+    scene.covered = true
+    host.entries = [home, detail, ExactSceneEntry(visit: 30)]
+    precondition(barChoice().attributes.contains(.disabled), "only the previous visit can return")
+    host.entries = [home, detail]
+    scene.enabled = false
+    precondition(barChoice().attributes.contains(.disabled), "explicitly disabled choice")
+    scene.enabled = true
+    scene.menuInert = true
+    precondition(barChoice().attributes.contains(.disabled), "authored inert menu")
+    scene.menuInert = false
+    choose(returningChoice())
+    BarPop.settle(host, true)
+    precondition(host.presses.isEmpty, "pressed through the cover")
+    finishPop()
+    BarPop.settle(host, true)
+    precondition(host.presses == [3], "expected one activation on return")
+    host.presses = []
+    let late = returningChoice()
+    finishPop()
+    choose(late)
+    precondition(host.presses == [3], "the first menu should stay usable after Back")
+    host.presses = []
+    let duringApply = returningChoice()
+    host.entries = [home]
+    scene.covered = false
+    host.acknowledgement = 1
+    choose(duringApply)
+    precondition(host.presses.isEmpty, "delivered before acknowledgement")
+    host.acknowledgement = nil
+    BarPop.settle(host, true)
+    precondition(host.presses == [3])
+    host.presses = []
+    func rejected(_ change: () -> Void) {
+      choose(returningChoice())
+      change()
+      finishPop()
+      precondition(host.presses.isEmpty, "stale or refused pop delivered a selection")
+    }
+    rejected { scene.enabled = false }
+    scene.enabled = true
+    rejected { scene.generation += 1 }
+    rejected { scene.binding = 8 }
+    scene.binding = 2
+    rejected { scene.header.generation += 1 }
+    rejected { host.item.isEnabled = false }
+    host.item.isEnabled = true
+    rejected { BarPop.settle(host, false) }
+    rejected {
+      host.entries = [home, ExactSceneEntry(visit: 30)]
+      BarPop.settle(host, true)
+    }
+    scene.submenu = 4
+    scene.groupParent = 1
+    choose(returningChoice())
+    finishPop()
+    precondition(host.presses == [5], "the submenu lost its early selection")
+    host.presses = []
+  }
+
   @MainActor static func main() {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 360, height: 800))
     let host = SessionView(frame: window.bounds)
     let scene = Snapshot()
     host.snapshot = scene
     window.addSubview(host)
+    checkBarReturn(host, scene)
+    // Bar groups are sibling popovers. A stale selection must not cross visits.
+    let groups = menuElements(host, scene, scene.node(2)!) { _ in true }
+    precondition(groups.first is UIMenu, "a sibling popover must open a submenu")
+    let group = groups.first as! UIMenu
+    let choice = UIButton(primaryAction: group.children.first as! UIAction)
+    scene.groupParent = 9
+    choice.sendActions(for: .primaryActionTriggered)
+    scene.groupParent = 1
+    scene.menuParent = 9
+    choice.sendActions(for: .primaryActionTriggered)
+    precondition(host.presses.isEmpty, "a stale group must not activate another visit")
+    scene.menuParent = 1
+    choice.sendActions(for: .primaryActionTriggered)
+    precondition(host.presses == [5])
+    host.presses = []
+    scene.groupParent = 2
     func prepare(_ id: UInt32) -> LinkMenu.Provider {
       let control = UIButton(frame: host.bounds)
       host.views[id] = control

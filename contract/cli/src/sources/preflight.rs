@@ -5,7 +5,7 @@ use crate::preflight::{
     check_packages, source_diagnostic, Issues, PackageUse, PreflightDiagnostic,
 };
 use crate::{CompileError, Manifest, MODULE_TARGETS};
-use contract_syntax::Node;
+use contract_syntax::{BinOp, Expr, Node, TemplatePart};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{read_entry_source, uses::ImportScopes, EntrySource};
@@ -231,6 +231,91 @@ fn watch_source(manifest: &Manifest) -> Option<String> {
     manifest.watch().ok().flatten().map(|watch| watch.source)
 }
 
+// Follow possible source values only. A path in a condition need not be an image.
+fn check_android_image(src: &Expr, errors: &mut Vec<CompileError>) {
+    match src {
+        Expr::Str(path, span)
+            if path.trim_start_matches("./").starts_with("assets/")
+                && Path::new(path)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) =>
+        {
+            errors.push(super::name_error(
+                "android-svg-image",
+                format!(
+                    "Android cannot load `{path}` as an image. Use an inline `svg` or a PNG asset."
+                ),
+                *span,
+            ));
+        }
+        Expr::Ternary(_, yes, no, _)
+        | Expr::Match {
+            some: yes,
+            none: no,
+            ..
+        } => {
+            check_android_image(yes, errors);
+            check_android_image(no, errors);
+        }
+        Expr::Let { body, .. } => check_android_image(body, errors),
+        _ => {}
+    }
+}
+
+// Only the header needs to be known. The payload may depend on the current row.
+fn refused_data_header(prefix: &str) -> bool {
+    use contract_types::url::{admit_url_scheme, UrlRefusal, UrlSink};
+    prefix.find(',').is_some_and(|end| {
+        admit_url_scheme(&prefix[..=end], UrlSink::ImageSrc, &[])
+            == Err(UrlRefusal::DisallowedDataUrl)
+    })
+}
+
+// Follow possible prefixes of the result, skipping conditions and payloads.
+// Preflight runs before type checking, so a cycle of calls must terminate.
+fn refused_image_data_url<'a>(
+    unit: usize,
+    src: &'a Expr,
+    imports: Option<&ImportScopes>,
+    body: impl Fn(&str) -> Option<(usize, &'a Expr)>,
+) -> bool {
+    let mut pending = vec![(unit, src)];
+    let mut called = BTreeSet::new();
+    while let Some((unit, expr)) = pending.pop() {
+        match expr {
+            Expr::Str(text, _) if refused_data_header(text) => return true,
+            Expr::Template(parts, _) => match parts.first() {
+                Some(TemplatePart::Text(text)) if refused_data_header(text) => return true,
+                Some(TemplatePart::Expr(first)) => pending.push((unit, first)),
+                _ => {}
+            },
+            Expr::Binary(BinOp::Add, first, _, _) | Expr::Let { body: first, .. } => {
+                pending.push((unit, first));
+            }
+            Expr::Ternary(_, yes, no, _)
+            | Expr::Match {
+                some: yes,
+                none: no,
+                ..
+            } => {
+                pending.push((unit, yes));
+                pending.push((unit, no));
+            }
+            Expr::EnumMatch { arms, .. } => {
+                pending.extend(arms.iter().map(|arm| (unit, &arm.body)));
+            }
+            Expr::Call(name, _, _) => {
+                let key = scoped(imports, unit, super::Kind::Call, name);
+                if called.insert(key) {
+                    pending.extend(body(key));
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 impl Loader<'_, '_> {
     fn admit_document(
         &mut self,
@@ -256,6 +341,20 @@ impl Loader<'_, '_> {
                     MODULE_TARGETS.join(", ")
                 ),
             );
+        }
+        if let (Some("ios"), Some(parts)) = (target, manifest.json["launch"].as_array()) {
+            for (index, part) in parts.iter().enumerate() {
+                let Some(name) = part.as_str() else { continue };
+                issues.named(
+                    "contract-module-target-unsupported",
+                    format!("/launch/{index}"),
+                    name,
+                    format!(
+                        "iOS cannot run the `{name}` launch module or read `moduleConfig.{name}`. \
+                         Remove `{name}` from `launch` in app.json for iOS."
+                    ),
+                );
+            }
         }
         self.declaration_files.boundary = Some(self.app_root.to_path_buf());
         let app = app_root.join("app.contract");
@@ -294,8 +393,7 @@ impl Loader<'_, '_> {
             (primary || wrist.is_none(), names)
         };
         let calls = src.map_or_else(BTreeSet::new, |src| {
-            let (primary, names) = roots(key);
-            self.load_for_admission(key, src, primary, &names, data_module, &manifest)
+            self.load_for_admission(key, src, roots(key), data_module, &manifest, target)
         });
         let mut other_results = Vec::new();
         let mut provider_lookups = self.cx.observed_paths.as_ref().map(|_| Vec::new());
@@ -316,7 +414,6 @@ impl Loader<'_, '_> {
                     key: other_key,
                     text: src,
                 }) => {
-                    let (primary, names) = roots(&other_key);
                     let mut decl_files = std::mem::take(&mut self.declaration_files);
                     let (
                         pkgs,
@@ -337,10 +434,10 @@ impl Loader<'_, '_> {
                         let calls = loader.load_for_admission(
                             &other_key,
                             &src,
-                            primary,
-                            &names,
+                            roots(&other_key),
                             Some(&app_root.join("app.ts")),
                             &manifest,
+                            target,
                         );
                         let complete = loader.complete();
                         let borrowed_pkgs = loader.packages(&calls);
@@ -538,10 +635,10 @@ impl Loader<'_, '_> {
         &mut self,
         key: &Path,
         src: &str,
-        primary: bool,
-        roots: &[String],
+        (primary, names): (bool, Vec<String>),
         data_module: Option<&Path>,
         manifest: &Manifest,
+        target: Option<&str>,
     ) -> BTreeSet<String> {
         let clipboard = crate::preflight::lists_package(manifest, "@exact/clipboard");
         self.keep_going = true;
@@ -566,21 +663,54 @@ impl Loader<'_, '_> {
             }
         }
         let mut imports = self.admission_scopes();
-        let (roots, reached) = self.reached(imports.as_ref(), primary, roots);
-        let tags = reached
-            .iter()
-            .flat_map(|&(unit, index)| {
-                let imports = imports.as_ref();
-                Node::walk(&self.units[unit].file.components[index].view).filter_map(move |node| {
-                    match node {
-                        Node::Element { tag, .. } if contract_lower::is_module_tag(tag) => {
-                            Some(scoped(imports, unit, super::Kind::Component, tag).to_owned())
-                        }
-                        _ => None,
+        let (roots, reached) = self.reached(imports.as_ref(), primary, &names);
+        let mut tags = BTreeSet::new();
+        let functions = std::cell::LazyCell::new(|| {
+            let mut bodies = HashMap::new();
+            for (unit, source) in self.units.iter().enumerate() {
+                for f in &source.file.fns {
+                    let key = scoped(imports.as_ref(), unit, super::Kind::Call, &f.name);
+                    bodies.insert(key, (unit, &f.body));
+                }
+            }
+            bodies
+        });
+        for &(unit, index) in &reached {
+            for node in Node::walk(&self.units[unit].file.components[index].view) {
+                let Node::Element {
+                    tag, positional, ..
+                } = node
+                else {
+                    continue;
+                };
+                if contract_lower::is_module_tag(tag) {
+                    tags.insert(
+                        scoped(imports.as_ref(), unit, super::Kind::Component, tag).to_owned(),
+                    );
+                }
+                if !primary || tag != "image" {
+                    continue;
+                }
+                let Some(src) = positional.first() else {
+                    continue;
+                };
+                match target {
+                    Some("android") => check_android_image(src, &mut self.edge_errors),
+                    Some("ios")
+                        if refused_image_data_url(unit, src, imports.as_ref(), |name| {
+                            functions.get(name).copied()
+                        }) =>
+                    {
+                        self.edge_errors.push(super::name_error(
+                            "ios-image-data-url",
+                            "iOS cannot load this image data URL. For SVG, bind `d` and `fill` on a `path` inside an inline `svg`. For raster images, use a PNG asset.".into(),
+                            src.span(),
+                        ));
                     }
-                })
-            })
-            .collect();
+                    _ => {}
+                }
+            }
+        }
         let before = self.units.len();
         if let Err(errors) = self.load_view_packages(&tags) {
             self.edge_errors.extend(errors);

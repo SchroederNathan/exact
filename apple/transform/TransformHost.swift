@@ -1,6 +1,9 @@
 import ObjectiveC
 import UIKit
 
+@inline(__always)
+private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
+
 @MainActor private final class TransformHostAssocKey {
   static let token = TransformHostAssocKey()
 }
@@ -61,8 +64,7 @@ final class TransformHost {
     syncBoxShadowTransformHook(session, id, matrix)
   }
 
-  /// Fast-path for pure 2D pixel translations with no shadow/paint layers: avoids per-node
-  /// `Set<UInt32>` hashing, redundant `views[id]` lookups, and extra layer checks.
+  /// One model transform for the view, its paint and its shadows.
   private func applyPixelOnlyDelta(
     _ upserts: UnsafeBufferPointer<ExactSceneTransform>,
     on session: SessionView
@@ -75,25 +77,26 @@ final class TransformHost {
     #endif
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    if !hasPaintLayers {
-      for row in upserts {
-        guard let view = views[row.node] else { continue }
-        let dx = CGFloat(row.tx)
-        let dy = CGFloat(row.ty)
-        let dz = CGFloat(row.tz)
-        if dx == 0 && dy == 0 && dz == 0 {
-          view.layer.transform = CATransform3DIdentity
-          active.remove(row.node)
-        } else {
-          view.layer.transform = CATransform3DMakeTranslation(dx, dy, dz)
-          if !active.contains(row.node) { active.insert(row.node) }
-        }
-        syncBoxShadowTransformHook(session, row.node, view.layer.transform)
+    for row in upserts {
+      let id = row.node
+      let view = views[id]
+      if !hasPaintLayers && view == nil { continue }
+      let dx = CGFloat(row.tx)
+      let dy = CGFloat(row.ty)
+      let dz = CGFloat(row.tz)
+      let matrix: CATransform3D
+      if dx == 0 && dy == 0 && dz == 0 {
+        matrix = CATransform3DIdentity
+        active.remove(id)
+      } else {
+        matrix = CATransform3DMakeTranslation(dx, dy, dz)
+        if !active.contains(id) { active.insert(id) }
       }
-    } else {
-      for row in upserts {
-        applyRow(row, on: session)
-      }
+      view?.layer.transform = matrix
+      #if APPEARANCE
+        if hasPaintLayers { session.layers[id]?.transform = matrix }
+      #endif
+      syncBoxShadowTransformHook(session, id, matrix)
     }
     CATransaction.commit()
   }
@@ -140,7 +143,7 @@ final class TransformHost {
     }
     applyMatrix(matrix, to: id, on: session)
     // The first frame must commit the model and its transform animations together.
-    if row.transitions & 5 != 0 { policies[id]?.finish(in: session, transformsOnly: true) }
+    if row.transitions & (5 | 128) != 0 { policies[id]?.finish(in: session, transformsOnly: true) }
   }
 
   func sync(_ id: UInt32, on session: SessionView) {
@@ -313,10 +316,11 @@ private final class PresentationPolicy {
   var background: BackgroundTransition?
   private var previous: [ObjectIdentifier: [String: CGFloat]] = [:]
   private var layers: [CALayer] = []
+  private var fadingShadows: [CALayer] = []
   private let keys = [
     "transform.scale.x", "transform.scale.y", "opacity", "transform.translation.x",
     "transform.translation.y", "bounds.size.height", "position.y", "bounds.size.width",
-    "position.x",
+    "position.x", "transform.rotation.z",
   ]
   init(_ row: ExactSceneTransform) { self.row = row }
 
@@ -337,6 +341,8 @@ private final class PresentationPolicy {
       if row.continuous != 0 { layer.cornerCurve = .circular }
       for key in keys { layer.removeAnimation(forKey: "exact." + key) }
     }
+    for layer in fadingShadows { layer.removeAnimation(forKey: "exact.opacity") }
+    fadingShadows.removeAll()
     layers.removeAll()
     previous.removeAll()
   }
@@ -383,44 +389,60 @@ private final class PresentationPolicy {
       background.painted(target, reduced: UIAccessibility.isReduceMotionEnabled)
     }
     if row.transitions == 64 && row.continuous == 0 { return }
+    if !transformsOnly && row.transitions & 2 != 0 {
+      fadingShadows = outerShadowLayers(host, row.node)
+    }
     for layer in layers {
       if row.continuous != 0 { layer.cornerCurve = .continuous }
       guard row.transitions != 0 else { continue }
       let id = ObjectIdentifier(layer)
       var values = previous[id] ?? [:]
       let now = layer.convertTime(CACurrentMediaTime(), from: nil)
-      func update(_ key: String, _ value: CGFloat, _ timing: ExactSceneTransitionTiming) {
+      func update(
+        _ key: String, _ value: CGFloat, _ timing: ExactSceneTransitionTiming, layout: Bool = false
+      ) {
         let old = values.updateValue(value, forKey: key)
         let name = "exact." + key
-        if UIAccessibility.isReduceMotionEnabled || timing.duration + timing.delay <= 0 {
+        // Only the face owns the fade, including its starting point on reversal.
+        let mirrors = key == "opacity" && layer === layers.last ? fadingShadows : []
+        func cancel() {
           layer.removeAnimation(forKey: name)
-          return
+          for shadow in mirrors { shadow.removeAnimation(forKey: name) }
         }
+        if UIAccessibility.isReduceMotionEnabled || timing.disabled { return cancel() }
+        if !layout && old == value { return }
+        if timing.duration + timing.delay <= 0 { return cancel() }
         guard let old, old != value else { return }
         // With no transition in flight, presentation can already mirror the new
         // model. Sample it only when interrupting our previous animation.
+        let previous = layer.animation(forKey: name) as? CABasicAnimation
         let from: Any =
-          layer.animation(forKey: name) == nil
-          ? old : (layer.presentation()?.value(forKeyPath: key) ?? old)
-        let animation = timing.animation(key, from: from, to: value, now: now)
+          previous == nil ? old : (layer.presentation()?.value(forKeyPath: key) ?? old)
+        // Reversing during the delay can return to the value still on screen.
+        if !layout && timing.curve != 5 && (from as? CGFloat) == value { return cancel() }
+        let animation = timing.animation(
+          key, from: from, to: value, now: now, replacing: layout ? nil : previous)
         layer.add(animation, forKey: name)
+        for shadow in mirrors { shadow.add(animation, forKey: name) }
       }
       if transformsOnly {
         if row.transitions & 32 != 0 {
           // Translation is the scale pivot correction. A resized box with the same
           // scale takes its new offset immediately, without moving the pivot.
           let changingScale = values[keys[0]] != CGFloat(row.scale)
-          let timing = changingScale ? row.scale_timing : ExactSceneTransitionTiming()
-          if changingScale || values[keys[3]] != layer.transform.m41 {
-            update(keys[3], layer.transform.m41, timing)
-          }
-          if changingScale || values[keys[4]] != layer.transform.m42 {
-            update(keys[4], layer.transform.m42, timing)
-          }
+          let timing =
+            changingScale || row.scale_timing.disabled
+            ? row.scale_timing : ExactSceneTransitionTiming()
+          update(keys[3], layer.transform.m41, timing)
+          update(keys[4], layer.transform.m42, timing)
         }
         if row.transitions & 1 != 0 {
           update(keys[0], CGFloat(row.scale), row.scale_timing)
           update(keys[1], CGFloat(row.scale), row.scale_timing)
+        }
+        if row.transitions & 128 != 0 {
+          let degrees = row.axis_z < 0 ? -row.angle : row.angle
+          update(keys[9], CGFloat(degrees) * .pi / 180, row.rotate_timing)
         }
         if row.transitions & 4 != 0 {
           update(keys[3], layer.transform.m41, row.translate_timing)
@@ -429,11 +451,13 @@ private final class PresentationPolicy {
       } else {
         if row.transitions & 2 != 0 { update(keys[2], CGFloat(layer.opacity), row.opacity_timing) }
         if row.transitions & 16 != 0 {
-          update(keys[5], layer.bounds.height, row.layout_timing)
-          update(keys[6], layer.position.y, row.layout_timing)
-          update(keys[7], layer.bounds.width, row.layout_timing)
-          update(keys[8], layer.position.x, row.layout_timing)
+          cancelFoldAnimations(host, layer, verticalOnly: false)
+          update(keys[5], layer.bounds.height, row.layout_timing, layout: true)
+          update(keys[6], layer.position.y, row.layout_timing, layout: true)
+          update(keys[7], layer.bounds.width, row.layout_timing, layout: true)
+          update(keys[8], layer.position.x, row.layout_timing, layout: true)
         } else if row.transitions & 8 != 0 {
+          cancelFoldAnimations(host, layer, verticalOnly: true)
           update(keys[5], layer.bounds.height, row.height_timing)
           update(keys[6], layer.position.y, row.height_timing)
         }
@@ -442,6 +466,9 @@ private final class PresentationPolicy {
     }
   }
 }
+
+@MainActor @inline(__always)
+private func cancelFoldAnimations<T: UIView>(_: T, _: CALayer, verticalOnly: Bool) {}
 
 @MainActor func detachBackgroundPaint(_ host: SessionView, _ id: UInt32) {
   TransformHost.attached(to: host)?.detachPaint(id)

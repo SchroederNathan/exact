@@ -339,7 +339,7 @@ fn field_insets_follow_the_content_box_through_restyle() {
 }
 
 #[test]
-fn text_content_insets_include_borders_and_clear_in_place() {
+fn content_insets_include_borders_and_clear_in_place() {
     let manifest = r#"{"name":"Labels","app":{"id":"org.example.labels","name":"Labels"}}"#;
     let attributes = r##"testId="name" width=200 height=64 box-sizing="border-box"
         border-style="solid" border-color="#123456" border-width=(stage < 2 ? 1 : 0)
@@ -350,7 +350,12 @@ fn text_content_insets_include_borders_and_clear_in_place() {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    for label in [
+    for control in [
+        #[cfg(exact_select_control)]
+        format!(
+            r#"select aria-label="Size" {attributes}:
+        option "Small" value="s""#
+        ),
         format!(r#"text "Caption" {attributes}"#),
         format!(
             r##"text {attributes}:
@@ -366,7 +371,7 @@ fn text_content_insets_include_borders_and_clear_in_place() {
   view:
     column:
       button "Next" press=advance testId="advance"
-      {label}
+      {control}
 "#
         );
         check_field_insets(compile_app(manifest, &source).unwrap());
@@ -561,7 +566,11 @@ fn scale_origin_tracks_the_mounted_border_box() {
 
 #[test]
 fn transition_gates_keep_the_current_pose_for_release() {
-    let plan = contract::compile(r#"component App:
+    let plan = contract::compile(r#"style Fade:
+  transition="opacity 125ms linear"
+  -exact-layout-transition="250ms ease"
+
+component App:
   state dragging = false
   action move(dx: number, dy: number):
     dragging = dx != 0 || dy != 0
@@ -570,7 +579,8 @@ fn transition_gates_keep_the_current_pose_for_release() {
   view:
     column:
       button "Toggle" testId="trigger" press=toggle
-      view testId="panel" pan=move width=(dragging ? 220 : 100) height=80 opacity=(dragging ? 0.7 : 1) translate=(dragging ? "31px 0px" : "100px 0px") transition=(dragging ? "none" : "translate 220ms ease-out, opacity 100ms linear, background-color 350ms ease") -exact-layout-transition=(dragging ? "none" : "300ms ease-in")
+      view testId="optional" width=(dragging ? 40 : 60) height=12 opacity=(dragging ? 0.5 : 1) style=[dragging ? Fade : none]
+      view testId="panel" pan=move width=(dragging ? 220 : 100) height=80 opacity=(dragging ? 0.7 : 1) translate=(dragging ? "31px 0px" : "100px 0px") transition=(dragging ? "none" : "translate 220ms ease-out, rotate 250ms linear, opacity 100ms linear, background-color 350ms ease") -exact-layout-transition=(dragging ? "none" : "300ms ease-in")
       for name in ["badge", "peer"] key=name:
         view testId=name width=12 height=12 scale=(dragging ? 1.2 : 1)
           transition=(dragging == (name == "badge") ? "scale 450ms ease-in" : "none")
@@ -602,15 +612,22 @@ fn transition_gates_keep_the_current_pose_for_release() {
     let panel = find("panel");
     let badge = find("badge");
     let peer = find("peer");
+    let optional = find("optional");
     for drag in [false, true, false] {
+        let fade = scene.row::<exact_scene::Transform>(optional).unwrap().0;
+        assert_eq!(fade.opacity_timing.duration, if drag { 0.125 } else { 0. });
+        assert_eq!(fade.layout_timing.duration, if drag { 0.25 } else { 0. });
         let row = scene.row::<exact_scene::Transform>(panel).unwrap().0;
         let scale = scene.row::<exact_scene::Transform>(badge).unwrap().0;
-        assert_eq!(row.transitions, 2 | 4 | 16 | 64);
+        assert_eq!(row.transitions, 2 | 4 | 16 | 64 | 128);
+        assert_eq!(row.rotate_timing.duration, if drag { 0. } else { 0.25 });
         assert_eq!(row.background_timing.duration, if drag { 0. } else { 0.35 });
         assert_eq!(row.touch_action, 4);
         assert_eq!(row.tx, if drag { 31. } else { 100. });
         assert_eq!(row.translate_timing.duration, if drag { 0. } else { 0.22 });
         assert_eq!(row.opacity_timing.duration, if drag { 0. } else { 0.1 });
+        assert_eq!(row.opacity_timing.curve, if drag { u32::MAX } else { 0 });
+        assert_eq!(row.background_timing.curve, if drag { u32::MAX } else { 1 });
         assert_eq!(row.layout_timing.duration, if drag { 0. } else { 0.3 });
         let other = scene.row::<exact_scene::Transform>(peer).unwrap().0;
         assert_eq!(scale.scale_timing.duration, if drag { 0.45 } else { 0. });
@@ -618,6 +635,51 @@ fn transition_gates_keep_the_current_pose_for_release() {
         assert_eq!(scale.layout_timing.duration, if drag { 0. } else { 0.18 });
         assert_eq!(other.layout_timing, scale.layout_timing);
         assert_eq!(engine.post(Event::Press { node: trigger }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        apply_next(&mut engine, &mut scene);
+    }
+}
+
+#[test]
+fn layout_transition_publishes_the_duration_its_state_selects() {
+    let plan = contract::compile(r#"component App:
+  state ms = 0
+  action step:
+    ms = ms >= 400 ? 0 : ms + 100
+  view:
+    column:
+      button "Step" testId="step" press=step
+      view testId="panel" width=(100 + ms) height=80 -exact-layout-transition=(ms > 0 ? (ms <= 100 ? "100ms ease-out" : ms <= 200 ? "200ms ease-out" : "400ms ease-out") : "none")
+"#).unwrap();
+    let host = HostInputs {
+        column: StyleColumn::Ios,
+        platform: Box::new(FixedMeasure),
+        viewport: Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+    };
+    let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    apply_next(&mut engine, &mut scene);
+    let mut find = |name: &str| match engine
+        .sync(Question::Find {
+            test_id: name.into(),
+        })
+        .unwrap()
+    {
+        Answered::Node(Some(id)) => id,
+        _ => panic!("missing {name}"),
+    };
+    let (step, panel) = (find("step"), find("panel"));
+    for duration in [0., 0.1, 0.2, 0.4, 0.4, 0.] {
+        let row = scene.row::<exact_scene::Transform>(panel).unwrap().0;
+        assert_eq!(row.transitions, 16);
+        assert_eq!(row.layout_timing.duration, duration);
+        assert_eq!(row.layout_timing.curve, if duration == 0. { 0 } else { 3 });
+        assert_eq!(engine.post(Event::Press { node: step }), Verdict::Queued);
         assert_eq!(engine.run(), Verdict::Accepted);
         apply_next(&mut engine, &mut scene);
     }
@@ -1248,5 +1310,143 @@ fn bound_svg_path_changes_on_a_retained_node_and_clears_bad_data() {
             exact_vector::lower::path_wire(d).unwrap_or_default(),
             "{i}"
         );
+    }
+}
+
+const VOICE: &str = include_str!("fixtures/voice/app.contract");
+
+#[test]
+fn transition_through_a_derive() {
+    check_voice(VOICE, &["voice"]);
+}
+
+#[test]
+fn transition_inline() {
+    let source = VOICE.replace(
+        "transition=motion",
+        r#"transition=(pressed ? "opacity 110ms linear" : "opacity 500ms ease-out")"#,
+    );
+    check_voice(&source, &["voice"]);
+}
+
+#[test]
+fn transition_through_two_styles() {
+    let styles = r#"style Active:
+  transition="opacity 110ms linear"
+style Rest:
+  transition="opacity 500ms ease-out"
+
+"#;
+    let source = VOICE.replace("transition=motion", "class=(pressed ? Active : Rest)");
+    check_voice(&format!("{styles}{source}"), &["voice"]);
+}
+
+#[test]
+fn transition_per_keyed_row() {
+    check_voice(
+        r#"component App:
+  state pressed = false
+  action toggle:
+    pressed = !pressed
+  view:
+    column:
+      for name in ["voice", "peer"] key=name:
+        button "Voice" testId=name press=toggle opacity=(pressed ? 0.5 : 1)
+          transition=(pressed == (name == "voice") ? "opacity 110ms linear" : "opacity 500ms ease-out")
+"#,
+        &["voice", "peer"],
+    );
+}
+
+#[test]
+fn transition_tracks_reduce_motion_without_changing_the_target() {
+    let source = VOICE
+        .replace("component App:", "type Media = { prefersReducedMotion: bool }\ncomponent App:\n  resource media = exactViewport() as shape Media")
+        .replace("motion = ", r#"motion = media.prefersReducedMotion ? "none" : "#);
+    let (mut engine, mut scene, nodes) = mount_voice(&source, &["voice"]);
+    let node = nodes[0];
+    let mut sample = engine.viewport_sample();
+    for (preference, opacity, duration, curve) in [
+        (Some(1), 1., 0., u32::MAX),
+        (None, 0.5, 0., u32::MAX),
+        (Some(0), 0.5, 0.11, 0),
+        (None, 1., 0.5, 3),
+    ] {
+        if let Some(bits) = preference {
+            sample.preferences = bits;
+            assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
+        } else {
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+        }
+        apply_next(&mut engine, &mut scene);
+        let target = scene
+            .row::<exact_scene::Effect>(node)
+            .map_or(1., |e| e.0.opacity);
+        assert_eq!(target, opacity);
+        let row = scene.row::<exact_scene::Transform>(node).unwrap().0;
+        assert_eq!(row.transitions, 2);
+        let t = row.opacity_timing;
+        assert_eq!((t.duration, t.curve), (duration, curve));
+    }
+}
+
+fn mount_voice(source: &str, names: &[&str]) -> (CoreEngine, Snapshot, Vec<u32>) {
+    let plan =
+        contract::compile(&source.replace(r#""Voice" press"#, r#""Voice" testId="voice" press"#))
+            .unwrap();
+    let host = HostInputs {
+        column: StyleColumn::Ios,
+        platform: Box::new(FixedMeasure),
+        viewport: Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+    };
+    let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    apply_next(&mut engine, &mut scene);
+    let nodes: Vec<_> = names
+        .iter()
+        .map(|&name| {
+            match engine
+                .sync(Question::Find {
+                    test_id: name.into(),
+                })
+                .unwrap()
+            {
+                Answered::Node(Some(id)) => id,
+                _ => panic!("missing {name}"),
+            }
+        })
+        .collect();
+    (engine, scene, nodes)
+}
+
+fn check_voice(source: &str, names: &[&str]) {
+    let (mut engine, mut scene, nodes) = mount_voice(source, names);
+    for pressed in [false, true, false] {
+        for (i, &node) in nodes.iter().enumerate() {
+            let row = scene.row::<exact_scene::Transform>(node).unwrap().0;
+            let opacity = scene
+                .row::<exact_scene::Effect>(node)
+                .map_or(1., |e| e.0.opacity);
+            assert_eq!(opacity, if pressed { 0.5 } else { 1. });
+            assert_eq!(row.transitions, 2);
+            let t = row.opacity_timing;
+            let fast = pressed == (i == 0);
+            assert_eq!(
+                (t.duration, t.curve),
+                if fast { (0.11, 0) } else { (0.5, 3) }
+            );
+        }
+        assert_eq!(
+            engine.post(Event::Press { node: nodes[0] }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        apply_next(&mut engine, &mut scene);
     }
 }

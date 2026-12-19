@@ -1,6 +1,6 @@
 //! The tests as JSON for the driver (LLP 1012).
 
-use contract_syntax::{Expr, LayoutOperand, Step, TapForm, TestDecl};
+use contract_syntax::{DuringOp, Expr, FetchCheck, LayoutOperand, Step, TapForm, TestDecl};
 
 /// A JSON string.
 fn q(s: &str, out: &mut String) {
@@ -59,10 +59,41 @@ fn steps_json(steps: &[Step], s: &mut String) {
 }
 
 /// One step as JSON: `{"op":…,…,"line":n}`.
+fn during_json(ops: &[DuringOp], s: &mut String) {
+    if ops.is_empty() {
+        return;
+    }
+    s.push_str(",\"during\":[");
+    for (i, op) in ops.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        match op {
+            DuringOp::Read(read) => q(read, s),
+            DuringOp::Expect(check) => step_json(check, s),
+        }
+    }
+    s.push(']');
+}
+
+fn fetch_filter(prefix: &str, method: &Option<String>, s: &mut String) {
+    q(prefix, s);
+    if let Some(method) = method {
+        s.push_str(",\"method\":");
+        q(method, s);
+    }
+}
+
 fn step_json(step: &Step, s: &mut String) {
     let line = step.span().line;
     match step {
         Step::Tap {
+            target,
+            form,
+            modifiers,
+            ..
+        }
+        | Step::TapRefusal {
             target,
             form,
             modifiers,
@@ -72,7 +103,49 @@ fn step_json(step: &Step, s: &mut String) {
             q(target, s);
             s.push_str(",\"form\":");
             match form {
+                TapForm::DragEnter(offer) | TapForm::Drop { offer, .. } => {
+                    q(
+                        if matches!(form, TapForm::DragEnter(_)) {
+                            "dragenter"
+                        } else {
+                            "drop"
+                        },
+                        s,
+                    );
+                    s.push_str(",\"files\":[");
+                    for (i, file) in offer.files.iter().enumerate() {
+                        if i > 0 {
+                            s.push(',');
+                        }
+                        q(file, s);
+                    }
+                    s.push(']');
+                    if !offer.items.is_empty() {
+                        s.push_str(",\"items\":[");
+                        for (i, (kind, data)) in offer.items.iter().enumerate() {
+                            if i > 0 {
+                                s.push(',');
+                            }
+                            s.push_str("{\"type\":");
+                            q(kind, s);
+                            s.push_str(",\"data\":");
+                            q(data, s);
+                            s.push('}');
+                        }
+                        s.push(']');
+                    }
+                    for (key, value) in [("text", &offer.text), ("url", &offer.url)] {
+                        if let Some(value) = value {
+                            s.push_str(&format!(",\"{key}\":"));
+                            q(value, s);
+                        }
+                    }
+                    if matches!(form, TapForm::Drop { refused: true, .. }) {
+                        s.push_str(",\"refused\":true");
+                    }
+                }
                 TapForm::Press => s.push_str("\"press\""),
+                TapForm::PressAt(x, y) => s.push_str(&format!("\"press\",\"at\":[{x},{y}]")),
                 TapForm::Hover => s.push_str("\"hover\""),
                 TapForm::Dblclick => s.push_str("\"dblclick\""),
                 TapForm::Contextmenu => s.push_str("\"contextmenu\""),
@@ -103,6 +176,9 @@ fn step_json(step: &Step, s: &mut String) {
                 s.push_str(",\"modifiers\":");
                 q(modifiers, s);
             }
+            if matches!(step, Step::TapRefusal { .. }) {
+                s.push_str(",\"expectRefusal\":true");
+            }
         }
         Step::Drag {
             target,
@@ -116,6 +192,7 @@ fn step_json(step: &Step, s: &mut String) {
             over,
             hold,
             during,
+            path,
             ..
         } => {
             s.push_str("{\"op\":\"drag\",\"target\":");
@@ -146,13 +223,21 @@ fn step_json(step: &Step, s: &mut String) {
                     s.push_str(&format!(",\"{name}\":{ms}"));
                 }
             }
-            if !during.is_empty() {
-                s.push_str(",\"during\":[");
-                for (i, op) in during.iter().enumerate() {
+            during_json(during, s);
+            if !path.is_empty() {
+                s.push_str(",\"path\":[");
+                for (i, leg) in path.iter().enumerate() {
                     if i > 0 {
                         s.push(',');
                     }
-                    q(op, s);
+                    s.push_str(&format!("{{\"dx\":{},\"dy\":{}", leg.dx, leg.dy));
+                    for (key, value) in [("over", leg.over), ("hold", leg.hold)] {
+                        if let Some(value) = value {
+                            s.push_str(&format!(",\"{key}\":{value}"));
+                        }
+                    }
+                    during_json(&leg.during, s);
+                    s.push('}');
                 }
                 s.push(']');
             }
@@ -161,6 +246,12 @@ fn step_json(step: &Step, s: &mut String) {
             s.push_str(&format!(
                 "{{\"op\":\"size\",\"width\":{width},\"height\":{height}"
             ));
+        }
+        Step::Stored { name, value, .. } => {
+            s.push_str("{\"op\":\"stored\",\"name\":");
+            q(name, s);
+            s.push_str(",\"value\":");
+            s.push_str(value);
         }
         Step::Epoch { value, .. } => {
             s.push_str("{\"op\":\"epoch\",\"value\":");
@@ -199,12 +290,21 @@ fn step_json(step: &Step, s: &mut String) {
             text,
             append,
             ..
+        }
+        | Step::TypeRefusal {
+            target,
+            text,
+            append,
+            ..
         } => {
             s.push_str("{\"op\":\"type\",\"target\":");
             q(target, s);
             s.push_str(",\"text\":");
             q(text, s);
             s.push_str(&format!(",\"append\":{append}"));
+            if matches!(step, Step::TypeRefusal { .. }) {
+                s.push_str(",\"expectRefusal\":true");
+            }
         }
         Step::Reload { .. } => s.push_str("{\"op\":\"reload\""),
         Step::Close { .. } => s.push_str("{\"op\":\"close\""),
@@ -219,11 +319,7 @@ fn step_json(step: &Step, s: &mut String) {
             ..
         } => {
             s.push_str("{\"op\":\"answer-fetch\",\"prefix\":");
-            q(prefix, s);
-            if let Some(method) = method {
-                s.push_str(",\"method\":");
-                q(method, s);
-            }
+            fetch_filter(prefix, method, s);
             s.push_str(",\"response\":");
             s.push_str(
                 &serde_json::json!({ "status": status, "headers": headers, "body": body })
@@ -441,8 +537,12 @@ fn step_json(step: &Step, s: &mut String) {
                 }
             }
         }
-        Step::ExpectText { target, value, .. } => {
-            s.push_str("{\"op\":\"expect-text\",\"target\":");
+        Step::ExpectText { target, value, .. } | Step::ExpectName { target, value, .. } => {
+            s.push_str(if matches!(step, Step::ExpectName { .. }) {
+                r#"{"op":"expect-name","target":"#
+            } else {
+                r#"{"op":"expect-text","target":"#
+            });
             q(target, s);
             s.push_str(",\"value\":");
             q(value, s);
@@ -530,6 +630,17 @@ fn step_json(step: &Step, s: &mut String) {
                 ",\"compare\":\"{}\",\"value\":{value}",
                 if *at_most { "<=" } else { "==" }
             ));
+        }
+        Step::ExpectFetch { assertion, .. } => {
+            s.push_str("{\"op\":\"expect-fetch\",\"prefix\":");
+            fetch_filter(&assertion.prefix, &assertion.method, s);
+            match &assertion.check {
+                FetchCheck::Times(times) => s.push_str(&format!(",\"times\":{times}")),
+                FetchCheck::HasHeader(name) => {
+                    s.push_str(",\"hasHeader\":");
+                    q(name, s);
+                }
+            }
         }
         Step::ExpectRequest {
             method, url, body, ..
@@ -747,6 +858,11 @@ fn state_literal(value: &Expr, s: &mut String) {
         Expr::Number(n, _) => s.push_str(&format!("{n}")),
         Expr::Str(t, _) => q(t, s),
         Expr::Bool(b, _) => s.push_str(&format!("{b}")),
+        Expr::Some(inner, _) => {
+            s.push_str("{\"some\":");
+            state_literal(inner, s);
+            s.push('}');
+        }
         Expr::List(items, _) => {
             s.push('[');
             for (i, item) in items.iter().enumerate() {

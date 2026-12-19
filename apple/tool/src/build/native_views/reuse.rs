@@ -3,9 +3,80 @@ use crate::{run, run_swift, strings, swift_module_cache, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Lock a Core target through linking. Swift resolves imports anew at the
+/// same path for each app. Only its job cache survives a change of app.
+#[cfg(unix)]
+pub fn core_slot(
+    work: &Path,
+    links: &str,
+    slots: usize,
+) -> std::io::Result<(PathBuf, PathBuf, fs::File)> {
+    use std::os::unix::fs::{symlink, MetadataExt};
+    let (slot, guard) = loop {
+        let parent = fs::File::open(work)?;
+        parent.lock()?;
+        let slot = select_slot(&work.join("cores"), links, slots)?;
+        let guard = fs::File::open(&slot)?;
+        // A build waiting for this slot must not stall other registries.
+        drop(parent);
+        guard.lock()?;
+        // Eviction may have won the race while we waited.
+        if slot.try_exists()? && slot.metadata()?.ino() == guard.metadata()?.ino() {
+            break (slot, guard);
+        }
+    };
+    let imports = slot.join("imports");
+    let cache = work.join("swift-cache");
+    fs::create_dir_all(&cache)?;
+    if imports.try_exists()? {
+        fs::remove_dir_all(&imports)?;
+    }
+    fs::create_dir(&imports)?;
+    symlink(cache, imports.join("swift-cache"))?;
+    Ok((slot, imports, guard))
+}
+
+#[cfg(not(unix))]
+pub fn core_slot(_: &Path, _: &str, _: usize) -> std::io::Result<(PathBuf, PathBuf, fs::File)> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(unix)]
+fn select_slot(root: &Path, links: &str, slots: usize) -> std::io::Result<PathBuf> {
+    use sha2::Digest;
+    let active = root.join(format!("{:x}", sha2::Sha256::digest(links.as_bytes())));
+    fs::create_dir_all(&active)?;
+    fs::File::open(&active)?.set_modified(std::time::SystemTime::now())?;
+    let mut cold = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let key = entry.file_name();
+        if entry.path() != active
+            && entry.file_type()?.is_dir()
+            && key.len() == 64
+            && key.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit)
+        {
+            cold.push((entry.metadata()?.modified()?, entry.path()));
+        }
+    }
+    cold.sort_unstable();
+    let remove = cold.len().saturating_sub(slots.saturating_sub(1));
+    for (_, path) in cold.into_iter().take(remove) {
+        let guard = fs::File::open(&path)?;
+        if guard.try_lock().is_ok() {
+            fs::remove_dir_all(path)?;
+        }
+    }
+    Ok(active)
+}
+
 pub(in crate::build) fn cache_flags(out: &Path) -> Result<Vec<String>> {
-    let mut command = Vec::new();
     let help = run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
+    Ok(swift_cache_options(out, &help))
+}
+
+pub fn swift_cache_options(out: &Path, help: &str) -> Vec<String> {
+    let mut command = Vec::new();
     let flags = [
         "-explicit-module-build",
         "-cache-compile-job",
@@ -20,7 +91,7 @@ pub(in crate::build) fn cache_flags(out: &Path) -> Result<Vec<String>> {
         command.push(swift_module_cache(out).join("cas").display().to_string());
         command.extend(["-pch-output-dir".into(), out.display().to_string()]);
     }
-    Ok(command)
+    command
 }
 
 /// Give each optional SDK its own import path. A later build may deselect
@@ -77,15 +148,18 @@ fn host_command(
     args: &[String],
     sources: &[PathBuf],
 ) -> Result<(Vec<String>, PathBuf)> {
-    let api = out.join("HostAPI");
-    fs::create_dir_all(&api).map_err(|e| e.to_string())?;
-    for name in ["ExactModules", "ExactAppModules", "ExactRegistration"] {
-        let filename = format!("{name}.swiftinterface");
-        let dest = api.join(&filename);
-        let bytes = fs::read(out.join(&filename)).map_err(|e| format!("read {filename}: {e}"))?;
+    let stage = |dir: &Path, filename: &str| -> Result<()> {
+        let dest = dir.join(filename);
+        let bytes = fs::read(out.join(filename)).map_err(|e| format!("read {filename}: {e}"))?;
         if fs::read(&dest).ok().as_ref() != Some(&bytes) {
             fs::write(dest, bytes).map_err(|e| e.to_string())?;
         }
+        Ok(())
+    };
+    let api = out.join("HostAPI");
+    fs::create_dir_all(&api).map_err(|e| e.to_string())?;
+    for name in ["ExactModules", "ExactAppModules", "ExactRegistration"] {
+        stage(&api, &format!("{name}.swiftinterface"))?;
     }
     let mut command = Vec::new();
     let mut it = args.iter().peekable();
@@ -96,6 +170,10 @@ fn host_command(
             command.extend(strings(&["-Xcc", "-I", "-Xcc"]));
             command.push(out.display().to_string());
         }
+    }
+    if args.windows(2).any(|pair| pair == ["-D", "TRANSPORT"]) {
+        let dir = sdk_directory(out, "ExactTransport", &mut command)?;
+        stage(&dir, "ExactTransport.swiftmodule")?;
     }
     command.extend(sources.iter().map(|s| s.display().to_string()));
     let path = out.join("ExactHost.o");
@@ -110,130 +188,6 @@ fn host_command(
     Ok((command, path))
 }
 
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
-    use crate::{run, strings};
-    use std::fs;
-
-    #[test]
-    #[ignore = "uses the installed Swift driver and macOS SDK"]
-    fn host_reuse_tracks_transitive_headers_and_private_imports() {
-        let work = tempfile::tempdir().unwrap();
-        let out = work.path();
-        let text = out.to_str().unwrap();
-        let src = out.join("Host.swift");
-        fs::write(
-            &src,
-            r#"
-import ExactRegistration
-#if canImport(LocalSecret)
-#error("provider visible to host")
-#endif
-@main struct App { static func main() { print(answer()) } }
-"#,
-        )
-        .unwrap();
-        fs::write(out.join("Bridge.h"), "#include <Indirect.h>\n").unwrap();
-        let second = out.join("second");
-        fs::create_dir(&second).unwrap();
-        let header = |path: &Path, n| {
-            fs::write(
-                path.join("Indirect.h"),
-                format!("static inline int answer(void) {{ return {n}; }}\n"),
-            )
-            .unwrap()
-        };
-        header(&second, 1);
-        let private = out.join("Secret.swift");
-        fs::write(&private, "public enum Secret {}").unwrap();
-        for name in [
-            "ExactModules",
-            "ExactAppModules",
-            "ExactRegistration",
-            "LocalSecret",
-        ] {
-            run(
-                "xcrun",
-                &strings(&[
-                    "swiftc",
-                    "-swift-version",
-                    "6",
-                    "-emit-module",
-                    "-module-name",
-                    name,
-                    "-enable-library-evolution",
-                    "-emit-module-interface-path",
-                    out.join(format!("{name}.swiftinterface")).to_str().unwrap(),
-                    "-emit-module-path",
-                    out.join(format!("{name}.swiftmodule")).to_str().unwrap(),
-                    private.to_str().unwrap(),
-                ]),
-            )
-            .unwrap();
-        }
-        let flags = strings(&[
-            "--sdk",
-            "macosx",
-            "swiftc",
-            "-module-name",
-            "ExactHost",
-            "-parse-as-library",
-            "-whole-module-optimization",
-            "-I",
-            text,
-            "-I",
-            second.to_str().unwrap(),
-            "-import-objc-header",
-            out.join("Bridge.h").to_str().unwrap(),
-        ]);
-        let help = run("xcrun", &strings(&["swiftc", "-help-hidden"])).unwrap();
-        let mut previous = None;
-        for n in [1, 1, 2, 3, 3] {
-            if n == 2 {
-                header(&second, 2);
-            }
-            if n == 3 {
-                header(out, 3);
-            }
-            let (command, object) = host_command(out, &flags, std::slice::from_ref(&src)).unwrap();
-            let trace = command.iter().any(|s| s == "-cache-compile-job")
-                && help.split_whitespace().any(|f| f == "-Rcache-compile-job");
-            let output = crate::tool_command("xcrun")
-                .args(command)
-                .arg("-module-cache-path")
-                .arg(swift_module_cache(out))
-                .args(trace.then_some("-Rcache-compile-job"))
-                .current_dir(crate::root())
-                .output()
-                .unwrap();
-            let log = String::from_utf8_lossy(&output.stderr);
-            assert!(output.status.success(), "{log}");
-            if trace {
-                let replay = log
-                    .lines()
-                    .any(|l| l.contains("cache hit for input file") && l.contains("Host.swift"));
-                assert_eq!(replay, previous == Some(n), "{log}");
-            }
-            previous = Some(n);
-            let exe = out.join("program");
-            run(
-                "xcrun",
-                &strings(&[
-                    "swiftc",
-                    object.to_str().unwrap(),
-                    "-o",
-                    exe.to_str().unwrap(),
-                ]),
-            )
-            .unwrap();
-            assert_eq!(run(exe.to_str().unwrap(), &[]).unwrap(), n.to_string());
-            fs::write(object, b"bad").unwrap();
-        }
-        let valid = fs::read(&src).unwrap();
-        fs::write(&src, "invalid swift {").unwrap();
-        assert!(host_object(out, &flags, std::slice::from_ref(&src)).is_err());
-        fs::write(&src, valid).unwrap();
-        host_object(out, &flags, &[src]).unwrap();
-    }
-}
+#[cfg(test)]
+#[path = "reuse_tests.rs"]
+mod tests;
