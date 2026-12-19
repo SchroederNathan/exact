@@ -11,11 +11,8 @@ pub(super) fn labels(
     computed: &[parity::Computed],
     has_generated_boxes: bool,
 ) -> Result<BTreeSet<usize>, String> {
-    if let Some(grid) = doc.actions.iter().find_map(|action| match action {
-        ScriptAction::WidthClass { index, .. } => Some(*index),
-        _ => None,
-    }) {
-        return grid_labels::resizing(doc, styles, computed, grid, has_generated_boxes)
+    if let Some(resize) = grid_labels::resize(doc) {
+        return grid_labels::labels(doc, styles, computed, resize, has_generated_boxes)
             .ok_or_else(|| "grid resize context".into());
     }
     Ok(independent_text(doc, styles, computed, has_generated_boxes).unwrap_or_default())

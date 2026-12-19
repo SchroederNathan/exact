@@ -356,7 +356,9 @@ pub fn parse_script(
                 if !source.trim_start().starts_with("function") {
                     return Err(error);
                 }
-                box_sizing_recheck(body, doc).ok_or(error)
+                box_sizing_recheck(body, doc)
+                    .or_else(|| grid::resize::track_edits(body, doc))
+                    .ok_or(error)
             });
         }
     } else if !grid::starts_with_helper(source) {

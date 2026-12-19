@@ -1,5 +1,7 @@
 use super::{css_whitespace, parity, Child, Document};
+use crate::mutations::{ElementRef, ScriptAction};
 use exact_layout::*;
+use std::collections::BTreeSet;
 
 fn fixed(tracks: &[GridTrackSize]) -> bool {
     !tracks.is_empty()
@@ -126,33 +128,87 @@ pub(super) fn independent(doc: &Document<'_>, computed: &[parity::Computed], gri
     true
 }
 
-// Text and the harness log can shift the grid vertically. Its positioned
-// padding box moves with it, so the item offsets retain the same origin.
-pub(super) fn resizing(
+pub(super) enum Resize {
+    IntrinsicWidth(usize),
+    TrackList(usize),
+}
+
+pub(super) fn resize(doc: &Document<'_>) -> Option<Resize> {
+    if let Some(index) = doc.actions.iter().find_map(|a| match a {
+        ScriptAction::WidthClass { index, .. } => Some(*index),
+        _ => None,
+    }) {
+        return Some(Resize::IntrinsicWidth(index));
+    }
+    let [ScriptAction::ForceLayout, edits @ .., ScriptAction::Check { selectors, .. }] =
+        doc.actions.as_slice()
+    else {
+        return None;
+    };
+    let selected = doc.select_indices(selectors);
+    let [grid] = selected.as_slice() else {
+        return None;
+    };
+    let on_grid = |action: &ScriptAction| match action {
+        ScriptAction::SetStyle {
+            target: ElementRef::Index(i),
+            prop,
+            ..
+        } => {
+            i == grid
+                && matches!(
+                    prop.as_str(),
+                    "grid-template-columns" | "grid-template-rows"
+                )
+        }
+        _ => false,
+    };
+    (!edits.is_empty() && edits.iter().all(on_grid)).then_some(Resize::TrackList(*grid))
+}
+
+// Sibling text can move the grid without changing its track sizes. Offsets
+// also need the grid as their origin, including offsets set by the script.
+pub(super) fn labels(
     doc: &Document<'_>,
     styles: &[super::Resolved],
     computed: &[parity::Computed],
-    grid: usize,
+    resize: Resize,
     generated: bool,
-) -> Option<std::collections::BTreeSet<usize>> {
+) -> Option<BTreeSet<usize>> {
+    let grid = match resize {
+        Resize::IntrinsicWidth(i) | Resize::TrackList(i) => i,
+    };
     let elements = &doc.elements;
     let body = elements[grid].parent?;
     let plain = |i: usize| super::inline_spacing::plain_block(&styles[i]);
     let container = &computed[grid].style;
     let item = |i: usize| elements[i].parent == Some(grid);
+    let local = match resize {
+        Resize::IntrinsicWidth(_) => {
+            container.position == Position::Relative
+                && crate::compare::only_subtree_geometry(
+                    doc,
+                    |i, _| i == grid || item(i),
+                    |i| i == grid,
+                )
+        }
+        Resize::TrackList(_) => {
+            matches!(container.position, Position::Static | Position::Relative)
+                && crate::compare::only_item_edges(doc, grid)
+        }
+    };
     if generated
         || elements[body].name != "body"
         || !plain(0)
         || !plain(body)
         || container.display != Display::Grid
-        || container.position != Position::Relative
+        || !local
         || container.writing != Writing::default()
         || container.float != FloatSide::None
-        || !crate::compare::only_subtree_geometry(doc, |i, _| i == grid || item(i), |i| i == grid)
     {
         return None;
     }
-    let mut labels = std::collections::BTreeSet::new();
+    let mut labels = BTreeSet::new();
     for (i, node) in elements.iter().enumerate() {
         if node.attrs.get("id").is_some_and(|id| id == "log")
             && !(node.parent == Some(body)

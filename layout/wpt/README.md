@@ -245,6 +245,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   ID and replacement class. Removing the rule must fail browser replay.
   [CSS Grid 2 §7.2.3](https://www.w3.org/TR/css-grid-2/#repeat-notation)
 
+  A load handler can look up the sole grid of a class, read an offset,
+  replace literal row or column lists and check the same class. Require a
+  horizontal grid directly under the body. Only the direct items' margins
+  and padding may be checked. Sibling text can shift the grid vertically
+  without changing the inline sizes of the items' grid areas. Keep the
+  text in both browser documents and refuse rules that read attributes or
+  later siblings, generated boxes and a preexisting harness log.
+
   A named load handler that waits for fonts may iterate pairs of literal
   track limits with nested `forEach` calls. The minimum list extends the
   maximum list. Entries are `auto`, `min-content`, `max-content` or
@@ -595,7 +603,14 @@ block have perpendicular inline axes. The projection uses the box's own
 inline basis for those margins.
 [CSS Position 3 §3.4](https://www.w3.org/TR/css-position-3/#sticky-pos)
 
-Padding and margin string checks admit only fixed integer px values.
+Padding and margin string checks accept integer pixel lengths. For a
+visible in-flow grid item they also accept percentages that resolve to
+whole pixels. Read padding from the published fragment and resolve
+margins against its grid area's inline size after each layout. All four
+sides use that basis, including on an orthogonal item. Compare the
+resulting string exactly after removing `px`.
+[CSS Grid 2 §6.4](https://www.w3.org/TR/css-grid-2/#item-margins) ·
+[CSSOM §9](https://drafts.csswg.org/cssom/#resolved-values)
 
 The layout viewport is 800 by 600 CSS px. Root overflow, or body overflow
 when the root is visible on both axes, propagates to the viewport. The

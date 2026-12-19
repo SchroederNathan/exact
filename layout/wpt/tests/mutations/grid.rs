@@ -535,6 +535,14 @@ impl<'a> Input<'a> {
         Some(())
     }
 
+    fn track_property(&mut self) -> Option<&'static str> {
+        match self.word()? {
+            "gridTemplateColumns" => Some("grid-template-columns"),
+            "gridTemplateRows" => Some("grid-template-rows"),
+            _ => None,
+        }
+    }
+
     fn tracks(
         &mut self,
         mut targets: Targets,
@@ -545,11 +553,7 @@ impl<'a> Input<'a> {
         while !targets.is_empty() {
             let (_, index) = targets.remove(self.word()?)?;
             self.expect(".style.")?;
-            let prop = match self.word()? {
-                "gridTemplateColumns" => "grid-template-columns",
-                "gridTemplateRows" => "grid-template-rows",
-                _ => return None,
-            };
+            let prop = self.track_property()?;
             self.expect("=")?;
             self.exact_literal("minmax(")?;
             self.join_pair(low, ", ", high)?;

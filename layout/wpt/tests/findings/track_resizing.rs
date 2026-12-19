@@ -171,7 +171,7 @@ fn indexed_grid_checks_keep_the_loop_bounds_and_bindings() {
         ("key:'bar'", "key:'sheet'"),
         ("width:'32'", "height:'32'"),
         ("width:'32'", "width:'32',width:'33'"),
-        ("function tracks", "function i"),
+        ("tracks", "i"),
         ("var board", "var size"),
         ("'sheet', 'repeat", "'cell', 'repeat"),
         ("size('bar'", "size('sheet'"),
@@ -204,4 +204,112 @@ fn indexed_grid_checks_keep_the_loop_bounds_and_bindings() {
     // The rest of the handler expands to 18 writes and checks.
     admit(&no_log, &copies(238));
     refuse(&no_log, &copies(239), "script");
+}
+
+const EDGES: &str = r#"<div id="t" class="sheet" style="display:grid;width:200px;height:140px;
+        grid-template-columns:80px 120px;grid-template-rows:40px 100px">
+    <div style="width:0;height:0;padding:25%"
+        data-expected-padding-top="20" data-expected-padding-right="20"></div>
+    <div style="width:0;height:0;margin:25%"
+        data-expected-margin-bottom="30" data-expected-margin-left="30"></div>
+    <div style="grid-column:1/3;width:0;height:0;padding:5%;margin:10%"
+        data-expected-padding-left="10" data-expected-margin-top="20"></div>
+    </div>"#;
+
+#[test]
+fn percentage_edges_use_the_inline_size_of_each_grid_area() {
+    admit(EDGES, CHECK);
+    admit(
+        &EDGES
+            .replace("margin:25%", "margin:-5%")
+            .replace("\"30\"", "\"-6\""),
+        CHECK,
+    );
+    admit(
+        r#"<div id="t" style="display:grid;writing-mode:vertical-rl;width:100px;height:100px;
+            grid-template-columns:80px;grid-template-rows:40px">
+            <div style="writing-mode:horizontal-tb;width:0;height:0;padding-top:10%;margin-right:25%"
+                data-expected-padding-top="8" data-expected-margin-right="20"></div></div>"#,
+        CHECK,
+    );
+    for (attr, got) in [("padding-top", "20"), ("margin-bottom", "30")] {
+        let wrong = EDGES.replace(&format!("{attr}=\"{got}\""), &format!("{attr}=\"{got}.0\""));
+        let run = fixture(&wrong, CHECK, HARNESS);
+        assert!(matches!(run.outcome, Outcome::Differs(d) if d.got == got));
+    }
+}
+
+#[test]
+fn percent_edges_need_a_visible_grid_item_and_whole_used_pixels() {
+    for (name, value) in [("padding", "25%"), ("margin", "-25%")] {
+        let reason = format!("{name} serialization");
+        let page = |grid: &str, style: &str| {
+            format!(
+                r#"<div id="t" style="{grid}">
+            <div style="width:0;height:0;{name}:{value};{style}"
+                data-expected-{name}-top="10"></div></div>"#
+            )
+        };
+        let grid = "display:grid;grid-template-columns:40px";
+        refuse(&page(grid, "display:none"), CHECK, &reason);
+        refuse(&page(grid, "position:absolute"), CHECK, &reason);
+        refuse(&page("width:40px", ""), CHECK, &reason);
+        refuse(
+            &page("display:grid;grid-template-columns:41px", ""),
+            CHECK,
+            &reason,
+        );
+    }
+}
+
+#[test]
+fn track_edits_replace_the_percentage_basis_on_both_axes() {
+    let initial = EDGES
+        .replace("80px 120px", "100px 100px")
+        .replace("40px 100px", "70px 70px");
+    let page = format!(
+        r#"<script>
+        function edit() {{
+            var grid = document.getElementsByClassName('sheet')[0];
+            grid.offsetLeft;
+            grid.style.gridTemplateColumns = '80px 120px';
+            grid.style.gridTemplateRows = '40px 100px';
+            checkLayout('.sheet');
+        }}
+        </script><body onload="edit()"><p>New track sizes</p>{initial}"#
+    );
+    let run = fixture(&page, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.elements, run.reading.expectations), (3, 6));
+    let stale = fixture(&page.replace("80px 120px", "100px 100px"), "", HARNESS);
+    assert!(matches!(stale.outcome, Outcome::Differs(d) if d.got == "25"));
+    for (before, after) in [
+        ("[0]", "[1]"),
+        ("'sheet'", "'sheet other'"),
+        ("'sheet'", "'exact-before-1'"),
+        ("'sheet'", "'unknown'"),
+        ("'.sheet'", "'.sheet:last-child'"),
+        ("grid.offsetLeft;", ""),
+        ("gridTemplateRows", "gridAutoRows"),
+        ("checkLayout('.sheet');", "checkLayout('.sheet'); edit();"),
+    ] {
+        refuse(&page.replace(before, after), "", "script");
+    }
+    for other in [
+        page.replace("var grid", "var checkLayout")
+            .replace("grid.", "checkLayout."),
+        format!(r#"{page}<div class="sheet"></div>"#),
+        format!("{page}<style>div:last-child {{ width:0 }}</style>"),
+        format!("{page}<style>[style] {{ width:0 }}</style>"),
+    ] {
+        refuse(&other, "", "script");
+    }
+    for other in [
+        page.replace("<p>", "<p data-expected-height='18'>"),
+        page.replace("data-expected-padding-top", "data-offset-y"),
+        page.replace("display:grid", "display:grid;float:left"),
+        page.replace("<p>", "<div style='width:max-content'><p>") + "</div>",
+    ] {
+        refuse(&other, "", "grid resize context");
+    }
 }

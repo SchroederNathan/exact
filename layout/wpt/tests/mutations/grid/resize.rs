@@ -237,3 +237,71 @@ fn bind_targets(
     }
     Some(())
 }
+
+/// A synchronous offset read separates the original layout from a series
+/// of track edits. The lookup and the check must name the same single grid.
+pub(in crate::mutations) fn track_edits(body: &str, doc: &Document<'_>) -> Option<ParsedScript> {
+    if !doc.stable_when_logging() || doc.rules.iter().any(css::Rule::reads_attributes) {
+        return None;
+    }
+    let mut input = Input(body);
+    if !matches!(input.word()?, "var" | "let" | "const") {
+        return None;
+    }
+    let binding = input.name()?;
+    input.expect("=")?;
+    let Target::FirstClass(class) = input.target(&Params::new())? else {
+        return None;
+    };
+    if !css_name(class) || class.starts_with(crate::reading::BEFORE_CLASS) {
+        return None;
+    }
+    let query = format!(".{class}");
+    let selectors = Selectors::parse(&query).ok()?;
+    let indices = doc.select_indices(&selectors);
+    let [grid] = indices.as_slice() else {
+        return None;
+    };
+    let target = ElementRef::Index(*grid);
+    input.expect(";")?;
+    input.exact_word(binding)?;
+    input.expect(".")?;
+    if !matches!(
+        input.word()?,
+        "offsetLeft" | "offsetTop" | "offsetWidth" | "offsetHeight"
+    ) {
+        return None;
+    }
+    input.expect(";")?;
+    let mut actions = vec![ScriptAction::ForceLayout];
+    while !input.eat("checkLayout(") {
+        if actions.len() >= MAX_ACTIONS - 1 {
+            return None;
+        }
+        input.exact_word(binding)?;
+        input.expect(".style.")?;
+        let prop = input.track_property()?;
+        input.expect("=")?;
+        let value = input.literal()?;
+        input.expect(";")?;
+        actions.push(ScriptAction::SetStyle {
+            target: target.clone(),
+            prop: prop.into(),
+            value: value.into(),
+        });
+    }
+    input.exact_literal(&query)?;
+    input.expect(");")?;
+    if actions.len() == 1 || !skip_comments(input.0).ok()?.is_empty() {
+        return None;
+    }
+    actions.push(ScriptAction::Check {
+        selectors,
+        done: true,
+    });
+    Some(ParsedScript {
+        actions,
+        has_done_call: false,
+        guard: None,
+    })
+}
