@@ -20,6 +20,17 @@ private func observePendingFrame(
 
 @inline(__always) private func collectingKeyboardLayout(_: some UIView) -> Bool { false }
 
+// A terminal blur may resize the keyboard synchronously. Retire this
+// observer first so that the resize can publish the next frame.
+@MainActor func releaseLayoutFrame(
+  _ view: SessionView, _ observer: CFRunLoopObserver?, afterFrame: (() -> Void)?
+) -> Bool {
+  guard let observer, view.acknowledgement === observer else { return false }
+  view.acknowledgement = nil
+  afterFrame?()
+  return true
+}
+
 extension SessionView {
   @inline(__always)
   func rearmWakeIfClock() {
@@ -299,19 +310,16 @@ extension SessionView {
       // Placement precedes the turn's reveals, which supersede it (LLP 1172.002.001).
       if accepted { applyListPlacementsHook(self) }
       guard hatchObserverAlive(self, session, snapshot, observer) else { return }
+      var blur: (() -> Void)?
       #if !CANVAS
-        var blur: (() -> Void)?
         if accepted, !self.applyFieldCommands(session, ack, afterFrame: { blur = $0 }) {
           self.applyAutofocus(autofocus, owner: session)
         }
       #endif
-      guard self.acknowledgement === observer,
-        hatchObserverAlive(self, session, snapshot, observer)
+      guard hatchObserverAlive(self, session, snapshot, observer),
+        releaseLayoutFrame(self, observer, afterFrame: blur),
+        hatchSessionAlive(self, session)
       else { return }
-      self.acknowledgement = nil
-      #if !CANVAS
-        blur?()
-      #endif
       if accepted {
         settleBarSelection(self, true)
         self.drainWorldCommands()

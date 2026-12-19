@@ -202,10 +202,10 @@ final class FakeRootView: UIView {
 #endif
 
 final class SessionView: UIView {
+  var acknowledgement: CFRunLoopObserver?
   #if VIEWPORT
     var applyingFieldRevision = false
     var viewportUpdatePending = false
-    var acknowledgement: CFRunLoopObserver?
     var measure: (() -> Void)?
     var takes = 0
     func flushKeyboardViewport() { measure?() }
@@ -226,8 +226,10 @@ final class SessionView: UIView {
     var snapshot: FocusScene? = FocusScene()
     func textInputPermitsEdit(_ input: UITextField) -> Bool { input.isEnabled }
     var calls: [String] = []
+    var onBlur: (() -> Void)?
     override func endEditing(_ force: Bool) -> Bool {
       calls.append(force ? "forced" : "blur")
+      onBlur?()
       return true
     }
   #endif

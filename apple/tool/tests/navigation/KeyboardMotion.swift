@@ -105,6 +105,34 @@ extension KeyboardResizeMain {
     check(
       measurements == 1 && session.takes == previous + 1,
       "the viewport and owner must publish together")
+    // Deliver a terminal command through the same boundary as a real frame.
+    let old = observeLayoutFrame { _ in }
+    let current = observeLayoutFrame { _ in }
+    session.acknowledgement = current
+    defer {
+      old.map(CFRunLoopObserverInvalidate)
+      current.map(CFRunLoopObserverInvalidate)
+    }
+    var blur: (() -> Void)?
+    let ack = ExactSceneAcknowledgement(revision: 10)
+    session.applyFieldCommands(session.session!, ack, afterFrame: { blur = $0 })
+    var blurs = 0
+    let beforeBlur = session.takes
+    session.onBlur = {
+      blurs += 1
+      check(session.acknowledgement == nil, "terminal blur still held the frame")
+      send(597, duration: 0.68)
+    }
+    check(
+      !releaseLayoutFrame(session, old, afterFrame: blur)
+        && session.acknowledgement === current && blurs == 0,
+      "a stale frame dismissed the keyboard")
+    check(
+      releaseLayoutFrame(session, current, afterFrame: blur)
+        && !releaseLayoutFrame(session, current, afterFrame: blur)
+        && blurs == 1 && session.takes == beforeBlur + 1,
+      "terminal blur must publish one keyboard layout")
+    session.onBlur = nil
     var fast = 0
     let stored = observePendingFrame(session) { observer, keyboard in
       check(keyboard && UIView.inheritedAnimationDuration > 0, "missed the keyboard transaction")
