@@ -134,6 +134,14 @@ fn seeded_anonymous_body_lines_require_independent_geometry() {
         page.replace(r#"id="t""#, r#"id="t" data-offset-y="0""#),
         page.replace("data-offset-y", "data-expected-client-height"),
         page.replace("data-offset-y", "data-expected-scroll-height"),
+        // The label keeps the row below the sticky inset. Without it the
+        // row starts at 8 px and the child's offset changes from 0 to 12 px.
+        page.replace("display:flex", "display:flex;height:60px")
+            .replace(
+                "<div data-",
+                "<div style='position:sticky;top:20px;height:10px' data-",
+            ),
+        page.replace("<div data-", "<div id='log' data-"),
         page.replace("display:flex", "display:inline-flex"),
         page.replace("></div>", ">Text</div>"),
         page.replace("Label", "<p>Label</p>more text"),
