@@ -9,6 +9,7 @@ use crate::{
 };
 
 mod alignment;
+mod auto_placement;
 mod baselines;
 mod sizing;
 mod stretch;

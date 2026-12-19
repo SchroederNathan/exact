@@ -377,6 +377,18 @@ mod seeds {
                 "pass",
             ),
             Seed {
+                edit: Some(("grid-column-start:2;", "grid-column-start:auto;")),
+                ..same(
+                    "bare-grid-span",
+                    simple(
+                        "",
+                        r#"<div id="t" style="display:grid;grid-template-columns:30px 40px">
+                        <div style="grid-column:2;grid-column:span / auto" data-expected-width="40"></div></div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
+            Seed {
                 name: "invalid-auto-repeat",
                 original: grid("repeat(auto-fill, minmax(1fr, 20px))"),
                 believed: grid("repeat(auto-fill, 20px)"),

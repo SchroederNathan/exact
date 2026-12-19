@@ -163,7 +163,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   automatic block size with a pixel limit. The grid must have a block,
   flow-root or inline-block parent. Positioned grids outside the flow, aspect
   ratios and unresolved box constraints are refused.
+  A bare `span` on any edge invalidates the static placement declaration
+  before the cascade. When both edges supply valid spans, the start span
+  wins. Without a definite opposite line a named span covers one track.
   [CSS Grid 2 §7.2.3](https://www.w3.org/TR/css-grid-2/#repeat-notation)
+  and [§8.3.1](https://www.w3.org/TR/css-grid-2/#grid-placement-errors)
 - **Table sizing.** A horizontal in-flow `display:table` can be empty or
   contain block-level boxes. Those boxes share one anonymous cell, so their
   floats occupy the same formatting context. The table solver fits the
