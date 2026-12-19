@@ -205,6 +205,19 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     super::covered_publications("blur-query", &query);
     let live = replace_fixture(&query, "change=commit", "input=commit change=commit");
     super::covered_publications("blur-query-input", &live);
+    for (name, app) in [
+        ("blur-query-listens", &query),
+        ("blur-query-input-listens", &live),
+    ] {
+        let listens = replace_fixture(app, "change=commit", "change=commit blur=receive");
+        super::covered_publications(name, &listens);
+    }
+    let external = replace_fixture(
+        &query,
+        r#"nav = push(nav, "/detail")"#,
+        r#"nav = replace(nav, "/?q=external")"#,
+    );
+    super::covered_publications("blur-query-external", &external);
     let change = replace_fixture(
         &change,
         "    saved = value",

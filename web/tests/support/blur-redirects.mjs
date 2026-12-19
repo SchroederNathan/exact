@@ -98,35 +98,67 @@ export function blurRedirectTests(page,once){
    expect(lost).toEqual(['/','/','initial',true,'/',[]]);
   });
  }
- const pendingEdit='||document.activeElement._control===2&&document.activeElement._offer'+
-  '&&(document.activeElement._reading===undefined||published.stack.at(-1)[0]!==routeTop()[0])';
- for(const name of ['blur-query','blur-query-release','blur-query-input','blur-query-input-release']){
-  const live=name.includes('-input');
-  test(name+' keeps the caret when the field replaces the query on the same visit',async()=>{
+ const pendingEdit='document.activeElement._control===2&&document.activeElement._offer';
+ const changedVisit='published.stack.at(-1)[0]!==routeTop()[0]';
+ async function beginQuery(e,send){
+  await e(`(${watchEdit})('query');
+   window.field=get('modal-blur');
+   window.topRow=()=>navigation.currentEntry.getState().router.stack.at(-1);
+   window.visit=topRow()[0]`);
+  await send('Input.insertText',{text:'fresh'});
+ }
+ async function enterQuery(send){
+  const enter={key:'Enter',code:'Enter',windowsVirtualKeyCode:13};
+  await send('Input.dispatchKeyEvent',{...enter,type:'keyDown',text:'\r'});
+  await send('Input.dispatchKeyEvent',{...enter,type:'keyUp'});
+ }
+ async function queryState(e){
+  await frame(e);
+  return e(`[editState(),location.pathname+location.search,get('query').textContent,
+   topRow()[2],visit===topRow()[0],field===get('modal-blur'),field===document.activeElement,
+   field.selectionStart,field.selectionEnd,get('focused').textContent]`);
+ }
+ for(const kind of ['blur-query','blur-query-input','blur-query-listens','blur-query-input-listens']){
+  const live=kind.includes('-input'),listens=kind.endsWith('-listens');
+  for(const name of [kind,kind+'-release']){
+   test(name+' keeps the caret when the field replaces the query on the same visit',async()=>{
+    const run=mutate=>page(name,async(e,send)=>{
+     await beginQuery(e,send);
+     if(!live)await enterQuery(send);
+     return queryState(e);
+    },mutate,"!!navigation.currentEntry?.getState()?.router");
+    const url='/?q=fresh';
+    const result=(events,focused,blurs)=>[[events,'/',url,'fresh','fresh',false,
+     [['replaceState',url,'fresh',false]],[],[]],url,'fresh',url,true,true,focused,5,5,blurs];
+    expect(await run()).toEqual(result(nativeEdit.slice(0,live?1:2),true,'0'));
+    const lost=await run(s=>{
+     const always=once(s,changedVisit,'true');
+     return listens||live?always:once(always,pendingEdit,'document.activeElement._control===2&&document.activeElement._change');
+    });
+    expect(lost).toEqual(result(nativeEdit,false,listens?'1':'0'));
+   });
+  }
+ }
+ for(const name of ['blur-query-external','blur-query-external-release']){
+  test(name+' keeps a pending edit through a query change from another control',async()=>{
    const run=mutate=>page(name,async(e,send)=>{
-    await e(`(${watchEdit})('query');
-     window.field=get('modal-blur');
-     window.topRow=()=>navigation.currentEntry.getState().router.stack.at(-1);
-     window.visit=topRow()[0]`);
-    await send('Input.insertText',{text:'fresh'});
-    if(!live){
-     const enter={key:'Enter',code:'Enter',windowsVirtualKeyCode:13};
-     await send('Input.dispatchKeyEvent',{...enter,type:'keyDown',text:'\r'});
-     await send('Input.dispatchKeyEvent',{...enter,type:'keyUp'});
-    }
-    await frame(e);
-    return e(`[editState(),location.pathname+location.search,get('query').textContent,
-     topRow()[2],visit===topRow()[0],field===get('modal-blur'),field===document.activeElement,
-     field.selectionStart,field.selectionEnd]`);
+    await beginQuery(e,send);
+    await e("click('push')");
+    const before=await queryState(e);
+    await enterQuery(send);
+    return [before,await queryState(e)];
    },mutate,"!!navigation.currentEntry?.getState()?.router");
-   const url='/?q=fresh';
-   const result=(events,focused)=>[[events,'/',url,'fresh','fresh',false,
-    [['replaceState',url,'fresh',false]],[],[]],url,'fresh',url,true,true,focused,5,5];
-   expect(await run()).toEqual(result(nativeEdit.slice(0,live?1:2),true));
-   const lost=await run(s=>once(s,pendingEdit,live
-    ?'||document.activeElement._control===2&&document.activeElement._offer'
-    :'||document.activeElement._control===2&&document.activeElement._change'));
-   expect(lost).toEqual(result(nativeEdit,false));
+   const external='/?q=external',saved='/?q=fresh';
+   const first=['replaceState',external,'initial',false];
+   expect(await run()).toEqual([
+    [[nativeEdit.slice(0,1),'/',external,'initial','fresh',false,[first],[],[]],
+     external,'external',external,true,true,true,5,5,'0'],
+    [[nativeEdit.slice(0,2),'/',saved,'fresh','fresh',false,[first,['replaceState',saved,'fresh',false]],[],[]],
+     saved,'fresh',saved,true,true,true,5,5,'0'],
+   ]);
+   const [lost]=await run(s=>once(s,changedVisit,'true'));
+   expect(lost).toEqual([[nativeEdit,'/',saved,'fresh','fresh',false,[['replaceState',saved,'fresh',false]],[],[]],
+    saved,'fresh',saved,true,true,false,5,5,'0']);
   });
  }
  for(const name of ['blur-change-only','blur-change-only-release']){
@@ -136,7 +168,7 @@ export function blurRedirectTests(page,once){
    expect(await sendEdit(name,'push')).toEqual(accepted);
    expect(await sendEdit(name,'refuse')).toEqual([nativeEdit,'/','/','initial','initial',false,
     [['pushState','/detail','fresh',false]],[],[]]);
-   const lost=await sendEdit(name,'push',s=>once(s,pendingEdit,''));
+   const lost=await sendEdit(name,'push',s=>once(s,pendingEdit,'false'));
    expect([lost[3],lost[5],lost[7],lost[8]]).toEqual(['initial',false,[],[]]);
   });
  }

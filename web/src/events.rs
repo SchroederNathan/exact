@@ -414,28 +414,31 @@ pub(crate) fn departing_field(plan: &Plan) -> bool {
     handles_blur(plan) || change_without_blur(plan)
 }
 
-/// A change consumes the offer before dispatch. An input handler still has an
-/// offer while it runs, but can update the current visit without ending the edit.
+/// Replacing a query can change the top entry while its visit and editor stay
+/// mounted. Only a departure should ask the browser to end the edit.
 pub(crate) fn focused_field(plan: &Plan) -> String {
-    let mut test = String::new();
+    let mut listeners = Vec::new();
     if handles_blur(plan) {
-        if multiple(plan) {
+        listeners.push(if multiple(plan) {
             let row = admit_for(EventKind::Blur, true).expect("blur is admitted");
-            test = format!(
-                "||document.activeElement._events?.['{}:{:?}']",
+            format!(
+                "document.activeElement._events?.['{}:{:?}']",
                 row.dom, row.attachment
-            );
+            )
         } else {
-            test.push_str("||document.activeElement._retireBlur");
-        }
+            "document.activeElement._retireBlur".into()
+        });
     }
     if change_without_blur(plan) {
-        test.push_str(concat!(
-            "||document.activeElement._control===2&&document.activeElement._offer",
-            "&&(document.activeElement._reading===undefined||published.stack.at(-1)[0]!==routeTop()[0])"
-        ));
+        listeners.push("document.activeElement._control===2&&document.activeElement._offer".into());
     }
-    test
+    if listeners.is_empty() {
+        return String::new();
+    }
+    format!(
+        "||published.stack.at(-1)[0]!==routeTop()[0]&&({})",
+        listeners.join("||")
+    )
 }
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
     runtime_for_plan(plan, multiple(plan), input)
