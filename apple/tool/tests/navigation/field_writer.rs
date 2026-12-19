@@ -75,6 +75,7 @@ fn bound_edits_agree_in_development_and_release() -> Result<()> {
         &release,
         &development,
         (&development, "field-skips-bound-change"),
+        |_| false,
     )?;
     let published = editors(&published);
     let live = editors(&live);
