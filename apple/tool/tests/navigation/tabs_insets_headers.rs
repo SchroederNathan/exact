@@ -197,6 +197,18 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "pushAnimated must install disabled Back item before pushViewController",
         ),
         (
+            "keep-leading-readout",
+            "bar.installLeadingItems(remaining(left) ?? [])",
+            "_ = left",
+            "stale leading item survived readout removal",
+        ),
+        (
+            "clear-same-back-guard",
+            "if previous !== bound { previous?.guardAction = nil }",
+            "previous?.guardAction = nil",
+            "removing the leading readout erased the Back guard",
+        ),
+        (
             "menu-before-back",
             "moveBackFirst(back, in: &items)",
             "false",

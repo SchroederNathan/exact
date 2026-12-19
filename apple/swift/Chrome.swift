@@ -123,10 +123,8 @@ extension UINavigationItem {
     let previous = leftBarButtonItem as? BoundBackItem
     let bound = items.first as? BoundBackItem
     let action = routeBackAction
-    if let bound {
-      bound.guardAction = action
-      if backAction != nil { backAction = nil }
-    }
+    bound?.guardAction = action
+    if bound != nil && backAction != nil { backAction = nil }
     hidesBackButton = bound != nil
     leftItemsSupplementBackButton = bound == nil && !items.isEmpty
     leftBarButtonItems = items.isEmpty ? nil : items
@@ -433,8 +431,7 @@ extension SessionView {
     #if TEST_IDENTIFIERS || BACK_GUARDS
       guard let row, row.bar != 2, row.back != 0 else { return nil }
       let cache = ChromeBarCache.ensure(on: self)
-      cache.backByNode[row.back] = ChromeBarCache.BackBinding(
-        controller: controller, routeNode: routeNode)
+      cache.backByNode[row.back] = .init(controller: controller, routeNode: routeNode)
       projectBackTestIdentifier(row.back, native: true)
       return row.back
     #else
@@ -479,9 +476,8 @@ extension SessionView {
     if let item = cache.itemsByNode[id], item.accessibilityIdentifier != next {
       item.accessibilityIdentifier = next
     }
-    if let binding = cache.backByNode[id], let s = snapshot {
-      refreshBarItems(binding.controller, binding.routeNode, s)
-    }
+    guard let binding = cache.backByNode[id], let s = snapshot else { return }
+    refreshBarItems(binding.controller, binding.routeNode, s)
   }
   private func refreshBarItems(_ controller: UIViewController?, _ route: UInt32, _ s: Snapshot) {
     guard let controller else { return }
@@ -665,9 +661,7 @@ extension SessionView {
     projectNativeNavigationItem(self, controller)
     #if BACK_GUARDS || TEST_IDENTIFIERS
       // A module may prepend a menu. Only move the original item if it is still present.
-      if let back, item.leftBarButtonItem !== back, var items = item.leftBarButtonItems,
-        moveBackFirst(back, in: &items)
-      {
+      if let back, var items = item.leftBarButtonItems, moveBackFirst(back, in: &items) {
         item.leftBarButtonItems = items
       }
     #endif

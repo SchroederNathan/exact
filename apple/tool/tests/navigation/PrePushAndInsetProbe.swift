@@ -161,6 +161,12 @@ final class Snapshot {
   }
 }
 
+@MainActor func chromeReadoutCacheEnabled(_ cache: ChromeBarCache) -> Bool { true }
+@MainActor func chromeReadoutRoute(_ host: SessionView, _ id: UInt32, _ scene: Snapshot) -> UInt32?
+{
+  scene.chromeItems[id]?.route
+}
+
 @MainActor
 func projectNativeNavigationItem(_ host: SessionView, _ controller: UIViewController) {
   guard let menu = host.menu, controller === host.controllers[2] else { return }
@@ -376,7 +382,13 @@ struct PrePushAndInsetProbeMain {
       session.navigation[100] = nav
       let scene = Snapshot()
       scene.entries = [home, detail]
-      scene.chromes[20] = ExactSceneChrome(node: 20, back: 22, title_weight: 500)
+      scene.chromes[20] = ExactSceneChrome(node: 20, header: 25, back: 22, title_weight: 500)
+      scene.kids[25] = [28]
+      scene.nodes[28] = ExactSceneNode(node: 28)
+      scene.chromeItems[28] = ExactSceneChromeItem(
+        node: 28, route: 20, header: 25, ordinal: 0, flags: chromeReadoutFlag)
+      let status = UILabel()
+      session.views[28] = status
       scene.nodes[22] = ExactSceneNode(node: 22, flags: SceneFlag.disabled)
       session.snapshot = scene
       let menu = UIBarButtonItem(title: "Options", menu: UIMenu(children: []))
@@ -389,13 +401,23 @@ struct PrePushAndInsetProbeMain {
       }
       session.applyNavigationChrome(changed: true, coverage: [])
       check(!canSwipe(), "a leading menu bypassed disabled Back")
-      check(item.leftBarButtonItems?.last === menu, "Back displaced the module menu")
+      check(item.leftBarButtonItems?.dropFirst().first === menu, "Back displaced the module menu")
       scene.nodes[22]?.flags = 0
       session.applyNavigationChrome(changed: false, coverage: [], gates: [22])
       check(canSwipe(), "an enabled Back button blocked a swipe")
       var guarded = 0
       let action = UIAction { _ in guarded += 1 }
       item.routeBackAction = action
+      // Pruning a leading readout on an inactive page must keep the same guarded Back item.
+      let before = item.leftBarButtonItems ?? []
+      check(before.contains { $0.customView === status }, "missing leading readout")
+      scene.chromeItems[28] = nil
+      ChromeBarCache.ensure(on: session).prune(
+        liveControllers: session.controllers, in: scene, on: session)
+      check(item.leftBarButtonItems?.count == 2, "stale leading item survived readout removal")
+      check(
+        item.leftBarButtonItem === before.first && item.routeBackAction === action,
+        "removing the leading readout erased the Back guard")
       session.refreshChromeTitles(nil)
       check(!canSwipe(), "a title refresh bypassed guarded Back")
       let back = item.leftBarButtonItems?.first { $0.accessibilityIdentifier == "back" }
