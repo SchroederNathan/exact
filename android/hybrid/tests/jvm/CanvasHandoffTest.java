@@ -546,6 +546,33 @@ final class CanvasHandoffTest {
         CanvasRevealKt.applyReveals(scene, canvas);
     }
 
+    private void revealStopsSwipe(boolean snap, boolean nearest) {
+        addRevealTarget();
+        if (snap) enableSnap();
+        else VelocityTracker.yForTest.put(7, -400f);
+        drag();
+        owner(ACTION_UP, 260);
+        var frame = canvas.frameForTest;
+        expect(frame != null, "missing swipe frame");
+        if (!nearest) scene.getNodes().get(4).setY(40f);
+        reveal(nearest ? 19 : 0);
+        expect(canvas.frameForTest == null, "aligned reveal left the swipe scheduled");
+        frame.run();
+        settled(40f);
+    }
+
+    private void revealStopsGlide() {
+        addRevealTarget();
+        var batch = ByteBuffer.allocate(24).putInt(4).putInt(1).putInt(0).putInt(0).putInt(1).putInt(0);
+        canvas.revealRows$main(batch.flip(), true);
+        var frame = canvas.frameForTest;
+        expect(frame != null, "missing row glide");
+        reveal(19);
+        expect(canvas.frameForTest == null, "aligned element left the row glide scheduled");
+        frame.run();
+        expect(list.getScrollY() == 0f, "a late glide frame displaced the target");
+    }
+
     private void revealDuringDrag(boolean smooth) {
         addRevealTarget();
         var sent = new ArrayList<ListReport>();
@@ -609,6 +636,9 @@ final class CanvasHandoffTest {
     }
 
     static void run() {
+        new CanvasHandoffTest().revealStopsSwipe(false, true);
+        new CanvasHandoffTest().revealStopsSwipe(true, false);
+        new CanvasHandoffTest().revealStopsGlide();
         new CanvasHandoffTest().revealDuringDrag(true);
         new CanvasHandoffTest().revealDuringDrag(false);
         new CanvasHandoffTest().revealBeforeDrag();

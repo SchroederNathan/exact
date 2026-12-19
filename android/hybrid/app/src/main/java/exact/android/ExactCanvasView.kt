@@ -239,8 +239,12 @@ class ExactCanvasView(
     private val revealDrag get() = if (revealBusy) activeScrollId else 0
     internal val canAnimateReveal get() = velocityTracker == null && !revealBusy
 
-    internal fun admitReveal(node: SceneNode): Boolean {
-        if (node.id != revealDrag) return true
+    internal fun admitReveal(node: SceneNode, moving: Boolean): Boolean {
+        if (fling.owns(node.id)) {
+            fling.stop(report = !moving)
+            if (!moving) reports.flush()
+        }
+        if (!moving || node.id != revealDrag) return true
         reports.offer(node, force = true)
         return false
     }

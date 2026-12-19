@@ -76,15 +76,15 @@ open class CanvasRevealState : PlacementOwner() {
         batch.forEach { request ->
             request.visit(scene, view.renderRootOverride) { node, step ->
                 running[node.id]?.animator?.cancel()
-                if (node.scrollX != step.nextX || node.scrollY != step.nextY) {
-                    if (!view.admitReveal(node)) return@forEach
-                    if (request.smooth && view.canAnimateReveal && ValueAnimator.areAnimatorsEnabled() &&
-                        view.isAnnouncementSurfaceActive()
-                    ) {
-                        animate(scene, view, request, node, step)
-                    } else {
-                        view.applyScroll(node, step, true)
-                    }
+                val moving = node.scrollX != step.nextX || node.scrollY != step.nextY
+                if (!view.admitReveal(node, moving)) return@forEach
+                if (!moving) return@visit
+                if (request.smooth && view.canAnimateReveal && ValueAnimator.areAnimatorsEnabled() &&
+                    view.isAnnouncementSurfaceActive()
+                ) {
+                    animate(scene, view, request, node, step)
+                } else {
+                    view.applyScroll(node, step, true)
                 }
             }
         }
