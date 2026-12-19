@@ -522,10 +522,20 @@ where
         value: &str,
     ) -> Option<Verdict> {
         use exact_scene::NativeEvent as E;
-        if kind != E::Refresh {
+        if !matches!(kind, E::Refresh | E::ScrollDragStart) {
             return (kind == E::Key && value.len() > MAX_NATIVE_KEY_BYTES)
                 .then_some(Verdict::AppRefused);
         }
+        self.validate_scroll_action(target, request, value)
+    }
+
+    #[cfg(exact_native)]
+    fn validate_scroll_action(
+        &self,
+        target: Option<Target>,
+        request: u64,
+        value: &str,
+    ) -> Option<Verdict> {
         if request != 0 || !value.is_empty() {
             return Some(Verdict::AppRefused);
         }
@@ -535,19 +545,15 @@ where
     }
 
     #[cfg(exact_native)]
-    pub(super) fn dispatch_native_refresh(
+    pub(super) fn dispatch_scroll_action(
         &mut self,
         target: Target,
+        event: EventKind,
         request: u64,
         value: &str,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        if let Some(verdict) = self.validate_native_payload(
-            exact_scene::NativeEvent::Refresh,
-            Some(target),
-            request,
-            value,
-        ) {
+        if let Some(verdict) = self.validate_scroll_action(Some(target), request, value) {
             return verdict;
         }
         let Some(id) = self.live_native_slot(target, true) else {
@@ -555,13 +561,12 @@ where
         };
         let accepts = self.session.as_ref().is_some_and(|s| {
             let site = self.view.sites.site(s.core(), id);
-            site.is_some_and(|(kind, _)| kind == Kind::Scroll)
-                && s.handler(id, exact_plan::EventKind::Refresh).is_some()
+            site.is_some_and(|(kind, _)| kind == Kind::Scroll) && s.handler(id, event).is_some()
         });
         if !accepts {
             return Verdict::Dropped;
         }
-        self.deliver_action(id, exact_plan::EventKind::Refresh, None, writes)
+        self.deliver_action(id, event, None, writes)
     }
 
     #[cfg(exact_native)]
@@ -623,7 +628,11 @@ where
                 {
                     return verdict;
                 }
-                if *kind == exact_scene::NativeEvent::Refresh && *native_target != target {
+                if matches!(
+                    kind,
+                    exact_scene::NativeEvent::Refresh | exact_scene::NativeEvent::ScrollDragStart
+                ) && *native_target != target
+                {
                     return Verdict::Dropped;
                 }
             }
@@ -706,15 +715,15 @@ where
         }
         #[cfg(exact_native)]
         if !captured {
-            use exact_scene::NativeEvent::Refresh;
+            use exact_scene::NativeEvent::{Refresh, ScrollDragStart};
             match &event {
                 Event::Submit { .. } => return Err(Verdict::AppRefused),
                 Event::Native {
                     target,
-                    kind: Refresh,
+                    kind: kind @ (Refresh | ScrollDragStart),
                     ..
                 } => {
-                    self.navigable(*target, Refresh).ok_or(Verdict::Dropped)?;
+                    self.navigable(*target, *kind).ok_or(Verdict::Dropped)?;
                 }
                 _ => {}
             }
