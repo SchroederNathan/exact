@@ -3,8 +3,7 @@
 //! any other word is refused, and so is the attribute anywhere but on a
 //! route, where no host would read it.
 
-use crate::exact_runner::{DataError, DataSource, Runner};
-use crate::exact_runner::Kernel;
+use crate::exact_runner::{DataError, DataSource, Kernel, Runner};
 use exact_kernel_style::PropId;
 use exact_plan::Value;
 
@@ -177,18 +176,26 @@ fn a_header_of_buttons_alone_is_the_bar_and_one_with_a_text_is_named() {
         let header: String = header.lines().map(|l| format!("          {l}\n")).collect();
         format!("routes nav\n  home \"/\"\ncomponent App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    main navigationKey=`${{top(nav).id}}` width=\"100%\" height=\"100%\"\n      for e in stack(nav) key=e.id\n        column navigationKey=`${{e.id}}` position=\"absolute\" inset=0\n          header\n{header}          scroll flex=1\n            text \"body\"\n")
     };
+    let with_button = |before: &str| {
+        format!("{before}  button press=go aria-label=\"Add\"\n    image \"symbol:add\"")
+    };
     for header in [
-        "  button press=go aria-label=\"Add\"\n    image \"symbol:add\"",
+        &with_button(""),
+        &with_button("  text \"Space\" visibility=\"hidden\"\n"),
+        &with_button("  column\n    text \"Space\" visibility=\"hidden\"\n"),
+        "  text \"Build\" role=\"heading\"\n  text \"Space\" visibility=\"hidden\"\n  text \"Running\"",
         "  row\n    button press=go aria-label=\"Add\"\n      image \"symbol:add\"\n  view flex=1\n  text \"Live\" role=\"status\"",
     ] {
         assert_eq!(crate::warnings::warned(&route(header)), [], "{header}");
     }
-    let src =
-        route("  text \"Inbox\"\n  button press=go aria-label=\"Add\"\n    image \"symbol:add\"");
-    assert_eq!(
-        crate::warnings::warned(&src),
-        [("lower-header-no-bar".to_string(), 11)]
-    );
+    let src = route(&with_button("  text \"Inbox\"\n"));
+    let visible = route(&with_button("  column\n    text \"Inbox\"\n"));
+    for text in [&src, &visible] {
+        assert_eq!(
+            crate::warnings::warned(text),
+            [("lower-header-no-bar".to_string(), 11)]
+        );
+    }
     let (_, warnings) = contract::compile_warned(&src);
     let m = &warnings[0].message;
     assert!(

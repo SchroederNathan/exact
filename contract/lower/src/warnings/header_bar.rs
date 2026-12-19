@@ -10,8 +10,7 @@ use contract_syntax::{Attr, Expr, Node, Span};
 enum Part {
     /// An `if`, `for`, `match`, use or slot, or a computed role or type: the benefit of the doubt.
     Doubt,
-    /// Not shown in the header on any host: `display="none"`, or a popover
-    /// or dialog, which shows over the page when it opens.
+    /// The bar skips metadata, hidden labels, undisplayed nodes and layers.
     Hidden,
     /// `text role="heading"`: the bar's title. An `aria-level` with no role
     /// is not one (LLP 1115.000 D12.5), there or to the bar.
@@ -75,6 +74,7 @@ fn part(node: &Node) -> Part {
         return Part::Status;
     }
     match tag.as_str() {
+        "text" if literal(attrs, "visibility") == Some("hidden") => Part::Hidden,
         "text" => Part::Text,
         "input" if computed(attrs, "type") => Part::Doubt,
         "input" if literal(attrs, "type") == Some("search") => Part::Search,
@@ -327,8 +327,8 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>) {
                 bar.avatar = true;
             }
             Part::Box if holds_placed(node) => walk(node, bar),
-            // A box with nothing in it lays the bar's items out (a spacer).
-            Part::Box if kids(node).is_empty() => {}
+            // A box with no visible children can still space the bar items.
+            Part::Box if kids(node).iter().all(|n| matches!(part(n), Part::Hidden)) => {}
             Part::Box => bar.unplaced.push((span, "this box".into())),
             // Drawn in the title, before or after its text.
             Part::Other if glyphs && symbol(node) && !filled(node) => {}
