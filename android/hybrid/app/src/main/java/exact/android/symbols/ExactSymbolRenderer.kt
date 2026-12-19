@@ -1,8 +1,10 @@
 package exact.android
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.util.LruCache
 
 /**
  * Instance-scoped HWUI vector symbol cache and renderer for `exact-vec:` payloads
@@ -18,13 +20,23 @@ internal class ExactSymbolRenderer {
         val path: Path,
     )
 
+    // Reuse antialiased CPU coverage for small, stationary filled symbols. Cache by
+    // both physical dimensions and final color, including alpha. Evicted bitmaps can
+    // still belong to a RenderNode display list and must not be recycled here.
+    private data class RasterKey(val spec: String, val width: Int, val height: Int, val color: Int)
+    private val rasters = object : LruCache<RasterKey, Bitmap>(1024 * 1024) {
+        override fun sizeOf(key: RasterKey, value: Bitmap): Int = value.byteCount
+    }
     private val cache = HashMap<String, ParsedSymbol?>(32)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
-    fun draw(canvas: Canvas, spec: String, tintColor: Int, wPx: Float, hPx: Float): Boolean {
+    fun draw(
+        canvas: Canvas, spec: String, tintColor: Int, wPx: Float, hPx: Float,
+        pixelAligned: Boolean = false,
+    ): Boolean {
         if (!spec.startsWith(PREFIX) || wPx <= 0f || hPx <= 0f) return false
         val sym = cache.getOrPut(spec) { parse(spec) } ?: return false
         val scale = minOf(wPx / sym.vbW, hPx / sym.vbH)
@@ -41,16 +53,36 @@ internal class ExactSymbolRenderer {
             paint.strokeWidth = 2f
         }
 
+        if (pixelAligned && sym.filled && canvas.isHardwareAccelerated &&
+            wPx in 1f..MAX_RASTER_PX && hPx in 1f..MAX_RASTER_PX &&
+            wPx == wPx.toInt().toFloat() && hPx == hPx.toInt().toFloat()
+        ) {
+            val key = RasterKey(spec, wPx.toInt(), hPx.toInt(), tintColor)
+            val raster = rasters.get(key) ?: Bitmap.createBitmap(
+                key.width, key.height, Bitmap.Config.ARGB_8888,
+            ).also { bmp ->
+                bmp.density = Bitmap.DENSITY_NONE
+                drawPath(Canvas(bmp), sym, scale, dx, dy)
+                rasters.put(key, bmp)
+            }
+            canvas.drawBitmap(raster, 0f, 0f, null)
+        } else {
+            drawPath(canvas, sym, scale, dx, dy)
+        }
+        return true
+    }
+
+    private fun drawPath(canvas: Canvas, sym: ParsedSymbol, scale: Float, dx: Float, dy: Float) {
         val saved = canvas.save()
         canvas.translate(dx, dy)
         canvas.scale(scale, scale)
         canvas.translate(-sym.vbX, -sym.vbY)
         canvas.drawPath(sym.path, paint)
         canvas.restoreToCount(saved)
-        return true
     }
 
     fun clear() {
+        rasters.evictAll()
         cache.clear()
     }
 
@@ -117,6 +149,8 @@ internal class ExactSymbolRenderer {
     }
 
     companion object {
+        // Same small-icon cutoff as the painted Android player.
+        private const val MAX_RASTER_PX = 160f
         private const val PREFIX = "exact-vec:"
     }
 }

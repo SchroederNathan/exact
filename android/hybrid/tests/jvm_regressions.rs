@@ -375,6 +375,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ImageErrorsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/LayoutPanTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/SymbolPlacementTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/TextBaselinePhaseTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
     let full_cp = format!("{}:{}", android_jar.display(), shell_classes.display());

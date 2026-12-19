@@ -17,7 +17,6 @@ import android.widget.EdgeEffect
 import android.widget.OverScroller
 import exact.android.GestureController.TouchDecision
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /**
@@ -730,6 +729,9 @@ class ExactCanvasView(
         clipBottomDp: Float = Float.POSITIVE_INFINITY,
         allowDialogRoot: Boolean = false,
         suppressVideoPunch: Boolean = false,
+        parentXPx: Float = 0f,
+        parentYPx: Float = 0f,
+        alignNative: Boolean = true,
     ) {
         val pbFrame = if (ExactPredictiveBack.ENABLED) drawPbFrame else null
         val pb = if (ExactPredictiveBack.ENABLED && pbFrame != null) predictiveBack else null
@@ -774,12 +776,7 @@ class ExactCanvasView(
             hPx <= MAX_RENDER_NODE_PX
 
         if (shouldCache) {
-            val rw = ceil(wPx).toInt().coerceAtLeast(1)
-            val rh = ceil(hPx).toInt().coerceAtLeast(1)
-            val rn = node.renderNode ?: RenderNode("node-${node.id}").also { node.renderNode = it }
-            if (node.renderDirty || rn.width != rw || rn.height != rh || !rn.hasDisplayList()) {
-                rn.setPosition(0, 0, rw, rh)
-                val rec = rn.beginRecording(rw, rh)
+            val rn = node.recordLayer(parentXPx + xPx, parentYPx + yPx, wPx, hPx) { rec, px, py ->
                 // Allow one nested RenderNode tier inside tall multi-child containers (e.g. stress branches)
                 // so a single leaf mutation re-records only its enclosing group instead of all 64+ leaves.
                 val nestChildren = cacheDepth == 0 && node.children.size >= 4 && hPx >= 180f * density
@@ -790,9 +787,9 @@ class ExactCanvasView(
                     hPx,
                     childrenCanCache = nestChildren,
                     childCacheDepth = cacheDepth + 1,
+                    originXPx = px,
+                    originYPx = py,
                 )
-                rn.endRecording()
-                node.renderDirty = false
             }
             val save = canvas.save()
             if (gt != null && gt.hasNonIdentity()) {
@@ -803,7 +800,7 @@ class ExactCanvasView(
                     canvas.saveLayerAlpha(0f, 0f, wPx, hPx, (gt.opacity * 255f).roundToInt().coerceIn(0, 255))
                 }
             } else {
-                canvas.translate(xPx.roundToInt().toFloat(), yPx.roundToInt().toFloat())
+                canvas.translate(xPx, yPx)
             }
             if (colClipWPx > 0f) {
                 canvas.clipRect(0f, 0f, colClipWPx, hPx.coerceAtLeast(height.toFloat()))
@@ -866,6 +863,8 @@ class ExactCanvasView(
                 canvas.clipRect(0f, 0f, colClipWPx, hPx.coerceAtLeast(height.toFloat()))
             }
         }
+        // Transformed and live layout subtrees stay on the continuous vector path.
+        val moving = node.animatingLayout || node.animatingTranslation || gt?.hasNonIdentity() == true
         drawNodeBody(
             canvas,
             node,
@@ -879,11 +878,14 @@ class ExactCanvasView(
             clipBottomDp = clipBottomDp,
             hasVideoDescendant = hasVideoDescendant,
             suppressVideoPunch = suppressVideoPunch,
+            originXPx = if (moving) Float.NaN else if (allowDialogRoot) 0f else parentXPx + xPx,
+            originYPx = if (moving) Float.NaN else if (allowDialogRoot) 0f else parentYPx + yPx,
+            alignNative = alignNative,
         )
         canvas.restoreToCount(save)
     }
 
-    private fun punchVideoShape(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, bounds: RectF? = null) {
+    private fun punchVideoShape(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, bounds: RectF?) {
         if (EXACT_NATIVE_VIEWS_ENABLED && node.kind == KIND_NATIVE_VIEW) {
             val s = nativeViewPunchClipOut?.invoke(canvas, node.id, density, wPx, hPx, bounds) ?: PUNCH_SKIP_HIDDEN
             if (s == PUNCH_SKIP_HIDDEN) return
@@ -899,7 +901,7 @@ class ExactCanvasView(
         primitives.punchClearShape(canvas, videoClearPaint(), node, wPx, hPx)
     }
 
-    private fun drawNodeBody(
+    internal fun drawNodeBody(
         canvas: Canvas,
         node: SceneNode,
         wPx: Float,
@@ -912,6 +914,11 @@ class ExactCanvasView(
         clipBottomDp: Float = Float.POSITIVE_INFINITY,
         hasVideoDescendant: Boolean = videoAncestorCheck?.invoke(node.id) == true,
         suppressVideoPunch: Boolean = false,
+        opacity: Float = node.opacity,
+        // Unspecified for previews, exit snapshots and drag overlays.
+        originXPx: Float = Float.NaN,
+        originYPx: Float = Float.NaN,
+        alignNative: Boolean = false,
     ) {
         // Avoid isolating KIND_VIDEO inside saveLayerAlpha; TextureView applies effective opacity
         // directly. When an ancestor opens saveLayerAlpha around a video descendant, punch the
@@ -919,58 +926,45 @@ class ExactCanvasView(
         // opaque root pixels hiding the TextureView underneath.
         val isOverlayLeaf = node.kind == KIND_VIDEO || (nativeViewsEnabled && node.kind == KIND_NATIVE_VIEW)
         val hasNativeViewDescendant = nativeViewsEnabled && nativeViewAncestorCheck?.invoke(node.id) == true
-        val alphaSave = if (node.opacity < 0.999f && !isOverlayLeaf) {
+        val alphaSave = if (opacity < 0.999f && !isOverlayLeaf) {
             if (!suppressVideoPunch) {
                 if (hasVideoDescendant) invokePreLayerPunch(videoPreLayerPunch, canvas, node, wPx, hPx)
                 if (hasNativeViewDescendant) invokePreLayerPunch(nativeViewPreLayerPunch, canvas, node, wPx, hPx)
             }
-            canvas.saveLayerAlpha(0f, 0f, wPx, hPx, (node.opacity * 255f).roundToInt().coerceIn(0, 255))
+            canvas.saveLayerAlpha(0f, 0f, wPx, hPx, (opacity * 255f).roundToInt().coerceIn(0, 255))
         } else {
             -1
         }
 
         val hasRadius = node.radiusTL > 0f || node.radiusTR > 0f || node.radiusBR > 0f || node.radiusBL > 0f
+        val roundedBox = if (hasRadius && !hasVideoDescendant && !hasNativeViewDescendant &&
+            alphaSave < 0 && hPx == node.shownHeight * density
+        ) {
+            alignedRoundedBox(node, primitives.roundedBox, originXPx, originYPx, wPx, hPx)
+        } else null
         val shouldPunch = !suppressVideoPunch && wPx > 0f && hPx > 0f &&
             ((node.kind == KIND_VIDEO && renderRootOverride == 0) ||
                 (nativeViewsEnabled && node.kind == KIND_NATIVE_VIEW))
         if (shouldPunch) {
-            punchVideoShape(canvas, node, wPx, hPx)
+            val bounds = if (EXACT_NATIVE_VIEWS_ENABLED && alignNative && node.kind == KIND_NATIVE_VIEW &&
+                !hasRadius && originXPx.isFinite() && originYPx.isFinite()
+            ) {
+                primitives.roundedBox.apply { set(originXPx, originYPx, originXPx + wPx, originYPx + hPx) }
+            } else null
+            punchVideoShape(canvas, node, wPx, hPx, bounds)
         } else if (node.bgColor != 0 && wPx > 0f && hPx > 0f && !isOccludedByOpaqueChild(node, hasRadius)) {
-            primitives.drawBackground(canvas, node, wPx, hPx, hasRadius)
+            primitives.drawBackground(canvas, node, wPx, hPx, hasRadius, roundedBox)
         }
 
-        if (node.kind == KIND_IMAGE && node.imageUrl.isNotEmpty() && wPx > 0f && hPx > 0f) {
-            if (node.imageUrl.startsWith("exact-vec:")) {
-                primitives.drawSymbol(canvas, node, wPx, hPx, symbols, ink())
-            } else {
-                val requestW = if (node.animatingLayout) node.width * density else wPx
-                val requestH = if (node.animatingLayout) node.height * density else hPx
-                val bmp = images.getOrFetch(node.imageUrl, ceil(requestW).toInt(), ceil(requestH).toInt(), node.objectFit)
-                if (bmp != null) {
-                    primitives.drawFittedBitmap(canvas, bmp, node, wPx, hPx, hasRadius)
+        if (wPx > 0f) {
+            when (node.kind) {
+                KIND_IMAGE -> if (hPx > 0f && node.imageUrl.isNotEmpty()) {
+                    primitives.drawImage(canvas, node, wPx, hPx, originXPx, originYPx, hasRadius, images, symbols, ink())
                 }
+                KIND_SVG -> if (hPx > 0f) vectors.draw(canvas, node.id, wPx, hPx, density, ink(false), ink(true))
+                KIND_BUTTON -> if (hPx > 0f) primitives.drawButtonCaption(canvas, scene, node, wPx, hPx, symbols, ink())
+                KIND_TEXT -> primitives.drawNodeText(canvas, scene, node, wPx, hPx, isDarkMode, ink(), originYPx)
             }
-        }
-
-        if (node.kind == KIND_SVG && wPx > 0f && hPx > 0f) vectors.draw(canvas, node.id, wPx, hPx, density, ink(false), ink(true))
-        if (node.kind == KIND_BUTTON && wPx > 0f && hPx > 0f) {
-            primitives.drawButtonCaption(canvas, scene, node, wPx, hPx, symbols, ink())
-        }
-        if (node.kind == KIND_TEXT && wPx > 0f) {
-            // Shape at the committed width once. Only the visible bounds change on a frame.
-            val textWidth = node.width * density
-            val clipped = node.animatingLayout || (node.singleLine && !node.ellipsize)
-            if (clipped) {
-                canvas.save()
-                canvas.clipRect(0f, 0f, wPx, hPx)
-            }
-            if (!scene.tier2.draw(canvas, node, density, isDarkMode)) {
-                when {
-                    INLINE_PARAGRAPHS && node.children.isNotEmpty() -> primitives.drawParagraph(canvas, scene, node, textWidth, ink())
-                    node.text.isNotEmpty() -> primitives.drawTextFast(canvas, node, textWidth, ink())
-                }
-            }
-            if (clipped) canvas.restore()
         }
 
         if (node.isScrollable) {
@@ -1048,6 +1042,10 @@ class ExactCanvasView(
                     clipTopDp = if (cullY && !invCull) clipTopDp - (child.shownY + cdy) else Float.NEGATIVE_INFINITY,
                     clipBottomDp = if (cullY && !invCull) clipBottomDp - (child.shownY + cdy) else Float.POSITIVE_INFINITY,
                     suppressVideoPunch = suppressVideoPunch,
+                    parentXPx = originXPx,
+                    parentYPx = originYPx,
+                    // A pre-layer cutout and its translucent copy share the original path.
+                    alignNative = alignNative && alphaSave < 0,
                 )
             }
             if (clipSave >= 0) canvas.restoreToCount(clipSave)
@@ -1437,7 +1435,7 @@ class ExactCanvasView(
     internal data class ScrollStepResult(val nextX: Float, val nextY: Float)
 
     internal companion object {
-        private const val MAX_RENDER_NODE_PX = 4096f
+        internal const val MAX_RENDER_NODE_PX = 4096f
         internal const val PUNCH_SKIP_HIDDEN = -2
         const val SCROLL_AXIS_NONE = 0
         const val SCROLL_AXIS_Y = 1

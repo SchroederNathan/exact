@@ -10,12 +10,120 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.RenderNode
 import android.graphics.Shader
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextUtils
+import exact.android.images.BITMAP_IMAGES
+import exact.android.images.ImageStore
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+
+// Layout transmits 1/64 dp units. If the half pixel lies inside the
+// transmitted unit, break the tie upward on both sides of the shared edge.
+internal fun bitmapPixel(edge: Float, density: Float): Float {
+    val half = kotlin.math.floor(edge) + 0.5f
+    return if (abs(edge - half) < density / 128f) half + 0.5f else devicePixel(edge)
+}
+
+// A display list can move by whole pixels without changing its contents.
+// Reserve the subpixel part of its origin inside the recording so nested
+// children snap against the same edges as an uncached subtree.
+internal fun recordingPhase(edge: Float, extent: Float): Float {
+    if (!edge.isFinite()) return 0f
+    val phase = edge - kotlin.math.floor(edge)
+    return if (extent + phase <= ExactCanvasView.MAX_RENDER_NODE_PX) phase else 0f
+}
+
+internal inline fun SceneNode.recordLayer(
+    x: Float, y: Float, w: Float, h: Float, draw: (Canvas, Float, Float) -> Unit,
+): RenderNode {
+    val layer = renderNode ?: RenderNode("node-$id").also { renderNode = it }
+    // Keep a moving layer's texture stable. The outer canvas applies motion.
+    val moving = animatingTranslation
+    val px = if (moving) 0f else recordingPhase(x, w)
+    val py = if (moving) 0f else recordingPhase(y, h)
+    val rw = ceil(w + px).toInt().coerceAtLeast(1)
+    val rh = ceil(h + py).toInt().coerceAtLeast(1)
+    if (!renderDirty && layer.width == rw && layer.height == rh &&
+        layer.translationX == -px && layer.translationY == -py && layer.hasDisplayList()
+    ) return layer
+
+    layer.setPosition(0, 0, rw, rh)
+    // The inverse translation cancels the recording inset and is also the
+    // cache key when the rounded dimensions stayed the same.
+    layer.setTranslationX(-px)
+    layer.setTranslationY(-py)
+    val recording = layer.beginRecording(rw, rh)
+    recording.translate(px, py)
+    draw(recording, px, py)
+    layer.endRecording()
+    renderDirty = false
+    return layer
+}
+
+// Quantize float noise at half pixels as in the painted Android host's device_pixel.
+// Round edges in the recording surface, never the offsets of individual ancestors.
+internal fun devicePixel(edge: Float): Float =
+    // Float has no fractional bits from 2^23 on. Avoid saturating the intermediate Int.
+    if (abs(edge) >= 8_388_608f) edge
+    else (kotlin.math.sign(edge) * (abs(edge) * 64f).roundToInt() / 64f).roundToInt().toFloat()
+
+// Align the box center to the rounded edges. Preserve the authored vector scale
+// when a fractional extent would otherwise grow or shrink by a pixel.
+internal fun symbolShift(origin: Float, extent: Float): Float =
+    ((devicePixel(origin) - origin) + (devicePixel(origin + extent) - (origin + extent))) * 0.5f
+
+private fun uniformRadius(n: SceneNode): Boolean =
+    n.radiusTL == n.radiusTR && n.radiusTR == n.radiusBR && n.radiusBR == n.radiusBL
+
+// Align both edges in the recording surface, keeping the result local to the node.
+// Like the painted host's pixel_box, preserve tiny positive extents over 1/16 px.
+private fun boxEnd(origin: Float, size: Float, start: Float): Float {
+    val end = devicePixel(origin + size) - origin
+    return if (end == start && size > 1f / 16f) start + 1f else end
+}
+
+internal fun alignedRoundedBox(
+    node: SceneNode, target: RectF, x: Float, y: Float, width: Float, height: Float,
+): RectF? {
+    if (node.kind != KIND_BOX || node.isScrollable || !uniformRadius(node) ||
+        node.radiusTL <= 0f || node.borderTop != 0f || node.borderRight != 0f ||
+        node.borderBottom != 0f || node.borderLeft != 0f ||
+        node.animatingLayout || node.animatingTranslation ||
+        !x.isFinite() || !y.isFinite() || width <= 0f || height <= 0f ||
+        !(x + width).isFinite() || !(y + height).isFinite()
+    ) return null
+    // An inset clip or a border needs its own concentric inner edge.
+    if (node.clipEnabled && (node.clipX != 0f || node.clipY != 0f ||
+            node.clipW != node.width || node.clipH != node.height)) return null
+    val left = devicePixel(x) - x
+    val top = devicePixel(y) - y
+    target.set(left, top, boxEnd(x, width, left), boxEnd(y, height, top))
+    return target
+}
+
+// Fit the original image. Independent rounding of the decoder's target
+// dimensions can change the aspect ratio of the cached bitmap.
+internal fun fitBitmap(rect: RectF, fit: Int, width: Float, height: Float) {
+    val nw = rect.right
+    val nh = rect.bottom
+    val scale = when (fit) {
+        FIT_COVER -> maxOf(width / nw, height / nh)
+        FIT_CONTAIN -> minOf(width / nw, height / nh)
+        FIT_NONE -> 1f
+        FIT_SCALE_DOWN -> minOf(1f, width / nw, height / nh)
+        else -> {
+            rect.set(0f, 0f, width, height)
+            return
+        }
+    }
+    val dx = (width - nw * scale) * 0.5f
+    val dy = (height - nh * scale) * 0.5f
+    rect.set(dx, dy, width - dx, height - dy)
+}
 
 /**
  * Reusable HWUI drawing primitives and scratch buffers owned per [ExactCanvasView] instance:
@@ -37,6 +145,8 @@ internal class CanvasPrimitives(
     private var lastTintFilter: PorterDuffColorFilter? = null
     private val shaderMatrix = Matrix()
     private val tmpRectF = RectF()
+    // Consumed by the box fill and its overflow clip before drawing any child.
+    val roundedBox = RectF()
     private val tmpSrcRect = Rect()
     private val tmpDstRect = RectF()
     private val tmpPath = Path()
@@ -80,12 +190,48 @@ internal class CanvasPrimitives(
         return if (depth == 0) fallbackInk else 0
     }
 
-    fun drawSymbol(
-        canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float,
-        symbols: ExactSymbolRenderer, fallbackInk: Int,
+    fun drawImage(
+        canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, originXPx: Float, originYPx: Float,
+        hasRadius: Boolean, images: ImageStore, symbols: ExactSymbolRenderer, fallbackInk: Int,
     ) {
+        if (!node.imageUrl.startsWith("exact-vec:")) {
+            if (!BITMAP_IMAGES) return
+            val requestW = if (node.animatingLayout) node.width * density else wPx
+            val requestH = if (node.animatingLayout) node.height * density else hPx
+            val bmp = images.getOrFetch(
+                node.imageUrl, ceil(requestW).toInt(), ceil(requestH).toInt(), node.objectFit, tmpDstRect,
+            ) ?: return
+            drawFittedBitmap(canvas, bmp, node, wPx, hPx, originXPx, originYPx, hasRadius)
+            return
+        }
         val tint = if (node.hasTextColor) node.textColor else fallbackInk
-        if ((tint ushr 24) != 0) symbols.draw(canvas, node.imageUrl, tint, wPx, hPx)
+        if ((tint ushr 24) == 0) return
+        val align = originXPx.isFinite() && originYPx.isFinite()
+        if (align) {
+            canvas.save()
+            canvas.translate(symbolShift(originXPx, wPx), symbolShift(originYPx, hPx))
+        }
+        symbols.draw(canvas, node.imageUrl, tint, wPx, hPx, pixelAligned = align)
+        if (align) canvas.restore()
+    }
+
+    fun drawNodeText(
+        canvas: Canvas, scene: SceneState, node: SceneNode, wPx: Float, hPx: Float,
+        isDarkMode: Boolean, fallbackInk: Int, originYPx: Float,
+    ) {
+        // Shape at the committed width once. Only the visible bounds change on a frame.
+        val textWidth = node.textContentWidth * density
+        val saveText = node.animatingLayout || node.fieldStyle != null
+        if (saveText) canvas.save()
+        if (node.animatingLayout) canvas.clipRect(0f, 0f, wPx, hPx)
+        node.fieldStyle?.let { canvas.translate(it.left * density, it.top * density) }
+        if (!scene.tier2.draw(canvas, node, density, isDarkMode)) {
+            when {
+                INLINE_PARAGRAPHS && node.children.isNotEmpty() -> drawParagraph(canvas, scene, node, textWidth, fallbackInk)
+                node.text.isNotEmpty() -> drawTextFast(canvas, node, textWidth, fallbackInk, originYPx)
+            }
+        }
+        if (saveText) canvas.restore()
     }
 
     fun drawButtonCaption(
@@ -129,13 +275,19 @@ internal class CanvasPrimitives(
         canvas.restoreToCount(save)
     }
 
-    fun drawBackground(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, hasRadius: Boolean) {
+    fun drawBackground(
+        canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, hasRadius: Boolean, bounds: RectF?,
+    ) {
         val filter = if (node.hasTextColor) tintFilter(node.textColor) else null
         if (hasRadius) {
             fillPaint.color = node.bgColor
             if (uniformRadius(node)) {
                 val r = node.radiusTL * density
-                canvas.drawRoundRect(0f, 0f, wPx, hPx, r, r, fillPaint)
+                if (bounds == null) {
+                    canvas.drawRoundRect(0f, 0f, wPx, hPx, r, r, fillPaint)
+                } else {
+                    canvas.drawRoundRect(bounds.left, bounds.top, bounds.right, bounds.bottom, r, r, fillPaint)
+                }
             } else {
                 fillRoundPath(node, wPx, hPx)
                 canvas.drawPath(tmpPath, fillPaint)
@@ -182,7 +334,34 @@ internal class CanvasPrimitives(
         )
     }
 
-    fun drawFittedBitmap(
+    private fun drawFittedBitmap(
+        canvas: Canvas, bmp: Bitmap, node: SceneNode, wPx: Float, hPx: Float,
+        originXPx: Float, originYPx: Float, hasRadius: Boolean,
+    ) {
+        // Keep the existing mask for rounded images and live layout.
+        if (hasRadius || !originXPx.isFinite() || !originYPx.isFinite()) {
+            drawBitmapAt(canvas, bmp, node, wPx, hPx, hasRadius)
+            return
+        }
+        val x = bitmapPixel(originXPx, density)
+        val y = bitmapPixel(originYPx, density)
+        val width = bitmapPixel(originXPx + wPx, density) - x
+        val height = bitmapPixel(originYPx + hPx, density) - y
+        if (width <= 0f || height <= 0f) {
+            drawBitmapAt(canvas, bmp, node, wPx, hPx, false)
+            return
+        }
+        if (x == originXPx && y == originYPx) {
+            drawBitmapAt(canvas, bmp, node, width, height, false)
+            return
+        }
+        val save = canvas.save()
+        canvas.translate(x - originXPx, y - originYPx)
+        drawBitmapAt(canvas, bmp, node, width, height, false)
+        canvas.restoreToCount(save)
+    }
+
+    private fun drawBitmapAt(
         canvas: Canvas,
         bmp: Bitmap,
         node: SceneNode,
@@ -196,46 +375,7 @@ internal class CanvasPrimitives(
         // Authored transparent tint (`#00000000` or any alpha == 0) renders completely invisible.
         if (node.hasTextColor && (node.textColor ushr 24) == 0) return
 
-        val scaleX: Float
-        val scaleY: Float
-        val tx: Float
-        val ty: Float
-        when (node.objectFit) {
-            FIT_COVER -> {
-                val s = maxOf(wPx / bw, hPx / bh)
-                scaleX = s
-                scaleY = s
-                tx = (wPx - bw * s) * 0.5f
-                ty = (hPx - bh * s) * 0.5f
-            }
-            FIT_CONTAIN -> {
-                val s = minOf(wPx / bw, hPx / bh)
-                scaleX = s
-                scaleY = s
-                tx = (wPx - bw * s) * 0.5f
-                ty = (hPx - bh * s) * 0.5f
-            }
-            FIT_NONE -> {
-                scaleX = 1f
-                scaleY = 1f
-                tx = (wPx - bw) * 0.5f
-                ty = (hPx - bh) * 0.5f
-            }
-            FIT_SCALE_DOWN -> {
-                val s = minOf(1f, minOf(wPx / bw, hPx / bh))
-                scaleX = s
-                scaleY = s
-                tx = (wPx - bw * s) * 0.5f
-                ty = (hPx - bh * s) * 0.5f
-            }
-            else -> {
-                scaleX = wPx / bw
-                scaleY = hPx / bh
-                tx = 0f
-                ty = 0f
-            }
-        }
-
+        fitBitmap(tmpDstRect, node.objectFit, wPx, hPx)
         val filter = if (node.hasTextColor) tintFilter(node.textColor) else null
         if (hasRadius) {
             // Single hardware textured rounded-rect draw call via cached BitmapShader (avoids clipPath stalls & per-frame allocation).
@@ -248,8 +388,8 @@ internal class CanvasPrimitives(
                 node.cachedShader!!
             } else {
                 val created = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-                shaderMatrix.setScale(scaleX, scaleY)
-                shaderMatrix.postTranslate(tx, ty)
+                shaderMatrix.setScale(tmpDstRect.width() / bw, tmpDstRect.height() / bh)
+                shaderMatrix.postTranslate(tmpDstRect.left, tmpDstRect.top)
                 created.setLocalMatrix(shaderMatrix)
                 node.cachedShader = created
                 node.cachedShaderBmp = bmp
@@ -260,26 +400,10 @@ internal class CanvasPrimitives(
             }
             shaderPaint.shader = shader
             shaderPaint.colorFilter = filter
-            val drawLeft = if (node.objectFit == FIT_CONTAIN || node.objectFit == FIT_NONE || node.objectFit == FIT_SCALE_DOWN) {
-                tx.coerceIn(0f, wPx)
-            } else {
-                0f
-            }
-            val drawTop = if (node.objectFit == FIT_CONTAIN || node.objectFit == FIT_NONE || node.objectFit == FIT_SCALE_DOWN) {
-                ty.coerceIn(0f, hPx)
-            } else {
-                0f
-            }
-            val drawRight = if (node.objectFit == FIT_CONTAIN || node.objectFit == FIT_NONE || node.objectFit == FIT_SCALE_DOWN) {
-                (tx + bw * scaleX).coerceIn(drawLeft, wPx)
-            } else {
-                wPx
-            }
-            val drawBottom = if (node.objectFit == FIT_CONTAIN || node.objectFit == FIT_NONE || node.objectFit == FIT_SCALE_DOWN) {
-                (ty + bh * scaleY).coerceIn(drawTop, hPx)
-            } else {
-                hPx
-            }
+            val drawLeft = maxOf(0f, tmpDstRect.left)
+            val drawTop = maxOf(0f, tmpDstRect.top)
+            val drawRight = minOf(wPx, tmpDstRect.right)
+            val drawBottom = minOf(hPx, tmpDstRect.bottom)
             if (uniformRadius(node)) {
                 val r = node.radiusTL * density
                 canvas.drawRoundRect(drawLeft, drawTop, drawRight, drawBottom, r, r, shaderPaint)
@@ -294,7 +418,6 @@ internal class CanvasPrimitives(
 
         bitmapPaint.colorFilter = filter
         tmpSrcRect.set(0, 0, bmp.width, bmp.height)
-        tmpDstRect.set(tx, ty, tx + bw * scaleX, ty + bh * scaleY)
         val needsClip = tmpDstRect.left < 0f || tmpDstRect.top < 0f || tmpDstRect.right > wPx || tmpDstRect.bottom > hPx
         if (needsClip) {
             val s = canvas.save()
@@ -314,7 +437,7 @@ internal class CanvasPrimitives(
         return PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN).also { lastTintFilter = it }
     }
 
-    fun drawTextFast(canvas: Canvas, node: SceneNode, wPx: Float, fallbackInk: Int, originYPx: Float = Float.NaN) {
+    private fun drawTextFast(canvas: Canvas, node: SceneNode, wPx: Float, fallbackInk: Int, originYPx: Float) {
         val color = if (node.hasTextColor) node.textColor else fallbackInk
         if (node.singleLineState != 2) {
             val drawPaint = measurer.drawPaintFor(
@@ -395,8 +518,32 @@ internal class CanvasPrimitives(
         return layout
     }
 
-    private fun uniformRadius(n: SceneNode): Boolean =
-        n.radiusTL == n.radiusTR && n.radiusTR == n.radiusBR && n.radiusBR == n.radiusBL
+    fun clipOverflow(canvas: Canvas, node: SceneNode, hasRadius: Boolean, bounds: RectF?) {
+        val x = node.clipX
+        val y = node.clipY
+        val right = x + node.clipW
+        val bottom = y + node.clipH
+        if (!hasRadius || right <= x || bottom <= y) {
+            canvas.clipRect(x * density, y * density, right * density, bottom * density)
+            return
+        }
+        // ClipRect follows the padding edge. Reduce each corner by the border
+        // on that axis, keeping the cutout concentric with the painted border.
+        val r = (node.shownWidth - right).coerceAtLeast(0f)
+        val b = (node.shownHeight - bottom).coerceAtLeast(0f)
+        tmpRadii[0] = (node.radiusTL - x).coerceAtLeast(0f) * density
+        tmpRadii[1] = (node.radiusTL - y).coerceAtLeast(0f) * density
+        tmpRadii[2] = (node.radiusTR - r).coerceAtLeast(0f) * density
+        tmpRadii[3] = (node.radiusTR - y).coerceAtLeast(0f) * density
+        tmpRadii[4] = (node.radiusBR - r).coerceAtLeast(0f) * density
+        tmpRadii[5] = (node.radiusBR - b).coerceAtLeast(0f) * density
+        tmpRadii[6] = (node.radiusBL - x).coerceAtLeast(0f) * density
+        tmpRadii[7] = (node.radiusBL - b).coerceAtLeast(0f) * density
+        tmpRectF.set(x * density, y * density, right * density, bottom * density)
+        tmpPath.rewind()
+        tmpPath.addRoundRect(bounds ?: tmpRectF, tmpRadii, Path.Direction.CW)
+        canvas.clipPath(tmpPath)
+    }
 
     private fun fillRoundPath(n: SceneNode, wPx: Float, hPx: Float) {
         tmpPath.rewind()
