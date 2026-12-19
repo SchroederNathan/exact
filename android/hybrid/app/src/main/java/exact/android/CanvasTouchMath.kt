@@ -534,10 +534,17 @@ internal class CanvasScrollReports(
     private var root = 0
     private val tokens = HashMap<Int, Any>()
 
+    private fun lostScroll(id: Int) = id != 0 && scene.nodes[id]?.isScrollable == false
+
     fun discardAuthored() {
-        if (scene.replaceDeferredScroll(deferredScrollNodeId, deferredGeneration, deferredAcross)) {
-            deferredScrollNodeId = 0
+        // A report can outlive the contact and finish after this mount can scroll again.
+        if (lostScroll(lastReportedScrollNodeId)) {
+            discard(lastReportedScrollNodeId)
+            lastReportedScrollNodeId = 0
         }
+        if (lostScroll(deferredScrollNodeId) ||
+            scene.replaceDeferredScroll(deferredScrollNodeId, deferredGeneration, deferredAcross)
+        ) deferredScrollNodeId = 0
     }
 
     fun resetAuthored() {

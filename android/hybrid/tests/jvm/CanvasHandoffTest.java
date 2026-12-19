@@ -1395,6 +1395,11 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().catchPlacementFling();
         new CanvasHandoffTest().directGestureTakesScroll(true);
         new CanvasHandoffTest().directGestureTakesScroll(false);
+        for (boolean lifted : List.of(false, true)) {
+            var trial = new CanvasHandoffTest();
+            trial.registerSheet(false);
+            LayoutPanTestKt.testScrollReportRetirement(trial.canvas, trial.list, trial.reports, lifted);
+        }
         new CanvasHandoffTest().directGestureWithReportInFlight();
         new CanvasHandoffTest().swappedIndices();
         new CanvasHandoffTest().secondaryChanges();
