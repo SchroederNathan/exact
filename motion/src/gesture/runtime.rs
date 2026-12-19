@@ -186,6 +186,14 @@ impl GestureRuntime {
         self.feel
     }
 
+    /// A host that installs its own defaults must be able to turn them off.
+    /// Let the current transitions alone govern this photo's release.
+    pub fn use_photo_transitions(&mut self, id: ProgramId) {
+        if let Some(RegisteredProgram::TransformPair { program, .. }) = self.programs.get_mut(&id) {
+            program.spring = None;
+        }
+    }
+
     /// Returns the primary [`GestureId`] backing `pid`, if registered.
     pub fn primary_gesture_id(&self, pid: ProgramId) -> Option<GestureId> {
         match self.programs.get(&pid)? {

@@ -735,27 +735,26 @@ pub(super) fn transform_row(
     paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
     policy: exact_core_plan::presentation::Presentation,
 ) -> Option<exact_scene::Transform> {
+    let mut policy = policy;
+    // A photo has only one pose, in Gesture. Transform supplies the shared
+    // timing even when the model is at identity or switches to reduced motion.
+    let skip = paint.is_some_and(|p| p.skip_transition[0]);
+    let paint = if policy.photo_timing {
+        policy.transitions = 1;
+        None
+    } else {
+        paint
+    };
     let scale = paint
         .and_then(|p| p.scale)
         .filter(|n| n.is_finite())
         .unwrap_or(1.0);
     let [mut tx, mut ty] = paint.and_then(|p| p.translate).unwrap_or_default();
-    let mut policy = policy;
     if let Some(paint) = paint {
         // Keep the same policy and keys. The next change starts at the model
         // value reached during direct manipulation, including a reversal.
         if let Some(list) = paint.transition {
             list.apply(&mut policy);
-        }
-        if paint.skip_transition[0] {
-            // Distinguish none from a zero-duration linear transition.
-            let disabled = exact_scene::TransitionTiming {
-                curve: u32::MAX,
-                ..Default::default()
-            };
-            policy.timing = [disabled; 4];
-            policy.background = disabled;
-            policy.rotate = disabled;
         }
         if let Some(duration) = paint.layout_duration {
             policy.layout.duration = duration;
@@ -763,6 +762,16 @@ pub(super) fn transform_row(
         if paint.skip_transition[1] {
             policy.layout = Default::default();
         }
+    }
+    if skip {
+        // Distinguish none from a zero-duration linear transition.
+        let disabled = exact_scene::TransitionTiming {
+            curve: u32::MAX,
+            ..Default::default()
+        };
+        policy.timing = [disabled; 4];
+        policy.background = disabled;
+        policy.rotate = disabled;
     }
     if let Some([x, y]) = paint.and_then(|p| p.scale_origin) {
         // Scaling around P with a centre-anchored layer adds (P - centre) * (1 - scale).

@@ -575,26 +575,7 @@ pub fn plan_uses_hrefs(p: &Plan) -> bool {
     })
 }
 
-/// The only member of a constant gesture dataset. Conditional values and
-/// additional properties require a host that can rebind the whole program.
-pub fn literal_gesture<'a>(p: &'a Plan, b: &exact_plan::BindingsRow) -> Option<&'a str> {
-    let mut ops = exact_plan::bytecode::instructions_of(p.read_code_at(b.expr).0);
-    let key = ops.next()?.ok()?;
-    let value = ops.next()?.ok()?;
-    let build = ops.next()?.ok()?;
-    if key.op != Opcode::Str
-        || value.op != Opcode::Str
-        || build.op != Opcode::NativeProps
-        || build.args[0] != 1
-        || ops.next()?.ok()?.op != Opcode::Return
-        || ops.next().is_some()
-        || p.strings.get(usize::try_from(key.args[0]).ok()?)? != "exact-gesture"
-    {
-        return None;
-    }
-    let text = p.strings.get(usize::try_from(value.args[0]).ok()?)?;
-    (!text.trim().is_empty()).then_some(text)
-}
+pub use exact_core_plan::presentation::literal_gesture;
 
 /// Whether `p` declares any non-`"none"` `translate` binding on a node not guaranteed to be
 /// gesture-owned (`PropId::Dataset` unconditionally setting only `"exact-gesture"`).

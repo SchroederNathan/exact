@@ -1318,7 +1318,10 @@ pub(super) fn present<const SELECT: u32>(
     if let Some((shadow, wire)) = crate::carried::box_shadow_row(node, paint) {
         insert(sides, shadow, wire);
     }
-    if presentation.depth != 0 || !sides.gestures.contains_key(&u64::from(node)) {
+    if presentation.photo_timing
+        || presentation.depth != 0
+        || !sides.gestures.contains_key(&u64::from(node))
+    {
         if let Some(tr) = crate::carried::transform_row(node, paint, presentation) {
             side(sides, tr);
         }
@@ -1362,47 +1365,25 @@ fn record_gesture(
         };
         spec
     };
-    let mut mask = 0u32;
-    let (tx, ty) = match paint.and_then(|p| p.translate) {
-        Some([x, y]) => {
-            mask |= 1 << 0;
-            (x, y)
-        }
-        None => (0.0, 0.0),
-    };
-    let scale = match paint.and_then(|p| p.scale) {
-        Some(s) => {
-            mask |= 1 << 1;
-            s
-        }
-        None => 1.0,
-    };
+    use exact_core::style_ir::StyleValue;
+    let translate = paint.and_then(|p| p.translate);
+    let scale = paint.and_then(|p| p.scale);
     let rotate = paint
         .and_then(|p| p.rotation)
         .map(exact_core_plan::paint::Rotation::transform)
-        .and_then(exact_core_plan::presentation::planar_degrees)
-        .map_or(0., |angle| {
-            mask |= 1 << 2;
-            angle
-        });
-    let opacity = match paint.and_then(|p| p.opacity) {
-        Some(o) => {
-            mask |= 1 << 3;
-            o
-        }
-        None => 1.0,
-    };
+        .and_then(exact_core_plan::presentation::planar_degrees);
+    let opacity = paint.and_then(|p| p.opacity);
     let height = match style.map(|s| s.height) {
-        Some(exact_core::style_ir::StyleValue::Length(raw)) => {
-            mask |= 1 << 4;
-            raw as f32 / 64.0
-        }
-        Some(exact_core::style_ir::StyleValue::Points(bits)) => {
-            mask |= 1 << 4;
-            f32::from_bits(bits)
-        }
-        _ => 0.0,
+        Some(StyleValue::Length(raw)) => Some(raw as f32 / 64.0),
+        Some(StyleValue::Points(bits)) => Some(f32::from_bits(bits)),
+        _ => None,
     };
+    let mask = u32::from(translate.is_some())
+        | (u32::from(scale.is_some()) << 1)
+        | (u32::from(rotate.is_some()) << 2)
+        | (u32::from(opacity.is_some()) << 3)
+        | (u32::from(height.is_some()) << 4);
+    let [tx, ty] = translate.unwrap_or_default();
     insert(
         sides,
         exact_scene::Gesture::new(
@@ -1410,10 +1391,10 @@ fn record_gesture(
             mask,
             tx,
             ty,
-            scale,
-            rotate,
-            opacity,
-            height,
+            scale.unwrap_or(1.),
+            rotate.unwrap_or(0.),
+            opacity.unwrap_or(1.),
+            height.unwrap_or(0.),
             presentation.depth,
         ),
         spec,

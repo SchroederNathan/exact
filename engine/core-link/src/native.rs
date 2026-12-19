@@ -387,7 +387,7 @@ pub struct AndroidStyleRefusal {
     pub sites: BTreeSet<exact_core_plan::AdmissionSite>,
 }
 
-/// The canvas receives final translations and opacity, and the width and colour of each edge.
+/// The canvas can time the channels its presenter owns. Edges carry width and colour only.
 pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefusal> {
     use exact_core_plan::{binding_closed_values, presentation::transition_text, AdmissionSite};
     use exact_kernel_style::StyleId;
@@ -402,28 +402,34 @@ pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefu
     }
 
     let mut gaps = BTreeMap::<Gap, BTreeSet<_>>::new();
-    for (index, b) in p.bindings.iter().enumerate() {
-        if b.kind != exact_plan::BindingKind::Style {
-            continue;
-        }
-        let site = AdmissionSite::Binding(BindingsId(index as u32));
-        if b.id == StyleId::Transition as u16 {
-            let known = binding_closed_values(p, &b, |value| {
-                let rows = Transitions::parse(transition_text(&value)?).ok()?;
-                for property in [Property::Translate, Property::Opacity] {
-                    if rows.matching(property).is_some_and(|row| row.starts()) {
-                        gaps.entry(Gap::Transition(property))
-                            .or_default()
-                            .insert(site);
-                    }
-                }
-                Some(())
-            });
-            if known.is_none() {
-                gaps.entry(Gap::OpenTransition).or_default().insert(site);
+    for (index, node) in p.nodes.iter().enumerate() {
+        let owner = exact_plan::NodesId(index as u32);
+        for binding in node.bindings.iter() {
+            let b = p.binding(binding);
+            if b.kind != exact_plan::BindingKind::Style {
+                continue;
             }
-        } else if super::predicates::border_pattern(p, &b) {
-            gaps.entry(Gap::BorderPattern).or_default().insert(site);
+            let site = AdmissionSite::Binding(binding);
+            if b.id == StyleId::Transition as u16 {
+                let known = binding_closed_values(p, &b, |value| {
+                    let rows = Transitions::parse(transition_text(&value)?).ok()?;
+                    for property in [Property::Translate, Property::Opacity] {
+                        if rows.matching(property).is_some_and(|row| row.starts())
+                            && !exact_core_plan::presentation::canvas_plays(p, owner, &b, property)
+                        {
+                            gaps.entry(Gap::Transition(property))
+                                .or_default()
+                                .insert(site);
+                        }
+                    }
+                    Some(())
+                });
+                if known.is_none() {
+                    gaps.entry(Gap::OpenTransition).or_default().insert(site);
+                }
+            } else if super::predicates::border_pattern(p, &b) {
+                gaps.entry(Gap::BorderPattern).or_default().insert(site);
+            }
         }
     }
     gaps.into_iter().map(|(gap, sites)| {
@@ -432,14 +438,14 @@ pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefu
                 let name = property.name();
                 (
                     format!("host.android.transition.{name}"),
-                    format!("Android cannot animate `{name}` with `transition`."),
-                    format!("Omit `transition` for an immediate `{name}` change. For a scale animation, keep only the `scale` entry."),
+                    format!("Android cannot animate `{name}` on this node with `transition`."),
+                    format!("Omit `transition` for an immediate `{name}` change. To animate `{name}`, put the timing on the view that owns it."),
                 )
             }
             Gap::OpenTransition => (
                 "host.android.transition".into(),
                 "Android cannot check every property in this transition.".into(),
-                "Use a literal scale transition or omit `transition`.".into(),
+                "Use one literal transition list or omit `transition`.".into(),
             ),
             Gap::BorderPattern => (
                 "host.android.border-pattern".into(),

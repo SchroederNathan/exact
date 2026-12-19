@@ -528,15 +528,15 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             emit("value.style.safe_area");
         }
         #[cfg(not(exact_core_no_std))]
-        // Android checks the angle on the node because only a painted leaf can move.
-        if (apple || host == AdmissionHost::AndroidCanvas)
+        // Android checks the angle on the node because only a painted leaf can rotate.
+        if (apple || android)
             && presentation::rotates(&b)
             && rotations.is_none_or(|check| apple && !(check.binding)(p, &b, host))
         {
             emit(&format!("value.{key}"));
         }
         #[cfg(not(exact_core_no_std))]
-        if apple
+        if (apple || android)
             && matches!(key.as_str(), "style.transition" | "style.layout_transition")
             && styles.is_none_or(|s| !presentation::transition_supported(p, &b, host, s.parse))
         {
@@ -895,11 +895,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let has_error = lookup("handlers.event.error").is_some();
     let has_drag_start = lookup("handlers.event.scrolldragstart").is_some();
     let has_refresh = lookup("handlers.event.refresh").is_some();
-    #[cfg(not(exact_core_no_std))]
-    let android_motion = host == AdmissionHost::AndroidCanvas
-        && (has_style(vocab::StyleId::Rotate)
-            || has_style(vocab::StyleId::RotateAxis)
-            || has_style(vocab::StyleId::LayoutTransition));
     let mut node_counts = [0usize; 256];
     let mut node_info: [Option<(Option<&'static str>, bool)>; 256] = [None; 256];
     let (mut arm_nodes, mut surface_nodes) = (0usize, 0usize);
@@ -1108,9 +1103,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         #[cfg(not(exact_core_no_std))]
         let mut rotation = None;
         #[cfg(not(exact_core_no_std))]
-        let painted_leaf = android_motion
-            && is_leaf(i)
-            && matches!(name, Some("Text" | "Image" | "View" | "Pressable"));
+        let painted = android
+            && (matches!(name, Some("View" | "Pressable"))
+                || matches!(name, Some("Text" | "Image")) && is_leaf(i));
         for id in n.bindings.iter() {
             let checked = binding(id);
             box_style.fixed_border_colours =
@@ -1170,11 +1165,22 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             if name != Some("View") && is_style(StyleId::BackgroundImage) {
                 mark(location, "value.style.background_image", true);
             }
-            #[cfg(not(exact_core_no_std))]
-            if android_motion {
-                if let Some(key) = presentation::android_motion_refusal(p, &b, painted_leaf) {
-                    mark(AdmissionSite::Binding(id), key, true);
+            #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+            if android && (is_style(StyleId::Animation) || is_style(StyleId::ExitAnimation)) {
+                let target = painted
+                    || name == Some("Svg")
+                    || (name == Some("NativeView") && is_style(StyleId::Animation));
+                let allowed =
+                    styles.and_then(|style| presentation::android_keyframes(p, &b, style.parse));
+                if !allowed.is_some_and(|active| {
+                    !active || (target && presentation::android_keyframe_owner(p, node_id, &n))
+                }) {
+                    mark(location, &format!("value.{bname}"), true);
                 }
+            }
+            #[cfg(not(exact_core_no_std))]
+            if android && !presentation::android_motion_supported(p, &b, painted, || is_leaf(i)) {
+                mark(AdmissionSite::Binding(id), &format!("value.{bname}"), true);
             }
             #[cfg(not(exact_core_no_std))]
             if let Some(check) = rotations.filter(|_| {
@@ -1192,7 +1198,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
             }
             #[cfg(not(exact_core_no_std))]
-            if (apple || android_motion)
+            if (apple || android)
                 && presentation::rotates(&b)
                 && rotations.zip(styles).is_some_and(|(check, unit)| {
                     !*rotation.get_or_insert_with(|| (check.node)(p, &n, host, unit.parse))
@@ -1202,7 +1208,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             #[cfg(not(exact_core_no_std))]
             if is_style(StyleId::TransformOrigin)
-                && (!apple
+                && (!(apple || painted && presentation::android_scale_owner(p, node_id))
                     || !styles
                         .and_then(|unit| unit.paint?.scale_origin)
                         .is_some_and(|check| check(p, &n, &b)))
@@ -1469,6 +1475,8 @@ fn needs_node_check<const SELECT: u32>(
             | S::Rotate
             | S::RotateAxis
             | S::LayoutTransition
+            | S::Animation
+            | S::ExitAnimation
             | S::PressBackgroundColor
             | S::PressOpacity
             | S::PressOpacityTo

@@ -45,6 +45,8 @@ pub struct Presentation {
     /// A handle carries the distance to its ancestor, never a global id.
     pub depth: u32,
     pub photo: bool,
+    /// A direct photo gesture uses one clock for its translation and scale.
+    pub photo_timing: bool,
     pub target: bool,
 }
 
@@ -148,6 +150,16 @@ impl crate::paint::PaintUnit {
     }
 }
 
+fn styles<'p>(
+    p: &'p Plan,
+    node: &NodesRow,
+) -> impl Iterator<Item = (BindingsId, BindingsRow)> + 'p {
+    node.bindings
+        .iter()
+        .map(|id| (id, p.binding(id)))
+        .filter(|(_, b)| b.kind == BindingKind::Style)
+}
+
 /// Repeated literals pair in declaration order, including on planar hosts.
 fn paired_rotations(
     p: &Plan,
@@ -155,10 +167,9 @@ fn paired_rotations(
     mut accepts: impl FnMut(usize, &BindingsRow) -> bool,
 ) -> bool {
     let fields = |style| {
-        node.bindings
-            .iter()
-            .map(|id| p.binding(id))
-            .filter(move |b| b.kind == BindingKind::Style && b.id == style as u16)
+        styles(p, node)
+            .filter(move |(_, b)| b.id == style as u16)
+            .map(|(_, b)| b)
     };
     let mut axes = fields(StyleId::RotateAxis);
     fields(StyleId::Rotate).enumerate().all(|(index, angle)| {
@@ -179,11 +190,7 @@ fn rotation_on_node_with<const CHOICES: bool>(p: &Plan, node: &NodesRow, parse: 
         return false;
     };
     let planar = gesture != Gesture::Absent
-        || node.bindings.iter().any(|id| {
-            let b = p.binding(id);
-            if b.kind != BindingKind::Style || b.id != StyleId::Transition as u16 {
-                return false;
-            }
+        || styles(p, node).any(|(_, b)| {
             let mut policy = Presentation::default();
             policy.css(p, &b, parse, true).is_some() && policy.transitions & 128 != 0
         });
@@ -510,46 +517,155 @@ pub fn layout_duration(text: &str) -> Option<f32> {
     (policy.transitions & 16 != 0).then_some(policy.layout.duration)
 }
 
-fn layout_policy(plan: &Plan, binding: &BindingsRow) -> Option<Presentation> {
-    if binding.kind != BindingKind::Style || binding.id != StyleId::LayoutTransition as u16 {
+fn moves_box(plan: &Plan, b: &BindingsRow) -> bool {
+    let mut policy = Presentation::default();
+    b.kind == BindingKind::Style
+        && b.id == StyleId::LayoutTransition as u16
+        && policy.style(plan, b, None).is_some()
+        && policy.transitions & 16 != 0
+}
+
+// Bind the clock only to properties that this mounted node can supply. A pan
+// listener dispatches actions, while a gesture or photo handle owns its transform.
+fn canvas_channels(plan: &Plan, id: NodesId, node: &NodesRow, policy: &Presentation) -> u32 {
+    if policy.transitions & 6 == 0 || !canvas_transform_owner(plan, id, node) {
+        return 0;
+    }
+    let mut channels = 0;
+    for (_, b) in styles(plan, node) {
+        let slot = match StyleId::from_bit(b.id.into()) {
+            Some(StyleId::Opacity) => 1,
+            Some(StyleId::Translate | StyleId::TranslatePercent) => 2,
+            _ => continue,
+        };
+        let timing = policy.timing[slot];
+        if (timing.curve == 5 || timing.duration + timing.delay > 0.)
+            && !matches!(
+                crate::literal_value(plan, &b),
+                Some(exact_plan::Value::Option(None))
+            )
+        {
+            channels |= 1 << slot;
+        }
+    }
+    policy.transitions & channels
+}
+
+/// The only member of a constant gesture dataset. Conditional values and
+/// additional properties require a host that can rebind the whole program.
+pub fn literal_gesture<'a>(p: &'a Plan, b: &exact_plan::BindingsRow) -> Option<&'a str> {
+    let mut ops = exact_plan::bytecode::instructions_of(p.read_code_at(b.expr).0);
+    let key = ops.next()?.ok()?;
+    let value = ops.next()?.ok()?;
+    let build = ops.next()?.ok()?;
+    if key.op != Opcode::Str
+        || value.op != Opcode::Str
+        || build.op != Opcode::NativeProps
+        || build.args[0] != 1
+        || ops.next()?.ok()?.op != Opcode::Return
+        || ops.next().is_some()
+        || p.strings.get(usize::try_from(key.args[0]).ok()?)? != "exact-gesture"
+    {
         return None;
     }
+    let text = p.strings.get(usize::try_from(value.args[0]).ok()?)?;
+    (!text.trim().is_empty()).then_some(text)
+}
+
+// The gesture supplies the pose. A named handle and a conditional dataset
+// can change owners and cannot borrow this node's scale clock.
+fn photo_timing(p: &Plan, node: &NodesRow, policy: &Presentation) -> bool {
+    if policy.transitions & 5 != 5 || policy.timing[0] != policy.timing[2] {
+        return false;
+    }
+    let mut data = props(p, node).filter(|b| b.id == PropId::Dataset as u16);
+    let spec = data.next().and_then(|b| literal_gesture(p, &b));
+    // DSL validation happens during lowering. A second clause can take
+    // ownership of the same transform, so only a single call is eligible.
+    let single = |s: &str| match s.trim().split_once('(') {
+        None => s.trim() == "photo-transform",
+        Some((name, args)) => {
+            name.trim_end() == "photo-transform"
+                && args
+                    .strip_suffix(')')
+                    .is_some_and(|a| !a.contains(['(', ')', ';']))
+        }
+    };
+    let supplies = |style| styles(p, node).any(|(_, b)| b.id == style as u16);
+    data.next().is_none()
+        && spec.is_some_and(single)
+        && supplies(StyleId::Scale)
+        && supplies(StyleId::Translate)
+}
+
+/// Check each use of the timing against the channels its mounted owner supplies.
+pub fn canvas_plays(plan: &Plan, id: NodesId, binding: &BindingsRow, property: Property) -> bool {
     let mut policy = Presentation::default();
-    policy.style(plan, binding, None)?;
-    Some(policy)
+    let bit = match property {
+        Property::Opacity => 2,
+        Property::Translate => 4,
+        _ => return false,
+    };
+    let node = plan.node(id);
+    policy.css(plan, binding, css_declaration, false).is_some()
+        && (canvas_channels(plan, id, &node, &policy) & bit != 0
+            || (property == Property::Translate && photo_timing(plan, &node, &policy)))
 }
 
-/// A layout declaration that can move a box selects the Android presenter.
+/// One canvas presenter samples boxes, translations and alpha independently.
+/// Rotation and static translation still select only the EXTF decoder.
 pub fn uses_layout_motion(plan: &Plan) -> bool {
-    plan.bindings
-        .iter()
-        .any(|b| layout_policy(plan, &b).is_some_and(|p| p.transitions & 16 != 0))
+    plan.nodes.iter().enumerate().any(|(i, node)| {
+        styles(plan, &node).any(|(_, b)| {
+            let mut policy = Presentation::default();
+            moves_box(plan, &b)
+                || (b.id == StyleId::Transition as u16
+                    && policy.css(plan, &b, css_declaration, false).is_some()
+                    && canvas_channels(plan, NodesId(i as u32), &node, &policy) != 0)
+        })
+    })
 }
 
-pub(crate) fn android_motion_refusal(
+/// Inspect every possible animation list, including inactive arms. A conditional
+/// with no effect in either arm needs no Android clock or wire reader.
+pub fn android_keyframes(plan: &Plan, binding: &BindingsRow, parse: StyleLink) -> Option<bool> {
+    let mut active = false;
+    crate::code::binding_values::<{ crate::GUARD_CALLS }>(plan, binding, true, true, |value| {
+        match parse(plan, binding, &value)? {
+            Declaration::EmptyAnim(_) => {}
+            Declaration::KeyframeAnims(list) => {
+                for entry in list.entries() {
+                    if (list.is_exit() && (entry.infinite || entry.paused))
+                        || entry.stops.iter().any(|stop| {
+                            stop.background.is_some()
+                                || stop.rotate.is_some()
+                                || stop.scale.is_some_and(|s| f32::from_bits(s) <= 0.)
+                        })
+                    {
+                        return None;
+                    }
+                }
+                active = true;
+            }
+            _ => return None,
+        }
+        Some(())
+    })?;
+    Some(active)
+}
+
+/// Timings are checked at their binding. Only a painted leaf can rotate,
+/// while a view or pressable can carry its children through a layout change.
+pub(crate) fn android_motion_supported(
     plan: &Plan,
     b: &BindingsRow,
-    painted_leaf: bool,
-) -> Option<&'static str> {
-    if b.kind != BindingKind::Style {
-        return None;
-    }
-    let style = StyleId::from_bit(b.id.into())?;
-    match style {
-        StyleId::LayoutTransition => layout_policy(plan, b)
-            .is_none_or(|p| !painted_leaf && p.transitions & 16 != 0)
-            .then_some("value.style.layout_transition"),
-        StyleId::Rotate | StyleId::RotateAxis => {
-            if planar_rotation(plan, b).is_some_and(|angle| angle % 360. == 0. || painted_leaf) {
-                return None;
-            }
-            Some(if style == StyleId::Rotate {
-                "value.style.rotate"
-            } else {
-                "value.style.rotate_axis"
-            })
-        }
-        _ => None,
+    painted: bool,
+    leaf: impl FnOnce() -> bool,
+) -> bool {
+    if rotates(b) {
+        planar_rotation(plan, b).is_some_and(|angle| angle % 360. == 0. || painted && leaf())
+    } else {
+        painted || !moves_box(plan, b)
     }
 }
 
@@ -562,7 +678,12 @@ pub(crate) fn transition_supported(
 ) -> bool {
     let mut policy = Presentation::default();
     let valid = if binding.id == StyleId::Transition as u16 {
-        policy.css(plan, binding, parse, host != AdmissionHost::AppKit)
+        policy.css(
+            plan,
+            binding,
+            parse,
+            !matches!(host, AdmissionHost::AppKit | AdmissionHost::AndroidCanvas),
+        )
     } else {
         policy.style(plan, binding, None)
     };
@@ -612,15 +733,8 @@ fn photo_rotation<const CHOICES: bool>(
     crate::ancestor_nodes(plan, Some(handle), None)
         .into_iter()
         .find_map(|node| {
-            let (id, angle) = plan
-                .node(node)
-                .bindings
-                .iter()
-                .filter_map(|id| {
-                    let b = plan.binding(id);
-                    (b.kind == BindingKind::Style && b.id == StyleId::Rotate as u16)
-                        .then_some((id, b))
-                })
+            let (id, angle) = styles(plan, &plan.node(node))
+                .filter(|(_, b)| b.id == StyleId::Rotate as u16)
                 .last()?;
             (rotation_choices::<CHOICES>(plan, &angle, false) == Some(true)).then_some((node, id))
         })
@@ -680,10 +794,7 @@ fn list_symbol(plan: &Plan, node: &NodesRow) -> bool {
         return false;
     }
     let mut leading = false;
-    for b in node.bindings.iter().map(|id| plan.binding(id)) {
-        if b.kind != BindingKind::Style {
-            continue;
-        }
+    for (_, b) in styles(plan, node) {
         use exact_schema::StyleId as S;
         match StyleId::from_bit(b.id.into()) {
             Some(S::Width | S::Height | S::FontSize | S::FontWeight | S::ObjectFit)
@@ -760,6 +871,11 @@ pub(crate) fn resolve_with(plan: &Plan, parse: Option<StyleLink>) -> Policies {
                 }
             }
         }
+        if AdmissionHost::CURRENT == AdmissionHost::AndroidCanvas && row.transitions & 6 != 0 {
+            row.photo_timing = photo_timing(plan, &node, &row);
+            let owned = canvas_channels(plan, NodesId(i as u32), &node, &row);
+            row.transitions = (row.transitions & !6) | owned;
+        }
         let hears = |event| {
             node.handlers
                 .iter()
@@ -791,31 +907,47 @@ pub(crate) fn resolve_with(plan: &Plan, parse: Option<StyleLink>) -> Policies {
     rows.into_iter().collect()
 }
 
+pub(crate) fn android_scale_owner(p: &Plan, id: NodesId) -> bool {
+    let node = p.node(id);
+    styles(p, &node).any(|(_, b)| b.id == StyleId::Scale as u16)
+        && !node
+            .handlers
+            .iter()
+            .any(|h| p.handler(h).event == EventKind::Pan)
+        && canvas_transform_owner(p, id, &node)
+}
+
+/// A layout pan dispatches actions without acquiring the visual transform.
+#[cfg(not(any(exact_core_no_std, exact_core_product)))]
+pub(crate) fn android_keyframe_owner(p: &Plan, id: NodesId, node: &NodesRow) -> bool {
+    canvas_transform_owner(p, id, node)
+        && !styles(p, node).any(|(_, b)| b.id == StyleId::TransformOrigin as u16)
+}
+
+/// A named photo handle on a child can own this box even when the box
+/// has no gesture of its own.
+fn canvas_transform_owner(p: &Plan, id: NodesId, node: &NodesRow) -> bool {
+    !owns_drag(p, node)
+        && (literal_prop(p, node, PropId::Id).is_none()
+            || !(0..p.nodes.len())
+                .any(|i| drag(p, NodesId(i as u32), true).is_some_and(|(target, _)| target == id)))
+}
+
 /// A scale uses the translation channel to keep its pivot still. A separately
 /// authored translation or gesture must retain its own timing and position.
 pub fn scale_origin(plan: &Plan, node: &NodesRow, b: &BindingsRow) -> bool {
+    use StyleId::*;
     b.kind == BindingKind::Style
-        && b.id == StyleId::TransformOrigin as u16
+        && b.id == TransformOrigin as u16
         && crate::direct(&plan.code_at(b.expr), Opcode::Str).is_some()
         && !may_have_gesture(plan, node)
-        && !node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .any(|binding| {
-                binding.kind == BindingKind::Style
-                    && matches!(
-                        StyleId::from_bit(binding.id.into()),
-                        Some(
-                            StyleId::Translate
-                                | StyleId::TranslatePercent
-                                | StyleId::TranslateZ
-                                | StyleId::Rotate
-                                | StyleId::RotateAxis
-                                | StyleId::LayoutTransition
-                        )
-                    )
-            })
+        && !styles(plan, node).any(|(_, b)| {
+            rotates(&b)
+                || matches!(
+                    StyleId::from_bit(b.id.into()),
+                    Some(Translate | TranslatePercent | TranslateZ | LayoutTransition)
+                )
+        })
 }
 
 pub fn has_gesture(plan: &Plan, node: &NodesRow) -> bool {

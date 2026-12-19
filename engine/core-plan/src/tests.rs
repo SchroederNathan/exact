@@ -584,15 +584,16 @@ component App:
         let apple = matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit);
         if apple || host == AdmissionHost::AndroidCanvas {
             expected.extend(pan.map(String::from));
+            assert!(matches!(lookup("style.transition"), Some(Lower::Paint(_))));
+        } else {
+            assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
         }
         if !apple {
-            assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
             for key in ["style.background_image", "style.field_sizing"] {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
             }
         } else {
-            assert!(matches!(lookup("style.transition"), Some(Lower::Paint(_))));
             assert!(matches!(
                 lookup("style.field_sizing"),
                 Some(Lower::Style(
