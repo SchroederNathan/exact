@@ -104,6 +104,12 @@ fn width(job: &mut LayoutJob, root: NodeKey) -> LayoutUnit {
                 return job.arena().get(item).size.width;
             }
             Poll::Yielded => (),
+            Poll::NeedsShaping(batch) => {
+                for (ticket, input) in batch.requests {
+                    let shaped = DeterministicShaper::default().shape(&input.request());
+                    job.deliver_shaping(ticket, Ok(shaped)).unwrap();
+                }
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -180,5 +186,51 @@ fn intrinsic_admission_visits_children_once_across_yields() {
             assert_eq!(visits, count + u32::from(restart));
             assert_eq!(visits <= count, !restart);
         }
+    }
+}
+
+#[test]
+fn a_contained_inner_width_replaces_the_whole_column_set() {
+    let px = |n: i32| LayoutUnit::from_raw(n * 64);
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            display: Display::Block,
+            ..Default::default()
+        },
+    );
+    let mut style = BoxStyle {
+        display: Display::InlineBlock,
+        size_containment: Some(Box::new(SizeContainment {
+            inline: None,
+            block: Some(px(24)),
+        })),
+        padding: [LengthValue::Px(2.); 4],
+        ..Default::default()
+    };
+    let columns = style.column_style_mut();
+    columns.width = Some(px(32));
+    columns.count = NonZeroU16::new(3);
+    columns.gap = LengthValue::Px(5.);
+    let child = tree.insert(Some(root), style.clone());
+    let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
+    exact_layout_columns::register_columns(&mut registry);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry);
+    assert_eq!(width(&mut job, root), px(110));
+    for (inner, maximum, expected) in [
+        (Some(42), LengthValue::Auto, 46),
+        (Some(42), LengthValue::Px(27.), 31),
+        (Some(0), LengthValue::Auto, 4),
+        (None, LengthValue::Auto, 110),
+    ] {
+        let mut style = style.clone();
+        style.size_containment.as_mut().unwrap().inline = inner.map(px);
+        style.max_size[0] = maximum;
+        assert_eq!(
+            job.write(move |t| t.set_style(child, style)),
+            WriteDisposition::Applied
+        );
+        assert_eq!(width(&mut job, root), px(expected), "inner width {inner:?}");
     }
 }
