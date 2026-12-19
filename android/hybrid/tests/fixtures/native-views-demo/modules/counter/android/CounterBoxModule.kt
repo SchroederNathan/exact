@@ -12,7 +12,7 @@ class CounterBoxInstance(
     module: CounterBoxModule,
     props: Map<String, String>,
     events: ExactNativeEvents,
-) : ExactNativeInstance(events) {
+) : ExactNativeInstance(events), ExactNativeInstance.PageArtwork {
     private val button = Button(module.androidContext)
     private var current = props["count"] ?: "0"
 
@@ -23,6 +23,11 @@ class CounterBoxInstance(
         button.setOnClickListener { events.event("changed", "tap:$current") }
         events.intrinsicSize(260f,120f)
         events.load()
+    }
+
+    override fun paintPageArtwork(canvas: android.graphics.Canvas) {
+        // Keep the changing counter out of the departing page.
+        canvas.drawColor(android.graphics.Color.DKGRAY)
     }
 
     override fun setProps(props: Map<String, String>) {

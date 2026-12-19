@@ -636,6 +636,15 @@ class ExactNativeEvents internal constructor(
 
 /** Base class for an app-owned Android native view instance (`modules/<slug>/android/`). */
 abstract class ExactNativeInstance(val events: ExactNativeEvents) {
+    /**
+     * Optional artwork for a departing route. Emit only static, non-sensitive drawing
+     * commands in local pixels. Never draw the View tree, retain the Canvas, request
+     * frames or emit events. The host may discard the picture at any time.
+     */
+    interface PageArtwork {
+        fun paintPageArtwork(canvas: android.graphics.Canvas)
+    }
+
     abstract val view: ExactNativeView
     abstract fun setProps(props: Map<String, String>)
 

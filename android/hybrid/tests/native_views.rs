@@ -1196,6 +1196,28 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             String::from_utf8_lossy(&status.stderr)
         );
 
+        // Compile an app-owned provider against the public classes. It has no
+        // access to the friend paths that the host's own JVM tests use below.
+        let mut provider = Command::new(&kotlinc);
+        if let Some(ref jh) = java_home {
+            provider.env("JAVA_HOME", jh);
+        }
+        let output = provider
+            .args(["-jvm-target", "17", "-no-reflect", "-classpath"])
+            .arg(std::env::join_paths([&prod_classes, &android_jar]).unwrap())
+            .arg("-d")
+            .arg(scratch.0.join("provider"))
+            .arg(root.join(
+                "tests/fixtures/native-views-demo/modules/counter/android/CounterBoxModule.kt",
+            ))
+            .output()
+            .expect("compile the native view provider");
+        assert!(
+            output.status.success(),
+            "provider compilation failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
         // 2. Compile JVM framework shims (Matrix + View/FrameLayout/Canvas/Accessibility stubs).
         let javac_bin = java_home
             .as_ref()
