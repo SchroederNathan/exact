@@ -125,3 +125,62 @@ pub(super) fn independent(doc: &Document<'_>, computed: &[parity::Computed], gri
     }
     true
 }
+
+// Text and the harness log can shift the grid vertically. Its positioned
+// padding box moves with it, so the item offsets retain the same origin.
+pub(super) fn resizing(
+    doc: &Document<'_>,
+    styles: &[super::Resolved],
+    computed: &[parity::Computed],
+    grid: usize,
+    generated: bool,
+) -> Option<std::collections::BTreeSet<usize>> {
+    let elements = &doc.elements;
+    let body = elements[grid].parent?;
+    let plain = |i: usize| super::inline_spacing::plain_block(&styles[i]);
+    let container = &computed[grid].style;
+    let item = |i: usize| elements[i].parent == Some(grid);
+    if generated
+        || elements[body].name != "body"
+        || !plain(0)
+        || !plain(body)
+        || container.display != Display::Grid
+        || container.position != Position::Relative
+        || container.writing != Writing::default()
+        || container.float != FloatSide::None
+        || !crate::compare::only_subtree_geometry(doc, |i, _| i == grid || item(i), |i| i == grid)
+    {
+        return None;
+    }
+    let mut labels = std::collections::BTreeSet::new();
+    for (i, node) in elements.iter().enumerate() {
+        if node.attrs.get("id").is_some_and(|id| id == "log")
+            && !(node.parent == Some(body)
+                && node.name == "div"
+                && node.attrs.len() == 1
+                && node.children.is_empty()
+                && plain(i))
+        {
+            return None;
+        }
+        if i <= body || i == grid || super::metadata(&node.name) {
+            continue;
+        }
+        if item(i) {
+            if !matches!(
+                computed[i].style.position,
+                Position::Static | Position::Relative | Position::Absolute
+            ) {
+                return None;
+            }
+        } else if node.parent == Some(body)
+            && plain(i)
+            && node.children.iter().all(|c| matches!(c, Child::Text(_)))
+        {
+            labels.insert(i);
+        } else {
+            return None;
+        }
+    }
+    Some(labels)
+}

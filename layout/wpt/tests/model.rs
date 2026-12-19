@@ -1004,13 +1004,12 @@ pub fn convert_with_overrides(
         checks_sticky_offset: crate::compare::may_check_offset(doc, |i| {
             !styles[i].hidden && computed[i].style.position == Position::Sticky
         }),
-        independent_text: flow::independent_text(
+        independent_text: flow::labels(
             doc,
             &styles,
             &computed,
             before_boxes.iter().any(Option::is_some),
-        )
-        .unwrap_or_default(),
+        )?,
         unverified_rows: Vec::new(),
         styles: &styles,
         computed: &computed,

@@ -764,6 +764,9 @@ impl<'a> Document<'a> {
                     When::Load
                 };
                 (when, parsed)
+            } else if let Some(parsed) = mutations::grid_load(&source, &result, style_change_loaded)
+            {
+                (When::Load, parsed)
             } else {
                 // Check for inline `window.onload = function() { ... }` or `document.fonts.ready.then(() => { ... })` or straight-line body script.
                 let (when, body_str) = unwrap_mutation_script(&source)?;
@@ -902,6 +905,69 @@ impl<'a> Document<'a> {
             self.elements[index].children.push(child);
         }
         index
+    }
+
+    /// Recompute the cascade on both class lists. A class can also change
+    /// which descendants, siblings and generated boxes a rule selects.
+    pub fn grid_width_after_class_change(
+        &self,
+        index: usize,
+        classes: &str,
+        checks: &[Selectors],
+    ) -> Option<String> {
+        let original = self
+            .html
+            .root_element()
+            .descendants()
+            .filter_map(ElementRef::wrap);
+        let mut html = self.html.clone();
+        let id = original.clone().nth(index)?.id();
+        let mut node = html.tree.get_mut(id)?;
+        let scraper::Node::Element(element) = node.value() else {
+            return None;
+        };
+        // Scraper memoizes the list of classes on the element.
+        let mut updated = scraper::node::Element::new(element.name.clone(), vec![]);
+        updated.attrs = std::mem::take(&mut element.attrs);
+        let (_, names) = updated
+            .attrs
+            .iter_mut()
+            .find(|(key, _)| key.local.as_str() == "class")?;
+        *names = classes.into();
+        *element = updated;
+        let changed = html
+            .root_element()
+            .descendants()
+            .filter_map(ElementRef::wrap);
+        let mut width = None;
+        for (i, (old, new)) in original.zip(changed).enumerate() {
+            if !self
+                .rules
+                .iter()
+                .all(|r| r.unchanged_except_width(old, new, i == index))
+                || checks.iter().any(|s| s.matches(old) != s.matches(new))
+            {
+                return None;
+            }
+            if i == index {
+                let intrinsic = |element| {
+                    let cascade = Cascade::for_element(element, &self.rules).ok()?;
+                    let value = cascade.get("width")?;
+                    (cascade.get("display") == Some("grid")
+                        && cascade.get("inline-size").is_none()
+                        && cascade.get("block-size").is_none()
+                        && matches!(value, "min-content" | "max-content" | "fit-content"))
+                    .then(|| value.to_owned())
+                };
+                let from = intrinsic(old)?;
+                let to = intrinsic(new)?;
+                if from == to {
+                    return None;
+                }
+                width = Some(to);
+            }
+        }
+        width
     }
 
     pub fn cascades(&self) -> impl Iterator<Item = Result<Cascade, String>> + '_ {

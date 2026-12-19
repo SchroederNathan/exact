@@ -38,9 +38,10 @@ for any other path. It loads each admitted document at 800 by 600 CSS px and
 checks the window, root client and scroll dimensions at every checker call.
 It then loads the converter's reading of the document. This keeps the same
 elements, attributes, text and scripts. Each `style` attribute holds the
-computed style the converter handed to the engine, with no author sheet
-remaining. For every node each checker call
-visits, the browser must compute the same boxes, client and scroll sizes,
+computed style the converter handed to the engine. The reading drops author
+sheets. It generates rules for supported pseudo-elements and for the grid
+width change described below. For every node each checker call visits,
+the browser must compute the same boxes, client and scroll sizes,
 display, padding and margins in both documents, and must use every declaration
 of the reading. The width and height expectations must also agree, since a
 script can derive them from boxes outside the checker's visits. A file that
@@ -231,6 +232,18 @@ refuse lost matches by name, and the ordinary replay names new matches.
   4 px minimums and no content, 1fr and 2fr rows measure 36 and 72 px at
   108 px, then 4 and 8 px at automatic height.
   [CSS Grid 2 §12.7](https://www.w3.org/TR/css-grid-2/#algo-flex-tracks)
+
+  A named load listener can resize an item and replace one class token
+  to switch between intrinsic grid widths. Recompute the cascade for both
+  class lists. Only the grid's width may change, and each check must still
+  select that grid alone. A counted loop over literal records can set
+  sizes and offsets to check on the direct items. Require unique IDs,
+  a relatively positioned horizontal grid directly under the body and
+  local measurements. Plain sibling text and an initially empty harness
+  log can shift the grid without changing the items' offsets from it.
+  The reading applies the new width through a rule scoped to the grid's
+  ID and replacement class. Removing the rule must fail browser replay.
+  [CSS Grid 2 §7.2.3](https://www.w3.org/TR/css-grid-2/#repeat-notation)
 
   A named load handler that waits for fonts may iterate pairs of literal
   track limits with nested `forEach` calls. The minimum list extends the

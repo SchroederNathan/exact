@@ -9,6 +9,7 @@ use regex::Regex;
 use std::{collections::BTreeMap, sync::LazyLock};
 
 mod grid;
+pub(crate) use grid::resize::grid_load;
 
 const MAX_ACTIONS: usize = 256;
 
@@ -22,6 +23,12 @@ pub enum ScriptAction {
         target: ElementRef,
         prop: String,
         value: String,
+    },
+    /// A class replacement whose sole cascade change is the grid's width.
+    WidthClass {
+        index: usize,
+        class: String,
+        width: String,
     },
     /// Set a `data-*` expectation attribute on element `target`.
     SetDataAttr {

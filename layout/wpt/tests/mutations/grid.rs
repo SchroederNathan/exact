@@ -7,6 +7,8 @@ use super::{
 use crate::{css::Selectors, document::Document};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod resize;
+
 struct Input<'a>(&'a str);
 
 impl<'a> Input<'a> {
@@ -144,6 +146,7 @@ enum Write<'a> {
 enum Arguments {
     Fixed(usize),
     Records,
+    Array,
 }
 
 struct Helper<'a> {
@@ -187,12 +190,21 @@ impl<'a> Helper<'a> {
                 }
                 self.bind(&args, actions)?;
             }
-            Arguments::Records => loop {
-                self.bind(&[input.argument()?], actions)?;
-                if !input.eat(",") {
-                    break;
+            Arguments::Records | Arguments::Array => {
+                let array = matches!(self.arguments, Arguments::Array);
+                if array {
+                    input.expect("[")?;
                 }
-            },
+                loop {
+                    self.bind(&[input.argument()?], actions)?;
+                    if !input.eat(",") {
+                        break;
+                    }
+                }
+                if array {
+                    input.expect("]")?;
+                }
+            }
         }
         input.expect(")")?;
         input.expect(";")?;
@@ -210,14 +222,19 @@ impl<'a> Helper<'a> {
 }
 
 impl<'a> Input<'a> {
-    fn checker(&mut self) -> Option<Selectors> {
+    fn checker_query(&mut self) -> Option<&'a str> {
         self.expect("(")?;
-        let selector = Selectors::parse(self.literal()?).ok()?;
+        let query = self.literal()?;
         self.expect(",")?;
         self.expect("false")?;
         self.expect(")")?;
         self.expect(";")?;
         self.expect("}")?;
+        Some(query)
+    }
+
+    fn checker(&mut self) -> Option<Selectors> {
+        let selector = Selectors::parse(self.checker_query()?).ok()?;
         (!selector.reads_attributes()).then_some(selector)
     }
 
@@ -240,6 +257,16 @@ impl<'a> Input<'a> {
             let value = Binding::Argument(*params.get(self.word()?)?);
             return Some(Write::Style(target, super::camel_to_kebab(prop)?, value));
         }
+        let attr = self.expectation()?;
+        let value = self.binding(params)?;
+        if !matches!(value, Binding::Field(..)) {
+            return None;
+        }
+        self.expect(")")?;
+        Some(Write::Expect(target, attr, value))
+    }
+
+    fn expectation(&mut self) -> Option<&'a str> {
         self.expect(".setAttribute(")?;
         let attr = self.literal()?;
         if !matches!(
@@ -249,12 +276,7 @@ impl<'a> Input<'a> {
             return None;
         }
         self.expect(",")?;
-        let value = self.binding(params)?;
-        if !matches!(value, Binding::Field(..)) {
-            return None;
-        }
-        self.expect(")")?;
-        Some(Write::Expect(target, attr, value))
+        Some(attr)
     }
 
     fn parameters(&mut self) -> Option<(Params<'a>, Option<&'a str>)> {
@@ -493,12 +515,7 @@ impl<'a> Input<'a> {
             self.expect("document.getElementById(")?;
             let id = self.literal()?;
             self.expect(");")?;
-            if !id.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-                || !id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-                || targets.len() == MAX_ACTIONS
-            {
+            if !css_name(id) || targets.len() == MAX_ACTIONS {
                 return None;
             }
             targets.insert(name, (id, *ids.get(id)?));
@@ -559,6 +576,25 @@ impl<'a> Input<'a> {
     }
 }
 
+fn css_name(value: &str) -> bool {
+    value.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+fn unique_ids(doc: &Document<'_>) -> Option<BTreeMap<String, usize>> {
+    let mut ids = BTreeMap::new();
+    for (index, element) in doc.elements.iter().enumerate() {
+        if let Some(id) = element.attrs.get("id") {
+            if ids.insert(id.clone(), index).is_some() {
+                return None;
+            }
+        }
+    }
+    Some(ids)
+}
+
 /// A nested pair of literal lists supplies the arguments to minmax().
 /// Each iteration renames the elements, writes their tracks, then checks
 /// each new ID. A unique ID with no effect on the cascade lets the reader
@@ -593,14 +629,7 @@ pub(super) fn track_pairs(source: &str, entry: &str, doc: &Document<'_>) -> Opti
     {
         return None;
     }
-    let mut ids = BTreeMap::new();
-    for (index, element) in doc.elements.iter().enumerate() {
-        if let Some(id) = element.attrs.get("id") {
-            if ids.insert(id.clone(), index).is_some() {
-                return None;
-            }
-        }
-    }
+    let mut ids = unique_ids(doc)?;
     let targets = input.targets(&mut names, &ids)?;
     // Count all three operations, including each ID assignment.
     if minima.len() * maxima.len() * targets.len() * 3 > MAX_ACTIONS {

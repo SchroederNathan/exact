@@ -73,6 +73,18 @@ pub fn html(doc: &Document<'_>, styles: &Styles) -> String {
             .unwrap();
         }
     }
+    for action in &doc.actions {
+        if let crate::mutations::ScriptAction::WidthClass {
+            index,
+            class,
+            width,
+        } = action
+        {
+            // The original width is inline. Only the replacement class overrides it.
+            let id = &doc.elements[*index].attrs["id"];
+            write!(extra_style, "#{id}.{class}{{width:{width}!important}}").unwrap();
+        }
+    }
     element(doc, styles, &extra_style, 0, &mut out);
     out
 }
