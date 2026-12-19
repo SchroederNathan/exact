@@ -15,6 +15,7 @@ private final class IbexCarrierAssocKey {
 /// Session-owned off-main-thread host for the opt-in `ibex3` app carrier (`LLP 1208` S1, E8, P12).
 public final class IbexCarrierHost: @unchecked Sendable {
   private let queue = DispatchQueue(label: "Exact IbexCarrier")
+  private let turn = DispatchSpecificKey<Bool>()
   private var raw: UnsafeMutableRawPointer?
 
   private static func assocKey() -> UnsafeRawPointer {
@@ -45,6 +46,7 @@ public final class IbexCarrierHost: @unchecked Sendable {
   }
 
   public init(plan: Data, ibc: Data) {
+    queue.setSpecific(key: turn, value: true)
     raw = Self.make(plan, ibc)
   }
 
@@ -95,7 +97,7 @@ public final class IbexCarrierHost: @unchecked Sendable {
     queue.sync { releaseHandle() }
   }
 
-  deinit { close() }
+  deinit { DispatchQueue.getSpecific(key: turn) == true ? releaseHandle() : close() }
 
   private func invoke(_ source: String, args: Data) throws -> Data {
     func failure(_ code: Int, _ message: String) -> NSError {

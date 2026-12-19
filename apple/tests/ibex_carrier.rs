@@ -234,10 +234,11 @@ public func exactSwiftVerifyIbexCarrier(\n\
   _ argsPtr: UnsafePointer<UInt8>, _ argsLen: Int,\n\
   _ outPtr: UnsafeMutablePointer<UInt8>, _ outCap: Int\n\
 ) -> Int {\n\
-  let host = IbexCarrierHost(\n\
-    plan: Data(bytes: planPtr, count: planLen),\n\
-    ibc: Data(bytes: ibcPtr, count: ibcLen))\n\
+  let plan = Data(bytes: planPtr, count: planLen)\n\
+  let ibc = Data(bytes: ibcPtr, count: ibcLen)\n\
   let args = Data(bytes: argsPtr, count: argsLen)\n\
+  guard IbexCarrierHost.dropsQueuedOwner(plan: plan, ibc: ibc, args: args) else { return -4 }\n\
+  let host = IbexCarrierHost(plan: plan, ibc: ibc)\n\
   guard let first = try? host.callSync(\"formatNote\", args: args),\n\
         let second = try? host.callSync(\"formatNote\", args: args),\n\
         first == second, first.count <= outCap\n\
@@ -252,7 +253,31 @@ public func exactSwiftVerifyIbexCarrier(\n\
     .unwrap();
 
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let swift_host = manifest.join("swift/IbexCarrier.swift");
+    // Give only the test access to the private queue so the queued call can own the last reference.
+    let swift_host = dir.join("IbexCarrier.swift");
+    let mut source = fs::read_to_string(manifest.join("swift/IbexCarrier.swift")).unwrap();
+    source.push_str(
+        r#"
+extension IbexCarrierHost {
+  static func dropsQueuedOwner(plan: Data, ibc: Data, args: Data) -> Bool {
+    let start = DispatchSemaphore(value: 0)
+    let drained = DispatchSemaphore(value: 0)
+    weak var observed: IbexCarrierHost?
+    do {
+      let host = IbexCarrierHost(plan: plan, ibc: ibc)
+      observed = host
+      host.queue.async { _ = start.wait(timeout: .now() + 10) }
+      host.call("formatNote", args: args) { _ in }
+      host.queue.async { drained.signal() }
+    }
+    let retained = observed != nil
+    start.signal()
+    return drained.wait(timeout: .now() + 10) == .success && retained && observed == nil
+  }
+}
+"#,
+    );
+    fs::write(&swift_host, source).unwrap();
     let cache = manifest.join("../target/swift-cache");
     let library = dir.join("ibex_host.dylib");
     let s = |p: &Path| p.display().to_string();
