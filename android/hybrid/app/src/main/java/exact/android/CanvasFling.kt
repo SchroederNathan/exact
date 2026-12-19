@@ -14,6 +14,7 @@ internal class CanvasFling(
     private val scene = view.scene
     private val scroller = OverScroller(view.context)
     private val travel = CanvasFlingTravel()
+    private var glideFrom = 0f
     private val root get() = view.renderRootOverride
     private var owner = 0
     private var token: Any? = null
@@ -49,7 +50,8 @@ internal class CanvasFling(
         if (!running) return
         if (LIST_REVEALS && landing != null) {
             val node = scene.glideOwner(gesture, owner, root)
-            if (report && node != null && !node.placed()) reports.offer(node, force = true) else reports.discard(owner)
+            if (!report || node == null || node.placed()) reports.discard(owner)
+            else if (node.reportOffset != glideFrom) reports.offer(node, force = true)
         }
         if (LIST_PLACEMENT) scene.placements.rest(scene, owner, gesture)
         gesture = null
@@ -81,8 +83,10 @@ internal class CanvasFling(
     fun revealRows(buf: ByteBuffer, fingerDown: Boolean, drag: Int) {
         if (!LIST_REVEALS) return
         scene.revealRows(buf, fingerDown, drag, { reports.offer(it, true) }, owner, { stop() }, root) { node, x, y, end ->
-            reports.discard(node.id)
-            stop(report = owner != node.id)
+            // Only a move on the observed axis replaces the interrupted glide's last sample.
+            val replaces = node.reportOffset != if (node.reportsScrollX) x else y
+            if (replaces) reports.discard(node.id)
+            stop(report = owner != node.id || !replaces)
             if (end == null || !ValueAnimator.areAnimatorsEnabled()) {
                 view.applyScroll(node, ExactCanvasView.ScrollStepResult(x, y), force = true)
             } else {
@@ -93,6 +97,7 @@ internal class CanvasFling(
                     trackScroll(node, end)
                     if (LIST_PLACEMENT && vertical) scene.placements.begin(scene, node.id, this)
                 }
+                glideFrom = node.reportOffset
                 view.startListScroll(scroller, node, x, y, density)
                 if (vertical && fromY != node.scrollY) reports.offer(node, force = false)
                 begin(node)

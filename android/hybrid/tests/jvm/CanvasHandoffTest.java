@@ -660,6 +660,29 @@ final class CanvasHandoffTest {
                 && reports.equals(across ? List.of(240f) : List.of()), "horizontal glide took placement " + sent);
     }
 
+    private void interruptGlide(boolean across, boolean otherAxis, boolean sampled) {
+        addRevealTarget();
+        list.setContentWidth(700);
+        list.setReportsScrollX(across);
+        var target = scene.getNodes().get(4);
+        target.setX(across ? 240 : 0);
+        target.setY(across ? 0 : 240);
+        startGlide();
+        if (sampled) halfway();
+        var late = canvas.frameForTest;
+        expect(list.getReportOffset() == (sampled ? 120 : 0) && reports.isEmpty(), "unreported glide sample");
+        boolean moveX = across != otherAxis;
+        target.setX(moveX ? 80 : list.getScrollX());
+        target.setY(moveX ? list.getScrollY() : 80);
+        var batch = ByteBuffer.allocate(24).putInt(4).putInt(1).putLong(0).putLong(0);
+        canvas.revealRows$main(batch.flip(), true);
+        late.run();
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        expect(list.getScrollX() == target.getX() && list.getScrollY() == target.getY()
+                && reports.equals(sampled ? List.of(otherAxis ? 120f : 80f) : List.of()) && canvas.frameForTest == null,
+                "wrong report after instant reveal across=" + across + " otherAxis=" + otherAxis);
+    }
+
     private void elementGlide(boolean windowed) {
         addRevealTarget();
         if (windowed) mountList(new ArrayList<>());
@@ -941,6 +964,11 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().cancelledSecondary();
         new CanvasHandoffTest().cancelledSheetOwner();
         new CanvasHandoffTest().cancelledDrag();
+        new CanvasHandoffTest().interruptGlide(false, true, false);
+        new CanvasHandoffTest().interruptGlide(false, true, true);
+        new CanvasHandoffTest().interruptGlide(true, true, true);
+        new CanvasHandoffTest().interruptGlide(false, false, true);
+        new CanvasHandoffTest().interruptGlide(true, false, true);
         new CanvasHandoffTest().elementGlide(false);
         new CanvasHandoffTest().elementGlide(true);
         new CanvasHandoffTest().catchGlideBeforeFirstFrame();
