@@ -347,8 +347,6 @@ class ExactActivity : WakeActivity() {
             ),
         )
         videoHost = ExactVideoHost(this, rootLayout, scene, canvasView, preloadCache::rewriteOrigin)
-        scene.videoTailHook = { buf -> videoHost.applyTail(buf) }
-        scene.videoClearHook = { hardReset -> if (hardReset) videoHost.resetAll() else videoHost.clear() }
         if (EXACT_NATIVE_VIEWS_ENABLED) {
             nativeViewHost = createNativeViewHostSlot(
                 context = this,
@@ -408,18 +406,23 @@ class ExactActivity : WakeActivity() {
             onSurfaceActivityChanged = {
                 if (::canvasView.isInitialized) {
                     canvasView.onSurfaceActivityChanged(canvasView.isAnnouncementSurfaceActive())
+                    if (VIDEO_CONTROLS_ENABLED) videoHost.sync()
                 }
             },
         )
         scene.dialogTailHook = { buf -> dialogHost.applyTail(buf) }
         scene.dialogClearHook = { dialogHost.clear() }
         if (videoHost.enabled) {
+            scene.videoHost = videoHost
+            scene.videoClearHook = { hardReset -> if (hardReset) videoHost.resetAll() else videoHost.clear() }
             canvasView.videoAncestorCheck = { id -> videoHost.isVideoAncestor(id) }
             canvasView.videoPreLayerPunch = videoHost::punchVideoDescendants
             if (EXACT_NATIVE_VIEWS_ENABLED) {
                 canvasView.videoVisibleCheck = videoHost::isVideoVisible
                 canvasView.videoLiveSpecCheck = videoHost::hasLiveVideoSpec
                 canvasView.videoSpecAncestorCheck = videoHost::isAnyVideoSpecAncestor
+            }
+            if (EXACT_NATIVE_VIEWS_ENABLED || VIDEO_CONTROLS_ENABLED) {
                 canvasView.setVideoTransformListener { videoHost.sync() }
             }
         }
@@ -1266,7 +1269,7 @@ class ExactActivity : WakeActivity() {
         if (EXACT_LOCAL_CALLS) localCalls?.closeCalls()
         if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.onDestroyNativeViewHost()
         if (::videoHost.isInitialized) {
-            if (EXACT_NATIVE_VIEWS_ENABLED) canvasView.setVideoTransformListener(null)
+            if (EXACT_NATIVE_VIEWS_ENABLED || VIDEO_CONTROLS_ENABLED) canvasView.setVideoTransformListener(null)
             videoHost.onDestroy()
         }
         worldHost.onDestroy()

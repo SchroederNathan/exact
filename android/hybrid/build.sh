@@ -804,6 +804,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$has_ibc" = "1" ] && [ "$base" = "ExactIbexBootStub.kt" ]; then
         continue
     fi
+    if [ "$has_video_controls" = "1" ] && [ "$base" = "PlaybackControlsStub.kt" ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/video/PlaybackControls.kt"
+    fi
     if [ "$has_video" = "1" ] && [ "$base" = "ExactVideoHostStub.kt" ]; then
         continue
     fi
@@ -1095,6 +1098,7 @@ compile_host() {
         # facade class so D8 fallback builds also ship zero native-view or stub classes (P9).
         rm -f "$stage/classes/exact/android/ExactNativeViewHostStubKt.class"
     fi
+    rm -f "$stage/classes/exact/android/PlaybackControlsStubKt.class"
     (cd "$stage/classes" && zip -q -r "$stage/app-classes.jar" .)
 }
 

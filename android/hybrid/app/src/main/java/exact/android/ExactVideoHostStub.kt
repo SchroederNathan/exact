@@ -18,6 +18,7 @@ internal class ExactVideoHost(
     val enabled: Boolean = false
     fun clear() {}
     fun resetAll() {}
+    fun retireMount(@Suppress("UNUSED_PARAMETER") id: Int) {}
     fun applyTail(@Suppress("UNUSED_PARAMETER") buf: ByteBuffer) {}
     fun isVideoAncestor(@Suppress("UNUSED_PARAMETER") nodeId: Int): Boolean = false
     fun isAnyVideoSpecAncestor(@Suppress("UNUSED_PARAMETER") nodeId: Int): Boolean = false

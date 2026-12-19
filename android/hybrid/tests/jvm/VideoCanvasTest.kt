@@ -386,7 +386,7 @@ object VideoCanvasTest {
         val srcB = "assets/videos/demo-b.mp4"
 
         // 1. Playing video scrolls out at 14,320 ms and scrolls back in with same (node, gen, src).
-        store.save(nodeId, gen, srcA, bundled = true, positionMs = 14_320, completed = false)
+        store.save(nodeId, ExactVideoHost.SavedPlaybackPosition(gen, srcA, bundled = true, positionMs = 14_320, completed = false))
         val restoredPlay = store.consume(nodeId, gen, srcA, bundled = true)
         requireTrue(restoredPlay != null) { "saved position must survive scroll-out retirement" }
         requireEquals(14_320, restoredPlay!!.positionMs, "restored playing timestamp")
@@ -402,7 +402,7 @@ object VideoCanvasTest {
         requireTrue(!playPlan.completed) { "playing restoration must not be marked completed" }
 
         // 2. Paused video scrolls out at 9,875 ms and scrolls back in paused: MUST seek to 9,875 ms (NOT 0!).
-        store.save(nodeId, gen, srcA, bundled = true, positionMs = 9_875, completed = false)
+        store.save(nodeId, ExactVideoHost.SavedPlaybackPosition(gen, srcA, bundled = true, positionMs = 9_875, completed = false))
         val restoredPaused = store.consume(nodeId, gen, srcA, bundled = true)!!
         val pausedPlan = ExactVideoHost.planPreparedPlayback(
             paused = true,
@@ -413,6 +413,18 @@ object VideoCanvasTest {
         )
         requireEquals(9_875, pausedPlan.seekToMs, "paused restoration must seek to saved timestamp, not 0")
         requireTrue(!pausedPlan.shouldStart) { "paused restoration must stay paused" }
+
+        if (VIDEO_CONTROLS_ENABLED) {
+            val spec = ExactVideoHost.VideoSpec(16 or 32, 2, srcA)
+            store.save(nodeId, spec.positionWithUserChoice(gen, 7_500, completed = false, paused = true))
+            val choice = store.consume(nodeId, gen, srcA, bundled = true)!!
+            choice.observePause(authored = false)
+            requireEquals(true, choice.userChoice(), "unchanged autoplay preserves a user pause")
+            choice.observePause(authored = true)
+            choice.observePause(authored = false)
+            requireEquals(null, choice.userChoice(), "new authored intent takes priority offscreen")
+            requireEquals(7_500, choice.positionMs, "a pause change preserves the playhead")
+        }
 
         // 3. Fresh paused video with no saved position still seeks to 0 to render the first frame.
         val freshPaused = ExactVideoHost.planPreparedPlayback(
@@ -426,7 +438,7 @@ object VideoCanvasTest {
         requireTrue(!freshPaused.shouldStart) { "fresh paused video stays paused" }
 
         // 4. Completed non-looping video stays at end without restarting on scroll-back.
-        store.save(nodeId, gen, srcA, bundled = true, positionMs = 30_000, completed = true)
+        store.save(nodeId, ExactVideoHost.SavedPlaybackPosition(gen, srcA, bundled = true, positionMs = 30_000, completed = true))
         val restoredDone = store.consume(nodeId, gen, srcA, bundled = true)!!
         val donePlan = ExactVideoHost.planPreparedPlayback(
             paused = false,
@@ -439,16 +451,16 @@ object VideoCanvasTest {
         requireTrue(donePlan.completed) { "completed flag preserved" }
 
         // 5. Changing src or generation discards saved position.
-        store.save(nodeId, gen, srcA, bundled = true, positionMs = 12_000, completed = false)
+        store.save(nodeId, ExactVideoHost.SavedPlaybackPosition(gen, srcA, bundled = true, positionMs = 12_000, completed = false))
         requireEquals(null, store.consume(nodeId, gen, srcB, bundled = true), "src change must invalidate saved position")
         requireEquals(0, store.size(), "invalidated entry removed on src mismatch")
 
-        store.save(nodeId, gen, srcA, bundled = true, positionMs = 12_000, completed = false)
+        store.save(nodeId, ExactVideoHost.SavedPlaybackPosition(gen, srcA, bundled = true, positionMs = 12_000, completed = false))
         requireEquals(null, store.consume(nodeId, gen + 1, srcA, bundled = true), "generation change must invalidate saved position")
         requireEquals(0, store.size(), "invalidated entry removed on generation mismatch")
 
         // 6. Removal/unmount clears saved position.
-        store.save(nodeId, gen, srcA, bundled = true, positionMs = 8_000, completed = false)
+        store.save(nodeId, ExactVideoHost.SavedPlaybackPosition(gen, srcA, bundled = true, positionMs = 8_000, completed = false))
         store.remove(nodeId)
         requireEquals(null, store.consume(nodeId, gen, srcA, bundled = true), "unmounted node must drop saved position")
     }
@@ -502,7 +514,7 @@ object VideoCanvasTest {
                 clearCalls++
             }
         }
-        store.save(10, generation = 2, src = "https://cdn.example/clip.mp4?token=secret", bundled = false, positionMs = 42_500, completed = false)
+        store.save(10, ExactVideoHost.SavedPlaybackPosition(generation = 2, src = "https://cdn.example/clip.mp4?token=secret", bundled = false, positionMs = 42_500, completed = false))
 
         // Apply a whole delta: videoClearHook receives hardReset=false and saved positions survive.
         val buf = java.nio.ByteBuffer.allocate(128).order(java.nio.ByteOrder.LITTLE_ENDIAN)

@@ -310,7 +310,7 @@ class SceneState : CanvasPanState() {
     var gesturesChanged: Boolean = true
     var gesturesVersion: Int = 0
     var entriesChanged: Boolean = true
-    var videoTailHook: ((ByteBuffer) -> Unit)? = null
+    internal var videoHost: ExactVideoHost? = null
     var videoClearHook: ((Boolean) -> Unit)? = null
     var dialogTailHook: ((ByteBuffer) -> Unit)? = null
     var dialogClearHook: (() -> Unit)? = null
@@ -537,6 +537,7 @@ class SceneState : CanvasPanState() {
         // cannot seed the new mount, even when the delta is a whole refresh.
         for (id in renewed) {
             scrollRequests?.remove(id)
+            videoHost?.retireMount(id)
             layoutMotion.remove(id)
             val node = nodes[id]
             if (node != null) {
@@ -1216,7 +1217,7 @@ class SceneState : CanvasPanState() {
             "missing AXVL tail for ${expectedValuedIds?.size ?: 0} valued nodes"
         }
         tier2.applyTail(buf, this) { nid -> markEnclosingRowDirty(nid) }
-        videoTailHook?.invoke(buf)
+        videoHost?.applyTail(buf)
         vectorTailHook?.invoke(buf) { nid -> markEnclosingRowDirty(nid) }
         val prevTransformVer = if (EXACT_NATIVE_VIEWS_ENABLED && (trackNativeViews || trackAx)) transforms.version else 0
         if (transforms.applyTail(buf, this)) {

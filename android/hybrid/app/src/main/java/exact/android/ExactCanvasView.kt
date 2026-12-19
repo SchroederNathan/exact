@@ -710,6 +710,12 @@ class ExactCanvasView(
         ) { id -> gestures.transformFor(id) }
     }
 
+    // In video-only products the ancestor set includes offscreen videos.
+    private fun hasMountedVideo(node: SceneNode): Boolean = node.children.any { id ->
+        scene.videoHost?.isVideoVisible(id) == true || videoAncestorCheck?.invoke(id) == true &&
+            scene.nodes[id]?.let(::hasMountedVideo) == true
+    }
+
     private fun isRotatedOverlayChild(child: SceneNode, cgt: GestureController.TransformState?): Boolean =
         EXACT_NATIVE_VIEWS_ENABLED &&
             cgt != null &&
@@ -971,7 +977,7 @@ class ExactCanvasView(
             val owner = if (node.id == activeScrollId && !suppressVideoPunch) edgeOwner else null
             val more = drawScrollViewport(
                 canvas, node, owner, wPx, hPx, Build.VERSION.SDK_INT >= 31, edges,
-                underlay = { hasNativeViewDescendant || hasVideoDescendant },
+                underlay = { hasNativeViewDescendant || hasVideoDescendant && (EXACT_NATIVE_VIEWS_ENABLED || hasMountedVideo(node)) },
                 overlay = {},
             ) { target ->
                 val scSave = target.save()
@@ -1086,7 +1092,7 @@ class ExactCanvasView(
 
     override fun dispatchHoverEvent(event: MotionEvent): Boolean {
         if (ax.dispatchHoverEvent(event)) return true
-        if (EXACT_NATIVE_VIEWS_ENABLED && ax.lastHoverWasNativePassthrough) return false
+        if ((EXACT_NATIVE_VIEWS_ENABLED || VIDEO_CONTROLS_ENABLED) && ax.lastHoverWasNativePassthrough) return false
         if (super.dispatchHoverEvent(event)) return true
         if (EXACT_NATIVE_VIEWS_ENABLED && ax.isTouchExplorationActive() && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) return false
         return EXACT_NATIVE_VIEWS_ENABLED && isPointOverContractOverlay(event)
@@ -1189,7 +1195,7 @@ class ExactCanvasView(
                 val hitX = event.x / density
                 val hitY = event.y / density
                 val hits = handoffHit ?: hitTest(hitX, hitY)
-                if (nativeViewsEnabled && handoffHit == null && hits.nativeViewId != 0) {
+                if ((nativeViewsEnabled || VIDEO_CONTROLS_ENABLED) && handoffHit == null && hits.nativeViewId != 0) {
                     downTargetId = 0
                     downTargetGen = 0
                     activeScrollId = 0
