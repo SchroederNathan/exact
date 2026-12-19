@@ -80,11 +80,17 @@ fn vector_sources(full_text: bool) -> String {
 fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
     let recycle = include_str!("../swift/RowRecycle.swift");
     let cache = &recycle[recycle.find("struct MacTextImageKey").unwrap()..];
+    let plan = contract::compile(include_str!("mail/positions.contract")).unwrap();
+    let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("rows"), true);
+    assert!(selected.worker_engine);
+    let (_, links) = emit_links(&selected);
+    let base = &links[links.find("typealias MacTextBase =").unwrap()..];
     let source = [
         &vector_sources(true),
         include_str!("../swift/DeferredDisplays.swift"),
         include_str!("../swift/BitmapCache.swift"),
         cache,
+        &base[..base.find("\n}").unwrap() + 2],
         exact_scene::EXGL_SWIFT,
         include_str!("../../../apple/selection/GlyphLayout.swift"),
         include_str!("../swift/GlyphText.swift"),
@@ -125,7 +131,6 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         &format!("enum Plain {{\n{stub}\n}}"),
         include_str!("../swift/PageZoom.swift"),
         include_str!("../swift/MacDeferredWrites.swift"),
-        include_str!("../swift/ZoomScroll.swift"),
         &scroll,
         include_str!("../swift/InspectorReader.swift"),
         include_str!("../swift/ScrollReports.swift"),
@@ -222,7 +227,7 @@ fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
     let cfg = MacosAppConfig::defaults_for("apple-navigation");
     let selected = select_for_plan(&NAVIGATION, &cfg, true);
     let (_, swift) = emit_links(&selected);
-    assert!(!swift.contains(include_str!("../swift/ZoomScroll.swift")));
+    assert!(!swift.contains(include_str!("../swift/PageZoom.swift")));
     assert!(swift.contains("exact_session_navigation_clearance("));
     assert!(swift.contains("row.scroll != 0"));
     assert!(selected.scroll_indicators);

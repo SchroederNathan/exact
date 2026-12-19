@@ -69,6 +69,7 @@ pub(super) struct Selected {
     pub(super) bar_menus: bool,
     pub(super) arrangement: bool,
     pub(super) key_routes: bool,
+    pub(super) selection_events: bool,
     pub(super) file_picker: bool,
     pub(super) bound_path: bool,
     pub(super) date_picker: bool,
@@ -78,6 +79,7 @@ pub(super) struct Selected {
     wall_clock: bool,
     pub(super) button_metrics: bool,
     root_settings: bool,
+    timer_delays: bool,
     links: Option<String>,
 }
 
@@ -232,6 +234,10 @@ impl Selected {
         manifest: &serde_json::Value,
         standalone: bool,
     ) -> std::result::Result<(), String> {
+        self.timer_delays = plan.has_timer_delays();
+        if standalone && self.timer_delays && self.own.is_none() {
+            self.own = Some(Own::Core);
+        }
         self.button_metrics = super::button_metrics::sized(plan);
         let per_app = standalone && !matches!(self.own, Some(Own::Seed | Own::DynamicCore));
         self.audio = crate::admit::audio(plan, manifest, per_app)?;
@@ -633,6 +639,7 @@ impl Selected {
             arrangement: self.arrangement,
             hatches: self.packages.has_hatches(),
             key_routes: self.key_routes,
+            selection_events: self.selection_events,
             file_picker: self.file_picker,
             bound_path: self.bound_path,
             date_picker: self.date_picker,
@@ -642,6 +649,7 @@ impl Selected {
             wall_clock: self.wall_clock,
             button_metrics: self.button_metrics,
             root_settings: self.root_settings,
+            timer_delays: self.timer_delays,
             ..Default::default()
         }
     }
@@ -841,6 +849,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         flags.extend(["--cfg", SELECTS]);
         for (enabled, flag) in [
             (plan.delivery_check, "exact_delivery_check"),
+            (!plan.timer_delays, "exact_literal_timers"),
             (plan.button_metrics, "exact_button_metrics"),
             (plan.select_control, "exact_select_control"),
             (plan.key_routes, "exact_key_routes"),
@@ -898,6 +907,7 @@ fn dynamic_recipe(
     for cfg in [
         SELECTS,
         DYNAMIC,
+        "exact_selection_events",
         "exact_bar_menus",
         "exact_arrangement",
         "exact_date_input",
@@ -1003,7 +1013,7 @@ pub struct CoreArchivePlan {
     pub appkit_host: bool,
     /// A virtualized AppKit list presents a local WebKit document on the worker.
     pub mac_reader: bool,
-    pub mac_selection: bool,
+    pub selection_events: bool,
     pub mac_replacements: bool,
     pub mac_markdown: bool,
     pub geometry_observers: bool,
@@ -1031,6 +1041,7 @@ pub struct CoreArchivePlan {
     pub wall_clock: bool,
     pub button_metrics: bool,
     pub root_settings: bool,
+    pub timer_delays: bool,
     pub mac_store: Option<PathBuf>,
     pub mac_store_package: Option<mac_store::Package>,
     /// Names of app calls routed to the native store.
@@ -1097,7 +1108,8 @@ fn host_cfgs(plan: &CoreArchivePlan, links_path: Option<&str>) -> Vec<&'static s
         (mac && dynamic, DYNAMIC),
         (mac && plan.geometry_observers, "exact_geometry_observers"),
         (mac && plan.mac_markdown, "exact_mac_markdown"),
-        (mac && plan.mac_selection, "exact_mac_selection"),
+        (plan.selection_events, "exact_selection_events"),
+        (mac && plan.selection_events, "exact_mac_selection"),
         (mac && plan.mac_replacements, "exact_mac_replacements"),
         (mac && plan.mac_reader, "exact_mac_reader"),
         (mac && inputs && plan.app_modules, "exact_mac_modules"),

@@ -124,7 +124,9 @@ impl RowRun {
                 // its layout box, or precede the top of its containing row.
                 let lines = i32::try_from(text.len()).ok()?.checked_add(1)?;
                 let line = font::LINE.checked_mul(text_scale(view.snapshot, label))?;
-                let reach = lines.checked_mul(i32::try_from(line).ok()?)?;
+                let top = view.companion.insets.get(&label).map_or(0, |e| pixel(e[0]));
+                let height = lines.checked_mul(i32::try_from(line).ok()?)?;
+                let reach = top.checked_add(height)?;
                 run.above = run.above.max(-(c.y as i32));
                 run.below = run
                     .below
@@ -561,11 +563,12 @@ fn node<'scene, const HARDWARE: bool>(
     out.visited += 1;
     let record = item.node;
     let (change, fill) = sample(id);
-    let origin = (
+    let (x, y) = (
         from.origin.0 + record.x + f32::from(change.dx),
         from.origin.1 + record.y + f32::from(change.dy),
     );
-    let rect = Rect::snap(origin.0, origin.1, record.width, record.height);
+    let (w, h) = (record.width, record.height);
+    let rect = Rect::snap(x, y, w, h);
     let alpha =
         (from.alpha as f32 * meta.map_or(1.0, |m| m.opacity.clamp(0.0, 1.0))).round() as u32;
     let kind = Kind::of(record.kind).unwrap_or(Kind::Box);
@@ -629,14 +632,15 @@ fn node<'scene, const HARDWARE: bool>(
         );
     } else if kind == Kind::Text && !delegated {
         if let Some((_, text)) = snapshot.row::<Text>(id) {
+            let content = |&[t, r, b, l]: &[f32; 4]| Rect::snap(x + l, y + t, w - l - r, h - t - b);
             let label = Label {
                 id,
                 text,
-                rect,
+                rect: view.companion.insets.get(&id).map_or(rect, content),
                 clip: from.clip,
                 ink: faded(label_ink(), alpha),
                 button: false,
-                white_space: white_space(view.companion.nodes.get(&id)),
+                white_space: white_space(meta),
             };
             if !native.label(view, &mut out.frame, label, batch) {
                 lines::<HARDWARE>(view.snapshot, &mut out.frame, label, batch);
@@ -655,18 +659,13 @@ fn node<'scene, const HARDWARE: bool>(
         let mut below = Inherited {
             palette,
             moving,
-            origin,
+            origin: (x, y),
             ink: ink(),
             alpha,
             ..from
         };
         if let Some((clip, _)) = snapshot.row::<ClipRect>(id) {
-            let port = Rect::snap(
-                origin.0 + clip.x,
-                origin.1 + clip.y,
-                clip.width,
-                clip.height,
-            );
+            let port = Rect::snap(x + clip.x, y + clip.y, clip.width, clip.height);
             below.clip = from.clip.within(port);
             // Rounded corners clip at the padding edge they round.
             let padding = inner(rect, radii, widths);
@@ -1208,87 +1207,31 @@ fn lines<const HARDWARE: bool>(
     let alignment = snapshot
         .row::<TextStyle>(label.id)
         .map_or(0, |(style, _)| style.alignment);
-    let limit = rect.w.max(0) as u32 / scale;
-    let mut index = 0;
-    wrapped_for_paint(
-        label.text,
-        limit,
-        label.white_space,
-        scale,
-        rect.y,
-        clip.rect.y,
-        |line, width| {
-            let spare = rect.w - (width * scale) as i32;
-            let left = rect.x + (spare.max(0) as f32 * font::xalign(alignment, false)) as i32;
-            let top = rect.y + (index * font::LINE * scale) as i32;
-            caption::<HARDWARE>(frame, batch, line, (left, top), scale, clip, label.ink);
-            index += 1;
-        },
-    );
+    wrapped_for_paint(label, scale, |line, width, top| {
+        let spare = rect.w - (width * scale) as i32;
+        let left = rect.x + (spare.max(0) as f32 * font::xalign(alignment, false)) as i32;
+        caption::<HARDWARE>(frame, batch, line, (left, top), scale, clip, label.ink);
+    });
 }
 
-fn wrapped_for_paint(
-    text: &str,
-    limit: u32,
-    space: WhiteSpace,
-    scale: u32,
-    top: i32,
-    clip_top: i32,
-    emit: impl FnMut(&str, u32),
-) {
-    if top < clip_top {
-        // Each additional line consumes at least one byte, even a blank
-        // paragraph. The layout box alone cannot rule out visible overflow.
-        let line = u64::from(font::LINE) * u64::from(scale);
-        let bound = line.saturating_mul(text.len() as u64 + 1);
-        if bound <= u64::from(clip_top.abs_diff(top)) {
-            return;
-        }
+fn wrapped_for_paint(label: Label<'_>, scale: u32, mut emit: impl FnMut(&str, u32, i32)) {
+    let mut top = i64::from(label.rect.y);
+    let clip = label.clip.rect;
+    let bottom = i64::from(clip.y) + i64::from(clip.h);
+    let height = i64::from(font::LINE) * i64::from(scale);
+    // Wrapped text can overflow its box. Each extra line costs at least one byte.
+    let bound = height.saturating_mul(label.text.len() as i64 + 1);
+    if bound <= i64::from(clip.y) - top {
+        return;
     }
-    font::each_line(text, Some(limit), space, emit);
+    let limit = label.rect.w.max(0) as u32 / scale;
+    font::each_line(label.text, Some(limit), label.white_space, |line, width| {
+        emit(line, width, top as i32);
+        top += height;
+        top < bottom
+    });
 }
 
-#[test]
-fn seeded_bitmap_batch_falls_back_in_the_middle_of_a_line() {
-    let mut frame = Frame::new(40, 18, GROUND);
-    let clip = Clip::to(frame.bounds());
-    let mut quads = Vec::new();
-    let first = Rect {
-        x: 0,
-        y: 0,
-        w: 1,
-        h: 1,
-    };
-    assert!(solid(&mut quads, first, SQUARE, clip, INK));
-    quads.resize(MAX_QUADS - 1, quads[0]);
-    let mut expected = frame.clone();
-    expected.fill(first, SQUARE, clip, INK);
-    expected.text("AB", 2, 0, 1, clip, INK);
-    let mut slot = Some(&mut quads);
-    caption::<true>(&mut frame, &mut slot, "AB", (2, 0), 1, clip, INK);
-    assert!(slot.is_none() && quads.is_empty());
-    assert_eq!(frame, expected);
-}
-
-#[test]
-fn seeded_distant_text_skips_wrap_but_keeps_visible_overflow() {
-    let collect = |text: &str, limit, space, scale, top, clip_top| {
-        let mut lines = Vec::new();
-        wrapped_for_paint(text, limit, space, scale, top, clip_top, |line, _| {
-            lines.push(line.to_owned())
-        });
-        lines
-    };
-    use WhiteSpace::*;
-    let height = font::LINE as i32 * 2;
-    for space in [Normal, Nowrap, Pre, PreLine, PreWrap] {
-        for text in ["a b c", "\n\nA", " \n\n x  ", "ä 文 x", ""] {
-            let lines = font::wrap(text, Some(1), space);
-            let last = lines.len() as i32 * height;
-            assert_eq!(collect(text, 1, space, 2, -last, -1), lines);
-            assert!(collect(text, 1, space, 2, -400_000, 0).is_empty());
-        }
-    }
-    assert_eq!(collect("\n\nA", 1, Pre, 2, -3 * height + 1, 0).len(), 3);
-    assert!(!collect("x", 1, Pre, u32::MAX, i32::MIN, i32::MAX).is_empty());
-}
+#[cfg(test)]
+#[path = "paint_tests.rs"]
+mod tests;
