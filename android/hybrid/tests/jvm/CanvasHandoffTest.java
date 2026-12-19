@@ -186,6 +186,20 @@ final class CanvasHandoffTest {
         expect(context.edgeReleases == 4 && reports.isEmpty(), "skip obsolete offset");
     }
 
+    private void listRenewedBeforeFirstMove() {
+        list.setScrollY(80);
+        owner(ACTION_DOWN, 316);
+        var sent = List.copyOf(Native.received);
+        list.setInputToken$main(null);
+        list.setScrollY(0);
+        canvas.onSceneUpdated();
+        owner(ACTION_MOVE, 430);
+        owner(ACTION_UP, 430);
+        expect(Native.received.equals(sent), "renewal before slop started a sheet drag");
+        expect(moves.isEmpty() && reports.isEmpty(), "renewal reported a drag before slop");
+        freshTap();
+    }
+
     private void retiredListDoesNotRestartSheet() {
         pullBottom();
         var sent = List.copyOf(Native.received);
@@ -440,6 +454,7 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().missingAtUp();
         new CanvasHandoffTest().undecidedLift();
         new CanvasHandoffTest().edgeRelease();
+        new CanvasHandoffTest().listRenewedBeforeFirstMove();
         new CanvasHandoffTest().retiredListDoesNotRestartSheet();
         new CanvasHandoffTest().listRemovedBeforeSheet();
         new CanvasHandoffTest().snapAfterCancel();
