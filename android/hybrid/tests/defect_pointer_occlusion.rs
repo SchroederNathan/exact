@@ -734,6 +734,14 @@ fn check_sheet_pan(closing: bool) {
                 .native_event(rev, other, generation, 16, "8,0".into(), 7));
             app.publish();
             assert_eq!(app.text("offset"), "Offset 8");
+            if closing {
+                assert!(app.press(open, 8));
+                assert_eq!(
+                    app.scene.dialogs.as_ref().unwrap().open_stack,
+                    [app.node("modal")],
+                    "reopen after {publication}"
+                );
+            }
         }
     }
 }

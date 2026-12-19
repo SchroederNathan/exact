@@ -146,10 +146,8 @@ impl Session {
             if !dialog_commands.is_empty() {
                 let _ = self.apply_dialog_commands(&dialog_commands);
             }
-            if !self.dialogs.deferred_invokers.is_empty() {
-                let now_ms = self.dialogs.last_now_ms;
-                self.flush_deferred_invokers(now_ms);
-            }
+            // An imperative close only suppresses invokers from its own turn.
+            self.flush_deferred_invokers(self.dialogs.last_now_ms);
         }
         true
     }

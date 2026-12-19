@@ -546,8 +546,11 @@ impl crate::Session {
                     if !projected && self.engine.take_waiting_request() {
                         return true;
                     }
-                    // A prevented request must not run again on acknowledgement.
-                    self.dialogs.deferred_invokers.remove(index);
+                    // Earlier commands were inert before this request. Replaying a redundant
+                    // show after an allowed close would reopen the sheet.
+                    self.dialogs.deferred_invokers.drain(..=index);
+                    index = 0;
+                    shows.clear();
                     if closed {
                         return true;
                     }

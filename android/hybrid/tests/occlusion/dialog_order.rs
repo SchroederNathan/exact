@@ -3,38 +3,40 @@ use super::{nested_pan, pan_after_invoker, sheet_after_press, App, ROUTED_OCCLUS
 
 #[test]
 fn sheet_pan_keeps_a_show_before_a_later_close_request() {
-    for sample in [None, Some(29), Some(16)] {
-        let mut app = nested_pan("", "pancancel=abort");
-        assert!(app.session.set_dark(true));
-        let delta = app.session.take_delta().unwrap().to_vec();
-        for name in ["open-dynamic", "request"] {
-            let (button, gen) = app.target(app.node(name));
-            assert!(app.session.press(app.scene.revision, button, gen, 5));
-        }
-        if let Some(kind) = sample {
-            let (id, gen) = app.target(app.node("inside"));
-            let accepted =
-                app.session
-                    .native_event(app.scene.revision, id, gen, kind, "50,0".into(), 6);
-            assert_eq!(accepted, kind == 16);
-        }
-        app.scene.apply(&delta);
-        assert!(app.session.acknowledge_in_flight());
-        app.publish();
-        assert_eq!(
-            app.scene.dialogs.as_ref().unwrap().open_stack,
-            [app.node("lower")],
-            "{sample:?}"
-        );
-        assert_eq!(app.text("notices"), "Notices 1");
-        assert_eq!(
-            app.text("offset"),
-            if sample == Some(16) {
-                "Offset -1"
-            } else {
-                "Offset 40"
+    for first in ["open-dynamic", "repeat"] {
+        for sample in [None, Some(29), Some(16)] {
+            let mut app = nested_pan("", "pancancel=abort");
+            assert!(app.session.set_dark(true));
+            let delta = app.session.take_delta().unwrap().to_vec();
+            for name in [first, "request"] {
+                let (button, gen) = app.target(app.node(name));
+                assert!(app.session.press(app.scene.revision, button, gen, 5));
             }
-        );
+            if let Some(kind) = sample {
+                let (id, gen) = app.target(app.node("inside"));
+                let accepted =
+                    app.session
+                        .native_event(app.scene.revision, id, gen, kind, "50,0".into(), 6);
+                assert_eq!(accepted, kind == 16);
+            }
+            app.scene.apply(&delta);
+            assert!(app.session.acknowledge_in_flight());
+            app.publish();
+            assert_eq!(
+                app.scene.dialogs.as_ref().unwrap().open_stack,
+                [app.node("lower")],
+                "{first} {sample:?}"
+            );
+            assert_eq!(app.text("notices"), "Notices 1");
+            assert_eq!(
+                app.text("offset"),
+                if sample == Some(16) {
+                    "Offset -1"
+                } else {
+                    "Offset 40"
+                }
+            );
+        }
     }
 }
 
