@@ -146,6 +146,7 @@ internal object NativeHandoffTest {
         stationaryReleaseAfterRelocation()
         panVelocityAfterHandoff()
         fieldInOffsetSheet()
+        fieldInOffsetSheet(overCoveredPage = true)
         fieldInPanOnlySheet()
         nativeInMovingSheet()
         nativeContactEnds()
@@ -376,10 +377,23 @@ internal object NativeHandoffTest {
         down.recycle()
     }
 
-    private fun fieldInOffsetSheet() {
-        val moves = listOf(0f to 40f, 0f to -40f, 12f to 13f, 13f to 12f)
+    private fun fieldInOffsetSheet(overCoveredPage: Boolean = false) {
+        val moves = if (overCoveredPage) listOf(0f to -40f)
+            else listOf(0f to 40f, 0f to -40f, 12f to 13f, 13f to 12f)
         for ((dx, dy) in moves) with(Fixture(Context())) {
             pane.motion = CanvasMotion(0, 0, 12, 0f, 0f, 1f, null)
+            if (overCoveredPage) {
+                scene.nodes[3] = SceneNode(3).apply {
+                    flags = FLAG_COVERED
+                    children = intArrayOf(pane.id)
+                }
+                scene.roots = intArrayOf(3)
+                pane.parentId = 3
+                pane.flags = pane.flags or FLAG_DIALOG_ROOT
+                canvas.renderRootOverride = pane.id
+                check(hasLayoutPan(scene, child.id, pane.id, 0f, 40f))
+                check(!hasLayoutPan(scene, child.id, pane.id, 0f, -40f)) { "Sheet stole the native list drag" }
+            }
             child.kind = KIND_FIELD
             scene.scrollableIds.add(pane.id)
             val sheet = FieldScrollLayout(context)
@@ -391,6 +405,7 @@ internal object NativeHandoffTest {
             val controller = GestureController()
             controller.scene = scene
             val sent = ArrayList<Pair<Int, String>>()
+            controller.canvasRoot = canvas.renderRootOverride
             controller.onCommit = { id, kind, payload ->
                 check(id == pane.id)
                 sent.add(kind to payload)

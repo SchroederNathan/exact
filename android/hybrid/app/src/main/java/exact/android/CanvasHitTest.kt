@@ -17,6 +17,7 @@ internal data class CanvasHitResult(
     var scrollId: Int = 0,
     val scrollables: ArrayList<Int> = ArrayList(4),
     val gestures: ArrayList<Int> = ArrayList(4),
+    private val rootOverride: Int = 0,
 ) : CanvasHitState() {
     var nativeViewId: Int = 0
     var videoTap: VideoTouch? = null
@@ -40,15 +41,15 @@ internal data class CanvasHitResult(
         private val token = node.inputIdentity()
         fun live(node: SceneNode) = node.generation == generation && node.inputToken === token &&
             node.isScrollable && !node.inert
-        fun scroller(scene: SceneState, axis: Int): SceneNode? {
+        fun scroller(scene: SceneState, axis: Int, root: Int): SceneNode? {
             if (axes and axis == 0) return null
-            return scene.nodes[id]?.takeIf { live(it) && !scene.isHiddenByCoverOrInert(id) }
+            return scene.nodes[id]?.takeIf { live(it) && !scene.isHiddenByCoverOrInert(id, root) }
         }
     }
     private val candidates = ArrayList<Candidate>(2)
 
     internal fun scrollerAt(index: Int, scene: SceneState, axis: Int): SceneNode? =
-        candidates[index].scroller(scene, axis)
+        candidates[index].scroller(scene, axis, rootOverride)
 
     // The hit unwinds from child to parent. An outer policy cannot revoke an inner pan.
     fun include(node: SceneNode) {
@@ -106,7 +107,7 @@ internal fun hitTestScene(
     nativeViewsEnabled: Boolean = EXACT_NATIVE_VIEWS_ENABLED && scene.trackNativeViews,
     hiddenReorderRowId: Int = 0,
 ): CanvasHitResult {
-    val result = CanvasHitResult()
+    val result = CanvasHitResult(rootOverride = renderRootOverride)
     val hasActiveModal = scene.hasActiveModalEntry()
     if (renderRootOverride != 0) {
         val root = scene.nodes[renderRootOverride]
