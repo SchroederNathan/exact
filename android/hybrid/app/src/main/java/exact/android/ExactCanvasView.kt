@@ -192,7 +192,8 @@ class ExactCanvasView(
         if (flinging && (scene.nodes[activeScrollId]?.generation != flingGeneration ||
                 LIST_REVEALS && downHit?.landing?.let { it() == null } == true)
         ) stopFling()
-        if (activeScrollId != 0 && (downHit?.live(scene, activeScrollId) == false ||
+        val beforeSlop = activeScrollAxis == SCROLL_AXIS_NONE
+        if (activeScrollId != 0 && (downHit?.live(scene, activeScrollId, beforeSlop) == false ||
                 scene.isHiddenByCoverOrInert(activeScrollId, renderRootOverride))) {
             reports.discard(activeScrollId)
             // Stop before clearing the owner. Placement needs the hit that began the drag.

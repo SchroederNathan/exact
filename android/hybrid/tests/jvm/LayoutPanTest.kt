@@ -140,6 +140,14 @@ internal fun testLayoutPan(pan: Int, release: Int, cancel: Int) {
     val horizontal = checkNotNull(target(30f, 2f))
     check(horizontal.id == chart.id && hit().choose(scene, 30f, 2f).nodeId == 0)
     check(target(2f, -30f) == null && hit().choose(scene, 2f, 30f).nodeId == list.id)
+    val held = hit()
+    list.opacity = 0f
+    check(held.choose(scene, 2f, 30f).nodeId == 0) { "transparent list claimed a pending move" }
+    list.opacity = 1f
+    val belowSheet = hit()
+    sheet.opacity = 0f
+    check(belowSheet.choose(scene, 2f, 30f).nodeId == 0) { "transparent parent let the list claim a move" }
+    sheet.opacity = 1f
     list.scrollY = 10f
     check(target(2f, 30f) == null)
     list.scrollY = 0f
