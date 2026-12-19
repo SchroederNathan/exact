@@ -1420,3 +1420,31 @@ mod heading_tests;
 mod link_drag_tests;
 mod local_drag;
 mod pending_tests;
+
+#[cfg(not(exact_core_no_std))]
+#[test]
+fn back_tracking_distinguishes_a_parked_input_from_a_dispatched_one() {
+    let plan = contract::compile(STACKED).unwrap();
+    let (mut h, _) = host(&plan);
+    let node = h.node("more");
+    assert_eq!(h.engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(h.engine.run(), Verdict::Accepted);
+    assert_eq!(h.engine.post(Event::Press { node }), Verdict::Queued);
+    let mut parked = h.engine.park_input().unwrap();
+    #[cfg(exact_back_fence_active)]
+    assert_eq!(h.engine.last_dispatch_verdict(), Verdict::Accepted);
+    #[cfg(not(exact_back_fence_active))]
+    assert_eq!(h.engine.post_back_fenced(None), Verdict::Dropped);
+    parked.cancel();
+    assert_eq!(
+        h.engine.run_parked(
+            parked,
+            #[cfg(exact_native)]
+            None,
+        ),
+        Verdict::Dropped
+    );
+    #[cfg(exact_back_fence_active)]
+    assert_eq!(h.engine.last_dispatch_verdict(), Verdict::Idle);
+    assert_eq!(h.engine.post_back_fenced(None), Verdict::Queued);
+}

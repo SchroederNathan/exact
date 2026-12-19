@@ -188,6 +188,146 @@ fn check_turns(
 }
 
 #[test]
+fn posted_batch_cannot_move_to_a_second_engine_with_the_same_session() {
+    let mut source = core_for(APP, true, true);
+    let mut other = core_for(APP, true, true);
+    let (revision, generation, node) = presented(&mut source);
+    assert_eq!(presented(&mut other), (revision, generation, node));
+    let shown = source.shown_identity();
+    assert_eq!(
+        source.post_shown_at(shown, revision, generation, Event::Press { node }, 3.),
+        Verdict::Queued
+    );
+    let batch = source.take_posted().unwrap();
+    assert_eq!(other.restore_posted(batch), Err(Verdict::StaleGeneration));
+    assert_eq!(other.run(), Verdict::Idle);
+    assert!(other.turns(1).is_empty());
+}
+
+#[test]
+fn a_parked_press_keeps_its_arrival_and_place_across_queries() {
+    for live in [false, true] {
+        let mut engine = core_for(APP, true, true);
+        let (_, _, node) = presented(&mut engine);
+        let press = Event::Press { node };
+        if live {
+            assert_eq!(engine.live_clock(Box::new(|| 2.)), Verdict::Accepted);
+        }
+        assert_eq!(engine.post_at(press.clone(), 7.), Verdict::Queued);
+        let first = engine.park_input().unwrap();
+        assert_eq!(engine.post_at(press.clone(), 6.), Verdict::AppRefused);
+        assert_eq!(engine.post(press.clone()), Verdict::Queued);
+        engine
+            .sync(Question::Find {
+                test_id: "add".into(),
+            })
+            .unwrap();
+        assert_eq!(engine.posted_len(), 1);
+        assert_eq!(
+            engine.run_parked(
+                first,
+                #[cfg(exact_native)]
+                None,
+            ),
+            Verdict::Accepted
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        assert_eq!(engine.run(), Verdict::Idle);
+        check_turns(&engine, None, &press, [Some(7.), Some(7.)]);
+    }
+}
+
+#[test]
+fn dropping_the_last_parked_input_releases_the_clock_and_queue() {
+    let mut engine = core_for(APP, true, true);
+    let (_, _, node) = presented(&mut engine);
+    let press = Event::Press { node };
+    for at in [7., 8.] {
+        assert_eq!(engine.post_at(press.clone(), at), Verdict::Queued);
+    }
+    let first = engine.park_input().unwrap();
+    let second = engine.park_input().unwrap();
+    drop(first);
+    assert_eq!(engine.post_at(press.clone(), 7.), Verdict::AppRefused);
+    drop(second);
+    assert_eq!(engine.post_at(press, 6.), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+}
+
+#[test]
+fn releasing_the_newest_parked_input_lowers_the_clock_floor() {
+    let mut engine = core_for(APP, true, true);
+    let (_, _, node) = presented(&mut engine);
+    let press = Event::Press { node };
+    assert_eq!(engine.post_at(press.clone(), 7.), Verdict::Queued);
+    let first = engine.park_input().unwrap();
+    assert_eq!(engine.post_at(press.clone(), 9.), Verdict::Queued);
+    drop(engine.park_input().unwrap());
+    assert_eq!(engine.post_at(press.clone(), 6.), Verdict::AppRefused);
+    assert_eq!(engine.post(press.clone()), Verdict::Queued);
+    assert_eq!(engine.post_at(press.clone(), 8.), Verdict::Queued);
+    assert_eq!(
+        engine.run_parked(
+            first,
+            #[cfg(exact_native)]
+            None,
+        ),
+        Verdict::Accepted
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    check_turns(&engine, None, &press, [Some(7.), Some(7.)]);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.latest_turn().unwrap().arrival.unwrap().ms(), 8.);
+}
+
+#[test]
+fn a_full_companion_leaves_later_posts_in_the_engine_queue() {
+    let mut engine = core_for(APP, true, true);
+    let (_, _, node) = presented(&mut engine);
+    let press = Event::Press { node };
+    let mut parked = Vec::new();
+    for _ in 0..16 {
+        assert_eq!(engine.post(press.clone()), Verdict::Queued);
+        parked.push(engine.park_input().unwrap());
+    }
+    assert!(!engine.can_park_next_post());
+    assert_eq!(engine.post(Event::Back), Verdict::Queued);
+    assert!(engine.park_input().is_none());
+    assert_eq!(engine.posted_len(), 1);
+    drop(parked.pop());
+    assert!(!engine.can_park_next_post());
+    drop(engine.park_input().unwrap());
+    assert!(engine.can_park_next_post());
+}
+
+#[test]
+fn cancelling_a_transfer_releases_its_time_but_keeps_the_scheduled_turn() {
+    let mut engine = core_for(APP, true, true);
+    let (_, _, node) = presented(&mut engine);
+    let press = Event::Press { node };
+    assert_eq!(engine.post_at(press.clone(), 9.), Verdict::Queued);
+    let mut first = engine.park_input().unwrap();
+    first.cancel();
+    assert_eq!(engine.post_at(press, 8.), Verdict::Queued);
+    engine
+        .sync(Question::Find {
+            test_id: "add".into(),
+        })
+        .unwrap();
+    assert_eq!(engine.posted_len(), 1);
+    assert_eq!(
+        engine.run_parked(
+            first,
+            #[cfg(exact_native)]
+            None
+        ),
+        Verdict::Dropped
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.latest_turn().unwrap().arrival.unwrap().ms(), 8.);
+}
+
+#[test]
 fn core_and_calling_keep_the_selected_record() {
     let mut captured = core_for(APP, true, true);
     check(&mut captured, |engine| engine, true, presented);

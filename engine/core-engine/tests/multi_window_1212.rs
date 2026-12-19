@@ -533,6 +533,12 @@ fn cross_window_auth_fence_rotates_replies_resets_siblings_without_deadlock_and_
         .export_nav_snapshot()
         .expect("export pre-fence snapshot");
 
+    // A companion can hold both individual inputs and a drained batch outside the queue.
+    assert_eq!(win_b.post(Event::Back), Verdict::Queued);
+    let parked = win_b.park_input().unwrap();
+    assert_eq!(win_b.post(Event::Back), Verdict::Queued);
+    let batch = win_b.take_posted().unwrap();
+
     // Sign out in Window A via `reset(nav, "/login")` -> bumps auth_epoch and wakes Window B.
     let sign_out = find_node(&mut win_a, "sign-out");
     assert_eq!(win_a.post(Event::Press { node: sign_out }), Verdict::Queued);
@@ -552,6 +558,16 @@ fn cross_window_auth_fence_rotates_replies_resets_siblings_without_deadlock_and_
     );
     assert_eq!(deliver_verdict, Verdict::StaleGeneration);
     assert_eq!(win_b.url(), "/login");
+    assert_eq!(
+        win_b.run_parked(
+            parked,
+            #[cfg(exact_native)]
+            None,
+        ),
+        Verdict::Dropped
+    );
+    assert_eq!(win_b.restore_posted(batch), Err(Verdict::Dropped));
+    assert!(win_b.posted_is_empty());
     let rev_b_after = take_and_ack(&mut win_b);
     let b_ids_after: Vec<u64> = rev_b_after.entries.iter().map(|e| e.visit).collect();
     assert!(b_ids_after.iter().all(|id| !b_ids_before.contains(id)));
