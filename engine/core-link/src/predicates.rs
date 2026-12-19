@@ -107,41 +107,19 @@ pub fn plan_uses_material(p: &Plan) -> bool {
     let is_active_material = |name: &str| exact_kernel_style::generated::material(name).is_some();
     let is_active_button_style =
         |name: &str| exact_kernel_style::generated::button_style(name).is_some();
-    let word_binding_active = |b: &exact_plan::BindingsRow, pred: fn(&str) -> bool| -> bool {
-        if literal_none(p, b) {
-            return false;
-        }
-        if let Some(val) = exact_core_plan::literal_value(p, b) {
-            return val.as_str().is_some_and(pred);
-        }
-        let mut active = false;
-        let closed = exact_core_plan::closed_words(p, b, |w| active |= pred(w));
-        !closed || active
-    };
+    let word_binding_active =
+        |b: &BindingsRow, pred: fn(&str) -> bool| !literal_none(p, b) && active_word(p, b, pred);
     p.bindings.iter().any(|b| match b.kind {
         BindingKind::Prop => match PropId::from_wire(b.id) {
             Some(PropId::BackgroundMaterial) => word_binding_active(&b, is_active_material),
             Some(PropId::GlassGroup) => {
-                if literal_none(p, &b) {
-                    false
-                } else {
-                    match exact_core_plan::literal_value(p, &b) {
-                        Some(Value::Number(n)) => n.is_finite(),
-                        Some(_) => false,
-                        None => true,
-                    }
-                }
+                !literal_none(p, &b)
+                    && crate::literal_value(p, &b)
+                        .is_none_or(|v| v.as_number().is_some_and(f64::is_finite))
             }
             Some(PropId::GlassInteractive) => {
-                if literal_none(p, &b) {
-                    false
-                } else {
-                    match exact_core_plan::literal_value(p, &b) {
-                        Some(Value::Bool(v)) => v,
-                        Some(_) => false,
-                        None => true,
-                    }
-                }
+                !literal_none(p, &b)
+                    && crate::literal_value(p, &b).is_none_or(|v| v.as_bool() == Some(true))
             }
             Some(PropId::ButtonStyle) => word_binding_active(&b, is_active_button_style),
             _ => false,
@@ -315,14 +293,27 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
             _ => false,
         }
     };
-    let border_color_value_literal = |b: &exact_plan::BindingsRow, v: &Value| -> bool {
+    #[derive(Clone, Copy, PartialEq)]
+    enum BorderColor {
+        Literal,
+        LiteralOrCurrent,
+        RoleFree,
+    }
+    let allows_border_color = |kind, b: &BindingsRow, v: &Value| {
+        let optional = kind != BorderColor::Literal;
         if matches!(v, Value::Option(None)) {
-            return false;
+            return optional;
         }
-        matches!(
-            parse_checked(b, v),
-            Some(Declaration::Paint(op)) if matches!(op.value, PaintValue::Pair(_))
-        )
+        match parse_checked(b, v) {
+            Some(Declaration::Clear) => optional,
+            Some(Declaration::Paint(op)) => match op.value {
+                PaintValue::Pair(_) => true,
+                PaintValue::Current => optional,
+                PaintValue::None => kind == BorderColor::RoleFree,
+                _ => false,
+            },
+            _ => false,
+        }
     };
     let text_color_value_literal = |b: &exact_plan::BindingsRow, v: &Value| -> bool {
         if matches!(v, Value::Option(None)) {
@@ -334,31 +325,6 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                 StyleValue::Color(_) | StyleValue::ColorPair(_)
             ))
         )
-    };
-    let border_color_value_role_free = |b: &exact_plan::BindingsRow, v: &Value| -> bool {
-        if matches!(v, Value::Option(None)) {
-            return true;
-        }
-        match parse_checked(b, v) {
-            Some(Declaration::Clear) => true,
-            Some(Declaration::Paint(op)) => matches!(
-                op.value,
-                PaintValue::Pair(_) | PaintValue::None | PaintValue::Current
-            ),
-            _ => false,
-        }
-    };
-    let border_color_value_literal_or_current = |b: &exact_plan::BindingsRow, v: &Value| -> bool {
-        if matches!(v, Value::Option(None)) {
-            return true;
-        }
-        match parse_checked(b, v) {
-            Some(Declaration::Clear) => true,
-            Some(Declaration::Paint(op)) => {
-                matches!(op.value, PaintValue::Pair(_) | PaintValue::Current)
-            }
-            _ => false,
-        }
     };
     let border_style_value_silent = |b: &exact_plan::BindingsRow, v: &Value| -> bool {
         if matches!(v, Value::Option(None)) {
@@ -449,20 +415,23 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                 width_can_draw[side] = !border_width_literal_zero(&b);
             };
             let mut set_color = |side: usize| {
-                let all = |allow_identical, check: &dyn Fn(&BindingsRow, &Value) -> bool| {
+                let all = |kind| {
                     exact_core_plan::binding_closed_values_with::<{ crate::STYLE_CHOICES }>(
                         p,
                         &b,
-                        allow_identical,
-                        |v| each_expanded(p, &b, &v, |ev| check(&b, ev)).then_some(()),
+                        kind != BorderColor::Literal,
+                        |v| {
+                            each_expanded(p, &b, &v, |ev| allows_border_color(kind, &b, ev))
+                                .then_some(())
+                        },
                     )
                     .is_some()
                 };
-                color_always_literal[side] = all(false, &border_color_value_literal);
+                color_always_literal[side] = all(BorderColor::Literal);
                 color_literal_or_current[side] =
-                    color_always_literal[side] || all(true, &border_color_value_literal_or_current);
+                    color_always_literal[side] || all(BorderColor::LiteralOrCurrent);
                 color_role_free[side] =
-                    color_literal_or_current[side] || all(true, &border_color_value_role_free);
+                    color_literal_or_current[side] || all(BorderColor::RoleFree);
             };
             match sid {
                 StyleId::TextColor => {
@@ -658,12 +627,16 @@ pub fn plan_uses_scroll_edge(p: &Plan) -> bool {
                 ScrollEdgeEffect::parse_style(word).is_some_and(|code| code != 0)
             }
         };
-        if let Some(value) = exact_core_plan::literal_value(p, &b) {
-            return value.as_str().is_some_and(active);
-        }
-        let mut any = false;
-        !exact_core_plan::closed_words(p, &b, |w| any |= active(w)) || any
+        active_word(p, &b, active)
     })
+}
+
+fn active_word(p: &Plan, b: &BindingsRow, active: impl Fn(&str) -> bool) -> bool {
+    if let Some(value) = crate::literal_value(p, b) {
+        return value.as_str().is_some_and(active);
+    }
+    let mut any = false;
+    !exact_core_plan::closed_words(p, b, |w| any |= active(w)) || any
 }
 
 /// Whether `p` declares pull-to-refresh (`refresh=` handler or `refreshing=` prop)
