@@ -142,17 +142,17 @@ edit(
     ],
 )
 
+autofocus = "        autofocus = try withHatchApply(self) { try apply(revision) }"
 edit(
     "ApplierTake.swift",
     [
         (
-            "      #else\n        autofocus = try apply(revision)",
-            "      #else\n"
+            autofocus,
             "        if rowRecycleChecks?.interceptRevision(self, revision) == true {\n"
             "          take()\n"
             "          return\n"
             "        }\n"
-            "        autofocus = try apply(revision)",
+            + autofocus,
         )
     ],
 )
@@ -243,7 +243,6 @@ if "ImageView.swift" in original:
         image_edits.append(
             (
                 "    cancelImage()\n"
-                "    source = \"\"\n"
                 "    label = nil\n"
                 "    kind = 0\n"
                 "    fit = 0\n"
