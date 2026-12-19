@@ -417,19 +417,21 @@ pub(super) fn check_source(
                     Default::default(),
                 );
             }
-            let paths = admit::bound_path_sites(&plan);
-            if !paths.is_empty() {
-                let fix = "Use literal geometry. You can bind fill, stroke or color to state.";
-                refuse(
-                    format!("Android cannot draw an SVG path with a dynamic d attribute. {fix}"),
-                    Some("host.android.vector".into()),
-                    Some(fix.into()),
-                    paths,
-                );
+            use exact_core_plan::AdmissionSite::{Node, NodeBinding};
+            if exact_core_link::plan_uses_vectors(&plan) {
+                for issue in exact_vector::lower::lower_android(&plan).1 {
+                    let node = exact_plan::NodesId(issue.site);
+                    let site = issue.binding.map_or(Node(node), |id| NodeBinding(node, id));
+                    refuse(
+                        format!("Android cannot draw {}. {}", issue.what, issue.fix),
+                        Some("host.android.vector".into()),
+                        Some(issue.fix),
+                        [site].into(),
+                    );
+                }
             }
-            let files: std::collections::BTreeSet<_> = exact_core_plan::file_inputs(&plan)
-                .map(exact_core_plan::AdmissionSite::Node)
-                .collect();
+            let files: std::collections::BTreeSet<_> =
+                exact_core_plan::file_inputs(&plan).map(Node).collect();
             if !files.is_empty() {
                 refuse(
                     "Android has no document picker for `input type=\"file\"`.".into(),

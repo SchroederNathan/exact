@@ -13,7 +13,7 @@ import java.nio.ByteOrder
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-internal class VectorIconCache<T : Any> {
+internal class VectorIconCache<T : PathBindings> {
     private data class Key<T>(
         val record: T,
         val width: Float,
@@ -39,6 +39,8 @@ internal class VectorIconCache<T : Any> {
         part: Int,
         draw: (Canvas) -> Unit,
     ): Bitmap? {
+        // A bound outline belongs to the current node and can change between frames.
+        if (BOUND_PATHS && record.pathRules != null) return null
         if (width !in 1f..96f || height !in 1f..96f) return null
         return pixels.getOrPut(Key(record, width, height, dark, ink, part)) {
             val bitmap = Bitmap.createBitmap(ceil(width).toInt(), ceil(height).toInt(), Bitmap.Config.ARGB_8888)
@@ -71,7 +73,7 @@ class ExactVectorRenderer(private val assets: AssetManager) {
         val join: Paint.Join,
         val miter: Float,
         val dashEffect: DashPathEffect?,
-    )
+    ) : PathTarget()
 
     private class RecNode(
         val parent: Int,
@@ -94,14 +96,14 @@ class ExactVectorRenderer(private val assets: AssetManager) {
         val nodes: Array<RecNode>,
         val roots: IntArray,
         val rows: Array<DynamicRow>,
-    )
+    ) : PathBindings()
 
     private class PartOverride(
         val flags: Int, // bit 0=fill, bit 1=stroke, bit 2=current
         val fillArgb: Int,
         val strokeArgb: Int,
         val currentArgb: Int,
-    )
+    ) : PathPart()
 
     private class NodeVectorState(
         val site: Int,
@@ -145,24 +147,32 @@ class ExactVectorRenderer(private val assets: AssetManager) {
             return
         }
         check(buf.remaining() >= 9) { "truncated EXVC vector tail header" }
-        val whole = buf.get().toInt() != 0
+        val mode = buf.get().toInt()
+        check(mode in 0..1) { "unknown EXVC update mode" }
+        val whole = mode == 1
         val remCount = buf.int
         check(remCount >= 0 && remCount <= buf.remaining() / 4) {
             "truncated EXVC removal list: count=$remCount remaining=${buf.remaining()}"
         }
-        val removed = IntArray(remCount) { buf.int }
+        val removed = HashSet<Int>(remCount)
+        repeat(remCount) {
+            check(!whole && removed.add(buf.int)) { "invalid EXVC removal" }
+        }
         check(buf.remaining() >= 4) { "truncated EXVC upsert count" }
         val upsertCount = buf.int
         check(upsertCount >= 0 && upsertCount <= buf.remaining() / 17) {
             "truncated EXVC upserts: count=$upsertCount remaining=${buf.remaining()}"
         }
 
-        val parsed = ArrayList<Pair<Int, NodeVectorState>>(upsertCount)
+        val parsed = LinkedHashMap<Int, NodeVectorState>(upsertCount)
+        if (BOUND_PATHS && upsertCount != 0) ensureCatalogue()
         for (i in 0 until upsertCount) {
             check(buf.remaining() >= 17) { "truncated EXVC row header" }
             val nodeId = buf.int
             val site = buf.int
+            if (BOUND_PATHS) check(site in records) { "unknown EXVC drawing" }
             val flags = buf.get().toInt() and 0xFF
+            check(flags <= 3 && nodeId !in removed && nodeId !in parsed) { "invalid EXVC owner or flags" }
             val currentArgb = buf.int
             val ovCount = buf.int
             check(ovCount >= 0 && ovCount <= buf.remaining() / 17) {
@@ -170,21 +180,44 @@ class ExactVectorRenderer(private val assets: AssetManager) {
             }
             val overrides = HashMap<Int, PartOverride>(ovCount)
             for (j in 0 until ovCount) {
+                check(buf.remaining() >= 17) { "truncated EXVC part header" }
                 val relSite = buf.int
                 val pflags = buf.get().toInt() and 0xFF
                 val fillArgb = buf.int
                 val strokeArgb = buf.int
                 val curArgb = buf.int
-                overrides[relSite] = PartOverride(pflags, fillArgb, strokeArgb, curArgb)
+                check(relSite >= 0 && relSite !in overrides) { "invalid EXVC relative site" }
+                val update = pflags and 7.inv()
+                val part = PartOverride(pflags, fillArgb, strokeArgb, curArgb)
+                if (BOUND_PATHS && update != 0) {
+                    val rule = checkNotNull(records[site]?.pathRules?.get(relSite)) { "unbound EXVC path" }
+                    part.outline = when (update) {
+                        8 -> {
+                            val wire = buf.readBoundPath()
+                            val drawing = decodeRecord(wire, live = true)
+                            check(!wire.hasRemaining()) { "trailing EXVC path data" }
+                            checkNotNull(drawing.nodes.single().shape).path.apply {
+                                fillType = rule
+                            }
+                        }
+                        16 -> {
+                            val prior = nodeStates[nodeId]
+                            check(!whole && prior?.site == site) { "stale EXVC path owner" }
+                            checkNotNull(prior.overrides[relSite]?.outline) { "missing retained EXVC path" }
+                        }
+                        else -> error("invalid EXVC path flags")
+                    }
+                } else {
+                    check(update == 0) { "unknown EXVC part flags" }
+                }
+                overrides[relSite] = part
             }
-            parsed.add(
-                nodeId to NodeVectorState(
-                    site = site,
-                    effectiveDark = (flags and 1) != 0,
-                    hasCurrent = (flags and 2) != 0,
-                    currentArgb = currentArgb,
-                    overrides = overrides,
-                ),
+            parsed[nodeId] = NodeVectorState(
+                site = site,
+                effectiveDark = (flags and 1) != 0,
+                hasCurrent = (flags and 2) != 0,
+                currentArgb = currentArgb,
+                overrides = overrides,
             )
         }
 
@@ -240,7 +273,8 @@ class ExactVectorRenderer(private val assets: AssetManager) {
                 rowColorsScratch[idx] = when (row.what) {
                     0 -> if (ov != null && (ov.flags and 1) != 0) ov.fillArgb else schemeInk
                     1 -> if (ov != null && (ov.flags and 2) != 0) ov.strokeArgb else schemeInk
-                    else -> if (ov != null && (ov.flags and 4) != 0) ov.currentArgb else schemeInk
+                    2 -> if (ov != null && (ov.flags and 4) != 0) ov.currentArgb else schemeInk
+                    else -> 0 // Path rows carry no colour.
                 }
             }
             rowColorsScratch
@@ -251,7 +285,7 @@ class ExactVectorRenderer(private val assets: AssetManager) {
         if (canvas.isHardwareAccelerated && record.hasViewBox && rowCount <= 1) {
             val part = if (rowCount == 0) 0 else rowColors[0]
             val icon = icons.raster(record, wPx, hPx, dark, rootCurrent, part) {
-                paintRecord(it, record, wPx, hPx, density, dark, rootCurrent, rowColors)
+                paintRecord(it, record, wPx, hPx, density, state, rootCurrent, rowColors)
             }
             if (icon != null) {
                 iconBounds.set(0, 0, icon.width, icon.height)
@@ -259,7 +293,7 @@ class ExactVectorRenderer(private val assets: AssetManager) {
                 return
             }
         }
-        paintRecord(canvas, record, wPx, hPx, density, dark, rootCurrent, rowColors)
+        paintRecord(canvas, record, wPx, hPx, density, state, rootCurrent, rowColors)
     }
 
     private fun paintRecord(
@@ -268,7 +302,7 @@ class ExactVectorRenderer(private val assets: AssetManager) {
         wPx: Float,
         hPx: Float,
         density: Float,
-        dark: Boolean,
+        state: NodeVectorState,
         rootCurrent: Int,
         rowColors: IntArray,
     ) {
@@ -301,7 +335,7 @@ class ExactVectorRenderer(private val assets: AssetManager) {
         } else {
             canvas.scale(density, density)
         }
-        drawRecordNodes(canvas, record, dark, rootCurrent, rowColors)
+        drawRecordNodes(canvas, record, state, rootCurrent, rowColors)
         canvas.restoreToCount(save)
     }
 
@@ -316,10 +350,11 @@ class ExactVectorRenderer(private val assets: AssetManager) {
     private fun drawRecordNodes(
         canvas: Canvas,
         record: VectorRecord,
-        dark: Boolean,
+        state: NodeVectorState,
         rootCurrent: Int,
         rowColors: IntArray,
     ) {
+        val dark = state.effectiveDark
         var sp = 0
         for (i in record.roots.size - 1 downTo 0) {
             sp = pushDraw(sp, record.roots[i])
@@ -345,11 +380,16 @@ class ExactVectorRenderer(private val assets: AssetManager) {
                 canvas.concat(node.transform)
             }
             if (shape != null) {
+                val path = if (BOUND_PATHS && shape.pathSite > 0) {
+                    state.overrides[shape.pathSite]?.outline ?: shape.path
+                } else {
+                    shape.path
+                }
                 if (shape.fill.kind != PAINT_NONE) {
                     val argb = resolvePaint(shape.fill, shape.fillOpacity * mulOpacity, dark, rootCurrent, rowColors)
                     if ((argb ushr 24) != 0) {
                         fillPaint.color = argb
-                        canvas.drawPath(shape.path, fillPaint)
+                        canvas.drawPath(path, fillPaint)
                     }
                 }
                 if (shape.stroke.kind != PAINT_NONE && shape.width.isFinite() && shape.width > 0f) {
@@ -361,7 +401,7 @@ class ExactVectorRenderer(private val assets: AssetManager) {
                         strokePaint.strokeJoin = shape.join
                         strokePaint.strokeMiter = shape.miter
                         strokePaint.pathEffect = shape.dashEffect
-                        canvas.drawPath(shape.path, strokePaint)
+                        canvas.drawPath(path, strokePaint)
                     }
                 }
                 if (saved >= 0) canvas.restoreToCount(saved)
@@ -441,13 +481,16 @@ class ExactVectorRenderer(private val assets: AssetManager) {
         return decoded
     }
 
-    private fun decodeRecord(r: ByteBuffer): VectorRecord {
+    private fun decodeRecord(r: ByteBuffer, live: Boolean = false): VectorRecord {
         check(r.remaining() >= 6) { "truncated vectors.bin record header" }
         val flags = r.get().toInt() and 0xFF
         val align = r.get().toInt() and 0xFF
         check(align <= 9) { "invalid vectors.bin align: $align" }
         val nodeCount = r.short.toInt() and 0xFFFF
         val rowCount = r.short.toInt() and 0xFFFF
+        if (BOUND_PATHS && live) {
+            check(flags == 1 && align == 5 && nodeCount == 1 && rowCount == 0) { "invalid EXVC path record" }
+        }
         val hasViewBox = (flags and 1) != 0
         val slice = (flags and 2) != 0
         val vbX: Float
@@ -460,6 +503,9 @@ class ExactVectorRenderer(private val assets: AssetManager) {
             vbY = readFiniteFloat(r, "viewBox y")
             vbW = readFiniteFloat(r, "viewBox width")
             vbH = readFiniteFloat(r, "viewBox height")
+            if (BOUND_PATHS && live) {
+                check(vbX == 0f && vbY == 0f && vbW == 1f && vbH == 1f) { "invalid EXVC path viewBox" }
+            }
         } else {
             vbX = 0f; vbY = 0f; vbW = 0f; vbH = 0f
         }
@@ -490,6 +536,7 @@ class ExactVectorRenderer(private val assets: AssetManager) {
             val kind = r.get().toInt() and 0xFF
             isShape[idx] = kind != 0
             val bits = r.get().toInt() and 0xFF
+            if (BOUND_PATHS && live) check(kind == 1 && bits == 0) { "invalid EXVC path shape" }
             val transform = if ((bits and 1) != 0) {
                 check(r.remaining() >= 24) { "truncated vectors.bin transform" }
                 val a = readFiniteFloat(r, "transform a")
@@ -512,6 +559,7 @@ class ExactVectorRenderer(private val assets: AssetManager) {
             }
             val shape = if (kind != 0) {
                 val fill = readPaint(r, rowCount)
+                if (BOUND_PATHS && live) check(fill.kind == PAINT_CURRENT) { "invalid EXVC path paint" }
                 val fillOpacity = if ((bits and 32) != 0) {
                     check(r.remaining() >= 4) { "truncated vectors.bin fillOpacity" }
                     readFiniteFloat(r, "fillOpacity")
@@ -569,7 +617,9 @@ class ExactVectorRenderer(private val assets: AssetManager) {
                         strokeOpacity = readFiniteFloat(r, "strokeOpacity")
                     }
                 }
-                val path = decodeGeometry(kind, r, evenOdd)
+                // A bound path targets a zero-verb path, never a literal shape or group.
+                val slot = BOUND_PATHS && kind == 1 && r.remaining() >= 2 && r.getShort(r.position()).toInt() == 0
+                val path = decodeGeometry(kind, r, evenOdd, live)
                 ShapeSpec(
                     path = path,
                     fill = fill,
@@ -581,7 +631,7 @@ class ExactVectorRenderer(private val assets: AssetManager) {
                     join = join,
                     miter = miter,
                     dashEffect = dashEffect,
-                )
+                ).also { if (BOUND_PATHS && slot) it.pathSite = 0 }
             } else {
                 null
             }
@@ -594,11 +644,33 @@ class ExactVectorRenderer(private val assets: AssetManager) {
             }
         }
         check(r.remaining() >= rowCount * 5) { "truncated vectors.bin dynamic rows" }
+        var rules: MutableMap<Int, Path.FillType>? = null
         val rows = Array(rowCount) {
+            check(r.remaining() >= 5) { "truncated vectors.bin dynamic row" }
             val site = r.int
             val what = r.get().toInt() and 0xFF
-            check(what <= 2) { "unknown vectors.bin dynamic row kind: $what" }
+            if (BOUND_PATHS && what == 3) {
+                check(site > 0 && r.remaining() >= 2) { "invalid vectors.bin path site" }
+                val target = r.short.toInt() and 0xFFFF
+                val shape = checkNotNull(nodes.getOrNull(target)?.shape) { "invalid vectors.bin path target" }
+                check(shape.pathSite == 0 && shape.dashEffect == null) {
+                    "vectors.bin path needs an unused solid outline"
+                }
+                val map = rules ?: HashMap<Int, Path.FillType>().also { rules = it }
+                check(map.put(site, shape.path.fillType) == null) { "duplicate vectors.bin path site" }
+                shape.pathSite = site
+            } else {
+                check(what <= 2) { "unknown vectors.bin dynamic row kind: $what" }
+            }
             DynamicRow(site, what)
+        }
+        if (BOUND_PATHS && rules != null) {
+            for (node in nodes) {
+                val shape = node.shape ?: continue
+                for (paint in arrayOf(shape.fill, shape.stroke)) {
+                    check(paint.kind != PAINT_ROW || rows[paint.rowIndex].what <= 2) { "path used as paint" }
+                }
+            }
         }
         return VectorRecord(
             hasViewBox = hasViewBox,
@@ -611,7 +683,7 @@ class ExactVectorRenderer(private val assets: AssetManager) {
             nodes = nodes,
             roots = IntArray(rootList.size) { rootList[it] },
             rows = rows,
-        )
+        ).also { if (BOUND_PATHS) it.pathRules = rules }
     }
 
     private fun readPaint(r: ByteBuffer, rowCount: Int): PaintSpec {
@@ -638,13 +710,13 @@ class ExactVectorRenderer(private val assets: AssetManager) {
         }
     }
 
-    private fun decodeGeometry(kind: Int, r: ByteBuffer, evenOdd: Boolean): Path {
+    private fun decodeGeometry(kind: Int, r: ByteBuffer, evenOdd: Boolean, live: Boolean): Path {
         val p = Path()
         p.fillType = if (evenOdd) Path.FillType.EVEN_ODD else Path.FillType.WINDING
         when (kind) {
             1 -> {
                 check(r.remaining() >= 2) { "truncated vectors.bin path verb count" }
-                val n = r.short.toInt() and 0xFFFF
+                val n = if (BOUND_PATHS && live) r.boundVerbCount() else r.short.toInt() and 0xFFFF
                 check(r.remaining() >= n) { "truncated vectors.bin path verbs" }
                 val verbs = ByteArray(n)
                 r.get(verbs)

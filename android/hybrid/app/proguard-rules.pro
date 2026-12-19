@@ -38,6 +38,10 @@
     public static native <methods>;
     public static <methods>;
 }
+# verify-hybrid checks this decoder against the baked path rows.
+-keep class exact.android.BoundPathKt {
+    public static java.nio.ByteBuffer readBoundPath(java.nio.ByteBuffer);
+}
 -keep class exact.android.DynamicPaletteNative {
     public static native <methods>;
 }

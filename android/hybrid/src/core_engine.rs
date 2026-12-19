@@ -95,6 +95,13 @@ fn from_plan(
             exact_vectors => exact_core_link::plan_uses_vectors,
                 "inline SVG requires --cfg exact_vectors on Android";
         }
+        #[cfg(exact_vectors)]
+        if exact_core_link::plan_uses_vectors(plan) {
+            let (_, paths) = exact_vector::bake_android(plan)?;
+            if paths && !cfg!(exact_bound_path) {
+                return Err("Android bound path data requires --cfg exact_bound_path".into());
+            }
+        }
         require! {
             all(exact_native, exact_transforms) => exact_core_link::plan_uses_android_transforms,
                 "Android transforms require --cfg exact_native --cfg exact_transforms";

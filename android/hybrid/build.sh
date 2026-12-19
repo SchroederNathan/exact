@@ -347,9 +347,15 @@ if [ "$has_ibc" = "1" ]; then
 else
     rm -f "$stage/assets/app.ibc"
 fi
+has_bound_path=0
 if [ "$has_vectors" = "1" ]; then
     host_tool exact-android-tool \
-        bake-vectors "$stage/assets/app.plan" "$stage/assets/vectors.bin" >/dev/null
+        bake-vectors "$stage/assets/app.plan" "$stage/assets/vectors.bin" > "$stage/vector-flags"
+    has_bound_path=$(awk -F= '$1=="bound_path" {print $2}' "$stage/vector-flags")
+    case "$has_bound_path" in
+        0|1) ;;
+        *) echo "Missing Android vector selection. Rebuild exact-android-tool." >&2; exit 1 ;;
+    esac
 fi
 has_scene_admission=0
 if [ "$has_color_scheme" = "1" ] || [ "$has_accent_color" = "1" ]; then
@@ -425,6 +431,9 @@ fi
 vector_cfg=""
 if [ "$has_vectors" = "1" ]; then
     vector_cfg="--cfg exact_vectors"
+    if [ "$has_bound_path" = "1" ]; then
+        vector_cfg="$vector_cfg --cfg exact_bound_path"
+    fi
     if [ "$has_images" = "1" ]; then
         vector_cfg="$vector_cfg --cfg exact_vector_images"
     fi
@@ -569,7 +578,7 @@ fi
 if [ "$has_colour_roles" != "1" ]; then
     link_cfg="$link_cfg --cfg exact_no_scene_colours"
 fi
-selection="${has_images}-${has_vectors}-${has_tier2}-${has_fonts}-${has_font_typography}-${has_scene_admission}-${has_colour_roles}"
+selection="${has_images}-${has_vectors}-${has_bound_path}-${has_tier2}-${has_fonts}-${has_font_typography}-${has_scene_admission}-${has_colour_roles}"
 link_dir="$root/target/android/core-link-$selection"
 if [ "$installed" = 1 ]; then
     key=$(python3 -I -c 'import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$link_cfg")
@@ -848,6 +857,11 @@ if [ "$has_colour_roles" = "1" ]; then
 fi
 if [ "$has_vectors" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/vectors/ExactVectorRenderer.kt"
+    if [ "$has_bound_path" = "1" ]; then
+        set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/vectors/BoundPath.kt"
+    else
+        set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/vectors/BoundPathStub.kt"
+    fi
 fi
 if [ "$has_dialogs" = "1" ]; then
     set -- "$@" \
@@ -1060,6 +1074,7 @@ compile_host() {
             "$stage/classes/exact/android/images/ImageErrorsStubKt.class" \
             "$stage/classes/exact/android/images/ImageErrors.class"
     fi
+    rm -f "$stage/classes/exact/android/BoundPathStubKt.class"
     rm -f "$stage/classes/exact/android/LayoutPanStubKt.class"
     # Inline stubs and activity type aliases leave no class references in the host.
     rm -f "$stage/classes/exact/android/SettingsStubKt.class" "$stage/classes/exact/android/ScrollSnapStubKt.class" \

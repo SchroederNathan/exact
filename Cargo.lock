@@ -1160,6 +1160,7 @@ dependencies = [
 name = "exact-android"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "contract",
  "exact-core",
  "exact-core-engine",

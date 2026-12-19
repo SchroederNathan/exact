@@ -3,15 +3,28 @@
 //! Only compiled when `--cfg exact_vectors` is enabled, keeping zero vector bytes on
 //! non-vector Android APKs.
 
-use crate::{delta::rgba_to_argb, MAX_SCENE_DEPTH};
+use crate::{
+    delta::{rgba_to_argb, MASK_CHILDREN, MASK_PAINT},
+    MAX_SCENE_DEPTH,
+};
+#[cfg(exact_bound_path)]
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use exact_scene::{Kind, Revision, Snapshot, Table, VectorPaint};
+#[cfg(exact_bound_path)]
+use exact_vector::record::RUNTIME_MAX_WIRE_BYTES;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 4-byte magic (`"EXVC"`) identifying the trailing inline-SVG vector paint table in a delta frame.
 pub const VECTOR_TAIL_MAGIC: u32 = 0x4558_5643;
 
+#[cfg(exact_bound_path)]
+pub const PATH_REPLACE: u8 = 8;
+#[cfg(exact_bound_path)]
+pub const PATH_RETAIN: u8 = 16;
+
 /// Per-part dynamic paint override relative to an `<svg>` root's plan site.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(exact_bound_path), derive(Copy))]
 pub struct VectorPartOverride {
     pub rel_site: u32,
     /// Bit 0 = fill set, bit 1 = stroke set, bit 2 = currentColor set.
@@ -19,6 +32,10 @@ pub struct VectorPartOverride {
     pub fill_argb: u32,
     pub stroke_argb: u32,
     pub current_argb: u32,
+    /// PATH_REPLACE carries one parsed record. PATH_RETAIN reuses that instance's
+    /// last outline. Neither flag clears a bound outline, including invalid data.
+    #[cfg(exact_bound_path)]
+    pub path: Vec<u8>,
 }
 
 /// Decoded vector root row emitted over the `EXVC` delta tail.
@@ -47,74 +64,72 @@ fn find_svg_root(snapshot: &Snapshot, start: u32) -> Option<u32> {
     None
 }
 
-fn build_svg_row(snapshot: &Snapshot, svg_id: u32, dark: bool) -> Option<VectorTailRow> {
-    let (root_vp, _) = snapshot.row::<VectorPaint>(svg_id)?;
-    let site = root_vp.site;
-    let has_current = root_vp.current != 0;
-    let current_argb = if has_current {
-        rgba_to_argb(if dark { root_vp.dark } else { root_vp.light })
-    } else {
-        0
+fn build_svg_row(
+    snapshot: &Snapshot,
+    svg_id: u32,
+    dark: bool,
+    #[cfg(exact_bound_path)] changed: Option<&BTreeSet<u32>>,
+) -> Option<VectorTailRow> {
+    let (root, _) = snapshot.row::<VectorPaint>(svg_id)?;
+    let colour = |present, light, night| {
+        if present == 0 {
+            0
+        } else {
+            rgba_to_argb(if dark { night } else { light })
+        }
     };
-    let flags = u8::from(dark) | (u8::from(has_current) << 1);
-
-    let mut overrides_by_site: BTreeMap<u32, VectorPartOverride> = BTreeMap::new();
-    let mut visited: BTreeSet<u32> = BTreeSet::new();
-    let mut stack: Vec<u32> = vec![svg_id];
-    while let Some(nid) = stack.pop() {
-        if !visited.insert(nid) {
+    let mut overrides = BTreeMap::new();
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![svg_id];
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id) {
             continue;
         }
-        if let Some((vp, _)) = snapshot.row::<VectorPaint>(nid) {
-            if let Some(rel_site) = vp.site.checked_sub(site) {
-                let mut pflags = 0u8;
-                let fill_argb = if vp.fill != 0 {
-                    pflags |= 1;
-                    rgba_to_argb(if dark { vp.fill_dark } else { vp.fill_light })
-                } else {
-                    0
-                };
-                let stroke_argb = if vp.stroke != 0 {
-                    pflags |= 2;
-                    rgba_to_argb(if dark {
-                        vp.stroke_dark
-                    } else {
-                        vp.stroke_light
-                    })
-                } else {
-                    0
-                };
-                let cur_argb = if vp.current != 0 {
-                    pflags |= 4;
-                    rgba_to_argb(if dark { vp.dark } else { vp.light })
-                } else {
-                    0
-                };
-                overrides_by_site.insert(
-                    rel_site,
-                    VectorPartOverride {
-                        rel_site,
-                        flags: pflags,
-                        fill_argb,
-                        stroke_argb,
-                        current_argb: cur_argb,
-                    },
-                );
-            }
+        if let Some(item) = snapshot.item(id) {
+            stack.extend(&item.children);
         }
-        if let Some(item) = snapshot.item(nid) {
-            for &child in &item.children {
-                stack.push(child);
-            }
-        }
+        let Some((vp, _payload)) = snapshot.row::<VectorPaint>(id) else {
+            continue;
+        };
+        let Some(rel_site) = vp.site.checked_sub(root.site) else {
+            continue;
+        };
+        let flags = u8::from(vp.fill != 0)
+            | (u8::from(vp.stroke != 0) << 1)
+            | (u8::from(vp.current != 0) << 2);
+        #[cfg(exact_bound_path)]
+        let (flags, path) = if _payload.is_empty() {
+            (flags, Vec::new())
+        } else if changed.is_some_and(|nodes| !nodes.contains(&id)) {
+            (flags | PATH_RETAIN, Vec::new())
+        } else {
+            // VectorPaint stores the bounded path_wire record in its scene string.
+            let path = (_payload.len() <= RUNTIME_MAX_WIRE_BYTES.div_ceil(3) * 4)
+                .then(|| STANDARD.decode(_payload).ok())
+                .flatten()
+                .filter(|p| p.len() <= RUNTIME_MAX_WIRE_BYTES)
+                .unwrap_or_default();
+            (flags | if path.is_empty() { 0 } else { PATH_REPLACE }, path)
+        };
+        overrides.insert(
+            rel_site,
+            VectorPartOverride {
+                rel_site,
+                flags,
+                fill_argb: colour(vp.fill, vp.fill_light, vp.fill_dark),
+                stroke_argb: colour(vp.stroke, vp.stroke_light, vp.stroke_dark),
+                current_argb: colour(vp.current, vp.light, vp.dark),
+                #[cfg(exact_bound_path)]
+                path,
+            },
+        );
     }
-
     Some(VectorTailRow {
         node: svg_id,
-        site,
-        flags,
-        current_argb,
-        overrides: overrides_by_site.into_values().collect(),
+        site: root.site,
+        flags: u8::from(dark) | (u8::from(root.current != 0) << 1),
+        current_argb: colour(root.current, root.light, root.dark),
+        overrides: overrides.into_values().collect(),
     })
 }
 
@@ -131,71 +146,69 @@ pub(crate) fn encode_vector_tail(
     ignore_colour_scope: bool,
     live_vectors: &mut BTreeSet<u32>,
 ) {
-    let mut upserts: BTreeMap<u32, VectorTailRow> = BTreeMap::new();
-    let mut removals: BTreeSet<u32> = BTreeSet::new();
-
+    let mut dirty = BTreeMap::new();
+    let mut removals = BTreeSet::new();
+    #[cfg(exact_bound_path)]
+    let mut changed = BTreeSet::new();
     if whole {
         live_vectors.clear();
-        for &(id, _) in node_entries {
-            if snapshot
-                .item(id)
-                .is_some_and(|item| item.node.kind == Kind::Svg as u32)
-            {
-                let dark = effective_dark(snapshot, id, host_dark, ignore_colour_scope);
-                if let Some(row) = build_svg_row(snapshot, id, dark) {
-                    live_vectors.insert(id);
-                    upserts.insert(id, row);
-                }
+    } else if let Some(rev) = rev {
+        for row in &rev.vectors {
+            #[cfg(exact_bound_path)]
+            changed.insert(row.node);
+            if let Some(root) = find_svg_root(snapshot, row.node) {
+                dirty.entry(root).or_insert(false);
             }
         }
-        if upserts.is_empty() {
-            return;
-        }
-    } else {
-        let mut dirty: BTreeSet<u32> = BTreeSet::new();
-        if let Some(rev) = rev {
-            for row in &rev.vectors {
-                if let Some(root_id) = find_svg_root(snapshot, row.node) {
-                    dirty.insert(root_id);
-                }
+        for r in &rev.removals {
+            if r.table != Table::VectorPaint as u32 && r.table != Table::Node as u32 {
+                continue;
             }
-            for r in &rev.removals {
-                if r.table == Table::VectorPaint as u32 || r.table == Table::Node as u32 {
-                    let id = r.key as u32;
-                    if live_vectors.contains(&id) && snapshot.row::<VectorPaint>(id).is_none() {
-                        live_vectors.remove(&id);
-                        removals.insert(id);
-                    } else if r.table == Table::VectorPaint as u32 {
-                        if let Some(root_id) = find_svg_root(snapshot, id) {
-                            dirty.insert(root_id);
-                        }
-                    }
-                }
+            let id = r.key as u32;
+            if live_vectors.remove(&id) {
+                removals.insert(id);
             }
-        }
-        // A scheme change marks the root's paint even if the vector rows are unchanged.
-        for &(id, mask) in node_entries {
-            if snapshot
-                .item(id)
-                .is_some_and(|item| item.node.kind == Kind::Svg as u32)
-                && (mask & crate::delta::MASK_PAINT != 0 || !live_vectors.contains(&id))
-            {
-                dirty.insert(id);
+            if let Some(root) = find_svg_root(snapshot, id) {
+                dirty.insert(root, true);
             }
-        }
-        for svg_id in dirty {
-            let dark = effective_dark(snapshot, svg_id, host_dark, ignore_colour_scope);
-            if let Some(row) = build_svg_row(snapshot, svg_id, dark) {
-                live_vectors.insert(svg_id);
-                removals.remove(&svg_id);
-                upserts.insert(svg_id, row);
-            }
-        }
-        if upserts.is_empty() && removals.is_empty() {
-            return;
         }
     }
-
+    // A retained shape may share a baked drawing with other roots. Resend the
+    // complete instance on a replacement or subtree change, never a stale path.
+    for &(id, mask) in node_entries {
+        if !whole && mask & (MASK_PAINT | MASK_CHILDREN) == 0 {
+            continue;
+        }
+        let Some(item) = snapshot.item(id) else {
+            continue;
+        };
+        if item.node.kind == Kind::Svg as u32 {
+            let full = whole || mask & MASK_CHILDREN != 0 || !live_vectors.contains(&id);
+            *dirty.entry(id).or_default() |= full;
+        } else if !whole && mask & MASK_CHILDREN != 0 && item.node.kind == Kind::SvgPart as u32 {
+            if let Some(root) = find_svg_root(snapshot, id) {
+                dirty.insert(root, true);
+            }
+        }
+    }
+    let mut upserts = Vec::new();
+    for (id, _full) in dirty {
+        let dark = effective_dark(snapshot, id, host_dark, ignore_colour_scope);
+        if let Some(row) = build_svg_row(
+            snapshot,
+            id,
+            dark,
+            #[cfg(exact_bound_path)]
+            (!_full && live_vectors.contains(&id)).then_some(&changed),
+        ) {
+            live_vectors.insert(id);
+            removals.remove(&id);
+            upserts.push(row);
+        }
+    }
+    if upserts.is_empty() && removals.is_empty() {
+        return;
+    }
     buf.extend_from_slice(&VECTOR_TAIL_MAGIC.to_le_bytes());
     buf.push(u8::from(whole));
     buf.extend_from_slice(&(removals.len() as u32).to_le_bytes());
@@ -203,7 +216,7 @@ pub(crate) fn encode_vector_tail(
         buf.extend_from_slice(&id.to_le_bytes());
     }
     buf.extend_from_slice(&(upserts.len() as u32).to_le_bytes());
-    for row in upserts.into_values() {
+    for row in upserts {
         buf.extend_from_slice(&row.node.to_le_bytes());
         buf.extend_from_slice(&row.site.to_le_bytes());
         buf.push(row.flags);
@@ -215,6 +228,11 @@ pub(crate) fn encode_vector_tail(
             buf.extend_from_slice(&ov.fill_argb.to_le_bytes());
             buf.extend_from_slice(&ov.stroke_argb.to_le_bytes());
             buf.extend_from_slice(&ov.current_argb.to_le_bytes());
+            #[cfg(exact_bound_path)]
+            if ov.flags & PATH_REPLACE != 0 {
+                buf.extend_from_slice(&(ov.path.len() as u32).to_le_bytes());
+                buf.extend_from_slice(&ov.path);
+            }
         }
     }
 }
@@ -229,60 +247,73 @@ pub struct VectorTail {
 
 /// Decode an `EXVC` tail starting at its 4-byte magic. Returns `None` on mismatch or truncation.
 pub fn decode_vector_tail(bytes: &[u8]) -> Option<VectorTail> {
-    if bytes.len() < 13 {
-        return None;
-    }
-    let mut at = 0usize;
-    let take_u8 = |at: &mut usize| -> Option<u8> {
-        let b = *bytes.get(*at)?;
-        *at += 1;
-        Some(b)
+    let mut r = crate::wire::Reader::block(bytes, VECTOR_TAIL_MAGIC)?;
+    let whole = match r.byte()? {
+        0 => false,
+        1 => true,
+        _ => return None,
     };
-    let take_u32 = |at: &mut usize| -> Option<u32> {
-        let slice: [u8; 4] = bytes.get(*at..*at + 4)?.try_into().ok()?;
-        *at += 4;
-        Some(u32::from_le_bytes(slice))
-    };
-    if take_u32(&mut at)? != VECTOR_TAIL_MAGIC {
-        return None;
-    }
-    let whole = take_u8(&mut at)? != 0;
-    let rem_count = take_u32(&mut at)? as usize;
-    let mut removals = Vec::with_capacity(rem_count.min(bytes.len() / 4));
-    for _ in 0..rem_count {
-        removals.push(take_u32(&mut at)?);
-    }
-    let upsert_count = take_u32(&mut at)? as usize;
-    let mut upserts = Vec::with_capacity(upsert_count.min(bytes.len() / 17));
-    for _ in 0..upsert_count {
-        let node = take_u32(&mut at)?;
-        let site = take_u32(&mut at)?;
-        let flags = take_u8(&mut at)?;
-        let current_argb = take_u32(&mut at)?;
-        let ov_count = take_u32(&mut at)? as usize;
-        let mut overrides = Vec::with_capacity(ov_count.min(bytes.len() / 17));
-        for _ in 0..ov_count {
-            let rel_site = take_u32(&mut at)?;
-            let pflags = take_u8(&mut at)?;
-            let fill_argb = take_u32(&mut at)?;
-            let stroke_argb = take_u32(&mut at)?;
-            let cur_argb = take_u32(&mut at)?;
-            overrides.push(VectorPartOverride {
+    let removals = r.rows(4, |r| r.word())?;
+    let upserts = r.rows(17, |r| {
+        let node = r.word()?;
+        let site = r.word()?;
+        let flags = r.byte()?;
+        if flags > 3 {
+            return None;
+        }
+        let current_argb = r.word()?;
+        let overrides = r.rows(17, |r| {
+            let rel_site = r.word()?;
+            let flags = r.byte()?;
+            let fill_argb = r.word()?;
+            let stroke_argb = r.word()?;
+            let current_argb = r.word()?;
+            #[cfg(not(exact_bound_path))]
+            if flags > 7 {
+                return None;
+            }
+            #[cfg(exact_bound_path)]
+            let path = match flags & !7 {
+                0 => Vec::new(),
+                PATH_RETAIN if !whole => Vec::new(),
+                PATH_REPLACE => {
+                    let n = r.word()? as usize;
+                    if n > RUNTIME_MAX_WIRE_BYTES {
+                        return None;
+                    }
+                    let record = r.take(n)?;
+                    let parsed = exact_vector::record::decode_runtime(record).ok()?;
+                    if parsed.nodes.len() != 1
+                        || !parsed.rows.is_empty()
+                        || !matches!(
+                            &parsed.nodes[0].shape.as_ref()?.geometry,
+                            exact_vector::record::Geometry::Path(segments) if !segments.is_empty()
+                        )
+                    {
+                        return None;
+                    }
+                    record.to_vec()
+                }
+                _ => return None,
+            };
+            Some(VectorPartOverride {
                 rel_site,
-                flags: pflags,
+                flags,
                 fill_argb,
                 stroke_argb,
-                current_argb: cur_argb,
-            });
-        }
-        upserts.push(VectorTailRow {
+                current_argb,
+                #[cfg(exact_bound_path)]
+                path,
+            })
+        })?;
+        Some(VectorTailRow {
             node,
             site,
             flags,
             current_argb,
             overrides,
-        });
-    }
+        })
+    })?;
     Some(VectorTail {
         whole,
         removals,
