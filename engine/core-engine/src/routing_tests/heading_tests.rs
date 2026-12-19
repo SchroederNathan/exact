@@ -59,7 +59,7 @@ fn projected_header_keeps_the_authored_weight_and_first_subtitle() {
 component App:
   state phase = 0
   action advance:
-    phase = phase + 1
+    phase = (phase == 2 ? 0 : phase + 1)
   view:
     main navigationBack="back" width="100%" height="100%":
       column navigationKey="1" navigationBar="auto":
@@ -91,6 +91,7 @@ component Reserved:
         (0, 500, Some("Running")),
         (1, 700, Some("Ready")),
         (2, 0, None),
+        (3, 500, Some("Running")),
     ] {
         if step != 0 {
             h.apply(&Op::Press("next"));
