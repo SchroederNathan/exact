@@ -17,6 +17,8 @@ mod line_clamp;
 mod line_height;
 #[path = "support/live_font.rs"]
 mod live_font;
+#[path = "support/owner_inset.rs"]
+mod owner_inset;
 #[path = "support/width.rs"]
 mod width;
 
@@ -510,56 +512,6 @@ fn adaptive_grid_uses_available_width_and_centers_capped_cards() {
                     "{id} left={left}"
                 );
             }
-        }
-    }
-    check(CoreEngine::new(&plan, 7, measured()).unwrap());
-    check(
-        CoreEngine::<
-            { LINKS.data.is_some() },
-            { edits(&LINKS) },
-            { routes(&LINKS) },
-            { LINKS.selection() },
-        >::product(&plan, 7, measured(), LINKS)
-        .unwrap(),
-    );
-}
-
-#[test]
-fn mounted_notice_keeps_both_position_calculations_after_a_window_change() {
-    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/notice-inset.with.rs"));
-    let plan = Plan::decode(include_bytes!(concat!(
-        env!("OUT_DIR"),
-        "/notice-inset.plan"
-    )))
-    .unwrap();
-    fn check(mut engine: impl EnvViewport) {
-        engine.open("/").unwrap();
-        let mut scene = Snapshot::default();
-        drain_scene(&mut engine, &mut scene);
-        let mut sample = ViewportSample::from_viewport(VIEWPORT);
-        sample.safe_area.top = 47.;
-        sample.safe_area.left = 9.;
-        for (action, x, y) in [
-            ("show", -16., 16.),
-            ("insets", -7., 63.),
-            ("switch", -7., 47.),
-            ("resize", -7., 16.),
-            ("shift", 16.375, 12.),
-            ("switch", 16.375, 4.625),
-        ] {
-            if matches!(action, "insets" | "resize") {
-                if action == "resize" {
-                    sample.safe_area.top = 12.;
-                }
-                assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
-            } else {
-                let node = find(&mut engine, action);
-                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-                assert_eq!(engine.run(), Verdict::Accepted, "{action}");
-            }
-            drain_scene(&mut engine, &mut scene);
-            let notice = scene.item(find(&mut engine, "notice")).unwrap().node;
-            assert_eq!((notice.x, notice.y), (x, y), "{action}");
         }
     }
     check(CoreEngine::new(&plan, 7, measured()).unwrap());
@@ -1486,3 +1438,63 @@ fn optional_display_selects_only_the_option_match() {
 
 #[path = "support/apple_forms.rs"]
 mod apple_forms;
+
+#[test]
+fn forwarded_inset_actions_keep_their_own_pixel_terms() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/forwarded-inset.with.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/forwarded-inset.plan"
+    )))
+    .unwrap();
+    assert_eq!(plan.component_use_frames.len(), 2);
+    fn check<const D: bool, const E: bool, const R: bool, const S: u32>(
+        mut engine: CoreEngine<D, E, R, S>,
+        preferences: u32,
+    ) where
+        CoreEngine<D, E, R, S>: exact_core_engine::DataPath,
+    {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        drain_scene(&mut engine, &mut scene);
+        let mut sample = ViewportSample::from_viewport(VIEWPORT);
+        sample.preferences = preferences;
+        sample.safe_area.top = 179. / 3.;
+        assert!(matches!(
+            engine.resize_with_sample(sample),
+            Verdict::Accepted | Verdict::Idle
+        ));
+        let port = find(&mut engine, "port");
+        let child = find(&mut engine, "child");
+        for (action, expected) in [
+            ("enable", 71.671875),
+            ("alt", 6.),
+            ("reset-alt", 73.671875),
+            ("reset-enable", 4.),
+            ("stage", 4.),
+            ("copy", 76.671875),
+        ] {
+            let node = find(&mut engine, action);
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted, "{action}");
+            drain_scene(&mut engine, &mut scene);
+            let padding = engine
+                .scroll_clearance(scene.header.revision, port)
+                .unwrap()
+                .padding;
+            assert_eq!(padding.top, expected, "{action}");
+            assert_eq!(scene.item(child).unwrap().node.y, expected, "{action}");
+        }
+    }
+    for preferences in [0, 1] {
+        check(CoreEngine::new(&plan, 7, measured()).unwrap(), preferences);
+        let product = CoreEngine::<
+            { LINKS.data.is_some() },
+            { edits(&LINKS) },
+            { routes(&LINKS) },
+            { LINKS.selection() },
+        >::product(&plan, 7, measured(), LINKS)
+        .unwrap();
+        check(product, preferences);
+    }
+}

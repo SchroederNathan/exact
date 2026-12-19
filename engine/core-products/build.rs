@@ -96,7 +96,7 @@ fn main() {
         fs::write(output.join(format!("{name}.plan")), plan.encode()).unwrap();
         fs::write(output.join(format!("{name}.links.rs")), links).unwrap();
     }
-    let cases = selection_cases::CASES.iter().map(|case| (case, false));
+    let cases = selection_cases::cases().map(|case| (case, false));
     let uikit = selection_cases::UIKIT.iter().map(|case| (case, true));
     for (&(name, source, fragment, replacement), native) in cases.chain(uikit) {
         let without = source.replace(fragment, replacement);

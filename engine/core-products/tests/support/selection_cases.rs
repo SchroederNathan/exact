@@ -1,9 +1,11 @@
 use exact_plan::Plan;
 use std::{fs, path::Path};
 
+type Case = (&'static str, &'static str, &'static str, &'static str);
+
 // Each pair differs in the one capability its added binding or declaration needs.
 // The first source includes the fragment, the second omits or replaces it.
-pub const UIKIT: &[(&str, &str, &str, &str)] = &[
+pub const UIKIT: &[Case] = &[
     (
         "selection-group",
         r#"component App:
@@ -69,112 +71,14 @@ macro_rules! metric_pair {
     };
 }
 
-pub const CASES: &[(&str, &str, &str, &str)] = &[
-    (
-        "row-length",
-        r#"component App:
-  state amount = 100
-  action change:
-    amount = amount + 1
-  view:
-    column:
-      button "Go" press=change
-      for i in range(4) key=i:
-        view width=`${amount}px` height=6
-"#,
-        "`${amount}px`",
-        "amount",
-    ),
-    (
-        "card-width",
-        r#"component App:
-  state shown = false
-  state cards = [1, 2]
-  action show:
-    shown = true
-  action shrink:
-    cards = [1]
-  view:
-    column:
-      button "Show" press=show testId="show"
-      button "Keep one" press=shrink testId="shrink"
-      column testId="cards":
-        if shown:
-          for n in cards key=n:
-            row width=(cards.length > 1 ? "calc(100vw - 96px)" : "calc(100vw - 48px)") height=32
-"#,
-        "cards.length > 1",
-        "n > 0",
-    ),
-    (
-        "fractional-percent",
-        r#"component App:
-  state amount = 100
-  state count = 0
-  action change:
-    amount = 73.4 / 74.1 * 100
-    count = 4
-  view:
-    column width=300:
-      view width=`${amount}%` height=6 testId="bar"
-      button "Go" press=change testId="go"
-      for i in range(count) key=i:
-        view width=`${amount}%` height=6 testId=`row-${i}`
-"#,
-        "width=`${amount}%` height=6 testId=`row-",
-        "width=\"100%\" height=6 testId=`row-",
-    ),
-    (
-        "fractional-percent-conditional",
-        r##"component App:
-  state done = 0
-  action setDone(n: number):
-    done = n
-  view:
-    column width=300 padding=48 gap=12:
-      button "Half" press=setDone(3) testId="half"
-      button "Two thirds" press=setDone(4) testId="thirds"
-      button "Five sixths" press=setDone(5) testId="five"
-      text `Done: ${done} of 6` testId="status"
-      for k in [1, 2] key=k:
-        row width=(k == 1 ? 2 : 1) height=4
-      for id in [1] key=id:
-        Meter(done=done)
-component Meter:
-  props:
-    done: number
-  view:
-    row width=300 background-color="#CCCCCC":
-      row width=`${done / 6 * 100}%` height=12 background-color="#0000FF" testId="bar"
-"##,
-        "width=`${done / 6 * 100}%`",
-        "width=\"100%\"",
-    ),
-    (
-        "notice-inset",
-        r#"fn phone(gap: number) -> string = `calc(env(safe-area-inset-top) + ${gap}px)`
-fn tablet(gap: number) -> string = `max(${gap}px, env(safe-area-inset-top))`
-component App:
-  state seen = false
-  state pane = false
-  state gap = 16
-  action show:
-    seen = true
-  action switchPane:
-    pane = !pane
-  action shift:
-    gap = -7.375
-  view:
-    main viewport-fit="cover" position="relative" width="100%" height="100%":
-      button "Show" testId="show" press=show
-      button "Switch" testId="switch" press=switchPane
-      button "Shift" testId="shift" press=shift
-      if seen:
-        view testId="notice" position="absolute" top=(pane ? tablet(gap) : phone(gap)) left=`calc(env(safe-area-inset-left) - ${gap}px)` width=48 height=44
-"#,
-        "${gap}",
-        "10",
-    ),
+#[path = "length_cases.rs"]
+mod lengths;
+
+pub fn cases() -> impl Iterator<Item = &'static Case> {
+    lengths::CASES.iter().chain(CASES)
+}
+
+const CASES: &[Case] = &[
     (
         "route-colour",
         r#"routes nav:
