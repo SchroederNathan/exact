@@ -903,11 +903,14 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$has_ibc" = "1" ] && [ "$base" = "ExactIbexBootStub.kt" ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/ibex/ExactIbexBoot.kt"
     fi
-    if [ "$has_video_controls" = "1" ] && [ "$base" = "PlaybackControlsStub.kt" ]; then
-        f="$root/android/hybrid/app/src/main/java/exact/android/video/PlaybackControls.kt"
-    fi
     if [ "$has_video" = "1" ] && [ "$base" = "ExactVideoHostStub.kt" ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/video/ExactVideoHost.kt"
+        set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/video/VideoGeometry.kt"
+        if [ "$has_video_controls" = "1" ]; then
+            set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/video/ExactVideoControls.kt"
+        else
+            set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/video/ExactVideoControlsStub.kt"
+        fi
     fi
     if [ "$has_fonts" = "1" ] && [ "$base" = "ExactFontRegistryStub.kt" ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/fonts/ExactFontRegistry.kt"
@@ -1216,7 +1219,7 @@ compile_host() {
         # facade class so D8 fallback builds also ship zero native-view or stub classes (P9).
         rm -f "$stage/classes/exact/android/ExactNativeViewHostStubKt.class"
     fi
-    rm -f "$stage/classes/exact/android/PlaybackControlsStubKt.class"
+    rm -f "$stage/classes/exact/android/ExactVideoHostStubKt.class"
     if [ "$has_field_sizing" = "0" ]; then
         rm -f "$stage/classes/exact/android/GrowingFieldStubKt.class"
     fi

@@ -356,8 +356,8 @@ fn bar_identifiers() -> (Probe, Probe) {
             },
             Mutation {
                 file: "Chrome.swift",
-                anchor: "prior == next,",
-                replacement: "(prior == next || ($active && prior.back?.testId != nil)),",
+                anchor: "if old.controller === controller, prior == next,",
+                replacement: "if old.controller === controller, prior == next || ($active && prior.back?.testId != nil),",
                 failure: "native Back item must live-rename to renamed-back; got Optional(\"authored-back\")",
             },
             Mutation {
@@ -404,12 +404,6 @@ fn bar_identifiers() -> (Probe, Probe) {
             },
             Mutation {
                 file: "Chrome.swift",
-                anchor: "backButton.isEnabled = !back.disabled",
-                replacement: "backButton.isEnabled = $active || !back.disabled",
-                failure: "a disabled Back control must disable the bar item",
-            },
-            Mutation {
-                file: "Chrome.swift",
                 anchor: "route == back.routeNode",
                 replacement: "($active ? route != nil : route == back.routeNode)",
                 failure: "inactive Back retained the retagged controller",
@@ -419,6 +413,12 @@ fn bar_identifiers() -> (Probe, Probe) {
                 anchor: "if !keep { ui.projectBackTestIdentifier(id, native: false) }",
                 replacement: "if !$active && !keep { ui.projectBackTestIdentifier(id, native: false) }",
                 failure: "root lost its former Back identifier",
+            },
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "backButton.isEnabled = !back.disabled",
+                replacement: "backButton.isEnabled = $active || !back.disabled",
+                failure: "a disabled Back control must disable the bar item",
             },
             Mutation {
                 file: "TabBarHost.swift",

@@ -1225,12 +1225,9 @@ fn the_wake_record_follows_the_committed_result() {
         "component App\n  state on = false\n  action toggle\n    on = !on\n  view\n    button press=toggle wakelock=(on ? \"screen\" : \"none\")\n      text \"Play\"\n",
     )
     .unwrap();
-    let boot = Session::boot::<true>(&plan.encode(), 3, 390., 700., 17., Box::new(Measured));
-    if cfg!(all(exact_host_appkit, not(exact_wakelock))) {
-        assert!(matches!(boot, Err(message) if message.contains("prop.wakelock")));
-        return;
-    }
-    let mut s = boot.unwrap();
+    // These non-product test sessions link the wake reader on AppKit too.
+    let mut s =
+        Session::boot::<true>(&plan.encode(), 3, 390., 700., 17., Box::new(Measured)).unwrap();
     let read = |session: &Session| {
         let mut record = WakeRecord::default();
         assert!(unsafe { exact_session_wakelock(session, &mut record) });
@@ -1404,7 +1401,6 @@ fn only_the_complete_bundle_can_outlive_a_constructor() {
 #[cfg(all(exact_canvas_images, not(exact_core_no_std)))]
 #[test]
 fn image_size_batches_keep_offsets_and_require_every_source_to_be_valid() {
-    use captured_session::ImageSizeBatch;
     let mut row = exact_scene::NaturalImageSize {
         session: 7,
         revision: 9,
@@ -1421,8 +1417,7 @@ fn image_size_batches_keep_offsets_and_require_every_source_to_be_valid() {
         } else {
             arena.as_ptr()
         };
-        unsafe { ImageSizeBatch::read(rows.as_ptr(), rows.len(), bytes, arena.len()) }
-            .and_then(ImageSizeBatch::decode)
+        unsafe { decode_image_sizes(rows.as_ptr(), rows.len(), bytes, arena.len()) }
     };
     let arena = "aéb".as_bytes();
     let decoded = decode(&[row], arena).unwrap();
@@ -1440,6 +1435,6 @@ fn image_size_batches_keep_offsets_and_require_every_source_to_be_valid() {
     row.source_offset = 0;
     row.source_count = 0;
     assert!(decode(&[row], &[]).unwrap()[0].source.is_empty());
-    assert!(unsafe { ImageSizeBatch::read(ptr::null(), 1, ptr::null(), 0) }.is_err());
-    assert!(unsafe { ImageSizeBatch::read(&row, 1, ptr::null(), 1) }.is_err());
+    assert!(unsafe { decode_image_sizes(ptr::null(), 1, ptr::null(), 0) }.is_err());
+    assert!(unsafe { decode_image_sizes(&row, 1, ptr::null(), 1) }.is_err());
 }

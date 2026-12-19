@@ -10,7 +10,7 @@ use exact_kernel_style::style::{
     calc::{EnvTerm, Node, PixelInput, Unit},
     Dimension, Env, Rect,
 };
-use std::sync::{LazyLock, Mutex, Once};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Root {
@@ -23,7 +23,7 @@ impl Root {
     pub(crate) fn lower(&self, ops: &mut Vec<MathOp>) -> Option<u16> {
         use MathOp::*;
         let term = match self {
-            Self::Fixed(id) => return lower_dimension(&dimension(*id)?, ops),
+            Self::Fixed(id) => return lower_dimension(&entry(*id)?.dim, ops),
             Self::Input(term) => term,
             Self::FontTemplate(tree) => return lower_node(tree, ops),
         };
@@ -62,20 +62,46 @@ pub(super) fn link_segments() {
     SEGMENTS_LINKED.call_once(exact_kernel_style::style::link_segments);
 }
 
-static TABLE: LazyLock<Mutex<Vec<Dimension>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+struct Entry {
+    dim: Dimension,
+    lowered: OnceLock<Option<(u16, Box<[MathOp]>)>>,
+}
+
+impl Entry {
+    // Static emission writes into its own table with different indices.
+    // Only a dynamic read needs a standalone copy of the instructions.
+    fn ops(&self) -> Option<&(u16, Box<[MathOp]>)> {
+        self.lowered
+            .get_or_init(|| {
+                let mut ops = Vec::new();
+                let root = lower_dimension(&self.dim, &mut ops)?;
+                Some((root, ops.into_boxed_slice()))
+            })
+            .as_ref()
+    }
+}
+
+static TABLE: Mutex<Vec<Arc<Entry>>> = Mutex::new(Vec::new());
 
 pub(super) fn intern(dim: Dimension) -> u32 {
     let mut table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(pos) = table.iter().position(|existing| existing == &dim) {
+    if let Some(pos) = table.iter().position(|existing| existing.dim == dim) {
         return (pos + 1) as u32;
     }
-    table.push(dim);
+    table.push(Arc::new(Entry {
+        dim,
+        lowered: OnceLock::new(),
+    }));
     table.len() as u32
 }
 
-pub fn dimension(id: u32) -> Option<Dimension> {
+fn entry(id: u32) -> Option<Arc<Entry>> {
     let table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
     table.get(id.checked_sub(1)? as usize).cloned()
+}
+
+pub fn dimension(id: u32) -> Option<Dimension> {
+    Some(entry(id)?.dim.clone())
 }
 
 pub(crate) fn resolve_font(
@@ -85,9 +111,9 @@ pub(crate) fn resolve_font(
     root_font: f32,
     parent: f32,
 ) -> Option<exact_core::layout_seam::FontCalculation> {
-    let mut ops = Vec::new();
-    let root = lower_dimension(&dimension(id)?, &mut ops)?;
-    exact_core_layout::math::eval_font_ops(&ops, root, input_px, viewport, root_font, parent)
+    let entry = entry(id)?;
+    let (root, ops) = entry.ops()?;
+    exact_core_layout::math::eval_font_ops(ops, *root, input_px, viewport, root_font, parent)
 }
 
 pub fn attach(driver: Box<dyn LayoutDriver>) -> Result<Box<dyn LayoutDriver>, String> {
@@ -141,14 +167,13 @@ fn resolve_at(
     signed: bool,
     intern_calc: &mut dyn FnMut(CalcValue) -> CalcId,
 ) -> Option<LengthValue> {
-    let dim = dimension(id)?;
-    let mut ops = Vec::new();
-    if let Some(root) = lower_dimension(&dim, &mut ops) {
-        return exact_core_layout::math::eval_ops(&ops, root, env, signed, intern_calc);
+    let entry = entry(id)?;
+    if let Some((root, ops)) = entry.ops() {
+        return exact_core_layout::math::eval_ops(ops, *root, env, signed, intern_calc);
     }
     // Dynamic-only fallback text (`env(var, fallback)`): substitute once and evaluate
     // through the same `lower_dimension` + `eval_ops` path.
-    let Dimension::Compare(comp) = &dim else {
+    let Dimension::Compare(comp) = &entry.dim else {
         return None;
     };
     if comp.node().is_some() {
@@ -156,7 +181,7 @@ fn resolve_at(
     }
     let kenv = to_kernel_env(&env);
     let sub = comp.resolve_substituted(&kenv)?;
-    ops.clear();
+    let mut ops = Vec::new();
     let root = lower_dimension(&sub, &mut ops)?;
     exact_core_layout::math::eval_ops(&ops, root, env, signed, intern_calc)
 }
@@ -181,14 +206,15 @@ fn push(ops: &mut Vec<MathOp>, op: MathOp) -> Option<u16> {
 }
 
 fn lower_node(node: &Node, ops: &mut Vec<MathOp>) -> Option<u16> {
-    let root = lower_op(node, ops)?;
+    let root = lower_node_op(node, ops)?;
     push(ops, root)
 }
 
-// Append descendants directly to the final table. Sibling roots have to stay
-// contiguous, so return the root for the caller to place beside the others.
-fn lower_op(node: &Node, ops: &mut Vec<MathOp>) -> Option<MathOp> {
-    use MathOp as Op;
+/// Emit `node`'s descendants directly into `ops` and return `node`'s own `MathOp`
+/// without pushing it, so composite parents can place direct sibling ops contiguously
+/// in a single pass with zero intermediate subtree vectors.
+fn lower_node_op(node: &Node, ops: &mut Vec<MathOp>) -> Option<MathOp> {
+    use exact_core_layout::math::MathOp as Op;
     match node {
         Node::Value(v, Unit::Px) => Some(Op::Px(*v)),
         Node::Value(v, Unit::Percent) => Some(Op::PercentF64(*v)),
@@ -219,6 +245,18 @@ fn lower_op(node: &Node, ops: &mut Vec<MathOp>) -> Option<MathOp> {
             *edge as u8,
             fallback.map(f32::from_bits),
         )),
+        Node::Env(EnvTerm::Inline(source, end, fallback)) => {
+            use exact_kernel_style::style::env::InlineInset;
+            let edge = if *end { 5 } else { 4 };
+            Some(match source {
+                InlineInset::SafeArea => Op::LocalInset(edge),
+                InlineInset::Region(r) => Op::LocalRegion(*r as u8, edge),
+                InlineInset::Window { screen } => {
+                    Op::WindowInset(*screen, edge, fallback.map(f32::from_bits))
+                }
+            })
+        }
+        Node::Env(EnvTerm::Bar(end)) => Some(Op::Bar(*end)),
         Node::Env(EnvTerm::KeyboardBottom) => Some(Op::KeyboardBottom),
         Node::Env(EnvTerm::TitleBar(var)) => Some(Op::TitleBar(*var as u8, None)),
         Node::Env(EnvTerm::TitleBarOr(var, p, px)) => {
@@ -235,28 +273,36 @@ fn lower_op(node: &Node, ops: &mut Vec<MathOp>) -> Option<MathOp> {
                 return None;
             }
             let len = u16::try_from(children.len()).ok()?;
-            let mut direct_ops = Vec::with_capacity(children.len());
-            for child in children {
-                direct_ops.push(lower_op(child, ops)?);
+            let mut direct_inline = [Op::Auto; 8];
+            let mut direct_heap = Vec::new();
+            let direct: &mut [MathOp] = if children.len() <= direct_inline.len() {
+                &mut direct_inline[..children.len()]
+            } else {
+                direct_heap.resize(children.len(), Op::Auto);
+                &mut direct_heap
+            };
+            for (slot, child) in direct.iter_mut().zip(children.iter()) {
+                *slot = lower_node_op(child, ops)?;
             }
             let start = u16::try_from(ops.len()).ok()?;
-            ops.extend(direct_ops);
-            let op = match node {
+            ops.extend_from_slice(direct);
+            Some(match node {
                 Node::Sum(_) => Op::Sum(start, len),
                 Node::Product(_) => Op::Product(start, len),
                 Node::Min(_) => Op::Min(start, len),
                 Node::Max(_) => Op::Max(start, len),
                 _ => unreachable!(),
-            };
-            Some(op)
+            })
         }
         Node::Clamp(c) => {
             let val = lower_node(c[1].as_ref()?, ops)?;
-            let mut bound = |index: usize| match c[index].as_ref() {
-                Some(n) => lower_node(n, ops),
-                None => Some(u16::MAX),
-            };
-            Some(Op::Clamp(bound(0)?, val, bound(2)?))
+            let lo = c[0]
+                .as_ref()
+                .map_or(Some(u16::MAX), |n| lower_node(n, ops))?;
+            let hi = c[2]
+                .as_ref()
+                .map_or(Some(u16::MAX), |n| lower_node(n, ops))?;
+            Some(Op::Clamp(lo, val, hi))
         }
     }
 }
@@ -271,20 +317,22 @@ pub fn lower_dimension(dim: &Dimension, ops: &mut Vec<MathOp>) -> Option<u16> {
         Dimension::Percent(p) => push(ops, Op::Percent(*p)),
         Dimension::Calc(p, v) => push(ops, Op::Calc(*p, *v)),
         Dimension::Env(edge, plus) => push(ops, Op::Env(*edge as u8, *plus)),
-        Dimension::Region(region, edge, plus) => {
+        Dimension::Region(region, edge, plus) => push(
+            ops,
             if *plus == 0.0 {
-                push(ops, Op::Region(*region as u8, *edge as u8))
+                Op::Region(*region as u8, *edge as u8)
             } else {
-                push(ops, Op::RegionPlus(*region as u8, *edge as u8, *plus))
-            }
-        }
-        Dimension::Segment(var, x, y, plus) => {
+                Op::RegionPlus(*region as u8, *edge as u8, *plus)
+            },
+        ),
+        Dimension::Segment(var, x, y, plus) => push(
+            ops,
             if *plus == 0.0 {
-                push(ops, Op::Segment(*var as u8, *x, *y))
+                Op::Segment(*var as u8, *x, *y)
             } else {
-                push(ops, Op::SegmentPlus(*var as u8, *x, *y, *plus))
-            }
-        }
+                Op::SegmentPlus(*var as u8, *x, *y, *plus)
+            },
+        ),
         Dimension::Viewport(unit, n) => push(ops, Op::Viewport(lower_viewport_unit(*unit), *n)),
         Dimension::Compare(comp) => match comp.node() {
             Some(node) => lower_node(node, ops),
@@ -303,6 +351,7 @@ pub(crate) fn reads_env(ops: &[MathOp]) -> bool {
             op,
             MathOp::Env(..)
                 | MathOp::EnvInset(_)
+                | MathOp::Bar(_)
                 | MathOp::KeyboardBottom
                 | MathOp::LocalInset(_)
                 | MathOp::WindowInset(..)
@@ -341,6 +390,7 @@ pub(crate) fn format_op(op: MathOp) -> String {
         Op::PercentF64(v) => format!("Op::PercentF64({})", f64_lit(v)),
         Op::Container(a, v) => format!("Op::Container({}, {})", axis(a), f64_lit(v)),
         Op::ViewportF64(a, v) => format!("Op::ViewportF64({}, {})", axis(a), f64_lit(v)),
+        Op::Bar(end) => format!("Op::Bar({end})"),
         Op::KeyboardBottom => "Op::KeyboardBottom".into(),
         Op::LocalInset(e) => format!("Op::LocalInset({e})"),
         Op::WindowInset(screen, edge, fallback) => {
@@ -369,11 +419,12 @@ pub(crate) fn format_op(op: MathOp) -> String {
 /// Build an immutable `#![no_std]` `MathTable` representation for a sequence of
 /// interned `StyleValue::Math(id)` values, returning `(roots, ops)`.
 pub fn build_table(ids: &[u32]) -> Option<(Vec<u16>, Vec<MathOp>)> {
+    let table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
     let mut roots = Vec::with_capacity(ids.len());
-    let mut ops = Vec::new();
+    let mut ops = Vec::with_capacity(ids.len());
     for &id in ids {
-        let dim = dimension(id)?;
-        let root = lower_dimension(&dim, &mut ops)?;
+        let entry = table.get(id.checked_sub(1)? as usize)?;
+        let root = lower_dimension(&entry.dim, &mut ops)?;
         roots.push(root);
     }
     Some((roots, ops))

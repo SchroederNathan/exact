@@ -105,6 +105,12 @@ pub(crate) struct Tables {
     anon_offsets: BTreeMap<NodeKey, LayoutPoint>,
 }
 
+impl Tables {
+    pub(crate) fn affects(&self, id: SlotId) -> bool {
+        self.formed.contains_key(&id) || self.placed.contains_key(&id)
+    }
+}
+
 pub(crate) fn register_grid_and_table(reg: &mut SolverRegistry) {
     exact_layout_grid::register_measured_grid(reg);
     reg.table = reg.grid;
@@ -262,6 +268,10 @@ impl CoreLayoutDriver {
                 }
             }
         }
+        self.mark_stale_pair(id, parent);
+    }
+
+    fn mark_stale_pair(&mut self, id: SlotId, parent: Option<SlotId>) {
         self.mark_table_stale_for(id);
         if let Some(p) = parent {
             self.mark_table_stale_for(p);
@@ -309,10 +319,7 @@ impl CoreLayoutDriver {
             return;
         }
         self.tables_mut().dirty_parts.insert(id);
-        self.mark_table_stale_for(id);
-        if let Some(p) = parent {
-            self.mark_table_stale_for(p);
-        }
+        self.mark_stale_pair(id, parent);
     }
 
     pub(crate) fn table_on_kind(&mut self, id: SlotId, old_kind: LayoutKind, new_kind: LayoutKind) {
@@ -334,10 +341,8 @@ impl CoreLayoutDriver {
             self.tables_mut().dom_children.entry(id).or_insert(children);
         }
         self.tables_mut().dirty_parts.insert(id);
-        self.mark_table_stale_for(id);
-        if let Some(p) = self.nodes.find(&slot_key(id)).and_then(|m| m.parent) {
-            self.mark_table_stale_for(p);
-        }
+        let parent = self.nodes.find(&slot_key(id)).and_then(|m| m.parent);
+        self.mark_stale_pair(id, parent);
     }
 
     pub(crate) fn table_set_span(&mut self, id: SlotId, row: bool, span: Option<u32>) {
@@ -354,7 +359,17 @@ impl CoreLayoutDriver {
         id: SlotId,
         parent: Option<SlotId>,
     ) -> Vec<SlotId> {
-        if self.tables.is_none() {
+        let Some(tables) = self.tables.as_deref() else {
+            return Vec::new();
+        };
+        let parent_tracked = parent.is_some_and(|p| tables.dom_children.contains_key(&p));
+        if !parent_tracked
+            && !tables.affects(id)
+            && !tables.dom_children.contains_key(&id)
+            && !tables.spans.contains_key(&id)
+            && !tables.stale.contains(&id)
+            && !tables.dirty_parts.contains(&id)
+        {
             return Vec::new();
         }
         if let Some(p) = parent {
@@ -371,8 +386,12 @@ impl CoreLayoutDriver {
             tables.dom_children.remove(&id);
             tables.placed.remove(&id);
             tables.spans.remove(&id);
-            tables.placed.retain(|_, p| p.table != id);
             let removed = tables.formed.remove(&id).unwrap_or_default();
+            for &part in &removed.parts {
+                if tables.placed.get(&part).is_some_and(|p| p.table == id) {
+                    tables.placed.remove(&part);
+                }
+            }
             let mut nodes = Vec::new();
             for node in removed.anon.into_iter().filter_map(|g| g.node) {
                 tables.anon_owner.remove(&node);
@@ -411,14 +430,15 @@ impl CoreLayoutDriver {
             let Some(key) = self.key_of(slot) else {
                 continue;
             };
-            let kids = self.child_keys(self.dom_children_of(slot));
+            let kids = self.slot_keys(self.dom_children_of(slot));
             self.set_solver_children(key, &kids);
-            let meta = self.nodes.find(&slot_key(slot)).unwrap();
-            let (k, s) = (meta.kind, meta.style.clone());
-            let (_, box_style) = self.styled_for(slot, k, &s)?;
-            self.job.txn_set_shared_style(key, box_style);
+            self.restyle_slot(slot)?;
         }
         Ok(())
+    }
+
+    fn slot_keys(&self, slots: &[SlotId]) -> Vec<NodeKey> {
+        slots.iter().filter_map(|&s| self.key_of(s)).collect()
     }
 
     fn remove_anon_grid(&mut self, anon: NodeKey) {
@@ -475,10 +495,6 @@ impl CoreLayoutDriver {
             .map_or(&[], Vec::as_slice)
     }
 
-    fn child_keys(&self, slots: &[SlotId]) -> Vec<NodeKey> {
-        slots.iter().filter_map(|&slot| self.key_of(slot)).collect()
-    }
-
     fn is_shown(&self, slot: SlotId) -> bool {
         self.nodes
             .find(&slot_key(slot))
@@ -487,18 +503,24 @@ impl CoreLayoutDriver {
 
     fn form(&self, table: SlotId) -> (Formed, Vec<Item>) {
         let ctx = self.table_context(table);
-        let mut formed = Formed {
-            context: ctx,
-            ..Formed::default()
-        };
-        let mut placed = Vec::new();
         if ctx.is_none() || ctx == Some(Context::Items) {
-            return (formed, placed);
+            return (
+                Formed {
+                    context: ctx,
+                    ..Formed::default()
+                },
+                Vec::new(),
+            );
         }
         let children = self.dom_children_of(table);
         if ctx == Some(Context::Table) {
             return self.form_grid(table, children, ctx);
         }
+        let mut formed = Formed {
+            context: ctx,
+            ..Formed::default()
+        };
+        let mut placed = Vec::new();
         let shown: Vec<SlotId> = children
             .iter()
             .copied()
@@ -749,14 +771,11 @@ impl CoreLayoutDriver {
         let tables = self.tables_mut();
         let before = tables.formed.remove(&table).unwrap_or_default();
         let mut was = BTreeMap::new();
-        tables.placed.retain(|&slot, p| {
-            if p.table == table {
-                was.insert(slot, *p);
-                false
-            } else {
-                true
+        for &slot in &before.parts {
+            if tables.placed.get(&slot).is_some_and(|p| p.table == table) {
+                was.insert(slot, tables.placed.remove(&slot).unwrap());
             }
-        });
+        }
         for item in placed {
             let flat = matches!(self.part_of(item.slot), Some(Part::Group | Part::Row));
             let placement = Placed {
@@ -772,7 +791,7 @@ impl CoreLayoutDriver {
 
         if !formed.anon.is_empty() {
             for grid in &formed.anon {
-                let items = self.child_keys(&grid.parts);
+                let items = self.slot_keys(&grid.parts);
                 self.set_solver_children(grid.node.unwrap(), &items);
             }
             let mut ids = Vec::new();
@@ -799,18 +818,16 @@ impl CoreLayoutDriver {
             }
             self.set_solver_children(table_key, &ids);
         } else if laid {
-            let items = self.child_keys(&formed.parts);
+            let items = self.slot_keys(&formed.parts);
             self.set_solver_children(table_key, &items);
-        } else {
-            let is_flat = self
-                .tables
-                .as_deref()
-                .and_then(|t| t.placed.get(&table))
-                .is_some_and(|p| p.flat);
-            if !is_flat {
-                let kids = self.child_keys(self.dom_children_of(table));
-                self.set_solver_children(table_key, &kids);
-            }
+        } else if !self
+            .tables
+            .as_deref()
+            .and_then(|t| t.placed.get(&table))
+            .is_some_and(|p| p.flat)
+        {
+            let kids = self.slot_keys(self.dom_children_of(table));
+            self.set_solver_children(table_key, &kids);
         }
 
         for anon in prior_anon {
@@ -875,6 +892,9 @@ impl CoreLayoutDriver {
         let Some(key) = meta.key else {
             return Ok(false);
         };
+        if !meta.kind.is_table_part() {
+            return self.restyle_slot(slot);
+        }
         let (kind, style) = (meta.kind, meta.style.clone());
         let (_, mut next) = self.styled_for(slot, kind, &style)?;
         if let Some(tables) = self
@@ -1079,26 +1099,18 @@ impl CoreLayoutDriver {
     }
 
     fn apply_least(&mut self, out: &mut BoxStyle) {
-        if let Some(floor) = self.floor_length(out.size[0], out.min_size[0]) {
-            out.min_size[0] = floor;
-            out.size[0] = LengthValue::Auto;
-        }
-        if let Some(floor) = self.floor_length(out.size[1], out.min_size[1]) {
-            out.min_size[1] = floor;
-            out.size[1] = LengthValue::Auto;
+        for axis in 0..2 {
+            let floor = match (out.size[axis], out.min_size[axis]) {
+                (LengthValue::Auto, _) => continue,
+                (LengthValue::Px(a), LengthValue::Px(b)) => LengthValue::Px(a.max(b)),
+                (s, _) => s,
+            };
+            out.min_size[axis] = floor;
+            out.size[axis] = LengthValue::Auto;
         }
         out.align_self = AlignSelf::Auto;
         out.grid_item.align_self = GridAlignment::default();
         out.grid_item.justify_self = GridAlignment::default();
-    }
-
-    fn floor_length(&mut self, size: LengthValue, least: LengthValue) -> Option<LengthValue> {
-        match (size, least) {
-            (LengthValue::Auto, _) => None,
-            (s, LengthValue::Auto) => Some(s),
-            (LengthValue::Px(a), LengthValue::Px(b)) => Some(LengthValue::Px(a.max(b))),
-            (s, _) => Some(s),
-        }
     }
 
     pub(super) fn add_px(&mut self, value: LengthValue, added: f32) -> LengthValue {

@@ -268,7 +268,7 @@ private func originSampleDirectory() -> String {
     if case == "lost-wake-without-deadline" {
         change(
             &mut source,
-            "        DispatchQueue.main.asyncAfter(\n          deadline: .now() + .nanoseconds(Int(exact_origin_deadline_ns(start))), execute: work)",
+            "        let clampedNs = Int(min(exact_origin_deadline_ns(start), UInt64(Int.max)))\n        DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(clampedNs), execute: work)",
             "        _ = work",
         )?;
     }

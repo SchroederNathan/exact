@@ -130,6 +130,7 @@ enum MacSheetHeight {
 final class MacDialogOpening {
   let node, generation, kind: UInt32
   weak var surface: NSView?
+  var detach: (() -> Void)?
   var height: MacSheetHeight = .automatic
 
   init(node: UInt32, generation: UInt32, kind: UInt32) {
@@ -418,14 +419,9 @@ final class MacDialogHost {
     }
 
     func focusInitialField() {
-      if let initial = snapshot.subtree([dialogId]).first(where: { id in
-        guard let node = snapshot.node(id) else { return false }
-        return node.flags & (SceneFlag.autofocus | SceneFlag.disabled) == SceneFlag.autofocus
-          && !snapshot.inert(id)
-      }) {
-        // An offscreen popover can accept focus without a field delegate callback.
-        host.focusMacNodeById(initial, notifyEngine: spec.kind == 3)
-      }
+      // An offscreen popover can accept focus without a field delegate callback.
+      host.applyMacAutofocus(
+        snapshot.subtree([dialogId]), in: snapshot, notifyEngine: spec.kind == 3)
     }
 
     let surface = presenter?.contentView ?? host
@@ -533,7 +529,7 @@ final class MacDialogHost {
       return
     }
     // Keep the scene's flipped coordinates and layer backing when AppKit installs the sheet.
-    let container = MacSheetContainerView(frame: frame)
+    let container = MainActor.assumeIsolated { dialogPane(host, opening, frame) }
     container.wantsLayer = true
     container.autoresizingMask = [.width, .height]
     content.removeFromSuperview()
@@ -559,6 +555,7 @@ final class MacDialogHost {
         }
         done()
       }
+      sheetWin.contentView?.needsLayout = true
       if let content { refreshSheetSubtreeDisplay(content) }
     }
   }
@@ -609,6 +606,7 @@ final class MacDialogHost {
     let popover = openPopovers.removeValue(forKey: dialogId)
     if stack.last?.node == dialogId { cancelPointer() }
     guard alert != nil || sheetWin != nil || popover != nil else { return }
+    stack.first { $0.node == dialogId }?.detach?()
     sheetWin?.makeFirstResponder(nil)
     if !background, let window = alert?.window ?? sheetWin { transitions.end(window) }
     if popover != nil { nativePopovers.close(dialogId) }
@@ -660,6 +658,12 @@ final class MacDialogHost {
       host.take()
     }
   }
+}
+
+private func dialogPane<T: NSView>(_ host: T, _ opening: MacDialogOpening, _ frame: NSRect)
+  -> NSView
+{
+  MacSheetContainerView(frame: frame)
 }
 
 private final class MacSheetContainerView: NSView {

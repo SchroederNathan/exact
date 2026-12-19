@@ -390,9 +390,9 @@ extension SessionView {
       // Preserve the scene moves before row rasterization adds its own work.
       let reparented = appliesScopes ? movedChildren : nil
       var created: [UInt32] = []
-      let trackViews = appliesScopes || trackReadouts
+      let trackViews = appliesScopes || trackReadouts || tracksFieldSwaps(self)
     #else
-      let trackViews = trackReadouts
+      let trackViews = trackReadouts || tracksFieldSwaps(self)
     #endif
     prepareRowRasterApply(
       self, snapshot, &touched, &gates, &geometry, &replaced, &reordered, &movedChildren, removed)
@@ -406,6 +406,7 @@ extension SessionView {
       let prev = trackViews ? views[id] : nil
       update(id, skipAccess: gated)
       guard trackViews, views[id] !== prev else { continue }
+      finishFieldSwap(self, prev, id, &gates, &geometry, &replaced)
       #if COLOUR_SCOPES
         if appliesScopes && views[id] != nil { created.append(id) }
       #endif
@@ -702,6 +703,7 @@ extension SessionView {
       applyNavigationChrome(
         changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes, gates: gates,
         nodesRemoved: !removed.isEmpty, touched: touched, ancestors: ancestors)
+      syncRouteBarSettings(self, revision, navChanged)
       #if SCROLL && VIEWPORT
         for (id, list, position) in barReaders where views[id] === list {
           restoreBarReader(list, position)
@@ -1031,7 +1033,10 @@ extension SessionView {
     guard let snapshot = snapshot, let n = snapshot.node(id) else { return nil }
     var (at, frame, parent) = (snapshot.parent(id), n.frame, Optional<UIView>.none)
     #if ALERTS
-      if let target = dialogues.parent(id) { (parent, frame.origin) = (target, .zero) }
+      if let target = dialogues.parent(id) {
+        parent = target
+        frame.origin = dialogues.dialogOrigin(id, frame)
+      }
     #endif
     #if NAVIGATION
       func entryPlacement(_ node: UInt32) {
@@ -1365,11 +1370,16 @@ private func applyTextSelection(_: some UIView, _: UInt32, _: UIView, _: Bool) {
 private func retireTextSelection(_: some UIView, _: UIView) {}
 private func refreshTextSelection(_: some UIView) {}
 private func isSystemPicker(_: some UIView, _: UIView) -> Bool { false }
+private func tracksFieldSwaps(_: some UIView) -> Bool { false }
+private func finishFieldSwap(
+  _: some UIView, _: UIView?, _: UInt32, _: inout Set<UInt32>, _: inout [UInt32], _: inout [UInt32]
+) {}
 @MainActor @inline(__always)
 private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessibilityTraits) {
   view.accessibilityTraits = traits
 }
 private func stripBacking(_: some UIView, _ frame: CGRect) -> CGRect { frame }
+private func syncRouteBarSettings(_: some UIView, _: Revision, _: Bool) {}
 private func syncArrangements(_: some UIView, _: Revision) {}
 private func arrangedParent(_: some UIView, _: UInt32) -> UIView? { nil }
 private func applySystemBars(_: some UIView, _: Revision) {}

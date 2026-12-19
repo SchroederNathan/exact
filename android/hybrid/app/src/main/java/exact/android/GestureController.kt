@@ -88,8 +88,14 @@ class GestureController(
     private val pending = HashSet<Int>()
     private val settlements = HashMap<Int, Runnable>()
 
-    // A no-op or refused action produces no scene change. The owner still settles it.
-    internal fun heightSettlement(id: Int): (() -> Unit)? {
+    internal fun releaseSettlement(id: Int, wireKind: Int): (() -> Unit)? {
+        if (wireKind == TRANSFORM_RELEASE) {
+            // A page change can leave the gesture version and the bound pose unchanged.
+            return scene.photoSettlement(id, registrations) { node ->
+                if (syncTransform(node, nowSeconds())) ensureAnimating()
+            }
+        }
+        if (wireKind != HEIGHT_HANDLE) return null
         val binding = registrations[id] ?: return null
         if (binding.kind != HEIGHT_HANDLE) return null
         val settle = object : Runnable {
@@ -402,16 +408,7 @@ class GestureController(
                 val clock = pair?.takeIf { photoAnimationsEnabled == true }
                 // The first pose mounts immediately. Later writes use the shared photo clock.
                 if (pair != null) setTransform(id.toLong(), null, clock.takeUnless { fresh }, nowS)
-                var wake = false
-                if ((smask and (1 shl 0)) != 0) {
-                    if (Native.gestureObserveStyle(h, id.toLong(), 0, node.gestureAuthoredTx.toDouble(), node.gestureAuthoredTy.toDouble(), nowS)) wake = true
-                }
-                if ((smask and (1 shl 1)) != 0) {
-                    if (Native.gestureObserveStyle(h, id.toLong(), 1, node.gestureAuthoredScale.toDouble(), 0.0, nowS)) wake = true
-                }
-                if ((smask and (1 shl 2)) != 0) {
-                    if (Native.gestureObserveStyle(h, id.toLong(), 2, node.gestureAuthoredRot.toDouble(), 0.0, nowS)) wake = true
-                }
+                var wake = syncTransform(node, nowS)
                 if ((smask and (1 shl 3)) != 0) {
                     if (Native.gestureObserveStyle(h, id.toLong(), 3, node.gestureAuthoredOpacity.toDouble(), 0.0, nowS)) wake = true
                 }
@@ -457,6 +454,10 @@ class GestureController(
         check(Native.gestureSetTransform(handle, key, scale == null, scale?.toDouble() ?: 1.0, timing?.curve ?: -1,
             timing?.duration?.toDouble() ?: 0.0, timing?.delay?.toDouble() ?: 0.0, timing?.p1?.toDouble() ?: 0.0,
             timing?.p2?.toDouble() ?: 0.0, timing?.p3?.toDouble() ?: 0.0, timing?.p4?.toDouble() ?: 0.0, now))
+    }
+
+    private fun syncTransform(node: SceneNode, now: Double) = node.observeTransform { property, x, y ->
+        Native.gestureObserveStyle(handle, node.id.toLong(), property, x.toDouble(), y.toDouble(), now)
     }
 
     private fun syncTarget(id: Int, binding: MotionBinding, now: Double) {
@@ -812,7 +813,11 @@ class GestureController(
                 resetTouchState()
                 if (hitGestureChain.isEmpty()) return TouchDecision.PASS_THROUGH
 
-                activeHitChain = LongArray(hitGestureChain.size) { hitGestureChain[it].toLong() }
+                activeHitChain = LongArray(hitGestureChain.size) {
+                    val id = hitGestureChain[it]
+                    registrations[id]?.let { binding -> binding.contactSequence++ }
+                    id.toLong()
+                }
                 activeTargetNodeId = hitGestureChain[0]
                 val binding = registrations[activeTargetNodeId]
                 if (binding?.kind == PHOTO_HANDLE) photos[binding.target] = activeTargetNodeId

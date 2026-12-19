@@ -224,7 +224,14 @@ impl StyleUnit {
         let (known, closed) = LineHeights::collect(p, b);
         let mut forms = Alternatives::default();
         for (v, initial) in known {
-            let d = parse(p, b, &v)?;
+            let Some(d) = parse(p, b, &v) else {
+                // An open direct binding reports a malformed value at publication,
+                // with the binding identity and without exposing the value.
+                if OPEN && !mounted && !closed {
+                    continue;
+                }
+                return None;
+            };
             match d {
                 Declaration::Set(v) if self.missing_environment(P::LINE_HEIGHT, v).is_none() => {}
                 Declaration::Clear => {}
@@ -365,6 +372,7 @@ pub fn open_style_supported(p: P) -> bool {
                 | P::POINTER_EVENTS
                 | P::SCROLLBAR_WIDTH
                 | P::SCROLL_SNAP_TYPE
+                | P::SCROLL_SNAP_STOP
                 | P::SCROLL_SNAP_ALIGN
                 | P::ASPECT_RATIO
                 | P::LINE_CLAMP
@@ -925,7 +933,7 @@ impl<F: Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>> BoundStyle for D
         let d = if matches!(value, Value::Option(None)) {
             Declaration::Clear
         } else {
-            (self.parse)(plan, &self.binding, value).ok_or(CoreFault::InvalidPlan)?
+            (self.parse)(plan, &self.binding, value).ok_or(CoreFault::MalformedStyle)?
         };
         if let Some((id, height)) = self.tracked {
             let scalar = choice_scalar(&d, height)?;

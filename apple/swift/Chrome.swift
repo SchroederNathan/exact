@@ -454,7 +454,7 @@ extension SessionView {
     #endif
   }
   private func syncChromeBackBindings(for entries: [ExactSceneEntry]) -> Bool {
-    let hidden = hidesNavigationBar(self, entries)
+    let hidden = barHidden(entries.last, depth: entries.count)
     #if TEST_IDENTIFIERS || BACK_GUARDS
       let cache = ChromeBarCache.ensure(on: self)
       let active = Set(

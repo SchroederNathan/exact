@@ -59,6 +59,8 @@ fn check<const N: usize>(mut engine: impl Engine, initial: Option<f32>, updates:
     }
 }
 
+const MOUNTED_SIZES: [(f32, f32); 3] = [(30.015625, 15.0096), (40., 20.), (40.5, 20.25)];
+
 #[test]
 fn uikit_line_height_mounts_and_resizes_the_avatar() {
     const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/mounted-leading.uikit.rs"));
@@ -71,8 +73,11 @@ fn uikit_line_height_mounts_and_resizes_the_avatar() {
         column: StyleColumn::Ios,
         ..host()
     };
-    let sizes = [(40., 20.), (40.5, 20.25)];
-    check(CoreEngine::new(&plan, 7, ios()).unwrap(), None, sizes);
+    check(
+        CoreEngine::new(&plan, 7, ios()).unwrap(),
+        None,
+        MOUNTED_SIZES,
+    );
     check(
         CoreEngine::<
             { LINKS.data.is_some() },
@@ -82,7 +87,7 @@ fn uikit_line_height_mounts_and_resizes_the_avatar() {
         >::product(&plan, 7, ios(), LINKS.in_column(StyleColumn::Ios))
         .unwrap(),
         None,
-        sizes,
+        MOUNTED_SIZES,
     );
 }
 
@@ -95,9 +100,12 @@ fn pixel_line_height_mounts_without_other_style_tables() {
         "/mounted-leading.plan"
     )))
     .unwrap();
-    let sizes = [(40., 20.), (40.5, 20.25)];
-    check(CoreEngine::new(&plan, 7, host()).unwrap(), None, sizes);
-    check(product!(plan, LINKS), None, sizes);
+    check(
+        CoreEngine::new(&plan, 7, host()).unwrap(),
+        None,
+        MOUNTED_SIZES,
+    );
+    check(product!(plan, LINKS), None, MOUNTED_SIZES);
     assert_ne!(LINKS.selection() & MOUNTED_STYLE, 0);
     assert_eq!(WITHOUT.selection() & MOUNTED_STYLE, 0);
     const MISSING_READER: Links = Links {
@@ -722,6 +730,16 @@ impl exact_core_plan::RootSettings for Settings {
     }
 }
 
+fn check_unlinked_height(error: Refusal, value: &str) {
+    let message = error.to_string();
+    assert!(
+        message.starts_with("Table: Invalid `line-height` binding ")
+            && message.contains(r#"on testId "direct""#)
+            && !message.contains(value),
+        "{error:?}"
+    );
+}
+
 #[test]
 fn restored_line_height_is_open_before_mount_and_on_reveal() {
     use std::sync::Arc;
@@ -778,8 +796,7 @@ fn restored_line_height_is_open_before_mount_and_on_reveal() {
         >::product(&plan, 7, inputs(), LINKS.in_column(column))
         .unwrap();
         generated.set_root_settings(settings);
-        let refusal = generated.open("/").unwrap_err();
-        assert!(refusal.detail.contains("InvalidPlan"), "{refusal:?}");
+        check_unlinked_height(generated.open("/").unwrap_err(), "space.md");
     }
     assert!(CLOSED.styles.unwrap().line_height.is_none());
     refuses_incomplete::<{ LINKS.selection() }>(
@@ -1147,8 +1164,7 @@ fn a_conditional_height_keeps_setting_defaults_and_writes() {
     .unwrap();
     let mut engine = product!(plan, LINKS);
     engine.set_root_settings(std::sync::Arc::new(Settings("space.lg")));
-    let error = engine.open("/").unwrap_err();
-    assert!(error.detail.contains("InvalidPlan"), "{error:?}");
+    check_unlinked_height(engine.open("/").unwrap_err(), "space.lg");
 }
 
 #[test]

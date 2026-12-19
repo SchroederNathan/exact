@@ -28,12 +28,28 @@ pub fn join_into(
     limit: usize,
     out: &mut String,
 ) -> Result<(), JoinError> {
+    if items.len() > 2 {
+        let sample = match &items[0] {
+            exact_plan::str_value!() => items[0].text_len(),
+            Value::Number(_) => 6,
+            Value::Bool(b) => 5 - usize::from(*b),
+            _ => 0,
+        };
+        // Only the separator cost is certain. A long first item can precede empty strings.
+        let separators = (items.len() - 1).saturating_mul(separator.len());
+        let estimate = items.len().saturating_mul(sample).min(16 * 1024);
+        out.reserve(
+            separators
+                .saturating_add(estimate)
+                .min(limit.saturating_sub(out.len())),
+        );
+    }
     for (i, item) in items.iter().enumerate() {
         if i > 0 {
             out.push_str(separator);
         }
         match item {
-            v if v.is_str() => out.push_str(v.as_str().unwrap_or_default()),
+            exact_plan::str_value!() => out.push_str(item.text()),
             Value::Number(n) => exact_num::push_js(*n, out),
             Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             _ => return Err(JoinError::Type),
@@ -61,26 +77,40 @@ pub fn slice(xs: &[Value], start: f64, end: f64) -> &[Value] {
     &xs[from..to.max(from)]
 }
 
+#[inline]
+fn find_eq<const NAN_EQ: bool>(xs: &[Value], x: &Value) -> Option<usize> {
+    match x {
+        Value::Number(b) if b.is_nan() && !NAN_EQ => None,
+        Value::Number(b) if b.is_nan() => xs
+            .iter()
+            .position(|item| matches!(item, Value::Number(a) if a.is_nan())),
+        Value::Number(b) => xs
+            .iter()
+            .position(|item| matches!(item, Value::Number(a) if a == b)),
+        Value::Bool(b) => xs
+            .iter()
+            .position(|item| matches!(item, Value::Bool(a) if a == b)),
+        exact_plan::str_value!() => {
+            let len = x.text_len();
+            xs.iter()
+                .position(|item| item.is_str() && item.text_len() == len && item == x)
+        }
+        _ => None,
+    }
+}
+
 /// Where `xs.includes(x)` finds `x`: the first item SameValueZero equal to
 /// it — strings and bools by value, numbers by `==` with NaN equal to NaN
 /// (`-0` is `0`). The checker gives `includes` only strings, numbers and
 /// bools.
 pub fn position(xs: &[Value], x: &Value) -> Option<usize> {
-    xs.iter().position(|item| match (item, x) {
-        (Value::Number(a), Value::Number(b)) => a == b || (a.is_nan() && b.is_nan()),
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        _ => item.as_str().is_some_and(|a| x.as_str() == Some(a)),
-    })
+    find_eq::<true>(xs, x)
 }
 
 /// Where `xs.indexOf(x)` finds `x`: the first item IsStrictlyEqual to it —
 /// as [`position`], but NaN is never found (`-0` is still `0`).
 pub fn index_of(xs: &[Value], x: &Value) -> Option<usize> {
-    xs.iter().position(|item| match (item, x) {
-        (Value::Number(a), Value::Number(b)) => a == b,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        _ => item.as_str().is_some_and(|a| x.as_str() == Some(a)),
-    })
+    find_eq::<false>(xs, x)
 }
 
 /// How many items `xs.flat()` keeps; `None` when an item is not a list.
@@ -94,7 +124,11 @@ pub fn flat_len(xs: &[Value]) -> Option<usize> {
 /// `xs.flat()`: JavaScript's `Array.prototype.flat()` at depth 1, the lists'
 /// items in order ([`flat_len`] has checked each is a list).
 pub fn flat(xs: &[Value]) -> Vec<Value> {
-    let mut out = Vec::new();
+    flat_with_cap(xs, flat_len(xs).unwrap_or(0))
+}
+
+pub(crate) fn flat_with_cap(xs: &[Value], cap: usize) -> Vec<Value> {
+    let mut out = Vec::with_capacity(cap);
     for x in xs {
         if let Value::List(ys) = x {
             out.extend(ys.iter().cloned());
@@ -110,20 +144,26 @@ pub fn sum(xs: &[Value]) -> Option<f64> {
         .try_fold(0.0, |total, x| Some(total + x.as_number()?))
 }
 
-/// A `sortBy` key: a number with NaN read as +0 (so NaN, -0 and +0 tie), or
-/// text, compared by UTF-16 code units as `<` compares it.
-enum Key<'a> {
-    Number(f64),
-    Text(&'a str),
-}
-
-/// Whether key `a` orders strictly before key `b` ascending.
-fn key_before(a: &Key<'_>, b: &Key<'_>) -> bool {
-    match (a, b) {
-        (Key::Number(x), Key::Number(y)) => x < y,
-        (Key::Text(x), Key::Text(y)) => crate::strings::order(x, y).is_lt(),
-        _ => false,
+fn sort_pairs<'a, T: Copy>(
+    xs: &[Value],
+    keys: &'a [Value],
+    get: impl Fn(&'a Value) -> Option<T>,
+    order: impl Fn(T, T) -> core::cmp::Ordering,
+) -> Option<Vec<Value>> {
+    let mut prev = get(&keys[0])?;
+    for key in &keys[1..] {
+        let cur = get(key)?;
+        if order(prev, cur).is_gt() {
+            let mut pairs = Vec::with_capacity(keys.len());
+            for (i, k) in keys.iter().enumerate() {
+                pairs.push((get(k)?, i));
+            }
+            pairs.sort_by(|&(a, _), &(b, _)| order(a, b));
+            return Some(pairs.into_iter().map(|(_, i)| xs[i].clone()).collect());
+        }
+        prev = cur;
     }
+    Some(xs.to_vec())
 }
 
 /// @ref LLP 1116.016 §5 — `sortBy(xs, x => key, direction)` once its keys
@@ -131,77 +171,36 @@ fn key_before(a: &Key<'_>, b: &Key<'_>) -> bool {
 /// descending when `descending`, equal keys in input order either way.
 /// `None` when the lengths differ, a key is neither a number nor text, or
 /// the keys mix the two.
-///
-/// One bottom-up merge sort, the same in `host/web-js/budget.js`
-/// (`x_sortBy`): runs of `width` positions merged pairwise into the other
-/// buffer, `width` doubling from 1. A merge takes the right run's head only
-/// when its key orders strictly before the left's, so a tie keeps input
-/// order. The order is total on (key, position), so any stable sort gives
-/// this result; the algorithm is fixed so that the two executors also take
-/// the same steps.
 pub fn sort_by(xs: &[Value], keys: &[Value], descending: bool) -> Option<Vec<Value>> {
     if xs.len() != keys.len() {
         return None;
     }
-    let keyed: Vec<Key<'_>> = keys
-        .iter()
-        .map(|k| match k {
-            Value::Number(n) => Some(Key::Number(if n.is_nan() { 0.0 } else { *n })),
-            _ => k.as_str().map(Key::Text),
-        })
-        .collect::<Option<_>>()?;
-    if keyed.windows(2).any(|w| {
-        matches!(
-            w,
-            [Key::Number(_), Key::Text(_)] | [Key::Text(_), Key::Number(_)]
-        )
-    }) {
-        return None;
-    }
-    // Whether the item at position `b` goes before the one at `a`.
-    let before = |b: usize, a: usize| {
-        if descending {
-            key_before(&keyed[a], &keyed[b])
-        } else {
-            key_before(&keyed[b], &keyed[a])
-        }
+    let Some(first) = keys.first() else {
+        return Some(Vec::new());
     };
-    let n = xs.len();
-    let mut src: Vec<usize> = (0..n).collect();
-    let mut dst: Vec<usize> = vec![0; n];
-    let mut width = 1;
-    while width < n {
-        let mut lo = 0;
-        while lo < n {
-            let mid = (lo + width).min(n);
-            let hi = (lo + 2 * width).min(n);
-            let (mut i, mut j, mut k) = (lo, mid, lo);
-            while i < mid && j < hi {
-                if before(src[j], src[i]) {
-                    dst[k] = src[j];
-                    j += 1;
-                } else {
-                    dst[k] = src[i];
-                    i += 1;
-                }
-                k += 1;
+    if first.as_number().is_some() {
+        let norm = |k: &Value| {
+            let n = k.as_number()?;
+            Some(if n.is_nan() || n == 0.0 {
+                0.0
+            } else if descending {
+                -n
+            } else {
+                n
+            })
+        };
+        sort_pairs(xs, keys, norm, |a, b| a.total_cmp(&b))
+    } else if first.is_str() {
+        sort_pairs(xs, keys, Value::as_str, |a, b| {
+            if descending {
+                crate::strings::order(b, a)
+            } else {
+                crate::strings::order(a, b)
             }
-            while i < mid {
-                dst[k] = src[i];
-                i += 1;
-                k += 1;
-            }
-            while j < hi {
-                dst[k] = src[j];
-                j += 1;
-                k += 1;
-            }
-            lo = hi;
-        }
-        core::mem::swap(&mut src, &mut dst);
-        width *= 2;
+        })
+    } else {
+        None
     }
-    Some(src.into_iter().map(|i| xs[i].clone()).collect())
 }
 
 #[cfg(test)]

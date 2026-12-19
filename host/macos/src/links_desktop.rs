@@ -13,6 +13,9 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
         include_str!("../swift/PlainSheet.swift")
     });
     swift.push_str(include_str!("../swift/RouteOwners.swift"));
+    if !selected.route_sheets {
+        return;
+    }
     swift.push_str(include_str!("../swift/RoutePlacement.swift"));
     if selected.route_inspectors && selected.captured.is_some() {
         let prefix = selected.session_prefix();
@@ -154,7 +157,7 @@ struct MacFades {
         include_str!("../swift/Transform.swift")
     } else {
         r#"
-extension Revision { var macTransformNodes: EmptyCollection<UInt32> { .init() } }
+extension Revision { var macTransformNodes: EmptyCollection<(UInt32, Bool)> { .init() } }
 @inline(__always) func macScaleCollapsed(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
 @MainActor @inline(__always) func placeMacView(_ view: NSView, _ frame: CGRect, _ id: UInt32, _ snapshot: Snapshot) -> Bool {
   guard view.frame != frame else { return false }

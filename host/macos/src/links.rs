@@ -5,7 +5,7 @@ mod updates;
 
 use crate::build::SelectedPlan;
 use exact_apple_tool::build::{
-    carrier_bindings, link_wall_clock, LinkSelection, TIER2_TEXT_C_HEADER,
+    carrier_bindings, image_data_swift, link_wall_clock, LinkSelection, TIER2_TEXT_C_HEADER,
 };
 
 /// Emit `Links.h` and `Links.swift` matching `selected`'s exact single archive and ABI prefix.
@@ -161,6 +161,9 @@ extension SessionView {
     }
     if selected.page_zoom && !selected.origin {
         swift.push_str(include_str!("../swift/PageZoom.swift"));
+        if selected.navigation_scroll {
+            swift.push_str(include_str!("../swift/ZoomScroll.swift"));
+        }
         swift.push_str(if selected.dialogs && selected.native_hints {
             include_str!("../swift/PagePopovers.swift")
         } else {
@@ -291,7 +294,7 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
         let commands = selected.dialog_commands && selected.archive_plan.piece == "inputs";
         if selected.worker_engine {
             header.push_str(exact_apple_tool::build::WORKER_ENGINE_C_HEADER);
-            if selected.route_sheets {
+            if selected.route_sheets || selected.dialog_sheets {
                 header.push_str("int32_t exact_worker_update_owner(void *, ExactContentOwnerId, const ExactOwnerSample *);\n");
                 swift.push_str(&alias("worker", "update_owner"));
             }
@@ -334,6 +337,7 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
                 companion: false,
                 accessible: false,
                 navigation: !selected.worker_engine && (selected.router || selected.multi_window),
+                dialog_sheet: selected.dialog_sheets && !selected.worker_engine,
                 core_in_app: !selected.worker_engine && selected.multi_window,
                 styled: selected.styled_measure,
                 worker: selected.worker_engine,
@@ -613,6 +617,9 @@ func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ 
 
 fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
     selected.emit_swift_flags(swift);
+    if selected.native_hints || selected.tier2 || selected.archive_plan.images {
+        swift.push_str(include_str!("../swift/SideText.swift"));
+    }
     swift.push_str(if selected.scroll && !selected.transform && !selected.pinned_headers {
         include_str!("../swift/DocumentMotion.swift")
     } else {
@@ -897,33 +904,26 @@ func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {
   }
 "#,
         );
+        let mut line = |kind: &str, bind: &str, hints: &str| {
+            swift.push_str(&format!(
+                r#"  if let field = view as? Scene{kind}Field {{
+{bind}    field.changeOnly = changeOnly
+    {hints}
+    if macFieldSettled(host, node) {{ field.applyControlledValue(snapshot.text(id)) }}
+    return true
+  }}
+"#
+            ));
+        };
         if selected.recipient_fields {
-            swift.push_str(
-                r#"  if let field = view as? SceneRecipientField {
-    field.changeOnly = changeOnly
-    field.configure(snapshot, hints: configureLine(field))
-    if macFieldSettled(host, node) { field.applyControlledValue(snapshot.text(id)) }
-    return true
-  }
-"#,
-            );
+            let hints = "field.configure(snapshot, hints: configureLine(field))";
+            line("Recipient", "", hints);
         }
+        let attach = "    field.host = host\n";
+        line("Text", attach, "field.fieldHints = configureLine(field)");
+        line("SecureText", attach, "_ = configureLine(field)");
         swift.push_str(
-            r#"  if let field = view as? SceneTextField {
-    field.host = host
-    field.changeOnly = changeOnly
-    field.fieldHints = configureLine(field)
-    if macFieldSettled(host, node) { field.applyControlledValue(snapshot.text(id)) }
-    return true
-  }
-  if let field = view as? SceneSecureTextField {
-    field.host = host
-    field.changeOnly = changeOnly
-    _ = configureLine(field)
-    if macFieldSettled(host, node) { field.applyControlledValue(snapshot.text(id)) }
-    return true
-  }
-  if let areaScroll = view as? SceneTextAreaScroll {
+            r#"  if let areaScroll = view as? SceneTextAreaScroll {
     let area = areaScroll.textArea
     area.host = host
     area.isEditable = permitsEdit
@@ -1042,6 +1042,7 @@ const IMAGE_LOAD: &str = include_str!("../../../apple/swift/ImageLoad.swift");
 pub(crate) fn hash_shared_images(hash: &mut sha2::Sha256) {
     use sha2::Digest;
     hash.update(IMAGE_PIXELS);
+    hash.update(image_data_swift(true));
     hash.update(IMAGE_LOAD);
 }
 
@@ -1068,6 +1069,7 @@ fn emit_media_and_vector_links(selected: &SelectedPlan, header: &mut String, swi
             ));
         }
         swift.push_str(IMAGE_PIXELS);
+        swift.push_str(&image_data_swift(selected.image_data));
         swift.push_str(include_str!("../swift/ImageReports.swift"));
 
         let status_image = if selected.status_items {

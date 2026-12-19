@@ -121,6 +121,11 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       return guide?.safeAreaLayoutGuide.layoutFrame ?? bounds
     #endif
   }
+  private func recordStackChange(_ outlet: UInt32) {
+    #if NATIVE_HINTS && DEVELOPMENT
+      worked("navigation-stack", outlet)
+    #endif
+  }
   func presentEntries(animatePush: Bool = false) throws {
     guard let snapshot = snapshot else { return }
     let entries = snapshot.entries
@@ -148,11 +153,6 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       prepareTabStack(self, outlet, group)
       stacks[outlet] = group.map(modalEntryController)
     }
-    func recordStackChange(_ outlet: UInt32) {
-      #if NATIVE_HINTS && DEVELOPMENT
-        worked("navigation-stack", outlet)
-      #endif
-    }
     // Decide before retiring visits. A replacement can look like a push after removal.
     let mainUncovered =
       desiredModals.isEmpty && hostViewController()?.presentedViewController == nil
@@ -162,7 +162,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       deferred.insert(outlet)
       modals.needsEntryReconcile = true
     }
-    for (outlet, nav) in navigation where !deferred.contains(outlet) {
+    for (outlet, nav) in navigation {
+      if deferred.contains(outlet) { continue }
       if let coordinator = nav.transitionCoordinator, isInteractiveTransition(coordinator) {
         deferred.insert(outlet)
         let desiredStack =
@@ -614,9 +615,11 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       modals.reportedBounds[item.group] = size
       if status > 0 { changedGroups.append(item.group) }
     }
-    if !changedGroups.isEmpty { take() }
-    for group in changedGroups {
-      modals.navigation[group]?.sheetPresentationController?.invalidateDetents()
+    if !changedGroups.isEmpty {
+      take()
+      for group in changedGroups {
+        modals.navigation[group]?.sheetPresentationController?.invalidateDetents()
+      }
     }
     if let failure { refuse(failure) }
   }
@@ -1030,11 +1033,12 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           let chrome =
             cover || usesOwnerViewport(self)
             ? 0 : nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom
-          let height = frame.height + chrome
+          frame.size.height = min(frame.height + chrome, max(0, bounds.maxY - frame.minY))
         #else
-          let height = frame.height + nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom
+          frame.size.height = min(
+            frame.height + nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom,
+            max(0, bounds.maxY - frame.minY))
         #endif
-        frame.size.height = min(height, max(0, bounds.maxY - frame.minY))
         frame.size.width = min(frame.width, max(0, bounds.maxX - frame.minX))
       }
       frame = searchSidebar(self, outlet, frame)
@@ -1334,12 +1338,8 @@ private func applyModalBackGuardsHook<T: UIView, G>(_: T, _: G) {}
 func deferPendingNavigationBarHidden(
   _ view: SessionView, outlet: UInt32, column: UInt32 = 0, hidden: Bool
 ) -> Bool {
-  if let nav = view.pendingPops[outlet]?.navigationController {
-    guard (view.splitColumnOwner(nav)?.column ?? 0) == column else { return false }
-  } else if column != 0 {
-    return false
-  }
-  return view.deferBarHidden(hidden, key: outlet, modal: false)
+  let owner = view.pendingPops[outlet]?.navigationController.flatMap { view.splitColumnOwner($0) }
+  return (owner?.column ?? 0) == column && view.deferBarHidden(hidden, key: outlet, modal: false)
 }
 @MainActor @inline(__always)
 func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool) -> Bool {

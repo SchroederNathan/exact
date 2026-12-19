@@ -40,7 +40,7 @@ class ExactCanvasView(
 ) : StackSurface(context) {
     private val density = resources.displayMetrics.density
     private val symbols = ExactSymbolRenderer()
-    internal fun heightSettlement(id: Int) = gestures.heightSettlement(id)
+    internal fun releaseSettlement(id: Int, wireKind: Int) = gestures.releaseSettlement(id, wireKind)
     internal fun gestureTransform(id: Int): GestureController.TransformState? = gestures.transformFor(id)
     internal fun hasActiveGestureTransforms(): Boolean = gestures.hasActiveTransforms()
     internal fun hiddenReorderRowId(): Int = gestures.hiddenReorderRowId
@@ -657,11 +657,7 @@ class ExactCanvasView(
             if (drawPbFrame == null) pageRoot() else predictiveBack?.outgoingNodeId ?: 0
         } else 0
         return isNodeOccludedByOpaqueChild(
-            scene,
-            node,
-            parentHasRadius,
-            pbOutId,
-            nativeViewsEnabled,
+            scene, node, parentHasRadius, pbOutId, nativeViewsEnabled,
         ) { id -> gestures.transformFor(id) }
     }
 
@@ -1054,11 +1050,7 @@ class ExactCanvasView(
     }
 
     private fun invokePreLayerPunch(
-        punch: NativeViewPreLayerPunch?,
-        canvas: Canvas,
-        node: SceneNode,
-        wPx: Float,
-        hPx: Float,
+        punch: NativeViewPreLayerPunch?, canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float,
     ) {
         punch?.invoke(
             canvas,
@@ -1081,8 +1073,14 @@ class ExactCanvasView(
     }
 
     override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        if (EXACT_VIDEO_CONTROLS_ENABLED && ax.isTouchExplorationActive() &&
+            event.actionMasked != MotionEvent.ACTION_HOVER_EXIT
+        ) {
+            val hit = hitTest(event.x / density, event.y / density)
+            if (hit.videoTap != null || hit.nativeViewId != 0 && scene.videoControls?.invoke(hit.nativeViewId) != null) return false
+        }
         if (ax.dispatchHoverEvent(event)) return true
-        if ((EXACT_NATIVE_VIEWS_ENABLED || VIDEO_CONTROLS_ENABLED) && ax.lastHoverWasNativePassthrough) return false
+        if (EXACT_NATIVE_VIEWS_ENABLED && ax.lastHoverWasNativePassthrough) return false
         if (super.dispatchHoverEvent(event)) return true
         if (EXACT_NATIVE_VIEWS_ENABLED && ax.isTouchExplorationActive() && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) return false
         return EXACT_NATIVE_VIEWS_ENABLED && isPointOverContractOverlay(event)
@@ -1196,7 +1194,7 @@ class ExactCanvasView(
                 val hitX = event.x / density
                 val hitY = event.y / density
                 val hits = handoffHit ?: hitTest(hitX, hitY)
-                if ((nativeViewsEnabled || VIDEO_CONTROLS_ENABLED) && handoffHit == null && hits.nativeViewId != 0) {
+                if ((nativeViewsEnabled || EXACT_VIDEO_CONTROLS_ENABLED) && handoffHit == null && hits.nativeViewId != 0) {
                     downTargetId = 0
                     downTargetGen = 0
                     activeScrollId = 0
@@ -1224,7 +1222,9 @@ class ExactCanvasView(
                     gestures.onTouchEvent(event, hits.gestureChain(), hits.scrollId)
                 }
                 val pressed = scene.nodes[downTargetId]
-                if (downTargetId != 0 && pressed != null && hits.pressableW > 0f && hits.pressableH > 0f) {
+                if (downTargetId != 0 && pressed != null && hits.pressableW > 0f && hits.pressableH > 0f &&
+                    (!EXACT_VIDEO_CONTROLS_ENABLED || hits.videoTap == null)
+                ) {
                     ripple.press(pressed, hits, primitives.contentColour(scene, pressed, ink()))
                 }
                 return true
@@ -1287,9 +1287,10 @@ class ExactCanvasView(
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                val video = if (EXACT_VIDEO_CONTROLS_ENABLED) downHit?.videoTap else null
                 if (draggingScroll) {
                     releaseScroll(owner, index)
-                } else if (ripple.live() && shouldFirePressOnUp(
+                } else if ((video != null || ripple.live()) && shouldFirePressOnUp(
                         dragging = dragging,
                         downTargetId = downTargetId,
                         downTargetGen = downTargetGen,
@@ -1299,10 +1300,15 @@ class ExactCanvasView(
                         upX = event.x,
                         upY = event.y,
                         touchSlopPx = touchSlop.toFloat(),
+                        videoTap = video,
                     )
                 ) {
-                    ripple.release()
-                    onPress(downTargetRev, downTargetId, downTargetGen)
+                    if (video != null) {
+                        video.tap()
+                    } else {
+                        ripple.release()
+                        onPress(downTargetRev, downTargetId, downTargetGen)
+                    }
                 } else {
                     cancelActivePress()
                 }

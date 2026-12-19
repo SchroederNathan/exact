@@ -105,14 +105,12 @@ where
         // before a later input can reuse an authored name.
         let session = self.session.as_ref().expect("mounted dialog target");
         let (reader, style) = (session.reader(), session.style_reader());
-        let mut by_id = std::collections::BTreeMap::new();
-        for (name, node, slot) in self.command_targets(&reader, &self.view.numbers) {
-            by_id.entry(name).or_insert((node, slot));
-        }
+        let by_id = self.command_targets();
         let resolve = |arg: &exact_plan::Value| {
-            let &(node, slot) = by_id.get(arg.as_str()?)?;
+            let target = by_id.get(arg.as_str()?)?;
+            let slot = target.slot;
             let row = || reader.get(slot).map(|row| row.mount_generation);
-            Some((node, style.list_generation(slot).or_else(row)?))
+            Some((target.node, style.list_generation(slot).or_else(row)?))
         };
         use DialogAction::{Close, Hide, Show, ShowModal};
         let parsed = commands.into_iter().filter_map(|(name, args)| {
@@ -139,26 +137,19 @@ where
     }
 
     /// Prediction and publication must resolve IDs in the same order.
-    fn dialog_targets(&self) -> std::collections::BTreeMap<String, Node> {
-        let mut targets = std::collections::BTreeMap::new();
-        if let Some(session) = self
-            .session
-            .as_ref()
-            .filter(|_| !self.view.dialogs.pending_ids.is_empty())
-        {
-            for (id, node, _) in self.command_targets(&session.reader(), &self.view.numbers) {
-                targets.insert(id, node);
-            }
+    fn dialog_targets(&self) -> std::collections::BTreeMap<String, host_commands::CommandTarget> {
+        if self.view.dialogs.pending_ids.is_empty() {
+            return Default::default();
         }
-        targets
+        self.command_targets()
     }
 
     fn named_dialogs<'a>(
         names: &'a [(DialogAction, String)],
-        targets: std::collections::BTreeMap<String, Node>,
+        targets: std::collections::BTreeMap<String, host_commands::CommandTarget>,
     ) -> impl Iterator<Item = DialogCommand> + 'a {
         names.iter().filter_map(move |&(action, ref name)| {
-            let target = *targets.get(name)?;
+            let target = targets.get(name)?.node;
             Some(DialogCommand {
                 target,
                 action,
@@ -242,6 +233,11 @@ where
         matches!(&self.view.dialogs.in_flight, Some((_, commands)) if !commands.is_empty())
     }
 
+    /// Does this revision carry commands even if a companion projects no table changes?
+    pub fn has_in_flight_commands(&self) -> bool {
+        self.window.in_flight_host_commands.is_some() || self.has_in_flight_dialog_commands()
+    }
+
     /// A close followed by a reopen can leave both the final stack and mount unchanged.
     #[cfg(all(exact_canvas_pans, exact_dialogs))]
     pub fn interrupt_dialog_pan(&mut self) {
@@ -294,7 +290,7 @@ where
     }
 
     /// A redundant show before a deferred close must not replay after the close.
-    /// Commit only the prefix whose ordering was checked, before cancel or close
+    /// Remove redundant shows from the checked batches before cancel or close
     /// handlers can append a new show. Keep unresolved names for their own revision.
     #[cfg(all(exact_canvas_pans, exact_dialogs))]
     pub fn begin_pan_request(&mut self, projected_only: bool) -> bool {
@@ -316,7 +312,7 @@ where
                 *action != DialogAction::ShowModal
                     || !targets
                         .get(name)
-                        .is_some_and(|node| d.presented.contains(node))
+                        .is_some_and(|target| d.presented.contains(&target.node))
             });
         }
         true

@@ -115,6 +115,13 @@ internal class ExactFieldHost(
             return true
         }
 
+        fun restoreSelection(anchor: Int, edge: Int) {
+            val value = text ?: ""
+            val start = clampSelectionUtf16(value, anchor)
+            val end = clampSelectionUtf16(value, edge)
+            if (selectionStart != start || selectionEnd != end) setSelection(start, end)
+        }
+
         fun postWithWindowFocus(task: Runnable) {
             if (hasWindowFocus()) post(task) else pendingWindowFocus = task
         }
@@ -1200,13 +1207,7 @@ internal class ExactFieldHost(
             try {
                 edit.inputType = inputType
                 if (savedTypeface != null) edit.typeface = savedTypeface
-                val current = edit.text?.toString() ?: ""
-                if (selStart >= 0 && selEnd >= 0) {
-                    edit.setSelection(
-                        clampSelectionUtf16(current, selStart),
-                        clampSelectionUtf16(current, selEnd),
-                    )
-                }
+                if (selStart >= 0 && selEnd >= 0) edit.restoreSelection(selStart, selEnd)
             } finally {
                 binding.suppressWatch = false
             }
@@ -1379,14 +1380,8 @@ internal class ExactFieldHost(
     }
 
     private fun applyRestoredFocus(binding: FieldBinding, selStart: Int, selEnd: Int) {
-        val edit = binding.view
-        val len = edit.text?.length ?: 0
-        val start = selStart.coerceIn(0, len)
-        val end = selEnd.coerceIn(start, len)
-        if (edit.selectionStart != start || edit.selectionEnd != end) {
-            edit.setSelection(start, end)
-        }
-        edit.requestFocus()
+        binding.view.restoreSelection(selStart, selEnd)
+        binding.view.requestFocus()
     }
 
     fun destroy() {
@@ -1465,7 +1460,7 @@ internal class ExactFieldHost(
             else -> if (darkMode) 0xFF1E293B.toInt() else 0xFFF1F5F9.toInt()
         }
 
-        internal fun clampSelectionUtf16(text: String, offset: Int): Int {
+        internal fun clampSelectionUtf16(text: CharSequence, offset: Int): Int {
             val clamped = offset.coerceIn(0, text.length)
             if (clamped > 0 && clamped < text.length &&
                 Character.isHighSurrogate(text[clamped - 1]) &&

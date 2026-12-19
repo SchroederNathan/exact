@@ -191,6 +191,11 @@ fn routed_haptic_update_selects_one_release_for_every_window() {
         &header,
         r#"#include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
+static inline bool exact_app_take_delivery_check(void *app) { return false; }
+static inline bool exact_app_delivery_checked(void *app, uint8_t status, uint64_t seq, bool staged) {
+    return status == 2 && seq == 1 && !staged;
+}
 static inline void *exact_app_create(const uint8_t *bytes, size_t count) {
     return count == 1 ? (void *)(uintptr_t)*bytes : NULL;
 }
@@ -199,6 +204,8 @@ static inline void exact_app_destroy(void *app) {}
     )
     .unwrap();
     let fixture = include_str!("../../tests/haptics/Routed.swift");
+    let mut checks = String::new();
+    crate::build::delivery::link_checks("exact_app_", &mut String::new(), &mut checks);
     for ibex_carrier in [false, true] {
         let mut links = String::new();
         SwiftHooks {
@@ -218,7 +225,7 @@ static inline void exact_app_destroy(void *app) {}
             .find(|line| line.contains("func prepareIbexCarrier("))
             .unwrap();
         let screen = format!("extension ScreenController {{\n{prepare}\n}}");
-        std::fs::write(&source, format!("{fixture}\n{hooks}\n{screen}")).unwrap();
+        std::fs::write(&source, format!("{fixture}\n{hooks}\n{checks}\n{screen}")).unwrap();
         let mut build = Command::new("xcrun");
         build.args(["swiftc", "-parse-as-library", "-warnings-as-errors"]);
         build.arg("-import-objc-header").arg(&header);

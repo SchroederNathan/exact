@@ -423,11 +423,12 @@ macro_rules! shown_entries {
                 Ok((verdict, recorded)) => {
                     // A timer can require publication even when it retired the input target.
                     *ran = recorded;
-                    match verdict {
-                        Verdict::Dropped | Verdict::WrongSession | Verdict::StaleGeneration => true,
-                        Verdict::Accepted | Verdict::Idle => session.record(Ok(())),
-                        v => session.record(Err(format!("turn {v:?}; inspect the engine record"))),
-                    }
+                    let result = match verdict {
+                        Verdict::Dropped | Verdict::WrongSession | Verdict::StaleGeneration => return true,
+                        Verdict::Accepted | Verdict::Idle => Ok(()),
+                        v => session.engine().and_then(|e| Err(e.engine.turn_error(v))),
+                    };
+                    session.record(result)
                 }
                 Err(error) => session.record(Err(error)),
             }
@@ -592,19 +593,16 @@ macro_rules! host_entries {
         }
         /// # Safety
         /// Supply the live, exclusive session for this constructor family
-        /// and a null or writable pointer for each placement output.
+        /// and a null or writable end tolerance.
         #[cfg(exact_host_appkit)]
-        #[export_name = concat!($prefix, "list_placement_v2")]
-        pub unsafe extern "C" fn list_placement(raw: *mut c_void, node: u32, shift: *mut f64, end_slack: *mut f64) -> usize {
+        #[export_name = concat!($prefix, "list_rows")]
+        pub unsafe extern "C" fn list_rows(raw: *mut c_void, node: u32, end_slack: *mut f64) -> usize {
             let s = &mut *raw.cast::<Session<$e>>();
-            let placement = s.engine().ok().and_then(|e| e.engine.list_placement(node)).unwrap_or_default();
-            if !shift.is_null() {
-                *shift = placement.shift;
-            }
+            let rows = s.engine().ok().and_then(|e| e.engine.list_rows(node)).unwrap_or_default();
             if !end_slack.is_null() {
-                *end_slack = placement.end_slack;
+                *end_slack = rows.end_slack;
             }
-            placement.count
+            rows.count
         }
         /// # Safety
         /// Session is live and exclusive.
@@ -647,10 +645,17 @@ macro_rules! host_entries {
             if n == 0 {
                 return true;
             }
-            let verdict = exact_apple_session::captured_session::ImageSizeBatch::read(
-                records, n, arena, len,
-            )
-            .and_then(|batch| batch.apply(&mut s.engine()?.engine));
+            let decoded = match exact_apple_session::decode_image_sizes(records, n, arena, len) {
+                Ok(d) => d,
+                Err(msg) => return s.record(Err(msg.into())),
+            };
+            let verdict = s.engine().map(|loaded| {
+                let v = exact_apple_session::CoreEngine::image_sizes(&mut loaded.engine, &decoded);
+                if v == Verdict::Accepted {
+                    let _ = loaded.engine.run();
+                }
+                v
+            });
             match verdict {
                 Ok(Verdict::Accepted | Verdict::Idle | Verdict::Dropped | Verdict::WrongSession | Verdict::StaleGeneration) => true,
                 Ok(v) => s.record(Err(format!("image sizes {v:?}; report the shown source"))),

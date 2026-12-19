@@ -30,7 +30,7 @@ use checks::minus;
 mod defects;
 use defects::seed;
 pub(crate) use defects::DEFECTS;
-#[path = "fuzz_tests/notes.rs"]
+#[path = "../tests/fuzz/notes.rs"]
 mod notes;
 #[path = "fuzz_tests/routes.rs"]
 mod routes;

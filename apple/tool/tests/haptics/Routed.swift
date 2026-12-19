@@ -15,6 +15,10 @@ struct UIApplication {
 
 @MainActor final class ScreenController {}
 final class SessionView: NSObject {
+  var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
+  var updates = 0
+  func take() { updates += 1 }
+  func refuse(_ message: String) { preconditionFailure(message) }
   func syncWindowAuthFence() {}
 }
 
@@ -46,6 +50,12 @@ final class DeliveryHost {
     if selected == nil { detach(from: owner) }
     return selected
   }
+
+  enum CheckStatus { case idle, checking, current, selected, failed }
+  typealias Report = @MainActor @Sendable (CheckStatus, UInt64, Bool) -> Void
+  var observer: Report?
+  func observeChecks(_ owner: AnyObject, report: @escaping Report) { observer = report }
+  func checkForUpdate() { preconditionFailure("no check requested") }
 
   func notifyFirstPixelAndScheduleHealth() { UIApplication.current.get()!.firstPixels += 1 }
 
@@ -101,8 +111,13 @@ private struct Routed {
         precondition(loadDeliveryPlan(b) == update)
         markDeliveryFirstPixel(b)
         precondition(delegate.firstPixels == (update == nil ? 0 : 1))
+        let observer = DeliveryHost.attached(to: b)?.observer
+        observer?(.current, 1, false)
+        precondition(b.updates == (update == nil ? 0 : 1))
         checkCarriers(delegate)
         closeDeliveryHost(b)
+        observer?(.current, 1, false)
+        precondition(b.updates == (update == nil ? 0 : 1), "closed window received an update")
         precondition(delegate.closes == (update == nil ? 1 : 0))
         precondition(delegate.launches == 1)
         destroySharedExactApp(delegate, &app)

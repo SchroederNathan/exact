@@ -15,6 +15,11 @@ pub(crate) const READOUT_BAR_SEEDS: &[(&str, &str, &str)] = &[
     (
         "spec: readout ? decodeChromeItemSpec(raw).2 : raw",
         "spec: raw",
+        "passive status must keep its name without a button action",
+    ),
+    (
+        "spec: readout ? decodeChromeItemSpec(raw).2 : raw",
+        "spec: readout ? decodeChromeItemSpec(raw).2 + decodeChromeItemSpec(raw).0 : raw",
         "live text update on status readout must not rebuild UIBarButtonItem",
     ),
     (

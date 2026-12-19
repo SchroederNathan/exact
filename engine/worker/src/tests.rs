@@ -14,25 +14,15 @@ pub(super) enum Seed {
     Reorder,
     Unbounded,
 }
-pub(super) fn wake_on_acceptance(seed: Seed, n: Option<&Notification>) -> bool {
-    seed == Seed::AcceptedWake
-        && matches!(
-            n,
-            Some(Notification::Verdict {
-                verdict: Verdict::Accepted,
-                ..
-            })
-        )
-}
-pub(super) fn quiet_delay(seed: Seed, n: Option<&Notification>) -> bool {
-    seed == Seed::QuietDelay
-        && matches!(
-            n,
-            Some(Notification::Verdict {
-                verdict: Verdict::Delayed,
-                ..
-            })
-        )
+pub(super) fn seed_wake(seed: Seed, note: &Notification, wake: bool) -> bool {
+    let Notification::Verdict { verdict, .. } = note else {
+        return wake;
+    };
+    match (seed, verdict) {
+        (Seed::AcceptedWake, Verdict::Accepted) => true,
+        (Seed::QuietDelay, Verdict::Delayed) => false,
+        _ => wake,
+    }
 }
 pub(super) fn after_drain<C>(s: &mut State<C>) {
     // A stale drain races a queued publication and leaves its wake marked as sent.
@@ -189,6 +179,8 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
                 geometry.0.presenter_safe.top,
                 geometry.1.content_safe.top
             )),
+            #[cfg(exact_host_appkit)]
+            WindowEvent::PlaceLists(pixel) => probe.record(format!("place {pixel}")),
             WindowEvent::Sheet(id, sample, geometry) => probe.record(format!(
                 "sheet {} {} {} {}",
                 id.node, id.generation, sample.safe_area.top, geometry.presenter_safe.top
@@ -1006,6 +998,23 @@ fn scroll_coalesce_keeps_publication_generations_apart() {
 }
 
 #[test]
+fn a_stamped_post_without_a_receiver_is_refused_and_the_worker_keeps_running() {
+    let h = harness(8, false, Seed::None);
+    let worker = h.worker.with_post_clock(|| 1.);
+    let post = worker.post(Event::Back).unwrap();
+    let resize = worker.resize(viewport(42)).unwrap();
+    barrier(&worker);
+    assert!(matches!(
+        worker.drain().notifications.as_slice(),
+        [
+            Notification::Verdict { sequence: a, verdict: Verdict::AppRefused },
+            Notification::Verdict { sequence: b, verdict: Verdict::Accepted }
+        ] if *a == post && *b == resize
+    ));
+    assert_eq!(h.log.try_iter().collect::<Vec<_>>(), ["resize 42"]);
+}
+
+#[test]
 fn scroll_coalesce_refused_time_keeps_the_last_accepted_sample() {
     let (release, wait) = channel();
     let (tx, log) = channel();
@@ -1382,3 +1391,9 @@ fn pointer_moves_replace_only_a_queued_move_for_the_same_node() {
 #[cfg(exact_host_appkit)]
 #[path = "scroll_publish_tests.rs"]
 mod scroll_publish_tests;
+
+#[path = "tests/retention.rs"]
+mod retention;
+
+#[path = "deliver_batch_tests.rs"]
+mod deliver_batch_tests;

@@ -129,7 +129,7 @@ fn direct_line_height_choices_follow_only_committed_design_edits() {
   view:
     column:
       text "Choice" testId="choice" font-size=20 line-height=(tall ? "normal" : "20px")
-      text "Other" line-height=(tall ? "24px" : "22px")
+      text "Other" testId="other" line-height=(tall ? "24px" : "22px")
 "#,
     );
     let design = |factor| {
@@ -156,7 +156,11 @@ fn direct_line_height_choices_follow_only_committed_design_edits() {
     let error = session
         .replace_design_plan(PlanRef::new(design("3")), REFUSE_SECOND, &[root])
         .unwrap_err();
-    assert!(error.starts_with("replace_design_plan refused:"), "{error}");
+    assert!(
+        error.starts_with("Invalid `line-height` binding ")
+            && error.contains(r#"on testId "other""#),
+        "{error}"
+    );
     assert_eq!(height(&session), 40.);
     toggle(&mut session);
     toggle(&mut session);

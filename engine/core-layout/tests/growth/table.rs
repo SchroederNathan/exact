@@ -140,35 +140,35 @@ impl Cell {
 /// lines: a site is where a reading of the code puts the loop that the call, the world
 /// and the frame stepped point at.
 const SITES: &str = "\
-step with a large budget | * | layout/api/src/job.rs:1176
+step with a large budget | * | layout/api/src/job.rs:1173
 commit_txn with a large budget | * | layout/api/src/incremental/rollback.rs:39
 rollback_txn with a large budget | * | layout/api/src/incremental/rollback.rs:114
 LayoutReleases::step with a large budget | * | layout/api/src/retirement.rs:75
-core driver: commit_step with a large budget | * | engine/core-layout/src/lib.rs:250
-core driver: rollback_step with a large budget | * | engine/core-layout/src/lib.rs:288
+core driver: commit_step with a large budget | * | engine/core-layout/src/lib.rs:271
+core driver: rollback_step with a large budget | * | engine/core-layout/src/lib.rs:311
 paint_order | * | layout/api/src/paint.rs:54
 sticky_constraints | * | layout/api/src/sticky.rs:104
 state_text | * | layout/api/src/incremental/state.rs:22
-intern_calc | calc | layout/api/src/incremental.rs:368
-write | queued | layout/api/src/job.rs:1042
-write | column-c | layout/api/src/fragment.rs:1001
-start | column-c | layout/api/src/fragment.rs:1001
-write | depth refusal:u | layout/api/src/style.rs:1106
+intern_calc | calc | layout/api/src/incremental.rs:380
+write | queued | layout/api/src/job.rs:1041
+write | column-c | layout/api/src/fragment.rs:1005
+start | column-c | layout/api/src/fragment.rs:1005
+write | depth refusal:u | layout/api/src/style.rs:1109
 start | refusal | layout/api/src/style/admission.rs:192
 LayoutCheckpoints::poll | refusal | layout/api/src/style/admission.rs:192
 txn_remove_begin | depth refusal:u | layout/api/src/style/undo.rs:237
-txn_remove_step | depth refusal:u | layout/api/src/incremental.rs:980
+txn_remove_step | depth refusal:u | layout/api/src/incremental.rs:992
 txn_reparent | depth refusal:u | layout/api/src/style/undo.rs:577
 txn_remove_begin | * | layout/api/src/style/order.rs:90
 txn_reparent | * | layout/api/src/style/order.rs:90
-rollback_txn | grid-t | layout/api/src/style.rs:597
-rollback_txn | depth refusal:u | layout/api/src/style.rs:1136
+rollback_txn | grid-t | layout/api/src/style.rs:600
+rollback_txn | depth refusal:u | layout/api/src/style.rs:1139
 rollback_txn | * | layout/api/src/style/order.rs:90
 commit_txn | grid-t | layout/api/src/incremental.rs:64
-txn_set_style | grid-t | layout/api/src/style.rs:597
-txn_set_shared_style | grid-t | layout/api/src/style.rs:597
+txn_set_style | grid-t | layout/api/src/style.rs:600
+txn_set_shared_style | grid-t | layout/api/src/style.rs:600
 txn_set_text | held sparse | layout/api/src/pages.rs:486
-txn_set_text | * | layout/api/src/incremental.rs:831
+txn_set_text | * | layout/api/src/incremental.rs:843
 txn_set_style | held sparse | layout/api/src/pages.rs:486
 txn_set_shared_style | held sparse | layout/api/src/pages.rs:486
 txn_set_leaf | held sparse | layout/api/src/pages.rs:486
@@ -186,32 +186,32 @@ LayoutCheckpoints::poll | chars:directional | text/engine/src/items.rs:195
 step | column-p | layout/columns/src/lib.rs:1055
 LayoutCheckpoints::poll | column-p | layout/columns/src/lib.rs:1055
 drain_releases | column-p | layout/columns/src/lib.rs:1148
-step | column-c | layout/api/src/fragment.rs:939
+step | column-c | layout/api/src/fragment.rs:943
 LayoutReleases::step | column | layout/api/src/retirement.rs:88
-step | chars:collapsed | text/engine/src/whitespace.rs:196
-LayoutCheckpoints::poll | chars:collapsed | text/engine/src/whitespace.rs:196
-step | chars:only | layout/api/src/style.rs:871
-LayoutCheckpoints::poll | chars:only | layout/api/src/style.rs:871
+step | chars:collapsed | text/engine/src/whitespace.rs:204
+LayoutCheckpoints::poll | chars:collapsed | text/engine/src/whitespace.rs:204
+step | chars:only | layout/api/src/style.rs:874
+LayoutCheckpoints::poll | chars:only | layout/api/src/style.rs:874
 step after a failed reply | * | layout/block/src/shaper.rs:135
 drain_releases | chars shaping fonts | layout/api/src/job.rs:488
 step | chars:long chars:closing shaping | layout/api/src/job.rs:488
 LayoutReleases::step | fonts | layout/api/src/job.rs:488
-step | fallback | layout/block/src/shaper.rs:483
-LayoutCheckpoints::poll | fallback | layout/block/src/shaper.rs:483
+step | fallback | layout/block/src/shaper.rs:513
+LayoutCheckpoints::poll | fallback | layout/block/src/shaper.rs:513
 step | floats | layout/block/src/lib.rs:663
-core driver: unmount | children:of | engine/core-layout/src/unmount.rs:65
-core driver: unmount | depth | layout/api/src/incremental.rs:980
-core driver: unmount | roots | engine/core-layout/src/unmount.rs:52
+core driver: unmount | children:of | engine/core-layout/src/unmount.rs:70
+core driver: unmount | depth | layout/api/src/incremental.rs:992
+core driver: unmount | roots | engine/core-layout/src/unmount.rs:53
 core driver: unmount | * | layout/api/src/style/order.rs:90
 core driver: place_before | * | layout/api/src/style/order.rs:90
-core driver: set_text | held | engine/core-layout/src/lib.rs:639
-core driver: set_text | chars lines | engine/core-layout/src/lib.rs:1075
-core driver: set_kind | * | engine/core-layout/src/lib.rs:1110
-core driver: mount | chars lines | engine/core-layout/src/lib.rs:830
+core driver: set_text | held | engine/core-layout/src/lib.rs:672
+core driver: set_text | chars lines | engine/core-layout/src/lib.rs:1177
+core driver: set_kind | * | engine/core-layout/src/lib.rs:1212
+core driver: mount | chars lines | engine/core-layout/src/lib.rs:931
 core driver: drop of a flush | held | engine/core-layout/src/flush.rs:168
 core driver: poll of a flush | chars lines shaping | engine/core/src/layout_seam.rs:234
 core driver: mount | depth | layout/api/src/incremental/children.rs:592
-core driver: mount | * | engine/core-layout/src/lib.rs:897
+core driver: mount | * | engine/core-layout/src/lib.rs:999
 ";
 
 /// The lines of `SITES`: a call's name, the worlds and the site.
@@ -603,7 +603,7 @@ fn every_site_names_a_call() {
     assert_eq!(site(Call::Cancel, "depth"), "-");
     // A world is named by its whole prefix: the paragraph of one script is not the one
     // of only white space.
-    let blank = "layout/api/src/style.rs:871";
+    let blank = "layout/api/src/style.rs:874";
     assert_eq!(site(Call::Step, "chars:only-whitespace"), blank);
     assert_eq!(site(Call::RevalidatePoll, "chars:only-whitespace"), blank);
     // A paragraph of one script holds no bracket, and no cell of it is the itemizer's
@@ -618,7 +618,7 @@ fn every_site_names_a_call() {
     // a poll that takes one charge whatever it is offered, the call that ends a
     // revalidation and a release after a cancellation at its peak are at the sites of
     // the calls they are.
-    let whole = "layout/api/src/job.rs:1176";
+    let whole = "layout/api/src/job.rs:1173";
     assert_eq!(site(Call::StepWhole, "children:first"), whole);
     assert_eq!(site(Call::RevalidatePollWhole, deep), refusal);
     assert_eq!(site(Call::RevalidateLast, deep), refusal);
@@ -973,7 +973,7 @@ fn a_site_is_inside_by_a_call_offered_one_unit_and_by_no_other() {
 site\tbeyond\tlayout/block/src/lib.rs:663\t5000000\tstep\tfloats\tunits
 site\tinside\tlayout/api/src/pages.rs:486\t5000\tLayoutCheckpoints::poll\tsparse-keys\tunits
 site\toffered\t-\t1000\tFragmentArena::poll_lines with a large budget\tfonts\tunits
-site\toffered\tlayout/api/src/job.rs:1176\t1000\tstep with a large budget\tchildren:first\tunits
+site\toffered\tlayout/api/src/job.rs:1173\t1000\tstep with a large budget\tchildren:first\tunits
 sites\tproduct\t1\t0\t0\t0\t1\t2
 ";
     assert_eq!(text, expected);
@@ -984,7 +984,7 @@ sites\tproduct\t1\t0\t0\t0\t1\t2
         differences(&changed, &text)
     };
     // A large-budget crossing counted as a site.
-    let job = "layout/api/src/job.rs:1176";
+    let job = "layout/api/src/job.rs:1173";
     assert_eq!(
         seeded(&format!("offered\t{job}"), &format!("inside\t{job}")),
         [format!("site {job}: inside, recorded offered")]

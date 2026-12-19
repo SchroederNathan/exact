@@ -41,75 +41,6 @@ pub unsafe fn read<'a>(bytes: *const u8, len: usize) -> Result<&'a str, String> 
     super::read(bytes, len)
 }
 
-/// The session checks that the host provided the buffers before borrowing its engine.
-/// Source decoding remains deferred until the engine is available.
-#[cfg(exact_canvas_images)]
-pub struct ImageSizeBatch<'a> {
-    records: &'a [exact_scene::NaturalImageSize],
-    arena: &'a [u8],
-}
-
-#[cfg(exact_canvas_images)]
-impl<'a> ImageSizeBatch<'a> {
-    /// # Safety
-    /// Non-null records and arena are aligned and readable for their lengths throughout `'a`.
-    pub unsafe fn read(
-        records: *const exact_scene::NaturalImageSize,
-        count: usize,
-        arena: *const u8,
-        len: usize,
-    ) -> Result<Self, String> {
-        if records.is_null() || (arena.is_null() && len != 0) {
-            return Err(
-                "image size records and source arena must be present; report the shown source"
-                    .into(),
-            );
-        }
-        Ok(Self {
-            records: std::slice::from_raw_parts(records, count),
-            arena: if len == 0 {
-                &[]
-            } else {
-                std::slice::from_raw_parts(arena, len)
-            },
-        })
-    }
-
-    pub fn decode(self) -> Result<Vec<crate::ImageSize>, String> {
-        let mut decoded = Vec::with_capacity(self.records.len());
-        for r in self.records {
-            let source = self
-                .arena
-                .get(r.source_offset as usize..)
-                .and_then(|b| b.get(..r.source_count as usize))
-                .and_then(|b| core::str::from_utf8(b).ok())
-                .ok_or("image size source is outside its UTF-8 arena; report the shown source")?;
-            decoded.push(crate::ImageSize {
-                session: r.session,
-                revision: r.revision,
-                node: r.node,
-                generation: r.generation,
-                width: r.width,
-                height: r.height,
-                source: source.into(),
-            });
-        }
-        Ok(decoded)
-    }
-
-    pub fn apply(
-        self,
-        engine: &mut crate::CoreEngine,
-    ) -> Result<exact_engine_api::Verdict, String> {
-        use exact_engine_api::{Engine, Verdict};
-        let verdict = engine.image_sizes(&self.decode()?);
-        if verdict == Verdict::Accepted {
-            let _ = engine.run();
-        }
-        Ok(verdict)
-    }
-}
-
 #[doc(hidden)]
 #[macro_export]
 macro_rules! core_entries {
@@ -164,6 +95,28 @@ macro_rules! core_entries {
         ) -> bool {
             $crate::exact_session_orientationlock(raw, sample, out)
         }
+        /// # Safety
+        /// The session is live and exclusive.
+        #[cfg(not(exact_apple_canvas))]
+        #[export_name = concat!($prefix, "take_delivery_check")]
+        pub unsafe extern "C" fn exact_session_take_delivery_check(
+            raw: *mut $crate::Session,
+        ) -> bool {
+            $crate::exact_session_take_delivery_check(raw)
+        }
+        /// # Safety
+        /// The session is live and exclusive.
+        #[cfg(not(exact_apple_canvas))]
+        #[export_name = concat!($prefix, "delivery_checked")]
+        pub unsafe extern "C" fn exact_session_delivery_checked(
+            raw: *mut $crate::Session,
+            status: u8,
+            seq: u64,
+            staged: bool,
+        ) -> bool {
+            $crate::exact_session_delivery_checked(raw, status, seq, staged)
+        }
+
         // Canvas drains haptics from its drawing session through the unprefixed entry.
         #[cfg(not(exact_apple_canvas))]
         #[export_name = concat!($prefix, "take_haptics")]

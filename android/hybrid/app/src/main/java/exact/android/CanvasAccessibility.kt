@@ -19,6 +19,8 @@ import exact.android.ExactCanvasView.Companion.SCROLL_AXIS_X
 import exact.android.ExactCanvasView.Companion.SCROLL_AXIS_Y
 import kotlin.math.roundToInt
 
+internal interface VideoControlsOverlay
+
 /**
  * The canvas's virtual accessibility tree: one node per element on screen now, outside every
  * inert route and every later opaque sibling, at the bounds the canvas draws it (a clip, a
@@ -778,8 +780,9 @@ internal class CanvasAccessibility(
 
         // An editable node's element is its native EditText, never a second virtual one.
         // Likewise a mounted native view exposes its real Android View hierarchy.
-        if (VIDEO_CONTROLS_ENABLED && node.kind == KIND_VIDEO && scene.videoHost?.hasControls(node.id) == true) return
-        val expose = !node.inert && vr > vl && vb > vt && isExposableNode(node) && !scene.coveredByLaterSibling(
+        val controls = EXACT_VIDEO_CONTROLS_ENABLED && node.kind == KIND_VIDEO &&
+            scene.videoControls?.invoke(node.id)?.accessibilityView != null
+        val expose = !node.inert && vr > vl && vb > vt && (controls || isExposableNode(node)) && !scene.coveredByLaterSibling(
             node.id,
             vl / density,
             vt / density,
@@ -837,11 +840,6 @@ internal class CanvasAccessibility(
 
     private fun rawVirtualViewAt(xPx: Float, yPx: Float, includeSentinels: Boolean): Int {
         refresh()
-        if (VIDEO_CONTROLS_ENABLED && includeSentinels) {
-            val hit = hitTestScene(scene, view.renderRootOverride, gestures::transformFor, xPx / density, yPx / density,
-                hiddenReorderRowId = gestures.hiddenReorderRowId)
-            if (scene.videoHost?.hasControls(hit.nativeViewId) == true) return NATIVE_VIEW_PASSTHROUGH_SENTINEL
-        }
         return hitVirtualAt(
             scene = scene,
             xDp = xPx / density,
@@ -882,8 +880,8 @@ internal class CanvasAccessibility(
         }
         return when (event.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
-                val raw = rawVirtualViewAt(event.x, event.y, includeSentinels = EXACT_NATIVE_VIEWS_ENABLED || VIDEO_CONTROLS_ENABLED)
-                lastHoverWasNativePassthrough = (EXACT_NATIVE_VIEWS_ENABLED || VIDEO_CONTROLS_ENABLED) && raw == NATIVE_VIEW_PASSTHROUGH_SENTINEL
+                val raw = rawVirtualViewAt(event.x, event.y, includeSentinels = EXACT_NATIVE_VIEWS_ENABLED)
+                lastHoverWasNativePassthrough = EXACT_NATIVE_VIEWS_ENABLED && raw == NATIVE_VIEW_PASSTHROUGH_SENTINEL
                 val target = if (raw != HOST_VIEW_ID && absRects.containsKey(raw)) raw else HOST_VIEW_ID
                 updateHoveredVirtualView(target)
                 target != HOST_VIEW_ID || (EXACT_NATIVE_VIEWS_ENABLED && raw == OPAQUE_BARRIER_SENTINEL)
@@ -1035,6 +1033,9 @@ internal class CanvasAccessibility(
         }
         if (CANVAS_REFRESH && node.isScrollable) view.describeRefresh(node, info)
         if (node.isReorderHandle && !node.reorderHandleDisabled) addReorderActions(info, node)
+        if (EXACT_VIDEO_CONTROLS_ENABLED && node.kind == KIND_VIDEO) {
+            scene.videoControls?.invoke(node.id)?.accessibilityView?.let { info.addChild(it) }
+        }
         for (cid in childIds[virtualViewId].orEmpty()) info.addChild(view, cid)
         return info
     }

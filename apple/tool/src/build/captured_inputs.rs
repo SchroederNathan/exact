@@ -15,6 +15,7 @@ pub struct LinkSelection {
     pub companion: bool,
     pub accessible: bool,
     pub navigation: bool,
+    pub dialog_sheet: bool,
     pub core_in_app: bool,
     pub styled: bool,
     pub worker: bool,
@@ -58,14 +59,6 @@ impl CapturedInputs {
         (clock || shown || scroll || companion).then_some(Self { clock, shown })
     }
 
-    pub(super) fn session_prefix(self, companion: bool) -> &'static str {
-        if companion {
-            self.image_prefix()
-        } else {
-            self.prefix()
-        }
-    }
-
     pub fn emit_worlds(self, header: &mut String, swift: &mut String) {
         let prefix = self.prefix();
         *header += &format!(
@@ -103,6 +96,7 @@ impl CapturedInputs {
             companion,
             accessible,
             navigation,
+            dialog_sheet,
             core_in_app,
             styled,
             worker,
@@ -114,7 +108,7 @@ impl CapturedInputs {
             self.prefix()
         };
         let publisher = if companion && !worker {
-            self.image_prefix()
+            Self::publisher(true)
         } else {
             session
         };
@@ -149,21 +143,38 @@ impl CapturedInputs {
                 ("set_dual_screen", "void", "void *, bool"),
                 ("set_fold_geometry", "void", "void *, bool, uint32_t, uint32_t"),
                 ("attach_inspector", "int32_t", "void *, uint64_t, ExactContentOwnerId, bool"),
-                ("update_owner", "int32_t", "void *, ExactContentOwnerId, const ExactOwnerSample *"),
                 (
                     "update_owner_with_keyboard",
                     "int32_t",
                     "void *, ExactContentOwnerId, const ExactOwnerSample *, float",
                 ),
-                (
-                    "update_controller",
-                    "int32_t",
-                    "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *",
-                ),
                 ("set_modal_bounds", "int32_t", "void *, uint32_t, float, float"),
+                ("target_id", "const uint8_t *", "void *, size_t *"),
+                ("sync_auth_fence", "bool", "void *"),
+                (
+                    "take_window_intent",
+                    "uint32_t",
+                    "void *, const uint8_t **, size_t *, const uint8_t **, size_t *, bool *, uint64_t *",
+                ),
+                ("export_nav", "const uint8_t *", "void *, size_t *"),
+                ("restore_nav", "bool", "void *, const uint8_t *, size_t"),
             ] {
                 emit(session, name, result, args);
             }
+        }
+        if navigation || dialog_sheet {
+            emit(
+                session,
+                "update_owner",
+                "int32_t",
+                "void *, ExactContentOwnerId, const ExactOwnerSample *",
+            );
+            emit(
+                session,
+                "update_controller",
+                "int32_t",
+                "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *",
+            );
             if native {
                 emit(
                     session,
@@ -177,19 +188,6 @@ impl CapturedInputs {
                     "int32_t",
                     "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *",
                 );
-            }
-            for (name, result, args) in [
-                ("target_id", "const uint8_t *", "void *, size_t *"),
-                ("sync_auth_fence", "bool", "void *"),
-                (
-                    "take_window_intent",
-                    "uint32_t",
-                    "void *, const uint8_t **, size_t *, const uint8_t **, size_t *, bool *, uint64_t *",
-                ),
-                ("export_nav", "const uint8_t *", "void *, size_t *"),
-                ("restore_nav", "bool", "void *, const uint8_t *, size_t"),
-            ] {
-                emit(session, name, result, args);
             }
         }
         if core_in_app && !styled {
@@ -359,7 +357,7 @@ impl CapturedInputs {
             *swift += "@inline(__always) func exact_session_take_menu_delivery(_: UnsafeMutableRawPointer, _: UInt64) -> Bool { false }\n";
         }
         if companion {
-            let prefix = self.image_prefix();
+            let prefix = Self::publisher(true);
             if reports {
                 *header += &format!(
                     "bool {prefix}scrolled(void *, uint64_t, const ExactSceneTarget *, double, double, bool);\n"
@@ -397,11 +395,7 @@ impl DialogEntries {
         let commands = resident || exact_core_plan::dialog_commands_required(plan);
         let guards = resident || exact_core_plan::back_guards_required(plan);
         (commands || guards).then_some(Self {
-            prefix: if companion {
-                "exact_images_clock_shown_"
-            } else {
-                "exact_clock_shown_"
-            },
+            prefix: CapturedInputs::publisher(companion),
             commands,
             guards,
             resident,
@@ -552,17 +546,30 @@ pub(super) fn add_event_sources(
 }
 
 impl super::swift_hooks::SwiftHooks {
-    pub(crate) fn select_header_search(&mut self, search: bool, sources: &mut Vec<PathBuf>) {
-        if self.owner.inspector && self.window_host {
-            sources.push(crate::root().join("apple/swift/Inspector.swift"));
-        }
+    pub(crate) fn select_editors(
+        &mut self,
+        header: bool,
+        keyboard: bool,
+        sources: &mut Vec<PathBuf>,
+    ) {
         self.header_search =
-            search && self.field && self.window_host && !self.worker_engine && !self.canvas;
-        if self.header_search {
-            sources.push(crate::root().join("apple/swift/HeaderSearch.swift"));
-            sources.push(crate::root().join("apple/swift/SearchFont.swift"));
-            if self.owner.search_detail {
-                sources.push(crate::root().join("apple/swift/SearchResults.swift"));
+            header && self.field && self.window_host && !self.worker_engine && !self.canvas;
+        let detail = self.header_search && self.owner.search_detail;
+        let search_insets = self.search_field && self.padded_fields;
+        for (selected, name) in [
+            (self.owner.inspector && self.window_host, "Inspector"),
+            (self.header_search, "HeaderSearch"),
+            (self.header_search, "SearchFont"),
+            (detail, "SearchResults"),
+            (keyboard, "KeyboardHost"),
+            (self.textarea, "TextArea"),
+            (self.growing_textarea, "GrowingTextArea"),
+            (self.padded_fields, "InsetTextField"),
+            (self.search_field, "SearchField"),
+            (search_insets, "InsetSearchTextField"),
+        ] {
+            if selected {
+                sources.push(crate::root().join(format!("apple/swift/{name}.swift")));
             }
         }
     }
@@ -577,23 +584,6 @@ pub(super) fn no_header_search(swift: &mut String) {
              @MainActor @inline(__always) func searchKeyboardDefaults(_ field: UITextField, _ keyboard: inout UIKeyboardType, _ correction: inout UITextAutocorrectionType) {}\n\
              @MainActor @inline(__always) func searchFieldOwner(_ field: UITextField) -> SessionView? { nil }\n"
         );
-}
-
-pub(super) fn add_editor_sources(
-    sources: &mut Vec<PathBuf>,
-    keyboard: bool,
-    insets: bool,
-    textarea: bool,
-) {
-    for (selected, name) in [
-        (keyboard, "KeyboardHost"),
-        (insets, "InsetTextField"),
-        (textarea, "TextArea"),
-    ] {
-        if selected {
-            sources.push(crate::root().join(format!("apple/swift/{name}.swift")));
-        }
-    }
 }
 
 pub(super) fn emit_field_entries(
@@ -632,9 +622,9 @@ pub(super) fn emit_field_entries(
             sources.push(root.join("apple/swift/FieldAutofocus.swift"));
         }
         if commands {
-            super::sharing::emit_drain(Some(inputs), sources, header, swift);
+            super::sharing::emit_drain(Some(inputs), companion, sources, header, swift);
         }
-        inputs.session_prefix(companion)
+        CapturedInputs::publisher(companion)
     };
     *header += &format!("bool {prefix}field_edit_queued(void *, uint32_t, uint32_t);\n");
     if image_queue_probe {

@@ -232,14 +232,13 @@ extension SessionView: UITextFieldDelegate {
     func textInputIsChangeOnly(_ flags: UInt32) -> Bool {
       flags & SceneFlag.fieldPolicy != 0 && flags & SceneFlag.fieldInput == 0
     }
-    func permitsFieldEdit(_ field: UITextField, continuingComposition: Bool = false) -> Bool {
-      textInputPermitsEdit(
-        field, continuingComposition: continuingComposition, requireEditable: false)
+    func textFieldShouldClear(_ field: UITextField) -> Bool {
+      textInputPermitsEdit(field)
     }
     func textField(
       _ field: UITextField, shouldChangeCharactersIn _: NSRange, replacementString _: String
     ) -> Bool {
-      permitsFieldEdit(field, continuingComposition: true)
+      textInputPermitsEdit(field, continuingComposition: true)
     }
   #endif
   func resetRecycledInput(_ id: UInt32, _ view: UIView) {
@@ -294,13 +293,11 @@ extension SessionView: UITextFieldDelegate {
     if let field = input as? UITextField { clearUnpostedFieldCapture(field) }
     clearTextInputPrivateCapture(id)
   }
-  func textInputPermitsEdit(
-    _ input: TextInputView, continuingComposition: Bool = false, requireEditable: Bool = true
-  ) -> Bool {
+  func textInputPermitsEdit(_ input: TextInputView, continuingComposition: Bool = false) -> Bool {
     let id = UInt32(clamping: input.tag)
     guard views[id] === input, let snapshot, let node = snapshot.node(id),
       !snapshot.fieldInert(id), node.flags & SceneFlag.disabled == 0,
-      !requireEditable || node.flags & SceneFlag.editable != 0
+      node.flags & SceneFlag.editable != 0
     else { return false }
     return (continuingComposition && input.markedTextRange != nil)
       || permitsEdit(node.flags)
@@ -407,7 +404,7 @@ extension SessionView: UITextFieldDelegate {
     let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
     let color = ink.map { packedControlColour($0.light, $0.dark) } ?? .label
     let alignment = textInputAlignmentFor(id)
-    if let field, preserveSearchFont(field, snapshot, id) {
+    if let field, nativeSearchField(field), preserveSearchFont(field, snapshot, id) {
       field.textColor = color
       if let alignment { field.textAlignment = alignment }
     } else {

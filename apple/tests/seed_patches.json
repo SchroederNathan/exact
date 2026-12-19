@@ -1197,7 +1197,7 @@
       ],
       "infrastructure": false,
       "find": "  private func focusSheet(_ phase: String, _ target: UIView?) {\n    UIAccessibility.post(notification: .screenChanged, argument: target)\n",
-      "replace": "  private func focusSheet(_ phase: String, _ target: UIView?) {\n    guard host?.seeded(\"skips-native-sheet-focus\") != true else { return }\n    UIAccessibility.post(notification: .screenChanged, argument: target)\n"
+      "replace": "  private func focusSheet(_ phase: String, _ target: UIView?) {\n    if phase == \"close\", host?.seeded(\"skips-native-sheet-focus\") == true {\n      auditDialogFocus(\"close-skipped\", target?.accessibilityLabel.map { [$0] } ?? [])\n      return\n    }\n    UIAccessibility.post(notification: .screenChanged, argument: target)\n"
     },
     {
       "file": "Dialogs.swift",
@@ -2180,8 +2180,17 @@
         "css-snap"
       ],
       "infrastructure": false,
-      "find": "    target.pointee = s.snapAreas.target(id, port, target.pointee, range: range, visible: visible)\n",
-      "replace": "    if seeded(\"css-snap\") {\n      target.pointee.x += 17\n    } else {\n      target.pointee = s.snapAreas.target(id, port, target.pointee, range: range, visible: visible)\n    }\n"
+      "find": "      guard !scroll.isPagingEnabled else { return }\n",
+      "replace": "      guard !scroll.isPagingEnabled || seeded(\"css-snap\") else { return }\n"
+    },
+    {
+      "file": "Snap.swift",
+      "seeds": [
+        "css-snap"
+      ],
+      "infrastructure": false,
+      "find": "    target.pointee = s.snapAreas.target(\n      id, port, target.pointee, range: range, visible: visible, dragOrigin: view?.snapDragOrigin)\n",
+      "replace": "    target.pointee = s.snapAreas.target(\n      id, port, target.pointee, range: range, visible: visible, dragOrigin: view?.snapDragOrigin)\n    if view?.snapDragOrigin == nil, seeded(\"css-snap\") { target.pointee.x += 17 }\n"
     },
     {
       "file": "Style.swift",

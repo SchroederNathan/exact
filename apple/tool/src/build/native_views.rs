@@ -40,19 +40,6 @@ pub const NATIVE_VIEW_HOOKS: &str = "\
 @MainActor @inline(__always) func resetRecycledNativeView(_: SessionView, _ child: UIView) { (child as? SceneNativeViewContainer)?.resetRecycledNativeView() }\n\
 @MainActor @inline(__always) func syncNativeAccessoryMaskHook(_: SessionView, _ view: UIView, _ adopted: Bool) -> Bool { guard let box = view as? SceneNativeViewContainer else { return false }; box.setAccessoryAdopted(adopted); return true }\n";
 
-/// Exercise the production graph for a simulator slice.
-#[cfg(test)]
-fn link_frameworks(
-    app_dir: &Path,
-    sdk: &str,
-    bundle: &Path,
-    args: &mut Vec<String>,
-) -> Result<(), String> {
-    let mut graph = sdk::Graph::default();
-    graph.frameworks(&app_dir.join("modules/apple"), sdk)?;
-    graph.link(bundle, "arm64-apple-ios17.0-simulator", args)
-}
-
 /// Return sorted canonical paths to `modules/apple/*.swift` confined inside `app_dir/modules/apple`.
 pub fn discover_swift_sources(app_dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mod_dir = app_dir.join("modules/apple");
@@ -158,5 +145,4 @@ pub(crate) fn select(
 }
 
 #[cfg(test)]
-#[path = "../../tests/native_views/frameworks.rs"]
 mod framework_tests;

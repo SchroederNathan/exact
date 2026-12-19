@@ -661,7 +661,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         let baked = styles.and_then(|s| s.values());
         let columns = links.selected_columns::<SELECT>();
-        let publish_row = crate::field::repeated::<SELECT>(p, columns, styles, links.theme, None);
+        let refused = crate::field::RefusedStyle::default();
+        let publish_row =
+            crate::field::repeated::<SELECT>(p, columns, styles, links.theme, None, &refused);
         let mounted = &mut self.mounted;
         let mut journal = Vec::new();
         self.core
@@ -671,7 +673,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         for (slot, id) in &mounted_slots {
                             turn.set_body_paint(
                                 *slot,
-                                next_paint.is_some_and(|p| p.reads_body(id.0)),
+                                next_paint.is_some_and(|paint| paint.reads_body(p, id.0)),
                             )?;
                         }
                     }
@@ -685,7 +687,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         publish_row(field, turn, slot, value.as_ref())?;
                     }
                     for (slot, field, val, binding) in dynamic {
-                        match prepared.get(&(slot, binding)) {
+                        let result = match prepared.get(&(slot, binding)) {
                             Some(forms) => forms.publish(
                                 p,
                                 next_paint,
@@ -695,7 +697,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                 val.as_ref().ok_or(CoreFault::TypeMismatch)?,
                                 &mut journal,
                                 slot.slot + 1,
-                            )?,
+                            ),
                             None => crate::field::publish::<SELECT>(
                                 p,
                                 columns,
@@ -705,16 +707,25 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                 slot,
                                 val.as_ref(),
                                 None,
-                            )?,
+                            ),
+                        };
+                        if result == Err(CoreFault::MalformedStyle) {
+                            refused.set(Some(binding));
                         }
+                        result?;
                     }
                     Ok(())
                 })
             })
-            .map_err(|verdict| format!("replace_design_plan refused: {verdict:?}"))?;
+            .map_err(|verdict| {
+                refused.get().map_or_else(
+                    || format!("replace_design_plan refused: {verdict:?}"),
+                    |binding| crate::style_refusal(p, binding.0),
+                )
+            })?;
         self.journal.append(&mut journal);
         if let Some((paint, link)) = paint_link {
-            link(paint, &mut self.core, &order);
+            link(paint, p, &mut self.core, &order);
         } else if next_styles.is_some() {
             self.core.clear_body_paint();
         }

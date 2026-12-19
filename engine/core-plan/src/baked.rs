@@ -9,7 +9,7 @@ use exact_core::style_ir::{
     literal::{Baked, Literal},
     StylePropId, StyleValue,
 };
-use exact_plan::{BindingKind, BindingsRow, Plan, Value};
+use exact_plan::{BindingKind, BindingsId, BindingsRow, Plan, Value};
 
 impl Links {
     pub(crate) fn sheet_headers(
@@ -33,7 +33,8 @@ pub(crate) struct Mounted {
     pub(crate) dynamic: Option<(
         &'static crate::StyleUnit,
         Option<crate::StyleColumn>,
-        BTreeMap<(u32, StylePropId, bool), BindingsRow>,
+        Option<exact_core::keyed::schedule::Interval<exact_plan::NodesId>>,
+        bool,
     )>,
 }
 pub(crate) trait Operands {
@@ -64,6 +65,26 @@ impl Operands for Mounted {
         .then_some(self)
     }
 }
+
+// The last binding wins. A literal removes an earlier dynamic entry.
+pub(crate) fn style_binding(
+    plan: &Plan,
+    range: exact_plan::BindingsRange,
+    prop: StylePropId,
+    written: bool,
+) -> Option<(BindingsId, BindingsRow)> {
+    (range.start..range.start + range.len)
+        .rev()
+        .map(BindingsId)
+        .find_map(|id| {
+            let b = plan.binding(id);
+            (b.kind == BindingKind::Style
+                && b.written == written
+                && crate::rule_of(&b, None).and_then(|r| r.style()) == Some(prop))
+            .then_some((id, b))
+        })
+}
+
 impl Mounted {
     fn dynamic_decl(
         &self,
@@ -72,14 +93,25 @@ impl Mounted {
         written: bool,
         value: Literal<'_>,
     ) -> Option<Declaration> {
-        let (unit, column, bindings) = self.dynamic.as_ref()?;
-        let binding = bindings.get(&(node?, prop, written))?;
+        let &(unit, column, span, check_product) = self.dynamic.as_ref()?;
+        let row = self.plan.nodes.get(node? as usize)?;
+        if !crate::computed::open_style_supported(prop)
+            || !crate::regions::in_forest(&self.plan, span, row)
+        {
+            return None;
+        }
+        let (_, binding) = style_binding(&self.plan, row.bindings, prop, written)?;
+        if crate::code::Scan::scalar(&self.plan.code_at(binding.expr)).is_some()
+            || (check_product && unit.prepare(&self.plan, &binding, false, column).is_none())
+        {
+            return None;
+        }
         let value = match value {
             Literal::Number(n) => Value::Number(n),
             Literal::Str(s) => Value::str(s),
             Literal::Bool(b) => Value::Bool(b),
         };
-        match unit.reader(*column)(&self.plan, binding, &value)? {
+        match unit.reader(column)(&self.plan, &binding, &value)? {
             Declaration::Set(v)
                 if prop == StylePropId::LINE_HEIGHT
                     && unit.missing_environment(prop, v).is_some() =>
@@ -141,39 +173,13 @@ pub(crate) fn mount_operands(
     let paint = unit
         .paint
         .and_then(|paint| (paint.prepare)(p, unit.parse, unit.metric, links.style_column));
-    let (mut values, mut dynamic) = (None, None);
-    if stateful {
-        values = unit.baked.and_then(|prepare| prepare(p, links));
-        let mut map = BTreeMap::new();
-        let span = links.regions.and_then(|r| (r.interval)(p));
-        for (index, node) in p.nodes.iter().enumerate() {
-            if !crate::regions::in_forest(p, span, node) {
-                continue;
-            }
-            for b in node
-                .bindings
-                .iter()
-                .map(|id| p.binding(id))
-                .filter(|b| b.kind == BindingKind::Style)
-            {
-                let Some(prop) = crate::rule_of(&b, None).and_then(|r| r.style()) else {
-                    continue;
-                };
-                // The last binding wins. A literal removes the earlier dynamic entry.
-                let slot = (index as u32, prop, b.written);
-                if crate::computed::open_style_supported(prop)
-                    && crate::code::Scan::scalar(&p.code_at(b.expr)).is_none()
-                    && (links.product.is_none()
-                        || unit.prepare(p, &b, false, links.style_column).is_some())
-                {
-                    map.insert(slot, b);
-                } else {
-                    map.remove(&slot);
-                }
-            }
-        }
-        dynamic = (!map.is_empty()).then_some((unit, links.style_column, map));
-    }
+    let values = stateful
+        .then(|| unit.baked.and_then(|prepare| prepare(p, links)))
+        .flatten();
+    let dynamic = stateful
+        .then(|| links.regions.and_then(|r| (r.interval)(p)))
+        .filter(|span| !p.arms.is_empty() || span.is_some())
+        .map(|span| (unit, links.style_column, span, links.product.is_some()));
     let sheet_headers = links.sheet_headers(p, links.admission_host());
     (paint.is_some() || values.is_some() || dynamic.is_some() || sheet_headers.is_some()).then(
         || {

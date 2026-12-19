@@ -2,8 +2,6 @@
 //! `clamp()`, `env()`). Unlinked products (such as `#![no_std]` `hello`) carry
 //! `math: None` and link zero bytes of comparison-tree evaluation.
 use super::*;
-#[cfg(test)]
-mod tests;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
@@ -32,7 +30,8 @@ pub struct MathEnv<'a> {
     local: [i32; 5],
     regional: Option<&'a [[i32; 4]; 5]>,
     extension: [i32; 4],
-    container: [Option<i32>; 2],
+    pane: Option<&'a observations::PaneQuery>,
+    rtl: bool,
     read: Option<&'a Cell<InsetReads>>,
 }
 
@@ -46,7 +45,8 @@ impl<'a> From<&'a LayoutEnv> for MathEnv<'a> {
             local: [0; 5],
             regional: None,
             extension: [0; 4],
-            container: [None; 2],
+            pane: None,
+            rtl: false,
             read: None,
         }
     }
@@ -72,65 +72,65 @@ struct InsetReads {
 }
 
 impl MathEnv<'_> {
-    fn viewport_length(&self, axis: ViewportAxis, amount: f64) -> f64 {
+    fn mark_font(&self, f: impl FnOnce(&mut FontCalculation)) {
         if let Some((_, reads)) = self.font {
-            reads.set(FontCalculation {
-                reads_viewport: true,
-                ..reads.get()
-            });
+            let mut next = reads.get();
+            f(&mut next);
+            reads.set(next);
         }
+    }
+
+    fn mark_read(&self, f: impl FnOnce(&mut InsetReads)) {
+        if let Some(read) = self.read {
+            let mut next = read.get();
+            f(&mut next);
+            read.set(next);
+        }
+    }
+
+    fn viewport_length(&self, axis: ViewportAxis, amount: f64) -> f64 {
+        self.mark_font(|r| r.reads_viewport = true);
         f64::from(vp_basis(axis, self.viewport)) * amount / 100.
     }
 
     fn rem(&self, amount: f64) -> f64 {
-        if let Some((_, reads)) = self.font {
-            reads.set(FontCalculation {
-                reads_root: true,
-                ..reads.get()
-            });
-        }
+        self.mark_font(|r| r.reads_root = true);
         f64::from(self.root_font) * amount
     }
 
     fn font_percent(&self, amount: f64) -> Option<f64> {
-        let Some((parent, reads)) = self.font else {
+        let Some((parent, _)) = self.font else {
             // A box calculation with a zero percentage needs no basis.
             return (amount == 0.).then_some(amount);
         };
-        reads.set(FontCalculation {
-            reads_parent: true,
-            ..reads.get()
-        });
+        self.mark_font(|r| r.reads_parent = true);
         Some(f64::from(parent) * amount / 100.)
     }
 
     fn container_length(&self, axis: ViewportAxis, n: f64) -> f64 {
-        if let Some(read) = self.read {
-            let mut sources = read.get();
-            sources.container = true;
-            read.set(sources);
-        }
+        self.mark_read(|r| r.container = true);
         let size = core::array::from_fn(|i| {
-            self.container[i].map_or(self.viewport[i], |v| v as f32 / 64.)
+            self.pane
+                .and_then(|q| q.size[i])
+                .map_or(self.viewport[i], |v| v as f32 / 64.)
         });
         f64::from(vp_basis(axis, size)) * n / 100.
     }
 
     fn window_edge(&self, edge: u8) -> Option<f64> {
         let value = *self.safe_area.get(usize::from(edge))?;
-        if let Some(read) = self.read {
-            let mut sources = read.get();
-            sources.window |= 1 << edge;
-            read.set(sources);
-        }
+        self.mark_read(|r| r.window |= 1 << edge);
         Some(f64::from(value))
     }
 
-    fn edge_depth(&self, edge: u8) -> Option<f64> {
-        if edge >= 4 {
-            return None;
+    // Resolve before tracking reads. Scroll credit and view subscriptions
+    // always refer to the physical edge that supplied the value.
+    fn physical(&self, edge: u8) -> Option<u8> {
+        match edge {
+            0..=3 => Some(edge),
+            4 | 5 => Some(if (edge == 5) != self.rtl { 1 } else { 3 }),
+            _ => None,
         }
-        self.depth(edge)
     }
 
     fn window_inset(&self, screen: bool, edge: u8, fallback: Option<f32>) -> Option<f64> {
@@ -161,24 +161,18 @@ impl MathEnv<'_> {
             None if region < 5 => 0,
             None => return None,
         };
-        if let Some(read) = self.read {
-            let mut sources = read.get();
-            sources.region_credit[edge] = sources.region_credit[edge].max(value);
-            sources.region_edges |= 1 << edge;
+        self.mark_read(|r| {
+            r.region_credit[edge] = r.region_credit[edge].max(value);
+            r.region_edges |= 1 << edge;
             if region != 0 {
-                sources.view_edges |= 1 << (4 * usize::from(region - 1) + edge);
+                r.view_edges |= 1 << (4 * usize::from(region - 1) + edge);
             }
-            read.set(sources);
-        }
+        });
         Some(f64::from(value) / 64.)
     }
 
     fn depth(&self, edge: u8) -> Option<f64> {
-        if let Some(read) = self.read {
-            let mut sources = read.get();
-            sources.local_edges |= 1 << edge;
-            read.set(sources);
-        }
+        self.mark_read(|r| r.local_edges |= 1 << edge);
         Some(f64::from(*self.local.get(usize::from(edge))?) / 64.)
     }
 }
@@ -217,12 +211,15 @@ pub enum MathOp {
     ViewportF64(ViewportAxis, f64),
     Container(ViewportAxis, f64),
     EnvInset(u8),
+    /// Physical top, right, bottom, left (0..=3), inline start or end (4, 5).
     LocalInset(u8),
     /// A region clipped to this box by the nearest content owner.
     LocalRegion(u8, u8),
     /// Display (true) or content layout rect (false), physical edge and optional fallback.
     WindowInset(bool, u8, Option<f32>),
     KeyboardBottom,
+    /// Navigation width at inline start (false) or end (true).
+    Bar(bool),
     /// `env(-exact-<region>-inset-<edge>)`: `(region 0..5, edge 0..4)`.
     Region(u8, u8),
     /// `env(-exact-<region>-inset-<edge>) + plus`: compact form `(region, edge, plus)`.
@@ -312,46 +309,58 @@ fn pick_f64(a: f64, b: f64, max: bool) -> f64 {
     }
 }
 
-fn eval_scalar(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<f64> {
-    let op = *ops.get(usize::from(idx))?;
-    match op {
+fn px_leaf(op: MathOp, env: &MathEnv<'_>) -> Option<Option<f64>> {
+    Some(match op {
         MathOp::InputPx => Some(env.input_px),
-        MathOp::Px(v) | MathOp::Number(v) => Some(v),
+        MathOp::Px(v) => Some(v),
         MathOp::Points(v) => Some(f64::from(v)),
         MathOp::Rem(v) => Some(env.rem(v)),
         MathOp::Viewport(axis, n) => Some(env.viewport_length(axis, f64::from(n))),
         MathOp::Container(axis, n) => Some(env.container_length(axis, n)),
         MathOp::ViewportF64(axis, n) => Some(env.viewport_length(axis, n)),
-        MathOp::Env(edge, plus) => Some(env.window_edge(edge)? + f64::from(plus)),
-        MathOp::LocalInset(edge) => env.edge_depth(edge),
-        MathOp::WindowInset(screen, edge, fallback) => env.window_inset(screen, edge, fallback),
-        MathOp::LocalRegion(region, edge) => env.region_depth(region, edge),
-        MathOp::KeyboardBottom => env.depth(4),
-        MathOp::EnvInset(edge) => Some(env.window_edge(edge)?),
-        MathOp::Region(region, edge) => Some(f64::from(env.regions.inset_or(
-            region,
-            edge,
-            env.safe_area,
-        )?)),
-        MathOp::RegionPlus(region, edge, plus) => {
-            Some(f64::from(env.regions.inset_or(region, edge, env.safe_area)?) + f64::from(plus))
+        MathOp::Env(edge, plus) => env.window_edge(edge).map(|v| v + f64::from(plus)),
+        MathOp::LocalInset(edge) => env.depth(env.physical(edge)?),
+        MathOp::WindowInset(screen, edge, fallback) => {
+            env.window_inset(screen, env.physical(edge)?, fallback)
         }
+        MathOp::LocalRegion(region, edge) => env.region_depth(region, env.physical(edge)?),
+        MathOp::KeyboardBottom => env.depth(4),
+        MathOp::Bar(end) => {
+            env.mark_read(|r| r.container = true);
+            let side = usize::from(end != env.rtl);
+            Some(f64::from(env.pane.map_or(0, |q| q.bar[side])) / 64.)
+        }
+        MathOp::EnvInset(edge) => env.window_edge(edge),
+        MathOp::Region(region, edge) => env
+            .regions
+            .inset_or(region, edge, env.safe_area)
+            .map(f64::from),
+        MathOp::RegionPlus(region, edge, plus) => env
+            .regions
+            .inset_or(region, edge, env.safe_area)
+            .map(|v| f64::from(v) + f64::from(plus)),
         MathOp::Segment(var, x, y) => segment_wide(env, var, x, y),
         MathOp::SegmentPlus(var, x, y, plus) => {
-            Some(segment_wide(env, var, x, y)? + f64::from(plus))
+            segment_wide(env, var, x, y).map(|v| v + f64::from(plus))
         }
+        _ => return None,
+    })
+}
+
+fn eval_scalar(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<f64> {
+    let op = *ops.get(usize::from(idx))?;
+    if let Some(px) = px_leaf(op, env) {
+        return px;
+    }
+    match op {
+        MathOp::Number(v) => Some(v),
         MathOp::TitleBar(var, fallback) => Some(env.title_bar(var, fallback)?.px),
-        MathOp::Sum(start, len) | MathOp::PixelSum(start, len) => {
-            let mut total = 0.0;
+        MathOp::Sum(start, len) | MathOp::Product(start, len) | MathOp::PixelSum(start, len) => {
+            let mul = matches!(op, MathOp::Product(..));
+            let mut total = if mul { 1.0 } else { 0.0 };
             for i in start..start.checked_add(len)? {
-                total += eval_scalar(ops, i, env)?;
-            }
-            Some(total)
-        }
-        MathOp::Product(start, len) => {
-            let mut total = 1.0;
-            for i in start..start.checked_add(len)? {
-                total *= eval_scalar(ops, i, env)?;
+                let v = eval_scalar(ops, i, env)?;
+                total = if mul { total * v } else { total + v };
             }
             Some(total)
         }
@@ -367,19 +376,23 @@ fn eval_scalar(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<f64> {
             out
         }
         MathOp::Clamp(lo, val, hi) => {
+            // Visit the arms in eval_calc order so an undefined arm stops
+            // observation at the same inset in either evaluator.
             let mut v = eval_scalar(ops, val, env)?;
+            let lower = if lo == u16::MAX {
+                None
+            } else {
+                Some(eval_scalar(ops, lo, env)?)
+            };
             if hi != u16::MAX {
                 v = pick_f64(v, eval_scalar(ops, hi, env)?, false);
             }
-            if lo != u16::MAX {
-                v = pick_f64(eval_scalar(ops, lo, env)?, v, true);
-            }
-            Some(v)
+            Some(lower.map_or(v, |min| pick_f64(min, v, true)))
         }
         MathOp::Percent(p) => env.font_percent(f64::from(p)),
         MathOp::PercentF64(p) => env.font_percent(p),
         MathOp::Calc(p, px) => Some(env.font_percent(f64::from(p))? + f64::from(px)),
-        MathOp::Auto => None,
+        _ => None,
     }
 }
 
@@ -464,7 +477,11 @@ fn linear(p: f64, px: f64) -> CalcExpression {
 
 fn eval_calc(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<CalcValue> {
     let op = *ops.get(usize::from(idx))?;
+    if let Some(px) = px_leaf(op, env) {
+        return pixel_value(px?);
+    }
     match op {
+        MathOp::PixelSum(..) => pixel_value(eval_scalar(ops, idx, env)?),
         MathOp::Percent(p) => Some(linear(f64::from(p), 0.).into()),
         MathOp::PercentF64(p) => Some(linear(p, 0.).into()),
         MathOp::Number(v) => Some(CalcValue::Number(v)),
@@ -514,22 +531,18 @@ fn eval_calc(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<CalcValue> {
         }
         MathOp::Clamp(lo, val, hi) => {
             let v = eval_calc(ops, val, env)?;
-            match (lo != u16::MAX, hi != u16::MAX) {
-                (true, true) => CalcValue::compare(
+            let (func, args) = match (lo != u16::MAX, hi != u16::MAX) {
+                (true, true) => (
                     CalcFunction::Clamp,
                     vec![eval_calc(ops, lo, env)?, v, eval_calc(ops, hi, env)?],
-                )
-                .ok(),
-                (true, false) => {
-                    CalcValue::compare(CalcFunction::Max, vec![eval_calc(ops, lo, env)?, v]).ok()
-                }
-                (false, true) => {
-                    CalcValue::compare(CalcFunction::Min, vec![v, eval_calc(ops, hi, env)?]).ok()
-                }
-                (false, false) => Some(v),
-            }
+                ),
+                (true, false) => (CalcFunction::Max, vec![eval_calc(ops, lo, env)?, v]),
+                (false, true) => (CalcFunction::Min, vec![v, eval_calc(ops, hi, env)?]),
+                (false, false) => return Some(v),
+            };
+            CalcValue::compare(func, args).ok()
         }
-        _ => pixel_value(eval_scalar(ops, idx, env)?),
+        _ => None,
     }
 }
 
@@ -567,6 +580,72 @@ pub fn eval_ops<'a>(
     }
 }
 
+// Check that a `MathOp` subtree is pure-scalar, dimensionally valid, and within `CalcValue`'s
+// 64-node cap so `expression` can run `eval_scalar` directly without heap allocations.
+fn scalar_check(ops: &[MathOp], idx: u16) -> Option<(i8, usize)> {
+    const MAX: usize = 64;
+    let op = *ops.get(usize::from(idx))?;
+    match op {
+        MathOp::Percent(_)
+        | MathOp::PercentF64(_)
+        | MathOp::Calc(..)
+        | MathOp::TitleBar(..)
+        | MathOp::Auto => None,
+        MathOp::Number(_) => Some((0, 1)),
+        MathOp::Negate(i) | MathOp::Invert(i) => {
+            let (p, n) = scalar_check(ops, i)?;
+            let pow = if matches!(op, MathOp::Invert(_)) {
+                p.checked_neg()?
+            } else {
+                p
+            };
+            (n <= MAX - 2).then_some((pow, n + 2))
+        }
+        MathOp::Sum(s, l) | MathOp::Product(s, l) | MathOp::Min(s, l) | MathOp::Max(s, l) => {
+            let end = s.checked_add(l).filter(|&e| e > s)?;
+            let (mul, cmp) = (
+                matches!(op, MathOp::Product(..)),
+                matches!(op, MathOp::Min(..) | MathOp::Max(..)),
+            );
+            let (mut pow, mut nodes) = scalar_check(ops, s)?;
+            nodes = nodes.saturating_add(usize::from(cmp));
+            for i in (s + 1)..end {
+                // Sum lowers a negative term as a single subtraction.
+                let operand = match (op, ops.get(usize::from(i))?) {
+                    (MathOp::Sum(..), MathOp::Negate(inner)) => *inner,
+                    _ => i,
+                };
+                let (rp, rn) = scalar_check(ops, operand)?;
+                pow = if mul {
+                    pow.checked_add(rp)?
+                } else if pow == rp {
+                    pow
+                } else {
+                    return None;
+                };
+                nodes = nodes.saturating_add(rn).saturating_add(usize::from(!cmp));
+                if nodes > MAX {
+                    return None;
+                }
+            }
+            (nodes <= MAX).then_some((pow, nodes))
+        }
+        MathOp::Clamp(lo, val, hi) => {
+            let (pow, mut nodes) = scalar_check(ops, val)?;
+            for arm in [lo, hi].into_iter().filter(|&a| a != u16::MAX) {
+                let (p, n) = scalar_check(ops, arm)?;
+                if p != pow {
+                    return None;
+                }
+                nodes = nodes.saturating_add(n);
+            }
+            nodes = nodes.saturating_add(usize::from(lo != u16::MAX || hi != u16::MAX));
+            (nodes <= MAX).then_some((pow, nodes))
+        }
+        _ => Some((1, 1)),
+    }
+}
+
 // Evaluate all terms before narrowing a length or clamping a size.
 fn expression(
     ops: &[MathOp],
@@ -575,6 +654,13 @@ fn expression(
     signed: bool,
     intern_calc: &mut dyn FnMut(CalcValue) -> CalcId,
 ) -> Option<LengthValue> {
+    let op = *ops.get(usize::from(root))?;
+    if let Some(px) = px_leaf(op, env) {
+        return clamp_px(narrow_px(px?), signed);
+    }
+    if scalar_check(ops, root).is_some() {
+        return clamp_px(narrow_px(eval_scalar(ops, root, env)?), signed);
+    }
     let calc = eval_calc(ops, root, env)?;
     if !calc.reads_basis() {
         let v = narrow_px(eval_scalar(ops, root, env)?);
@@ -611,6 +697,7 @@ pub(super) struct BoxMath {
     resolve: MathResolver,
     pub root: BodyFont,
     pub before: Option<BodyFont>,
+    pub(super) nodes: BTreeSet<SlotId>,
 }
 
 /// Attach a CSS math/environment length resolver to a `CoreLayoutDriver` or terminal driver.
@@ -619,21 +706,32 @@ pub fn with_math(
     mut driver: Box<dyn LayoutDriver>,
     resolver: MathResolver,
 ) -> Result<Box<dyn LayoutDriver>, String> {
-    let linked = || {
+    let linked = |driver: &CoreLayoutDriver| {
+        let nodes = driver
+            .nodes
+            .iter()
+            .filter_map(|(b, m)| {
+                (m.key.is_some() && has_math(&m.style)).then_some(SlotId {
+                    slot: b as u32,
+                    generation: (b >> 32) as u32,
+                })
+            })
+            .collect();
         Box::new(BoxMath {
             resolve: resolver,
             root: BodyFont::default(),
             before: None,
+            nodes,
         })
     };
     if let Some(inner) =
         (&mut *driver as &mut dyn core::any::Any).downcast_mut::<CoreLayoutDriver>()
     {
-        inner.math = Some(linked());
+        inner.math = Some(linked(inner));
     } else if let Some(term) = (&mut *driver as &mut dyn core::any::Any)
         .downcast_mut::<crate::terminal::TerminalLayoutDriver>()
     {
-        term.0.math = Some(linked());
+        term.0.math = Some(linked(&term.0));
     }
     Ok(driver)
 }
@@ -667,10 +765,7 @@ impl CoreLayoutDriver {
         by: [i32; 4],
     ) -> Result<(LengthValue, Option<i32>), CoreFault> {
         let math = self.math.as_deref().ok_or(CoreFault::MalformedStyle)?;
-        let vp = [
-            self.viewport_space.width as f32 / 64.,
-            self.viewport_space.height as f32 / 64.,
-        ];
+        let vp = self.viewport_px();
         let env = match self.env.as_deref() {
             Some(held) => LayoutEnv {
                 viewport: if held.viewport[0] > 0.0 && held.viewport[1] > 0.0 {
@@ -681,18 +776,13 @@ impl CoreLayoutDriver {
                 ..*held
             },
             None => LayoutEnv {
-                safe_area: [
-                    self.safe_area[0] as f32 / 64.,
-                    self.safe_area[1] as f32 / 64.,
-                    self.safe_area[2] as f32 / 64.,
-                    self.safe_area[3] as f32 / 64.,
-                ],
+                safe_area: self.safe_area.map(|v| v as f32 / 64.),
                 viewport: vp,
                 ..LayoutEnv::default()
             },
         };
         let read = Cell::new(InsetReads::default());
-        let slot = self.math_slot;
+        let slot = self.math_slot.map(|(id, _)| id);
         let reader = slot.and_then(|s| self.observations.as_ref()?.readers.get(&s));
         let mut local = reader.map(|r| r.insets).unwrap_or_default();
         if by != [0; 4] {
@@ -701,12 +791,10 @@ impl CoreLayoutDriver {
             }
             local[4] = (local[4] - by[2]).max(0);
         }
-        let container = slot
-            .and_then(|s| self.observations.as_ref()?.queries.get(&s).map(|q| q.size))
-            .unwrap_or_default();
         let input = MathEnv {
             input_px,
-            container,
+            pane: slot.and_then(|s| self.observations.as_ref()?.queries.get(&s)),
+            rtl: self.math_slot.is_some_and(|(_, rtl)| rtl),
             document: &env,
             root_font: math.root.points(),
             font: None,
@@ -746,32 +834,40 @@ impl CoreLayoutDriver {
         Ok((resolved.unwrap_or(initial), matched.then_some(limit)))
     }
 
+    fn viewport_px(&self) -> [f32; 2] {
+        [
+            self.viewport_space.width as f32 / 64.,
+            self.viewport_space.height as f32 / 64.,
+        ]
+    }
+
     pub(crate) fn update_safe_area(&mut self, values: [i32; 4]) -> Result<(), CoreFault> {
+        let safe_area = values.map(|v| v as f32 / 64.);
         let env = match self.env.as_deref() {
-            Some(held) => LayoutEnv {
-                safe_area: [
-                    values[0] as f32 / 64.,
-                    values[1] as f32 / 64.,
-                    values[2] as f32 / 64.,
-                    values[3] as f32 / 64.,
-                ],
-                ..*held
-            },
+            Some(held) => LayoutEnv { safe_area, ..*held },
             None => LayoutEnv {
-                safe_area: [
-                    values[0] as f32 / 64.,
-                    values[1] as f32 / 64.,
-                    values[2] as f32 / 64.,
-                    values[3] as f32 / 64.,
-                ],
-                viewport: [
-                    self.viewport_space.width as f32 / 64.,
-                    self.viewport_space.height as f32 / 64.,
-                ],
+                safe_area,
+                viewport: self.viewport_px(),
                 ..LayoutEnv::default()
             },
         };
         self.update_env(&env)
+    }
+
+    pub(crate) fn set_math_tracked(&mut self, slot: SlotId, present: bool) {
+        let Some(math) = &mut self.math else { return };
+        let changed = if present {
+            math.nodes.insert(slot)
+        } else {
+            !math.nodes.is_empty() && math.nodes.remove(&slot)
+        };
+        if changed && !present {
+            // A shared fixed style skips conversion, including its padding read.
+            self.record_padding(slot, [None; 4]);
+        }
+        if changed && self.txn_active {
+            self.undo.push(DriverUndo::MathReader(slot, !present));
+        }
     }
 
     pub(crate) fn commit_math(&mut self) {
@@ -824,22 +920,16 @@ impl CoreLayoutDriver {
     }
 
     pub(crate) fn restyle_math_nodes(&mut self) -> Result<(), CoreFault> {
-        if self.math.is_none() {
+        let Some(math) = self.math.as_deref().filter(|m| !m.nodes.is_empty()) else {
             return Ok(());
-        }
-        let slots: Vec<SlotId> = self
-            .nodes
-            .iter()
-            .filter_map(|(bits, meta)| {
-                (meta.key.is_some() && has_math(&meta.style)).then_some(SlotId {
-                    slot: bits as u32,
-                    generation: (bits >> 32) as u32,
-                })
-            })
-            .collect();
+        };
+        let slots: Vec<SlotId> = math.nodes.iter().copied().collect();
         for slot in slots {
             self.restyle_box(slot)?;
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
