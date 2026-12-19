@@ -562,10 +562,7 @@ where
             let done = pre_sampled_live.or_else(|| self.read_live_now());
             if let Some(done) = done {
                 if let Some(session) = self.session.as_mut() {
-                    let rem = (done - session.now()).max(0.);
-                    if rem > 0. {
-                        let _ = session.advance(rem);
-                    }
+                    clock_arm::advance_to(session, done);
                     for &(pos, due, at) in &live_fired {
                         session.reschedule_live_due(due, at, done, cutoff);
                         if let Some(turn) = self.log.turns.get_mut(pos) {
@@ -608,10 +605,7 @@ where
         if scheduled.map(|(at, _)| at) != step.scheduled_ms {
             return Verdict::StaleGeneration;
         }
-        let advance_by = (start_now - session.now()).max(0.);
-        if advance_by > 0. {
-            let _ = session.advance(advance_by);
-        }
+        clock_arm::advance_to(session, start_now);
         let mut windows = WindowCommit::default();
         let (verdict, writes) = match scheduled {
             Some((_, due)) => self.run_firing(due, live, cutoff, &mut windows),
@@ -619,10 +613,7 @@ where
         };
         if live && verdict == Verdict::Accepted {
             let session = self.session.as_mut().unwrap();
-            let rem = (end_now - session.now()).max(0.);
-            if rem > 0. {
-                let _ = session.advance(rem);
-            }
+            clock_arm::advance_to(session, end_now);
             if let Some((at, due)) = scheduled {
                 session.reschedule_live_due(due, at, end_now, cutoff);
             }
@@ -725,10 +716,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
             }
             if let Some(session) = self.session.as_mut() {
-                let by = (now - session.now()).max(0.);
-                if by > 0. {
-                    let _ = session.advance(by);
-                }
+                clock_arm::advance_to(session, now);
                 session.set_change_key(Some(now));
             }
         }
@@ -788,10 +776,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let target = arrival.map(|a| a.observed_ms().unwrap_or(a.ms()));
         if let Some(session) = self.session.as_mut() {
             if let Some(now) = target {
-                let by = (now - session.now()).max(0.);
-                if by > 0. {
-                    let _ = session.advance(by);
-                }
+                clock_arm::advance_to(session, now);
             }
             session.set_change_key(arrival.map(|a| a.ms()));
         }

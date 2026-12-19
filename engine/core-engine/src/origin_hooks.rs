@@ -405,10 +405,7 @@ where
             }
         }
         if let Some(session) = self.session.as_mut() {
-            let rem = (cutoff_ms - session.now()).max(0.);
-            if rem > 0. {
-                let _ = session.advance(rem);
-            }
+            clock_arm::advance_to(session, cutoff_ms);
         }
         first_refusal.unwrap_or(Verdict::Accepted)
     }

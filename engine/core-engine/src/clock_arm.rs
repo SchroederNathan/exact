@@ -2,6 +2,16 @@
 use super::*;
 use exact_core_plan::MAX_CLOCK;
 
+pub(super) fn advance_to<const DATA: bool, const SELECT: u32>(
+    session: &mut Session<DATA, SELECT>,
+    target: f64,
+) {
+    let by = (target - session.now()).max(0.);
+    if by > 0. {
+        let _ = session.advance(by);
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) enum PostedOrder {
     #[default]
@@ -518,10 +528,7 @@ where
         if order == PostedOrder::Replay {
             let target = base.observed_ms().unwrap_or(base.ms());
             if let Some(session) = self.session.as_mut() {
-                let by = (target - session.now()).max(0.);
-                if by > 0. {
-                    let _ = session.advance(by);
-                }
+                advance_to(session, target);
                 session.set_change_key(Some(base.ms()));
             }
             return Verdict::Accepted;
@@ -563,10 +570,7 @@ where
         if let Some(session) = self.session.as_mut() {
             if committed {
                 if let Some(live) = sample {
-                    let by = (live - session.now()).max(0.);
-                    if by > 0. {
-                        let _ = session.advance(by);
-                    }
+                    advance_to(session, live);
                 }
             }
             session.set_change_key(None);
