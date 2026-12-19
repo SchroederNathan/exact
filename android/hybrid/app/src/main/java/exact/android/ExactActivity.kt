@@ -45,18 +45,6 @@ class ExactActivity : WakeActivity() {
         results.post(action)
     }
 
-    private enum class DrainOutcome {
-        IDLE,
-        WITHHELD,
-        DELTA,
-    }
-
-    private class OwnerSettleWaiter(
-        var targetAckSeq: Long,
-        var followUpAllowed: Boolean,
-        val action: () -> Unit,
-    )
-
     private val owner = OwnerGate("ExactOwner")
     private val deadlineWake = DeadlineWake(owner, { sessionHandle }, { nowMs() }) { drainOwner() }
     private val fieldResults = FieldResults { activityDestroyed }

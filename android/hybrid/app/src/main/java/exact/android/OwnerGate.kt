@@ -92,6 +92,18 @@ internal class OwnerGate(threadName: String) : Executor {
     }
 }
 
+internal enum class DrainOutcome {
+    IDLE,
+    WITHHELD,
+    DELTA,
+}
+
+internal class OwnerSettleWaiter(
+    var targetAckSeq: Long,
+    var followUpAllowed: Boolean,
+    val action: () -> Unit,
+)
+
 /** The handler always delivers. A pending frame may take the same results first. */
 internal class OwnerResults(private val wake: (Runnable) -> Unit) {
     @Volatile private var ready: Batch? = null
