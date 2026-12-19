@@ -15,7 +15,12 @@ import static exact.android.SceneKt.*;
 
 // Exercise hit testing, gesture arbitration, scroll reports and release on the production canvas.
 final class CanvasHandoffTest {
-    private final Context context = new Context();
+    private static final class FrameContext extends Context implements android.widget.OverScroller.Frames {
+        boolean halfway;
+        public boolean halfway() { return halfway; }
+    }
+
+    private final FrameContext context = new FrameContext();
     private final SceneState scene = new SceneState();
     private final SceneNode list = new SceneNode(3);
     private final ExactCanvasView canvas;
@@ -525,14 +530,134 @@ final class CanvasHandoffTest {
         scene.getNodes().put(4, target);
     }
 
+    private void startGlide() {
+        var batch = ByteBuffer.allocate(24).putInt(4).putInt(1).putInt(0).putInt(0).putInt(1).putInt(0);
+        canvas.revealRows$main(batch.flip(), true);
+        expect(canvas.frameForTest != null, "missing row glide");
+    }
+
+    private void publishList(boolean renew, boolean correct) {
+        var placement = scene.getPlacements$main();
+        var mounts = ByteBuffer.allocate(36).putInt(0x504c5845).putInt(1)
+                .putInt(3).putInt(list.getGeneration()).putInt(correct ? 7 : 0);
+        if (correct) mounts.putInt(1).putInt(1).putInt(11).putFloat(12);
+        placement.read(scene, mounts.flip(), renew ? java.util.Set.of(3) : java.util.Set.of());
+        placement.commit(scene);
+    }
+
+    private void expectGlide(List<ListReport> sent, float end) {
+        var epochs = sent.stream().filter(r -> Integer.valueOf(0).equals(r.getSequence()))
+                .map(ListReport::getEpoch).toList();
+        var ends = sent.stream().filter(ListReport::getCompleted).map(ListReport::getOffset).toList();
+        expect(epochs.equals(List.of(1, 1)) && ends.equals(List.of(end)) && reports.isEmpty()
+                && canvas.frameForTest == null, "row glide must settle once at " + end + " " + sent);
+    }
+
+    private void catchGlideBeforeFirstFrame() {
+        addRevealTarget();
+        var sent = new ArrayList<ListReport>();
+        mountList(sent);
+        list.setQuietHi(10);
+        startGlide();
+        var frame = canvas.frameForTest;
+        scene.setRevision(2);
+        publishList(false, false);
+        canvas.onSceneUpdated();
+        owner(ACTION_DOWN, 220);
+        owner(ACTION_UP, 220);
+        frame.run();
+        expect(list.getScrollY() == 65, "a late frame moved the caught list");
+        expectGlide(sent, 65);
+        var live = sent.stream().filter(ListReport::getLive).map(ListReport::getOffset).toList();
+        expect(live.equals(List.of(65f)), "no window report for the initial placement " + sent);
+    }
+
+    private void halfway() {
+        context.halfway = true;
+        canvas.frameForTest.run();
+        context.halfway = false;
+    }
+
+    private void glideWithCorrection(boolean cancel) {
+        addRevealTarget();
+        list.setContentWidth(700);
+        list.setScrollX(.25f);
+        scene.getNodes().get(4).setX(.25f);
+        var sent = new ArrayList<ListReport>();
+        mountList(sent);
+        list.setQuietHi(90);
+        startGlide();
+        halfway();
+        var frame = canvas.frameForTest;
+        expect(list.getScrollY() == 152 && list.getScrollX() == .25f, "wrong mid-glide sample");
+        scene.setRevision(2);
+        publishList(false, true);
+        canvas.onSceneUpdated();
+        expect(list.getScrollY() == 152 && sent.stream().noneMatch(
+                r -> r.getCompleted() || Integer.valueOf(7).equals(r.getSequence())),
+                "anchor applied during a glide " + sent);
+        var live = sent.stream().filter(ListReport::getLive).map(ListReport::getOffset).toList();
+        expect(live.equals(List.of(152f)), "missing mid-glide window report " + sent);
+        if (cancel) canvas.cancelInteraction$main();
+        frame.run();
+        float end = cancel ? 152 : 240;
+        expectGlide(sent, end);
+        var answers = sent.stream().filter(r -> Integer.valueOf(7).equals(r.getSequence())).toList();
+        expect(answers.size() == 1 && !answers.get(0).getCancelled()
+                && answers.get(0).getApplied() == 12f && answers.get(0).getOffset() == end + 12
+                && list.getScrollY() == end + 12, "lost or repeated anchor correction " + sent);
+    }
+
+    private void retiredGlide(boolean renewOwner) {
+        addRevealTarget();
+        var sent = new ArrayList<ListReport>();
+        mountList(sent);
+        startGlide();
+        var frame = canvas.frameForTest;
+        if (renewOwner) {
+            list.setInputToken$main(null);
+            list.setScrollY(0);
+            sent.clear();
+            scene.setRevision(2);
+            publishList(true, false);
+        } else {
+            scene.getNodes().remove(4);
+        }
+        canvas.onSceneUpdated();
+        frame.run();
+        if (renewOwner) {
+            expect(list.getScrollY() == 0 && reports.isEmpty() && canvas.frameForTest == null
+                    && sent.stream().noneMatch(r -> r.getCompleted() || r.getSequence() != null),
+                    "a retired glide reached the renewed owner " + sent);
+        } else {
+            expectGlide(sent, 65);
+        }
+    }
+
+    private void horizontalGlide(boolean across) {
+        addRevealTarget();
+        var target = scene.getNodes().get(4);
+        target.setX(240);
+        target.setY(.25f);
+        list.setScrollY(.25f);
+        list.setContentWidth(700);
+        list.setReportsScrollX(across);
+        var sent = new ArrayList<ListReport>();
+        mountList(sent);
+        startGlide();
+        halfway();
+        expect(list.getScrollY() == .25f && sent.isEmpty(), "horizontal tick rounded the inactive axis " + sent);
+        canvas.frameForTest.run();
+        expect(list.getScrollX() == 240 && list.getScrollY() == .25f && sent.isEmpty()
+                && reports.equals(across ? List.of(240f) : List.of()), "horizontal glide took placement " + sent);
+    }
+
     private void elementGlide(boolean windowed) {
         addRevealTarget();
         if (windowed) mountList(new ArrayList<>());
-        var batch = ByteBuffer.allocate(24).putInt(4).putInt(1).putInt(0).putInt(0).putInt(1).putInt(0);
-        canvas.revealRows$main(batch.flip(), true);
+        startGlide();
         expect(list.getScrollY() == (windowed ? 65f : 0f), "initial reveal offset, windowed=" + windowed);
         if (!windowed) expect(moves.isEmpty(), "the element moved before its first frame");
-        expect(canvas.frameForTest != null, "missing reveal frame");
         canvas.frameForTest.run();
         expect(list.getScrollY() == 240f, "glide destination");
     }
@@ -540,10 +665,7 @@ final class CanvasHandoffTest {
     private void mountList(List<ListReport> sent) {
         var placement = scene.getPlacements$main();
         placement.attach(report -> { sent.add(report); return Unit.INSTANCE; }, node -> Unit.INSTANCE);
-        var mounts = ByteBuffer.allocate(20).putInt(0x504c5845).putInt(1)
-                .putInt(3).putInt(list.getGeneration()).putInt(0);
-        placement.read(scene, mounts.flip(), java.util.Set.of());
-        placement.commit(scene);
+        publishList(false, false);
         sent.clear();
     }
 
@@ -670,10 +792,8 @@ final class CanvasHandoffTest {
 
     private void revealStopsGlide() {
         addRevealTarget();
-        var batch = ByteBuffer.allocate(24).putInt(4).putInt(1).putInt(0).putInt(0).putInt(1).putInt(0);
-        canvas.revealRows$main(batch.flip(), true);
+        startGlide();
         var frame = canvas.frameForTest;
-        expect(frame != null, "missing row glide");
         reveal(19);
         expect(canvas.frameForTest == null, "aligned element left the row glide scheduled");
         frame.run();
@@ -792,6 +912,13 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().cancelledDrag();
         new CanvasHandoffTest().elementGlide(false);
         new CanvasHandoffTest().elementGlide(true);
+        new CanvasHandoffTest().catchGlideBeforeFirstFrame();
+        new CanvasHandoffTest().glideWithCorrection(false);
+        new CanvasHandoffTest().glideWithCorrection(true);
+        new CanvasHandoffTest().retiredGlide(false);
+        new CanvasHandoffTest().retiredGlide(true);
+        new CanvasHandoffTest().horizontalGlide(false);
+        new CanvasHandoffTest().horizontalGlide(true);
         new CanvasHandoffTest().smoothPlacement(false, false);
         new CanvasHandoffTest().smoothPlacement(true, false);
         new CanvasHandoffTest().smoothPlacement(false, true);
