@@ -1022,8 +1022,21 @@ pub(crate) fn cache_declarations(plan: &Plan) -> &'static str {
     }
 }
 
-pub(crate) fn cache_runtime(plan: &Plan, runtime: String) -> Result<String, String> {
+pub(crate) fn cache_runtime(
+    plan: &Plan,
+    mut runtime: String,
+    shared: bool,
+) -> Result<String, String> {
     if !plan.facts.covered_regions.get() {
+        // A deferred view can supply the caller. Leaf updates also wire the region store.
+        if !shared && !plan.facts.development && !crate::leaf_updates::enabled(plan) {
+            if let Some(start) = runtime.find("\nfunction region(") {
+                let length = runtime[start..]
+                    .find("\nfunction cacheRefuse(")
+                    .ok_or("Expected cache rollback after region")?;
+                runtime.replace_range(start..start + length, "");
+            }
+        }
         return Ok(runtime);
     }
     let runtime = hooks(
@@ -1304,9 +1317,7 @@ pub(crate) fn scope_runtime(
 }
 
 fn scope_header(plan: &Plan, locals: bool) -> Result<String, String> {
-    let fast = locals
-        && !plan.facts.development
-        && (plan.facts.tx_split || !crate::routes::visit_state(plan) && plan.nodes.len() >= 48);
+    let fast = locals && !plan.facts.development && crate::tx_opt::fast_scopes(plan);
     let (retire, key) = if fast {
         (include_str!("scope-retire-fast.js"), "k")
     } else {

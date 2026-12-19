@@ -106,6 +106,9 @@ pub trait Http {
 
     fn finished(&mut self, _capability: &Capability) {}
 
+    #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
+    fn window_epoch(&mut self, _epoch: u64) {}
+
     /// A device or network request can return its answer from another thread.
     fn submit(&mut self, work: &exact_engine_api::Work<Capability>, answer: HttpAnswer) {
         answer.give(self.fetch(&work.method, &work.url, &work.body));
@@ -161,10 +164,22 @@ struct Editing {
 }
 
 /// What an action asks of a node it names.
-#[derive(Clone, Copy)]
-enum Aimed {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Aimed {
     Focus,
     Reveal,
+    #[cfg(feature = "commands")]
+    Edit(exact_core_engine::EditorCommand),
+}
+
+#[cfg(feature = "commands")]
+pub(crate) fn editor_node(scene: &TerminalCompanion, id: &str) -> Option<u32> {
+    let mut nodes = scene
+        .nodes
+        .iter()
+        .filter(|(_, m)| m.id.as_deref() == Some(id));
+    let (&first, _) = nodes.next()?;
+    nodes.next().is_none().then_some(first)
 }
 
 /// Of the stops given, each with its box, the one the focus moves to from a box in a
@@ -234,7 +249,7 @@ pub struct Host<
     aimed: Vec<(Aimed, String)>,
     #[cfg(feature = "providers")]
     pub(crate) view_commands: Vec<crate::providers::ViewCommand>,
-    native_aim: Option<Vec<(u32, bool)>>,
+    native_aim: Option<Vec<(u32, Aimed)>>,
     editor: Option<Editing>,
     blur: Option<Editor>,
     closed: bool,
@@ -498,6 +513,8 @@ where
                     }
                 }
             }
+            #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
+            self.http.window_epoch(self.engine.seen_auth_epoch());
             for item in work {
                 let answer = HttpAnswer::to(item.capability.clone(), &self.mailbox);
                 self.http.submit(&item, answer);
@@ -596,11 +613,14 @@ where
             self.stale = true;
         }
         for (name, target) in std::mem::take(&mut self.aimed) {
-            let Some(node) = self.find(&target) else {
-                continue;
+            let node = match name {
+                #[cfg(feature = "commands")]
+                Aimed::Edit(_) => editor_node(&self.companion, &target),
+                _ => self.find(&target),
             };
+            let Some(node) = node else { continue };
             if let Some(requests) = &mut self.native_aim {
-                requests.push((node, matches!(name, Aimed::Focus)));
+                requests.push((node, name));
                 self.stale = true;
                 continue;
             }
@@ -610,6 +630,8 @@ where
                     self.stale = true;
                 }
                 Aimed::Reveal => self.reveal(node),
+                #[cfg(feature = "commands")]
+                Aimed::Edit(_) => (),
             }
         }
         Ok(())
@@ -682,6 +704,11 @@ where
     /// A command a committed action gave the host. One that names a node waits until the
     /// revision that may hold the node is applied ([`Host::take`]).
     fn command(&mut self, name: &str, arguments: &[Value]) {
+        #[cfg(feature = "commands")]
+        if let Some((id, edit)) = exact_core_engine::EditorCommand::read(name, arguments) {
+            self.aimed.push((Aimed::Edit(edit), id));
+            return;
+        }
         let word = |at: usize| arguments.get(at).and_then(Value::as_str);
         match (name, word(0)) {
             #[cfg(all(target_os = "linux", feature = "signed-live"))]
@@ -937,10 +964,7 @@ where
         {
             let fragment = path.split_once('#').map(|(_, part)| part.to_owned());
             if self.engine.open(path).is_ok() {
-                if let Some(target) = fragment {
-                    self.aimed.push((Aimed::Reveal, target));
-                }
-                self.settle()?;
+                self.finish_link(fragment)?;
             }
             return Ok(());
         }
@@ -961,6 +985,13 @@ where
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn finish_link(&mut self, fragment: Option<String>) -> Result<(), String> {
+        if let Some(target) = fragment {
+            self.aimed.push((Aimed::Reveal, target));
+        }
+        self.settle()
     }
 
     fn menu_binding(&self, node: u32) -> Option<exact_core_engine::terminal_menus::Binding> {
@@ -1288,8 +1319,8 @@ where
         }
     }
 
-    /// Transfer focus and reveal requests to the presenter that owns the scroll offsets.
-    pub fn take_native_aim(&mut self) -> Vec<(u32, bool)> {
+    /// Transfer ordered focus, reveal and editor requests to the native presenter.
+    pub fn take_native_aim(&mut self) -> Vec<(u32, Aimed)> {
         std::mem::take(self.native_aim.get_or_insert_with(Vec::new))
     }
 

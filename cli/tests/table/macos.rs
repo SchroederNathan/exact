@@ -1,21 +1,55 @@
 use super::{finding, finding_sites, run, Files, Verdict};
 
 #[test]
+fn press_detail_requires_a_host_that_counts_clicks() {
+    let app = br#"component App:
+  state count = 0
+  action pick(e: MouseEvent):
+    count = e.detail
+  view:
+    button "Talk" press=pick
+"#;
+    let files: Files = &[
+        (
+            "app.json",
+            br#"{"name":"Talk","app":{"name":"Talk","id":"org.example.talk"}}"#,
+        ),
+        ("app.contract", app),
+    ];
+    for cmd in ["exact check web", "exact check macos"] {
+        let (out, _) = run(cmd, files);
+        assert_eq!(out.verdict, Verdict::Pass, "{cmd} {:?}", out.findings);
+    }
+    for cmd in ["exact check ios", "exact check android"] {
+        let (out, _) = run(cmd, files);
+        assert_eq!(
+            finding_sites(&out, "[mouse-detail-target]"),
+            [("app.contract", 4)]
+        );
+        let point = std::str::from_utf8(app)
+            .unwrap()
+            .replace("e.detail", "e.clientX");
+        let (out, _) = run(cmd, &[("app.contract", point.as_bytes())]);
+        assert_eq!(out.verdict, Verdict::Pass, "{cmd} {:?}", out.findings);
+    }
+}
+
+#[test]
 fn macos_locates_unpresented_roles_and_field_types_before_packaging() {
     let source = r##"component App:
   state hex = "#7C5CFF"
   action picked(next: string):
     hex = next
   view:
-    column role="navigation" aria-label="Steps":
+    column role="marquee" aria-label="Steps":
       input type="color" value=hex aria-label="Text color" change=picked
-      column role=(hex == "" ? "group" : "navigation"):
+      column role=(hex == "" ? "group" : "marquee"):
         text hex
 "##;
     let files: Files = &[("app.contract", source.as_bytes())];
     let (check, _) = run("exact check macos --strict", files);
     let keys = [
-        ("host.macos.unpresented-role.navigation", &[6, 8][..]),
+        ("host.macos.unpresented-role.marquee", &[6, 8][..]),
         ("host.macos.unpresented-field.color", &[7][..]),
     ];
     assert_eq!(check.exit_code, 1, "{check:?}");
@@ -37,7 +71,7 @@ fn macos_locates_unpresented_roles_and_field_types_before_packaging() {
         }
         assert!(!scratch.0.join(".exact/build/macos").exists());
     }
-    let shown = source.replace("navigation", "group");
+    let shown = source.replace("marquee", "group");
     for ty in ["text", "email", "password"] {
         let app = shown.replace("type=\"color\"", &format!("type=\"{ty}\""));
         let (out, _) = run(

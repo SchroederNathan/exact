@@ -278,7 +278,7 @@ fn press_supplies_the_mouse_record_after_resolving_the_component_action() {
     let source = r#"component App:
   state chosen = "no"
   action pick(id: string, e: MouseEvent):
-    chosen = id + (e.metaKey ? "M" : "") + (e.shiftKey ? "S" : "") + (e.ctrlKey ? "C" : "") + (e.altKey ? "A" : "") + e.clientX.toString() + "/" + e.clientY.toString()
+    chosen = id + (e.metaKey ? "M" : "") + (e.shiftKey ? "S" : "") + (e.ctrlKey ? "C" : "") + (e.altKey ? "A" : "") + e.clientX.toString() + "/" + e.clientY.toString() + "/" + e.detail.toString()
   action plain(id: string):
     chosen = id
   view:
@@ -298,23 +298,207 @@ component Choice(id: string, choose: action):
         let mut live = boot_components(&plan);
         let one = live.target("one").unwrap();
         let two = live.target("two").unwrap();
-        let record = Value::record(vec![
-            Value::Bool(true),
-            Value::Bool(false),
-            Value::Bool(false),
-            Value::Bool(true),
-            Value::Number(17.5),
-            Value::Number(9.),
-        ]);
-        live.dispatch(one, EventKind::Press, Some(record.clone()))
-            .unwrap();
-        assert_eq!(
-            live.slot_by_name("chosen"),
-            Some(&Value::str("oneMS17.5/9"))
-        );
-        live.dispatch(two, EventKind::Press, Some(record)).unwrap();
-        assert_eq!(live.slot_by_name("chosen"), Some(&Value::str("two")));
+        for (flags, expected) in [(9, "oneMS17.5/9/2"), (6, "oneCA17.5/9/2")] {
+            let record = mouse_record(flags, 17.5, 9., 2.);
+            live.dispatch(one, EventKind::Press, Some(record.clone()))
+                .unwrap();
+            assert_eq!(live.slot_by_name("chosen"), Some(&Value::str(expected)));
+            live.dispatch(two, EventKind::Press, Some(record)).unwrap();
+            assert_eq!(live.slot_by_name("chosen"), Some(&Value::str("two")));
+        }
         live.dispatch(one, EventKind::Press, None).unwrap();
-        assert_eq!(live.slot_by_name("chosen"), Some(&Value::str("one0/0")));
+        assert_eq!(live.slot_by_name("chosen"), Some(&Value::str("one0/0/0")));
     }
+}
+
+#[test]
+fn an_unnamed_list_keeps_static_names_in_document_order() {
+    let names = |s: &Session| {
+        let mut names = Vec::new();
+        s.for_each_test_identifier(|slot, name| {
+            assert_eq!(s.target(name), Some(slot));
+            names.push(name.to_owned());
+        });
+        names
+    };
+    let p = contract::compile(
+        r#"component App
+  view
+    column
+      text "before" testId="leading"
+      list listStyle="none" virtualized=true estimated-item-height=36 height=160 width=120 testId="items"
+        for i in range(500) key=i
+          text `Item ${i}` height=36
+      text "after" testId="trailing"
+"#,
+    )
+    .unwrap();
+    let mut s = crate::boot(&p, 1, Constraints::new(120 * 64, 300 * 64)).unwrap();
+    let id = s.target("items").unwrap();
+    s.report_window(id, 0.).unwrap();
+    s.report_window(id, 300.).unwrap();
+    assert_eq!(s.unnamed_windows().unwrap().total_count(id), Some(500));
+    assert_eq!(names(&s), ["leading", "items", "trailing"]);
+}
+
+#[test]
+fn sibling_windows_keep_their_identifiers_and_skip_unnamed_children() {
+    let source = r#"component App
+  view
+    row
+      list listStyle="none" virtualized=true estimated-item-height=36 height=160 width=120 testId="first"
+        for i in range(500) key=i
+          text `Item ${i}` height=36
+      text "middle" testId="middle"
+      list listStyle="none" virtualized=true estimated-item-height=36 height=160 width=120 testId="last"
+        for i in range(500) key=i
+          text `Entry ${i}` height=36
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut s = crate::boot(&plan, 1, Constraints::new(500 * 64, 300 * 64)).unwrap();
+    let first = s.target("first").unwrap();
+    let last = s.target("last").unwrap();
+    for y in [0., 350., 0.] {
+        s.report_window(first, y).unwrap();
+        let skip = s.unnamed_windows().unwrap();
+        let mut seen = Vec::new();
+        let visits = core::cell::Cell::new(0);
+        let omit = |id| {
+            visits.set(visits.get() + 1);
+            skip.total_count(id).is_some()
+        };
+        let parent = s.position().unwrap().parent;
+        for (id, name, _) in exact_core::keyed::text::named_except(s.core(), parent, omit) {
+            seen.push((id, name.to_owned()));
+        }
+        assert_eq!(visits.get(), 4);
+        assert_eq!(
+            seen,
+            [
+                (first, "first".into()),
+                (s.target("middle").unwrap(), "middle".into()),
+                (last, "last".into())
+            ]
+        );
+        let mut reported = Vec::new();
+        s.for_each_test_identifier(|id, name| reported.push((id, name.to_owned())));
+        assert_eq!(reported, seen);
+    }
+}
+
+#[test]
+fn nested_identifiers_follow_the_mounted_rows() {
+    let plan = contract::compile(r#"component App
+  view
+    list listStyle="none" virtualized=true estimated-item-height=36 height=160 width=120 testId="list"
+      for i in range(500) key=i
+        row height=36
+          text `Item ${i}` testId=`row-${i}`
+"#).unwrap();
+    let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, 160 * 64)).unwrap();
+    let list = s.target("list").unwrap();
+    for y in [0., 9000., 0.] {
+        s.report_window(list, y).unwrap();
+        assert!(s.unnamed_windows().is_none());
+        let mut names = Vec::new();
+        s.for_each_test_identifier(|id, name| {
+            assert_eq!(Some(id), s.target(name));
+            names.push(name.to_owned());
+        });
+        assert_eq!(names.contains(&"row-0".into()), y == 0.);
+        assert_eq!(names.contains(&"row-250".into()), y == 9000.);
+    }
+}
+
+#[test]
+fn draining_named_commands_preserves_both_subsequences() {
+    let plan =
+        contract::compile("component App\n  state label = \"hello\"\n  view\n    text label\n")
+            .unwrap();
+    let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
+    let command = |name: &str, arg| (name.to_owned(), vec![Value::Number(arg)]);
+    s.restore_commands(vec![
+        command("open", 0.),
+        command("one", 1.),
+        command("open", 2.),
+        command("two", 3.),
+    ]);
+    assert!(s.drain_named_commands("unknown").is_empty());
+    assert_eq!(
+        s.drain_named_commands("open"),
+        [vec![Value::Number(0.)], vec![Value::Number(2.)]]
+    );
+    assert_eq!(s.drain_commands(), [command("one", 1.), command("two", 3.)]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn publishing_a_scalar_width_does_not_read_the_keyed_row() {
+    use exact_core::{scene_delta::Operand, style_ir::StylePropId};
+
+    let source = r#"component App:
+  view:
+    column:
+      for k in [1] key=k:
+        Meter()
+component Meter:
+  view:
+    row width=10 testId="bar"
+"#;
+    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    let mut s = boot_components(&plan);
+    let parent = s.reader().node_at(0).unwrap().id;
+    let bar = s.target("bar").unwrap();
+    let width = Field::Style(StylePropId::WIDTH, true);
+    let value = Some(Operand::Number(12.));
+    s.core
+        .turn(|turn| {
+            let before = turn.collection(parent).unwrap().row_reads();
+            width.publish(turn, &mut s.mounted.names, bar, value, &[])?;
+            assert_eq!(turn.collection(parent).unwrap().row_reads(), before);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_curried_event_argument_uses_the_selected_body() {
+    let plan = contract::compile_at_tier(
+        r#"component App:
+  state chosen = 0
+  action pick(id: number):
+    chosen = id
+  view:
+    column:
+      Choice(id="one", choose=pick(41))
+      Choice(id="two", choose=pick(44))
+      text chosen.toString()
+component Choice(id: string, choose: action()):
+  view:
+    button "Pick" press=choose testId=id
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    assert_eq!(
+        plan.component_use_action(exact_plan::ComponentUseActionsId(0))
+            .curried
+            .len,
+        1
+    );
+    let mut links = crate::DYNAMIC;
+    links.property_mask |= crate::COMPONENTS;
+    links.body.lower = |wire| {
+        let mut steps = exact_core_eval::lower(wire)?;
+        if let [load, _] = steps.as_mut_slice() {
+            if load.operand == 41f64.to_bits() {
+                load.operand = 73f64.to_bits();
+            }
+        }
+        Ok(steps)
+    };
+    let mut live = crate::boot_selected(&plan, 1, Default::default(), "/", 0., links).unwrap();
+    live.dispatch(live.target("one").unwrap(), EventKind::Press, None)
+        .unwrap();
+    assert_eq!(live.slot_by_name("chosen"), Some(&Value::Number(73.)));
 }

@@ -39,8 +39,9 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     let mut focused = channels.port.as_ref().is_none_or(|p| !p.page);
     #[cfg(feature = "commands")]
     let mut early = Vec::new();
-    // Resolve fonts on this worker while GTK opens the window.
+    // Resolve fonts and fixed image reductions while GTK opens the window.
     let measure = font.prepare(&plan);
+    let images = raster::Opening::prepare(images, &plan, channels.scale);
     let (w, h) = loop {
         match channels.events.recv() {
             Ok(Action::Size(w, h)) => break (w, h),
@@ -49,12 +50,19 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
             #[cfg(feature = "commands")]
             Ok(Action::Active(value)) => focused = value,
             #[cfg(feature = "commands")]
-            Ok(Action::Open(url)) => early.push(url),
+            Ok(Action::Open(epoch, url)) => early.push((epoch, url)),
             _ => return Ok(()),
         }
     };
     #[cfg(feature = "commands")]
-    let start = windows::start(channels.port.as_ref(), focused, channels.entry.url());
+    let ticket = windows::Ticket::for_port(channels.port.as_ref());
+    #[cfg(feature = "commands")]
+    let start = windows::start(
+        channels.port.as_ref(),
+        focused,
+        channels.entry.url(),
+        &channels.input,
+    );
     #[cfg(not(feature = "commands"))]
     let start = (
         1,
@@ -82,12 +90,21 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
             }
         },
     );
-    let routed = plan.router.is_some();
+    let mut interactions = Interactions {
+        routed: plan.router.is_some(),
+        reorder,
+        first: None,
+    };
     #[cfg(feature = "clipboard")]
     let links = api::providers::links(&plan);
     #[cfg(not(feature = "clipboard"))]
     let links = api::desktop_links();
     let symbol_size = font.row;
+    #[cfg(feature = "commands")]
+    let Some(turn) = ticket.enter()?
+    else {
+        return Ok(());
+    };
     let mut host: Host<_, H> = Host::start_measured(
         plan,
         start,
@@ -101,10 +118,26 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     {
         host.activities = activities;
     }
+    host.take_native_aim();
+    // GTK may have replaced its requested size while the session opened.
+    // Stop at the first other input and never wait for another allocation.
+    let mut size = host.size();
+    for action in channels.events.try_iter().take(8) {
+        let Action::Size(w, h) = action else {
+            interactions.first = Some(action);
+            break;
+        };
+        size = dimensions(w, h)?;
+    }
+    if size != host.size() {
+        host.set_viewport(size, 1.);
+    }
     host.settle()?;
     #[cfg(feature = "commands")]
-    for url in early {
-        host.input(Action::Open(url))?;
+    for (epoch, url) in early {
+        if ticket.accepts(epoch) {
+            host.input(Action::Open(epoch, url))?;
+        }
     }
     #[cfg(feature = "wall-clock")]
     let origin = {
@@ -121,7 +154,6 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     }
     let clock = move || origin.elapsed().as_secs_f64() * 1000.;
     host.lend_clock(Box::new(clock))?;
-    host.take_native_aim();
     let notify = channels.input.clone();
     host.wake_with(Box::new(move || {
         let _ = notify.send(Action::Wake);
@@ -129,13 +161,17 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     // A request can finish between boot and installing the mailbox wake.
     host.settle()?;
     let _ = host.project_positions();
-    drive::<MOTION>(
+    #[cfg(feature = "commands")]
+    drop(turn);
+    drive::<MOTION, _>(
         host,
-        Interactions { routed, reorder },
+        interactions,
         catalogue,
         images,
         symbol_size,
         origin,
         channels,
+        #[cfg(feature = "signed-live")]
+        None,
     )
 }

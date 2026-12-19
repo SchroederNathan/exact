@@ -271,6 +271,46 @@ fn duo_panes_keep_the_policy_inside_the_first_scroll_and_clear_only_the_outer_si
     }
 }
 
+#[test]
+fn duo_panes_keep_the_hinge_fixed_as_the_keyboard_covers_each_segment() {
+    let (mut engine, mut scene) = panes();
+    let (_, laptop) = duo_poses();
+    assert_eq!(engine.resize_with_sample(laptop), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    let page = mounted(&mut engine, &scene, "screen-panes");
+    let owner = OwnerSample {
+        width: laptop.width,
+        height: laptop.height,
+        safe_area: laptop.safe_area,
+        cover: 1,
+    };
+    for (keys, upper, lower) in [
+        (0., 455.5, 455.5),
+        (328., 455.5, 127.5),
+        (480., 455.5, 0.),
+        (520., 431., 0.),
+        (0., 455.5, 455.5),
+    ] {
+        assert_eq!(
+            engine.update_owner_with_keyboard(page, Some(owner), keys),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            node_frame(&mut engine, &scene, "panes-container").3,
+            laptop.height - keys
+        );
+        assert_eq!(
+            node_frame(&mut engine, &scene, "panes-workspace-pane"),
+            (0., 0., 669., upper)
+        );
+        assert_eq!(
+            node_frame(&mut engine, &scene, "panes-activity-pane"),
+            (0., 495.5, 669., lower)
+        );
+    }
+}
+
 #[cfg(exact_native)]
 #[test]
 fn duo_panes_bind_back_to_the_bar_and_keep_the_action_when_folded() {
@@ -335,13 +375,19 @@ fn duo_measured_panes_take_and_release_only_their_own_allocation() {
     );
     let other = mounted(&mut e, &s, "panes-workspace-heading");
     assert_eq!(e.update_owner(other, Some(report)), Verdict::AppRefused);
-    assert_eq!(e.update_owner(first, Some(report)), Verdict::Accepted);
+    assert_eq!(
+        e.update_owner_with_keyboard(first, Some(report), 0.),
+        Verdict::Accepted
+    );
     sync_snapshot(&mut e, &mut s);
     let mut peer = report;
     peer.width = 631.;
     peer.safe_area.left = 0.;
     peer.safe_area.right = 84.;
-    assert_eq!(e.update_owner(second, Some(peer)), Verdict::Accepted);
+    assert_eq!(
+        e.update_owner_with_keyboard(second, Some(peer), 0.),
+        Verdict::Accepted
+    );
     sync_snapshot(&mut e, &mut s);
     assert_eq!(
         node_frame(&mut e, &s, "panes-workspace-pane"),
@@ -353,6 +399,20 @@ fn duo_measured_panes_take_and_release_only_their_own_allocation() {
     );
     assert_eq!(e.local_safe_area(first).unwrap().left, 22.);
     assert_eq!(e.local_safe_area(second).unwrap().right, 84.);
+    // A docked keyboard reaches only the lower of two stacked panes.
+    for (overlap, height) in [(160., 320.), (0., 480.)] {
+        assert_eq!(
+            e.update_owner_with_keyboard(first, Some(report), 0.),
+            Verdict::Idle
+        );
+        assert_eq!(
+            e.update_owner_with_keyboard(second, Some(peer), overlap),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut e, &mut s);
+        assert_eq!(node_frame(&mut e, &s, "panes-workspace-pane").3, 480.);
+        assert_eq!(node_frame(&mut e, &s, "panes-activity-pane").3, height);
+    }
     for (name, mode) in [("panes-overlay", Some("overlay")), ("panes-css", None)] {
         let node = node_id(&mut e, name);
         assert_eq!(
@@ -602,7 +662,7 @@ component App
 fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
     use exact_core_plan::NativeBand;
     use exact_engine_api::Event;
-    use exact_scene::ScrollPolicy;
+    use exact_scene::{ScrollPolicy, TabBar};
 
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab/app.contract");
@@ -613,6 +673,8 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
     sync_snapshot(&mut engine, &mut scene);
     let owner = mounted(&mut engine, &scene, "screen-sa-scroll-policies");
     let port = mounted(&mut engine, &scene, "sa-scroll-list");
+    let tabs = node_id(&mut engine, "tab-bar");
+    assert_eq!(scene.row::<TabBar>(tabs).unwrap().0.minimize, 2);
     let edge = |engine: &mut CoreEngine, scene: &Snapshot| {
         node_text(engine, scene, "sa-scroll-vertical-bar-edge")
     };
@@ -703,5 +765,264 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
             assert_eq!(policy.indicators, 2);
         }
         assert_eq!(read(&mut engine, &scene), "as expected");
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn mounted_regions_drive_only_the_reading_boxes_even_under_a_scroll_view() {
+    use exact_scene::ViewMargins;
+    let plan = compile(
+        r#"
+component App
+  view
+    column
+      scroll height=220
+        column width=320 height=120 testId="card" box-sizing="border-box" padding-left="var(--exact-layout-margins-inset-left, 1px)" padding-right="var(--exact-readable-content-inset-right, 1px)" padding-top="var(--exact-layout-margins-corners-inset-top, 1px)" padding-bottom="var(--exact-readable-content-corners-inset-bottom, 1px)"
+          column flex=1 testId="inside"
+        column testId="other" height=80 width=320 box-sizing="border-box" padding-left="max(4px, var(--exact-readable-content-inset-left, 1px))"
+          column height=20 testId="second"
+        column testId="safe" height=36 padding-top="var(--exact-safe-area-corners-inset-top, 1px)"
+      column testId="window" height=36 padding-left="env(-exact-layout-margins-inset-left)"
+        column height=8 testId="unchanged"
+"#,
+    );
+    let mut env = sample_at(402., 874.);
+    env.regions = LayoutRegions::some([[51., 12., 9., 15.]; 5]);
+    let mut engine = CoreEngine::new(&plan, 1, host(env.viewport())).unwrap();
+    engine.resize_with_sample(env);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let card = mounted(&mut engine, &scene, "card");
+    let other = mounted(&mut engine, &scene, "other");
+    let mut cursor = 0;
+    let mut targets = Vec::new();
+    while let Some(pair) = engine.next_view_geometry(&mut cursor) {
+        targets.push(pair);
+    }
+    assert_eq!(targets.len(), 2);
+    for id in [card, other] {
+        assert!(targets.contains(&(id, 1)));
+        assert!(scene.row::<ViewMargins>(id.node).is_some());
+    }
+    assert_eq!(
+        node_frame(&mut engine, &scene, "inside"),
+        (0., 0., 320., 120.)
+    );
+    assert_eq!(node_frame(&mut engine, &scene, "second").0, 4.);
+    let document = node_frame(&mut engine, &scene, "unchanged");
+    assert_eq!(document.0, 15.);
+    let mut regions = LayoutRegions::some([[0.; 4]; 5]);
+    regions.edges[1][3] = 30.;
+    regions.edges[2][0] = 6.5;
+    regions.edges[3] = [0., 17.5, 0., 21.];
+    regions.edges[4][2] = 4.;
+    let report = |engine: &mut CoreEngine, revision, id, values| {
+        engine.update_view_geometry(revision, id, values, None)
+    };
+    let rev = scene.header.revision;
+    assert_eq!(
+        report(&mut engine, rev + 1, card, regions),
+        Verdict::StaleGeneration
+    );
+    for id in [card, other] {
+        assert_eq!(report(&mut engine, rev, id, regions), Verdict::Accepted);
+    }
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(
+        node_frame(&mut engine, &scene, "inside"),
+        (30., 6.5, 272.5, 109.5)
+    );
+    assert_eq!(node_frame(&mut engine, &scene, "second").0, 21.);
+    assert_eq!(node_frame(&mut engine, &scene, "unchanged"), document);
+    let pass = engine.viewport_layout_pass();
+    let rev = scene.header.revision;
+    assert_eq!(report(&mut engine, rev, card, regions), Verdict::Idle);
+    regions.edges[1][2] = 91.;
+    assert_eq!(report(&mut engine, rev, card, regions), Verdict::Idle);
+    assert!(engine.take_revision().unwrap().is_none());
+    assert_eq!(engine.viewport_layout_pass(), pass);
+    assert_eq!(
+        report(&mut engine, rev, card, LayoutRegions::none()),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(
+        node_frame(&mut engine, &scene, "inside"),
+        (0., 0., 320., 120.)
+    );
+    assert_eq!(node_frame(&mut engine, &scene, "second").0, 21.);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn mounted_regions_retire_with_the_style_even_if_the_guide_stays_live() {
+    let plan = compile(
+        r#"
+type Insets = { top: number, right: number, bottom: number, left: number }
+type Guide = { readableContentGuide: Insets? }
+type Box = { observations: Guide? }
+style Read
+  padding-left="var(--exact-layout-margins-inset-left, 2px)"
+style Fixed
+  padding-left=7
+component App
+  state local = true
+  action toggle
+    local = !local
+  resource card = exactGeometry("card") as shape Box
+  view
+    column
+      column id="card" class=(local ? Read : Fixed) testId="card"
+        column height=20 testId="child"
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(400., 800.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let id = mounted(&mut engine, &scene, "card");
+    let mut cursor = 0;
+    assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 3)));
+    assert_eq!(engine.next_view_geometry(&mut cursor), None);
+    let actual = LayoutRegions::some([[0., 0., 0., 33.]; 5]);
+    assert_eq!(
+        engine.update_view_geometry(scene.header.revision, id, actual, None),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_frame(&mut engine, &scene, "child").0, 33.);
+    for (fields, x) in [(2, 7.), (3, 0.)] {
+        let node = node_id(&mut engine, "toggle");
+        assert_eq!(
+            engine.post(exact_engine_api::Event::Press { node }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        let mut cursor = 0;
+        assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, fields)));
+        assert_eq!(engine.next_view_geometry(&mut cursor), None);
+        assert_eq!(node_frame(&mut engine, &scene, "child").0, x);
+    }
+}
+
+#[test]
+fn outside_overlay_reads_only_the_session_edges_it_overlaps() {
+    let plan = compile(
+        r#"
+type Insets = { top: number, right: number, bottom: number, left: number }
+type Observed = { safeArea: Insets? }
+type Box = { observations: Observed? }
+fn edges(b: Box) -> string = match b.observations { case some(o) => match o.safeArea { case some(i) => `${i.top} ${i.right} ${i.bottom} ${i.left}`, case none => "unmeasured" }, case none => "absent" }
+component App
+  resource page = exactGeometry("page") as shape Box
+  resource bar = exactGeometry("bar") as shape Box
+  view
+    main id="page" viewport-fit="cover" width="100%" height="100%"
+      scroll width="100%" height="100%"
+        column height=1000
+      column id="bar" position="absolute" top=0 left=0 right=0 height="calc(env(safe-area-inset-top) + 56px)" testId="overlay"
+        text `${edges(bar)} / ${edges(page)}` testId="insets"
+"#,
+    );
+    let mut phone = sample_at(402., 874.);
+    phone.safe_area.top = 62.;
+    phone.safe_area.bottom = 34.;
+    let mut landscape = sample_at(874., 402.);
+    landscape.safe_area.left = 62.;
+    landscape.safe_area.right = 62.;
+    landscape.safe_area.bottom = 21.;
+    let mut strip = landscape;
+    strip.safe_area.right = 84.;
+    let mut engine = CoreEngine::new(&plan, 1, host(phone.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    for (sample, width, height, expected) in [
+        (phone, 402., 118., "62 0 0 0 / 62 0 34 0"),
+        (landscape, 874., 56., "0 62 0 62 / 0 62 21 62"),
+        (strip, 874., 56., "0 84 0 62 / 0 84 21 62"),
+        (phone, 402., 118., "62 0 0 0 / 62 0 34 0"),
+    ] {
+        assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            node_frame(&mut engine, &scene, "overlay"),
+            (0., 0., width, height)
+        );
+        assert_eq!(node_text(&mut engine, &scene, "insets"), expected);
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn measured_pane_starts_in_its_own_controller_below_a_toolbar() {
+    let plan = compile(
+        r#"
+routes nav:
+  home "/"
+component App:
+  action goBack:
+    nav = back(nav)
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="goBack" viewport-fit="cover" interactive-widget="resizes-visual" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` position="absolute" inset=0 padding-left=24:
+          column height=138
+          column hatch="arranged-panes" data-pane-layout="split" testId="pair" flex=1 min-height=0 display="flex" flex-direction="row":
+            scroll testId="pane" flex=1 min-width=0:
+              text "First"
+            scroll testId="peer" position="absolute" top=0 left=0 width=464 height=531 box-sizing="border-box":
+              text "Second"
+"#,
+    );
+    let window = sample_at(951., 669.);
+    let mut e = CoreEngine::new(&plan, 1, host(window.viewport())).unwrap();
+    e.open("/").unwrap();
+    let mut s = Snapshot::default();
+    sync_snapshot(&mut e, &mut s);
+    let pane = mounted(&mut e, &s, "pane");
+    let before = node_frame(&mut e, &s, "pane");
+    let report = OwnerSample {
+        width: 464.,
+        height: 531.,
+        cover: 1,
+        safe_area: SafeAreaInsets {
+            left: 16.,
+            bottom: 34.,
+            ..Default::default()
+        },
+    };
+    for (overlap, expected) in [
+        (0., Verdict::Accepted),
+        (264., Verdict::Idle),
+        (0., Verdict::Idle),
+    ] {
+        assert_eq!(
+            e.update_owner_with_keyboard(pane, Some(report), overlap),
+            expected
+        );
+        sync_snapshot(&mut e, &mut s);
+        assert_eq!(node_frame(&mut e, &s, "pair"), (24., 138., 927., 531.));
+        assert_eq!(node_frame(&mut e, &s, "pane"), (0., 0., 464., 531.));
+        assert_eq!(e.local_safe_area(pane).unwrap().bottom, 34.);
+        let terms = e.scroll_terms(s.header.revision, pane.node).unwrap();
+        assert_eq!(terms.keyboard.bottom, overlap);
+    }
+    assert_eq!(e.update_owner(pane, None), Verdict::Accepted);
+    sync_snapshot(&mut e, &mut s);
+    assert_eq!(node_frame(&mut e, &s, "pane"), before);
+
+    // The solver can reuse the peer's entire box when only its owner changes.
+    let peer = mounted(&mut e, &s, "peer");
+    let authored = (-24., -138., 464., 531.);
+    assert_eq!(node_frame(&mut e, &s, "peer"), authored);
+    for (sample, frame) in [(Some(report), (0., 0., 464., 531.)), (None, authored)] {
+        assert_eq!(e.update_owner(peer, sample), Verdict::Accepted);
+        sync_snapshot(&mut e, &mut s);
+        assert_eq!(node_frame(&mut e, &s, "peer"), frame);
     }
 }

@@ -5,51 +5,7 @@ use crate::vocab::no_std_prelude::*;
 use crate::{regions, sites, state, support, theme, StyleUnit};
 use exact_plan::Plan;
 
-/// Shared plan reference: `Arc<Plan>` on `std` targets (supporting `ExactApp` multi-window
-/// sharing per `LLP 1212.000` D1), `Rc<Plan>` on `no_std` targets.
-#[cfg(not(exact_core_no_std))]
-pub type PlanRef = alloc::sync::Arc<Plan>;
-#[cfg(exact_core_no_std)]
-pub type PlanRef = alloc::rc::Rc<Plan>;
-
-/// The plan a session holds for as long as it lives, shared by reference count with the
-/// engine and the sites built on it. A caller that hands its plan over, or shares it, is
-/// not copied; a caller that only lends its plan keeps it, and the session holds a copy.
-pub trait IntoPlan {
-    fn into_plan(self) -> PlanRef;
-}
-impl IntoPlan for PlanRef {
-    fn into_plan(self) -> PlanRef {
-        self
-    }
-}
-impl IntoPlan for &PlanRef {
-    fn into_plan(self) -> PlanRef {
-        self.clone()
-    }
-}
-#[cfg(not(exact_core_no_std))]
-impl IntoPlan for alloc::rc::Rc<Plan> {
-    fn into_plan(self) -> PlanRef {
-        alloc::sync::Arc::new((*self).clone())
-    }
-}
-#[cfg(not(exact_core_no_std))]
-impl IntoPlan for &alloc::rc::Rc<Plan> {
-    fn into_plan(self) -> PlanRef {
-        alloc::sync::Arc::new((**self).clone())
-    }
-}
-impl IntoPlan for Plan {
-    fn into_plan(self) -> PlanRef {
-        PlanRef::new(self)
-    }
-}
-impl IntoPlan for &Plan {
-    fn into_plan(self) -> PlanRef {
-        PlanRef::new(self.clone())
-    }
-}
+pub use exact_plan::input::{IntoPlan, PlanInput, PlanRef};
 
 /// The source book and optional current-time scheduler named by a generated product.
 #[derive(Clone, Copy)]
@@ -178,32 +134,15 @@ pub const READS: &SourceLinks = &SourceLinks {
     schedule: false,
 };
 pub const CALL_SENDS: &SourceLinks = &SourceLinks {
-    geometry: None,
-    viewport: None,
-    terminal_surface: None,
-    host_facts: None,
-    page: false,
-    accounts: false,
-    members: false,
-    paginated: false,
     lower: exact_core_data::SOURCES,
     sends: true,
     calls: true,
-    schedule: false,
+    ..*READS
 };
 pub const HTTP_SENDS: &SourceLinks = &SourceLinks {
-    geometry: None,
-    viewport: None,
-    terminal_surface: None,
-    host_facts: None,
-    page: false,
-    accounts: false,
-    members: false,
-    paginated: false,
     lower: exact_core_data::HTTP_SENDS,
     sends: true,
-    calls: false,
-    schedule: false,
+    ..*READS
 };
 pub const SOURCES: &SourceLinks = &SourceLinks {
     schedule: true,
@@ -245,8 +184,8 @@ pub struct ThemeLink {
 pub const THEME: ThemeLink = ThemeLink {
     batch: None,
     colour: theme::colour,
-    rows: theme::rows,
-    themed: theme::themed,
+    rows: theme::rows::<false>,
+    themed: theme::themed::<false>,
     contextual: false,
 };
 
@@ -256,11 +195,11 @@ pub fn needs_layout(p: &Plan) -> bool {
 
 pub type LaunchRoute =
     fn(&Plan, &str) -> Result<(exact_core_eval::routes::Routes, exact_plan::Value), String>;
-/// The router's launch and its check of a written router value; a product without a
-/// router names neither.
+/// Only a product with a router links its launch, write checks and turn operations.
 #[derive(Clone, Copy)]
 pub struct RouteLinks {
     pub launch: LaunchRoute,
+    pub operations: &'static state::RouteOps,
     /// Whether a turn may commit this router value.
     pub router: RouterCheck,
     /// An engine's check of the same value by its location table. It stands beside the
@@ -268,15 +207,21 @@ pub struct RouteLinks {
     pub location: Option<RouterCheck>,
 }
 pub type RouterCheck = fn(&Plan, &exact_core_eval::routes::Routes, &exact_plan::Value) -> bool;
-pub const ROUTES: RouteLinks = RouteLinks {
-    launch: exact_core_eval::routes::Routes::from_launch,
-    router: |_, routes, value| routes.router(value).is_some(),
-    location: None,
-};
+pub const ROUTES: RouteLinks = RouteLinks::selected::<true>();
 /// Secondary-window launcher booting solely at the target route without ancestor or
 /// sibling tab history (`LLP 1212.003` D1).
 pub const LAUNCH_ROOTED: LaunchRoute = exact_core_eval::routes::Routes::from_launch_rooted;
 impl RouteLinks {
+    /// Guard predicates use the same data access as the plan's other expressions.
+    pub const fn selected<const DATA: bool>() -> Self {
+        Self {
+            launch: exact_core_eval::routes::Routes::from_launch,
+            operations: state::RouteOps::selected::<DATA>(),
+            router: |_, routes, value| routes.router(value).is_some(),
+            location: None,
+        }
+    }
+
     pub(crate) fn admits(
         &self,
         plan: &Plan,
@@ -385,10 +330,13 @@ pub(crate) fn held(a: &exact_plan::Value, b: &exact_plan::Value) -> bool {
 pub(crate) const REGION_ROWS: u32 = UNREAD_ROWS | GUARD_CALLS | COMPONENTS | HIDDEN_TEXT;
 
 pub const REGIONS: regions::RegionLinks = regions::RegionLinks {
+    #[cfg(not(exact_core_product))]
+    hostless_lists: false,
     tree: &regions::RegionTree {
         attach: exact_core::keyed::tree::attach,
-        reconcile: |turn, parent, rows, old, live, publish| {
-            exact_core::keyed::tree::reconcile(
+        reconcile: |turn, parent, rows, old, live, siblings, publish| {
+            exact_core::keyed::tree::reconcile_siblings(
+                siblings,
                 turn,
                 parent,
                 rows,
@@ -478,10 +426,16 @@ pub const DECODE_COMPONENTS: u32 = 2;
 /// The product links a module writer for committed clipboard calls. The
 /// run link independently selects STATEFUL at this position in the engine mask.
 pub const CLIPBOARD_WRITER: u32 = 4;
-/// The product links a consumer of the session's wake result: a UIKit host, or a hostless
-/// test that asserts it (LLP 1172.008.001 D2). Admission-only; the style link selects
+/// The product links a consumer of the session's wake result (LLP 1172.008.001 D2).
+/// This bit controls admission only. The style link selects
 /// STYLED at this position in the engine mask.
 pub const WAKELOCK: u32 = 8;
+/// Admission only. BOUND_STYLE takes this position in the executable selection.
+pub const TEXT_ROOT: u32 = 16;
+/// The hostless test driver supplies image failures. MOUNTED_STYLE uses this bit at runtime.
+pub const IMAGE_ERRORS: u32 = 32;
+/// Admission only. The executable selection derives BORDERS independently.
+pub const ORIENTATIONLOCK: u32 = 64;
 /// A product whose plan executes compiled-once `component_defs`/`component_uses`.
 pub const COMPONENTS: u32 = 1 << 20;
 /// Opt-in hostless/SSR control admission (checkbox, switch, radio, range, select, date/time).
@@ -490,7 +444,7 @@ pub const CONTROLS: u32 = 1 << 21;
 pub const HOST_COMMANDS: u32 = 1 << 22;
 /// A session that can override the host's root font size.
 pub const ROOT_FONT: u32 = 1 << 30;
-/// Send a changed native scroll position to an authored action.
+/// Publish listeners for scroll position, completion and drag start.
 pub const SCROLL_ACTIONS: u32 = 1 << 31;
 /// Admission-only bit in `Links::property_mask` for a literal-colour target (LLP 1252 D2.2).
 /// The product's selection obtains this position from its column link.
@@ -557,8 +511,15 @@ pub(crate) const PROPERTY_SELECTION: u32 = {
         mask |= properties[i];
         i += 1;
     }
-    assert!(LITERAL_COLOURS & DECODE_COMPONENTS == 0);
-    assert!(mask & (LITERAL_COLOURS | DECODE_COMPONENTS | CLIPBOARD_WRITER | WAKELOCK) == 0);
+    let admission = LITERAL_COLOURS
+        | DECODE_COMPONENTS
+        | CLIPBOARD_WRITER
+        | WAKELOCK
+        | TEXT_ROOT
+        | IMAGE_ERRORS
+        | ORIENTATIONLOCK;
+    assert!(admission.count_ones() == 7);
+    assert!(mask & admission == 0);
     assert!(
         mask & (CARRIED | SCHEDULED | STATEFUL | STYLED | BOUND_STYLE | MOUNTED_STYLE | BORDERS)
             == 0

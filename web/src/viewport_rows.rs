@@ -1,5 +1,6 @@
 //! Document viewport declarations and their shape projections.
 
+use super::topology::Field;
 use super::{
     keyed, platform, platforms, topology, value, viewport_placeholder, viewport_size, Checked,
     Plan, VIEWPORT_PLACEHOLDER_REFUSAL,
@@ -11,7 +12,7 @@ pub(crate) fn viewport_field(name: &str) -> bool {
     viewport_size(name).is_some()
         || name == "pointer"
         || constant_field(name)
-        || topology::Field::named(name).is_some()
+        || Field::named(name).is_some()
 }
 
 pub(crate) fn viewport_admit(
@@ -44,48 +45,41 @@ pub(crate) fn viewport_admit(
             return Err((row.name, VIEWPORT_PLACEHOLDER_REFUSAL.into()));
         }
         for field in plan.type_(row.ty).fields.iter() {
-            let name = plan.str(plan.field(field).name);
-            if matches!(
-                name,
-                "accessibilityTextSize"
-                    | "arrangementAvailable"
-                    | "prefersReducedMotion"
-                    | "prefersReducedTransparency"
-            ) && plan.type_(plan.field(field).ty).kind != TypeKind::Bool
-            {
-                return Err((row.name, format!("declare viewport.{name} as bool")));
-            }
-            if name == "devicePixelRatio" {
-                let ty = plan.type_(plan.field(field).ty);
-                if ty.kind != TypeKind::Number
-                    && !(ty.kind == TypeKind::Option
+            let field = plan.field(field);
+            let name = plan.str(field.name);
+            let ty = plan.type_(field.ty);
+            let (kind, expected) = match Field::named(name) {
+                Some(Field::ReducedMotion | Field::ReducedTransparency) => (TypeKind::Bool, "bool"),
+                Some(Field::ColorScheme | Field::Contrast | Field::DisplayMode) => {
+                    (TypeKind::String, "string")
+                }
+                Some(Field::KeyboardHeight | Field::SafeArea(..)) => (TypeKind::Number, "number"),
+                Some(Field::PixelRatio) => {
+                    if ty.kind == TypeKind::Option
                         && ty
                             .elem
-                            .is_some_and(|id| plan.type_(id).kind == TypeKind::Number))
-                {
+                            .is_some_and(|id| plan.type_(id).kind == TypeKind::Number)
+                    {
+                        continue;
+                    }
+                    (TypeKind::Number, "number or number?")
+                }
+                None if name == "screenReader" => (TypeKind::String, "string"),
+                None if matches!(name, "accessibilityTextSize" | "arrangementAvailable") => {
+                    (TypeKind::Bool, "bool")
+                }
+                None if !viewport_field(name) => {
                     return Err((
                         row.name,
-                        "declare viewport.devicePixelRatio as number or number?".into(),
+                        format!(
+                            "viewport.{name} is not provided on the web yet; use width, height or pointer, or remove this field until its web slice is provided"
+                        ),
                     ));
                 }
-            }
-            if matches!(name, "keyboardHeight" | "safeAreaBottom")
-                && plan.type_(plan.field(field).ty).kind != TypeKind::Number
-            {
-                return Err((row.name, format!("declare viewport.{name} as number")));
-            }
-            if matches!(name, "prefersColorScheme" | "displayMode" | "screenReader")
-                && plan.type_(plan.field(field).ty).kind != TypeKind::String
-            {
-                return Err((row.name, format!("declare viewport.{name} as string")));
-            }
-            if !viewport_field(name) {
-                return Err((
-                    row.name,
-                    format!(
-                        "viewport.{name} is not provided on the web yet; use width, height or pointer, or remove this field until its web slice is provided"
-                    ),
-                ));
+                _ => continue,
+            };
+            if ty.kind != kind {
+                return Err((row.name, format!("declare viewport.{name} as {expected}")));
             }
         }
     }
@@ -147,7 +141,7 @@ fn sampled_fields(reads: &Reads) -> impl Iterator<Item = &'static str> + '_ {
 }
 
 fn viewport_sample(name: &str) -> Option<String> {
-    if let Some(field) = topology::Field::named(name) {
+    if let Some(field) = Field::named(name) {
         Some(field.read())
     } else if name == "pointer" {
         Some("platformPointerValue()".into())
@@ -267,7 +261,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     let default = |name: &str| match name {
         // Browsers have no native accessibility text categories.
         "accessibilityTextSize" | "arrangementAvailable" => Ok("false".to_owned()),
-        "safeAreaBottom" => Ok("0".to_owned()),
+        _ if matches!(Field::named(name), Some(Field::SafeArea(..))) => Ok("0".to_owned()),
         "devicePixelRatio" if !optional_density => Ok("1".to_owned()),
         _ => value(&baked.field(name).expect("admitted viewport fact")),
     };
@@ -296,7 +290,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     let mut keys = Vec::new();
     for (index, name) in names.iter().enumerate().filter(|(_, n)| reads.reads(n)) {
         let input = format!("v[{index}]");
-        if topology::Field::named(name).is_some() {
+        if Field::named(name).is_some() {
             if let Some(comparisons) = reads.comparisons_for(name) {
                 for comparison in comparisons {
                     keys.push(topology::viewport_comparison(
@@ -349,7 +343,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
             "devicePixelRatio" if optional_density => {
                 "n===null||(Number.isFinite(n)&&n>0)".to_owned()
             }
-            _ => match topology::Field::named(name) {
+            _ => match Field::named(name) {
                 Some(field) => field.valid("n"),
                 None => continue,
             },
@@ -486,6 +480,9 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         let values = values.join(",");
         use std::fmt::Write;
         writeln!(runtime, "function platformMeasure(){{return [{values}];}}").unwrap();
+    }
+    if projected || scalar_resize {
+        crate::expr::Helper::Equal.require(plan);
     }
     runtime.push_str(PLATFORM_SAMPLE_START);
     if projected {

@@ -11,10 +11,18 @@ const NON_APPLIER: &[&str] = &[
     // ImageLoad schedules events against the applied snapshot. ImageHost applies the image revision.
     "ImageLoad.swift",
     "Accessibility.swift",
+    // Automation reads the accessibility order of the displayed scroll views.
+    "AutomationScroll.swift",
     "TestIdentifiers.swift",
     "Reports.swift",
     "Wake.swift",
+    "WallClock.swift",
     "GestureBridge.swift",
+    // Scroll arbitration and dismissal handle touches against the displayed snapshot.
+    "GestureScroll.swift",
+    "ScrollTouch.swift",
+    "ScrollButton.swift",
+    "DeleteDismissal.swift",
     "LinkOffer.swift",
     "WindowHost.swift",
     "SplitHost.swift",
@@ -26,6 +34,7 @@ const NON_APPLIER: &[&str] = &[
     "FoldHinge.swift",
     "FoldContinuous.swift",
     "KeyboardHost.swift",
+    "FieldKeys.swift",
     "GlyphTextView.swift",
     "IbexCarrier.swift",
 ];

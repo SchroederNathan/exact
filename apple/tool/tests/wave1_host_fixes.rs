@@ -148,9 +148,13 @@ import Foundation
 import UIKit
 
 typealias SceneScrollBase = UIScrollView
+typealias SceneControlBase = UIControl
 extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
 func hasGestureBridge(_ view: UIView) -> Bool { false }
+@MainActor func hasMenuInteraction(_ view: UIView) -> Bool {
+  view.interactions.contains { $0 is UIContextMenuInteraction || $0 is UIEditMenuInteraction }
+}
 
 struct ExactScenePaintOrder { var node: UInt32 = 0; var rank: Int32 = 0 }
 struct ExactSceneClipRect { var x: Float = 0; var y: Float = 0; var width: Float = 0; var height: Float = 0 }
@@ -340,6 +344,40 @@ struct StyleHitTestMain {
       print("STYLE_SCROLL_EDGE_CHECKED")
     }
 
+    // A non-pressable view hosting a UIEditMenuInteraction or UIContextMenuInteraction receives hits.
+    final class MenuDelegate: NSObject, UIContextMenuInteractionDelegate {
+      func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
+      ) -> UIContextMenuConfiguration? { nil }
+    }
+    let menuHost = SceneBox(frame: CGRect(x: 130, y: 130, width: 50, height: 50))
+    menuHost.host = host
+    menuHost.tag = 6
+    scene.nodes[6] = ExactSceneNode(node: 6, flags: 0, frame: menuHost.frame)
+    host.addSubview(menuHost)
+    check(
+      menuHost.hitTest(CGPoint(x: 20, y: 20), with: nil) == nil,
+      "plain non-pressable SceneBox must not intercept hits"
+    )
+    let editMenu = UIEditMenuInteraction(delegate: nil)
+    menuHost.addInteraction(editMenu)
+    check(
+      menuHost.hitTest(CGPoint(x: 20, y: 20), with: nil) === menuHost
+        && host.hitTest(CGPoint(x: 150, y: 150), with: nil) === menuHost,
+      "SceneBox with UIEditMenuInteraction must receive hits"
+    )
+    menuHost.removeInteraction(editMenu)
+    let menuDelegate = MenuDelegate()
+    let contextMenu = UIContextMenuInteraction(delegate: menuDelegate)
+    menuHost.addInteraction(contextMenu)
+    check(
+      menuHost.hitTest(CGPoint(x: 20, y: 20), with: nil) === menuHost
+        && host.hitTest(CGPoint(x: 150, y: 150), with: nil) === menuHost,
+      "SceneBox with UIContextMenuInteraction must receive hits"
+    )
+    menuHost.removeInteraction(contextMenu)
+    withExtendedLifetime(menuDelegate) {}
+
     print("STYLE_ZPOSITION_HITTEST_PASSED")
     exit(0)
   }
@@ -401,6 +439,13 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     let unbounded = style_src.replacen("return z - scroll.topPaintRank", "return z", 1);
     assert_ne!(unbounded, style_src);
     let over_edge = compile(tmp.path(), &unbounded, "style_over_edge");
+    let no_menu = style_src.replacen(
+        "!(inside && !clipped && hasMenuInteraction(view)),\n    n.flags",
+        "n.flags",
+        1,
+    );
+    assert_ne!(no_menu, style_src, "W1 menuInteractive anchor must exist");
+    let no_menu_bin = compile(tmp.path(), &no_menu, "style_no_menu");
 
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
@@ -427,6 +472,10 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     }
     expect_failure(&flattened, "positioned wrapper lost its paint rank");
     expect_failure(&seeded_bin, "higher zPosition child must win hitTest");
+    expect_failure(
+        &no_menu_bin,
+        "SceneBox with UIEditMenuInteraction must receive hits",
+    );
 }
 
 const VIEWPORT_KB_HARNESS_SWIFT: &str = r#"
@@ -837,6 +886,10 @@ struct ExactSceneHeader { var session: UInt64 = 1; var revision: UInt64 = 1; var
 struct ExactSceneEntry { var node: UInt32 = 0; var visit: UInt64 = 0; var outlet: UInt32 = 0 }
 struct ExactSceneMetrics { var width: Float = 0; var height: Float = 0; var baseline: Float = 0 }
 struct ExactSceneTarget { var revision: UInt64 = 1; var node: UInt32 = 1; var generation: UInt32 = 1 }
+final class RadioGroups {
+  private(set) var disposed = false
+  func dispose() { disposed = true }
+}
 struct NativeTarget { var target: ExactSceneTarget }
 struct ExactSceneNode {
   var node: UInt32 = 0; var generation: UInt32 = 1; var kind: UInt32 = 1; var flags: UInt32 = 0
@@ -857,6 +910,7 @@ final class Snapshot {
   func node(_ id: UInt32) -> ExactSceneNode? { nil }
   func name(_ id: UInt32) -> String { "" }
   func text(_ id: UInt32) -> String { "" }
+  func font(_ id: UInt32) -> Float? { nil }
   func inert(_ id: UInt32) -> Bool { false }
   func nativeTarget(_ id: UInt32) -> NativeTarget? { nil }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? { nil }
@@ -866,6 +920,10 @@ final class ScrollReports {
   func cancel() { cancelled = true }
 }
 final class FieldComposition {}
+typealias TextInputView = UITextField
+extension UITextField {
+  func textInputRetireDelegate() { delegate = nil }
+}
 func exact_session_free(_ p: UnsafeMutableRawPointer?) {}
 func exact_session_error(_ p: UnsafeMutableRawPointer?, _ n: UnsafeMutablePointer<Int>?) -> UnsafePointer<UInt8>? { n?.pointee = 0; return nil }
 func exact_session_resize(_ p: UnsafeMutableRawPointer?, _ w: Float, _ h: Float, _ f: Float) -> Bool { true }
@@ -880,28 +938,25 @@ func openAppSession(_ v: SessionView, _ s: UnsafeMutableRawPointer, _ location: 
 func pumpAppTransport(_ v: SessionView) {}
 func defersAppSession(_ t: SessionView.Type) -> Bool { true }
 
-extension SessionView: UINavigationControllerDelegate {
+extension SessionView: UINavigationControllerDelegate, UITextFieldDelegate {
   var viewportOutlet: UInt32? { nil }
   func fieldCompletionAcknowledged(_ accepted: Bool) {}
   func take() {}
   func presentDocumentTitle() {}
   func publishWindowActivity() {}
   func presentWaitingModals() {}
-  func platformFont(_ id: UInt32) -> UIFont { .preferredFont(forTextStyle: .body) }
+  func headingFont(_ id: UInt32) -> UIFont? { nil }
+  func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
   func controlFace(_ id: UInt32) {}
   func refreshAppearance() {}
   func refreshImages() {}
-  func layoutEntries() {}
+  func layoutEntries(containersOnly: Bool = false) {}
   func rootAccessibility(_ content: () -> [Any]) -> [Any] { content() }
-  func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] { [] }
+  func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] { [] }
   func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) {}
   func detachAllGestureBridges() {}
   func disposeSplitHost() {}
-  func retireField(_ id: UInt32, _ field: UITextField) {
-    fieldValues[id] = nil
-    dirtyFields[id] = nil
-    composingFields[id] = nil
-  }
+  func retireField(_ id: UInt32, _ field: UITextField) {}
   func installField(_ field: UITextField, inPrompt: Bool = false) {}
   func fieldFace(_ id: UInt32) {}
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}
@@ -932,8 +987,8 @@ struct DisposeMain {
     let nav = UINavigationController()
     nav.delegate = view
     let field = UITextField()
+    field.delegate = view
     let delegateObj = NSObject()
-    field.delegate = nil
     view.views[1] = field
     view.fieldValues[2] = "orphan"
     view.dirtyFields[2] = "orphan"
@@ -951,7 +1006,9 @@ struct DisposeMain {
 
     view.dispose()
 
+    check(view.radioGroups.disposed, "dispose must release radio groups")
     check(nav.delegate == nil, "dispose must clear nav.delegate")
+    check(field.delegate == nil, "dispose must clear field.delegate")
     check(view.windowHost == nil, "dispose must clear windowHost")
     check(view.entryByNode.isEmpty, "dispose must clear entryByNode")
     check(view.orderIndex == nil && view.orderKeeps.isEmpty, "dispose must clear orderIndex/orderKeeps")
@@ -1284,7 +1341,7 @@ const TAB_SWITCH_SEEDS: &[(&str, &str, &str, &str)] = &[
         // UIKit shows the selected slot while the stack is still in the previous one.
         "selects-empty-slot",
         "    let entered = adoptOutletNav(",
-        "    selectTab(tbc: tbc, index: selectedTabIndex)\n    let entered = adoptOutletNav(",
+        "    selectTab(tbc: tbc, index: selectedTabIndex, animate: false)\n    let entered = adoptOutletNav(",
         "switch: UIKit selected a tab before its slot held the navigation controller",
     ),
     (
@@ -1351,6 +1408,9 @@ fn a_tab_switch_shows_its_stack_and_a_hidden_bar_stays_hidden() {
     }
 }
 
+#[path = "navigation/tab_stacks.rs"]
+mod tab_stacks;
+
 #[test]
 fn reorder_viewport_tracks_the_native_row_during_inset_changes() {
     let src = fs::read_to_string(repo_root().join("apple/swift/GestureBridge.swift")).unwrap();
@@ -1392,6 +1452,9 @@ fn outgoing_video_pauses_without_losing_its_frame() {
     let probe = include_str!("VideoRetirement.swift").replace("CLIP_BYTES", &format!("{clip:?}"));
     check_simulator_probe(&format!("{view}\n{probe}"), "video retirement passed");
 }
+
+#[path = "wave1_host_fixes/scroll_position.rs"]
+mod scroll_position;
 
 fn check_gesture_probe(source: &str, probe: &str, success: &str) {
     let scroll = include_str!("../../swift/GestureScroll.swift");

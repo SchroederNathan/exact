@@ -1,8 +1,12 @@
 import UIKit
 
+class ReportingScroll: ReportingScrollBase {
+  var reportAxis: UInt32 = 0
+}
+
 // Before iOS 17.4 UIKit exposes the animation's end but no in-progress query.
 // Observe the native requests without changing their timing or destination.
-class CompletionScroll: ReportingScrollBase {
+class CompletionScroll: ReportingScroll {
   var requestedAnimation = false
   override func setContentOffset(_ offset: CGPoint, animated: Bool) {
     requestedAnimation = animated && offset != contentOffset
@@ -75,7 +79,13 @@ func mainAxis(_ s: UIScrollView) -> (
   let size = s.contentSize
   let port = s.bounds.size
   let raw = s.contentOffset
-  let across = size.height <= port.height && size.width > stripClipWidth(s as UIView, port.width)
+  // Insets alone can make either axis scroll. Core interprets a listener’s
+  // scalar offset on the axis it published with this document.
+  let axis = (s as? ReportingScroll)?.reportAxis ?? 0
+  let across =
+    axis == 0
+    ? size.height <= port.height && size.width > stripClipWidth(s as UIView, port.width)
+    : axis == 1
   let x = raw.x + i.left
   let y = raw.y + i.top
   let w = size.width + i.left + i.right - port.width
@@ -142,14 +152,15 @@ extension SessionView: UIScrollViewDelegate {
     (scroll as? CompletionScroll)?.requestedAnimation = false
     reports.scrollingToTop.remove(id)
     if reports.pending[id]?.completed == true {
+      let generation = snapshot?.node(id)?.generation
       flushReports(finishedOnly: true)
-      guard views[id] === scroll else { return }
+      guard views[id] === scroll, snapshot?.node(id)?.generation == generation else { return }
     }
     reports.settleWork.removeValue(forKey: id)?.cancel()
     beginListGestureHook(self, scroll)
     let axis = mainAxis(scroll)
-    guard axis.valid else { return }
-    reports.lastOffset[id] = axis.origins
+    if axis.valid { reports.lastOffset[id] = axis.origins }
+    scrollDragStartHook(self, id)
   }
   func scrollViewDidScroll(_ scroll: UIScrollView) {
     let id = UInt32(clamping: scroll.tag)
@@ -247,6 +258,9 @@ extension SessionView: UIScrollViewDelegate {
     let port = Double(axis.across ? scroll.bounds.width : scroll.bounds.height)
     let previous = reports.lastOffset.updateValue(axis.origins, forKey: id)?.along(axis.across)
     let delta = previous.map { offset - $0.position } ?? 0
+    if allowQuiet && !reports.applying && !axis.across && abs(delta) >= 1 {
+      startNearbyImagesHook(self, scroll, delta)
+    }
     var completed = false
     if listens {
       // UIKit can keep the raw origin or clamp it when the safe area changes.
@@ -424,7 +438,11 @@ private func setRowRasterScrollerActive<T: UIView>(_: T, _: UInt32, _: Bool) {}
 @inline(__always)
 private func checkRowRasterPendingScroll<T: UIView>(_: T, _: UIScrollView) {}
 @inline(__always)
+private func startNearbyImagesHook<T: UIView>(_: T, _: UIScrollView, _: Double) {}
+@inline(__always)
 private func rebalanceImagePriorities<T: UIView>(_: T) {}
+@inline(__always)
+private func scrollDragStartHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always)
 private func beginListGestureHook<T: UIView>(_: T, _: UIScrollView) {}
 @inline(__always)

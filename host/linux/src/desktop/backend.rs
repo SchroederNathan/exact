@@ -7,6 +7,8 @@ use exact_image_api::ImageSize;
 pub(super) struct Surface<'a> {
     pub view: View<'a>,
     pub media: Option<&'a crate::host::Media>,
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    pub collection_modal: Option<u64>,
     pub nav: &'a Navigation,
     pub engine: &'a CoreEngine,
     pub presented: Option<&'a Painted>,
@@ -39,6 +41,14 @@ pub(super) trait Backend {
     }
     #[cfg(feature = "commands")]
     fn report(&mut self, _: &mut windows::Port) {}
+    #[cfg(feature = "commands")]
+    fn revoke(&mut self) -> Result<(), String> {
+        Err("Guarded windows require a desktop session".into())
+    }
+    #[cfg(feature = "account")]
+    fn recovery(&mut self) -> Option<origin::startup::Prompt> {
+        None
+    }
     #[cfg(feature = "account")]
     fn screen(&self) -> account::Screen {
         account::Screen::Fixed
@@ -71,8 +81,14 @@ pub(super) trait Backend {
         Err("Collection plans cannot declare image handlers".into())
     }
     fn settle(&mut self) -> Result<(), String>;
+    #[cfg(feature = "commands")]
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String>;
+    #[cfg(feature = "origin")]
+    fn take_change(&mut self, _: Target, _: u64) -> Option<String> {
+        None
+    }
     fn input(&mut self, action: Action) -> Result<(), String>;
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     fn transfer(&mut self, _: &mut drag::Session, _: drag::Event) -> Result<(), String> {
         Ok(())
     }
@@ -83,7 +99,7 @@ pub(super) trait Backend {
     fn view_commands(&mut self) -> Vec<crate::providers::ViewCommand> {
         Vec::new()
     }
-    fn aim(&mut self) -> Vec<(u32, bool)> {
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
         Vec::new()
     }
     fn deadline(&mut self) -> Option<f64> {
@@ -95,7 +111,11 @@ pub(super) trait Backend {
     fn close(&mut self) -> Result<(), String> {
         Ok(())
     }
-    fn finish(self, _events: &std::sync::mpsc::Receiver<Action>) -> Result<(), String>
+    fn finish(
+        self,
+        _events: &std::sync::mpsc::Receiver<Action>,
+        #[cfg(feature = "commands")] _: &windows::Ticket,
+    ) -> Result<(), String>
     where
         Self: Sized,
     {
@@ -104,10 +124,21 @@ pub(super) trait Backend {
 }
 
 impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
-    fn finish(mut self, events: &std::sync::mpsc::Receiver<Action>) -> Result<(), String> {
+    fn finish(
+        mut self,
+        events: &std::sync::mpsc::Receiver<Action>,
+        #[cfg(feature = "commands")] ticket: &windows::Ticket,
+    ) -> Result<(), String> {
         // Deliver outstanding saves and any checkpoints their replies release.
         while C::durable() && self.unanswered() != 0 {
-            self.settle()?;
+            {
+                #[cfg(feature = "commands")]
+                let Some(_turn) = ticket.enter()?
+                else {
+                    break;
+                };
+                self.settle()?;
+            }
             if self.unanswered() != 0 {
                 events
                     .recv()
@@ -118,12 +149,18 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     }
 
     #[cfg(feature = "commands")]
+    fn revoke(&mut self) -> Result<(), String> {
+        self.revoke_presentation()
+    }
+    #[cfg(feature = "commands")]
     fn report(&mut self, port: &mut windows::Port) {
         port.report(self.url(), self.engine.take_window_intents());
     }
     fn surface(&self) -> Surface<'_> {
         Surface {
             view: self.view(),
+            #[cfg(all(feature = "commands", feature = "origin"))]
+            collection_modal: None,
             media: self.media.as_deref(),
             nav: &self.navigation,
             engine: self.engine(),
@@ -153,13 +190,24 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn settle(&mut self) -> Result<(), String> {
         self.settle()
     }
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     fn transfer(&mut self, session: &mut drag::Session, event: drag::Event) -> Result<(), String> {
-        session.apply(&mut self.engine, event)?;
-        self.settle()
+        if let Some(link) = session.apply(&mut self.engine, event)? {
+            self.finish_link(link.path().split_once('#').map(|(_, part)| part.to_owned()))
+        } else {
+            self.settle()
+        }
     }
     fn advance_height(&mut self, ms: f64) -> Result<(), String> {
         self.advance_height(ms)
+    }
+    #[cfg(feature = "commands")]
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+        let delivered = self.engine.pick_files(target.node, wire)?;
+        if delivered {
+            self.settle()?;
+        }
+        Ok(delivered)
     }
     fn input(&mut self, action: Action) -> Result<(), String> {
         match action {
@@ -185,7 +233,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 self.settle()
             }
             #[cfg(feature = "commands")]
-            Action::Open(url) => {
+            Action::Open(_, url) => {
                 use exact_engine_api::Engine;
                 self.engine.open(&url).map_err(|e| format!("{e:?}"))?;
                 self.settle()
@@ -227,11 +275,18 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 self.settle()
             }
             #[cfg(feature = "commands")]
+            Action::Pick(t, _, text) => {
+                use exact_engine_api::Engine;
+                self.engine
+                    .post(exact_engine_api::Event::Text { node: t.node, text });
+                self.settle()
+            }
+            #[cfg(feature = "commands")]
             Action::Choose(t, _, choice) => {
                 self.engine.choose(t.node, &choice)?;
                 self.settle()
             }
-            Action::Submit(t) => self.submit(t.node),
+            Action::Submit(t, _) => self.submit(t.node),
             Action::Editor(t, serial, entered) => self.editor_focus(
                 crate::host::Editor {
                     node: t.node,
@@ -251,7 +306,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn view_commands(&mut self) -> Vec<crate::providers::ViewCommand> {
         std::mem::take(&mut self.view_commands)
     }
-    fn aim(&mut self) -> Vec<(u32, bool)> {
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
         self.take_native_aim()
     }
     fn deadline(&mut self) -> Option<f64> {

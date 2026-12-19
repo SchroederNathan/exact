@@ -2,6 +2,8 @@
 mod drawing;
 mod live;
 mod providers;
+#[cfg(test)]
+mod tests;
 mod updates;
 use super::dev::watch::InputWatch;
 use exact_diag::{ids, Diagnostic};
@@ -63,8 +65,9 @@ impl Product {
 pub(super) fn collection(
     root: &Path,
     bytes: Vec<u8>,
-    account: bool,
+    plan: &exact_plan::collection::CollectionPlan,
     dev: bool,
+    release: bool,
 ) -> Result<(api::App, exact_plan::Plan), String> {
     if drawing::setting(root)?.is_some() {
         return Err("Linux drawings need an ordinary Contract app.".into());
@@ -72,11 +75,26 @@ pub(super) fn collection(
     if updates::setting(root)?.is_some() {
         return Err("Linux updates do not support collections.".into());
     }
-    if root.join("app.ts").exists() {
-        return Err("Linux collections cannot run an app.ts worker. Use an ordinary plan for application calls.".into());
+    let script = root.join("app.ts").exists();
+    if script
+        && (root.join("app.ibc").exists()
+            || exact_static_web::rust_snapshot::package(root)
+                .map_err(|e| e.detail)?
+                .is_some())
+    {
+        return Err(
+            "Use app.ts without bundled bytecode or a Rust worker in a Linux collection.".into(),
+        );
     }
-    if !account {
-        return api::origin::describe(root, bytes, dev);
+    if plan.account_partition().is_none() {
+        if !script {
+            return api::origin::describe(root, bytes, dev);
+        }
+        if !contract::kept_secret_names(root).is_empty() {
+            return Err("Use app.ts without secrets in a Linux device collection.".into());
+        }
+        let module = compile_script(root, plan.plan(), &[], release)?;
+        return api::origin::describe_script(root, bytes, dev, module);
     }
     let auth = contract::Manifest::read(root)?
         .auth()?
@@ -86,7 +104,7 @@ pub(super) fn collection(
             .iter()
             .any(|s| *s != auth.secret)
     {
-        return Err("The Linux account presenter supports only the declared sign-in secret and no app worker".into());
+        return Err("Use only the declared sign-in secret and omit bundled bytecode in a Linux account collection.".into());
     }
     let config = api::account::AuthConfig {
         issuer: auth.issuer,
@@ -97,7 +115,10 @@ pub(super) fn collection(
         callback_uri: auth.callback,
         access_secret: auth.secret,
     };
-    api::account::describe(root, bytes, config, dev)
+    let module = script
+        .then(|| compile_script(root, plan.plan(), &[], release))
+        .transpose()?;
+    api::account::prepare(root, bytes, config, dev, module)
 }
 
 pub(super) fn check(root: &Path, plan: &exact_plan::Plan) -> Result<api::App, String> {
@@ -174,14 +195,22 @@ fn ordinary(
     }
     let store = api::documents::read(root, plan)?;
     let native = store.as_ref().map_or(&[][..], |s| s.sources.as_slice());
+    let bytes = compile_script(root, plan, native, release.is_some())?;
+    Ok((api::script::prepared(root, plan, dev, bytes, store)?, None))
+}
+
+fn compile_script(
+    root: &Path,
+    plan: &exact_plan::Plan,
+    native: &[String],
+    release: bool,
+) -> Result<Vec<u8>, String> {
     let sources = exact_js_ts_build::calls::partition(exact_core_plan::app_sources(plan), native)?;
     if sources.is_empty() {
         return Err("Linux app.ts needs declared app sources".into());
     }
     let declarations = contract::typescript_exporting(plan, None, native)?;
-    let bytes =
-        exact_js_ts_build::calls::compile(root, &declarations, &sources, release.is_some())?;
-    Ok((api::script::prepared(root, plan, dev, bytes, store)?, None))
+    exact_js_ts_build::calls::compile(root, &declarations, &sources, release)
 }
 
 fn compile(
@@ -206,10 +235,27 @@ fn compile(
             Ok((app, folded.unwrap_or(plan), None))
         }
         contract::PortCompiled::Collection(c) => {
-            collection(root, c.envelope, c.plan.account_partition().is_some(), dev)
+            collection(root, c.envelope, &c.plan, dev, release.is_some())
                 .map(|(app, plan)| (app, plan, None))
         }
     }
+}
+
+// These providers can present before the old process releases its leases.
+fn can_prelaunch(provider: api::Provider) -> bool {
+    use api::Provider::*;
+    let base = provider.base();
+    base.is_facts()
+        || base.has_activities()
+        || matches!(base, World(_) | Regions | Script | Queries | TimedQueries)
+}
+
+fn needs_verification(provider: api::Provider, extended_origin: bool) -> bool {
+    use api::Provider::*;
+    can_prelaunch(provider)
+        || matches!(provider.base(), Account | Providers | Documents)
+        || matches!(provider, OriginCommands | OriginScript)
+        || (provider == Origin && extended_origin)
 }
 
 fn stamp(
@@ -220,8 +266,9 @@ fn stamp(
     release: Option<(&str, &str)>,
     updates: Option<&mut updates::Package>,
 ) -> Result<Product, String> {
-    let drawing = app.provider(plan) == api::Provider::DrawingActivities;
-    let linked = drawing || app.provider(plan) == api::Provider::Providers;
+    let provider = app.provider(plan);
+    let drawing = provider == api::Provider::DrawingActivities;
+    let linked = drawing || provider == api::Provider::Providers;
     let signed = updates.is_some();
     let host = if signed && !drawing {
         Some(probe_runner(
@@ -229,7 +276,7 @@ fn stamp(
             &api::delivery::package::protocol(),
         )?)
     } else {
-        (!linked).then(|| probe(app.provider(plan))).transpose()?
+        (!linked).then(|| probe(provider)).transpose()?
     };
     let worker = if drawing {
         None
@@ -285,31 +332,16 @@ fn stamp(
         Ok(dir)
     })()
     .map_err(|e| format!("{}: {e}", output.display()))?;
-    if drawing
-        || signed
-        || app.world.is_some()
-        || app.regions.is_some()
-        || matches!(
-            app.provider(plan).base(),
-            api::Provider::Account
-                | api::Provider::Providers
-                | api::Provider::Script
-                | api::Provider::Documents
-                | api::Provider::Facts
-                | api::Provider::TimedFacts
-                | api::Provider::Queries
-                | api::Provider::Activities
-                | api::Provider::ActivityQueries
-                | api::Provider::TimedQueries
-        )
-    {
+    let extended_origin = provider == api::Provider::Origin
+        && (plan.router.is_some() || api::origin::field_actions(plan));
+    if signed || needs_verification(provider, extended_origin) || api::field_groups(plan) {
         let result = Command::new(dir.path().join("app"))
             .arg("--verify")
             .output()
             .map_err(|e| e.to_string())?;
         if !result.status.success() {
             return Err(format!(
-                "presenter verification failed. {}",
+                "presenter verification failed. Check that the Linux presenter matches the CLI. {}",
                 String::from_utf8_lossy(&result.stderr).trim()
             ));
         }
@@ -321,7 +353,7 @@ fn stamp(
     Ok(Product {
         dir,
         package,
-        provider: app.provider(plan),
+        provider,
     })
 }
 
@@ -338,7 +370,7 @@ fn debian_dependencies(app: &api::App, plan: &exact_plan::Plan, camera: bool) ->
         ]);
     }
     let world = app.world;
-    if app.provider(plan) == api::Provider::Account {
+    if app.provider(plan).base() == api::Provider::Account {
         packages.extend(["libsecret-1-0", "desktop-file-utils", "libglib2.0-bin"]);
     }
     if let Some((_, page)) = api::live::drawing(app) {
@@ -444,6 +476,79 @@ pub(super) fn build(request: &Request) -> Outcome {
         )]),
     }
 }
+
+// Linux admission has already validated each image and bounded its decoded size.
+fn refilter_png(data: &[u8]) -> Option<Vec<u8>> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut pixels).ok()?;
+    reader.finish().ok()?;
+    let info = reader.info();
+    if info.srgb.is_some()
+        || info.source_gamma.is_some()
+        || info.source_chromaticities.is_some()
+        || info.icc_profile.is_some()
+        || info.exif_metadata.is_some()
+    {
+        return None;
+    }
+    let mut packed = Vec::new();
+    let mut output = png::Encoder::new(&mut packed, frame.width, frame.height);
+    output.set_color(frame.color_type);
+    output.set_compression(png::Compression::High);
+    output.set_filter(png::Filter::Sub);
+    let mut writer = output.write_header().ok()?;
+    if frame.width * frame.height < 64 * 1024 {
+        writer.write_image_data(&pixels).ok()?;
+    } else {
+        // PNG Sub subtracts the same channel of the pixel to the left.
+        let stride = frame.color_type.samples();
+        let mut rows = Vec::with_capacity(frame.buffer_size() + frame.height as usize);
+        for row in pixels[..frame.buffer_size()].chunks_exact(frame.line_size) {
+            rows.push(1);
+            rows.extend_from_slice(&row[..stride]);
+            for (&value, &left) in row[stride..].iter().zip(row) {
+                rows.push(value.wrapping_sub(left));
+            }
+        }
+        pixels.resize(data.len(), 0);
+        let (body, status) =
+            zlib_rs::compress_slice(&mut pixels, &rows, zlib_rs::DeflateConfig::new(8));
+        if status != zlib_rs::ReturnCode::Ok {
+            return None;
+        }
+        writer.write_chunk(png::chunk::IDAT, body).ok()?;
+    }
+    writer.finish().ok()?;
+    (packed.len() < data.len()).then_some(packed)
+}
+
+fn compact_pngs(images: &mut api::Images) {
+    let mut files: Vec<_> = images
+        .files
+        .iter_mut()
+        .filter(|(path, _)| path.ends_with(".png"))
+        .collect();
+    files.sort_unstable_by(|(_, a), (_, b)| (a.len(), a).cmp(&(b.len(), b)));
+    let mut groups: Vec<_> = files.chunk_by_mut(|a, b| a.1 == b.1).collect();
+    let batch = groups.len().div_ceil(4).max(1);
+    std::thread::scope(|scope| {
+        for groups in groups.chunks_mut(batch) {
+            scope.spawn(move || {
+                for group in groups {
+                    if let Some(packed) = refilter_png(group[0].1) {
+                        for (_, bytes) in group.iter_mut() {
+                            bytes.clone_from(&packed);
+                        }
+                    }
+                }
+            });
+        }
+    });
+}
+
 fn build_inner(r: &Request) -> Result<Outcome, String> {
     let release = r.flag("release");
     if r.string("profile").unwrap_or("direct") != "direct"
@@ -464,7 +569,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         return Err("use --release --version with a dotted numeric Debian version".into());
     }
     let build_number = r.string("build-number");
-    let (app, plan, mut updates) = compile(
+    let (mut app, plan, mut updates) = compile(
         &r.cwd,
         false,
         release.then_some(api::delivery::Release {
@@ -520,43 +625,30 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
     if let Some(identity) = installed {
         result["host"]["delivery"] = json!(identity);
     }
-    if provider == api::Provider::Account {
-        result["account"] = json!({
-            "callback": api::account::get(&app)?.auth.callback_uri,
-            "requires": "Install the matching Debian package and select its handler for browser sign-in. Development and portable builds keep separate accounts."
-        });
-    }
-    if provider.has_activities() {
+    let notice = if provider.base() == api::Provider::Account {
+        let requires = "Install the matching Debian package and select its handler for browser sign-in. Development and portable builds keep separate accounts.";
+        let callback = &api::account::get(&app)?.auth.callback_uri;
+        result["account"] = json!({"callback": callback, "requires": requires});
+        Some(requires)
+    } else if provider.has_activities() {
         result["activities"] = api::activity::report(&app);
-    }
-    let account = result["account"]["requires"].as_str().map(str::to_owned);
-    let trial = "Linux game trial. Full HD missed frame and input budgets. Physical displays and a second GPU remain unqualified.";
-    if let Some(world) = app.world {
-        result["game"] = json!({"status":"trial","name":world.descriptor().world, "qualification":trial, "requires":"Vulkan"});
-    }
-    if let Some(profile) = app.regions {
+        Some(api::activity::summary(&app))
+    } else if let Some(profile) = app.regions {
         result["regions"] = profile.report();
-    }
+        Some(profile.summary())
+    } else if let Some(world) = app.world {
+        let trial = "Linux game trial. Full HD missed frame and input budgets. Physical displays and a second GPU remain unqualified.";
+        result["game"] = json!({"status":"trial","name":world.descriptor().world, "qualification":trial, "requires":"Vulkan"});
+        Some(trial)
+    } else {
+        None
+    };
     if r.flag("plan") {
-        return Ok(Outcome::new(
-            result,
-            if let Some(message) = account.as_deref() {
-                message
-            } else if provider.has_activities() {
-                api::activity::summary(&app)
-            } else if let Some(profile) = app.regions {
-                profile.summary()
-            } else if app.world.is_some() {
-                trial
-            } else {
-                "Linux x86-64 plan admitted"
-            },
-        ));
+        let text = notice.unwrap_or("Linux x86-64 plan admitted");
+        return Ok(Outcome::new(result, text));
     }
-    let dir = r
-        .string("out")
-        .map(|v| r.cwd.join(v))
-        .unwrap_or_else(|| r.cwd.join("target/exact-linux/build"));
+    let output = r.string("out").unwrap_or("target/exact-linux/build");
+    let dir = r.cwd.join(output);
     if provider == api::Provider::DrawingActivities {
         if let Some((package, bytes)) = updates
             .as_ref()
@@ -586,6 +678,9 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
             ));
         }
     }
+    if release && updates.is_none() {
+        compact_pngs(&mut app.images);
+    }
     let product = stamp(
         &r.cwd,
         &dir,
@@ -599,17 +694,8 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
     }
     let executable = product.executable();
     let mut text = format!("Run {}", executable.display());
-    if let Some(profile) = app.regions {
-        text.push_str(&format!("\n{}", profile.summary()));
-    }
-    if let Some(message) = account {
+    if let Some(message) = notice {
         text.push_str(&format!("\n{message}"));
-    }
-    if product.provider.has_activities() {
-        text.push_str(&format!("\n{}", api::activity::summary(&app)));
-    }
-    if matches!(product.provider, api::Provider::World(_)) {
-        text.push_str(&format!("\n{trial}"));
     }
     if let Some(package) = product.package {
         text.push_str(&format!("\nInstall {}", package.display()));
@@ -685,20 +771,7 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
             eprintln!("Document windows remain open to preserve drafts. Close them and run exact dev linux to load this build.");
             continue;
         }
-        // These providers can present before the old process releases its leases.
-        let candidate = if matches!(
-            next.provider.base(),
-            api::Provider::DrawingActivities
-                | api::Provider::World(_)
-                | api::Provider::Regions
-                | api::Provider::Script
-                | api::Provider::Facts
-                | api::Provider::TimedFacts
-                | api::Provider::Queries
-                | api::Provider::Activities
-                | api::Provider::ActivityQueries
-                | api::Provider::TimedQueries
-        ) {
+        let candidate = if can_prelaunch(next.provider) {
             match launch(&next) {
                 Ok(opened) => Some(opened),
                 Err(e) => {

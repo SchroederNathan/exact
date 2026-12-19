@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 
+export const pageHeaders = file => ({ 'Content-Type': file.type.split(';', 1)[0] });
+
 /** The page reads its checker outputs after the checker has released the bake lock.
  * Keep them and the generated constants together until the build has consumed them. */
 export async function withPageContent(game, place, build) {
@@ -40,7 +42,8 @@ export function appended(text, kind, row, file = 'the record file') {
 export function placeOf(game, engineRecord, cargo = standaloneCargo) {
   const rows = file => () => JSON.parse(readFileSync(file, 'utf8')), grown = file => (kind, row) => appended(existsSync(file) ? readFileSync(file, 'utf8') : '', kind, row, file);
   const engine = 'game/Cargo.toml';
-  if (!game.own) return { manifest: engine, checker: engine, scratch: 'game/target', target: engine => engine, record: engineRecord, records: rows(engineRecord), appended: grown(engineRecord), remap: [], command: null };
+  const tools = manifest => ({ checker: manifest, mixer: { manifest, pkg: 'exact-game-audio-web' } });
+  if (!game.own) return { manifest: engine, ...tools(engine), scratch: 'game/target', target: engine => engine, record: engineRecord, records: rows(engineRecord), appended: grown(engineRecord), remap: [], command: null };
   const dir = existsSync(game.dir) ? realpathSync(game.dir) : resolve(game.dir), record = join(dir, 'page-records.json');
   for (const field of ['looks', 'assets']) {
     const path = game[field];
@@ -49,7 +52,7 @@ export function placeOf(game, engineRecord, cargo = standaloneCargo) {
   }
   const env = cargo(dir, !!(game.looks || game.assets)), scratch = env.CARGO_TARGET_DIR;
   return {
-    manifest: join(dir, 'Cargo.toml'), checker: join(dir, 'engine', engine), env, scratch,
+    manifest: join(dir, 'Cargo.toml'), ...tools(join(dir, 'engine', engine)), env, scratch,
     target: (_, nightly) => join(scratch, nightly ? `web-${nightly}` : 'web'),
     record, records: () => existsSync(record) ? rows(record)() : {}, appended: grown(record),
     // The game's sources, and the engine's through its link, are named from one root wherever the game is checked out.

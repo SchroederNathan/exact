@@ -64,6 +64,10 @@ import UIKit
   }
 #endif
 #if ACCESSIBILITY
+  extension SceneRole {
+    fileprivate var hidesChildren: Bool { control || self == .image }
+  }
+
   extension SessionView {
     func authored(_ id: UInt32) -> ExactSceneAuthored? { snapshot?.row(id, .authored) }
     func accessState(_ id: UInt32) -> UInt32 { authored(id)?.state ?? 0 }
@@ -73,6 +77,12 @@ import UIKit
     private func accessHidden(_ id: UInt32) -> Bool { hidesAccess(accessState(id)) }
     private func accessExposed(_ id: UInt32, in scene: Snapshot) -> Bool {
       scene.node(id) != nil && !scene.inert(id) && !accessHidden(id)
+    }
+    private func statusExposed(_ id: UInt32, _ role: SceneRole, in scene: Snapshot) -> Bool {
+      guard role == .status, let view = views[id], chromeOwnsReadoutView(self, id, view),
+        let inert = chromeReadoutInert(self, id, scene)
+      else { return accessExposed(id, in: scene) }
+      return !inert && !accessHidden(id)
     }
     func accessPathHidden(_ id: UInt32, in scene: Snapshot, covered: Set<UInt32>?) -> Bool {
       var at = Int64(id)
@@ -91,7 +101,7 @@ import UIKit
         let ancestor = UInt32(parent)
         guard covered?.contains(ancestor) != true, accessExposed(ancestor, in: scene),
           !nativeDialogOwnsAccessibility(ancestor),
-          !scene.role(ancestor).control
+          !scene.role(ancestor).hidesChildren
         else { return false }
         parent = scene.parent(ancestor)
       }
@@ -198,7 +208,8 @@ import UIKit
       }
       #if !ACCESSIBILITY_HIDDEN
         view.accessibilityElementsHidden =
-          (inert() ?? snapshot.inert(id)) || hidesAccess(state)
+          (inert() ?? chromeReadoutInert(self, id, snapshot) ?? snapshot.inert(id))
+          || hidesAccess(state)
       #endif
       if role == .separator || previous & SceneState.valued != 0 {
         syncSeparatorHook(self, view, id, false)
@@ -295,10 +306,11 @@ import UIKit
             clearContainerElements(synthesized)
             element = synthesized
           }
-          if forAutomation && role.control {
-            setAutomationElements(element, children(), modal: modal as? NSObject)
+          if forAutomation && role.hidesChildren {
+            setAutomationElements(
+              element, role.control ? children() : [], modal: modal as? NSObject)
           }
-          return [element] + (role.control ? [] : children())
+          return [element] + (role.hidesChildren ? [] : children())
         }
       }
       let content = accessContent(
@@ -367,7 +379,7 @@ import UIKit
         while let child = pending.popLast() {
           let role = scene.role(child)
           if child != id {
-            guard !role.control, role != .alert, role != .status,
+            guard !role.hidesChildren, role != .alert, role != .status,
               covered?.contains(child) != true, accessExposed(child, in: scene),
               accessState(child) & SceneState.liveOff == 0
             else { continue }
@@ -394,19 +406,29 @@ import UIKit
           }
         let gates = revision.roles.filter { row in
           hidesAccess(row.state) != accessHidden(row.node)
-            || SceneRole(rawValue: row.role)?.control != scene.role(row.node).control
+            || SceneRole(rawValue: row.role)?.hidesChildren != scene.role(row.node).hidesChildren
         }.map(\.node)
         let removedGates = revision.removals.compactMap { row -> UInt32? in
           guard let id = UInt32(exactly: row.key) else { return nil }
           return row.table == SceneTable.authored.rawValue
-            && (accessHidden(id) || scene.role(id).control) ? id : nil
+            && (accessHidden(id) || scene.role(id).hidesChildren) ? id : nil
         }
         #if NAV_CHROME
           let coverage =
             revision.covered.map(\.node)
-            + revision.removals.compactMap {
-              $0.table == SceneTable.covered.rawValue ? UInt32(exactly: $0.key) : nil
+            + revision.removals.compactMap { row -> UInt32? in
+              guard let id = UInt32(exactly: row.key) else { return nil }
+              if row.table == SceneTable.covered.rawValue { return id }
+              guard chromeReadoutsEnabled(self), row.table == SceneTable.chromeitem.rawValue,
+                let old: ExactSceneChromeItem = scene.row(id, .chromeitem),
+                (old.flags & chromeReadoutFlag) != 0
+              else { return nil }
+              return id
             }
+            + (chromeReadoutsEnabled(self)
+              ? revision.chrome_items.compactMap {
+                ($0.flags & chromeReadoutFlag) != 0 ? $0.node : nil
+              } : [])
         #else
           let coverage: [UInt32] = []
         #endif
@@ -422,7 +444,7 @@ import UIKit
             while let ancestor = UInt32(exactly: parent), parents.insert(ancestor).inserted {
               let role = scene.role(ancestor)
               if role == .alert && seen.insert(ancestor).inserted { alerts.append(ancestor) }
-              if role.control || role == .alert || role == .status { break }
+              if role.hidesChildren || role == .alert || role == .status { break }
               parent = scene.parent(ancestor)
             }
           }
@@ -431,14 +453,14 @@ import UIKit
         func status(_ id: UInt32, _ covered: Set<UInt32>?) -> (UInt32, String)? {
           guard let node = scene.node(id), covered?.contains(id) != true else { return nil }
           let role = scene.role(id)
-          guard role == .status || role == .alert, accessExposed(id, in: scene),
+          guard role == .status || role == .alert, statusExposed(id, role, in: scene),
             accessState(id) & SceneState.liveOff == 0
           else { return nil }
           var parent = scene.parent(id)
           while parent >= 0 {
             let ancestor = UInt32(parent)
             guard covered?.contains(ancestor) != true else { return nil }
-            guard !accessHidden(ancestor), !scene.role(ancestor).control else { return nil }
+            guard !accessHidden(ancestor), !scene.role(ancestor).hidesChildren else { return nil }
             #if ALERTS
               if nativeDialogOwnsAccessibility(ancestor) {
                 guard let controller = dialogues.controllers[ancestor],
@@ -574,7 +596,9 @@ import UIKit
         func project(_ id: UInt32, _ inert: ((UInt32) -> Bool)? = nil) -> Bool {
           guard projected.insert(id).inserted else { return false }
           guard let view = views[id] else { return true }
-          let hidden = (inert?(id) ?? scene.inert(id)) || concealed(Int64(id))
+          let hidden =
+            (inert?(id) ?? chromeReadoutInert(self, id, scene) ?? scene.inert(id))
+            || concealed(Int64(id))
           if view.accessibilityElementsHidden != hidden {
             view.accessibilityElementsHidden = hidden
           }
@@ -624,3 +648,9 @@ func coveredControllerRoots(_ host: SessionView) -> Set<UInt32>? {
 private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessibilityTraits) {
   view.accessibilityTraits = traits
 }
+
+@MainActor @inline(__always) private func chromeReadoutsEnabled<T: UIView>(_: T) -> Bool { false }
+@MainActor @inline(__always)
+private func chromeOwnsReadoutView<T: UIView>(_: T, _: UInt32, _: UIView) -> Bool { false }
+@MainActor @inline(__always)
+private func chromeReadoutInert<T: UIView>(_: T, _: UInt32, _: Snapshot) -> Bool? { nil }

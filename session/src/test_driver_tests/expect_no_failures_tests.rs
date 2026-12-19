@@ -170,7 +170,7 @@ component App:
   expect no failures
 "#,
     );
-    let outcome = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), items);
+    let outcome = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), ITEMS);
     let rows = failures(&outcome);
     assert_eq!(rows.len(), 1, "{:?}", outcome.findings);
     let read = each(&rows[0]);
@@ -180,6 +180,11 @@ component App:
 }
 
 /// Builds the app module of a test here from its `items.ts`.
+const ITEMS: crate::cli::AppBuilder = crate::cli::AppBuilder {
+    typescript: items,
+    rust: |_, _| Ok(None),
+};
+
 fn items(app: &Path, _: &str, _: &[String]) -> Result<Vec<u8>, String> {
     let source = std::fs::read_to_string(app.join("items.ts")).map_err(|_| "missing items.ts")?;
     Ok(exact_js_ibex_compile::compile_module("items.ts", &source)
@@ -309,7 +314,7 @@ test "the module's failure"
   expect no failures
 "#,
     );
-    let outcome = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), items);
+    let outcome = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), ITEMS);
     let rows = failures(&outcome);
     assert_eq!(rows.len(), 2, "{:?}", outcome.findings);
     assert!(rows[0].1.is_empty(), "{rows:?}");
@@ -317,4 +322,49 @@ test "the module's failure"
         one(&rows[1]).starts_with("resource item failed: "),
         "{rows:?}"
     );
+}
+
+#[test]
+fn a_named_refusal_requires_a_new_failed_send() {
+    let rows = reported(
+        CARD,
+        r#"answer fetch "https://cards.example/items/a" method GET with 200 {"id":"a","title":"Card"}
+
+test "retry succeeds before the failure is read":
+  answer fetch "https://cards.example/items/a" method PATCH with 409
+  tap "save"
+  answer fetch "https://cards.example/items/a" method PATCH with 200 {"id":"a","title":"Renamed"}
+  tap "save"
+  expect text "save-failed" == "false"
+  expect refusal "saved"
+  expect no failures
+test "a previous assertion spent the failure":
+  answer fetch "https://cards.example/items/a" method PATCH with 409
+  tap "save"
+  expect refusal "saved"
+  expect refusal "saved"
+  tap "save"
+  expect refusal "saved"
+test "a failed resource is not a refused send":
+  answer fetch "https://cards.example/items/a" method GET with 503
+  expect text "load-failed" == "true"
+  expect refusal "shown"
+test "a wrong target leaves the real refusal available":
+  answer fetch "https://cards.example/items/a" method PATCH with 409
+  tap "save"
+  expect refusal "other"
+  expect refusal "saved"
+test "checking a failure does not mask an unexpected decode error":
+  answer fetch "https://cards.example/items/a" method PATCH with 200 "unreadable"
+  tap "save"
+  expect refusal "saved"
+  expect no failures
+"#,
+    );
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert!(one(&rows[4]).starts_with("send saved failed: "), "{rows:?}");
+    assert!(rows[0].1.is_empty(), "{rows:?}");
+    for (row, name) in rows[1..4].iter().zip(["saved", "shown", "other"]) {
+        assert_eq!(row.1, [format!("expected a new refused send for {name:?}")]);
+    }
 }

@@ -94,7 +94,9 @@ final class AppearanceChecks {
       readWindowPaint(host)
       return
     }
-    if CommandLine.arguments.contains("--paint-dark") {
+    if CommandLine.arguments.contains("--paint-dark")
+      || CommandLine.arguments.contains("--paint-viewport")
+    {
       readPaintColours(host)
       return
     }
@@ -422,8 +424,9 @@ final class AppearanceChecks {
       }
       check(order == ["reference", "park", "map"], "reference order \(order)")
       let ref = (reference?.value as? UILabel)?.attributedText
+      // Contract gives nested links the LinkText role, which uses the host tint on iOS.
       let expected: [(Int, UIColor)] = [
-        (0, .label), (6, .link), (11, .label), (14, .link),
+        (0, .label), (6, host.tintColor), (11, .label), (14, host.tintColor),
         (17, UIColor(red: 170.0 / 255, green: 51.0 / 255, blue: 34.0 / 255, alpha: 1)),
       ]
       for (offset, referenceInk) in expected {
@@ -527,6 +530,42 @@ final class AppearanceChecks {
     button("Advance")?.sendActions(for: .touchUpInside)
     DispatchQueue.main.async { self.next() }
   }
+  func readViewportPaint(_ host: SessionView) {
+    guard let window = host.window, let screen = window.rootViewController?.view,
+      let revision = host.snapshot?.header.revision, let advance = button("Advance")
+    else {
+      check(false, "missing viewport or button")
+      finish()
+      return
+    }
+    func sample(_ style: UIUserInterfaceStyle, _ grouped: Bool) {
+      window.overrideUserInterfaceStyle = style
+      if #available(iOS 17, *) { window.updateTraitsIfNeeded() }
+      window.layoutIfNeeded()
+      let traits = screen.traitCollection
+      let actual = colour(screen.backgroundColor, traits)?.map { Int(($0 * 255).rounded()) }
+      let system = colour(.systemBackground, traits)?.map { Int(($0 * 255).rounded()) }
+      let expected = grouped ? (style == .dark ? [0, 0, 0, 255] : [242, 242, 247, 255]) : system
+      check(actual == expected, "window fill \(String(describing: actual))")
+      check(host.frame == screen.safeAreaLayoutGuide.layoutFrame, "safe frame")
+      check(hit(advance), "button hit")
+    }
+    if stage == 0 {
+      sample(.light, true)
+      sample(.dark, true)
+    }
+    sample(.light, stage == 0 || stage == 4)
+    guard stage < 4 else {
+      writePaint([
+        "refusal": host.failure?.text ?? "", "failures": failures, "comparisons": comparisons,
+      ])
+      return
+    }
+    paintRevision = revision
+    stage += 1
+    advance.sendActions(for: .touchUpInside)
+    DispatchQueue.main.async { self.next() }
+  }
   func readWindowPaint(_ host: SessionView) {
     guard let snapshot = host.snapshot, let window = host.window else {
       check(false, "window paint did not mount")
@@ -628,6 +667,10 @@ final class AppearanceChecks {
         return
       }
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
+      return
+    }
+    if CommandLine.arguments.contains("--paint-viewport") {
+      readViewportPaint(host)
       return
     }
     var borders: [String: [Int]] = [:]

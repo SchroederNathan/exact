@@ -1,5 +1,6 @@
 //! Collect the layout's native draws without asking the trial to segment text.
 use super::run::Glyph;
+use exact_windows_editor::Decoration;
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
@@ -22,11 +23,14 @@ pub struct Reference {
     pub lines: Vec<usize>,
 }
 
+#[derive(Debug, PartialEq)]
 struct Draw {
+    x: f32,
+    size: f32,
+    level: u32,
     baseline: f32,
     start: usize,
     face: IDWriteFontFace,
-    rtl: bool,
     glyphs: Vec<Glyph>,
     map: Vec<u16>,
 }
@@ -99,14 +103,15 @@ pub fn render(text: &[u16], width: Option<f32>) -> Result<Reference> {
         analyzer,
         face: first.face.clone(),
         script: capture.script.get().ok_or(E_UNEXPECTED)?,
-        rtl: first.rtl,
+        rtl: first.level % 2 == 1,
         glyphs: Vec::new(),
         map: Vec::new(),
         starts: draws.iter().map(|r| r.start).collect(),
     };
     for draw in draws {
+        assert_eq!(draw.size, 16.);
         assert_eq!(draw.start, result.map.len());
-        assert_eq!(draw.rtl, result.rtl);
+        assert_eq!(draw.level % 2 == 1, result.rtl);
         assert_eq!(draw.face, result.face);
         let base = result.glyphs.len();
         result
@@ -141,7 +146,7 @@ impl IDWriteTextRenderer_Impl for Capture_Impl {
     fn DrawGlyphRun(
         &self,
         _: *const c_void,
-        _: f32,
+        x: f32,
         baseline: f32,
         mode: DWRITE_MEASURING_MODE,
         run: *const DWRITE_GLYPH_RUN,
@@ -151,8 +156,7 @@ impl IDWriteTextRenderer_Impl for Capture_Impl {
         unsafe {
             let r = run.as_ref().ok_or(E_INVALIDARG)?;
             let d = description.as_ref().ok_or(E_INVALIDARG)?;
-            if r.fontEmSize != 16.
-                || mode != DWRITE_MEASURING_MODE_NATURAL
+            if mode != DWRITE_MEASURING_MODE_NATURAL
                 || r.isSideways.as_bool()
                 || d.clusterMap.is_null()
                 || r.glyphIndices.is_null()
@@ -172,10 +176,12 @@ impl IDWriteTextRenderer_Impl for Capture_Impl {
                 })
                 .collect();
             let draw = Draw {
+                x,
+                size: r.fontEmSize,
+                level: r.bidiLevel,
                 baseline,
                 start: d.textPosition as usize,
                 face: r.fontFace.as_ref().ok_or(E_UNEXPECTED)?.clone(),
-                rtl: r.bidiLevel % 2 == 1,
                 glyphs,
                 map: slice::from_raw_parts(d.clusterMap, d.stringLength as usize).to_vec(),
             };
@@ -395,6 +401,9 @@ fn field_format(factory: &IDWriteFactory) -> Result<IDWriteTextFormat> {
     }
 }
 
+#[path = "suffix.rs"]
+mod suffix;
+
 #[path = "worker.rs"]
 mod worker;
 
@@ -501,6 +510,57 @@ mod local {
     }
 
     #[test]
+    fn seeded_repeated_labels_use_whole_font_requests_across_scripts() -> Result<()> {
+        for phrase in [
+            "1\u{200b}東京 2\u{200b}新宿 3\u{200b}品川 ",
+            "1\u{2028}東京 2\u{2029}新宿 ",
+            "Name 𠀀𠀁 City 𠀂𠀃 ",
+            "Stop 金老 Place 樂金 ",
+            "Station ﾄｳｷｮｳ City ｼﾝｼﾞｭｸ ",
+            "Label ﾡﾢﾣ Code ﾤﾥﾦ ",
+            "Label ㄅㄆㄇㄈ Help ㄚㄛㄜ ",
+            "Name ⠝⠁⠍⠑ Code ⠉⠕⠙⠑ ",
+            "ከተማ City መንገድ Street ስም Name ",
+            "City ᐃᖃᓗᐃᑦ Name ᓄᓇᕗᑦ ",
+            "Name ᏣᎳᎩ Home ᎣᏏᏲ ",
+            "Name ꆈꌠꉙ City ꆈꌠ ",
+            "Name ꕙꔤ City ꕢꕎ ",
+            "City ܫܠܡܐ ",
+            "שלום ދިވެހި ",
+            "Name ࠀࠁࠂࠃ ",
+            "City ߞߊ߲ ",
+            "City ࡌࡀࡍࡃࡀ ",
+            "ܫܠܡܐ مرحبا ",
+            "ދިވެހި عربي ",
+        ] {
+            let mut text: Vec<_> = phrase.repeat(64).encode_utf16().collect();
+            assert!(frequent(&text), "{phrase}");
+            assert!(!frequent(&text[..511]));
+            compare_layout(&text)?;
+            let middle = text.len() / 2;
+            text.splice(middle..middle, "X🦊".encode_utf16());
+            compare_layout(&text)?;
+        }
+        for text in [
+            "1\u{a0}東京 2\u{202f}新宿 3　品川 4-北区 ".repeat(64),
+            "🔴 Red 🟢 Green 🟡 Yellow ".repeat(64),
+            "1 𠀀𠀁 2 𠀂𠀃 ".repeat(64),
+            "ܫܠܡܐ ١٢ ܫܠܡܐ 34 ".repeat(64),
+            "1 ދިވެހި 2 ދިވެހި ".repeat(64),
+            "City \u{0750} ".repeat(96),
+            (0..256)
+                .map(|i| format!("A {} ", char::from_u32(0x20000 + i).unwrap()))
+                .collect(),
+            (0..128)
+                .map(|i| format!("1\u{200b}北{} ", char::from_u32(0x4e00 + i).unwrap()))
+                .collect(),
+        ] {
+            assert!(!frequent(&text.encode_utf16().collect::<Vec<_>>()));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn seeded_worker_eligibility_is_independent_of_reuse() {
         let unique = (0..256)
             .map(|n| format!("Bus {n} 北{} ", char::from_u32(0x4e00 + n).unwrap()))
@@ -511,6 +571,36 @@ mod local {
         let defer = |text: &[u16]| defer_layout(text.len(), text.iter().copied());
         assert!(!defer(&units[..1023]));
         assert!(defer(&units[..1024]));
+        // The threshold counts UTF-16 units across runs. A supplementary
+        // letter contributes two. The intervening Latin text contributes none.
+        for letter in [
+            'ߞ', 'ࡌ', 'ස', 'བ', 'ᜀ', 'ᠮ', 'ᤁ', 'ᥐ', 'ᨠ', 'ᬓ', 'ⵜ', 'ꠍ', 'ꤰ', 'ꦏ', 'ꪀ', 'ꯀ', '𐕰',
+            '𐺀', '𑀅', '𑊀', '𓀀', '𖄀', '𖹀', '𖼀', '𘬀', '𛰀', '𞊐', '𞤀',
+        ] {
+            let count = 256 / letter.len_utf16();
+            let mut text = letter.to_string().repeat(count - 1);
+            assert!(!defer(&text.encode_utf16().collect::<Vec<_>>()));
+            text.push(letter);
+            assert!(defer(&text.encode_utf16().collect::<Vec<_>>()), "{letter}");
+            let mut mixed = format!(
+                "{} A {}",
+                "ߞ".repeat(127),
+                letter.to_string().repeat(count / 2)
+            );
+            mixed.push_str(&" ".repeat(1024));
+            assert!(!defer(&mixed.encode_utf16().collect::<Vec<_>>()));
+            mixed.push('ࡌ');
+            let mixed = mixed.encode_utf16().collect::<Vec<_>>();
+            assert!(defer(&mixed), "{letter}");
+            assert!(!dense_fallback(mixed.len(), mixed.iter().copied()));
+        }
+        for letter in ['𐐀', '𝒜', '🦊', '𠀀'] {
+            let text = letter.to_string().repeat(256);
+            assert!(!defer(&text.encode_utf16().collect::<Vec<_>>()), "{letter}");
+        }
+        let mixed: Vec<_> = "ߞ ࡌ ".repeat(128).encode_utf16().collect();
+        assert!(defer(&mixed));
+        assert!(!defer(&['ܫ' as u16; 4095]));
         for source in [65, 97, 48, 57] {
             for syllable in [0x4e00, 0xac00] {
                 let mut text = [source; 1024];
@@ -578,7 +668,10 @@ mod local {
         assert!(Table::for_text(&text[..16_383], Some(&stop)).is_none());
         for s in [
             "עברית كتب ".repeat(2048),
-            "Μόνο עברית ".repeat(2048),
+            "١٢ مرحبا 42 ".repeat(2048),
+            "\u{200e} עברית ".repeat(2048),
+            "اتجاهשלום".repeat(2048),
+            (0..2048).map(|n| format!("К{n:04} עברית ")).collect(),
             "Notes on the platform ".repeat(1024),
             (0..2048).map(|n| format!("L{n:04} עברית كتب ")).collect(),
             (0..4096)
@@ -589,9 +682,26 @@ mod local {
             assert!(Table::for_text(&collect(&s), Some(&stop)).is_none());
         }
         compare_measured(&text, Some(&stop))?;
-        let arabic = collect(&"Visit بيروت  ".repeat(1500));
-        assert!(Table::for_text(&arabic, Some(&stop)).is_some_and(|t| t.reuse));
-        compare_measured(&arabic, Some(&stop))
+        for phrase in ["ܫܠܡܐ مرحبا ", "ދިވެހި عربي "] {
+            let text = collect(&phrase.repeat(2048));
+            let table = Table::for_text(&text, Some(&stop)).expect(phrase);
+            assert!(table.reuse && Arc::ptr_eq(table.stop.as_ref().unwrap(), &stop));
+            compare_measured(&text, Some(&stop))?;
+        }
+        for (phrase, count) in [
+            ("Visit بيروت  ", 1500),
+            ("Μόνο עברית ", 2048),
+            ("Київ بيروت ", 1500),
+            ("𐐀 עברית ", 2048),
+            ("ქალაქი עיר ", 1500),
+        ] {
+            let text = collect(&phrase.repeat(count));
+            assert!(Table::for_text(&text, None).is_none());
+            let table = Table::for_text(&text, Some(&stop)).expect(phrase);
+            assert!(table.reuse && Arc::ptr_eq(table.stop.as_ref().unwrap(), &stop));
+            compare_measured(&text, Some(&stop))?;
+        }
+        Ok(())
     }
 
     fn compare_layout(text: &[u16]) -> Result<()> {
@@ -674,15 +784,21 @@ mod local {
                 .by_text
                 .lock()
                 .unwrap()
-                .get_mut(&[65u16][..])
+                .get_mut(&Lookup {
+                    text: Box::new([65]),
+                    weight: normal.0,
+                    style: DWRITE_FONT_STYLE_NORMAL.0,
+                })
                 .unwrap()
                 .scale = marker;
             assert_eq!(call("A", 0, 1, normal)?.2, marker);
             assert_ne!(call("A", 0, 1, DWRITE_FONT_WEIGHT_BOLD)?.2, marker);
+            assert_eq!(count(), 2, "bold and regular must both stay reusable");
+            assert_eq!(call("A", 0, 1, normal)?.2, marker);
             assert_ne!(call("AB", 0, 1, normal)?.2, marker);
             assert_ne!(call("BA", 1, 1, normal)?.2, marker);
             assert_ne!(call("き", 0, 1, normal)?.2, marker);
-            assert_eq!(count(), 2);
+            assert_eq!(count(), 3);
             for i in 0..1050 {
                 call(&i.to_string(), 0, i.to_string().len() as u32, normal)?;
             }
@@ -736,6 +852,31 @@ mod local {
                 "{insert:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn seeded_short_picture_searches_keep_local_carets() -> Result<()> {
+        for (phrase, repeats) in [
+            ("불🔥떡🍡호랑이🐯콩🌱", 55),
+            ("さ🍣な🍡か🦊", 64),
+            ("英🇬🇧日🇯🇵韓🇰🇷米🇺🇸", 40),
+            ("春夏🌱秋冬❄️", 90),
+            ("👍👍🏾👍🏻❤️🎶🤝", 32),
+        ] {
+            let mut text: Vec<_> = phrase.repeat(repeats).encode_utf16().collect();
+            for tail in ["", "W", "X"] {
+                text.extend(tail.encode_utf16());
+                assert!(
+                    Table::for_text(&text, None).is_some_and(|t| t.dense),
+                    "{phrase}"
+                );
+                assert!(!defer_layout(text.len(), text.iter().copied()));
+                compare_layout(&text)?;
+            }
+        }
+        let short = "🦊".repeat(255) + "X";
+        assert!(!dense_fallback(511, short.encode_utf16()));
         Ok(())
     }
 
@@ -956,4 +1097,58 @@ fn seeded_wrapped_selection_queries_only_the_rows_near_the_clip() -> Result<()> 
         }
         Ok(())
     }
+}
+
+#[test]
+fn seeded_distant_points_follow_whole_clusters() -> Result<()> {
+    let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    let prefix = "The quick brown fox jumps over the lazy dog. ".repeat(24_000);
+    for (units, scale) in [(65_536, 1.5), (131_072, 1.25), (1_048_576, 1.5)] {
+        let format = suffix::format(&factory, scale)?;
+        let tail = format!(" {} {} 🦊W 🇬🇧 𞤀𞤁𞤂", "WXza".repeat(6), "e\u{301}w".repeat(6));
+        let text: Vec<_> = (prefix[..units].to_owned() + &tail)
+            .encode_utf16()
+            .collect();
+        let layout = unsafe {
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            factory.CreateTextLayout(&text, &format, 32_000_000., f32::MAX)?
+        };
+        for at in units..text.len() {
+            let (_, _, cell) = suffix::caret(&layout, at, false, 0, 0.)?;
+            if cell.textPosition as usize != at || cell.width <= 0. {
+                continue;
+            }
+            let y = cell.top + cell.height / 2.;
+            for x in [cell.left, cell.left + cell.width] {
+                // A shared edge can belong to a different directional run.
+                let mut native = DWRITE_HIT_TEST_METRICS::default();
+                let (mut trailing, mut inside) = (BOOL::default(), BOOL::default());
+                unsafe { layout.HitTestPoint(x, y, &mut trailing, &mut inside, &mut native)? };
+                let (hit, after, within) = runs::probe(&layout, x, y)?;
+                assert_eq!(within, inside.as_bool());
+                assert_eq!((hit.top, hit.bidiLevel), (native.top, native.bidiLevel));
+                if !within || native.bidiLevel != cell.bidiLevel {
+                    assert_eq!((hit, after), (native, trailing.as_bool()));
+                } else if native.top == cell.top {
+                    assert!(hit.left <= x && x <= hit.left + hit.width, "at {at}, x={x}");
+                }
+            }
+            for fraction in [0.25, 0.75] {
+                let x = (cell.left + cell.width * fraction).round();
+                if x <= cell.left || x >= cell.left + cell.width {
+                    continue;
+                }
+                let (hit, trailing, inside) = runs::probe(&layout, x, y)?;
+                assert!(inside);
+                assert_eq!(
+                    (hit.textPosition, hit.length),
+                    (cell.textPosition, cell.length),
+                    "at {at}, x={x}"
+                );
+                let rtl = cell.bidiLevel % 2 != 0;
+                assert_eq!(trailing, (fraction > 0.5) != rtl, "at {at}, x={x}");
+            }
+        }
+    }
+    Ok(())
 }

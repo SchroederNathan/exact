@@ -16,12 +16,16 @@ where
         next.height = viewport.height;
         next.font = viewport.font;
         next.safe_area = insets;
+        if let Some(dark) = window.system_dark {
+            next.preferences = (next.preferences & !16) | (u32::from(dark) << 4);
+        }
         let gap = self.window.layout_env().keyboard_gap;
         self.resize_placed_at::<true>(next, gap, Some(window), None, false)
     }
 
     fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
-        if self.window.env.is_some() {
+        // An exactViewport resource can read the edges without any linked inset style.
+        if self.window.env.is_some() || self.window.points.is_some() {
             let mut next = self.viewport_sample();
             next.width = viewport.width;
             next.height = viewport.height;

@@ -2,19 +2,121 @@ use super::*;
 
 #[test]
 fn contained_header_moves_a_long_document_without_visiting_the_rows() {
-    let plan = compile(&r#"
+    check_header(false, "flex=1", false);
+    check_header(false, FULL_PORT, false);
+}
+
+#[test]
+fn safe_area_padding_translates_fixed_rows_without_measuring_text() {
+    check_header(true, "flex=1", false);
+    check_header(true, FULL_PORT, false);
+    check_header(true, FULL_PORT, true);
+}
+
+const FULL_PORT: &str = r#"width="100%" height="100%" box-sizing="border-box""#;
+
+fn long_list(size: &str, padding: &str, grouped: bool) -> Plan {
+    let mut rows = vec![
+        r#"text "A row whose text must wrap when its available width becomes narrower." testId="row""#,
+    ];
+    rows.extend(std::iter::repeat_n("column height=44", 512));
+    rows.push(r#"column height=24 testId="last""#);
+    let body = if grouped {
+        format!(
+            "column testId=\"body\"\n              {}",
+            rows.join("\n              ")
+        )
+    } else {
+        rows.join("\n            ")
+    };
+    compile(&format!(
+        r#"
 routes nav
   home "/"
 component App
   view
     main width="100%" height="100%"
       for e in stack(nav) key=e.id
-        column navigationKey=`${e.id}` width="100%" height=180 testId="owner"
-          scroll flex=1 testId="list"
-            text "A row whose text must wrap when its available width becomes narrower." testId="row"
-ROWS
-            column height=24 testId="last"
-"#.replace("ROWS", &"            column height=44\n".repeat(128)));
+        column navigationKey=`${{e.id}}` width="100%" height=180 testId="owner"
+          scroll {size} testId="list" {padding}
+            {body}
+"#
+    ))
+}
+
+#[test]
+fn side_clearance_moves_rows_without_revisiting_them() {
+    for (size, grouped) in [("flex=1", false), (FULL_PORT, false), (FULL_PORT, true)] {
+        let plan = long_list(
+            size,
+            r#"padding-top="var(--exact-safe-area-inset-top, 0px)" padding-left="var(--exact-safe-area-inset-left, 0px)" padding-right="var(--exact-safe-area-inset-right, 0px)""#,
+            grouped,
+        );
+        let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let id = mounted(&mut engine, &scene, "owner");
+        let mut report = OwnerSample {
+            width: 466.,
+            height: 678.,
+            cover: 1,
+            safe_area: SafeAreaInsets {
+                top: 106.,
+                right: 84.,
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            engine.update_controller(id, report, None, [16., 16.]),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        let moving = if grouped { "body" } else { "last" };
+        let (_, y, w, h) = node_frame(&mut engine, &scene, moving);
+        assert_eq!(w, 382.);
+        for (top, left) in [(106., 84.), (98., 0.), (98., 84.), (106., 0.)] {
+            report.safe_area.top = top;
+            report.safe_area.left = left;
+            report.safe_area.right = 84. - left;
+            assert_eq!(
+                engine.update_controller(id, report, None, [16., 16.]),
+                Verdict::Accepted
+            );
+            let work = engine.work().unwrap().1;
+            assert_eq!(work.host_measurements, 0);
+            assert!(
+                work.child_visits <= 3,
+                "visited {} children at {left}, {top}",
+                work.child_visits
+            );
+            let revision = engine.take_revision().unwrap().unwrap();
+            assert_eq!(revision.nodes.len(), if grouped { 1 } else { 514 });
+            let header = &revision.header;
+            scene.apply(&revision).unwrap();
+            assert_eq!(
+                engine.acknowledge(Acknowledgement::new(
+                    header.session,
+                    header.revision,
+                    header.generation
+                )),
+                Verdict::Accepted
+            );
+            assert_eq!(
+                node_frame(&mut engine, &scene, moving),
+                (left, y + top - 106., w, h)
+            );
+        }
+    }
+}
+
+fn check_header(padded: bool, size: &str, grouped: bool) {
+    let padding = if padded {
+        r#"padding-top="max(96px, var(--exact-safe-area-inset-top, 0px))" padding-bottom="var(--exact-safe-area-inset-bottom, 0px)""#
+    } else {
+        ""
+    };
+    let plan = long_list(size, padding, grouped);
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
@@ -23,7 +125,7 @@ ROWS
     let mut report = OwnerSample {
         width: 466.,
         height: 678.,
-        cover: 0,
+        cover: u32::from(padded),
         safe_area: SafeAreaInsets {
             top: 106.,
             right: 84.,
@@ -40,19 +142,50 @@ ROWS
     let mut worst = 0;
     for top in [98., 90., 82., 47., 106.] {
         report.safe_area.top = top;
+        let result = engine.update_controller(id, report, None, [16., 16.]);
+        let unchanged = padded && matches!(top, 82. | 47.);
         assert_eq!(
-            engine.update_controller(id, report, None, [16., 16.]),
-            Verdict::Accepted
+            result,
+            if unchanged {
+                Verdict::Idle
+            } else {
+                Verdict::Accepted
+            }
         );
         let work = engine.work().unwrap().1;
+        assert_eq!(work.host_measurements, 0);
+        if unchanged {
+            assert_eq!(work.solver_work, 0);
+        }
         worst = worst.max(work.child_visits);
-        sync_snapshot(&mut engine, &mut scene);
-        assert_eq!(
-            node_frame(&mut engine, &scene, "owner"),
+        if grouped && !unchanged {
+            let body = node_id(&mut engine, "body");
+            let revision = engine.take_revision().unwrap().unwrap();
+            assert_eq!(revision.nodes.len(), 1);
+            assert_eq!(revision.nodes[0].node, body);
+            let h = &revision.header;
+            scene.apply(&revision).unwrap();
+            assert_eq!(
+                engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+                Verdict::Accepted
+            );
+        } else {
+            sync_snapshot(&mut engine, &mut scene);
+        }
+        let owner = if padded {
+            (0., 0., 466., 678.)
+        } else {
             (0., top, 382., 644. - top)
-        );
-        assert_eq!(node_frame(&mut engine, &scene, "list").3, 644. - top);
-        assert_eq!(node_frame(&mut engine, &scene, "last"), last);
+        };
+        assert_eq!(node_frame(&mut engine, &scene, "owner"), owner);
+        assert_eq!(node_frame(&mut engine, &scene, "list").3, owner.3);
+        let mut expected = last;
+        if grouped {
+            assert_eq!(node_frame(&mut engine, &scene, "body").1, top.max(96.));
+        } else if padded {
+            expected.1 += top.max(96.) - 106.;
+        }
+        assert_eq!(node_frame(&mut engine, &scene, "last"), expected);
     }
     report.width = 215.;
     assert_eq!(
@@ -116,10 +249,19 @@ component App
 }
 
 #[cfg(exact_native)]
+fn controller_plans(source: &str) -> [Plan; 2] {
+    // A sheet in a cover window and a pushed page in a default window
+    // both start inside the controller’s safe area.
+    let page = source
+        .replace("/sheet\" modal", "/sheet\"")
+        .replace(" viewport-fit=\"cover\"", "");
+    [compile(source), compile(&page)]
+}
+
+#[cfg(exact_native)]
 #[test]
 fn sheet_scroll_under_a_clear_bar_keeps_the_other_controller_edges() {
-    let plan = compile(
-        r#"
+    let source = r#"
 routes nav
   home "/"
     sheet "/sheet" modal
@@ -148,10 +290,23 @@ component App
               button press=topEdge testId="top"
                 text "Top"
               column height=1200
+            column position="absolute" inset=0 pointer-events="none" padding-top="var(--exact-safe-area-inset-top, 0px)"
+              column testId="safe" flex=1 position="relative"
+                column testId="rail" position="absolute" right=15 bottom=16 width=76 max-height="calc(100% - 32px)" gap=20
+                  scroll testId="badges" width="100%" min-height=0 flex-shrink=1 pointer-events="auto"
+                    column height=436
+                  button testId="toggle" width=48 height=46 flex-shrink=0 pointer-events="auto" press=bar
+                    text "Badges"
         else
           column navigationKey=`${e.id}` position="absolute" inset=0
-"#,
-    );
+"#;
+    for plan in controller_plans(source) {
+        check_controller_edges(plan);
+    }
+}
+
+#[cfg(exact_native)]
+fn check_controller_edges(plan: Plan) {
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(951., 669.).viewport())).unwrap();
     engine.open("/sheet").unwrap();
     let mut scene = Snapshot::default();
@@ -200,6 +355,7 @@ component App
         let list = mounted(&mut engine, &scene, "list");
         assert_eq!(engine.local_safe_area(list).unwrap().top, 70. - top);
         assert_eq!(node_frame(&mut engine, &scene, "bar").1, 70. - top);
+        check_badge_port(&mut engine, &scene, report, top, bottom);
         if action == "bar" && top > 0. {
             assert_eq!(
                 engine.update_controller(sheet, report, None, [16., 16.]),
@@ -220,13 +376,35 @@ component App
         node_frame(&mut engine, &scene, "sheet"),
         (17., 0., 372., 280.)
     );
+    check_badge_port(&mut engine, &scene, report, 0., 190.);
+}
+
+#[cfg(exact_native)]
+fn check_badge_port(
+    engine: &mut CoreEngine,
+    scene: &Snapshot,
+    report: OwnerSample,
+    top: f32,
+    bottom: f32,
+) {
+    let (_, y, _, height) = node_frame(engine, scene, "safe");
+    // The photo list can start under the bar. The sibling overlay clears it once.
+    let clearance = report.safe_area.top;
+    assert_eq!(top + y, clearance);
+    assert_eq!(height, report.height - bottom - clearance);
+    let (_, start, _, extent) = node_frame(engine, scene, "rail");
+    assert_eq!((start, extent), (16., height - 32.));
+    let badges = mounted(engine, scene, "badges");
+    assert_eq!(engine.local_safe_area(badges).unwrap().top, 0.);
+    let (_, offset, width, visible) = node_frame(engine, scene, "badges");
+    assert_eq!((offset, width, visible), (0., 76., extent - 20. - 46.));
+    assert_eq!(node_frame(engine, scene, "toggle").1, visible + 20.);
 }
 
 #[cfg(exact_native)]
 #[test]
 fn sheet_top_tracks_a_late_scroll_binding_without_another_measurement() {
-    let plan = compile(
-        r#"
+    let source = r#"
 routes nav
   home "/"
     sheet "/sheet" modal
@@ -253,8 +431,14 @@ component App
           column navigationKey=`${e.id}` position="absolute" inset=0
             scroll id="body" height=300
               text "Presenter"
-"#,
-    );
+"#;
+    for plan in controller_plans(source) {
+        check_late_binding(plan);
+    }
+}
+
+#[cfg(exact_native)]
+fn check_late_binding(plan: Plan) {
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(951., 669.).viewport())).unwrap();
     engine.open("/sheet").unwrap();
     let mut scene = Snapshot::default();
@@ -308,6 +492,206 @@ component App
         engine.update_controller(sheet, report, None, [16., 16.]),
         Verdict::Idle
     );
+}
+
+#[test]
+fn horizontal_snap_reports_the_selected_page_with_or_without_explicit_overflow() {
+    use exact_engine_api::{scroll_observation, Event};
+    use exact_scene::{ScrollExtent, Target};
+
+    for overflow in [r#"overflow-x="auto""#, ""] {
+        let plan = compile(&format!(
+            r#"component App:
+  state at = 0
+  action moved(x: number, y: number):
+    at = max(0, min(3, round(max(x, -x) / 320)))
+  view:
+    column width="100%" height="100%":
+      scroll testId="slides" scroll-snap-type="x mandatory" scrollbar-width="none" {overflow} overflow-y="hidden" flex=1 min-height=0 scroll=moved:
+        row height="100%":
+          for i in range(4) key=i:
+            view width=320 flex-shrink=0 scroll-snap-align="start"
+      text `Page ${{at + 1}}` testId="page"
+"#
+        ));
+        let mut engine = CoreEngine::new(&plan, 1, host(sample_at(320., 640.).viewport())).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let slides = mounted(&mut engine, &scene, "slides");
+        let (extent, _) = scene.row::<ScrollExtent>(slides.node).unwrap();
+        let axis = extent.report_axis;
+        assert_eq!(extent.width, 1280.);
+        assert_eq!(node_text(&mut engine, &scene, "page"), "Page 1");
+        for (offset, page) in [(320., "Page 2"), (960., "Page 4"), (0., "Page 1")] {
+            let h = scene.header;
+            let target = Target::new(h.revision, slides.node, slides.generation);
+            let (record, value) =
+                scroll_observation(h.session, h.generation, target, offset, 960., false);
+            assert_eq!(
+                engine.post(Event::Observed { record, value }),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+            sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(
+                node_text(&mut engine, &scene, "page"),
+                page,
+                "{overflow:?} axis={axis} offset={offset}"
+            );
+        }
+        assert_eq!(axis, 1);
+    }
+}
+
+#[test]
+fn scroll_reports_follow_the_listener_axis_even_without_layout_overflow() {
+    let plan = compile(
+        r#"
+component App
+  state vertical = false
+  state left = 0
+  action toggle
+    vertical = !vertical
+  action moved(x: number, y: number)
+    left = x + y
+  action settled
+    left = 0
+  view
+    column
+      scroll testId="port" width=240 height=40 display="flex" overflow-x="auto" overflow-y="auto" flex-direction=(vertical ? "column" : "row") scroll=moved
+        -exact-scroll-content-inset="10px 84px 10px 16px"
+        column width=220 height=40
+      scroll testId="down" width=240 height=40 display="flex" flex-direction="row" overflow-x="hidden" scroll=moved
+        column width=220 height=160
+      scroll testId="completion" width=240 height=40 overflow-x="auto" overflow-y="hidden" scrollend=settled
+        column width=220 height=40
+      scroll testId="plain" width=240 height=40
+        column width=220 height=40
+      list testId="list" virtualized=true listStyle="none" estimated-item-height=40 height=120 scroll=moved
+        for i in range(20) key=i
+          row width=720 height=40
+            text `Row ${i}`
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let port = node_id(&mut engine, "port");
+    let list = node_id(&mut engine, "list");
+    let plain = node_id(&mut engine, "plain");
+    let toggle = node_id(&mut engine, "toggle");
+    let down = node_id(&mut engine, "down");
+    let completion = node_id(&mut engine, "completion");
+    for horizontal in [true, false, true] {
+        assert_eq!(engine.reports_scroll_x(port), horizontal);
+        let axis = |id| {
+            scene
+                .row::<exact_scene::ScrollExtent>(id)
+                .map(|(row, _)| row.report_axis)
+        };
+        assert_eq!(axis(port), Some(if horizontal { 1 } else { 2 }));
+        assert_eq!(axis(list), Some(2));
+        assert_eq!(axis(down), Some(2));
+        assert_eq!(axis(completion), Some(1));
+        assert_eq!(axis(plain).unwrap_or(0), 0);
+        engine.post(exact_engine_api::Event::Press { node: toggle });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn scroll_drag_start_delivers_only_to_the_live_listener() {
+    use exact_engine_api::{Event, ScrollMotion, ShownInputs};
+    use exact_scene::{NativeEvent, Target};
+
+    let plan = compile(
+        r#"component App:
+  state count = 0
+  action grab(step: number):
+    count = count + step
+  view:
+    column:
+      scroll height=120 testId="port" scrolldragstart=grab(1):
+        text "Today"
+      list height=120 testId="list" scrolldragstart=grab(10):
+        for i in range(12) key=i:
+          text `Day ${i}` height=40
+      scroll height=120 testId="plain":
+        text "Plain"
+      scroll height=120 testId="disabled" disabled=true scrolldragstart=grab(100):
+        text "Disabled"
+      scroll height=120 testId="blocked" inert=true scrolldragstart=grab(100):
+        text "Inert"
+      text `Grabs ${count}` testId="status"
+"#,
+    );
+    let mut ios = host(sample_at(402., 874.).viewport());
+    ios.column = exact_core_plan::StyleColumn::Ios;
+    let mut engine = CoreEngine::new(plan, 1, ios).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let status = node_id(&mut engine, "status");
+    let list = node_id(&mut engine, "list");
+    engine.post(Event::Scroll {
+        node: list,
+        motion: ScrollMotion::Offset(50.),
+        position: None,
+    });
+    assert_eq!(engine.run(), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(scene.row::<Text>(status).unwrap().1, "Grabs 0");
+    let kind = NativeEvent::ScrollDragStart;
+    for (name, stale, expected) in [
+        ("plain", false, None),
+        ("blocked", false, None),
+        ("disabled", false, None),
+        ("port", true, None),
+        ("port", false, Some("Grabs 1")),
+        ("list", false, Some("Grabs 11")),
+    ] {
+        let owner = mounted(&mut engine, &scene, name);
+        let extent = scene.row::<exact_scene::ScrollExtent>(owner.node);
+        assert_eq!(
+            extent.is_some_and(|(e, _)| e.drag_start != 0),
+            name != "plain"
+        );
+        assert_eq!(extent.map_or(0, |(e, _)| e.report_axis), 0);
+        let generation = owner.generation + u32::from(stale);
+        let revision = scene.header.revision;
+        let event = |request, value: &str| Event::Native {
+            target: Target::new(revision, owner.node, generation),
+            kind,
+            request,
+            value: value.into(),
+        };
+        let identity = engine.shown_identity();
+        if name == "port" && !stale {
+            for malformed in [event(1, ""), event(0, "50")] {
+                assert_eq!(
+                    engine.post_shown(identity, revision, generation, malformed),
+                    Verdict::AppRefused
+                );
+            }
+        }
+        assert_eq!(
+            engine.post_shown(identity, revision, generation, event(0, "")),
+            Verdict::Queued
+        );
+        if let Some(text) = expected {
+            assert_eq!(engine.run(), Verdict::Accepted);
+            sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(scene.row::<Text>(status).unwrap().1, text);
+        } else {
+            assert_eq!(engine.run(), Verdict::Dropped);
+            assert!(engine.take_revision().unwrap().is_none());
+        }
+    }
 }
 
 #[cfg(exact_native)]
@@ -468,4 +852,146 @@ component App
         (0, 0, 0)
     );
     assert_eq!(node_frame(&mut engine, &scene, "child"), frame);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn controller_minimum_is_scoped_to_the_owner_without_allocating_a_view() {
+    use exact_scene::{ControllerMargins, ViewMargins};
+    let plan = compile(
+        r#"
+routes nav
+  home "/"
+component App
+  state relaxed = false
+  action toggle
+    relaxed = !relaxed
+  view
+    main viewport-fit="cover"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` testId="owner" -exact-respects-system-minimum-layout-margins=(relaxed ? "false" : "unset")
+          column testId="child" -exact-layout-margins="3"
+          button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let root = node_id(&mut engine, "owner");
+    let child = node_id(&mut engine, "child");
+    let node = node_id(&mut engine, "toggle");
+    let frame = node_frame(&mut engine, &scene, "child");
+    for expected in [0, 2, 0] {
+        assert_eq!(
+            scene.row::<ControllerMargins>(root).unwrap().0.minimum,
+            expected
+        );
+        assert!(scene.row::<ControllerMargins>(child).is_none());
+        assert!(scene.row::<ViewMargins>(root).is_none());
+        assert_eq!(scene.row::<ViewMargins>(child).unwrap().0.top, 3.);
+        assert_eq!(node_frame(&mut engine, &scene, "child"), frame);
+        engine.post(exact_engine_api::Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        let work = engine.work().unwrap().1;
+        assert_eq!((work.nodes_measured, work.containers_laid_out), (0, 0));
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn viewport_fit_belongs_to_the_first_window_root() {
+    for (root, child, expected) in [
+        ("", "cover", false),
+        ("auto", "cover", false),
+        ("cover", "auto", true),
+        ("contain", "cover", false),
+    ] {
+        let fit = if root.is_empty() {
+            String::new()
+        } else {
+            format!(r#"viewport-fit="{root}""#)
+        };
+        let plan = compile(&format!(
+            r#"
+component App
+  view
+    main {fit} width="100%" height="100%" testId="document"
+      column viewport-fit="{child}" testId="child" -exact-layout-margins="3"
+        text "Notes"
+"#
+        ));
+        let mut engine = CoreEngine::new(&plan, 1, host(sample_at(390., 844.).viewport())).unwrap();
+        let opening = engine.viewport_cover();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            scene.roots().first().copied(),
+            Some(node_id(&mut engine, "document"))
+        );
+        let child_id = node_id(&mut engine, "child");
+        assert!(scene.row::<exact_scene::ViewportFit>(child_id).is_none());
+        assert_eq!(
+            scene
+                .row::<exact_scene::ViewMargins>(child_id)
+                .unwrap()
+                .0
+                .top,
+            3.
+        );
+        assert_eq!(
+            (opening, engine.viewport_cover()),
+            (expected, expected),
+            "{root:?} child {child}"
+        );
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn viewport_fit_changes_only_with_the_document() {
+    for (root, expected) in [
+        ("", [false, false, false]),
+        (
+            r#"viewport-fit=(covered ? "cover" : "auto")"#,
+            [false, true, false],
+        ),
+    ] {
+        let plan = compile(&format!(
+            r#"
+component App
+  state covered = false
+  action toggle
+    covered = !covered
+  view
+    main {root} width="100%" height="100%"
+      column viewport-fit=(covered ? "auto" : "cover")
+        button testId="toggle" press=toggle
+          text "Change fit"
+"#
+        ));
+        let mut engine = CoreEngine::new(&plan, 1, host(sample_at(390., 844.).viewport())).unwrap();
+        assert!(!engine.viewport_cover());
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let mut observed = [engine.viewport_cover(); 3];
+        for value in &mut observed[1..] {
+            let node = node_id(&mut engine, "toggle");
+            assert_eq!(
+                engine.post(exact_engine_api::Event::Press { node }),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+            sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(
+                scene.rows::<exact_scene::ViewportFit>().len(),
+                usize::from(!root.is_empty())
+            );
+            *value = engine.viewport_cover();
+        }
+        assert_eq!(observed, expected, "{root:?}");
+    }
 }

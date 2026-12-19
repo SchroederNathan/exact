@@ -39,19 +39,26 @@ pub mod asm;
 pub mod builder;
 pub mod bytecode;
 pub mod bytes;
+pub mod code_links;
+pub mod code_pool;
 mod entry;
 pub mod i18n;
+pub mod input;
+pub mod orientation;
 pub mod page;
 pub mod pool;
 pub mod units;
 mod unsettled;
+pub use code_pool::CodeSlice;
 pub use entry::entry_identifier;
 pub use units::Units;
 pub use unsettled::is_literal;
-/// Sentinel stored in `routes.pages` for build-time statically enumerated routes (`LLP 1235` D2).
-///
+/// Static routes store this sentinel in `routes.pages` (LLP 1235 D2).
 /// `routes.pages_args` holds a `Value::List` of strings. Authored identifiers exclude `@`.
 pub const STATIC_PAGES: &str = "@static";
+
+/// Prefix of the trailing argument that identifies a declared view event.
+pub const EVENT_MARKER: &str = "exact:event:";
 
 /// ActivityKit's ordered placement identities (LLP 1126.001 WP8).
 pub const ACTIVITY_PLACEMENTS: [&str; 8] = [
@@ -81,6 +88,8 @@ pub const HAPTIC_KINDS: [&str; 10] = [
     "error",
 ];
 
+mod schema;
+pub use schema::TypeSchema;
 pub mod shared;
 pub mod strings;
 pub mod surface_arguments;
@@ -91,6 +100,26 @@ pub mod value;
 pub mod generated {
     use alloc::{string::String, vec, vec::Vec};
     include!(concat!(env!("OUT_DIR"), "/format.rs"));
+
+    // Reused across a validation pass. Each bit marks an instruction
+    // end in the current body, including a jump to its end.
+    struct JumpChecks {
+        boundaries: Vec<u64>,
+        jumps: Vec<(usize, u32)>,
+        bodies: Vec<(usize, usize)>,
+        validated: [u64; 512],
+    }
+
+    impl Default for JumpChecks {
+        fn default() -> Self {
+            Self {
+                boundaries: Vec::new(),
+                jumps: Vec::new(),
+                bodies: Vec::new(),
+                validated: [0; 512],
+            }
+        }
+    }
 }
 
 pub use generated::*;
@@ -400,17 +429,6 @@ impl CodeError {
 }
 
 impl Plan {
-    /// This plan's bytes through the decoder of its own surface's hosts
-    /// (LLP 1101.003 D9): how a tool that reads a plan of either surface, a
-    /// type generator, checks one a caller built.
-    pub fn redecode(&self) -> Result<Plan, PlanError> {
-        let bytes = self.encode();
-        match self.surface.as_str() {
-            "terminal" => Plan::decode_terminal(&bytes),
-            _ => Plan::decode(&bytes),
-        }
-    }
-
     /// The declared list maximum, when the type has one.
     pub fn list_maximum(&self, ty: TypesId) -> Option<core::num::NonZeroU32> {
         core::num::NonZeroU32::new(self.list_maxima.get(ty.0 as usize)?.maximum)
@@ -451,8 +469,9 @@ impl Plan {
     /// progress. Called by the generated `validate`, so every loaded or built
     /// plan has passed it.
     pub fn validate_semantics(&self) -> Result<(), PlanError> {
-        self.validate_base_semantics()?;
-        self.validate_resource_pages()?;
+        let mut code = self.code.reader();
+        self.validate_base_semantics_in(&mut code)?;
+        self.validate_resource_pages_in(&mut code)?;
         self.validate_components()
     }
 
@@ -464,7 +483,10 @@ impl Plan {
             .map(|i| &self.resource_pages[i])
     }
 
-    fn validate_resource_pages(&self) -> Result<(), PlanError> {
+    fn validate_resource_pages_in(
+        &self,
+        code: &mut code_pool::CodeReader<'_>,
+    ) -> Result<(), PlanError> {
         let mut previous = None;
         for (i, row) in self.resource_pages.iter().enumerate() {
             let bad = |field| PlanError::BadReference {
@@ -491,8 +513,13 @@ impl Plan {
             ) {
                 return Err(bad("cursor_ty"));
             }
-            let key = bytecode::page_query_key(self, row.resource, row.next_expr).map_err(bad)?;
-            if self.code(row.query_key_expr) != key.finish() {
+            let key = bytecode::page_query_key_in(self, code, row.resource, row.next_expr)
+                .map_err(bad)?;
+            if code
+                .get(row.query_key_expr)
+                .ok_or_else(|| bad("query_key_expr"))?
+                != key.finish()
+            {
                 return Err(bad("query_key_expr"));
             }
             if self.list_maximum(resource.ty).map(|n| n.get()) != Some(row.max_pages) {
@@ -502,8 +529,11 @@ impl Plan {
         Ok(())
     }
 
-    fn validate_base_semantics(&self) -> Result<(), PlanError> {
-        self.validate_unsettled()?;
+    fn validate_base_semantics_in(
+        &self,
+        code: &mut code_pool::CodeReader<'_>,
+    ) -> Result<(), PlanError> {
+        self.validate_unsettled_in(code)?;
         self.validate_list_maxima()?;
         for (i, request) in self.route_inspectors.iter().enumerate() {
             let slot = request.route.0;
@@ -939,45 +969,6 @@ impl Plan {
         Ok(())
     }
 
-    /// No type reaches itself through an element or a field.
-    fn validate_acyclic_types(&self) -> Result<(), PlanError> {
-        // 0 unvisited, 1 on the path, 2 done; an explicit stack of (type, next edge).
-        let mut state = vec![0u8; self.types.len()];
-        for start in 0..self.types.len() {
-            if state[start] != 0 {
-                continue;
-            }
-            let mut stack = vec![(start, 0usize)];
-            state[start] = 1;
-            while let Some((ty, edge)) = stack.last_mut() {
-                let row = &self.types[*ty];
-                let edges = row.elem.map_or(0, |_| 1) + row.fields.len as usize;
-                if *edge == edges {
-                    state[*ty] = 2;
-                    stack.pop();
-                    continue;
-                }
-                let next = match (row.elem, *edge) {
-                    (Some(elem), 0) => elem.0 as usize,
-                    (elem, e) => {
-                        let field = row.fields.start as usize + e - usize::from(elem.is_some());
-                        self.fields[field].ty.0 as usize
-                    }
-                };
-                *edge += 1;
-                match state[next] {
-                    0 => {
-                        state[next] = 1;
-                        stack.push((next, 0));
-                    }
-                    1 => return Err(PlanError::TypeCycle { ty: next as u32 }),
-                    _ => {}
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Whether a slot of type `ty` may be persisted (LLP 1116 D5): a number,
     /// string or bool, or an option or list of one.
     pub fn persistable(&self, ty: TypesId) -> bool {
@@ -1298,13 +1289,20 @@ impl Plan {
             .collect()
     }
 
-    /// A package event's sole compiled argument names the wire event.
+    /// The wire name of a declared package event.
     pub fn view_event_name(&self, handler: &HandlersRow) -> Option<&str> {
-        if handler.event != EventKind::Message || handler.args.len != 1 {
+        self.view_event(handler).map(|(name, _)| name)
+    }
+
+    /// Split a package event's trailing wire name from its bound arguments.
+    pub fn view_event(&self, handler: &HandlersRow) -> Option<(&str, ArgsRange)> {
+        if handler.event != EventKind::Message {
             return None;
         }
-        let body = self.arg(handler.args.iter().next()?).expr;
-        let mut code = bytecode::instructions(self.code(body));
+        let mut bound = handler.args;
+        bound.len = bound.len.checked_sub(1)?;
+        let body = self.arg(ArgsId(bound.start + bound.len)).expr;
+        let mut code = bytecode::instructions_of(self.code_at(body));
         let name = code.next()?.ok()?;
         if name.op != Opcode::Str
             || code.next()?.ok()?.op != Opcode::Return
@@ -1312,8 +1310,8 @@ impl Plan {
         {
             return None;
         }
-        self.str(StrId(name.args[0] as u32))
-            .strip_prefix("exact:event:")
+        let marker = self.str(StrId(name.args[0] as u32));
+        Some((marker.strip_prefix(EVENT_MARKER)?, bound))
     }
 
     /// Declare a package's view, after lowering: the row comes from the

@@ -86,20 +86,37 @@ pub fn role(core: &CoreSession, parent: SlotId, id: SlotId) -> Option<(bool, Opt
 }
 impl KeyedRow {
     pub fn text_role(&self) -> Option<(bool, Option<&str>)> {
-        match self.fields() {
-            [_, _, Scalar::Bool(named), Scalar::Utf8(name), Scalar::Bool(shown), ..] => {
-                Some((*shown, named.then_some(name.as_str())))
+        match &self.fields {
+            RowFields::Declared(d) => {
+                Some((d.has_text(), d.has_test_id().then(|| d.test_id_str())))
             }
-            _ => None,
+            RowFields::Generic(s) => match s.as_ref() {
+                [_, _, Scalar::Bool(named), Scalar::Utf8(name), Scalar::Bool(shown), ..] => {
+                    Some((*shown, named.then_some(name.as_str())))
+                }
+                _ => None,
+            },
         }
     }
 }
 pub fn named(core: &CoreSession, parent: SlotId) -> impl Iterator<Item = (SlotId, &str, bool)> {
-    let mut stack: Vec<_> = core
-        .collection(parent)
-        .map(|c| (c, c.iter()))
-        .into_iter()
-        .collect();
+    named_except(core, parent, |_| false)
+}
+
+/// Skip a collection whose descendants have no identifiers. Its parent may
+/// still have one, as may the next sibling in the same collection.
+pub fn named_except(
+    core: &CoreSession,
+    parent: SlotId,
+    skip: impl Fn(SlotId) -> bool,
+) -> impl Iterator<Item = (SlotId, &str, bool)> {
+    let children = move |id| {
+        if skip(id) {
+            return None;
+        }
+        core.collection(id).map(|c| (c, c.iter()))
+    };
+    let mut stack: Vec<_> = children(parent).into_iter().collect();
     core::iter::from_fn(move || loop {
         let (c, cursor) = stack.last_mut()?;
         let Some(id) = cursor.next() else {
@@ -107,13 +124,11 @@ pub fn named(core: &CoreSession, parent: SlotId) -> impl Iterator<Item = (SlotId
             continue;
         };
         let row = c.row(id)?;
-        if let Some(children) = core.collection(id) {
-            stack.push((children, children.iter()));
+        if let Some(next) = children(id) {
+            stack.push(next);
         }
-        if let [_, _, Scalar::Bool(true), Scalar::Utf8(name), Scalar::Bool(shown), ..] =
-            row.fields()
-        {
-            return Some((id, name.as_str(), *shown));
+        if let Some((shown, Some(name))) = row.text_role() {
+            return Some((id, name, shown));
         }
     })
 }
@@ -136,7 +151,7 @@ pub fn find(core: &CoreSession, parent: SlotId, test_id: &str) -> Option<SlotId>
 }
 
 impl Turn<'_> {
-    pub(super) fn stage_row_name(
+    pub(super) fn stage_row_name<const FRESH: bool>(
         &mut self,
         id: SlotId,
         fields: &[Scalar],
@@ -153,6 +168,7 @@ impl Turn<'_> {
             [_, _, Scalar::Bool(true), Scalar::Utf8(name), _, ..] => {
                 self.set_string_property(id, TestId, name)
             }
+            [_, _, Scalar::Bool(false), _, _, ..] if FRESH => Ok(()),
             [_, _, Scalar::Bool(false), _, _, ..] => self.clear_string_property(id, TestId),
             _ => Err(CoreFault::TypeMismatch),
         }

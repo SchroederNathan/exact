@@ -106,125 +106,14 @@ pub(crate) struct Tables {
     anon_offsets: BTreeMap<NodeKey, LayoutPoint>,
 }
 
-/// Register the measured grid solver together with the shrink-to-fit HTML table solver.
 pub(crate) fn register_grid_and_table(reg: &mut SolverRegistry) {
     exact_layout_grid::register_measured_grid(reg);
-    reg.table = table_solver_factory;
+    reg.table = reg.grid;
 }
 
-/// Register the inline-capable grid solver together with an inline-capable HTML table solver.
 pub(crate) fn register_inline_grid_and_table(reg: &mut SolverRegistry) {
     exact_layout_grid::register_grid(reg);
-    reg.table = inline_table_solver_factory;
-}
-
-fn measured_grid_frame(
-    node: NodeKey,
-    kind: &QuestionKind,
-) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    exact_layout_grid::register_measured_grid(&mut reg);
-    (reg.grid)(node, kind)
-}
-
-fn inline_grid_frame(
-    node: NodeKey,
-    kind: &QuestionKind,
-) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory);
-    exact_layout_grid::register_grid(&mut reg);
-    (reg.grid)(node, kind)
-}
-
-fn table_solver_factory(
-    _node: NodeKey,
-    kind: &QuestionKind,
-) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    Ok(Box::new(TableFrame {
-        kind: kind.clone(),
-        grid: measured_grid_frame,
-        inner: None,
-        measuring: false,
-    }))
-}
-
-fn inline_table_solver_factory(
-    _node: NodeKey,
-    kind: &QuestionKind,
-) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    Ok(Box::new(TableFrame {
-        kind: kind.clone(),
-        grid: inline_grid_frame,
-        inner: None,
-        measuring: false,
-    }))
-}
-
-/// Wraps `GridFrame` with shrink-to-fit sizing for auto-width tables in block flow,
-/// matching `item_is_table` in `kernel/src/style/table.rs`.
-struct TableFrame {
-    kind: QuestionKind,
-    grid: SolverFactory,
-    inner: Option<Box<dyn SolverFrame>>,
-    measuring: bool,
-}
-
-impl SolverFrame for TableFrame {
-    fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
-        if self.inner.is_none() {
-            let style = ctx.tree.style(ctx.node);
-            let shrink = match &self.kind {
-                QuestionKind::Layout(space) | QuestionKind::Measure(space)
-                    if space.fixed[0].is_none()
-                        && matches!(space.available[0], Available::Definite(_))
-                        && style.size[0] == LengthValue::Auto =>
-                {
-                    Some(space.clone())
-                }
-                _ => None,
-            };
-            let first = if let Some(space) = shrink {
-                self.measuring = true;
-                QuestionKind::Intrinsic(IntrinsicInput {
-                    writing: space.writing,
-                    epoch: ctx.tree.epoch(ctx.node),
-                    env: space.env,
-                    percent_basis: space.percent_basis,
-                    definite_block: space.fixed[1].filter(|v| v.1 .0).map(|v| v.0),
-                    ignore_preferred_inline_size: false,
-                    ignore_inline_bounds: false,
-                })
-            } else {
-                self.kind.clone()
-            };
-            match (self.grid)(ctx.node, &first) {
-                Ok(frame) => self.inner = Some(frame),
-                Err(refusal) => return FrameStep::Refuse(refusal),
-            }
-        }
-        let step = self.inner.as_mut().unwrap().step(ctx, budget);
-        if self.measuring {
-            if let FrameStep::Finish(FrameAnswer::Intrinsic(sizes)) = step {
-                let mut final_kind = self.kind.clone();
-                if let QuestionKind::Layout(space) | QuestionKind::Measure(space) = &mut final_kind
-                {
-                    if let Available::Definite(offer) = space.available[0] {
-                        let width = offer.max(sizes.min_content).min(sizes.max_content);
-                        space.fixed[0] = Some((width, Definite(true)));
-                    }
-                }
-                self.measuring = false;
-                match (self.grid)(ctx.node, &final_kind) {
-                    Ok(frame) => {
-                        self.inner = Some(frame);
-                        return FrameStep::Continue;
-                    }
-                    Err(refusal) => return FrameStep::Refuse(refusal),
-                }
-            }
-        }
-        step
-    }
+    reg.table = reg.grid;
 }
 
 /// Apply HTML UA `1px` cell padding on any side the author left unsaid (0 in terminal mode).
@@ -475,9 +364,13 @@ impl CoreLayoutDriver {
         }
     }
 
-    pub(crate) fn table_before_unmount(&mut self, id: SlotId, parent: Option<SlotId>) {
+    pub(crate) fn table_before_unmount(
+        &mut self,
+        id: SlotId,
+        parent: Option<SlotId>,
+    ) -> Vec<SlotId> {
         if self.tables.is_none() {
-            return;
+            return Vec::new();
         }
         if let Some(p) = parent {
             self.mark_table_stale_for(p);
@@ -486,7 +379,7 @@ impl CoreLayoutDriver {
             }
         }
         self.mark_table_stale_for(id);
-        let anon_nodes: Vec<NodeKey> = {
+        let (parts, anon_nodes) = {
             let tables = self.tables_mut();
             tables.stale.remove(&id);
             tables.dirty_parts.remove(&id);
@@ -494,18 +387,14 @@ impl CoreLayoutDriver {
             tables.placed.remove(&id);
             tables.spans.remove(&id);
             tables.placed.retain(|_, p| p.table != id);
-            let removed = tables.formed.remove(&id);
+            let removed = tables.formed.remove(&id).unwrap_or_default();
             let mut nodes = Vec::new();
-            if let Some(f) = removed {
-                for g in f.anon {
-                    if let Some(node) = g.node {
-                        tables.anon_owner.remove(&node);
-                        tables.anon_offsets.remove(&node);
-                        nodes.push(node);
-                    }
-                }
+            for node in removed.anon.into_iter().filter_map(|g| g.node) {
+                tables.anon_owner.remove(&node);
+                tables.anon_offsets.remove(&node);
+                nodes.push(node);
             }
-            nodes
+            (removed.parts, nodes)
         };
         for anon in anon_nodes {
             if let Some(table_key) = self.key_of(id) {
@@ -518,6 +407,37 @@ impl CoreLayoutDriver {
             }
             self.remove_anon_grid(anon);
         }
+        parts
+    }
+
+    /// Unflatten rows and groups before their parent's solver children become roots.
+    pub(super) fn restore_table_parts(
+        &mut self,
+        parts: impl Iterator<Item = SlotId>,
+    ) -> Result<(), CoreFault> {
+        for slot in parts {
+            if self
+                .tables
+                .as_deref()
+                .is_some_and(|t| t.placed.contains_key(&slot))
+            {
+                continue;
+            }
+            let Some(key) = self.key_of(slot) else {
+                continue;
+            };
+            let kids: Vec<NodeKey> = self
+                .dom_children_of(slot)
+                .into_iter()
+                .filter_map(|c| self.key_of(c))
+                .collect();
+            self.set_solver_children(key, &kids);
+            let meta = self.nodes.find(&slot_key(slot)).unwrap();
+            let (k, s) = (meta.kind, meta.style.clone());
+            let (_, box_style) = self.styled_for(slot, k, &s)?;
+            self.job.txn_set_shared_style(key, box_style);
+        }
+        Ok(())
     }
 
     fn remove_anon_grid(&mut self, anon: NodeKey) {
@@ -579,10 +499,6 @@ impl CoreLayoutDriver {
         self.nodes
             .find(&slot_key(slot))
             .is_some_and(|m| m.style.display != CoreDisplay::None && !m.is_caption)
-    }
-
-    fn is_box_child(&self, owner: SlotId, child: SlotId) -> bool {
-        self.is_shown(child) && self.table_of(child) != Some(owner)
     }
 
     fn form(&self, table: SlotId) -> (Formed, Vec<Item>) {
@@ -853,17 +769,7 @@ impl CoreLayoutDriver {
         let table_style = table_meta.style.clone();
         let table_base = self.box_style(table_kind, &table_style)?;
         let (across, down) = self.spacing();
-        let table_pad = if laid {
-            Some([
-                self.add_px(table_base.padding[0], down),
-                self.add_px(table_base.padding[1], across),
-                self.add_px(table_base.padding[2], down),
-                self.add_px(table_base.padding[3], across),
-            ])
-        } else {
-            None
-        };
-        formed.padding = table_pad;
+        formed.padding = laid.then_some(table_base.padding);
 
         let prior_anon: Vec<NodeKey> = self
             .tables
@@ -886,67 +792,29 @@ impl CoreLayoutDriver {
             grid.node = Some(node);
         }
 
-        let placed_records: Vec<(SlotId, Placed)> = placed
-            .iter()
-            .map(|item| {
-                let flat = matches!(self.part_of(item.slot), Some(Part::Group | Part::Row));
-                (
-                    item.slot,
-                    Placed {
-                        table,
-                        area: item.area,
-                        spans: item.spans,
-                        flat,
-                        grid: item.grid,
-                    },
-                )
-            })
-            .collect();
-        let (before, was) = {
-            let tables = self.tables_mut();
-            let before = tables.formed.remove(&table).unwrap_or_default();
-            let was: BTreeMap<SlotId, Placed> = tables
-                .placed
-                .iter()
-                .filter(|(_, p)| p.table == table)
-                .map(|(&s, &p)| (s, p))
-                .collect();
-            tables.placed.retain(|_, p| p.table != table);
-            for (slot, entry) in placed_records {
-                tables.placed.insert(slot, entry);
+        let tables = self.tables_mut();
+        let before = tables.formed.remove(&table).unwrap_or_default();
+        let mut was = BTreeMap::new();
+        tables.placed.retain(|&slot, p| {
+            if p.table == table {
+                was.insert(slot, *p);
+                false
+            } else {
+                true
             }
-            (before, was)
-        };
-
-        // Restore any part that left this table and is not placed in another table.
-        let kept: BTreeSet<SlotId> = formed.parts.iter().copied().collect();
-        let left: Vec<SlotId> = before
-            .parts
-            .iter()
-            .copied()
-            .filter(|s| {
-                !kept.contains(s)
-                    && self.nodes.find(&slot_key(*s)).is_some()
-                    && !self
-                        .tables
-                        .as_deref()
-                        .is_some_and(|t| t.placed.contains_key(s))
-            })
-            .collect();
-        for slot in left {
-            if let Some(key) = self.key_of(slot) {
-                let kids: Vec<NodeKey> = self
-                    .dom_children_of(slot)
-                    .into_iter()
-                    .filter_map(|c| self.key_of(c))
-                    .collect();
-                self.set_solver_children(key, &kids);
-                let meta = self.nodes.find(&slot_key(slot)).unwrap();
-                let (k, s) = (meta.kind, meta.style.clone());
-                let (_, box_style) = self.styled_for(slot, k, &s)?;
-                self.job.txn_set_shared_style(key, box_style);
-            }
+        });
+        for item in placed {
+            let flat = matches!(self.part_of(item.slot), Some(Part::Group | Part::Row));
+            let placement = Placed {
+                table,
+                area: item.area,
+                spans: item.spans,
+                flat,
+                grid: item.grid,
+            };
+            self.tables_mut().placed.insert(item.slot, placement);
         }
+        self.restore_table_parts(before.parts.into_iter())?;
 
         if !formed.anon.is_empty() {
             for grid in &formed.anon {
@@ -1048,13 +916,7 @@ impl CoreLayoutDriver {
             let Some(p) = cur_placed else { continue };
             let moved = was.get(&slot) != Some(&p);
             let is_caption = self.part_of(slot) == Some(Part::Caption);
-            let dirtied = self
-                .tables
-                .as_deref()
-                .is_some_and(|t| t.dirty_parts.contains(&slot));
-            if dirtied {
-                self.tables_mut().dirty_parts.remove(&slot);
-            }
+            let dirtied = self.tables_mut().dirty_parts.remove(&slot);
             let needs_restyle =
                 moved || dirtied || (padded && is_caption) || before.columns != columns;
             if !needs_restyle {
@@ -1076,8 +938,6 @@ impl CoreLayoutDriver {
             self.job.txn_set_shared_style(key, Rc::new(out));
         }
 
-        // Re-check shown boxes if a block table gained/lost box children.
-        let _ = self.is_box_child(table, table);
         Ok(())
     }
 
@@ -1087,19 +947,9 @@ impl CoreLayoutDriver {
         if !style.written(StylePropId::BOX_SIZING) {
             out.box_sizing = BoxSizing::BorderBox;
         }
-        out.padding = [
-            self.add_px(out.padding[0], down),
-            self.add_px(out.padding[1], across),
-            self.add_px(out.padding[2], down),
-            self.add_px(out.padding[3], across),
-        ];
         out.gap = [LengthValue::Px(across), LengthValue::Px(down)];
         let count = columns.min(MAX_TABLE_COLUMNS) as usize;
         out.grid.columns = alloc::vec![GridTrackSize::Auto; count];
-        if let Some(floor) = self.floor_length(out.size[1], out.min_size[1]) {
-            out.min_size[1] = floor;
-            out.size[1] = LengthValue::Auto;
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1298,12 +1148,6 @@ fn anonymous_style(columns: u32, writing: Writing, (across, down): (f32, f32)) -
     BoxStyle {
         display: Display::Table,
         writing,
-        padding: [
-            LengthValue::Px(down),
-            LengthValue::Px(across),
-            LengthValue::Px(down),
-            LengthValue::Px(across),
-        ],
         gap: [LengthValue::Px(across), LengthValue::Px(down)],
         grid: GridStyle {
             columns: alloc::vec![GridTrackSize::Auto; columns.min(MAX_TABLE_COLUMNS) as usize],

@@ -2,6 +2,37 @@ use super::owner_policy;
 use crate::selection;
 
 #[test]
+fn viewport_edges_use_the_plain_inset_report_on_both_apple_hosts() {
+    let compile = |field: &str| {
+        let source = r#"
+type V = { FIELD: number }
+component App:
+  resource v = exactViewport() as shape V
+  view:
+    text v.FIELD.toString()
+"#
+        .replace("FIELD", field);
+        contract::compile(&source).unwrap()
+    };
+    for edge in [
+        "safeAreaTop",
+        "safeAreaRight",
+        "safeAreaBottom",
+        "safeAreaLeft",
+    ] {
+        let plan = compile(edge);
+        assert!(selection::appkit_viewport(&plan), "{edge}");
+        assert!(selection::viewport(&plan), "{edge}");
+        assert!(!owner_policy(&plan).enabled);
+        assert!(!selection::fold_env(&plan));
+    }
+    let width = compile("width");
+    assert!(!selection::viewport(&width));
+    assert!(!selection::appkit_viewport(&width));
+    assert!(selection::fold_env(&compile("keyboardHeight")));
+}
+
+#[test]
 fn geometry_resource_selects_controller_and_document_observations() {
     for (field, needs_insets) in [("observations: Observed?", true), ("frame: Rect?", false)] {
         let source = r#"
@@ -120,6 +151,30 @@ component App
 }
 
 #[test]
+fn development_scroll_policy_requires_the_viewport_writer() {
+    for (scroll, viewport) in [(true, false), (false, true), (true, true)] {
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            development: true,
+            native_hints: true,
+            scroll,
+            viewport,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(
+            out.contains("func scrollPolicyHook("),
+            scroll && viewport,
+            "scroll={scroll}, viewport={viewport}"
+        );
+        assert_eq!(
+            out.contains("func appliedScrollMarginWidth("),
+            scroll && viewport
+        );
+    }
+}
+
+#[test]
 fn authored_scroll_policy_selects_the_existing_viewport_writer() {
     for (declaration, selected) in [
         ("", false),
@@ -142,6 +197,10 @@ fn authored_scroll_policy_selects_the_existing_viewport_writer() {
         let mut out = String::new();
         hooks.emit(&mut out);
         assert_eq!(out.contains("ExactSceneScrollPolicy"), selected);
+        assert_eq!(
+            out.contains("func appliedScrollMarginWidth("),
+            declaration.starts_with("-exact-scroll-content-inset=")
+        );
         assert_eq!(out.contains("exact_session_scroll_terms("), selected);
         assert!(!out.contains("class GeometryScroll:"));
     }
@@ -253,6 +312,141 @@ fn authored_view_margins_select_the_writer_only_on_demand() {
         assert!(
             contract::compile(&format!("component App\n  view\n    column {decl}\n")).is_err(),
             "{decl}"
+        );
+    }
+}
+
+#[test]
+fn view_region_styles_request_measurements_without_geometry_resources() {
+    for (value, enabled) in [
+        ("var(--exact-layout-margins-inset-left, 4px)", true),
+        ("var(--exact-layout-margins-corners-inset-left, 4px)", true),
+        (
+            "max(10px, var(--exact-readable-content-inset-left, 1px))",
+            true,
+        ),
+        (
+            "var(--exact-readable-content-corners-inset-left, 1px)",
+            true,
+        ),
+        ("env(-exact-layout-margins-inset-left)", false),
+        ("var(--exact-safe-area-corners-inset-left, 1px)", false),
+        ("8px", false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    column padding-left=\"{value}\"\n      text \"Body\"\n"
+        ))
+        .unwrap();
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            owner: owner_policy(&plan),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(
+            out.contains("exact_session_next_view_geometry("),
+            enabled,
+            "{value}"
+        );
+        if enabled {
+            assert!(selection::appearance(&plan));
+        }
+        assert!(!out.contains("ExactSceneViewMargins"));
+    }
+}
+
+#[test]
+fn controller_minimum_selects_only_the_controller_writer() {
+    for (input, enabled) in [
+        ("", false),
+        (r#"-exact-layout-margins="2""#, false),
+        (
+            r#"-exact-respects-system-minimum-layout-margins="false""#,
+            true,
+        ),
+        (
+            r#"-exact-respects-system-minimum-layout-margins="true""#,
+            true,
+        ),
+        (
+            r#"-exact-respects-system-minimum-layout-margins="unset""#,
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    column {input}\n      text \"Body\"\n"
+        ))
+        .unwrap();
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            window_host: true,
+            owner: owner_policy(&plan),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(
+            out.contains("viewRespectsSystemMinimumLayoutMargins"),
+            enabled,
+            "{input}"
+        );
+        if enabled {
+            assert!(!out.contains("ExactSceneViewMargins"));
+            assert!(!out.contains("exact_session_update_view_geometry("));
+        }
+    }
+    assert!(contract::compile("component App\n  view\n    column -exact-respects-system-minimum-layout-margins=\"auto\"\n").is_err());
+}
+
+#[test]
+fn a_development_build_links_the_margin_writers_only_with_the_native_scene_tables() {
+    let plan =
+        contract::compile("component App\n  view\n    column\n      text \"Body\"\n").unwrap();
+    for native_hints in [false, true] {
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            window_host: true,
+            development: true,
+            native_hints,
+            owner: owner_policy(&plan),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        for row in ["ExactSceneViewMargins", "ExactSceneControllerMargins"] {
+            let (header, _) =
+                crate::build::scene_headers(false, false, native_hints, false, false, false);
+            assert_eq!(header.contains(row), native_hints, "{row} in Scene.h");
+            assert_eq!(out.contains(row), native_hints, "{row} in Links.swift");
+        }
+    }
+}
+
+#[test]
+fn mounted_owner_refresh_includes_each_native_pane() {
+    let plan = contract::compile(include_str!(
+        "../../tests/navigation/arranged_keyboard.contract"
+    ))
+    .unwrap();
+    let owner = owner_policy(&plan);
+    assert!(owner.arrangement && owner.owner_keyboard);
+    for scroll in [false, true] {
+        let mut out = String::new();
+        crate::build::swift_hooks::SwiftHooks {
+            owner,
+            scroll,
+            viewport: true,
+            window_host: true,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        let body = |name: &str| out.split_once(name).unwrap().1.split_once("\n}").unwrap().0;
+        let keyboard = body("func refreshOwnerKeyboards(");
+        assert!(keyboard.contains("refreshMountedOwners(view)"));
+        let refresh = body("func refreshMountedOwners(");
+        assert!(refresh.contains("reportSearchOwners(view)"));
+        assert_eq!(refresh.contains("Arrangements.installed(view)"), scroll);
+        assert_eq!(
+            refresh.contains("for pane in state.roots.values { pane.report() }"),
+            scroll
         );
     }
 }

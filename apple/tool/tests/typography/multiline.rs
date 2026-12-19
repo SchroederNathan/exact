@@ -49,6 +49,9 @@ fn compile_swift(files: &[&Path], out_bin: &Path) {
         "NATIVE_HINTS".to_owned(),
     ];
     for file in files {
+        if file.extension().is_some_and(|ext| ext == "h") {
+            args.push("-import-objc-header".to_owned());
+        }
         args.push(file.to_str().unwrap().to_owned());
     }
     args.push("-o".to_owned());
@@ -67,6 +70,15 @@ fn compile_swift(files: &[&Path], out_bin: &Path) {
 const HARNESS: &str = r#"
 import CoreText
 import UIKit
+
+private var tokenizations = 0
+func countTokenization(
+  _ allocator: CFAllocator?, _ text: CFString, _ range: CFRange,
+  _ options: CFOptionFlags, _ locale: CFLocale?
+) -> CFStringTokenizer? {
+  tokenizations += 1
+  return CFStringTokenizerCreate(allocator, text, range, options, locale)
+}
 
 struct ExactSceneMetrics {
   var width: Float = 0
@@ -428,6 +440,15 @@ struct MultilineLineHeightMain {
 
   // Extra block height belongs below the paragraph. It must not center the ink.
   static func tallerBoxes() {
+    // Some runtimes leave the first caret at the top even when selection used
+    // the full label height. Check the final text rectangle request as well.
+    final class BoundsProbe: PlainTypographyLabel {
+      var requested: CGFloat = .infinity
+      override func textRect(forBounds bounds: CGRect, limitedToNumberOfLines lines: Int) -> CGRect {
+        requested = bounds.height
+        return super.textRect(forBounds: bounds, limitedToNumberOfLines: lines)
+      }
+    }
     let scale = UIScreen.main.scale
     func checkHeight(_ label: UILabel, _ description: String) {
       let text = label.attributedText ?? NSAttributedString(
@@ -439,10 +460,13 @@ struct MultilineLineHeightMain {
       check(expected > 0 && actual == expected,
         "extra height moved ink \(expected) to \(actual), \(description)")
       let caret = SelectionLayout(label, text).caret(0)
+      if let probe = label as? BoundsProbe {
+        check(probe.requested < label.bounds.height, "extra height moved caret layout, \(description)")
+      }
       check(!caret.isEmpty && !selection.isEmpty && abs(caret.minY - selection.minY) <= 1 / scale,
         "extra height moved caret \(selection) to \(caret), \(description)")
     }
-    for label in [PlainTypographyLabel(), TypographyLabel()] as [UILabel] {
+    for label in [BoundsProbe(), TypographyLabel()] as [UILabel] {
       let view = SessionView()
       label.font = .systemFont(ofSize: 17, weight: .medium)
       label.textColor = .black
@@ -645,6 +669,66 @@ struct MultilineLineHeightMain {
     check(fractional, "the advance cases must distinguish layout units from whole points")
   }
 
+  static func intrinsicWordBreaks() {
+    let font = UIFont.systemFont(ofSize: 15)
+    let bold = UIFont.boldSystemFont(ofSize: 20)
+    let plain = ["Message 42 on the timeline.", "00m ago", "123 456", "V8", "a  b", "  2  ",
+      "1234.", "a.", " ", "99m 10d"]
+    let complex = ["o\u{308} x", "a\u{a0}b", "a\u{200b}b", "हिन्दी", "日本語", "中文",
+      "สวัสดี", "مرحبا بكم", "🇯🇵 👨‍👩‍👧‍👦", "1.23", "abc-def", "a\tb", "a\nb", "a .", ".", "a/b", "12:45"]
+    let resources = TextMeasurementResources()
+    for text in plain + complex {
+      let value = NSMutableAttributedString(string: text, attributes: [.font: font])
+      if text.hasPrefix("Message") {
+        value.addAttributes([.font: bold, .kern: 1.5], range: NSRange(location: 4, length: 7))
+      }
+      let tokens = CFStringTokenizerCreate(
+        nil, text as CFString, CFRange(location: 0, length: value.length),
+        kCFStringTokenizerUnitLineBreak, nil)!
+      let setter = CTTypesetterCreateWithAttributedString(value)
+      var widest = 0.0
+      while !CFStringTokenizerAdvanceToNextToken(tokens).isEmpty {
+        let line = CTTypesetterCreateLine(setter, CFStringTokenizerGetCurrentTokenRange(tokens))
+        let width = CTLineGetTypographicBounds(line, nil, nil, nil)
+        widest = max(widest, width - CTLineGetTrailingWhitespaceWidth(line))
+      }
+      for wrap: UInt32 in [0, 1] {
+        let calls = tokenizations
+        let actual = fittingWidth(-0.0, value, wrap, TextMeasurementResources())
+        check(actual == layoutAdvance(widest), "line breaks for \(text)")
+        if plain.contains(text) {
+          check(calls == tokenizations, "simple words allocated a tokenizer")
+        } else {
+          check(calls + 1 == tokenizations, "native line breaks required for \(text)")
+        }
+        check(fittingWidth(237.5, value, wrap, resources) == 237.5, "finite width changed")
+        check(fittingWidth(-0.0, value, wrap, resources) == actual, "reused stale breaks for \(text)")
+      }
+    }
+    let native = resources.breaks!
+    check(CFStringTokenizerGoToTokenAtIndex(native, 0).isEmpty, "retained the last paragraph")
+    let reuse = NSMutableAttributedString(string: "one two")
+    let narrow = fittingWidth(-0.0, reuse, 0, resources)
+    reuse.mutableString.setString("one\u{a0}two")
+    check(fittingWidth(-0.0, reuse, 0, resources) > narrow, "retained stale breaks after editing")
+    reuse.mutableString.setString("one two")
+    check(fittingWidth(-0.0, reuse, 0, resources) == narrow, "retained the edited string")
+  }
+
+  static func intrinsicWordReuse() {
+    let changed = NSLocale.currentLocaleDidChangeNotification
+    NotificationCenter.default.post(name: changed, object: nil)
+    let before = tokenizations
+    for text in ["Éditeur 123 記事", "مرحبا 456", "e\u{301} 7 👩🏽‍🔧"] {
+      let m = measure(text, fontSize: 16, lineHeight: nil, width: -0.0)
+      check(m.width > 0, "nonempty word lost its advance")
+    }
+    check(tokenizations - before == 1, "different rows rebuilt the native tokenizer")
+    NotificationCenter.default.post(name: changed, object: nil)
+    _ = measure("Éditeur 123 記事", fontSize: 16, lineHeight: nil, width: -0.0)
+    check(tokenizations - before == 2, "locale change kept the line breaker")
+  }
+
   static func intrinsicWidths() {
     func metrics(_ text: String, _ width: Float, _ wrap: UInt32 = 0) -> ExactSceneMetrics {
       measure(text, fontSize: 28, lineHeight: 42, width: width, wrap: wrap)
@@ -737,7 +821,9 @@ struct MultilineLineHeightMain {
   }
 
   static func main() {
+    intrinsicWordBreaks()
     intrinsicWidths()
+    intrinsicWordReuse()
     // Stack a body and caption across many rows. Rounding each box changes the last baseline.
     for scale: CGFloat in [3, 2, 1, 3] {
       UITraitCollection(displayScale: scale).performAsCurrent {
@@ -845,6 +931,9 @@ struct MultilineLineHeightMain {
 #[ignore = "uses a dedicated iOS simulator for UIKit measurement and pixel readback"]
 fn multiline_line_height_measurement_matches_rendered_label() {
     let tm_src = fs::read_to_string(repo_root().join("apple/swift/TextMeasurement.swift")).unwrap();
+    // Observe the platform call only in the compiled test copy.
+    assert_eq!(tm_src.matches("CFStringTokenizerCreate(").count(), 1);
+    let tm_src = tm_src.replace("CFStringTokenizerCreate(", "countTokenization(");
     let tmt_src =
         fs::read_to_string(repo_root().join("apple/swift/TextMeasureTypography.swift")).unwrap();
     let typo_src = fs::read_to_string(repo_root().join("apple/swift/Typography.swift")).unwrap();
@@ -940,6 +1029,46 @@ fn multiline_line_height_measurement_matches_rendered_label() {
     assert!(failure.contains("FAIL: explicit line"), "{failure}");
     fs::write(&typo_path, &typo_src).unwrap();
 
+    let admission = "else if (0..<text.length).allSatisfy";
+    for (find, replace, expected) in [
+        (
+            admission,
+            "else if false && (0..<text.length).allSatisfy",
+            "simple words allocated a tokenizer",
+        ),
+        (
+            admission,
+            "else if true || (0..<text.length).allSatisfy",
+            "native line breaks required",
+        ),
+        (
+            "if let held = resources.breaks {",
+            "if let held = resources.breaks, false {",
+            "different rows rebuilt the native tokenizer",
+        ),
+        (
+            "CFStringTokenizerSetString(held, text, range)",
+            "",
+            "reused stale breaks",
+        ),
+        (
+            "defer { CFStringTokenizerSetString(tokens, \"\" as CFString, CFRange()) }",
+            "",
+            "retained the last paragraph",
+        ),
+    ] {
+        let changed = tm_src.replace(find, replace);
+        assert_ne!(changed, tm_src);
+        fs::write(&tm_path, changed).unwrap();
+        let breaks = tmp.path().join("changed_breaks");
+        compile_swift(
+            &[&tm_path, &tmt_path, &typo_path, &ts_path, &harness_path],
+            &breaks,
+        );
+        let message = run(&breaks).expect_err("changed line breaking").to_string();
+        assert!(message.contains(expected), "{message}");
+    }
+
     let folded = tm_src.replace("offer == 0 && offer.sign == .plus", "offer == 0");
     assert_ne!(folded, tm_src);
     let unbounded = tmp.path().join("unbounded");
@@ -1027,6 +1156,11 @@ fn multiline_line_height_measurement_matches_rendered_label() {
 fn selection_tracks_characters_and_excludes_newline_and_leading() {
     let tmp = tempfile::tempdir().unwrap();
     let source = repo_root().join("apple/swift/TextSelectionLayout.swift");
+    let interaction = repo_root().join("apple/swift/TextSelection.swift");
+    let header = tmp.path().join("Scene.h");
+    let scene = tmp.path().join("Scene.swift");
+    fs::write(&header, exact_scene::NATIVE_C_HEADER).unwrap();
+    fs::write(&scene, exact_scene::NATIVE_SWIFT).unwrap();
     let harness = tmp.path().join("SelectionCheck.swift");
     let bin = tmp.path().join("selection");
     fs::write(&harness, r#"
@@ -1056,6 +1190,118 @@ final class PathLabel: UILabel, NSLayoutManagerDelegate {
     guard let raw = layoutManager.textStorage?.mutableString, i > 0, i < raw.length else { return true }
     return raw.character(at: i - 1) != 0x2F
   }
+}
+
+final class Snapshot {
+  var mounted = true
+  func children(_ id: UInt32) -> [UInt32] {
+    switch id {
+    case 1: return mounted ? [2, 3, 5] : [2, 5]
+    case 3: return [4]
+    default: return []
+    }
+  }
+  func inert(_ id: UInt32) -> Bool { false }
+  func node(_ id: UInt32) -> ExactSceneNode? {
+    var node = ExactSceneNode()
+    node.node = id
+    node.kind = (id == 1 || id == 3 || id == 6 ? SceneKind.box : .text).rawValue
+    return node
+  }
+  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+    guard table == .textselection, id == 1 || id == 3 && mounted else { return nil }
+    return ExactSceneTextSelection(node: id, enabled: id == 1 ? 1 : 0) as? T
+  }
+}
+
+final class SessionView: UIView {
+  var snapshot: Snapshot?
+  var views: [UInt32: UIView] = [:]
+}
+
+@MainActor
+final class SelectionUpdates: NSObject, UITextInputDelegate {
+  var ends = [CGFloat]()
+  func selectionWillChange(_ textInput: UITextInput?) {}
+  func textWillChange(_ textInput: UITextInput?) {}
+  func textDidChange(_ textInput: UITextInput?) {}
+  @available(iOS 18.4, *)
+  func conversationContext(_ context: UIConversationContext?, didChange input: UITextInput?) {}
+  func selectionDidChange(_ input: UITextInput?) {
+    if let input, let range = input.selectedTextRange,
+      let last = input.selectionRects(for: range).last {
+      ends.append(last.rect.midY)
+    }
+  }
+}
+
+@MainActor
+func checkSelectionGroup() {
+  let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 240, height: 160))
+  let scene = Snapshot()
+  let host = SessionView(frame: window.bounds)
+  host.snapshot = scene
+  window.addSubview(host)
+  let owner = UIView(frame: host.bounds)
+  host.views[1] = owner
+  host.addSubview(owner)
+  for (id, tier): (UInt32, SceneTier) in [(1, .view), (3, .nothing), (6, .nothing)] {
+    let row: ExactSceneTextSelection? = scene.row(id, .textselection)
+    let node = scene.node(id)!
+    let actual = node.tier { table in
+      guard table == .textselection, var value = row else { return table.raisesTier(nil) }
+      return withUnsafePointer(to: &value) { table.raisesTier($0) }
+    }
+    guard actual == tier else { print("wrong selection tier \(id)"); exit(8) }
+  }
+  for (index, pair) in [(2, "Body"), (4, "Caption"), (5, "Conclusion")].enumerated() {
+    let label = UILabel(frame: CGRect(x: 0, y: index * 40, width: 200, height: 32))
+    label.text = pair.1
+    host.views[UInt32(pair.0)] = label
+    owner.addSubview(label)
+  }
+  applyTextSelection(host, 1, owner, true)
+  guard let view = owner.subviews.first(where: { $0 is UITextInput }),
+    let input = view as? UITextInput,
+    let touch = view.interactions.compactMap({ $0 as? UITextInteraction }).first,
+    touch.delegate?.interactionShouldBegin?(touch, at: CGPoint(x: 10, y: 10)) == true,
+    !view.point(inside: CGPoint(x: 10, y: 50), with: nil),
+    let range = input.textRange(from: input.beginningOfDocument, to: input.endOfDocument),
+    input.text(in: range) == "Body\n\nConclusion"
+  else { print("wrong selection document"); exit(9) }
+  let updates = SelectionUpdates()
+  input.inputDelegate = updates
+  guard let end = input.position(from: range.start, offset: 4) else { exit(10) }
+  for idleRefresh in [false, true] {
+    updates.ends.removeAll()
+    input.selectedTextRange = input.textRange(from: range.start, to: end)
+    scene.mounted = false
+    host.views[4]!.removeFromSuperview()
+    host.views[5]!.frame.origin.y -= 40
+    refreshTextSelection(host)
+    guard updates.ends.isEmpty else { print("unselected paragraph triggered an update"); exit(10) }
+    input.selectedTextRange = range
+    guard let before = input.selectionRects(for: range).last?.rect.midY else { exit(10) }
+    if idleRefresh { refreshTextSelection(host) }
+    guard updates.ends.isEmpty else { print("idle refresh triggered an update"); exit(10) }
+    scene.mounted = true
+    owner.addSubview(host.views[4]!)
+    host.views[5]!.frame.origin.y += 40
+    refreshTextSelection(host)
+    refreshTextSelection(host)
+    guard let kept = input.selectedTextRange, input.text(in: kept) == "Body\n\nConclusion",
+      updates.ends.count == 1, abs(updates.ends[0] - before - 40) < 0.01
+    else { print("stale selection after remount \(updates.ends)"); exit(10) }
+  }
+  scene.mounted = false
+  host.views.removeValue(forKey: 4)?.removeFromSuperview()
+  host.views[5]!.frame.origin.y -= 40
+  refreshTextSelection(host)
+  guard updates.ends.count == 2, abs(updates.ends[0] - updates.ends[1] - 40) < 0.01
+  else { print("stale selection after unmount \(updates.ends)"); exit(10) }
+  retireTextSelection(host, owner)
+  guard view.superview == nil else { exit(11) }
+  withExtendedLifetime(window) {}
 }
 
 @main
@@ -1116,21 +1362,36 @@ struct SelectionCheck {
       trace.caret(code.length).minX > box.maxX,
       hinted.attributedText?.string == code.string
     else { print("bad projected selection \(digits)"); exit(7) }
+    checkSelectionGroup()
     print("SELECTION_BOUNDS_PASSED")
   }
 }
 "#).unwrap();
-    compile_swift(&[&source, &harness], &bin);
+    let compile = |layout: &Path, input: &Path| {
+        compile_swift(&[&header, &scene, input, layout, &harness], &bin);
+    };
+    compile(&source, &interaction);
     let sim = Simulator::fresh_named("selection-bounds").expect("owned simulator");
     let run = || simctl(&["spawn", &sim.id, bin.to_str().unwrap()]);
     assert!(run().unwrap().contains("SELECTION_BOUNDS_PASSED"));
+
+    let input = fs::read_to_string(&interaction).unwrap();
+    let stale = input.replace(" || geometryChanged", "");
+    assert_ne!(input, stale);
+    let original = tmp.path().join("Stale.swift");
+    fs::write(&original, stale).unwrap();
+    compile(&source, &original);
+    let error = run()
+        .expect_err("the highlight must follow a moved paragraph")
+        .to_string();
+    assert!(error.contains("stale selection after remount"), "{error}");
 
     let layout = fs::read_to_string(&source).unwrap();
     let unclipped = layout.replace("rect.intersection(used)", "rect");
     assert_ne!(layout, unclipped);
     let seeded = tmp.path().join("Unclipped.swift");
     fs::write(&seeded, unclipped).unwrap();
-    compile_swift(&[&seeded, &harness], &bin);
+    compile(&seeded, &interaction);
     let error = run()
         .expect_err("the newline extends beyond the ink")
         .to_string();
@@ -1139,7 +1400,7 @@ struct SelectionCheck {
     let native = layout.replace("layout.delegate = label as? NSLayoutManagerDelegate", "");
     assert_ne!(layout, native);
     fs::write(&seeded, native).unwrap();
-    compile_swift(&[&seeded, &harness], &bin);
+    compile(&seeded, &interaction);
     let error = run()
         .expect_err("a slash produces a premature word break")
         .to_string();
@@ -1155,7 +1416,7 @@ struct SelectionCheck {
         let shifted = layout.replace(correct, wrong);
         assert_ne!(layout, shifted);
         fs::write(&seeded, shifted).unwrap();
-        compile_swift(&[&seeded, &harness], &bin);
+        compile(&seeded, &interaction);
         let error = run()
             .expect_err("a hint displaced the selection")
             .to_string();

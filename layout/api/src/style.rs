@@ -48,9 +48,22 @@ keywords! {
     OverflowWrap { Normal, BreakWord, Anywhere };
     TextWrap { Wrap, Nowrap, Balance };
     TextAlign { Start, End, Left, Right, Center, Justify };
+    TextOrientation { Mixed, Sideways };
     UnicodeBidi { Normal, Embed, Isolate, BidiOverride, IsolateOverride, Plaintext }
 }
 impl Display {
+    /// Route a child after its parent has checked eligibility for the layout path.
+    #[inline]
+    pub fn child_solver(self) -> crate::Solver {
+        use crate::Solver;
+        match self {
+            Self::Flex | Self::InlineFlex => Solver::Flex,
+            d if d.is_grid_like() => Solver::Grid,
+            Self::Table => Solver::Table,
+            _ => Solver::Block,
+        }
+    }
+
     /// True for CSS Grid Level 3 Grid Lanes (`display: grid-lanes` / `inline-grid-lanes`).
     #[inline]
     pub fn is_grid_lanes(self) -> bool {
@@ -376,6 +389,7 @@ pub struct FlexOutset {
 pub struct BoxStyle {
     pub display: Display,
     pub writing: Writing,
+    pub text_orientation: TextOrientation,
     pub box_sizing: BoxSizing,
     pub leaf_sizing: crate::LeafSizing,
     pub position: Position,
@@ -384,6 +398,9 @@ pub struct BoxStyle {
     /// inline content, placed in a line (CSS 2.2 §10.3.7). False for every
     /// other box.
     pub hypothetical_inline: bool,
+    /// The first in-flow block of a fieldset, placed over its block-start
+    /// border. The caller supplies a blockified legend with zero block margins.
+    pub rendered_legend: bool,
     pub size: [LengthValue; 2],
     pub min_size: [LengthValue; 2],
     pub max_size: [LengthValue; 2],
@@ -436,10 +453,12 @@ impl Default for BoxStyle {
         Self {
             display: Display::default(),
             writing: Writing::default(),
+            text_orientation: TextOrientation::default(),
             box_sizing: BoxSizing::default(),
             leaf_sizing: Default::default(),
             position: Position::default(),
             hypothetical_inline: false,
+            rendered_legend: false,
             size: [LengthValue::Auto; 2],
             min_size: [LengthValue::Auto; 2],
             max_size: [LengthValue::Auto; 2],
@@ -614,15 +633,15 @@ impl BoxStyle {
                 && (!self.grid.rows.is_empty() || self.grid_container.auto_repeat[1].is_some());
             read(usize::from(!row_lanes), l);
         }
-        deps.available_block += u64::from(deps.percentage[1] + deps.calc[1] > 0);
-        deps.clearance += u64::from(self.clear != ClearSide::None);
+        deps.available_block += u32::from(deps.percentage[1] + deps.calc[1] > 0);
+        deps.clearance += u32::from(self.clear != ClearSide::None);
         deps
     }
 }
 // A style checks the same length forms in every field and grid track.
 #[inline(never)]
 fn read_length_deps(deps: &mut SubtreeDeps, calc: &CalcTable, axis: usize, length: LengthValue) {
-    deps.nan_lengths += u64::from(length.has_nan(calc));
+    deps.nan_lengths += u32::from(length.has_nan(calc));
     match length {
         value if value.is_percentage() || value.is_stretch() => deps.percentage[axis] += 1,
         LengthValue::Calc(id) if calc.get(id).reads_basis() => deps.calc[axis] += 1,
@@ -670,7 +689,7 @@ pub struct TextStyle {
 impl TextStyle {
     fn dependencies(&self, calc: &CalcTable) -> SubtreeDeps {
         let mut deps = SubtreeDeps {
-            nan_lengths: u64::from(
+            nan_lengths: u32::from(
                 matches!(self.vertical_align, VerticalAlign::Length(l) if l.has_nan(calc)),
             ),
             ..Default::default()
@@ -679,15 +698,15 @@ impl TextStyle {
             match options.indent.amount {
                 LengthValue::Calc(id) => {
                     if let Some(expr) = calc.expressions.get(id.0 as usize) {
-                        deps.nan_lengths += u64::from(expr.has_nan());
-                        deps.calc[0] = u64::from(expr.reads_basis());
+                        deps.nan_lengths += u32::from(expr.has_nan());
+                        deps.calc[0] = u32::from(expr.reads_basis());
                     } else {
                         deps.nan_lengths += 1;
                     }
                 }
                 value => {
-                    deps.nan_lengths += u64::from(value.has_nan(calc));
-                    deps.percentage[0] = u64::from(value.is_percentage());
+                    deps.nan_lengths += u32::from(value.has_nan(calc));
+                    deps.percentage[0] = u32::from(value.is_percentage());
                 }
             }
         }
@@ -931,6 +950,7 @@ fn anonymous_style(style: &BoxStyle) -> Box<BoxStyle> {
     Box::new(BoxStyle {
         display: Display::Block,
         writing: style.writing,
+        text_orientation: style.text_orientation,
         ..BoxStyle::default()
     })
 }
@@ -957,6 +977,8 @@ pub struct SimpleTree {
     natural_gen: u64,
     text_identity: core::cell::OnceCell<TextSourceId>,
     pub calc: CalcTable,
+    /// Box-local counts only. A weak key cannot alias a later style at the same address.
+    shared_deps: Vec<(alloc::rc::Weak<BoxStyle>, SubtreeDeps)>,
     /// The text style of a node that sets none.
     plain_text: alloc::rc::Rc<TextStyle>,
 }
@@ -1160,64 +1182,7 @@ impl SimpleTree {
 
 impl SimpleTree {
     pub fn insert(&mut self, parent: Option<NodeKey>, style: BoxStyle) -> NodeKey {
-        if let Some(p) = parent {
-            self.node(p);
-        }
-        let style = computed(style);
-        let deps = style.dependencies(&self.calc);
-        let mut hints = Self::style_hints(&style, &self.calc, &deps);
-        hints.node_flags = Self::compute_node_flags(&style, &self.plain_text, &self.calc, &deps);
-        let refusal = style.admission(&self.plain_text, None);
-        let unsupported_boxes = u32::from(refusal.is_some());
-        let n = TreeNode {
-            unsupported_boxes,
-            refusal: refusal.map(Box::new),
-            refusing_children: Default::default(),
-            keyword_children: KeywordUses::default(),
-            parent,
-            children: vec![],
-            ordinal: Default::default(),
-            anonymous: core::cell::OnceCell::new(),
-            style,
-            text_style: self.plain_text.clone(),
-            text: None,
-            paragraph_limit: None,
-            epoch: self.turn,
-            style_epoch: self.turn,
-            deps,
-            hints,
-            has_leaf: false,
-        };
-        let index = self.free.pop().unwrap_or_else(|| {
-            let i = self.slots.len().try_into().expect("node table exhausted");
-            self.slots.push((0, None));
-            i
-        });
-        let slot = &mut self.slots[index as usize];
-        slot.1 = Some(Box::new(n));
-        let key = NodeKey {
-            index,
-            generation: slot.0,
-        };
-        if let Some(p) = parent {
-            self.append_child(p, key);
-            self.adjust_unsupported(Some(p), 0, unsupported_boxes);
-            self.adjust_keywords(
-                Some(p),
-                KeywordUses::default(),
-                self.node(key).keyword_uses(),
-            );
-            self.adjust(
-                Some(p),
-                SubtreeDeps::default(),
-                deps,
-                SubtreeHints::default(),
-                hints,
-            );
-            self.touch(p);
-        }
-        self.bump_natural_gen();
-        key
+        self.insert_box(parent, computed(style), None)
     }
     pub fn set_style(&mut self, k: NodeKey, style: BoxStyle) {
         let style = computed(style);
@@ -1299,7 +1264,7 @@ impl SimpleTree {
         self.replace_text(k, text);
         if was_nonempty != now_nonempty {
             let th = |on: bool| SubtreeHints {
-                unproven_natural_height: u64::from(on),
+                unproven_natural_height: u32::from(on),
                 ..Default::default()
             };
             self.adjust(
@@ -1422,6 +1387,40 @@ impl BoxStyle {
     pub(crate) fn same_flex_factors(&self, other: &Self) -> bool {
         self.flex_grow.to_bits() == other.flex_grow.to_bits()
             && self.flex_shrink.to_bits() == other.flex_shrink.to_bits()
+    }
+
+    /// The box's alignment as an item of the flex container `parent`.
+    pub fn alignment_in(&self, parent: &BoxStyle) -> AlignItems {
+        match self.align_self {
+            AlignSelf::Auto => parent.align_items,
+            AlignSelf::Normal => AlignItems::Normal,
+            AlignSelf::Stretch => AlignItems::Stretch,
+            AlignSelf::Start => AlignItems::Start,
+            AlignSelf::End => AlignItems::End,
+            AlignSelf::FlexStart => AlignItems::FlexStart,
+            AlignSelf::FlexEnd => AlignItems::FlexEnd,
+            AlignSelf::Center => AlignItems::Center,
+            AlignSelf::Baseline => AlignItems::Baseline,
+            AlignSelf::LastBaseline => AlignItems::LastBaseline,
+        }
+    }
+
+    /// Resolve cross-axis alignment in the flex container `parent`, including whether the
+    /// line stretches the box. An automatic cross margin takes precedence over stretching.
+    /// It is here rather than in the flex solver because the core layout driver asks it in
+    /// products that link no solver.
+    pub fn cross_alignment(&self, parent: &BoxStyle, cross: usize) -> (AlignItems, bool) {
+        let alignment = self.alignment_in(parent);
+        let stretches = matches!(alignment, AlignItems::Stretch | AlignItems::Normal)
+            && self.size[cross] == LengthValue::Auto
+            && self.flex_item_keywords.preferred(cross).is_none()
+            && self
+                .writing
+                .axis_sides(cross)
+                .iter()
+                .all(|&i| self.margin[i] != LengthValue::Auto);
+        // Explicit stretch fills the flex line regardless of self-alignment.
+        (alignment, stretches || self.size[cross].is_stretch())
     }
 }
 
