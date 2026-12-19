@@ -21,6 +21,8 @@ use crate::{
     FLAG_DIALOG_ROOT, FLAG_FIELD_BARE, MAX_SCENE_DEPTH, NODE_WIRE_FLAGS_MASK,
 };
 
+#[cfg(exact_native)]
+mod motion;
 pub(crate) const MASK_GEOM: u8 = 1 << 0;
 const KIND_VIDEO: u8 = 7;
 #[cfg(exact_vectors)]
@@ -117,8 +119,8 @@ impl Session {
         }
     }
 
-    // A theme refresh and a full revision use the same scene order and metadata.
-    fn whole_entries(&mut self, _gestures: &mut Vec<(u32, String)>) -> Vec<(u32, u8)> {
+    // Snapshot order already includes covered roots and their descendants exactly once.
+    fn whole_nodes(&mut self) -> Vec<(u32, u8)> {
         self.sent_nodes.clear();
         self.sent_children.clear();
         #[cfg(all(exact_native, exact_scene_admission))]
@@ -126,47 +128,31 @@ impl Session {
         #[cfg(exact_dynamic_colours)]
         self.dynamic_colours.clear_accent_text();
         self.rebuild_sent_inert();
-        let snapshot = &self.snapshot;
-        let order = snapshot.all_reading_order();
-        let mut node_ids = Vec::with_capacity(order.len());
-        for id in order {
+        let mut node_ids = Vec::new();
+        for id in self.snapshot.all_reading_order() {
             node_ids.push((id, MASK_ALL));
-            #[cfg(exact_native)]
-            if let Some((_, spec)) = snapshot.row::<Gesture>(id) {
-                if !spec.is_empty() {
-                    _gestures.push((id, spec.clone()));
-                }
-            }
             #[cfg(all(exact_native, exact_scene_admission))]
-            material::record_whole_scope(snapshot, id, &mut self.sent_scopes);
+            material::record_whole_scope(&self.snapshot, id, &mut self.sent_scopes);
             #[cfg(exact_dynamic_colours)]
-            dynamic_colours::record_whole_accent_text(snapshot, id, &mut self.dynamic_colours);
+            dynamic_colours::record_whole_accent_text(
+                &self.snapshot,
+                id,
+                &mut self.dynamic_colours,
+            );
         }
         node_ids
     }
 
     pub(crate) fn encode_whole_from_snapshot(&mut self, revision: u64, generation: u32) {
         self.cover_roots = self.snapshot.cover_roots().collect();
-        let mut gestures = Vec::new();
-        let node_ids = self.whole_entries(&mut gestures);
+        let node_ids = self.whole_nodes();
         #[cfg(all(exact_native, exact_dialogs))]
         let _ = self.dialogs.update_hidden_roots(&self.snapshot, None, true);
-        self.encode_nodes(
-            revision,
-            generation,
-            true,
-            None,
-            &[],
-            &[],
-            &node_ids,
-            &gestures,
-            &[],
-        );
+        self.encode_nodes(revision, generation, true, None, &[], &[], &node_ids);
     }
 
-    #[cfg(all(exact_native, exact_dialogs))]
-    pub(crate) fn encode_dialog_tail_only(&mut self, revision: u64, generation: u32) {
-        self.encode_nodes(revision, generation, false, None, &[], &[], &[], &[], &[]);
+    pub(crate) fn encode_tail_only(&mut self, revision: u64, generation: u32) {
+        self.encode_nodes(revision, generation, false, None, &[], &[], &[]);
     }
 
     fn scroll_feedback(&self, id: u32) -> (f32, f32, bool) {
@@ -188,11 +174,12 @@ impl Session {
         let mut inert_toggled: BTreeMap<u32, bool> = BTreeMap::new();
         #[cfg(all(exact_native, exact_scene_admission))]
         let had_sent_scopes = !whole && !self.sent_scopes.is_empty();
-        let mut gesture_updates = Vec::new();
-        let mut node_entries = Vec::new();
-        if whole {
-            node_entries = self.whole_entries(&mut gesture_updates);
+        let mut node_entries = if whole {
+            self.whole_nodes()
         } else {
+            Vec::new()
+        };
+        if !whole {
             let was_inert = !self.sent_inert.is_empty();
             for &id in &removed {
                 self.sent_nodes.remove(&id);
@@ -614,37 +601,6 @@ impl Session {
             }
         }
 
-        #[allow(unused_mut)]
-        let mut removed_gestures: Vec<u32> = Vec::new();
-        #[cfg(exact_native)]
-        if !whole {
-            let mut g_seen: BTreeSet<u32> = BTreeSet::new();
-            for row in &rev.gestures {
-                if g_seen.insert(row.node) {
-                    if let Some((_, spec)) = self.snapshot.row::<Gesture>(row.node) {
-                        gesture_updates.push((row.node, spec.clone()));
-                    }
-                }
-            }
-            for &(id, mask) in &node_entries {
-                if mask == MASK_ALL && g_seen.insert(id) {
-                    if let Some((_, spec)) = self.snapshot.row::<Gesture>(id) {
-                        if !spec.is_empty() {
-                            gesture_updates.push((id, spec.clone()));
-                        }
-                    }
-                }
-            }
-            for r in &rev.removals {
-                if r.table == Table::Gesture as u32 {
-                    let id = r.key as u32;
-                    if self.snapshot.row::<Gesture>(id).is_none() {
-                        removed_gestures.push(id);
-                    }
-                }
-            }
-        }
-
         self.encode_nodes(
             rev.header.revision,
             rev.header.generation,
@@ -653,8 +609,6 @@ impl Session {
             &removed,
             renewed,
             &node_entries,
-            &gesture_updates,
-            &removed_gestures,
         );
     }
 
@@ -668,8 +622,6 @@ impl Session {
         removed: &[u32],
         renewed: &[u32],
         node_entries: &[(u32, u8)],
-        gesture_updates: &[(u32, String)],
-        removed_gestures: &[u32],
     ) {
         // The engine reads every identifier in the scene, so ask only for a delta that writes one.
         let writes_ids = (node_entries.iter()).any(|&(_, mask)| mask & MASK_META_STR != 0);
@@ -1146,18 +1098,20 @@ impl Session {
         }
 
         #[cfg(exact_native)]
-        encode_motion(
-            &mut buf,
-            &self.snapshot,
-            if whole { None } else { _rev },
-            node_entries,
-        );
+        let patch = if whole { None } else { _rev };
+        #[cfg(exact_native)]
+        motion::encode_motion(&mut buf, &self.snapshot, patch, node_entries);
+        #[cfg(exact_native)]
+        let (gesture_updates, removed_gestures) =
+            text_rows::<Gesture>(&self.snapshot, patch, node_entries);
+        #[cfg(not(exact_native))]
+        let (gesture_updates, removed_gestures) = ([], []);
         crate::gestures::encode_gesture_tail(
             &mut buf,
             whole,
             removed,
-            gesture_updates,
-            removed_gestures,
+            &gesture_updates,
+            &removed_gestures,
             &mut self.gesture_nodes,
             &mut self.prev_gesture_styles,
             &self.snapshot,
@@ -1305,6 +1259,44 @@ impl Session {
     }
 }
 
+/// On a patch, changed side rows precede full nodes (including renewed owners).
+/// A whole carries just the live nonempty rows, in the order of the node stream.
+#[cfg(exact_native)]
+fn text_rows<'a, R: exact_scene::Side + 'a>(
+    snapshot: &'a Snapshot,
+    patch: Option<&Revision>,
+    nodes: &[(u32, u8)],
+) -> (Vec<(u32, &'a str)>, Vec<u32>) {
+    let (mut updates, mut clears) = (Vec::new(), Vec::new());
+    let mut changed = BTreeSet::new();
+    if let Some(rev) = patch {
+        for row in R::rows(rev) {
+            let id = row.key() as u32;
+            if changed.insert(id) {
+                if let Some((_, text)) = snapshot.row::<R>(id) {
+                    updates.push((id, text.as_str()));
+                }
+            }
+        }
+        for r in &rev.removals {
+            let id = r.key as u32;
+            if r.table == R::TABLE as u32 && snapshot.row::<R>(id).is_none() {
+                clears.push(id);
+            }
+        }
+    }
+    for &(id, mask) in nodes {
+        if mask == MASK_ALL && !changed.contains(&id) {
+            if let Some((_, spec)) = snapshot.row::<R>(id) {
+                if !spec.is_empty() {
+                    updates.push((id, spec.as_str()));
+                }
+            }
+        }
+    }
+    (updates, clears)
+}
+
 fn scroll_extent(snap: &Snapshot, ids: &[u32], ox: f32, oy: f32) -> (f32, f32) {
     let mut mw = 0.0f32;
     let mut mh = 0.0f32;
@@ -1368,89 +1360,4 @@ fn push_str(buf: &mut Vec<u8>, s: &str) {
     let bytes = s.as_bytes();
     push_u32(buf, bytes.len() as u32);
     buf.extend_from_slice(bytes);
-}
-
-// LLP 1215.005.000 D1. A height handle has an empty DSL. Keep its event
-// identity and ancestor distance independent of the optional string table.
-#[cfg(exact_native)]
-fn encode_motion(
-    buf: &mut Vec<u8>,
-    snapshot: &Snapshot,
-    patch: Option<&Revision>,
-    nodes: &[(u32, u8)],
-) {
-    use exact_scene::{NativeEvent, Transform};
-
-    let mut keys = BTreeSet::new();
-    if let Some(rev) = patch {
-        keys.extend(rev.transforms.iter().map(|row| row.node));
-        keys.extend(rev.gestures.iter().map(|row| row.node));
-        for r in &rev.removals {
-            if r.table == Table::Transform as u32 || r.table == Table::Gesture as u32 {
-                keys.insert(r.key as u32);
-            }
-        }
-    }
-    for &(id, mask) in nodes {
-        if (patch.is_none() || mask == MASK_ALL)
-            && (snapshot.row::<Transform>(id).is_some()
-                || snapshot
-                    .row::<Gesture>(id)
-                    .is_some_and(|(g, _)| g.target_depth > 0))
-        {
-            keys.insert(id);
-        }
-    }
-    keys.retain(|id| snapshot.item(*id).is_some());
-    if keys.is_empty() {
-        return;
-    }
-    buf.extend_from_slice(b"MOTN");
-    push_u32(buf, keys.len() as u32);
-    for id in keys {
-        let (kind, depth) = match snapshot.row::<Gesture>(id) {
-            Some((g, spec)) if g.target_depth > 0 => {
-                let kind = if spec.is_empty() {
-                    NativeEvent::HeightRelease
-                } else {
-                    NativeEvent::TransformGeometry
-                };
-                (kind as u32, g.target_depth)
-            }
-            _ => (0, 0),
-        };
-        let t = snapshot.row::<Transform>(id).map(|(t, _)| t);
-        let transform = t.map_or([0., 0., 1.], |t| [t.tx, t.ty, t.scale]);
-        let timing = t.filter(|t| t.transitions & 1 != 0).map(|t| t.scale_timing);
-        let curve = timing.unwrap_or_default();
-        for word in [id, kind, depth, t.map_or(0, |t| t.touch_action)] {
-            push_u32(buf, word);
-        }
-        push_floats(buf, transform);
-        #[cfg(exact_layout_motion)]
-        let layout = t
-            .filter(|t| t.transitions & 16 != 0)
-            .map(|t| t.layout_timing);
-        #[cfg(not(exact_layout_motion))]
-        let layout: Option<exact_scene::TransitionTiming> = None;
-        push_u32(
-            buf,
-            u32::from(timing.is_some()) | (u32::from(layout.is_some()) << 1),
-        );
-        encode_timing(buf, curve);
-        if let Some(curve) = layout {
-            encode_timing(buf, curve);
-        }
-    }
-}
-
-#[cfg(exact_native)]
-fn encode_timing(buf: &mut Vec<u8>, curve: exact_scene::TransitionTiming) {
-    push_u32(buf, curve.curve);
-    push_floats(buf, [curve.duration, curve.delay]);
-    if curve.curve == 6 {
-        push_floats(buf, [curve.x1, curve.y1, curve.x2, curve.y2]);
-    } else {
-        push_floats(buf, [curve.stiffness, curve.damping, curve.mass]);
-    }
 }

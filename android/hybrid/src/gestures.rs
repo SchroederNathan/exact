@@ -555,7 +555,7 @@ pub(crate) fn encode_gesture_tail(
     buf: &mut Vec<u8>,
     whole: bool,
     removed: &[u32],
-    gesture_updates: &[(u32, String)],
+    gesture_updates: &[(u32, &str)],
     removed_gestures: &[u32],
     gesture_nodes: &mut std::collections::BTreeSet<u32>,
     prev_gesture_styles: &mut std::collections::HashMap<u32, (u8, [u32; 6])>,
