@@ -933,20 +933,12 @@ pub fn alerts(plan: &exact_plan::Plan) -> bool {
     })
 }
 
-pub fn dialog_sheet(plan: &exact_plan::Plan) -> bool {
+pub fn dialog_sheet(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| {
-        let props = || {
-            node.bindings
-                .iter()
-                .map(|id| plan.binding(id))
-                .filter(|b| b.kind == exact_plan::BindingKind::Prop)
-        };
-        props().any(|b| {
-            b.id == PropId::SemanticTag as u16 && names_role(plan, b.expr, &["dialog".into()])
-        }) && !props().any(|b| {
-            b.id == PropId::AccessibilityRole as u16
-                && literal_string(plan, b.expr) == Some("alertdialog")
-        })
+        node_props(plan, &node, PropId::SemanticTag)
+            .any(|b| names_role(plan, b.expr, &["dialog".into()]))
+            && !node_props(plan, &node, PropId::AccessibilityRole)
+                .any(|b| literal_string(plan, b.expr) == Some("alertdialog"))
     })
 }
 
