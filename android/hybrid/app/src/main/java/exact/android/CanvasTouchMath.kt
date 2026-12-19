@@ -554,6 +554,16 @@ internal class CanvasScrollReports(
         for (id in waiting.keys) scene.nodes[id]?.let { tokens[id] = it.inputIdentity() }
     }
 
+    private fun deferredFor(node: SceneNode) = deferredScrollNodeId == node.id &&
+        deferredGeneration == node.generation && deferredAcross == node.reportsScrollX &&
+        deferredScrollToken === node.inputToken
+
+    fun pendingFor(node: SceneNode): Boolean {
+        if (deferredFor(node)) return true
+        val (generation, across) = pending?.get(node.id) ?: return false
+        return generation == node.generation && across == node.reportsScrollX && tokens[node.id] === node.inputToken
+    }
+
     fun discard(id: Int) {
         if (deferredScrollNodeId == id) deferredScrollNodeId = 0
         pending?.remove(id)
@@ -624,11 +634,9 @@ internal class CanvasScrollReports(
 
     fun flush(settled: Boolean = true) {
         if (deferredScrollNodeId == 0 || scrollReportInFlight) return
-        val node = scene.nodes[deferredScrollNodeId]
+        val node = scene.nodes[deferredScrollNodeId]?.takeIf(::deferredFor)
         deferredScrollNodeId = 0
-        if (node == null || node.inputToken !== deferredScrollToken ||
-            node.generation != deferredGeneration || node.reportsScrollX != deferredAcross
-        ) return
+        if (node == null) return
         if (pending != null && !scene.canReplayScroll(node, root)) return
         offer(node, force = settled)
     }

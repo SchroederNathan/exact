@@ -745,6 +745,37 @@ final class CanvasHandoffTest {
                 "clamped glide lost its final offset, cancel=" + cancel);
     }
 
+    private void owedBeforeGlide(boolean authored, boolean cancel, boolean earlyAck) {
+        addRevealTarget();
+        var batch = ByteBuffer.allocate(72);
+        if (authored) {
+            var request = SceneMetadataKt.readScrollRequest(scene, list, 8, ByteBuffer.allocate(4).putFloat(120).flip());
+            SceneMetadataKt.applyScrollBounds(list, null, request, false);
+            canvas.applyAuthoredScroll$main();
+        } else {
+            // Two instant moves followed by one glide in the same EXRV publication.
+            batch.putInt(4).putInt(2).putFloat(-200).putInt(0).putLong(0);
+            batch.putInt(4).putInt(2).putFloat(-120).putInt(0).putLong(0);
+        }
+        batch.putInt(4).putInt(1).putLong(0).putInt(1).putInt(0);
+        canvas.revealRows$main(batch.flip(), true);
+        canvas.onSceneUpdated();
+        if (earlyAck) canvas.onScrollReportComplete(3, false, 0, 300);
+        expect(canvas.frameForTest != null && list.getScrollY() == 120 && reports.size() == (authored ? 0 : 1),
+                "glide should defer the intermediate offset");
+        var frame = canvas.frameForTest;
+        if (cancel) {
+            owner(ACTION_DOWN, 220);
+            owner(ACTION_UP, 220);
+        }
+        frame.run();
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        float end = cancel ? 120 : 240;
+        expect(list.getScrollY() == end && reports.equals(authored ? List.of(end) : List.of(40f, end)),
+                "glide replaced an outstanding report, authored=" + authored + " cancel=" + cancel);
+    }
+
     private void realignedGlide(boolean shifted) {
         addRevealTarget();
         var row = scene.getNodes().get(4);
@@ -1088,6 +1119,11 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().catchReplacementGlide(true);
         new CanvasHandoffTest().clampedGlide(false);
         new CanvasHandoffTest().clampedGlide(true);
+        new CanvasHandoffTest().owedBeforeGlide(false, true, false);
+        new CanvasHandoffTest().owedBeforeGlide(false, true, true);
+        new CanvasHandoffTest().owedBeforeGlide(false, false, true);
+        new CanvasHandoffTest().owedBeforeGlide(true, true, false);
+        new CanvasHandoffTest().owedBeforeGlide(true, false, false);
         new CanvasHandoffTest().realignedGlide(true);
         new CanvasHandoffTest().realignedGlide(false);
         new CanvasHandoffTest().revealFieldDuringRowGlide(true);

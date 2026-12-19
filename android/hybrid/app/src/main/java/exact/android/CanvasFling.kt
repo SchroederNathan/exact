@@ -88,7 +88,8 @@ internal class CanvasFling(
             // Only a move on the observed axis replaces the interrupted glide's last sample.
             val replaces = node.changesReportOffset(x, y)
             // A finger can stop the replacement before its first animation frame.
-            val carry = replaces && owner == node.id && landing != null && glideChanged(node)
+            val carry = replaces && (reports.pendingFor(node) ||
+                owner == node.id && landing != null && gesture?.live(scene, node.id) == true && glideChanged(node))
             if (replaces) reports.discard(node.id)
             stop(report = owner != node.id || !replaces)
             if (end == null || !ValueAnimator.areAnimatorsEnabled()) {
