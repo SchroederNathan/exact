@@ -1466,6 +1466,10 @@ fn worker_deferred_open_reports_clock_refusals_and_anchors_frame_wakes() {
     }
 }
 
+#[cfg(exact_native)]
+#[path = "tests/worker_timing.rs"]
+mod timing;
+
 #[cfg(exact_wakelock)]
 #[path = "worker_wakelock_tests.rs"]
 mod wakelock;

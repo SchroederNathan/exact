@@ -7,7 +7,7 @@ use exact_engine_api::*;
 use exact_scene::{Metrics, Target};
 use std::{cell::Cell, ffi::c_void, rc::Rc};
 type SelectedSession = Session<E>;
-struct Measured;
+pub(crate) struct Measured;
 impl Platform for Measured {
     fn measure(&self, text: &str, size: f32, _: f32) -> Metrics {
         let w = text.chars().count() as f32 * size * 0.5;
@@ -88,6 +88,13 @@ fn deadline(raw: *mut c_void, now: f64) -> Option<(ArmedDeadline, f64)> {
 extern "C" {
     fn exact_clock_shown_shown_identity(raw: *mut c_void) -> *mut c_void;
     fn exact_clock_shown_press(
+        raw: *mut c_void,
+        target: *const Target,
+        shown: *const c_void,
+        queued: *mut bool,
+    ) -> bool;
+    #[cfg(exact_native)]
+    fn exact_clock_shown_submit(
         raw: *mut c_void,
         target: *const Target,
         shown: *const c_void,
@@ -193,7 +200,12 @@ fn captured_order(dispatch: Dispatch, presses: usize) -> (Vec<RecordedInput>, Op
                 assert_eq!(arm.time.at_ms, 5.);
                 fire(raw, &arm, clock.get(), &mut ran)
             }
-            None => exact_clock_shown_run_shown(raw, &mut ran),
+            None => {
+                let mut delivered = false;
+                let ok = captured::both::run_shown_with_delivery(raw, &mut ran, &mut delivered);
+                assert_eq!(delivered, !abort);
+                ok
+            }
         }
     };
     if abort {
@@ -278,53 +290,7 @@ fn captured_order(dispatch: Dispatch, presses: usize) -> (Vec<RecordedInput>, Op
     )
 }
 
-#[test]
-fn the_captured_wake_orders_timers_around_the_posted_press() {
-    use RecordedInput::*;
-    for presses in [1, 16] {
-        let start = std::time::Instant::now();
-        let mut expected = vec![Timer(5.)];
-        expected.extend((0..presses).map(|_| Press(8.)));
-        expected.push(Timer(9.));
-        let observed = captured_order(Dispatch::Wake, presses);
-        assert_eq!(
-            observed,
-            (expected, None),
-            "the second wake must run the later timer and leave no deadline"
-        );
-        eprintln!("{presses} presses: {observed:?} in {:?}", start.elapsed());
-    }
-}
-
-#[test]
-fn the_captured_press_runs_earlier_due_work_without_a_wake() {
-    use RecordedInput::*;
-    assert_eq!(
-        captured_order(Dispatch::Press, 1),
-        (vec![Timer(5.), Press(8.)], Some(9.)),
-        "the press runs earlier work and leaves later work to the wake"
-    );
-}
-
-#[test]
-fn a_retired_wake_does_not_acquire_the_later_timer() {
-    use RecordedInput::*;
-    assert_eq!(
-        captured_order(Dispatch::RetiredWake, 1),
-        (vec![Timer(5.), Press(8.)], Some(9.)),
-        "a retired arm must leave the later timer to a fresh wake"
-    );
-}
-
-#[test]
-fn a_press_aborted_in_the_wake_drain_leaves_no_queued_wake() {
-    use RecordedInput::*;
-    assert_eq!(
-        captured_order(Dispatch::AbortedWake, 1),
-        (vec![Timer(5.), Press(8.)], Some(9.)),
-        "a refused drain must leave the later timer to a new wake"
-    );
-}
+mod posted_timing;
 
 #[test]
 fn the_wake_exports_refuse_early_and_ask_once() {
@@ -537,7 +503,19 @@ fn captured_field_completion_refuses_foreign_and_stale_owners() {
         target.generation.wrapping_add(1),
     );
     let mut cursor = from as usize;
-    let mut accepted = true;
+    let verdict = |interaction, cursor: &mut usize| {
+        let (mut accepted, mut read_only) = (false, false);
+        unsafe {
+            captured::exact_clock_shown_field_verdict(
+                raw,
+                interaction,
+                cursor,
+                &mut accepted,
+                &mut read_only,
+            )
+        }
+        .then_some((accepted, read_only))
+    };
     for (target, generation, expected) in [
         (stale, ack.generation, Verdict::Dropped),
         (
@@ -550,14 +528,9 @@ fn captured_field_completion_refuses_foreign_and_stale_owners() {
             post_field(raw, shown, target, generation, "not shown", false),
             (true, true)
         );
-        assert!(!unsafe {
-            captured::exact_clock_shown_field_verdict(raw, 1, &mut cursor, &mut accepted)
-        });
+        assert_eq!(verdict(1, &mut cursor), None);
         assert_eq!(session.engine().unwrap().run(), expected);
-        assert!(unsafe {
-            captured::exact_clock_shown_field_verdict(raw, 1, &mut cursor, &mut accepted)
-        });
-        assert!(!accepted);
+        assert_eq!(verdict(1, &mut cursor), Some((false, false)));
         assert!(session
             .engine()
             .unwrap()
@@ -573,13 +546,8 @@ fn captured_field_completion_refuses_foreign_and_stale_owners() {
     let mut ran = false;
     assert!(unsafe { captured::both::run_shown(raw, &mut ran) } && ran);
     let mut wrong_cursor = cursor;
-    assert!(!unsafe {
-        captured::exact_clock_shown_field_verdict(raw, 2, &mut wrong_cursor, &mut accepted)
-    });
-    assert!(unsafe {
-        captured::exact_clock_shown_field_verdict(raw, 1, &mut cursor, &mut accepted)
-    });
-    assert!(accepted);
+    assert_eq!(verdict(2, &mut wrong_cursor), None);
+    assert_eq!(verdict(1, &mut cursor), Some((true, false)));
     assert_eq!(
         field_slots(&mut session),
         [r#""""#, r#""current""#, "0", "1"]
@@ -711,9 +679,16 @@ fn field_reader_plan(
     source: &str,
     key: Option<bool>,
 ) -> (SelectedSession, ShownIdentity, Target, Acknowledgement) {
-    let plan = contract::compile(source).unwrap().encode();
+    field_reader_bytes(&contract::compile(source).unwrap().encode(), key)
+}
+
+#[cfg(exact_native)]
+fn field_reader_bytes(
+    plan: &[u8],
+    key: Option<bool>,
+) -> (SelectedSession, ShownIdentity, Target, Acknowledgement) {
     let mut engine = exact_apple_session::core_engine(
-        &plan,
+        plan,
         3,
         Box::new(Measured),
         Viewport {
@@ -724,6 +699,7 @@ fn field_reader_plan(
     )
     .unwrap();
     engine.install_field_policy();
+    engine.install_field_submit();
     match key {
         Some(true) => engine.install_key_receiver(),
         Some(false) => engine.install_hover_receiver(),
@@ -1480,3 +1456,20 @@ fn canvas_wake_drains_queued_input_without_owner_gone_refusal() {
         assert_eq!(texts, ["1:1"], "live={use_live_clock}");
     }
 }
+
+#[cfg(exact_native)]
+pub(crate) const REVEAL_FIELD: &str = r#"component App:
+  state draft = ""
+  state sent = ""
+  state revealed = false
+  action edit(value: string):
+    draft = value
+  action send:
+    sent = draft
+  action reveal:
+    revealed = true
+  view:
+    column:
+      input type=(revealed ? "text" : "password") value=draft input=edit submit=send testId="field" aria-label="Field"
+      button "Reveal" press=reveal testId="reveal"
+"#;
