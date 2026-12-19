@@ -6,7 +6,7 @@ import kotlin.math.roundToInt
 
 internal const val LIST_REVEALS = true
 
-private data class ListStep(val owner: SceneNode, val left: Float, val top: Float)
+private data class ListStep(val owner: SceneNode, val left: Float, val top: Float, val rowY: Float)
 
 private class RowReveal(
     val id: Int,
@@ -45,7 +45,7 @@ private class RowReveal(
                     across -> node.scrollY
                     else -> y + offset
                 }.coerceIn(0f, node.maxScrollY)
-                steps.add(ListStep(node, left, top))
+                steps.add(ListStep(node, left, top, y))
                 // On the last frame the inner scrollers have already landed.
                 // Measurements can shift the row under their settled offsets.
                 x -= if (settled) node.scrollX else left
@@ -57,9 +57,9 @@ private class RowReveal(
         return if (attached) steps else emptyList()
     }
 
-    fun landing(scene: SceneState, root: Int, owner: Int, gen: Int): ListLanding = {
+    fun landing(scene: SceneState, root: Int, owner: Int, gen: Int, initialY: Float): ListLanding = {
         steps(scene, root, settled = true).firstOrNull { it.owner.id == owner && it.owner.generation == gen }?.let {
-            it.left to it.top
+            RowDestination(it.left, it.top, initialY, it.rowY)
         }
     }
 }
@@ -98,7 +98,7 @@ internal fun SceneState.revealRows(
                 if (!moving && step.owner.id == glideId) stopGlide()
                 moving
             }
-            for ((owner, left, top) in steps) {
+            for ((owner, left, top, rowY) in steps) {
                 if (owner.id == dragId) {
                     reportDrag(owner)
                     break
@@ -106,7 +106,7 @@ internal fun SceneState.revealRows(
                 // One OverScroller drives the canvas. Finish inner moves before
                 // animating the outermost move, which depends on their endpoints.
                 val animate = smooth && !fingerDown && !buf.hasRemaining() && owner === steps.last().owner
-                val landing = if (animate) reveal.landing(this, root, owner.id, owner.generation) else null
+                val landing = if (animate) reveal.landing(this, root, owner.id, owner.generation, rowY) else null
                 move(owner, left, top, landing)
             }
         }

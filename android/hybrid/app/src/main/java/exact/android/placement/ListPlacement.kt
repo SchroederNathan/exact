@@ -224,14 +224,14 @@ internal class ListPlacement {
 
     private fun Mount.departed(node: SceneNode) = deferredFrom?.let { abs(node.scrollY - it) > node.height } == true
 
-    // The final EXRV measurement may already include EXLP's outstanding displacement.
+    // Compare row origins. Changes in size and alignment also move the destination.
     // Answer before reporting that offset or core adds the same remainder again.
-    fun acknowledgeLanding(scene: SceneState, node: SceneNode, gesture: Any?, plannedY: Float): Boolean {
-        if (gesture == null || recovering || incoming != null || plannedY == node.scrollY) return false
+    fun acknowledgeLanding(scene: SceneState, node: SceneNode, gesture: Any?, end: RowDestination): Boolean {
+        if (gesture == null || recovering || incoming != null || end.initialY == end.rowY) return false
         val state = mounts[node.id] ?: return false
         if (state.generation != node.generation || state.gesture !== gesture || state.departed(node)) return false
         val request = state.request ?: return false
-        if (request.end || state.corrected(plannedY, request).coerceIn(0f, node.maxScrollY) != node.scrollY) return false
+        if (request.end || state.corrected(end.initialY, request) != end.rowY) return false
         if (state.offset != node.scrollY) state.scrolled = true
         state.offset = node.scrollY
         state.maximum = node.maxScrollY

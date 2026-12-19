@@ -18,7 +18,6 @@ internal class CanvasFling(
     private val root get() = view.renderRootOverride
     private var owner = 0
     private var token: Any? = null
-    private var plannedY = 0f
     // Carry the initiating hit past finger-up so placement settles the same mount.
     private var gesture: CanvasHitResult? = null
     private val landing get() = if (LIST_REVEALS) gesture?.landing else null
@@ -92,7 +91,6 @@ internal class CanvasFling(
             if (end == null || !ValueAnimator.areAnimatorsEnabled()) {
                 view.applyScroll(node, ExactCanvasView.ScrollStepResult(x, y), force = true)
             } else {
-                plannedY = y
                 val fromY = node.scrollY
                 val vertical = node.placed() && fromY != y
                 gesture = CanvasHitResult().apply {
@@ -121,18 +119,18 @@ internal class CanvasFling(
         val oldX = node.scrollX
         val oldY = node.scrollY
         val target = landing
+        val end = if (target != null && scroller.isFinished) target() ?: return finish() else null
         if (target != null) {
-            val end = if (scroller.isFinished) target() ?: return finish() else null
             fun sample(start: Int, finish: Int, at: Int, old: Float, maximum: Float) =
                 (if (start == finish) old else at / density).coerceIn(0f, maximum)
-            node.scrollX = end?.first ?: sample(scroller.startX, scroller.finalX, scroller.currX, oldX, node.maxScrollX)
-            node.scrollY = end?.second ?: sample(scroller.startY, scroller.finalY, scroller.currY, oldY, node.maxScrollY)
+            node.scrollX = end?.left ?: sample(scroller.startX, scroller.finalX, scroller.currX, oldX, node.maxScrollX)
+            node.scrollY = end?.top ?: sample(scroller.startY, scroller.finalY, scroller.currY, oldY, node.maxScrollY)
         } else if (travel.advance(node, scroller.currX, scroller.currY, density)) {
             scroller.forceFinished(true)
         }
         // Only a successful final measurement can already include a deferred correction.
-        val answered = LIST_PLACEMENT && target != null && scroller.isFinished && node.placed() &&
-            scene.placements.acknowledgeLanding(scene, node, gesture, plannedY)
+        val answered = LIST_PLACEMENT && end != null && node.placed() &&
+            scene.placements.acknowledgeLanding(scene, node, gesture, end)
         if (oldX != node.scrollX || oldY != node.scrollY) {
             val report = if (node.reportsScrollX) oldX != node.scrollX else oldY != node.scrollY
             if (target != null && report) glideMoved = true

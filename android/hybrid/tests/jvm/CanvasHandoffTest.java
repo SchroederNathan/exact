@@ -551,7 +551,11 @@ final class CanvasHandoffTest {
     }
 
     private void startGlide() {
-        var batch = ByteBuffer.allocate(24).putInt(4).putInt(1).putInt(0).putInt(0).putInt(1).putInt(0);
+        startGlide(0);
+    }
+
+    private void startGlide(int block) {
+        var batch = ByteBuffer.allocate(24).putInt(4).putInt(1).putInt(block).putInt(0).putInt(1).putInt(0);
         canvas.revealRows$main(batch.flip(), true);
         expect(canvas.frameForTest != null, "missing row glide");
     }
@@ -718,6 +722,31 @@ final class CanvasHandoffTest {
         canvas.onScrollReportComplete(3, false, 0, 300);
         expect(list.getScrollY() == expected && reports.equals(List.of(expected)) && canvas.frameForTest == null,
                 "caught replacement lost the displayed offset " + reports);
+    }
+
+    private void realignedGlide(boolean shifted) {
+        addRevealTarget();
+        var row = scene.getNodes().get(4);
+        row.setY(574);
+        var sent = new ArrayList<ListReport>();
+        mountList(sent);
+        startGlide(1);
+        halfway();
+        expect(list.getScrollY() == 152, "expected halfway to the centered row");
+        scene.setRevision(2);
+        if (shifted) row.setY(586);
+        // A resize can change the alignment by exactly the outstanding displacement.
+        row.setHeight(shifted ? 40 : 56);
+        publishList(false, true);
+        canvas.onSceneUpdated();
+        canvas.frameForTest.run();
+        float measured = shifted ? 256 : 252;
+        float settled = shifted ? measured : measured + 12;
+        var answers = sent.stream().filter(r -> Integer.valueOf(7).equals(r.getSequence())).toList();
+        expect(list.getScrollY() == settled && answers.size() == 1 && answers.get(0).getApplied() == 12
+                && answers.get(0).getOffset() == settled && !answers.get(0).getCancelled(),
+                "alignment confused with row displacement " + list.getScrollY() + " " + sent);
+        expectGlide(sent, measured);
     }
 
     private void elementGlide(boolean windowed) {
@@ -1014,6 +1043,8 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().interruptGlide(true, false, true);
         new CanvasHandoffTest().catchReplacementGlide(false);
         new CanvasHandoffTest().catchReplacementGlide(true);
+        new CanvasHandoffTest().realignedGlide(true);
+        new CanvasHandoffTest().realignedGlide(false);
         new CanvasHandoffTest().elementGlide(false);
         new CanvasHandoffTest().elementGlide(true);
         new CanvasHandoffTest().catchGlideBeforeFirstFrame();

@@ -95,7 +95,7 @@ private fun testTranslatedReveal(commands: (Array<out IntArray>) -> ByteBuffer) 
     }, { order.add(it) })
     check(order == listOf(7, 1))
     scene.entryByNode[2] = scene.entryByNode.getValue(2).copy(colX = 64f)
-    requireHybridEquals(246f to 340f, checkNotNull(landing)(), "the glide follows its resized column")
+    requireHybridEquals(RowDestination(246f, 340f, 340f, 340f), checkNotNull(landing)(), "the glide follows its resized column")
 }
 
 private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
@@ -136,7 +136,7 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     requireHybridEquals(1000f to true, moves.single(), "smooth chapter five")
     val firstEnd = checkNotNull(landing)
     row.y = 750.125f
-    requireHybridEquals(0f to 750.125f, firstEnd(), "settle at the measured row, without pixel rounding")
+    requireHybridEquals(RowDestination(0f, 750.125f, 1000f, 750.125f), firstEnd(), "settle at the measured row, without pixel rounding")
     row.y = 750f
     run(align(0))
     requireHybridEquals(750f to false, moves.last(), "instant chapter four")
@@ -205,9 +205,9 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     requireHybridEquals(listOf(1000f to false, 500f to true), moves.takeLast(2), "only outer scroll glides")
     val end = checkNotNull(landing)
     list.y = 525.25f
-    requireHybridEquals(0f to 525.25f, end(), "landing follows the measured list")
+    requireHybridEquals(RowDestination(0f, 525.25f, 500f, 525.25f), end(), "landing follows the measured list")
     row.y += 15f
-    requireHybridEquals(0f to 540.25f, end(), "landing uses the settled inner offset")
+    requireHybridEquals(RowDestination(0f, 540.25f, 500f, 540.25f), end(), "landing uses the settled inner offset")
     // A vertical row can also reveal its list inside a horizontal strip.
     list.x = 450f
     outer.contentWidth = 1200f
@@ -333,7 +333,7 @@ private fun testSheetRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) 
     requireHybridEquals(Triple(5, 1000f, true), moves.last(), "the active sheet glides to its row")
     val end = checkNotNull(landing)
     row.y = 900.5f
-    requireHybridEquals(0f to 900.5f, end(), "the sheet's landing follows the measured row")
+    requireHybridEquals(RowDestination(0f, 900.5f, 1000f, 900.5f), end(), "the sheet's landing follows the measured row")
     sheet.scrollY = 0f
     run(root = 7)
     run(root = 7, smooth = 1)
