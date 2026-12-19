@@ -148,6 +148,16 @@ Use the [TSF document lock protocol](https://learn.microsoft.com/en-us/windows/w
 A TSF write returns its change directly. Only a host change calls
 [OnTextChange](https://learn.microsoft.com/en-us/windows/win32/api/textstor/nf-textstor-itextstoreacpsink-ontextchange).
 
+For [InsertTextAtSelection](https://learn.microsoft.com/en-us/windows/win32/api/textstor/nf-textstor-itextstoreacp-inserttextatselection)
+with `TS_IAS_QUERYONLY`, check the proposed text under a read lock.
+Apply the same rules as a write. Reject unpaired surrogates in either
+field and CR or LF in a single-line field. Leave the text, selection
+and Redo untouched. [Replace the second letter of ab](../host/windows/editor/tests/tsf.rs)
+with an emoji, a CRLF in a textarea and an empty string. Compare each
+query with the write and check Undo and Redo. In a TSF edit session
+during conversion, allow an emoji past the limit but refuse CR.
+Check the length again when the composition ends.
+
 For adjacent appends at the end of a multiline field, report one UTF-16
 range and one selection change to TSF per redraw. This reduces the work
 Windows does after a long burst. Keep the individual app edits, live
@@ -2886,12 +2896,20 @@ dismissal against the picker window itself.
     emphasis, strikethrough or inline code within its group. If that
     fails, split only at explicit markers. A pipe or possible fence
     prevents both splits because a table or code can hide a marker.
-    A possible fence starts with at least three backticks or tildes
-    after any leading spaces. Leave the indentation limit, delimiter
-    length and closing rules to the block parser. In a heading, a run
-    of backticks can mark inline code. Keep the heading weight under
-    the inline color. Compare both with the full parse after replacing
-    the heading with a fence indented by three spaces and back again.
+    Use the block parser to recognize a possible fence, including the
+    indentation limit and the restriction on backticks in the info
+    string. When one occurs, index actual fence lines by their byte
+    offsets from the block pass. This skips inline styling and excludes
+    marker text consumed by a table or a longer fence.
+  - Group prose up to the opening fence using the usual rules for
+    headings and independent groups. Inline spans end at the opener,
+    so layout can stop there. Keep the preceding prose and
+    the fence together in the edit index. An edit to the opener or a
+    deletion across it can make the old closer open a new block.
+  - In a heading, a run of backticks can mark inline code. Keep the
+    heading weight under the inline color. Compare both with a full
+    parse after replacing the heading with a fence indented by three
+    spaces and back again.
     A code delimiter can include a padding space.
     Count only the backticks in that case. Two spaces could otherwise
     hide two unmatched markers and change the style of a later line.
@@ -2959,6 +2977,16 @@ dismissal against the picker window itself.
     at 96 DPI, using the four paired runs below, the 95th percentile
     fell from 18.63 ms with all 16,385 lines as context to 0.67 ms
     with eight. Timing ends at the GDI flush.
+  - [Edit the opening fence](../host/windows/editor/tests/markdown.rs)
+    after 80 two-line sections. Change its indentation and delimiter,
+    then delete across the opener into code. Compare styles with a full
+    parse, including an extra CR before a CRLF line ending.
+    In the [1 MiB outline](../host/windows/form/tests/desktop/device.rs)
+    enclose the final six lines of text in a fenced example. The middle
+    edit still requires eight lines and one new layout. Using the four
+    pairs below on Windows 11 x64 at 96 DPI, the 95th percentile through
+    the GDI flush fell from 24.76 ms with 16,377 lines of context to
+    0.67 ms with eight.
   - [Repeat the outline edit](../host/windows/form/tests/desktop/device.rs)
     with three backticks around two words in every heading. Keep eight
     lines of context and rebuild one layout. On Windows 11 x64 at 96 DPI,
