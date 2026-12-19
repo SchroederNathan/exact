@@ -9,12 +9,32 @@
 
 use super::super::{Dimension, Env};
 use super::parse::env_parts;
+use super::EnvTerm;
 use cssparser::{ParseError, Parser, ParserInput, Token};
 
 /// `text` with every `env()` whose variable `env` does not define and that
 /// has a fallback replaced by the fallback's tokens; `None` when one is
 /// undefined without a fallback, or the text is malformed.
 pub(super) fn substitute(text: &str, env: &Env) -> Option<String> {
+    rewrite(text, Binding::Runtime(env))
+}
+
+/// Only window insets are guaranteed to exist before the host supplies a viewport.
+pub(super) fn window(text: &str) -> Option<String> {
+    // Check fallback nesting in the original expression before removing the enclosing blocks.
+    if !super::parse::substitutes(text).ok()? {
+        return None;
+    }
+    rewrite(text, Binding::Window)
+}
+
+#[derive(Clone, Copy)]
+enum Binding<'a> {
+    Runtime(&'a Env),
+    Window,
+}
+
+fn rewrite(text: &str, env: Binding<'_>) -> Option<String> {
     let mut tokens = Vec::new();
     walk_text(text, Some(env), &mut tokens)?;
     let mut out = String::with_capacity(text.len());
@@ -27,7 +47,7 @@ pub(super) fn substitute(text: &str, env: &Env) -> Option<String> {
     Some(out)
 }
 
-fn walk_text(text: &str, env: Option<&Env>, tokens: &mut Vec<String>) -> Option<()> {
+fn walk_text(text: &str, env: Option<Binding<'_>>, tokens: &mut Vec<String>) -> Option<()> {
     let mut input = ParserInput::new(text);
     walk(&mut Parser::new(&mut input), env, tokens).ok()
 }
@@ -37,7 +57,7 @@ fn walk_text(text: &str, env: Option<&Env>, tokens: &mut Vec<String>) -> Option<
 /// substituted under `env`, when there is one.
 fn walk<'i>(
     p: &mut Parser<'i, '_>,
-    env: Option<&Env>,
+    env: Option<Binding<'_>>,
     tokens: &mut Vec<String>,
 ) -> Result<(), ParseError<'i, ()>> {
     loop {
@@ -51,9 +71,13 @@ fn walk<'i>(
                 let env = env.expect("checked");
                 let (term, fallback) =
                     p.parse_nested_block(|p| env_parts(p, 0).map_err(|_| p.new_custom_error(())))?;
+                let defined = match env {
+                    Binding::Runtime(e) => term.value(e).is_some(),
+                    Binding::Window if matches!(term, EnvTerm::Inset(_)) => true,
+                    Binding::Window => return Err(p.new_custom_error(())),
+                };
                 match fallback {
-                    // Defined: the variable itself, its fallback unused
-                    _ if term.value(env).is_some() => {
+                    _ if defined => {
                         let mut text = String::new();
                         super::text::env(term, &mut text);
                         walk_text(&text, None, tokens).ok_or(p.new_custom_error(()))?
@@ -112,6 +136,40 @@ pub(super) fn value(d: Dimension, env: &Env, basis: Option<f64>) -> Option<f64> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_always_defined_inset_can_drop_its_fallback_at_link_time() {
+        crate::link_segments();
+        assert_eq!(
+            window("calc(env(safe-area-inset-top, 8px) + 4px)").as_deref(),
+            Some("calc(env(safe-area-inset-top) + 4px)")
+        );
+        assert!(window("env(viewport-segment-width 1 0, 20px)").is_none());
+        for (depth, valid) in [(31, true), (32, false)] {
+            let fallback = format!("{}0px{}", "calc(".repeat(depth), ")".repeat(depth));
+            let text = format!("calc(env(safe-area-inset-top, {fallback}) + 4px)");
+            assert_eq!(window(&text).is_some(), valid, "{depth}");
+        }
+        assert!(
+            window("max(env(safe-area-inset-top, 0px), env(viewport-segment-left 1 0, 4px))")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn window_substitution_keeps_owner_operands_and_the_rows_percentage_rule() {
+        use crate::style::{calc::Comparison, StyleId};
+        let window = "calc(env(safe-area-inset-top, 0px) + 50%)";
+        let both =
+            "calc(env(safe-area-inset-top, 0px) + var(--exact-safe-area-inset-top, 0px) + 50%)";
+        for (row, accepts) in [(StyleId::PaddingTop, true), (StyleId::ColumnWidth, false)] {
+            let plain = Comparison::substitution(window, row);
+            assert_eq!(plain.window_expression().is_some(), accepts);
+            let mixed = Comparison::substitution(both, row);
+            assert_eq!(mixed.owner_expression().is_some(), accepts);
+            assert!(mixed.window_expression().is_none());
+        }
+    }
 
     /// A separator goes only where two tokens would read back as others
     #[test]

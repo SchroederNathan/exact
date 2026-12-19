@@ -8,6 +8,7 @@
 //! during layout against their basis.
 //! @ref LLP 1001 §2
 
+mod input;
 mod owner;
 mod parse;
 mod simplify;
@@ -15,6 +16,7 @@ mod substitute;
 mod text;
 mod wire;
 
+pub use input::PixelInput;
 pub(crate) use owner::substitutes;
 pub(crate) use parse::{font_length, grid, is_env, names_math, refusal, signed};
 pub use parse::{font_size_template, nonnegative_row};
@@ -514,10 +516,24 @@ impl Comparison {
     /// Bind live operands for Core without changing the authored substitution
     /// kept in the kernel's persistent dimension trees.
     pub fn owner_expression(&self) -> Option<Node> {
-        let Entry::Text { text, .. } = &self.0.value else {
+        let Entry::Text { text, row } = &self.0.value else {
             return None;
         };
-        parse::owner_tree(text, true)
+        let node = parse::owner_tree(text, true)
+            .or_else(|| parse::owner_tree(&substitute::window(text)?, true))?;
+        if row.refuses_percent() && node.any(&|n| matches!(n, Node::Value(_, Unit::Percent))) {
+            return None;
+        }
+        Some(node)
+    }
+
+    /// Resolve only fallbacks whose window edges exist in every viewport.
+    pub fn window_expression(&self) -> Option<Dimension> {
+        let Entry::Text { text, row } = &self.0.value else {
+            return None;
+        };
+        let value = parse::parse(&substitute::window(text)?).ok()??;
+        (!row.refuses_percent() || !value.has_percent()).then_some(value)
     }
 
     /// Resolve document fallbacks for Core before binding the reading box.

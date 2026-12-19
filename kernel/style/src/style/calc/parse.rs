@@ -205,6 +205,23 @@ pub(super) fn owner_tree(text: &str, bind_keyboard: bool) -> Option<Node> {
         .map(super::simplify::simplify)
 }
 
+/// Preserve the authored tree until a live operand has been located.
+/// Window substitutions stay calculations even if their result is a lone inset.
+pub(super) fn specified(text: &str, row: crate::StyleId) -> Option<(Node, bool)> {
+    let read = |s: &str| {
+        calculation(s, true, Mode::Length)
+            .map(|tree| (tree, true))
+            .or_else(|_| calculation(s, true, Mode::Owner).map(|tree| (tree, false)))
+            .ok()
+    };
+    let (tree, direct) = match read(text) {
+        Some(result) => result,
+        None => (read(&super::substitute::window(text)?)?.0, false),
+    };
+    (!row.refuses_percent() || !tree.any(&|n| matches!(n, Node::Value(_, Unit::Percent))))
+        .then_some((tree, direct))
+}
+
 /// One math function or `env()`, the whole of `text`, as a length's tree.
 fn calculation(text: &str, limited: bool, mode: Mode) -> Result<Node, Fail> {
     let mut input = ParserInput::new(text);
