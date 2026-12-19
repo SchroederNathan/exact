@@ -167,7 +167,7 @@ component App:
             plan.facts.app_module.asset_path = "app.mjs".into();
             plan.facts
                 .route_blur
-                .set(crate::active::events::departing_field(&plan));
+                .set(crate::active::departing_field(&plan));
             let commits = [false, true].map(|journal| {
                 plan.facts.cache_journal.set(journal);
                 let turn = crate::mutation::route_turn(

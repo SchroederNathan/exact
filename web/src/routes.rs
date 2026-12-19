@@ -955,7 +955,7 @@ pub(crate) fn split_hooks(source: &str, deferred: bool) -> String {
 
 // Split fields cannot redirect, but their requests and timers still run after the stamp.
 pub(crate) fn defers_until_stamp(plan: &Plan, data_module: bool) -> bool {
-    crate::active::events::departing_field(plan)
+    crate::active::departing_field(plan)
         || !plan.route_guards.is_empty() && operations(plan).reset
         || crate::commands::selected(plan).queues_window(plan, data_module)
 }
@@ -994,7 +994,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     });
     let redirects = plan.facts.blur_redirects();
     let authored = crate::regions::redirects(plan);
-    let blur = crate::active::events::focused_field(plan, redirects && authored);
+    let blur = crate::active::focused_field(plan, redirects && authored);
     let blurs = !blur.is_empty();
     let parameters = |r: &RoutesRow| plan.str(r.pattern).split('/').any(|p| p.starts_with(':'));
     let captured_parent = plan.routes.iter().any(|row| {
