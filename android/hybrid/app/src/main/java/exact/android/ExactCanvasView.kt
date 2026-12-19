@@ -45,27 +45,12 @@ class ExactCanvasView(
     internal fun hiddenReorderRowId(): Int = gestures.hiddenReorderRowId
     private var nativeTransformListener: (() -> Unit)? = null
     private var videoTransformListener: (() -> Unit)? = null
-    private fun refreshTransformListener() {
-        val nv = nativeTransformListener
-        val vid = videoTransformListener
-        gestures.onTransformUpdated = if (nv == null && vid == null) {
-            null
-        } else {
-            {
-                nv?.invoke()
-                vid?.invoke()
-            }
-        }
-    }
-
+    internal var fieldTransformListener: (() -> Unit)? = null
     internal fun setNativeViewTransformListener(listener: (() -> Unit)?) {
         nativeTransformListener = listener
-        refreshTransformListener()
     }
-
     internal fun setVideoTransformListener(listener: (() -> Unit)?) {
         videoTransformListener = listener
-        refreshTransformListener()
     }
     private var hardwareLayerRefs: Int = 0
     internal fun acquireHardwareLayer() {
@@ -168,6 +153,11 @@ class ExactCanvasView(
 
 
     init {
+        gestures.onTransformUpdated = {
+            nativeTransformListener?.invoke()
+            videoTransformListener?.invoke()
+            fieldTransformListener?.invoke()
+        }
         isFocusable = true
         isFocusableInTouchMode = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES

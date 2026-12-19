@@ -13,6 +13,7 @@ import android.text.method.KeyListener
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -83,12 +84,23 @@ internal class ExactFieldHost(
     private var predictiveBackClipRect: Rect? = null
     private val axManager = context.getSystemService(AccessibilityManager::class.java)
 
+    private val fieldPresentation = ::presentFields
+
     internal class ExactEditText(context: Context) : EditText(context) {
         var onCompositionChanged: (() -> Unit)? = null
         var autofocusOnWindowFocus: Runnable? = null
         var axHidden: Boolean = false
         private var imeBatchDepth: Int = 0
         internal val inImeBatchEdit: Boolean get() = imeBatchDepth > 0
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                if ((CANVAS_LAYOUT_MOTION) && alpha <= 0f) return false
+                val clip = clipBounds
+                if (clip != null && !clip.contains(event.x.toInt(), event.y.toInt())) return false
+            }
+            return super.dispatchTouchEvent(event)
+        }
 
         override fun bringPointIntoView(offset: Int): Boolean {
             val moved = super.bringPointIntoView(offset)
@@ -209,6 +221,21 @@ internal class ExactFieldHost(
         var deferredInputTypeHints: Int? = null
         var predictiveBackTransformed: Boolean = false
         var hasPredictiveBackClip: Boolean = false
+        val clip = Rect()
+        var presented = false
+
+        fun resetPresentation() {
+            view.alpha = 1f
+            view.translationX = 0f
+            view.translationY = 0f
+            view.scaleX = 1f
+            view.scaleY = 1f
+            view.resetPivot()
+            view.clipBounds = null
+            presented = false
+            predictiveBackTransformed = false
+            hasPredictiveBackClip = false
+        }
 
         override fun invoke(generation: Int, accepted: Boolean, engineQueued: Boolean) {
             if (this.generation != generation) return
@@ -260,12 +287,13 @@ internal class ExactFieldHost(
 
         for (id in orderedIds) {
             val node = scene.nodes[id] ?: continue
-            if (node.inert || node.isCovered || (node.isDialogRoot && rootOverride != id) || node.opacity <= 0f || node.width <= 0f || node.height <= 0f) continue
+            if (node.inert || node.isCovered || (node.isDialogRoot && rootOverride != id) ||
+                (node.opacity <= 0f && !node.animatingOpacity) || node.width <= 0f || node.height <= 0f) continue
 
-            var absX = if (rootOverride != 0 && id == rootOverride) 0f else node.x + scene.transforms.dx(node) + (scene.columnOf(id)?.colX ?: 0f)
-            var absY = if (rootOverride != 0 && id == rootOverride) 0f else node.y + scene.transforms.dy(node)
+            var absX = if (rootOverride != 0 && id == rootOverride) 0f else node.x + scene.transforms.modelDx(node) + (scene.columnOf(id)?.colX ?: 0f)
+            var absY = if (rootOverride != 0 && id == rootOverride) 0f else node.y + scene.transforms.modelDy(node)
             var hidden = false
-            val axHidden = scene.isEffectivelyAxHidden(id)
+            var axHidden = scene.isEffectivelyAxHidden(id)
             var matchedOverride = rootOverride == 0 || id == rootOverride
             var pid = if (rootOverride != 0 && id == rootOverride) 0 else node.parentId
             val maxSteps = scene.nodes.size
@@ -275,10 +303,12 @@ internal class ExactFieldHost(
                 // Effective authored inertness (stopping at modal boundaries) is already encoded
                 // onto `node.inert` by Rust, so do not reject an active modal field beneath an
                 // authored-inert ancestor.
-                if (p == null || p.isCovered || p.opacity <= 0f || depth >= maxSteps) {
+                if (p == null || p.isCovered || depth >= maxSteps ||
+                    (p.opacity <= 0f && !p.animatingOpacity)) {
                     hidden = true
                     break
                 }
+                if (p.opacity <= 0f) axHidden = true
                 if (rootOverride != 0 && pid == rootOverride) {
                     if (p.isScrollable) {
                         absX -= p.scrollX
@@ -291,8 +321,8 @@ internal class ExactFieldHost(
                     hidden = true
                     break
                 }
-                absX += p.x + scene.transforms.dx(p) + (scene.columnOf(pid)?.colX ?: 0f) - if (p.isScrollable) p.scrollX else 0f
-                absY += p.y + scene.transforms.dy(p) - if (p.isScrollable) p.scrollY else 0f
+                absX += p.x + scene.transforms.modelDx(p) + (scene.columnOf(pid)?.colX ?: 0f) - if (p.isScrollable) p.scrollX else 0f
+                absY += p.y + scene.transforms.modelDy(p) - if (p.isScrollable) p.scrollY else 0f
                 val nextPid = p.parentId
                 if (nextPid == pid) {
                     hidden = true
@@ -368,6 +398,10 @@ internal class ExactFieldHost(
         if (ExactPredictiveBack.ENABLED && !promptOnly && predictiveBackFrame != null) {
             refreshPredictiveBackTransforms()
         }
+        if (!promptOnly) {
+            canvasView?.fieldTransformListener = fieldPresentation.takeIf { bindings.isNotEmpty() }
+            presentFields()
+        }
         if (!promptOnly && !existingLiveFocused && !suppressFocusRestore()) {
             restoreSavedFocusIfEligible(live)
         }
@@ -402,6 +436,91 @@ internal class ExactFieldHost(
         if (edit.hasWindowFocus()) edit.post(focus) else edit.autofocusOnWindowFocus = focus
     }
 
+    // Keep EditText and its input connection mounted at the committed size. Only
+    // the presentation and clip change on a display tick, never LayoutParams.
+    private fun presentFields() {
+        val canvas = canvasView ?: return
+        val root = canvas.renderRootOverride
+        val density = context.resources.displayMetrics.density
+        for ((id, binding) in bindings) {
+            val node = scene.nodes[id] ?: continue
+            if (node.generation != binding.generation || binding.predictiveBackTransformed) continue
+            var x = 0f
+            var y = 0f
+            var scale = 1f
+            var alpha = 1f
+            var moving = false
+            var left = 0f
+            var top = 0f
+            var right = node.width
+            var bottom = node.height
+            var p = node
+            var depth = 0
+            while (depth++ < MAX_SCENE_DEPTH) {
+                val gt = canvas.gestureTransform(p.id)
+                if (CANVAS_LAYOUT_MOTION) {
+                    alpha *= p.opacity
+                    if (alpha != 1f || p.animatingOpacity) moving = true
+                }
+                if (p.animatingLayout || p.animatingTranslation || gt?.hasNonIdentity() == true) moving = true
+                val h = gt.heightOr(p.shownHeight)
+                if (p.isScrollable) {
+                    x -= p.scrollX
+                    y -= p.scrollY
+                }
+                if (p !== node && (p.isScrollable || p.clipEnabled)) {
+                    val l = if (p.isScrollable) 0f else p.clipX
+                    val t = if (p.isScrollable) 0f else p.clipY
+                    val w = if (p.isScrollable) p.shownWidth else p.clipW
+                    val ch = if (p.isScrollable) h else p.clipH
+                    left = maxOf(left, (l - x) / scale)
+                    top = maxOf(top, (t - y) / scale)
+                    right = minOf(right, (l + w - x) / scale)
+                    bottom = minOf(bottom, (t + ch - y) / scale)
+                }
+                if (gt != null) {
+                    x = x * gt.scale + p.shownWidth * 0.5f * (1f - gt.scale) + gt.tx
+                    y = y * gt.scale + h * 0.5f * (1f - gt.scale) + gt.ty
+                    scale *= gt.scale
+                }
+                if (p.id == root) break
+                x += p.shownX + scene.transforms.dx(p) + (scene.columnOf(p.id)?.colX ?: 0f)
+                y += p.shownY + scene.transforms.dy(p)
+                p = scene.nodes[p.parentId] ?: break
+            }
+            val edit = binding.view
+            if (CANVAS_LAYOUT_MOTION) {
+                edit.alpha = alpha
+                val hidden = alpha <= 0f || scene.isEffectivelyAxHidden(id)
+                if (hidden != binding.isAxHidden) {
+                    syncAxHidden(binding, hidden)
+                    if (!hidden) {
+                        binding.contentDesc = node.label
+                        edit.contentDescription = node.label.ifEmpty { null }
+                    }
+                }
+            }
+            if (!moving) {
+                if (binding.presented) binding.resetPresentation()
+                continue
+            }
+            binding.presented = true
+            edit.pivotX = 0f
+            edit.pivotY = 0f
+            edit.scaleX = scale
+            edit.scaleY = scale
+            edit.translationX = x * density - binding.leftPx
+            edit.translationY = y * density - binding.topPx
+            if (left > 0f || top > 0f || right < node.width || bottom < node.height) {
+                binding.clip.set((left * density).roundToInt(), (top * density).roundToInt(),
+                    (right * density).roundToInt(), (bottom * density).roundToInt())
+                edit.clipBounds = binding.clip
+            } else {
+                edit.clipBounds = null
+            }
+        }
+    }
+
     /**
      * Lock native `EditText` overlays inside the outgoing route to the exact HWUI Predictive Back
      * preview transform (`pivot`, `scale`, `translation`) so fields never detach from their card.
@@ -420,6 +539,7 @@ internal class ExactFieldHost(
         predictiveBackOutAbsYPx = if (frame != null) outgoingAbsYPx else 0f
         if (frame == null && !hadActive) return
         refreshPredictiveBackTransforms()
+        presentFields()
     }
 
     fun clearPredictiveBackTransform() {
@@ -439,6 +559,10 @@ internal class ExactFieldHost(
                 binding.leftPx != Int.MIN_VALUE &&
                 ExactPredictiveBack.isDescendantOrSelf(scene, id, outId)
             ) {
+                if (binding.presented) {
+                    edit.clipBounds = null
+                    binding.presented = false
+                }
                 edit.pivotX = predictiveBackOutAbsXPx + frame.pivotXPx - binding.leftPx.toFloat()
                 edit.pivotY = predictiveBackOutAbsYPx + frame.pivotYPx - binding.topPx.toFloat()
                 edit.scaleX = frame.outgoingScale
@@ -471,16 +595,7 @@ internal class ExactFieldHost(
                     binding.hasPredictiveBackClip = false
                 }
             } else if (binding.predictiveBackTransformed || binding.hasPredictiveBackClip) {
-                edit.translationX = 0f
-                edit.translationY = 0f
-                edit.scaleX = 1f
-                edit.scaleY = 1f
-                edit.resetPivot()
-                if (binding.hasPredictiveBackClip) {
-                    edit.clipBounds = null
-                    binding.hasPredictiveBackClip = false
-                }
-                binding.predictiveBackTransformed = false
+                binding.resetPresentation()
             }
         }
     }
@@ -1280,6 +1395,7 @@ internal class ExactFieldHost(
     }
 
     fun destroy() {
+        canvasView?.fieldTransformListener = null
         clearPredictiveBackTransform()
         savedFocusByScope.clear()
         retireExcept(emptySet(), 0, promptOnly = true)

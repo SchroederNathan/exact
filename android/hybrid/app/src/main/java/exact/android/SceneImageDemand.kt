@@ -39,7 +39,7 @@ internal fun syncSceneImageDemands(
             var depth = 0
             while (pid != 0 && depth < MAX_SCENE_DEPTH) {
                 val p = scene.nodes[pid]
-                if (p == null || p.isCovered || p.opacity <= 0f) {
+                if (p == null || p.isCovered || (p.opacity <= 0f && !p.animatingOpacity)) {
                     hidden = true
                     break
                 }

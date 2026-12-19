@@ -184,9 +184,7 @@ class GestureController(
             if (sampleReorderNow(nowS)) anyActive = true
             if (sampleVisuals(nowS)) anyActive = true
             hostView.invalidate()
-            if (EXACT_NATIVE_VIEWS_ENABLED) {
-                onTransformUpdated?.let { if (registrations.isNotEmpty() || scales.isNotEmpty() || reorderActive || hasReorderLists()) it() }
-            }
+            onTransformUpdated?.invoke()
             if (anyActive) {
                 Choreographer.getInstance().postFrameCallback(this)
             } else {
