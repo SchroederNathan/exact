@@ -1283,9 +1283,23 @@ component W1:
     use exact_plan::{BindingKind, NodesId, Plan};
     use exact_schema::{NodeType, PropId};
 
-    // Both a normal SVG and one in a conditional arm contain exactly one path.
-    for plan in [&plan, &slot_plan] {
-        let sites = vector_sites(plan);
+    let repeated = slot_src.replace(
+        "        path d=",
+        "        for i in range(2) key=i:\n          path d=",
+    );
+    let keyed = contract::compile_at_tier(&repeated, contract::ComponentTier::Frames).unwrap();
+    assert!(keyed.regions.iter().any(|r| r
+        .parent
+        .is_some_and(|id| keyed.node(id).node_type == NodeType::Svg as u8)));
+    assert!(!keyed.component_use_frames.is_empty());
+    for (plan, sites) in [
+        (&plan, vector_sites(&plan)),
+        (&slot_plan, vector_sites(&slot_plan)),
+        (
+            &keyed,
+            exact_apple_stamp::classify::authored_vector_sites(&keyed),
+        ),
+    ] {
         assert_eq!(sites.len(), 2);
         for (i, node) in plan.nodes.iter().enumerate() {
             let svg =

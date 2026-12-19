@@ -996,11 +996,15 @@ fn vector_descendants(plan: &Plan, mut sites: BTreeSet<u32>) -> BTreeSet<u32> {
     if ordered && !exact_core_plan::mount_parents(plan).any(|p| sites.contains(&p.0)) {
         return sites;
     }
+    let mut index = ComponentCache::default();
+    let mounts = Mounts::new(plan, &mut index);
     (0..plan.nodes.len() as u32)
         .filter(|id| {
-            ancestor_nodes(plan, Some(NodesId(*id)), None)
-                .into_iter()
-                .any(|nid| sites.contains(&nid.0))
+            sites.contains(id)
+                || mounts
+                    .ancestors(&plan.node(NodesId(*id)))
+                    .into_iter()
+                    .any(|nid| sites.contains(&nid.0))
         })
         .collect()
 }
