@@ -27,6 +27,9 @@ const viewport = routed.replace('component App:', 'type Window = { width: number
 const resource = routed.replace('component App:', read + 'component App:')
   .replace('  state limit', '  resource rows = read(0) as shape number[] else empty()\n  state limit')
   .replace('      text delayed', '      text `${rows.length}` testId="rows"\n      text delayed');
+// The route gate keeps the launch separate. Request rendering keeps activation inline in both modes.
+const gated = resource.replace('tab start "/"', 'tab start "/" render=request')
+  .replace('read(0) as shape', 'read(0) when top(nav).name == "start" as shape');
 export const kinds = {plain, routed, split: request, deferred, resource};
 
 export function publications(shapes, referencePublisher) {
@@ -52,7 +55,7 @@ export function publications(shapes, referencePublisher) {
       [kind+"-buttons",source.split("\n").filter(line=>!line.trimStart().startsWith("input ")).join("\n")]));
     const pressAndFocus = source => source.replace('button press=revise testId', 'button press=revise focus=reject testId');
     const listeners = {buttonListeners:pressAndFocus(buttons['routed-buttons']), mixedListeners:pressAndFocus(routed)};
-    for (const [kind, source] of Object.entries(shapes ?? {...kinds, ...buttons, ...listeners, literalMode, feed, members, group, unread, viewport, ordered, retained})) {
+    for (const [kind, source] of Object.entries(shapes ?? {...kinds, ...buttons, ...listeners, gated, literalMode, feed, members, group, unread, viewport, ordered, retained})) {
       const app = join(work, kind);
       mkdirSync(app);
       writeFileSync(join(app, 'app.json'), '{"name":"Early controls","app":{"name":"Early controls","id":"dev.exact.early"}}');

@@ -395,14 +395,16 @@ for (const engine of ['chromium','firefox']) for (const mode of ['development','
 }
 
 const activationSeeds = [
-  ['keep the launch script during adoption','accepted','launchScript.remove();','queueMicrotask(()=>launchScript.remove());','resource'],
+  ['keep the launch script during adoption','accepted','launchScript.remove();','queueMicrotask(()=>launchScript.remove());','gated'],
   ['discard accepted input','accepted',"drain(verdict!=='Accepted');",'drain(true);'],
   ['deliver refused input','refused',"drain(verdict!=='Accepted');",'drain(false);'],
 ];
 for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
   for (const [name,turn,needle,replacement,kind='routed'] of activationSeeds) test([engine,mode,'seed',name].join('/'), async () => {
     const edit = editSource(needle, replacement);
-    const failures = await run(engine,{kind,mode,time:'script',action:'type',turn,history:'none'},edit.apply);
+    const row = {kind,mode,time:'script',action:'type',turn,history:'none'};
+    if (kind === 'gated') expect(await run(engine,row)).toEqual([]);
+    const failures = await run(engine,row,edit.apply);
     expect(edit.hits()).toBe(1);
     const expected = turn === 'refused' ? 0 : 1;
     expect(failures.find(f=>f.name==='edits')).toEqual({name:'edits',seen:1-expected,want:expected});
