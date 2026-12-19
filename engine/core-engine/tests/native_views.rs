@@ -421,6 +421,53 @@ fn check_field_insets(plan: Plan) {
 }
 
 #[test]
+fn field_policy_distinguishes_a_literal_from_a_state_read_with_the_same_value() {
+    use exact_scene::flag;
+    let plan = contract::compile(
+        r#"component App:
+  state draft = "Same"
+  view:
+    column:
+      input value="Same" testId="literal" aria-label="Fixed"
+      input value=draft testId="bound" aria-label="Live"
+      input testId="free" aria-label="Unbound"
+"#,
+    )
+    .unwrap();
+    let mut engine = CoreEngine::new(
+        plan,
+        1,
+        HostInputs {
+            viewport: exact_engine_api::DEFAULT_VIEWPORT,
+            platform: Box::new(FixedMeasure),
+            column: StyleColumn::Web,
+        },
+    )
+    .unwrap();
+    engine.install_field_policy();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    apply_next(&mut engine, &mut scene);
+    let mask = flag::FIELDPOLICY | flag::FIELDLITERAL | flag::FIELDCOMPUTED;
+    for (id, kind) in [
+        ("literal", flag::FIELDLITERAL),
+        ("bound", flag::FIELDCOMPUTED),
+        ("free", 0),
+    ] {
+        let Answered::Node(Some(node)) =
+            engine.sync(Question::Find { test_id: id.into() }).unwrap()
+        else {
+            panic!("missing {id}")
+        };
+        assert_eq!(
+            scene.item(node).unwrap().node.flags & mask,
+            flag::FIELDPOLICY | kind,
+            "{id}"
+        );
+    }
+}
+
+#[test]
 fn completed_field_value_dispatches_change_once_without_repeating_input() {
     use exact_engine_api::ShownInput;
     use exact_scene::{Observation, Observed, Phase};

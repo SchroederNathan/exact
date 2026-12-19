@@ -636,6 +636,16 @@ impl<const SELECT: u32> PublicationState<SELECT> {
         false
     }
 
+    pub(super) fn slot_readonly(
+        &self,
+        reader: &exact_core::scene_delta::ReaderProjection,
+        slot: exact_core::SlotId,
+    ) -> bool {
+        let editable = exact_core_plan::vocab::PropId::Editable as u16;
+        SELECT & exact_core_plan::CARRIED != 0
+            && reader.get(slot).and_then(|r| r.properties.flag(editable)) == Some(false)
+    }
+
     pub(super) fn slot_disabled(
         &self,
         reader: &exact_core::scene_delta::ReaderProjection,

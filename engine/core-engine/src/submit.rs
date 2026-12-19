@@ -120,6 +120,18 @@ pub(super) fn text_record<const SELECT: u32>(
 }
 
 #[cfg(exact_native)]
+fn value_code<'a>(
+    plan: &'a Plan,
+    node: &exact_plan::NodesRow,
+) -> Option<exact_plan::CodeSlice<'a>> {
+    node.bindings
+        .iter()
+        .map(|id| plan.binding(id))
+        .find(|b| b.kind == BindingKind::Prop && b.id == PropId::Value as u16)
+        .map(|b| plan.code_at(b.expr))
+}
+
+#[cfg(exact_native)]
 pub(super) fn native_flags<const SELECT: u32>(
     sites: &publication::Sites<SELECT>,
     core: &exact_core::CoreSession,
@@ -128,8 +140,13 @@ pub(super) fn native_flags<const SELECT: u32>(
     mut flags: u32,
 ) -> (u32, [u32; 3]) {
     let mut preview = [0; 3];
-    if sites.field_policy && flags & flag::EDITABLE != 0 {
-        flags |= field_flags(&sites.plan, site, &row.properties, sites.submit);
+    if site.declaration == exact_core_plan::lists::VIEW {
+        return (flags, preview);
+    }
+    let plan = &sites.plan;
+    let node = plan.node(NodesId(site.declaration));
+    let field = sites.field_policy && flags & flag::EDITABLE != 0;
+    if field {
         if sites.focus_bubbles {
             core.reader().ancestor(row.id, |slot| {
                 if let Some((_, site)) = sites
@@ -148,82 +165,54 @@ pub(super) fn native_flags<const SELECT: u32>(
                 flags & both == both
             });
         }
-    }
-    if site.declaration != exact_core_plan::lists::VIEW {
-        let node = sites.plan.node(NodesId(site.declaration));
-        #[cfg(exact_host_appkit)]
-        if exact_core_plan::suppress_focus_ring::<SELECT>(&sites.plan, &node) {
-            flags |= flag::SUPPRESSFOCUSRING;
+        flags |= flag::FIELDPOLICY;
+        if let Some(code) = value_code(plan, &node) {
+            flags |= if exact_plan::is_literal(plan, &code) {
+                flag::FIELDLITERAL
+            } else {
+                flag::FIELDCOMPUTED
+            };
         }
-        // Emit `FIELDKEY`, `FIELDFOCUS`, and `FIELDBLUR` for any node declaring those handlers
-        // (not only `EDITABLE` fields) so desktop/native hosts can dispatch shortcuts and
-        // focus/blur on buttons, controls, and containers (`LLP 1258.001` D3).
-        for id in node.handlers.iter() {
-            match sites.plan.handler(id).event {
-                EventKind::Press
-                    if site.node_type == NodeType::View as u8
-                        || site.node_type == NodeType::Text as u8 =>
-                {
-                    flags |= flag::PRESSABLE | flag::FOCUSABLE;
-                }
-                EventKind::Hover if sites.hover => flags |= flag::NATIVEHOVER,
-                EventKind::Dragenter => preview[0] = 1,
-                EventKind::Dragover => preview[1] = 1,
-                EventKind::Dragleave => preview[2] = 1,
-                #[cfg(exact_host_appkit)]
-                EventKind::Contextmenu => flags |= flag::NATIVECONTEXTMENU,
-                #[cfg(any(exact_host_appkit, exact_key_routes))]
-                EventKind::Keycapture => flags |= flag::FIELDKEY | flag::KEYCAPTURE,
-                EventKind::Key => flags |= flag::FIELDKEY,
-                EventKind::Focus => flags |= flag::FIELDFOCUS,
-                EventKind::Blur => flags |= flag::FIELDBLUR,
-                _ => {}
+        flags |= match row.properties.flag(PropId::Editable as u16) {
+            None => 0,
+            Some(true) => flag::FIELDEDITABLE,
+            Some(false) => flag::FIELDREADONLY,
+        };
+    }
+    let submit = field && sites.submit && site.node_type == NodeType::TextInput as u8;
+    #[cfg(exact_host_appkit)]
+    if exact_core_plan::suppress_focus_ring::<SELECT>(plan, &node) {
+        flags |= flag::SUPPRESSFOCUSRING;
+    }
+    // Emit `FIELDKEY`, `FIELDFOCUS`, and `FIELDBLUR` for any node declaring those handlers
+    // (not only `EDITABLE` fields) so desktop/native hosts can dispatch shortcuts and
+    // focus/blur on buttons, controls, and containers (`LLP 1258.001` D3).
+    for id in node.handlers.iter() {
+        match plan.handler(id).event {
+            EventKind::Press
+                if site.node_type == NodeType::View as u8
+                    || site.node_type == NodeType::Text as u8 =>
+            {
+                flags |= flag::PRESSABLE | flag::FOCUSABLE;
             }
+            EventKind::Hover if sites.hover => flags |= flag::NATIVEHOVER,
+            EventKind::Dragenter => preview[0] = 1,
+            EventKind::Dragover => preview[1] = 1,
+            EventKind::Dragleave => preview[2] = 1,
+            #[cfg(exact_host_appkit)]
+            EventKind::Contextmenu => flags |= flag::NATIVECONTEXTMENU,
+            #[cfg(any(exact_host_appkit, exact_key_routes))]
+            EventKind::Keycapture => flags |= flag::FIELDKEY | flag::KEYCAPTURE,
+            EventKind::Input if field => flags |= flag::FIELDINPUT,
+            EventKind::Change if field => flags |= flag::FIELDCHANGE,
+            EventKind::Submit if submit => flags |= flag::FIELDSUBMIT,
+            EventKind::Key => flags |= flag::FIELDKEY,
+            EventKind::Focus => flags |= flag::FIELDFOCUS,
+            EventKind::Blur => flags |= flag::FIELDBLUR,
+            _ => {}
         }
     }
     (flags, preview)
-}
-
-#[cfg(exact_native)]
-pub(super) fn field_flags(
-    plan: &Plan,
-    site: exact_core_plan::Site,
-    props: &exact_core::scene_delta::Properties,
-    submit: bool,
-) -> u32 {
-    let node = plan.node(NodesId(site.declaration));
-    let mut flags = flag::FIELDPOLICY;
-    if let Some(b) = node
-        .bindings
-        .iter()
-        .map(|id| plan.binding(id))
-        .find(|b| b.kind == BindingKind::Prop && b.id == PropId::Value as u16)
-    {
-        flags |= if exact_plan::is_literal(plan, &plan.code_at(b.expr)) {
-            flag::FIELDLITERAL
-        } else {
-            flag::FIELDCOMPUTED
-        };
-    }
-    flags |= match props.flag(PropId::Editable as u16) {
-        None => 0,
-        Some(true) => flag::FIELDEDITABLE,
-        Some(false) => flag::FIELDREADONLY,
-    };
-    for id in node.handlers.iter() {
-        flags |= match plan.handler(id).event {
-            EventKind::Focus => flag::FIELDFOCUS,
-            EventKind::Blur => flag::FIELDBLUR,
-            EventKind::Input => flag::FIELDINPUT,
-            EventKind::Change => flag::FIELDCHANGE,
-            EventKind::Key => flag::FIELDKEY,
-            EventKind::Submit if submit && site.node_type == NodeType::TextInput as u8 => {
-                flag::FIELDSUBMIT
-            }
-            _ => 0,
-        }
-    }
-    flags
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32> ShownInputs
