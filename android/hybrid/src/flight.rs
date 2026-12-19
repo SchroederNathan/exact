@@ -50,9 +50,17 @@ impl Session {
         self.flight.seq()
     }
 
-    /// True when a delta is currently in flight or a whole/theme/dialog refresh is queued behind it.
+    /// Include image work awaiting projection as well as live flights and queued refreshes.
     #[inline]
     pub fn has_pending_revision(&self) -> bool {
+        #[cfg(all(
+            exact_android_canvas,
+            exact_canvas_images,
+            any(not(exact_core_product), exact_canvas_image_errors)
+        ))]
+        if self.engine.image_scene_pending() {
+            return true;
+        }
         #[cfg(all(exact_native, exact_dialogs))]
         let dialog_pending =
             self.dialogs.pending_tail_sync || !self.dialogs.deferred_invokers.is_empty();
@@ -138,10 +146,8 @@ impl Session {
             if !dialog_commands.is_empty() {
                 let _ = self.apply_dialog_commands(&dialog_commands);
             }
-            if !self.dialogs.deferred_invokers.is_empty() {
-                let now_ms = self.dialogs.last_now_ms;
-                self.flush_deferred_invokers(now_ms);
-            }
+            // An imperative close only suppresses invokers from its own turn.
+            self.flush_deferred_invokers(self.dialogs.last_now_ms);
         }
         true
     }

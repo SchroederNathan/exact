@@ -1,5 +1,6 @@
 //! Admission of the tables, bindings and nodes selected by a product.
 use super::*;
+use crate::{sites::props, vocab::PropId};
 
 pub(super) fn inspect_selected<const DATA: bool, const SELECT: u32>(
     input: exact_plan::input::PlanView<'_>,
@@ -955,15 +956,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         if has_semantic_tag
             && p.router.is_some()
             && n.parent.is_some_and(|id| {
-                p.node(id).bindings.iter().any(|id| {
-                    let b = p.binding(id);
-                    b.kind == BindingKind::Prop && b.id == vocab::PropId::NavigationKey as u16
-                })
+                props(p, &p.node(id)).any(|b| b.id == PropId::NavigationKey as u16)
             })
-            && n.bindings.iter().any(|id| {
-                let b = p.binding(id);
-                b.kind == BindingKind::Prop
-                    && b.id == vocab::PropId::SemanticTag as u16
+            && props(p, &n).any(|b| {
+                b.id == PropId::SemanticTag as u16
                     && direct(&p.code_at(b.expr), Opcode::Str).is_none()
                     && code::closed_values(p, &b, |v| (v.as_str()? != "header").then_some(()))
                         .is_none()
@@ -989,11 +985,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         arm_nodes += usize::from(n.arm.is_some());
         surface_nodes += usize::from(n.surface.is_some());
         if name == Some("Video") {
-            for b in n.bindings.iter().map(|id| p.binding(id)) {
-                if b.kind != BindingKind::Prop {
-                    continue;
-                }
-                if b.id == vocab::PropId::SemanticTag as u16
+            for b in props(p, &n) {
+                if b.id == PropId::SemanticTag as u16
                     && direct(&p.code_at(b.expr), Opcode::Str)
                         .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
                 {
@@ -1047,24 +1040,16 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         for h in n.handlers.iter().map(|id| p.handler(id)) {
             use exact_plan::EventKind as E;
             match h.event {
-                E::Drop
-                    if !n.bindings.iter().map(|id| p.binding(id)).any(|b| {
-                        b.kind == BindingKind::Prop && b.id == vocab::PropId::DropAccept as u16
-                    }) =>
-                {
+                E::Drop if !props(p, &n).any(|b| b.id == PropId::DropAccept as u16) => {
                     a.count_str("handlers.drop-target", 1, true);
                 }
-                E::Submit
-                    if has_submit
-                        && name != Some("NativeView")
-                        && (name != Some("TextInput")
-                            || n.bindings.iter().map(|id| p.binding(id)).any(|b| {
-                                b.kind == BindingKind::Prop
-                                    && b.id == vocab::PropId::SemanticTag as u16
-                                    && direct(&p.code_at(b.expr), Opcode::Str)
-                                        .is_none_or(|id| p.str(exact_plan::StrId(id)) == "textarea")
-                            })) =>
+                #[cfg(not(exact_core_no_std))]
+                E::Pan
+                    if host == AdmissionHost::AndroidCanvas && presentation::owns_drag(p, &n) =>
                 {
+                    a.count_str("handlers.pan-target", 1, true);
+                }
+                E::Submit if has_submit && !sites::submit_target(p, &n, name) => {
                     a.count_str("handlers.submit-target", 1, true);
                 }
                 E::Error if has_error && name != Some("Image") => {
@@ -1428,10 +1413,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     if a.used.contains_key("prop.navigationDetent") || a.used.contains_key("prop.navigationGrabber")
     {
         for node in p.nodes.iter() {
-            for b in node.bindings.iter().map(|id| p.binding(id)) {
-                if b.kind == BindingKind::Prop {
-                    native_tables::check_sheet(p, &node, &b, apple, &mut a);
-                }
+            for b in props(p, &node) {
+                native_tables::check_sheet(p, &node, &b, apple, &mut a);
             }
         }
     }

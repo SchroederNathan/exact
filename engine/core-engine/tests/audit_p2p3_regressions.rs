@@ -922,7 +922,17 @@ fn dialog_sheet_heights_and_grabber_follow_closed_bindings() {
     ).unwrap();
     let mut inputs = host(VIEWPORT);
     inputs.column = exact_core_plan::StyleColumn::Ios;
-    let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
+    let engine = CoreEngine::new(&plan, 1, inputs);
+    if exact_core_plan::AdmissionHost::CURRENT == exact_core_plan::AdmissionHost::AndroidCanvas {
+        assert_eq!(
+            engine.err().as_deref(),
+            Some(
+                r#"implement missing format-7 constructs: {"prop.navigationDetent": 1, "prop.navigationGrabber": 1}"#
+            )
+        );
+        return;
+    }
+    let mut engine = engine.unwrap();
     engine.open("/").unwrap();
     let mut snap = Snapshot::default();
     for (heights, grabber) in [("medium large", 2), ("240", 1)] {
@@ -1147,6 +1157,12 @@ fn pan_deltas_preserve_the_scroll_axis_and_release_velocity() {
         send(drag, NativeEvent::PanRelease, "678.5,-11"),
         Verdict::Accepted
     );
+    #[cfg(exact_canvas_pans)]
+    {
+        // Android owns a single terminal per contact. Begin another before cancelling.
+        assert_eq!(send(drag, NativeEvent::PanCancel, ""), Verdict::Dropped);
+        assert_eq!(send(drag, pan, "0,0"), Verdict::Accepted);
+    }
     assert_eq!(send(drag, NativeEvent::PanCancel, ""), Verdict::Accepted);
     assert_eq!(
         send(drag, NativeEvent::PanCancel, "0,0"),

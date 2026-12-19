@@ -194,3 +194,32 @@ internal fun SceneNode.applyScrollBounds(saved: SavedScroll?, request: ScrollReq
     scrollY = scrollY.coerceIn(0f, maxScrollY)
     return scrollX != beforeX || scrollY != beforeY
 }
+
+// A whole snapshot rebuilds the pool. Preserve a native child's full path because
+// any ancestor can own the drag when the contact crosses touch slop.
+internal fun SceneState.survivingMounts(removed: IntArray, renewed: IntArray): Map<Int, Pair<Int, Long>>? {
+    val native = if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews) nativeViewIds else null
+    if (native.isNullOrEmpty() && (!HAS_IMAGE_ERRORS || imageNodesByUrl.isEmpty()) &&
+        (!LAYOUT_PANS || motionIds.isEmpty())
+    ) return null
+    val saved = HashMap<Int, Pair<Int, Long>>()
+    if (native != null) for (child in native) {
+        var id = child
+        while (id != 0 && id !in saved) {
+            val node = nodes[id] ?: break
+            saved[id] = node.generation to node.mountedAt
+            id = node.parentId
+        }
+    }
+    if (HAS_IMAGE_ERRORS) for (ids in imageNodesByUrl.values) for (id in ids) {
+        val image = nodes[id] ?: continue
+        if (image.kind == KIND_IMAGE) saved[id] = image.generation to image.mountedAt
+    }
+    if (LAYOUT_PANS) for (id in motionIds) {
+        val node = nodes[id] ?: continue
+        if ((node.motion?.policy ?: 0) and 4 != 0) saved[id] = node.generation to node.mountedAt
+    }
+    for (id in removed) saved.remove(id)
+    for (id in renewed) saved.remove(id)
+    return saved
+}

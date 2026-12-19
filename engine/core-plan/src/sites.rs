@@ -4,7 +4,24 @@
 use crate::vocab::no_std_prelude::*;
 use crate::vocab::{NodeType, PropId};
 use exact_core::layout_seam::LayoutKind;
-use exact_plan::{BindingKind, EventKind, NodesId, Opcode, Plan, StrId};
+use exact_plan::{BindingKind, BindingsRow, EventKind, NodesId, NodesRow, Opcode, Plan, StrId};
+
+pub(super) fn props<'p>(p: &'p Plan, node: &NodesRow) -> impl Iterator<Item = BindingsRow> + 'p {
+    node.bindings
+        .iter()
+        .map(|id| p.binding(id))
+        .filter(|b| b.kind == BindingKind::Prop)
+}
+
+pub(super) fn submit_target(p: &Plan, n: &NodesRow, name: Option<&str>) -> bool {
+    name == Some("NativeView")
+        || (name == Some("TextInput")
+            && !props(p, n).any(|b| {
+                b.id == PropId::SemanticTag as u16
+                    && crate::direct(&p.code_at(b.expr), Opcode::Str)
+                        .is_none_or(|id| p.str(StrId(id)) == "textarea")
+            }))
+}
 
 pub(super) fn literal_clip_rule(
     p: &Plan,
@@ -482,10 +499,7 @@ pub(super) fn editor_sizing(
     match value {
         Some("fixed") => true,
         Some("content") => {
-            node.bindings
-                .iter()
-                .map(|b| plan.binding(b))
-                .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Value as u16)
+            props(plan, node).any(|b| b.id == PropId::Value as u16)
                 && node
                     .handlers
                     .iter()
@@ -496,10 +510,8 @@ pub(super) fn editor_sizing(
 }
 
 pub(super) fn literal_prop(p: &Plan, node: &exact_plan::NodesRow, prop: PropId) -> Option<StrId> {
-    node.bindings
-        .iter()
-        .map(|id| p.binding(id))
-        .filter(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
+    props(p, node)
+        .filter(|b| b.id == prop as u16)
         .last()
         .and_then(|b| crate::direct(&p.code_at(b.expr), Opcode::Str))
         .map(StrId)
@@ -612,10 +624,8 @@ pub(super) fn progress(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind>
         return None;
     }
     let mut determinate = false;
-    for b in n.bindings.iter().map(|id| p.binding(id)) {
-        if b.kind == BindingKind::Prop
-            && (b.id == PropId::Value as u16 || b.id == PropId::Start as u16)
-        {
+    for b in props(p, n) {
+        if b.id == PropId::Value as u16 || b.id == PropId::Start as u16 {
             if may_emit_none(&p.code_at(b.expr)) {
                 return None;
             }

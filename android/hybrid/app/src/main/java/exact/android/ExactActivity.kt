@@ -12,6 +12,8 @@ import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import exact.android.images.ImageStore
+import exact.android.images.dispatchImageErrors
+import exact.android.images.suspendImageErrors
 import exact.android.power.*
 import java.io.FileDescriptor
 import java.io.PrintWriter
@@ -112,6 +114,7 @@ class ExactActivity : WakeActivity() {
     private val themeState = ExactThemeState()
 
     private val flushImagesRunnable = Runnable {
+        if (activityDestroyed) return@Runnable
         readyImageUrls.clear()
         images.drainReadyUrls(readyImageUrls)
         var anyDirty = false
@@ -129,6 +132,11 @@ class ExactActivity : WakeActivity() {
         if (anyDirty) {
             canvasView.invalidate()
             if (::dialogHost.isInitialized) dialogHost.invalidateCanvases()
+        }
+        if (HAS_IMAGE_ERRORS) {
+            images.dispatchImageErrors(
+                scene, owner, { if (activityDestroyed) 0L else sessionHandle }, ::nowMs, ::drainOwnerAndNotifyUi,
+            )
         }
     }
 
@@ -1137,8 +1145,11 @@ class ExactActivity : WakeActivity() {
                             drainOwner(settledFlightSeq = flightSeq)
                         }
                     }
+                    // The owner queue is FIFO. A recovered contact can finish only after the ack.
+                    if (LAYOUT_PANS && whole) scene.finishInterruptedPan()
                     if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.flushPendingNativeViewEvents()
                 } else {
+                    if (HAS_IMAGE_ERRORS) images.suspendImageErrors()
                     owner.post {
                         val cur = sessionHandle
                         if (cur != 0L) {

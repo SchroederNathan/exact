@@ -278,7 +278,7 @@ pub struct CoreEngine<
     url: String,
     queue: VecDeque<QueuedInput>,
     #[cfg(exact_back_fence_active)]
-    back_fences: (u64, Vec<(u64, Option<u64>)>, Verdict),
+    back_fences: (u64, Vec<(u64, Option<u64>)>),
     #[cfg(not(exact_core_no_std))]
     receiver: submit::Receiver,
     reply_epoch: Option<reply_authority::ReplyEpoch>,
@@ -505,7 +505,7 @@ where
             url: String::new(),
             queue: VecDeque::new(),
             #[cfg(exact_back_fence_active)]
-            back_fences: (0, Vec::new(), Verdict::Idle),
+            back_fences: (0, Vec::new()),
             #[cfg(not(exact_core_no_std))]
             receiver: submit::Receiver::new(epoch),
             reply_epoch,
@@ -947,31 +947,15 @@ where
 
     fn post(&mut self, event: Event) -> Verdict {
         self.sync_auth_fence();
-        #[cfg(not(exact_core_no_std))]
-        {
-            let is_shown = matches!(&event, Event::Shown { .. });
+        if let Some(verdict) = self.refuse_posted(&event) {
             #[cfg(exact_native)]
-            let is_shown = is_shown || matches!(&event, Event::Native { .. });
-            if self.receiver.captured && is_shown {
-                return Verdict::WrongSession;
-            }
-        }
-        #[cfg(exact_native)]
-        if self.view.sites.submit {
-            if matches!(&event, Event::Submit { .. }) {
-                return Verdict::WrongSession;
-            }
-            if matches!(&event, Event::Shown{input,..} if matches!(input.as_ref(), Event::Submit{..}))
+            if verdict == Verdict::AppRefused
+                && self.view.sites.submit
+                && matches!(&event, Event::Shown { input, .. } if matches!(input.as_ref(), Event::Submit { .. }))
             {
                 return self.enqueue(event, false, false);
             }
-        }
-        #[cfg(not(exact_core_no_std))]
-        if self.refuses_raw_clock(&event) {
-            return Verdict::AppRefused;
-        }
-        if let Some(refused) = self.refused_at_posting(&event) {
-            return refused;
+            return verdict;
         }
         self.enqueue(event, false, false)
     }
@@ -987,6 +971,10 @@ where
         let Some(mut queued) = self.queue.pop_front() else {
             return Verdict::Idle;
         };
+        #[cfg(exact_dispatch_receipt)]
+        {
+            self.receiver.dispatched = Verdict::Idle;
+        }
         #[cfg(exact_back_fence_active)]
         let back_fence = self.advance_back_fence_on_pop();
         #[cfg(not(exact_core_no_std))]
@@ -1063,16 +1051,16 @@ where
             #[cfg(not(exact_native))]
             let blocked = false;
             if blocked || (ROUTES && want.is_some_and(|w| self.back_top_visit() != Some(w))) {
-                self.back_fences.2 = Verdict::Dropped;
+                self.receiver.dispatched = Verdict::Dropped;
                 self.finish_timed_arrival(false);
                 return Verdict::Dropped;
             }
         }
         let mut writes = Vec::new();
         let verdict = self.dispatch(input, &mut writes);
-        #[cfg(exact_back_fence_active)]
+        #[cfg(exact_dispatch_receipt)]
         {
-            self.back_fences.2 = verdict;
+            self.receiver.dispatched = verdict;
         }
         #[cfg(not(exact_core_no_std))]
         self.finish_timed_arrival(verdict == Verdict::Accepted);

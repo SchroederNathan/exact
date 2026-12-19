@@ -111,26 +111,21 @@ impl DialogHostState {
 
     /// True when `node` is inside a closed/non-top commanded `<dialog>`, or outside the topmost
     /// open modal `<dialog>` while any modal dialog is open.
-    #[cfg(exact_hrefs)]
+    #[cfg(any(
+        exact_hrefs,
+        all(exact_android_canvas, any(exact_canvas_pans, not(exact_core_product)))
+    ))]
     pub(crate) fn blocks_background_node(&self, snapshot: &Snapshot, node: u32) -> bool {
-        let top_open = self.open.last().map(|&(top, _)| top);
-        let mut cur = node;
+        let top = self.open.last().map(|&(id, _)| id);
+        let mut current = Some(node);
         for _ in 0..crate::MAX_SCENE_DEPTH {
-            if self.hidden_roots.contains(&cur) {
-                return top_open != Some(cur);
+            let Some(id) = current else { break };
+            if self.hidden_roots.contains(&id) || top == current {
+                return top != current;
             }
-            if top_open == Some(cur) {
-                return false;
-            }
-            let Some(parent) = snapshot.parent(cur) else {
-                break;
-            };
-            if parent == 0 {
-                break;
-            }
-            cur = parent;
+            current = snapshot.parent(id);
         }
-        top_open.is_some()
+        top.is_some()
     }
 
     pub fn clear_cache(&mut self) {
@@ -172,13 +167,12 @@ impl DialogHostState {
             self.projection_dirty = true;
         }
         for row in &rev.dialogs {
-            let now = Self::is_commanded_dialog(snapshot, row.node);
-            let had = self.hidden_roots.contains(&row.node);
-            if now && !had {
-                self.hidden_roots.insert(row.node);
-                flipped.push(row.node);
-            } else if !now && had {
-                self.hidden_roots.remove(&row.node);
+            let changed = if Self::is_commanded_dialog(snapshot, row.node) {
+                self.hidden_roots.insert(row.node)
+            } else {
+                self.hidden_roots.remove(&row.node)
+            };
+            if changed {
                 flipped.push(row.node);
             }
         }
@@ -487,103 +481,105 @@ fn push_str(buf: &mut Vec<u8>, s: &str) {
 /// Decode an `EXDG` tail block starting at `slice[0..]` (for hostless tests and wire checks).
 pub fn decode_dialog_tail(slice: &[u8]) -> Option<DialogTail> {
     let (tail, consumed) = decode_dialog_tail_prefix(slice)?;
-    if consumed != slice.len() {
-        return None;
-    }
-    Some(tail)
+    (consumed == slice.len()).then_some(tail)
 }
 
 /// Decode a framed `EXDG` dialog tail from the start of `slice`, returning the parsed tail and
 /// the exact byte count consumed so callers can parse trailing blocks after `EXDG`.
 pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
-    let mut off = 0usize;
-    let take_u8 = |off: &mut usize| -> Option<u8> {
-        let v = *slice.get(*off)?;
-        *off += 1;
-        Some(v)
-    };
-    let take_u32 = |off: &mut usize| -> Option<u32> {
-        let end = off.checked_add(4)?;
-        let v = u32::from_le_bytes(slice.get(*off..end)?.try_into().ok()?);
-        *off = end;
-        Some(v)
-    };
-    let take_str = |off: &mut usize| -> Option<String> {
-        let len = take_u32(off)? as usize;
-        let end = off.checked_add(len)?;
-        let s = std::str::from_utf8(slice.get(*off..end)?).ok()?.to_owned();
-        *off = end;
-        Some(s)
-    };
-    if take_u32(&mut off)? != DIALOG_TAIL_MAGIC {
-        return None;
-    }
-    let count = take_u32(&mut off)? as usize;
-    if count > slice.len().saturating_sub(off) / 12 {
-        return None;
-    }
-    let mut dialogs = Vec::with_capacity(count.min(256));
-    for _ in 0..count {
-        let node = take_u32(&mut off)?;
-        let generation = take_u32(&mut off)?;
-        let kind = take_u8(&mut off)?;
-        let commanded = take_u8(&mut off)? != 0;
-        let closedby = take_u8(&mut off)?;
-        let open = take_u8(&mut off)? != 0;
-        let title = take_str(&mut off)?;
-        let message = take_str(&mut off)?;
-        let act_count = take_u32(&mut off)? as usize;
-        if act_count > slice.len().saturating_sub(off) / 10 {
-            return None;
-        }
-        let mut actions = Vec::with_capacity(act_count.min(64));
-        for _ in 0..act_count {
-            let act_node = take_u32(&mut off)?;
-            let act_gen = take_u32(&mut off)?;
-            let style = take_u8(&mut off)?;
-            let enabled = take_u8(&mut off)? != 0;
-            let act_title = take_str(&mut off)?;
-            let act_test_id = take_str(&mut off)?;
-            actions.push(DialogTailAction {
-                node: act_node,
-                generation: act_gen,
-                style,
-                enabled,
-                title: act_title,
-                test_id: act_test_id,
-            });
-        }
-        dialogs.push(DialogTailRow {
-            node,
-            generation,
-            kind,
-            commanded,
-            closedby,
-            open,
-            title,
-            message,
-            actions,
-        });
-    }
-    let open_count = take_u32(&mut off)? as usize;
-    if open_count > slice.len().saturating_sub(off) / 4 {
-        return None;
-    }
-    let mut open_stack = Vec::with_capacity(open_count.min(64));
-    for _ in 0..open_count {
-        open_stack.push(take_u32(&mut off)?);
-    }
+    let mut r = crate::wire::Reader::block(slice, DIALOG_TAIL_MAGIC)?;
+    let dialogs = r.rows(24, |r| {
+        Some(DialogTailRow {
+            node: r.word()?,
+            generation: r.word()?,
+            kind: r.byte()?,
+            commanded: r.byte()? != 0,
+            closedby: r.byte()?,
+            open: r.byte()? != 0,
+            title: r.text()?,
+            message: r.text()?,
+            actions: r.rows(18, |r| {
+                Some(DialogTailAction {
+                    node: r.word()?,
+                    generation: r.word()?,
+                    style: r.byte()?,
+                    enabled: r.byte()? != 0,
+                    title: r.text()?,
+                    test_id: r.text()?,
+                })
+            })?,
+        })
+    })?;
+    let open_stack = r.rows(4, |r| r.word())?;
     Some((
         DialogTail {
             dialogs,
             open_stack,
         },
-        off,
+        slice.len() - r.remaining(),
     ))
 }
 
 impl crate::Session {
+    #[cfg(all(exact_android_canvas, any(exact_canvas_pans, not(exact_core_product))))]
+    pub(crate) fn invoker_changes_stack(&mut self, now_ms: u64) -> bool {
+        let projected = matches!(
+            self.flight,
+            crate::FlightState::InFlight {
+                theme_only: false,
+                ..
+            }
+        );
+        let mut shows = Vec::new();
+        let mut index = 0;
+        while let Some(p) = self.dialogs.deferred_invokers.get(index).copied() {
+            let d = &self.dialogs;
+            let id = p.target;
+            match (p.command, d.is_open(id)) {
+                (2 | 5 | 6, true) => return true,
+                (3, true) => {
+                    if projected && !self.engine.begin_pan_request(true) {
+                        return true;
+                    }
+                    self.engine.set_pan_shows(&shows);
+                    let closed = self.request_close(id, None, false, projected, now_ms);
+                    // A waiting or accepted request can consume the sample without
+                    // dispatching a pan. Its show candidates belong to this request.
+                    self.engine.set_pan_shows(&[]);
+                    if !projected && self.engine.take_waiting_request() {
+                        return true;
+                    }
+                    // Earlier commands were inert before this request. Replaying a redundant
+                    // show after an allowed close would reopen the sheet.
+                    self.dialogs.deferred_invokers.drain(..=index);
+                    index = 0;
+                    shows.clear();
+                    if closed {
+                        return true;
+                    }
+                    continue;
+                }
+                (1 | 4 | 6, _) if !d.closed_in_pending_turn.contains(&id) => {
+                    let mounted = self.snapshot.item(id).map(|i| (id, i.node.generation));
+                    if mounted.is_some_and(|m| !d.open.contains(&m)) {
+                        if !projected {
+                            shows.push(id);
+                        } else if self.engine.dialog_can_open(id, true) {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+        self.engine.set_pan_shows(&shows);
+        false
+    }
+
     pub(crate) fn sync_presented_dialogs_to_engine(&mut self) {
+        #[cfg(all(exact_android_canvas, any(exact_canvas_pans, not(exact_core_product))))]
+        self.engine.interrupt_dialog_pan();
         if self.dialogs.dialog_commands_enabled {
             let ids = self.dialogs.open_ids();
             exact_engine_api::DialogCommands::set_presented_dialogs(&mut self.engine, &ids);
@@ -646,39 +642,24 @@ impl crate::Session {
         let closed_by_handler = std::mem::take(&mut self.dialogs.closed_in_pending_turn);
         let mut any_changed = false;
         for item in deferred {
-            match item.command {
+            let command = match item.command {
+                6 if self.dialogs.is_open(item.target) => 5,
+                6 => 4,
+                other => other,
+            };
+            any_changed |= match command {
                 1 | 4 => {
-                    if !closed_by_handler.contains(&item.target)
-                        && self.dialogs.open_dialog(&self.snapshot, item.target)
-                    {
+                    let opened = !closed_by_handler.contains(&item.target)
+                        && self.dialogs.open_dialog(&self.snapshot, item.target);
+                    if opened {
                         self.sync_presented_dialogs_to_engine();
-                        any_changed = true;
                     }
+                    opened
                 }
-                2 | 5 => {
-                    if self.close_dialog_and_notify(item.target, now_ms) {
-                        any_changed = true;
-                    }
-                }
-                3 => {
-                    if self.request_close_dialog(item.target, None, false, now_ms) {
-                        any_changed = true;
-                    }
-                }
-                6 => {
-                    if self.dialogs.is_open(item.target) {
-                        if self.close_dialog_and_notify(item.target, now_ms) {
-                            any_changed = true;
-                        }
-                    } else if !closed_by_handler.contains(&item.target)
-                        && self.dialogs.open_dialog(&self.snapshot, item.target)
-                    {
-                        self.sync_presented_dialogs_to_engine();
-                        any_changed = true;
-                    }
-                }
-                _ => {}
-            }
+                2 | 5 => self.close_dialog_and_notify(item.target, now_ms),
+                3 => self.request_close_dialog(item.target, None, false, now_ms),
+                _ => false,
+            };
         }
         if any_changed {
             self.dialogs.pending_tail_sync = true;
@@ -722,24 +703,13 @@ impl crate::Session {
             request,
             value: String::new(),
         };
-        let identity = self.shown_identity;
-        if exact_engine_api::ShownInputs::post_shown(
-            &mut self.engine,
-            identity,
-            target.revision,
-            target.generation,
-            exact_engine_api::ShownInput::from(ev),
-        ) != exact_engine_api::Verdict::Queued
-        {
+        if !self.queue_displayed(target.revision, target.generation, ev) {
             return false;
         }
         if fence_pending_dialog {
             self.engine.fence_last_queued_for_dialog();
         }
-        let _ = self.drain_engine();
-        let accepted = self.engine.last_dispatch_verdict() == exact_engine_api::Verdict::Accepted;
-        self.pump_loader(now_ms);
-        accepted
+        self.finish_callback(now_ms)
     }
 
     pub(crate) fn try_press_dialog(
@@ -812,23 +782,44 @@ impl crate::Session {
         fence_pending_dialog: bool,
         now_ms: u64,
     ) -> bool {
-        let Some(&(id, gen)) = self.dialogs.open.iter().find(|&&(id, _)| id == dialog_node) else {
+        self.request_close(
+            dialog_node,
+            expected_gen,
+            fence_pending_dialog,
+            true,
+            now_ms,
+        )
+    }
+
+    fn request_close(
+        &mut self,
+        id: u32,
+        expected_gen: Option<u32>,
+        fence_pending_dialog: bool,
+        projected: bool,
+        now_ms: u64,
+    ) -> bool {
+        let Some(&(_, gen)) = self.dialogs.open.iter().find(|&&(node, _)| node == id) else {
             return false;
         };
-        if let Some(want) = expected_gen {
-            if want != gen {
-                return false;
-            }
+        if expected_gen.is_some_and(|want| want != gen) {
+            return false;
         }
-        let Some((row, _)) = self.snapshot.row::<Dialog>(id) else {
-            return false;
-        };
-        if row.closedby == 0 {
+        if projected
+            && !self
+                .snapshot
+                .row::<Dialog>(id)
+                .is_some_and(|(row, _)| row.closedby != 0)
+        {
             self.dialogs.pending_tail_sync = true;
             return false;
         }
         self.dialogs.next_request += 1;
         let req_id = self.dialogs.next_request;
+        #[cfg(all(exact_android_canvas, any(exact_canvas_pans, not(exact_core_product))))]
+        if !projected {
+            self.engine.check_live_request(req_id);
+        }
         let rev = self.snapshot.header.revision;
         let _ = self.post_native_dialog_event(
             exact_scene::Target::new(rev, id, gen),

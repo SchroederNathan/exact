@@ -3,12 +3,27 @@ use std::{env, fs, path::PathBuf};
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_mac_markdown)");
     println!("cargo:rustc-check-cfg=cfg(exact_sdui)");
-    println!("cargo:rustc-check-cfg=cfg(exact_back_fence_active)");
-    let no_std = env::var_os("CARGO_CFG_EXACT_CORE_NO_STD").is_some();
-    let explicit = env::var_os("CARGO_CFG_EXACT_BACK_FENCE").is_some()
-        || env::var_os("CARGO_CFG_EXACT_DIALOGS").is_some();
-    if !no_std && explicit {
-        println!("cargo:rustc-cfg=exact_back_fence_active");
+    println!("cargo:rustc-check-cfg=cfg(exact_dialogs)");
+    let has = |name: &str| env::var_os(format!("CARGO_CFG_EXACT_{name}")).is_some();
+    let std = !has("CORE_NO_STD");
+    let android = has("ANDROID_CANVAS");
+    let dynamic = !has("CORE_PRODUCT");
+    let images = android && has("CANVAS_IMAGES");
+    let errors = images && (dynamic || has("CANVAS_IMAGE_ERRORS"));
+    let back = has("BACK_FENCE") || has("DIALOGS");
+    for (flag, enabled) in [
+        ("exact_canvas_pans", android && dynamic),
+        ("exact_canvas_image_errors", images && dynamic),
+        ("exact_back_fence_active", std && back),
+        (
+            "exact_dispatch_receipt",
+            std && (back || errors || android && (dynamic || has("CANVAS_PANS"))),
+        ),
+    ] {
+        println!("cargo:rustc-check-cfg=cfg({flag})");
+        if enabled {
+            println!("cargo:rustc-cfg={flag}");
+        }
     }
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     fs::write(output.join("sides_visit.rs"), sides_visit()).unwrap();

@@ -61,6 +61,38 @@ where
         session.list_placement(id)
     }
 
+    /// Read the retained host offset after a refused scroll without sending another input.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn probe_window_position(&self, node: u32) -> Option<ScrollPosition> {
+        let session = self.session.as_ref()?;
+        let id = self.view.numbers.resolve(&session.reader(), node)?;
+        let (offset, maximum) = session.observed_window_position(id)?;
+        Some(ScrollPosition { offset, maximum })
+    }
+
+    /// Safe scroll-offset interval over which active drag/deceleration frames
+    /// need not wake the engine.
+    pub fn scroll_quiet_interval(&self, node: u32) -> Option<(f64, f64)> {
+        let session = self.session.as_ref()?;
+        let id = self.view.numbers.resolve(&session.reader(), node)?;
+        if !matches!(
+            self.view.sites.site(session.core(), id),
+            Some((Kind::Scroll, _))
+        ) {
+            return None;
+        }
+        if session.handler(id, exact_plan::EventKind::Scroll).is_some() {
+            return None;
+        }
+        if const { SELECT & exact_core_plan::WINDOWS != 0 } {
+            if session.window_position(id).is_some() {
+                return session.window_quiet_interval(id);
+            }
+        }
+        Some((f64::NEG_INFINITY, f64::INFINITY))
+    }
+
     /// Mark whether subsequent scroll reports come from active user interaction.
     pub fn set_scroll_interactive(&mut self, _active: bool) {
         #[cfg(exact_native)]

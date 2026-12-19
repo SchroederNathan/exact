@@ -582,6 +582,9 @@ component App:
         }
         let mut expected = positive.clone();
         let apple = matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit);
+        if apple || host == AdmissionHost::AndroidCanvas {
+            expected.extend(pan.map(String::from));
+        }
         if !apple {
             assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
             for key in ["style.background_image", "style.field_sizing"] {
@@ -589,7 +592,6 @@ component App:
                 assert!(lookup(key).is_none(), "{key}");
             }
         } else {
-            expected.extend(pan.map(String::from));
             assert!(matches!(lookup("style.transition"), Some(Lower::Paint(_))));
             assert!(matches!(
                 lookup("style.field_sizing"),
@@ -679,6 +681,8 @@ fn image_errors_require_a_provider_and_an_image_target() {
         (AdmissionHost::AppKit, DYNAMIC),
         (AdmissionHost::Gtk, DYNAMIC),
         (AdmissionHost::Portable, driver),
+        (AdmissionHost::AndroidCanvas, DYNAMIC),
+        (AdmissionHost::AndroidCanvas, driver),
     ] {
         let inspect = |plan: &Plan| links.admit_on(host, plan, |_, _| {}).unwrap();
         let accepted = inspect(&image);
@@ -693,8 +697,6 @@ fn image_errors_require_a_provider_and_an_image_target() {
     for (host, links) in [
         (AdmissionHost::Portable, DYNAMIC),
         (AdmissionHost::Portable, images),
-        (AdmissionHost::AndroidCanvas, DYNAMIC),
-        (AdmissionHost::AndroidCanvas, driver),
     ] {
         let refused = links.admit_on(host, &image, |_, _| {}).unwrap();
         assert_eq!(refused.missing.get("handlers.event.error"), Some(&1));

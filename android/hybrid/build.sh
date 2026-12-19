@@ -329,10 +329,10 @@ echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profil
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
     --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-transforms --has-scroll-snap --has-layout-motion "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-link-role --has-vectors --has-fonts \
-    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings \
+    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings --has-pan --has-image-errors \
     "$stage/assets/app.plan" > "$stage/plan-flags"
 read -r has_images has_clock has_wall_clock has_ibc has_video has_transforms has_scroll_snap has_layout_motion has_clipboard has_hrefs has_link_role has_vectors has_fonts \
-    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_root_settings < "$stage/plan-flags"
+    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_root_settings has_pan has_image_errors < "$stage/plan-flags"
 if [ "$material_sp" != 0 ]; then
     has_font_typography=1
     cp "$root/android/hybrid/app/src/material/WindowFont.kt" "$stage/WindowFont.kt"
@@ -596,6 +596,16 @@ if [ "$use_core" = 1 ] && {
 }; then
     links="$stage/core-links.rs"
     rustflags="--cfg exact_core_product $rustflags"
+    if [ "$has_pan" = 1 ]; then
+        rustflags="--cfg exact_canvas_pans $rustflags"
+    fi
+    if [ "$has_image_errors" = 1 ]; then
+        rustflags="--cfg exact_canvas_image_errors $rustflags"
+    fi
+else
+    # Dynamic hosts accept new pan listeners and, when images are linked, image listeners.
+    has_pan=1
+    has_image_errors=$has_images
 fi
 sysroot=""
 if [ "$profile" = web ] && [ "$installed" = 0 ]; then sysroot=$(rustc --print sysroot 2>/dev/null || true); fi
@@ -721,6 +731,12 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     fi
     if [ "$base" = ExactPickerHostStub.kt ] && [ "$has_date_picker" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/pickers/ExactPickerHost.kt"
+    fi
+    if [ "$base" = ImageErrorsStub.kt ] && [ "$has_image_errors" = 1 ]; then
+        continue
+    fi
+    if [ "$base" = LayoutPanStub.kt ] && [ "$has_pan" = 1 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/pan/LayoutPan.kt"
     fi
     if [ "$base" = SettingsStub.kt ] && [ "$has_root_settings" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/settings/Settings.kt"
@@ -860,6 +876,9 @@ fi
 if [ "$has_images" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/symbols/ExactSymbolRenderer.kt"
     for imf in "$root"/android/hybrid/app/src/main/java/exact/android/images/*.kt; do
+        case "$imf" in
+            */ImageErrors.kt|*/ImageErrorHost.kt) [ "$has_image_errors" = 1 ] || continue ;;
+        esac
         set -- "$@" "$imf"
     done
 fi
@@ -1035,6 +1054,12 @@ compile_host() {
             rm "$stage/classes/exact/android/ExactProtocolKt.class"
         fi
     fi
+    # Kotlin eliminates calls in unselected constant branches. D8 retains their unused facades.
+    if [ "$has_image_errors" = 0 ]; then
+        rm -f "$stage/classes/exact/android/images/ImageErrorsStubKt.class" \
+            "$stage/classes/exact/android/images/ImageErrors.class"
+    fi
+    rm -f "$stage/classes/exact/android/LayoutPanStubKt.class"
     # Inline stubs and activity type aliases leave no class references in the host.
     rm -f "$stage/classes/exact/android/SettingsStubKt.class" "$stage/classes/exact/android/ScrollSnapStubKt.class" \
         "$stage/classes/exact/android/LinkRoleStubKt.class"

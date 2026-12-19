@@ -455,7 +455,9 @@ impl Links {
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
         let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
-        let image_errors = uikit
+        let android = host == AdmissionHost::AndroidCanvas;
+        let image_errors = android
+            || uikit
             || appkit
             || host == AdmissionHost::Gtk
             || (host == AdmissionHost::Portable && self.property_mask & IMAGE_ERRORS != 0);
@@ -491,7 +493,7 @@ impl Links {
                         && self.property_mask & CLIPBOARD_WRITER != 0)
                         .then_some(Lower::Metadata)
                 })
-                .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
+                .or_else(|| ((uikit || appkit || android) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
                 .or_else(|| metadata(host == AdmissionHost::Gtk && key.strip_prefix("command.").and_then(text_method).is_some()))
                 .or_else(|| (SELECT & CARRIED != 0).then(|| support::screen(host, key, self.property_mask)).flatten())
                 .or_else(|| metadata(uikit && key == "handlers.event.scrolldragstart"))

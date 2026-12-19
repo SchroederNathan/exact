@@ -3,6 +3,7 @@ package exact.android
 import android.content.Context
 import android.graphics.Rect
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityNodeInfo
@@ -38,6 +39,98 @@ internal class NativeViewport(val container: ExactNativeContainer) : FrameLayout
         params.width = width
         params.height = height
         layoutParams = params
+    }
+}
+
+// Keep identities, never references to pooled nodes. A newly eligible ancestor
+// cannot inherit a pointer that went down before it joined the route.
+internal class NativeHandoff(private val scene: SceneState, private val canvas: ExactCanvasView, private val id: Int) {
+    private class Mount(node: SceneNode) {
+        val id = node.id
+        private val generation = node.generation
+        private val mountedAt = node.mountedAt
+        private val policy = node.motion?.policy ?: 0
+        private val gesture = node.gestureSpec
+        private val kind = node.motion?.kind ?: 0
+        private val depth = node.motion?.depth ?: 0
+        private val reorder = node.isReorderHandle
+        private val reorderDisabled = node.reorderHandleDisabled
+        private val row = node.reorderRowNode
+        private val list = node.reorderListNode
+        private val disabled = node.isDisabled
+        private val pointerNone = node.isPointerNone
+        private val inert = node.inert
+        private val horizontal = node.canScrollX
+        private val vertical = node.canScrollY
+
+        fun matches(node: SceneNode) =
+            node.id == id && node.generation == generation && node.mountedAt == mountedAt &&
+                node.isDisabled == disabled && node.isPointerNone == pointerNone && node.inert == inert &&
+                node.gestureSpec == gesture && (node.motion?.kind ?: 0) == kind && (node.motion?.depth ?: 0) == depth &&
+                node.isReorderHandle == reorder && node.reorderHandleDisabled == reorderDisabled &&
+                node.reorderRowNode == row && node.reorderListNode == list &&
+                (node.motion?.policy ?: 0) == policy && node.canScrollX == horizontal && node.canScrollY == vertical
+    }
+
+    private val canvasOrigin = IntArray(2)
+    private val path = ArrayList<Mount>(4)
+    private var document = 0
+    private var root = 0
+
+    fun cancel() = path.clear()
+
+    fun begin() {
+        canvas.getLocationOnScreen(canvasOrigin)
+        path.clear()
+        document = scene.generation
+        root = canvas.renderRootOverride
+        var next = id
+        while (next != 0 && path.size < MAX_SCENE_DEPTH) {
+            val node = scene.nodes[next] ?: break
+            if (node.isCovered || node.opacity <= 0f) break
+            path.add(Mount(node))
+            if (next == root) return
+            if (node.isDialogRoot) break
+            if (node.parentId == 0) {
+                if (root == 0 && node.id in scene.roots) return
+                break
+            }
+            next = node.parentId
+        }
+        path.clear()
+    }
+
+    fun forward(ev: MotionEvent): Boolean {
+        // Hit-test the original canvas point even if the sheet moved before handoff.
+        if (ev.actionMasked != MotionEvent.ACTION_DOWN) canvas.getLocationOnScreen(canvasOrigin)
+        val mapped = MotionEvent.obtain(ev)
+        return try {
+            mapped.setLocation(ev.rawX - canvasOrigin[0], ev.rawY - canvasOrigin[1])
+            canvas.dispatchNativeViewHandoffTouch(id, mapped)
+        } finally {
+            mapped.recycle()
+        }
+    }
+
+    fun current(): Boolean {
+        if (path.isEmpty() || scene.generation != document || canvas.renderRootOverride != root) return false
+        var next = id
+        for (mount in path) {
+            val node = scene.nodes[next] ?: return false
+            if (!mount.matches(node) || node.isCovered || node.opacity <= 0f) return false
+            if (node.id != root && node.isDialogRoot) return false
+            next = if (node.id == root) 0 else node.parentId
+        }
+        return next == 0 && (root != 0 || path.last().id in scene.roots)
+    }
+
+    fun axes(dx: Float, dy: Float): Int {
+        if (!current()) {
+            path.clear()
+            return 0
+        }
+        if (LAYOUT_PANS && hasLayoutPan(scene, id, root, dx, dy)) return HANDOFF_PAN
+        return scrollableAncestorAxes(scene, id, root)
     }
 }
 

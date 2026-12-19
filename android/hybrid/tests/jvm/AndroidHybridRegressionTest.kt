@@ -51,7 +51,8 @@ object AndroidHybridRegressionTest {
             println("Owner delivery passed")
             return
         }
-        testMeasurementKeepRules(java.io.File(args.single()).readText())
+        require(args.size == 5) { "Expected the R8 rules path and four native event tags" }
+        testMeasurementKeepRules(java.io.File(args[0]).readText())
         testUnboxedFieldDispatch()
         testFieldResults()
         testOwnerGateCommands()
@@ -73,6 +74,9 @@ object AndroidHybridRegressionTest {
         testTruncatedExglTailThrowsWithoutMutatingTier2Host()
         testReparentedGesture()
         testCanvasMotion()
+        val (pan, release, cancel, imageError) = args.drop(1).map(String::toInt)
+        requireHybridEquals(imageError, IMAGE_ERROR, "image error wire ordinal")
+        testLayoutPan(pan, release, cancel)
         testTranslationHitTargets()
         testParagraphRuns()
         testSingleLineStyleChanges()
@@ -86,6 +90,7 @@ object AndroidHybridRegressionTest {
         testShortLineHeightBaselineMetrics()
         testFontStackGenericBeforeBundledDoesNotInvert()
         testImageFlightCancelBeforeHandleInstallAndLateDemandHandshake()
+        ImageErrorsTest.main(emptyArray())
         testWorldHostDistinguishesUnattachedFromClosed()
         testFocusScopeAndCoverDetection()
         testScrollReportAxis()
@@ -694,105 +699,6 @@ object AndroidHybridRegressionTest {
         check(hit(23f, 17f) == 0 && hit(7f) == 2)
     }
 
-    private fun testCanvasMotion() {
-        val scene = SceneState()
-        fun node(id: Int, w: Float, h: Float, parent: Int = 0) = SceneNode(id).apply {
-            generation = 1
-            width = w
-            height = h
-            parentId = parent
-            scene.nodes[id] = this
-        }
-        val clip = node(1, 280f, 140f)
-        val photo = node(2, 230f, 110f, 1)
-        val handle = node(3, 170f, 75f, 2)
-        clip.children = intArrayOf(2)
-        photo.children = intArrayOf(3)
-        fun apply(id: Int, kind: Int = 0, depth: Int = 0, touch: Int = 0, scale: Float = 1f,
-                  bezier: List<Float>? = null) {
-            val buf = ByteBuffer.allocate(160).order(ByteOrder.LITTLE_ENDIAN)
-            buf.putLong(1).putInt(1).put(0.toByte()).put(ByteArray(16))
-            buf.putInt(0x4e544f4d).putInt(1)
-            buf.putInt(id).putInt(kind).putInt(depth).putInt(touch)
-            buf.putFloat(0f).putFloat(0f).putFloat(scale)
-            if (bezier == null) buf.put(ByteArray(28)) else {
-                buf.putInt(1).putInt(6).putFloat(1f).putFloat(0f)
-                for (value in bezier) buf.putFloat(value)
-            }
-            repeat(4) { buf.putInt(0) }
-            scene.applyDelta(buf.array().copyOf(buf.position()))
-        }
-        requireThrows("negative depth") { apply(3, 12, -1) }
-        requireThrows("bad pan") { apply(3, touch = 7) }
-        requireThrows("bad scale") { apply(3, scale = Float.NaN) }
-        apply(3, bezier = listOf(0.25f, -1f, 0.75f, 2f))
-        check(handle.motion?.timing?.curve == 6)
-        requireThrows("cubic x out of range") { apply(3, bezier = listOf(-1f, 0f, 1f, 0f)) }
-        requireThrows("nonfinite cubic y") { apply(3, bezier = listOf(0f, 0f, 1f, Float.NaN)) }
-        apply(3, 24, 1)
-        val route = checkNotNull(scene.motionBinding(handle, 0))
-        check(route.target == photo.id)
-        check(scene.geometry(route) == PhotoSize(280f, 140f, 230f, 110f))
-        photo.generation++
-        check(route != scene.motionBinding(handle, 0))
-        check(scene.motionBinding(handle, photo.id) == null)
-        apply(3, 12, 1)
-        check(handle.hasGesture)
-        apply(3)
-        check(!handle.hasGesture)
-
-        clip.flags = FLAG_SCROLLS
-        photo.flags = FLAG_SCROLLS
-        clip.contentHeight = 240f
-        photo.contentWidth = 330f
-        fun hit() = hitTestScene(scene, clip.id, { null }, 12f, 12f)
-        apply(3, touch = 1)
-        val blocked = hit()
-        check(blocked.scrollChain().isEmpty())
-        apply(3, touch = 2)
-        apply(1, touch = 3)
-        val horizontal = hit()
-        check(horizontal.scrollChain().contentEquals(intArrayOf(2)))
-        check(blocked.scrollChain().isEmpty())
-        apply(3, touch = 3)
-        val vertical = hit()
-        check(vertical.scrollChain().contentEquals(intArrayOf(1)))
-        check(horizontal.scrollChain().contentEquals(intArrayOf(2)))
-        check(vertical.choose(scene, 20f, 60f).nodeId == clip.id)
-        check(vertical.choose(scene, 60f, 20f).nodeId == 0)
-        clip.generation++
-        check(vertical.choose(scene, 20f, 60f).nodeId == 0)
-        handle.inert = true
-        check(hit().scrollChain().contentEquals(intArrayOf(2, 1)))
-
-        // A scaled child can outgrow an unclipped ancestor and still receive input.
-        clip.flags = 0
-        photo.flags = FLAG_PRESSABLE
-        clip.width = photo.width
-        apply(2, scale = 1.25f)
-        val sample = GestureController.TransformState().apply { scale = 1.25f }
-        fun outer() = hitTestScene(scene, clip.id, { if (it == 2) sample else null }, 246f, 10f)
-        check(outer().pressableId == 2)
-        clip.clipEnabled = true
-        check(outer().pressableId == 0)
-
-        clip.clipEnabled = false
-        photo.layoutSample = doubleArrayOf(20.0, 5.0, 40.0, 20.0)
-        fun shownHit(x: Float) = hitTestScene(scene, clip.id, { null }, x, 12f).pressableId
-        check(shownHit(30f) == photo.id && shownHit(90f) == 0)
-        check(photo.x == 0f && photo.width == 230f)
-        val timed = CanvasTiming(4, 1f, 0f, 0f, 0f, 0f, 0f)
-        val updates = ArrayList<CanvasTiming?>()
-        timed.updateLayout(true, false, true, updates::add)
-        timed.updateLayout(false, true, true, updates::add)
-        timed.copy(duration = 0f).updateLayout(false, true, true, updates::add)
-        timed.updateLayout(false, true, false, updates::add)
-        timed.updateLayout(false, false, false, updates::add)
-        check(updates == listOf(timed, null, null))
-        photo.layoutSample = null
-        check(shownHit(90f) == photo.id)
-    }
-
     private fun testReparentedGesture() {
         val scene = SceneState()
         fun publish(parent: Int, generation: Int, declareGesture: Boolean = false): Boolean {
@@ -857,8 +763,6 @@ object AndroidHybridRegressionTest {
         val k1 = ImageCacheKey(url, 64, 64, 0)
         val k2 = ImageCacheKey(url, 256, 256, 0)
 
-        // 1. Flight cancelled while disk lookup was in progress: installing a newly created handle
-        //    must immediately cancel that handle and return false (no leaked uncancelled fetch).
         val flightCancelled = ImageStore.Flight(url)
         flightCancelled.addDemand(k1, HTTP_PRIORITY_NORMAL)
         requireHybridEquals(null, flightCancelled.cancel(), "no handle installed yet on early cancel")
@@ -875,11 +779,10 @@ object AndroidHybridRegressionTest {
         )
         requireHybridEquals(1, handleCancels.get(), "cancelled flight must immediately cancel newly installed handle")
 
-        // 2. Active flight drains K1, accepts K2 arriving during K1 decode, then marks completed
-        //    so any K3 arriving after completion is rejected (forcing caller to spawn a fresh flight).
         val flight = ImageStore.Flight(url)
         requireHybridTrue(flight.addDemand(k1, HTTP_PRIORITY_NORMAL)) { "add k1" }
         val processed = HashSet<ImageCacheKey>()
+        requireHybridTrue(flight.awaiting(k1) && !flight.awaiting(k2)) { "retry must match the requested size" }
         val first = flight.nextUnprocessedOrComplete(processed)
         requireHybridEquals(k1, first, "drains k1 first")
         processed.add(k1)
@@ -890,16 +793,31 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(k2, second, "drains late-arriving k2 before completion")
         processed.add(k2)
 
-        // Now all demands are drained -> flight transitions atomically to completed.
-        requireHybridEquals(null, flight.nextUnprocessedOrComplete(processed), "completes once drained")
+        val errors = exact.android.images.ImageErrors { !flight.awaiting(it) }
+        val firstSpec = exact.android.images.ImageDemandSpec(url, 64, 64, 0, HTTP_PRIORITY_NORMAL, 1, 3, 7)
+        errors.sync(listOf(firstSpec))
         val k3 = ImageCacheKey(url, 512, 512, 0)
-        requireHybridEquals(false, flight.addDemand(k3, HTTP_PRIORITY_HIGH), "completed flight rejects k3 so caller starts new flight")
+        val drained = flight.nextUnprocessedOrComplete(processed) {
+            check(Thread.holdsLock(flight) && flight.completed)
+            errors.failed(flight.demands.keys)
+        }
+        check(drained == null && !flight.awaiting(k1))
+        check(!flight.addDemand(k3, HTTP_PRIORITY_HIGH))
+        check(flight.nextUnprocessedOrComplete(processed) { error("completed twice") } == null)
+        val failed = ArrayList<Int>()
+        errors.dispatch { spec, done ->
+            check(!Thread.holdsLock(flight))
+            failed.add(spec.node)
+            done(false)
+        }
+        check(failed == listOf(firstSpec.node))
 
-        // 3. Local decode failure status 422 must NOT be permanent session-long suppression.
         val backoff422 = ImageStore.nextHttpFailureBackoff(null, 422, nowMs = 1_000L)
         requireHybridEquals(false, backoff422.permanent, "422 decode failure must not permanently suppress retries")
         val backoff404 = ImageStore.nextHttpFailureBackoff(null, 404, nowMs = 1_000L)
         requireHybridEquals(true, backoff404.permanent, "404 remains permanent")
+        requireHybridEquals(true, ImageStore.isHttpRetrySuppressed(backoff422, 5_999), "retry before delay")
+        requireHybridEquals(false, ImageStore.isHttpRetrySuppressed(backoff422, 6_000), "retry after delay")
     }
 
     private fun testWorldHostDistinguishesUnattachedFromClosed() {

@@ -2,6 +2,8 @@ package exact.android
 
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.widget.EdgeEffect
 import android.widget.OverScroller
 import kotlin.math.abs
@@ -24,29 +26,72 @@ internal fun isCanvasTargetLive(
     nodeId: Int,
     generation: Int,
     rootOverride: Int = 0,
+    captured: Boolean = false,
 ): Boolean {
     if (nodeId == 0) return false
     var node = scene.nodes[nodeId] ?: return false
-    if (node.generation != generation || node.inert) return false
+    if (node.generation != generation || (!captured && node.inert)) return false
     val maxSteps = scene.nodes.size
     var steps = 0
     while (steps <= maxSteps) {
         val allowDialogRoot = rootOverride != 0 && node.id == rootOverride
-        if (node.isCovered ||
-            (node.isDialogRoot && !allowDialogRoot) ||
-            node.opacity <= 0f
-        ) {
-            return false
-        }
+        if (node.isDialogRoot && !allowDialogRoot) return false
+        if (!captured && (node.isCovered || node.opacity <= 0f)) return false
         if (allowDialogRoot) return true
         val pid = node.parentId
-        if (pid == 0) return rootOverride == 0
+        if (pid == 0) return rootOverride == 0 && node.id in scene.roots
         if (pid == node.id) return false
-        node = scene.nodes[pid] ?: return rootOverride == 0
+        node = scene.nodes[pid] ?: return false
         steps++
     }
     return false
 }
+
+// Android can split fingers between the canvas (origin 0) and native children.
+// Only the stream whose DOWN was accepted may move or finish the contact.
+internal inline fun routeCanvasTouch(
+    owner: Int,
+    origin: Int,
+    action: Int,
+    setOwner: (Int) -> Unit,
+    dispatch: () -> Boolean,
+): Boolean {
+    if (owner != origin && (owner != -1 || action != MotionEvent.ACTION_DOWN)) return false
+    val handled = dispatch()
+    when (action) {
+        MotionEvent.ACTION_DOWN -> setOwner(if (handled) origin else -1)
+        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> setOwner(-1)
+    }
+    return handled
+}
+
+abstract class CanvasTouchOrigin internal constructor() {
+    private var left = 0f
+    private var top = 0f
+
+    // Use the canvas origin at touch-down even when a resizing sheet moves its window.
+    internal fun rememberTouchOrigin(event: MotionEvent) {
+        left = event.rawX - event.x
+        top = event.rawY - event.y
+    }
+    internal fun reservesDrag(kind: Int, event: MotionEvent, downX: Float, downY: Float) =
+        kind == PHOTO_HANDLE || abs(touchY(event) - downY) >= abs(touchX(event) - downX)
+    internal fun touchX(event: MotionEvent, index: Int = 0) = event.getRawX(index) - left
+    internal fun touchY(event: MotionEvent, index: Int = 0) = event.getRawY(index) - top
+
+    internal fun addTouchSample(tracker: VelocityTracker, event: MotionEvent, x: Float, y: Float) {
+        if (x == event.x && y == event.y) return tracker.addMovement(event)
+        val moved = MotionEvent.obtain(event)
+        try {
+            moved.setLocation(x, y)
+            tracker.addMovement(moved)
+        } finally {
+            moved.recycle()
+        }
+    }
+}
+
+internal fun horizontalDrag(dx: Float, dy: Float) = abs(dx) > abs(dy)
 
 internal fun pickCanvasScrollAxisLock(
     scene: SceneState,
@@ -55,7 +100,7 @@ internal fun pickCanvasScrollAxisLock(
     totalDxPx: Float,
     totalDyPx: Float,
 ): ExactCanvasView.ScrollAxisLock {
-    val preferHorizontal = totalDxPx > totalDyPx
+    val preferHorizontal = horizontalDrag(totalDxPx, totalDyPx)
     if (preferHorizontal) {
         for (id in scrollChain) {
             val n = scene.nodes[id] ?: continue

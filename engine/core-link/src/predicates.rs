@@ -5,7 +5,7 @@ use exact_kernel_style::{
     generated::{NodeType, PropId},
     StyleId,
 };
-use exact_plan::{BindingKind, BindingsRow, NodesRow, Opcode, Plan, Value};
+use exact_plan::{BindingKind, BindingsRow, EventKind, NodesRow, Opcode, Plan, Value};
 
 fn properties<'a>(
     p: &'a Plan,
@@ -24,9 +24,15 @@ fn literal_word<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
 
 /// Whether `p` declares any `Image` node (`LLP 1224.000` D2).
 pub fn plan_uses_images(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| n.node_type == NodeType::Image as u8)
+}
+
+pub fn image_events(p: &Plan) -> impl Iterator<Item = EventKind> + '_ {
     p.nodes
         .iter()
-        .any(|n| n.node_type == exact_kernel_style::generated::NodeType::Image as u8)
+        .filter(|n| n.node_type == NodeType::Image as u8)
+        .flat_map(|n| n.handlers.iter())
+        .map(|h| p.handler(h).event)
 }
 
 /// Whether `p` declares >= 2 `tab` routes and may mount a native root `role="tablist"`
@@ -191,18 +197,18 @@ pub fn plan_uses_open_window(p: &Plan) -> bool {
 
 /// Whether `p` declares any `color-scheme` binding (`Table::ColourScope` scheme override).
 pub fn plan_uses_color_scheme(p: &Plan) -> bool {
-    let color_scheme = exact_kernel_style::StyleId::ColorScheme as u16;
-    p.bindings
-        .iter()
-        .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == color_scheme)
+    declares_style(p, StyleId::ColorScheme)
 }
 
 /// Whether `p` declares any `accent-color` binding (`Table::ColourScope` accent override).
 pub fn plan_uses_accent_color(p: &Plan) -> bool {
-    let accent_color = exact_kernel_style::StyleId::AccentColor as u16;
+    declares_style(p, StyleId::AccentColor)
+}
+
+fn declares_style(p: &Plan, id: StyleId) -> bool {
     p.bindings
         .iter()
-        .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == accent_color)
+        .any(|b| b.kind == BindingKind::Style && b.id == id as u16)
 }
 
 fn each_expanded(p: &Plan, b: &BindingsRow, value: &Value, check: impl Fn(&Value) -> bool) -> bool {
@@ -515,8 +521,9 @@ pub fn plan_uses_video(p: &Plan) -> bool {
 
 /// Whether `p` declares any `NativeView` node (app-owned or package-owned custom view).
 pub fn plan_uses_native_views(p: &Plan) -> bool {
-    let native_view = exact_kernel_style::generated::NodeType::NativeView as u8;
-    p.nodes.iter().any(|n| n.node_type == native_view)
+    p.nodes
+        .iter()
+        .any(|n| n.node_type == NodeType::NativeView as u8)
 }
 
 /// A text node can own inline runs directly or through a dynamic child site.
@@ -527,13 +534,12 @@ pub fn plan_uses_paragraphs(p: &Plan) -> bool {
         .chain(p.regions.iter().filter_map(|region| region.parent))
         .chain(p.component_uses.iter().filter_map(|u| u.parent))
         .chain(p.component_slots.iter().filter_map(|slot| slot.parent))
-        .any(|id| p.node(id).node_type == exact_kernel_style::generated::NodeType::Text as u8)
+        .any(|id| p.node(id).node_type == NodeType::Text as u8)
 }
 
 /// Whether `p` declares any inline `<svg>` vector node (`vectors.bin`).
 pub fn plan_uses_vectors(p: &Plan) -> bool {
-    let svg = exact_kernel_style::generated::NodeType::Svg as u8;
-    p.nodes.iter().any(|n| n.node_type == svg)
+    p.nodes.iter().any(|n| n.node_type == NodeType::Svg as u8)
 }
 
 /// Whether any node can publish a link role, explicitly or from a nonempty href.
@@ -642,9 +648,7 @@ pub fn plan_uses_scroll_edge(p: &Plan) -> bool {
     use exact_kernel_style::generated::{SafeAreaEdges, ScrollEdgeEffect};
     p.bindings.iter().any(|b| {
         let hidden = b.id == StyleId::ScrollEdgeEffectHidden as u16;
-        if b.kind != exact_plan::BindingKind::Style
-            || (!hidden && b.id != StyleId::ScrollEdgeEffect as u16)
-        {
+        if b.kind != BindingKind::Style || (!hidden && b.id != StyleId::ScrollEdgeEffect as u16) {
             return false;
         }
         let active = |word: &str| {

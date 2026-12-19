@@ -93,6 +93,161 @@ impl Drop for TempDir {
     }
 }
 
+fn native_event_tags() -> [u64; 4] {
+    let scene: serde_json::Value =
+        serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();
+    let events = scene["native_events"].as_array().unwrap();
+    ["pan", "pan-release", "pan-cancel", "image-error"].map(|name| {
+        events
+            .iter()
+            .find(|row| row[0] == name)
+            .unwrap_or_else(|| panic!("missing native event {name}"))[1]
+            .as_u64()
+            .unwrap()
+    })
+}
+
+#[test]
+fn preview_and_product_select_their_canvas_listeners() {
+    // Exercise the plan-to-host branch used to build the Android library and its Kotlin facade.
+    let script = include_str!("../build.sh");
+    let start = script.find("links=\"\"\n").unwrap();
+    let end = script[start..].find("sysroot=\"\"\n").unwrap();
+    let select = format!(
+        "{}\nprintf '%s\\n' \"$has_pan\" \"$has_image_errors\" \"$rustflags\"",
+        &script[start..start + end]
+    );
+    for product in [false, true] {
+        for (images, errors) in [(false, false), (true, false), (true, true)] {
+            for pan in [false, true] {
+                let bit = |value: bool| if value { "1" } else { "0" };
+                let out = Command::new("sh")
+                    .args(["-eu", "-c", &select])
+                    .env("stage", ".")
+                    .env("use_core", "1")
+                    .env("profile", if product { "release" } else { "host-dev" })
+                    .env("has_native_views", "1")
+                    .env("has_local_calls", "0")
+                    .env("installed", "1")
+                    .env("export_kit", "")
+                    .env("rustflags", "")
+                    .env("has_images", bit(images))
+                    .env("has_image_errors", bit(errors))
+                    .env("has_pan", bit(pan))
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{:?}", out.stderr);
+                let output = String::from_utf8(out.stdout).unwrap();
+                let mut lines = output.lines();
+                assert_eq!(lines.next(), Some(bit(!product || pan)));
+                assert_eq!(lines.next(), Some(bit(images && (!product || errors))));
+                let flags = lines.next().unwrap();
+                let includes = |cfg| flags.split_ascii_whitespace().any(|flag| flag == cfg);
+                assert_eq!(includes("exact_core_product"), product);
+                assert_eq!(includes("exact_canvas_image_errors"), product && errors);
+                assert_eq!(includes("exact_canvas_pans"), product && pan);
+            }
+        }
+    }
+}
+
+#[test]
+fn android_delivery_matches_the_native_event_table() {
+    let pan = include_str!("../app/src/main/java/exact/android/pan/LayoutPan.kt");
+    let image = include_str!("../app/src/main/java/exact/android/SceneImageDemand.kt");
+    let names = [
+        (pan, "PAN"),
+        (pan, "PAN_RELEASE"),
+        (pan, "PAN_CANCEL"),
+        (image, "IMAGE_ERROR"),
+    ];
+    for ((source, name), tag) in names.into_iter().zip(native_event_tags()) {
+        let constant = format!("const val {name} = {tag}");
+        assert!(
+            source.lines().any(|line| line.ends_with(&constant)),
+            "missing {constant}"
+        );
+    }
+}
+
+fn remove_unused_stubs(classes: &Path, native_views: bool) {
+    let dir = classes.join("exact/android");
+    let deleted: Vec<_> = include_str!("../build.sh")
+        .split('"')
+        .filter_map(|arg| arg.strip_prefix("$stage/classes/exact/android/"))
+        .filter(|file| file.ends_with("StubKt.class") || *file == "images/ImageErrors.class")
+        .filter(|file| dir.join(file).is_file())
+        .collect();
+    assert!(deleted.iter().any(|name| name.starts_with("images/")));
+    assert!(deleted.contains(&"ExactPickerHostStubKt.class"));
+    for file in &deleted {
+        fs::remove_file(dir.join(file)).unwrap();
+    }
+
+    // Class loading is lazy. Inspect instructions and type descriptors, including
+    // the decoder, off-screen paths, and any native or video hosts we selected.
+    let mut hosts = vec![
+        "exact.android.ExactActivity",
+        "exact.android.ExactCanvasView",
+        "exact.android.FieldScrollLayout",
+        "exact.android.FieldScrollLayout$Contact",
+        "exact.android.GestureController",
+        "exact.android.CanvasHitResult",
+        "exact.android.SceneState",
+        "exact.android.SceneImageDemandKt",
+        "exact.android.images.ImageStore",
+        "exact.android.ExactVideoHost",
+    ];
+    if native_views {
+        hosts.extend([
+            "exact.android.NativeHandoff",
+            "exact.android.ExactNativeContainer",
+        ]);
+    }
+    if dir.join("ExactVideoHost$Companion.class").is_file() {
+        hosts.push("exact.android.ExactVideoHost$Companion");
+    }
+    let code = run_checked(
+        Command::new("javap")
+            .args(["-p", "-c", "-s", "-classpath"])
+            .arg(classes)
+            .args(hosts),
+        "javap on the listener-free host",
+    );
+    for file in deleted {
+        let class = file.strip_suffix(".class").unwrap();
+        let name = format!("exact/android/{class}");
+        let class_ref = format!("class {name}");
+        assert!(
+            !code.contains(&format!("{name}."))
+                && !code.contains(&format!("L{name};"))
+                && !code.lines().any(|line| line.ends_with(&class_ref)),
+            "reference to removed {class}"
+        );
+    }
+    if !native_views {
+        assert!(!code.contains("survivingMounts"), "unused mount history");
+    }
+    for helper in [
+        "beginLayoutPan",
+        "startPanVelocity",
+        "rememberPanDown",
+        "discardPans",
+        "continueLayoutPan",
+        "cancelLayoutPan",
+        "interruptPan",
+        "retireChangedPan",
+        "finishInterruptedPan",
+        "refreshLayoutPans",
+        "includePan",
+        "hasLayoutPan",
+        "dispatchImageErrors",
+        "choosePan",
+    ] {
+        assert!(!code.contains(helper), "listener-free host kept {helper}");
+    }
+}
+
 #[test]
 #[ignore = "compiles Android hybrid Kotlin host against android-36/android.jar and runs AndroidHybridRegressionTest on the JVM"]
 fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
@@ -162,13 +317,11 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     let stub_android_classes = stage.0.join("stub-android-classes");
     let full_classes = stage.0.join("full-classes");
     let stub_classes = stage.0.join("stub-classes");
-    let stub_video_classes = stage.0.join("stub-video-classes");
     for d in [
         &shell_classes,
         &stub_android_classes,
         &full_classes,
         &stub_classes,
-        &stub_video_classes,
     ] {
         fs::create_dir_all(d).unwrap();
     }
@@ -222,6 +375,8 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/Wave3AccessibilityTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DatePickerTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/ImageErrorsTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/LayoutPanTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
     let full_cp = format!("{}:{}", android_jar.display(), shell_classes.display());
     run_checked(
@@ -231,6 +386,37 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
             .arg("-d")
             .arg(&full_classes),
         "kotlinc full + AndroidHybridRegressionTest",
+    );
+
+    // Run the compiled controller and canvas with framework, image and JNI stand-ins.
+    let gesture_classes = stage.0.join("gesture-classes");
+    let mut gestures = vec![root.join("android/hybrid/tests/jvm/GestureHandoffTest.java")];
+    collect_files(
+        &root.join("android/hybrid/tests/jvm/nv_stubs"),
+        "java",
+        None,
+        &mut gestures,
+    );
+    gestures.push(root.join("android/hybrid/tests/jvm/stubs/android/graphics/Matrix.java"));
+    gestures.push(root.join("android/hybrid/tests/jvm/stubs/android/widget/OverScroller.java"));
+    gestures.push(
+        root.join("android/hybrid/tests/jvm/gesture_stubs/exact/android/images/ImageStore.java"),
+    );
+    gestures.push(root.join("android/hybrid/tests/jvm/CanvasHandoffTest.java"));
+    let gesture_cp = format!("{}:{}:{full_cp}", full_classes.display(), stdlib.display());
+    run_checked(
+        Command::new("javac")
+            .args(["--release", "17", "-cp", &gesture_cp, "-d"])
+            .arg(&gesture_classes)
+            .args(&gestures),
+        "javac GestureHandoffTest",
+    );
+    run_checked(
+        Command::new("java")
+            .arg("-cp")
+            .arg(format!("{}:{gesture_cp}", gesture_classes.display()))
+            .arg("exact.android.GestureHandoffTest"),
+        "java GestureHandoffTest",
     );
 
     let mut stub_kt = Vec::new();
@@ -263,10 +449,6 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         "kotlinc core stub variant",
     );
 
-    // Compile behavioral plain-app tests against `stub_classes` (`EXACT_NATIVE_VIEWS_ENABLED = false`),
-    // then delete the inline-only stub facade class (mirroring `build.sh`) BEFORE executing on `java`
-    // to prove zero runtime references to `ExactNativeViewHostStubKt` (no `NoClassDefFoundError` on D8)
-    // alongside plain-app occlusion/hit-test/video parity.
     let plain_test_src = stage.0.join("PlainStubParityTest.kt");
     fs::write(
         &plain_test_src,
@@ -277,6 +459,10 @@ import android.view.View
 object PlainStubParityTest {
     @JvmStatic
     fun main(args: Array<String>) {
+        check(!HAS_IMAGE_ERRORS && !LAYOUT_PANS)
+        check(exact.android.images.ImageStore::class.java.superclass == Any::class.java)
+        check(exact.android.images.ImageDemandSpec::class.java.declaredFields.map { it.name }.toSet() ==
+            setOf("url", "widthPx", "heightPx", "fit", "priority"))
         check(!ROOT_SETTINGS)
         check(!EXACT_NATIVE_VIEWS_ENABLED) { "stub build must compile with EXACT_NATIVE_VIEWS_ENABLED=false" }
         check(!EXACT_WALL_CLOCK) { "stub build must compile with EXACT_WALL_CLOCK=false" }
@@ -410,10 +596,12 @@ object PlainStubParityTest {
             .arg(&plain_test_classes),
         "kotlinc PlainStubParityTest against stub_classes",
     );
-    fs::remove_file(stub_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
+    // Run plain-app behavior after stripping the same inline facades as build.sh.
+    remove_unused_stubs(&stub_classes, false);
     let android = stub_classes.join("exact/android");
-    fs::remove_file(android.join("SettingsStubKt.class")).unwrap();
-    fs::remove_file(android.join("ScrollSnapStubKt.class")).unwrap();
+    assert!(!android.join("SettingsStubKt.class").exists());
+    assert!(!android.join("ExactWallClockStubKt.class").exists());
+    assert!(!android.join("ScrollSnapStubKt.class").exists());
     assert!(!android.join("SettingsNative.class").exists());
     for (classes, selected) in [(&full_classes, true), (&stub_classes, false)] {
         for name in ["LinkRole", "LinkRoleKt"] {
@@ -442,16 +630,6 @@ object PlainStubParityTest {
             assert_eq!(present, selected, "{name} in {classes:?}");
         }
     }
-    for facade in [
-        "exact/android/ExactNativeViewHostStubKt.class",
-        "exact/android/ExactWallClockStubKt.class",
-        "exact/android/LinkRoleStubKt.class",
-    ] {
-        let path = stub_classes.join(facade);
-        if path.exists() {
-            fs::remove_file(&path).unwrap();
-        }
-    }
     let plain_run_cp = format!(
         "{}:{}:{}:{}:{}",
         stub_android_classes.display(),
@@ -469,49 +647,79 @@ object PlainStubParityTest {
         "unexpected PlainStubParityTest output: {plain_stdout}"
     );
 
-    // Compile and run VideoCanvasTest against a plain-video stub variant (real ExactVideoHost.kt +
-    // ExactNativeViewHostStub.kt, EXACT_NATIVE_VIEWS_ENABLED = false) with ExactNativeViewHostStubKt.class
-    // deleted to prove plain video apps keep full parity and zero native-view runtime dependencies.
-    let mut stub_video_kt: Vec<PathBuf> = stub_kt
-        .iter()
-        .filter(|p| p.file_name().and_then(|s| s.to_str()) != Some("ExactVideoHostStub.kt"))
-        .cloned()
-        .collect();
-    stub_video_kt
-        .push(root.join("android/hybrid/app/src/main/java/exact/android/video/ExactVideoHost.kt"));
-    stub_video_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
-    stub_video_kt.sort();
+    // Video and bitmap support are selected independently of native views and listeners.
+    let android = root.join("android/hybrid/app/src/main/java/exact/android");
+    for bitmaps in [false, true] {
+        let variant = if bitmaps {
+            "video-bitmaps"
+        } else {
+            "video-only"
+        };
+        let classes = stage.0.join(variant);
+        let mut sources = stub_kt.clone();
+        sources.retain(|p| !p.ends_with("ExactVideoHostStub.kt"));
+        sources.push(android.join("video/ExactVideoHost.kt"));
+        if bitmaps {
+            sources.retain(|p| {
+                !p.ends_with("ImageStoreStub.kt") && !p.ends_with("ExactSymbolStub.kt")
+            });
+            sources.push(android.join("symbols/ExactSymbolRenderer.kt"));
+            sources.push(android.join("images/AppFiles.kt"));
+            sources.push(android.join("images/ImageStore.kt"));
+            sources.push(android.join("images/ImageDiskCache.kt"));
+        }
+        sources.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
+        sources.sort();
+        run_checked(
+            Command::new(&kotlinc)
+                .args(["-jvm-target", "17", "-cp"])
+                .arg(&android_jar)
+                .args(&sources)
+                .arg("-d")
+                .arg(&classes),
+            &format!("kotlinc {variant} + VideoCanvasTest"),
+        );
+        assert!(classes
+            .join("exact/android/ExactVideoHost$Companion.class")
+            .is_file());
+        remove_unused_stubs(&classes, false);
+        let cp = format!(
+            "{}:{}:{}:{}:{}",
+            stub_android_classes.display(),
+            plain_test_classes.display(),
+            classes.display(),
+            android_jar.display(),
+            stdlib.display(),
+        );
+        for (test, expected) in [
+            ("PlainStubParityTest", "PlainStubParityTest passed"),
+            ("VideoCanvasTest", "VideoCanvasTest: all 10 suites passed"),
+        ] {
+            let stdout = run_checked(
+                Command::new("java").args(["-cp", &cp, &format!("exact.android.{test}")]),
+                &format!("java {test} on {variant} without listeners"),
+            );
+            assert!(
+                stdout.contains(expected),
+                "unexpected {variant} {test} output: {stdout}"
+            );
+        }
+    }
+
+    // An embedded view can hand a drag to scrolling even when no layout pan was linked.
+    let native_classes = stage.0.join("native-without-pans");
+    stub_kt.retain(|p| !p.ends_with("ExactNativeViewHostStub.kt"));
+    collect_files(&android.join("nativeviews"), "kt", None, &mut stub_kt);
     run_checked(
         Command::new(&kotlinc)
             .args(["-jvm-target", "17", "-cp"])
             .arg(&android_jar)
-            .args(&stub_video_kt)
+            .args(&stub_kt)
             .arg("-d")
-            .arg(&stub_video_classes),
-        "kotlinc plain-video stub variant + VideoCanvasTest",
+            .arg(&native_classes),
+        "kotlinc native views without pan or image listeners",
     );
-    fs::remove_file(stub_video_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
-    let stub_video_facade =
-        stub_video_classes.join("exact/android/ExactNativeViewHostStubKt.class");
-    if stub_video_facade.exists() {
-        fs::remove_file(&stub_video_facade).unwrap();
-    }
-    let stub_video_run_cp = format!(
-        "{}:{}:{}:{}",
-        stub_android_classes.display(),
-        stub_video_classes.display(),
-        android_jar.display(),
-        stdlib.display(),
-    );
-    let stub_video_stdout = run_checked(
-        Command::new("java").args(["-cp", &stub_video_run_cp, "exact.android.VideoCanvasTest"]),
-        "java VideoCanvasTest (plain-video stub variant with ExactNativeViewHostStubKt.class deleted)",
-    );
-    assert!(
-        stub_video_stdout.contains("VideoCanvasTest: all 10 suites passed"),
-        "unexpected plain-video stub VideoCanvasTest output: {stub_video_stdout}"
-    );
-
+    remove_unused_stubs(&native_classes, true);
     let run_cp = format!(
         "{}:{}:{}:{}:{}",
         stub_android_classes.display(),
@@ -523,7 +731,8 @@ object PlainStubParityTest {
     let stdout = run_checked(
         Command::new("java")
             .args(["-cp", &run_cp, "exact.android.AndroidHybridRegressionTest"])
-            .arg(root.join("android/hybrid/app/proguard-rules.pro")),
+            .arg(root.join("android/hybrid/app/proguard-rules.pro"))
+            .args(native_event_tags().map(|n| n.to_string())),
         "java AndroidHybridRegressionTest",
     );
     assert!(

@@ -709,6 +709,17 @@ const UIKIT_BAR_MENUS: bool = cfg!(all(
     any(not(exact_core_product), exact_bar_menus)
 ));
 
+pub(super) fn dialog_kind(props: &Properties) -> (bool, bool) {
+    let has_popover = props
+        .carried()
+        .is_some_and(|c| c.get(PropId::Popover as u16).is_some());
+    let commanded = props
+        .string(StringProperty::SemanticTag)
+        .is_some_and(|s| s == "dialog")
+        || has_popover;
+    (commanded, has_popover)
+}
+
 impl Dialogs {
     pub fn entry(
         host: &HostRow,
@@ -719,13 +730,7 @@ impl Dialogs {
         let alert = props
             .string(StringProperty::RoleTokens)
             .is_some_and(|s| s.with_str(exact_core_plan::native_tables::is_alertdialog_role));
-        let has_popover = props
-            .carried()
-            .is_some_and(|c| c.get(PropId::Popover as u16).is_some());
-        let commanded = props
-            .string(StringProperty::SemanticTag)
-            .is_some_and(|s| s == "dialog")
-            || has_popover;
+        let (commanded, has_popover) = dialog_kind(props);
         let mut entry = DialogEntry {
             root: None,
             id: None,

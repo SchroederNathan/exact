@@ -78,7 +78,8 @@ object AppFilesTest {
             }
 
             val images = copy.images()
-            val load = { url: String -> call(images, "load", url, 8, { bytes: ByteArray -> bytes[0] }) as Boolean }
+            val decode = { bytes: ByteArray -> bytes[0] }
+            val load = { url: String -> call(images, "load", url, 8, { true }, decode) as Boolean }
             val held = { url: String -> call(images, "get", url) }
             val wanted = { url: String -> call(images, "wanted", url) as Boolean }
             val sync = { urls: Set<String> -> call(images, "sync", urls) }

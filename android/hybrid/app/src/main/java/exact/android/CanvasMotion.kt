@@ -7,13 +7,15 @@ internal const val HEIGHT_HANDLE = 12
 internal const val PHOTO_HANDLE = 24
 
 internal data class CanvasMotion(
-    val kind: Int, val depth: Int, val touch: Int,
+    val kind: Int, val depth: Int, val policy: Int,
     val tx: Float, val ty: Float, val scale: Float,
     val timing: CanvasTiming?,
 ) {
+    // Only the low two bits restrict scrolling. Layout pan listeners occupy bits 2–4.
+    val touch get() = policy and 3
     val hasScale get() = scale != 1f || timing != null
     val hasTransform get() = hasScale || tx != 0f || ty != 0f
-    val empty get() = kind == 0 && touch == 0 && !hasTransform
+    val empty get() = kind == 0 && policy == 0 && !hasTransform
 }
 
 internal data class CanvasTiming(val curve: Int, val duration: Float, val delay: Float,
@@ -48,7 +50,9 @@ internal fun SceneState.readMotion(buf: ByteBuffer) {
         val touch = buf.int
         check((kind == 0 && depth == 0) ||
             ((kind == HEIGHT_HANDLE || kind == PHOTO_HANDLE) && depth in 1..MAX_SCENE_DEPTH))
-        check(touch in 0..3)
+        check(touch in 0..3 || (kind == 0 && touch in 4..31 && touch and 4 != 0)) {
+            "Invalid touch policy $touch for motion kind $kind"
+        }
         val tx = buf.float
         val ty = buf.float
         val scale = buf.float

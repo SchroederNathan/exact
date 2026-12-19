@@ -72,44 +72,48 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
-    pub(super) fn refused_at_posting(&self, event: &Event) -> Option<Verdict> {
+    pub(super) fn refuse_posted(&self, event: &Event) -> Option<Verdict> {
+        #[cfg(not(exact_core_no_std))]
+        if self.receiver.captured {
+            match event {
+                Event::Shown { .. } => return Some(Verdict::WrongSession),
+                #[cfg(exact_native)]
+                Event::Native { .. } => return Some(Verdict::WrongSession),
+                _ => {}
+            }
+        }
+        #[cfg(exact_native)]
+        if self.view.sites.submit && matches!(event, Event::Submit { .. }) {
+            return Some(Verdict::WrongSession);
+        }
+        #[cfg(not(exact_core_no_std))]
+        if self.refuses_raw_clock(event) {
+            return Some(Verdict::AppRefused);
+        }
+        self.refused_at_posting(event)
+    }
+
+    fn refused_at_posting(&self, event: &Event) -> Option<Verdict> {
         match event {
             Event::Field { .. } => Some(Verdict::AppRefused),
             Event::Shown { input, .. } => self.refused_at_posting(input),
             #[cfg(exact_native)]
             Event::Native {
-                kind: exact_scene::NativeEvent::Key,
+                kind,
                 value,
+                request,
                 ..
             } => {
-                if value.len() > MAX_NATIVE_KEY_BYTES {
-                    Some(Verdict::AppRefused)
-                } else if !self.view.key_receiver_installed {
-                    Some(Verdict::WrongSession)
-                } else {
-                    None
+                if *kind == exact_scene::NativeEvent::ReorderDrop
+                    && exact_scene::parse_reorder_drop_payload(value).is_none()
+                {
+                    return Some(Verdict::AppRefused);
                 }
+                self.validate_native_payload(*kind, None, *request, value)
+                    .or_else(|| {
+                        (!self.native_receiver_installed(*kind)).then_some(Verdict::WrongSession)
+                    })
             }
-            #[cfg(exact_native)]
-            Event::Native {
-                kind: exact_scene::NativeEvent::HoverEnter | exact_scene::NativeEvent::HoverLeave,
-                ..
-            } if !self.view.sites.hover => Some(Verdict::WrongSession),
-            #[cfg(exact_native)]
-            Event::Native {
-                kind: exact_scene::NativeEvent::ReorderDrop,
-                value,
-                ..
-            } if exact_scene::parse_reorder_drop_payload(value).is_none() => {
-                Some(Verdict::AppRefused)
-            }
-            #[cfg(exact_native)]
-            Event::Native {
-                kind: exact_scene::NativeEvent::Refresh | exact_scene::NativeEvent::ScrollDragStart,
-                request,
-                value,
-                ..
-            } => self.validate_scroll_action(None, *request, value),
             #[cfg(exact_native)]
             Event::Submit { .. } => Some(Verdict::AppRefused),
             _ => None,
@@ -242,6 +246,66 @@ where
         while self.run() != Verdict::Idle {}
     }
 
+    #[cfg(exact_native)]
+    fn mounted_item<'a>(
+        scene: &'a exact_scene::Snapshot,
+        t: &Target,
+    ) -> Option<&'a exact_scene::Item> {
+        let item = scene.item(t.node)?;
+        let current = (1..=scene.header.revision).contains(&t.revision);
+        (current && item.node.generation == t.generation).then_some(item)
+    }
+
+    /// A release can follow a movement which covered or disabled its own target
+    /// before the canvas received the resulting scene.
+    #[cfg(all(exact_native, exact_canvas_pans))]
+    pub(super) fn finishing_pan(
+        &self,
+        target: Target,
+        kind: exact_scene::NativeEvent,
+    ) -> Option<exact_core::SlotId> {
+        use exact_scene::NativeEvent as E;
+        let (start, slot) = self.receiver.pan?;
+        if !matches!(kind, E::PanCancel | E::PanRelease)
+            || (start.node, start.generation) != (target.node, target.generation)
+            || target.revision < start.revision
+        {
+            return None;
+        }
+        self.displayed(target, |scene, t| Self::mounted_item(scene, t).is_some())
+            .filter(|id| *id == slot)
+    }
+
+    /// Before resolving deferred dialog commands, reject malformed or stale pan input.
+    /// Only the original captured lift can become a cancellation when the stack changes.
+    #[cfg(all(exact_native, exact_canvas_pans, exact_dialogs))]
+    pub fn pan_before_dialog(
+        &self,
+        target: Target,
+        kind: exact_scene::NativeEvent,
+        value: &str,
+    ) -> Option<bool> {
+        use exact_scene::NativeEvent::{Pan, PanRelease};
+        let (event, _) = gesture_commit::parse_core_gesture_commit(kind, value)?;
+        if kind == PanRelease && self.finishing_pan(target, kind).is_some() {
+            return Some(true);
+        }
+        let session = self.session.as_ref()?;
+        let id = self.live_native_slot(target, true)?;
+        if !matches!(kind, Pan | PanRelease)
+            || self.navigable(target, kind) != Some(id)
+            || session
+                .reader()
+                .extended(id)
+                .and_then(|ext| ext.interactive)
+                == Some(false)
+            || (kind == PanRelease && session.handler(id, EventKind::Pan).is_some())
+        {
+            return None;
+        }
+        session.handler(id, event).map(|_| false)
+    }
+
     /// A navigation's target: as a shown input's, but a link need not take input.
     #[cfg(exact_native)]
     pub(super) fn navigable(
@@ -257,14 +321,10 @@ where
             _ => None,
         };
         let id = self.displayed(target, |scene, t| {
-            let Some(item) = scene.item(t.node) else {
+            let Some(item) = Self::mounted_item(scene, t) else {
                 return false;
             };
             let node = &item.node;
-            let current = (1..=scene.header.revision).contains(&t.revision);
-            if !current || node.generation != t.generation {
-                return false;
-            }
             if finish.is_some() {
                 return true;
             }
@@ -667,54 +727,47 @@ where
                 }
                 self.deliver_action(id, event, None, writes)
             }
-            NativeEvent::Contextmenu => {
-                let Some(id) = self.live_native_slot(target, true) else {
-                    return Verdict::Dropped;
-                };
-                if session.handler(id, EventKind::Contextmenu).is_none() {
-                    return Verdict::Accepted;
-                }
-                self.deliver_action(id, EventKind::Contextmenu, None, writes)
-            }
-            NativeEvent::Load
+            NativeEvent::Contextmenu
+            | NativeEvent::Load
             | NativeEvent::ImageError
             | NativeEvent::Message
             | NativeEvent::Submit => {
                 let Some(id) = self.live_native_slot(target, true) else {
                     return Verdict::Dropped;
                 };
-                let event_kind = match kind {
-                    NativeEvent::Load => EventKind::Load,
-                    NativeEvent::ImageError => EventKind::Error,
-                    NativeEvent::Message => EventKind::Message,
-                    NativeEvent::Submit => EventKind::Submit,
-                    _ => unreachable!(),
-                };
-                // Field Return goes through submit_field. A native view
-                // supplies its own Submit. Only images can signal an image error.
                 let site = self.view.sites.site(session.core(), id);
-                if kind == NativeEvent::ImageError
-                    && !site.is_some_and(|(_, n)| {
-                        n.node_type == exact_core_plan::vocab::NodeType::Image as u8
-                    })
-                {
-                    return Verdict::Dropped;
-                }
                 let node = site.map(|(kind, _)| kind);
-                if node == Some(Kind::Field)
-                    || (kind == NativeEvent::Submit && node != Some(Kind::NativeView))
-                {
-                    return Verdict::Dropped;
-                }
-                if session.handler(id, event_kind).is_none() {
+                // Field Return goes through submit_field. A native view supplies its own Submit.
+                let (event, text) = match kind {
+                    NativeEvent::Contextmenu => (EventKind::Contextmenu, None),
+                    _ if node == Some(Kind::Field) => return Verdict::Dropped,
+                    NativeEvent::Submit if node == Some(Kind::NativeView) => {
+                        (EventKind::Submit, None)
+                    }
+                    NativeEvent::Load => (EventKind::Load, None),
+                    NativeEvent::Message => (EventKind::Message, Some(value.as_str())),
+                    NativeEvent::ImageError => {
+                        use exact_core_plan::vocab::NodeType;
+                        if !site.is_some_and(|(_, n)| n.node_type == NodeType::Image as u8) {
+                            return Verdict::Dropped;
+                        }
+                        // Due work may have replaced the bitmap. Android rechecks the
+                        // source, size, fit and mount after publication.
+                        #[cfg(exact_canvas_image_errors)]
+                        if self.image_scene_pending()
+                            || self.view.status.in_flight()
+                            || self.view.status.acknowledged_revision() != target.revision
+                        {
+                            return Verdict::Dropped;
+                        }
+                        (EventKind::Error, Some("error"))
+                    }
+                    _ => return Verdict::Dropped,
+                };
+                if session.handler(id, event).is_none() {
                     return Verdict::Accepted;
                 }
-                let payload = match event_kind {
-                    EventKind::Message => Some(Value::str(value)),
-                    EventKind::Error => Some(Value::str("error")),
-                    _ => None,
-                };
-                self.deliver_action(id, event_kind, payload, writes)
+                self.deliver_action(id, event, text.map(Value::str), writes)
             }
             NativeEvent::IntrinsicSize => self.dispatch_native_size(target, request, value),
             NativeEvent::Refresh | NativeEvent::ScrollDragStart => {
@@ -761,16 +814,68 @@ where
                 else {
                     return Verdict::AppRefused;
                 };
-                let Some(id) = self.live_native_slot(target, true) else {
+                let slot = self.live_native_slot(target, true);
+                #[cfg(exact_canvas_pans)]
+                let slot = slot.filter(|&id| {
+                    use exact_scene::NativeEvent::{Pan, PanCancel, PanRelease};
+                    if !matches!(kind, Pan | PanCancel | PanRelease) {
+                        return true;
+                    }
+                    let reader = session.reader();
+                    // Host checks precede due work. A timer or the last move can open or
+                    // close a surface before the corresponding dialog tail is acknowledged.
+                    #[cfg(all(exact_dialogs, not(exact_core_no_std)))]
+                    if self.dialog_interrupts_pan(target) {
+                        return false;
+                    }
+                    reader.extended(id).and_then(|ext| ext.interactive) != Some(false)
+                        && self.navigable(target, kind) == Some(id)
+                });
+                #[cfg(exact_canvas_pans)]
+                if let Some(id) = self.finishing_pan(target, kind) {
+                    use exact_plan::EventKind::{Pancancel, Panrelease};
+                    self.receiver.pan = None;
+                    let (event, values) = if slot.is_some() && event_kind != Pancancel {
+                        (event_kind, args)
+                    } else if session.handler(id, Pancancel).is_some() {
+                        (Pancancel, Vec::new())
+                    } else {
+                        (Panrelease, vec![Value::Number(0.); 2])
+                    };
+                    return if session.handler(id, event).is_some() {
+                        self.deliver_action_args(id, event, &values, writes)
+                    } else {
+                        Verdict::Accepted
+                    };
+                }
+                let Some(id) = slot else {
                     return Verdict::Dropped;
                 };
+                // A gesture program can commit a release on its own. A layout
+                // listener can only finish a contact whose movement was accepted.
+                #[cfg(exact_canvas_pans)]
+                if kind == NativeEvent::PanCancel
+                    || (kind == NativeEvent::PanRelease
+                        && session.handler(id, exact_plan::EventKind::Pan).is_some())
+                {
+                    return Verdict::Dropped;
+                }
                 if session.handler(id, event_kind).is_none()
                     || (kind == NativeEvent::HeightRelease
                         && !gesture_commit::height_release_allowed(session, id))
                 {
                     return Verdict::Dropped;
                 }
-                self.deliver_action_args(id, event_kind, &args, writes)
+                let result = self.deliver_action_args(id, event_kind, &args, writes);
+                #[cfg(exact_canvas_pans)]
+                if kind == NativeEvent::Pan && result == Verdict::Accepted {
+                    self.receiver.pan = Some((target, id));
+                    #[cfg(all(exact_dialogs, not(exact_core_no_std)))]
+                    {
+                        self.view.dialogs.pan_interrupted = false;
+                    }
+                }
+                result
             }
             NativeEvent::Key => {
                 if !self.view.key_receiver_installed {
@@ -803,8 +908,6 @@ where
                 self.deliver_action(id, EventKind::Hover, Some(Value::Bool(entered)), writes)
             }
             NativeEvent::ReorderDrop => self.dispatch_native_reorder_drop(target, value, writes),
-            #[allow(unreachable_patterns)]
-            _ => Verdict::Dropped,
         }
     }
 
@@ -869,13 +972,19 @@ where
         value: &str,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        let Some(id) = self.live_native_slot(target, kind == exact_scene::NativeEvent::Activate)
-        else {
+        use exact_scene::NativeEvent::{Activate, Close, RequestClose};
+        let activate = kind == Activate;
+        let Some(id) = self.live_native_slot(target, activate) else {
             return Verdict::Dropped;
         };
         let (verdict, allowed) = match kind {
-            exact_scene::NativeEvent::Activate => {
-                let mouse = if cfg!(exact_host_appkit) && !value.is_empty() {
+            Activate | Close => {
+                let event = if activate {
+                    EventKind::Press
+                } else {
+                    EventKind::Close
+                };
+                let mouse = if activate && cfg!(exact_host_appkit) && !value.is_empty() {
                     let Some(record) = gesture_commit::mouse(value) else {
                         return Verdict::AppRefused;
                     };
@@ -883,37 +992,40 @@ where
                 } else {
                     None
                 };
-                let event = exact_plan::EventKind::Press;
-                let has = self
-                    .session
-                    .as_ref()
-                    .expect("displayed document")
-                    .handler(id, event)
-                    .is_some();
-                let verdict = if has {
+                let session = self.session.as_ref().expect("displayed document");
+                let verdict = if session.handler(id, event).is_some() {
                     self.deliver_action(id, event, mouse, writes)
                 } else {
                     Verdict::Accepted
                 };
                 (verdict, false)
             }
-            exact_scene::NativeEvent::Close => {
-                let event = exact_plan::EventKind::Close;
-                let has = self
-                    .session
-                    .as_ref()
-                    .expect("displayed document")
-                    .handler(id, event)
-                    .is_some();
-                let verdict = if has {
-                    self.deliver_action(id, event, None, writes)
-                } else {
-                    Verdict::Accepted
-                };
-                (verdict, false)
-            }
-            exact_scene::NativeEvent::RequestClose => {
+            RequestClose => {
+                #[cfg(all(exact_canvas_pans, exact_dialogs, not(exact_core_no_std)))]
+                if self.view.dialogs.live_request == Some(request) && !self.begin_pan_request(false)
+                {
+                    return Verdict::Dropped;
+                }
                 let session = self.session.as_mut().expect("displayed document");
+                #[cfg(all(exact_canvas_pans, exact_dialogs, not(exact_core_no_std)))]
+                if self.view.dialogs.live_request == Some(request) {
+                    self.view.dialogs.live_request = None;
+                    let reader = session.reader();
+                    let Some(row) = reader.get(id) else {
+                        return Verdict::Dropped;
+                    };
+                    if !native::dialog_kind(&row.properties).0
+                        || self
+                            .links
+                            .native
+                            .and_then(|l| l.dialog)
+                            .is_some_and(|read| {
+                                !read(&row.properties).is_ok_and(|(closes, _, _)| closes != 0)
+                            })
+                    {
+                        return Verdict::Dropped;
+                    }
+                }
                 let event = exact_plan::EventKind::Cancel;
                 let has = session.handler(id, event).is_some();
                 let mut prior_commands = session.drain_commands();
@@ -1247,38 +1359,6 @@ where
         }
         #[cfg(all(exact_native, not(exact_core_no_std)))]
         self.collect_dialog_commands();
-    }
-
-    /// Read the retained host offset after a refused scroll without sending another input.
-    #[cfg(debug_assertions)]
-    #[doc(hidden)]
-    pub fn probe_window_position(&self, node: u32) -> Option<ScrollPosition> {
-        let session = self.session.as_ref()?;
-        let id = self.view.numbers.resolve(&session.reader(), node)?;
-        let (offset, maximum) = session.observed_window_position(id)?;
-        Some(ScrollPosition { offset, maximum })
-    }
-
-    /// Safe scroll-offset interval over which active drag/deceleration frames
-    /// need not wake the engine.
-    pub fn scroll_quiet_interval(&self, node: u32) -> Option<(f64, f64)> {
-        let session = self.session.as_ref()?;
-        let id = self.view.numbers.resolve(&session.reader(), node)?;
-        if !matches!(
-            self.view.sites.site(session.core(), id),
-            Some((Kind::Scroll, _))
-        ) {
-            return None;
-        }
-        if session.handler(id, exact_plan::EventKind::Scroll).is_some() {
-            return None;
-        }
-        if const { SELECT & exact_core_plan::WINDOWS != 0 } {
-            if session.window_position(id).is_some() {
-                return session.window_quiet_interval(id);
-            }
-        }
-        Some((f64::NEG_INFINITY, f64::INFINITY))
     }
 
     /// Live views renewed in place by row rebinding since the previous read.

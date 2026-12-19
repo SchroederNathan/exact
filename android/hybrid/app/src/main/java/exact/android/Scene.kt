@@ -10,6 +10,8 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 
+private const val TRACK_MOUNTS = EXACT_NATIVE_VIEWS_ENABLED || LAYOUT_PANS || HAS_IMAGE_ERRORS
+
 const val KIND_BOX = 0
 const val KIND_TEXT = 1
 const val KIND_PRESSABLE = 2
@@ -289,7 +291,15 @@ class SceneNode(var id: Int) {
     }
 }
 
-class SceneState : ScrollSnapHost() {
+private fun ByteBuffer.readSceneIds(name: String): IntArray {
+    val count = int
+    check(count >= 0 && count <= remaining() / Int.SIZE_BYTES) {
+        "invalid $name count $count (remaining=${remaining()})"
+    }
+    return IntArray(count) { int }
+}
+
+class SceneState : CanvasPanState() {
     internal val layoutMotion = LayoutMotion(this)
     internal val transforms = ExactTransforms()
     var revision: Long = 0L
@@ -381,6 +391,7 @@ class SceneState : ScrollSnapHost() {
 
     /** Clear a partially mutated scene after a decode failure before requesting a whole snapshot (`LLP 1247.000` D2). */
     fun resetOnDecodeFailure() {
+        if (LAYOUT_PANS) interruptPan()
         revision = 0L
         generation = 0
         roots = SceneNode.EMPTY_INTS
@@ -437,6 +448,7 @@ class SceneState : ScrollSnapHost() {
 
     fun applyDelta(bytes: ByteArray) {
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val previousGeneration = generation
         revision = buf.long
         val incomingGeneration = buf.int
         if (generation != incomingGeneration) {
@@ -446,46 +458,31 @@ class SceneState : ScrollSnapHost() {
         generation = incomingGeneration
         val whole = buf.get().toInt() != 0
 
-        val rootCount = buf.int
-        check(rootCount >= 0 && rootCount <= buf.remaining() / 4) {
-            "invalid root count $rootCount (remaining=${buf.remaining()})"
-        }
         val oldRoots = roots
-        roots = IntArray(rootCount) { buf.int }
-
-        val removedCount = buf.int
-        check(removedCount >= 0 && removedCount <= buf.remaining() / 4) {
-            "invalid removed count $removedCount (remaining=${buf.remaining()})"
-        }
-        val removedIds = IntArray(removedCount) { buf.int }
-
-        val renewedCount = buf.int
-        check(renewedCount >= 0 && renewedCount <= buf.remaining() / 4) {
-            "invalid renewed count $renewedCount (remaining=${buf.remaining()})"
-        }
-        val renewedIds = IntArray(renewedCount) { buf.int }
+        roots = buf.readSceneIds("root")
+        val removedIds = buf.readSceneIds("removed")
+        val renewedIds = buf.readSceneIds("renewed")
+        if (LAYOUT_PANS) retireChangedPan(removedIds, renewedIds)
 
         editableChanged = whole
         gesturesChanged = whole
         var scrollableTopologyChanged = whole
-        var parentsChanged = removedCount != 0
-        var nvLayoutTouched = false
-        var nvTopologyTouched = false
-        if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews) {
-            if (whole || removedCount != 0 || !oldRoots.contentEquals(roots)) {
-                nvLayoutTouched = true
-                nvTopologyTouched = true
-            }
-        }
+        var parentsChanged = removedIds.isNotEmpty()
+        var nvTopologyTouched = EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews &&
+            (whole || removedIds.isNotEmpty() || !oldRoots.contentEquals(roots))
+        var nvLayoutTouched = nvTopologyTouched
         val trackAx = trackAccessibilityChanges
         val touchedIds = if (trackAx) (_axTouchedIds ?: HashSet<Int>(16).also { _axTouchedIds = it }) else null
         val stateChanged = if (trackAx) (_axStateChanged ?: HashMap<Int, Int>(8).also { _axStateChanged = it }) else null
         if (trackAx) axDeltaSeq++
         if (touchedIds != null && touchedIds.isNotEmpty()) touchedIds.clear()
         if (stateChanged != null && stateChanged.isNotEmpty()) stateChanged.clear()
-        axTopologyChanged = !trackAx || whole || removedCount != 0 || !oldRoots.contentEquals(roots)
+        axTopologyChanged = !trackAx || whole || removedIds.isNotEmpty() || !oldRoots.contentEquals(roots)
 
         var savedScrolls: HashMap<Int, SavedScroll>? = null
+        val savedMounts = if (TRACK_MOUNTS && whole && generation == previousGeneration) {
+            survivingMounts(removedIds, renewedIds)
+        } else null
         val priorFields = beginFieldMounts(whole)
         if (whole) {
             if (scrollableIds.isNotEmpty()) {
@@ -540,6 +537,7 @@ class SceneState : ScrollSnapHost() {
             scrollRequests?.remove(id)
             val node = nodes[id]
             if (node != null) {
+                node.mountedAt = revision
                 if (node.isScrollable) {
                     if (node.scrollX != 0f || node.scrollY != 0f) {
                         if (trackAx) axTopologyChanged = true
@@ -636,6 +634,10 @@ class SceneState : ScrollSnapHost() {
                 if (node.generation != nextGeneration && id in gestureNodeIds) gesturesChanged = true
                 node.generation = nextGeneration
                 node.kind = buf.get().toInt() and 0xFF
+                if (TRACK_MOUNTS) {
+                    val prior = savedMounts?.get(id)
+                    if (prior?.first == nextGeneration) node.mountedAt = prior.second
+                }
                 node.role = buf.get().toInt() and 0xFF
                 node.flags = buf.int
                 check((node.flags and (FLAG_AX_EXPANDED or FLAG_AX_COLLAPSED)) != (FLAG_AX_EXPANDED or FLAG_AX_COLLAPSED)) {
@@ -999,7 +1001,7 @@ class SceneState : ScrollSnapHost() {
         }
 
         readMotion(buf)
-        if (motionIds.isNotEmpty() && (nodeCount > 0 || removedCount > 0)) gesturesChanged = true
+        if (motionIds.isNotEmpty() && (nodeCount > 0 || removedIds.isNotEmpty())) gesturesChanged = true
         check(buf.remaining() >= 4) { "truncated gesture count" }
         val gestureCount = buf.int
         check(gestureCount >= 0 && gestureCount <= buf.remaining() / 8) {
