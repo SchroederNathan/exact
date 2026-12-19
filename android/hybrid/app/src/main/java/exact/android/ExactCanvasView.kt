@@ -193,6 +193,8 @@ class ExactCanvasView(
         if (activeScrollId != 0 && (downHit?.live(scene, activeScrollId) == false ||
                 scene.isHiddenByCoverOrInert(activeScrollId, renderRootOverride))) {
             reports.discard(activeScrollId)
+            // Stop before clearing the owner. Placement needs the hit that began the drag.
+            stopFling(report = false)
             if (draggingScroll) cancelScroll()
             if (gestures.retireScrollHandoff(activeScrollId)) finishHandoff {}
             activeScrollId = 0
