@@ -51,8 +51,8 @@ object AndroidHybridRegressionTest {
             println("Owner delivery passed")
             return
         }
-        require(args.size == 5) { "Expected the R8 rules path and four native event tags" }
-        testMeasurementKeepRules(java.io.File(args[0]).readText())
+        require(args.size == 5) { "Expected four native event tags and the R8 rules path" }
+        testMeasurementKeepRules(java.io.File(args[4]).readText())
         testUnboxedFieldDispatch()
         testFieldResults()
         testOwnerGateCommands()
@@ -74,7 +74,7 @@ object AndroidHybridRegressionTest {
         testTruncatedExglTailThrowsWithoutMutatingTier2Host()
         testReparentedGesture()
         testCanvasMotion()
-        val (pan, release, cancel, imageError) = args.drop(1).map(String::toInt)
+        val (pan, release, cancel, imageError) = args.take(4).map(String::toInt)
         requireHybridEquals(imageError, IMAGE_ERROR, "image error wire ordinal")
         testLayoutPan(pan, release, cancel)
         testTranslationHitTargets()
@@ -174,27 +174,6 @@ object AndroidHybridRegressionTest {
                 "Boxed field result in $name: $result"
             }
         }
-    }
-
-    private fun testOwnerGateCommands() {
-        val owner = OwnerGate("commands")
-        val seen = mutableListOf<Int>()
-        val closed = CountDownLatch(1)
-        val first = Runnable { seen.add(1) }
-        try {
-            check(owner.post(first))
-            owner.execute { seen.add(2) }
-            check(owner.post { seen.add(3) })
-        } finally {
-            owner.close {
-                seen.add(4)
-                closed.countDown()
-            }
-        }
-        check(!owner.post(first))
-        check(owner.submitSync { 5 } == null)
-        check(closed.await(5, TimeUnit.SECONDS))
-        requireHybridEquals(listOf(1, 2, 3, 4), seen, "owner commands before teardown")
     }
 
     private fun testFieldResults() {
@@ -592,22 +571,6 @@ object AndroidHybridRegressionTest {
         style(0x0f)
         check(!label.singleLine && !label.ellipsize)
         requireHybridEquals("A line\nwith several words", label.layoutText(label.text), "normal wrapping")
-    }
-
-    // JNI looks these methods up by name. R8 sees no caller in a plain app.
-    private fun testMeasurementKeepRules(source: String) {
-        val rules = source.lineSequence().joinToString(" ") { it.substringBefore('#') }
-        fun checkMethod(owner: Class<*>, name: String) {
-            val method = owner.declaredMethods.single { it.name == name }
-            val arguments = method.parameterTypes.joinToString { it.typeName }
-            val signature = "public void $name($arguments);"
-            val members = rules.substringAfter("class ${owner.name} {", "").substringBefore('}')
-            requireHybridTrue(signature.filterNot(Char::isWhitespace) in members.filterNot(Char::isWhitespace)) {
-                "R8 must keep $signature in ${owner.name}"
-            }
-        }
-        checkMethod(TextMeasurer::class.java, "measure")
-        checkMethod(PlanTextMeasurer::class.java, "measureRuns")
     }
 
     private fun testParagraphRuns() {

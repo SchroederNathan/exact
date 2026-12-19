@@ -370,6 +370,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/app/src/main/java/exact/android/ExactProtocolStub.kt"));
     full_kt.push(root.join("modules/packages/clipboard/android/ClipboardText.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/AndroidHybridRegressionTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/OwnerAndMeasurementTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GeometryProjectionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ScrollSnapTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/Wave3AccessibilityTest.kt"));
@@ -731,8 +732,8 @@ object PlainStubParityTest {
     let stdout = run_checked(
         Command::new("java")
             .args(["-cp", &run_cp, "exact.android.AndroidHybridRegressionTest"])
-            .arg(root.join("android/hybrid/app/proguard-rules.pro"))
-            .args(native_event_tags().map(|n| n.to_string())),
+            .args(native_event_tags().map(|n| n.to_string()))
+            .arg(root.join("android/hybrid/app/proguard-rules.pro")),
         "java AndroidHybridRegressionTest",
     );
     assert!(
