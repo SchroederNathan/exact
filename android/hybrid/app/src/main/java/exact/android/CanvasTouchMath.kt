@@ -74,8 +74,10 @@ abstract class CanvasTouchOrigin internal constructor() {
         left = event.rawX - event.x
         top = event.rawY - event.y
     }
-    internal fun touchX(event: MotionEvent) = event.rawX - left
-    internal fun touchY(event: MotionEvent) = event.rawY - top
+    internal fun reservesDrag(kind: Int, event: MotionEvent, downX: Float, downY: Float) =
+        kind == PHOTO_HANDLE || abs(touchY(event) - downY) >= abs(touchX(event) - downX)
+    internal fun touchX(event: MotionEvent, index: Int = 0) = event.getRawX(index) - left
+    internal fun touchY(event: MotionEvent, index: Int = 0) = event.getRawY(index) - top
 
     internal fun addTouchSample(tracker: VelocityTracker, event: MotionEvent, x: Float, y: Float) {
         if (x == event.x && y == event.y) return tracker.addMovement(event)

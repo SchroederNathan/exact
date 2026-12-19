@@ -55,6 +55,8 @@ public final class MotionEvent {
     public float getY() { return y; }
     public float getRawX() { return rawX; }
     public float getRawY() { return rawY; }
+    public float getRawX(int index) { return rawX; }
+    public float getRawY(int index) { return rawY; }
     public void setLocation(float x, float y) {
         this.x = x;
         this.y = y;

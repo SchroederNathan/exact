@@ -29,10 +29,18 @@ internal abstract class CanvasHitState {
     internal var pans: ArrayList<PanTarget>? = null
     val hasPan get() = !pans.isNullOrEmpty()
 
-    fun discardPans() { pans = null }
+    var panDown: MotionEvent? = null
+    fun rememberPanDown(event: MotionEvent) { panDown = MotionEvent.obtain(event) }
+
+    fun discardPans() {
+        panDown?.recycle()
+        panDown = null
+        pans = null
+    }
 
     fun refreshPans(scene: SceneState, root: Int) {
         pans?.removeAll { !it.live(scene, root) }
+        if (!hasPan) discardPans()
     }
 }
 
@@ -197,16 +205,13 @@ internal inline fun GestureController.beginLayoutPan(
     return true
 }
 
-// A field or native child keeps moves below slop. Start every pan with the same
-// down and deciding move so even a single-move flick has a velocity.
-internal fun GestureController.startPanVelocity(
-    tracker: VelocityTracker, event: MotionEvent, downX: Float, downY: Float,
-) {
-    val down = MotionEvent.obtain(event.downTime, event.downTime, MotionEvent.ACTION_DOWN, downX, downY, 0)
+// Restart from the actual down and deciding move. A child keeps the earlier moves below slop.
+internal fun GestureController.startPanVelocity(tracker: VelocityTracker, event: MotionEvent, hit: CanvasHitResult?) {
+    val down = hit?.panDown ?: return
     try {
         tracker.addMovement(down)
     } finally {
-        down.recycle()
+        hit.discardPans()
     }
     addTouchSample(tracker, event, touchX(event), touchY(event))
 }

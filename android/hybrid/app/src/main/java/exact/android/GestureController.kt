@@ -216,12 +216,12 @@ class GestureController(
     ): Boolean {
         val kind = registrations[activeTargetNodeId]?.kind
         if (kind != null && kind != 0) {
-            if (kind == PHOTO_HANDLE || abs(event.y - downY) >= abs(event.x - downX)) return true
-            if (scrolling) cancelPointers(0f, 0f, nowSeconds())
+            if (reservesDrag(kind, event, downX, downY)) return true
+            if (scrolling) cancelPointers(touchX(event), touchY(event), nowSeconds())
         }
         if (!LAYOUT_PANS || gestureRecognized || reorderArmed || handoffMode != HandoffMode.NONE) return false
         return beginLayoutPan(hit, event, downX, downY) {
-            if (activeHitChain.isNotEmpty()) cancelPointers(event.x, event.y, nowSeconds())
+            if (activeHitChain.isNotEmpty()) cancelPointers(touchX(event), touchY(event), nowSeconds())
         }
     }
 
@@ -801,7 +801,7 @@ class GestureController(
                 val idx = event.actionIndex
                 val pid = event.getPointerId(idx)
                 if (!activePointerIds.contains(pid)) activePointerIds.add(pid)
-                val st = stepPointer(pid, PHASE_DOWN, event.getX(idx), event.getY(idx), nowSeconds(), activeHitChain)
+                val st = stepPointer(pid, PHASE_DOWN, touchX(event, idx), touchY(event, idx), nowSeconds(), activeHitChain)
                 if (st == STATE_BEGAN || st == STATE_CHANGED || activePointerIds.size >= 2) {
                     gestureRecognized = true
                 }
@@ -820,7 +820,7 @@ class GestureController(
                 for (i in 0 until event.pointerCount) {
                     val pid = event.getPointerId(i)
                     if (!activePointerIds.contains(pid)) continue
-                    val st = stepPointer(pid, PHASE_MOVE, event.getX(i), event.getY(i), nowS, EMPTY_LONGS)
+                    val st = stepPointer(pid, PHASE_MOVE, touchX(event, i), touchY(event, i), nowS, EMPTY_LONGS)
                     if (st == STATE_BEGAN || st == STATE_CHANGED) {
                         recognizedNow = true
                     }
@@ -840,7 +840,7 @@ class GestureController(
                 val pid = event.getPointerId(idx)
                 activePointerIds.remove(pid)
                 val nowS = nowSeconds()
-                stepPointer(pid, PHASE_UP, event.getX(idx), event.getY(idx), nowS, EMPTY_LONGS)
+                stepPointer(pid, PHASE_UP, touchX(event, idx), touchY(event, idx), nowS, EMPTY_LONGS)
                 drainCommits()
                 sampleAllNow(nowS)
                 ensureAnimating()
@@ -856,14 +856,14 @@ class GestureController(
                 }
                 if (handoffMode == HandoffMode.UNDECIDED) {
                     val pid = event.getPointerId(0)
-                    stepPointer(pid, PHASE_CANCEL, event.x, event.y, nowS, EMPTY_LONGS)
+                    stepPointer(pid, PHASE_CANCEL, touchX(event), touchY(event), nowS, EMPTY_LONGS)
                     resetTouchState()
                     return TouchDecision.PASS_THROUGH
                 }
                 val wasRecognized = gestureRecognized
                 val idx = event.actionIndex
                 val pid = event.getPointerId(idx)
-                stepPointer(pid, PHASE_UP, event.getX(idx), event.getY(idx), nowS, EMPTY_LONGS)
+                stepPointer(pid, PHASE_UP, touchX(event, idx), touchY(event, idx), nowS, EMPTY_LONGS)
                 drainCommits()
                 sampleAllNow(nowS)
                 ensureAnimating()
@@ -876,7 +876,7 @@ class GestureController(
                 val nowS = nowSeconds()
                 if (handoffMode != HandoffMode.SCROLL) {
                     for (pid in activePointerIds) {
-                        stepPointer(pid, PHASE_CANCEL, event.x, event.y, nowS, EMPTY_LONGS)
+                        stepPointer(pid, PHASE_CANCEL, touchX(event), touchY(event), nowS, EMPTY_LONGS)
                     }
                     sampleAllNow(nowS)
                     ensureAnimating()
@@ -984,27 +984,29 @@ class GestureController(
 
     private fun stepHandoffMove(event: MotionEvent, nowS: Double): TouchDecision {
         val scrollNode = scene.nodes[handoffScrollId]
-        val dyPx = event.y - handoffLastY
-        handoffLastY = event.y
-        val totalDyDp = (event.y - handoffDownY) / density
+        val x = touchX(event)
+        val y = touchY(event)
+        val dyPx = y - handoffLastY
+        handoffLastY = y
+        val totalDyDp = (y - handoffDownY) / density
         val pid = if (handoffPointerId >= 0) handoffPointerId else event.getPointerId(0)
 
         when (handoffMode) {
             HandoffMode.UNDECIDED -> {
                 if (abs(totalDyDp) < touchSlopDp * 0.5f) {
-                    stepPointer(pid, PHASE_MOVE, event.x, event.y, nowS, EMPTY_LONGS)
+                    stepPointer(pid, PHASE_MOVE, x, y, nowS, EMPTY_LONGS)
                     return TouchDecision.HANDOFF_SCROLL
                 }
                 if (totalDyDp < 0f) {
                     // Dragging UP while already at Full -> scroll inner list!
-                    stepPointer(pid, PHASE_CANCEL, event.x, event.y, nowS, EMPTY_LONGS)
+                    stepPointer(pid, PHASE_CANCEL, x, y, nowS, EMPTY_LONGS)
                     handoffMode = HandoffMode.SCROLL
                     return TouchDecision.HANDOFF_SCROLL
                 } else {
                     // Dragging DOWN at top of inner list -> pull sheet down!
                     handoffMode = HandoffMode.SHEET
                     gestureRecognized = true
-                    stepPointer(pid, PHASE_MOVE, event.x, event.y, nowS, EMPTY_LONGS)
+                    stepPointer(pid, PHASE_MOVE, x, y, nowS, EMPTY_LONGS)
                     sampleAllNow(nowS)
                     ensureAnimating()
                     return TouchDecision.CLAIMED
@@ -1017,8 +1019,8 @@ class GestureController(
                     // Seamless continuous handoff from top of inner scroll -> pull sheet down!
                     handoffMode = HandoffMode.SHEET
                     gestureRecognized = true
-                    stepPointer(pid, PHASE_DOWN, event.x, event.y, nowS, activeHitChain)
-                    stepPointer(pid, PHASE_MOVE, event.x, event.y + touchSlopDp * density, nowS, EMPTY_LONGS)
+                    stepPointer(pid, PHASE_DOWN, x, y, nowS, activeHitChain)
+                    stepPointer(pid, PHASE_MOVE, x, y + touchSlopDp * density, nowS, EMPTY_LONGS)
                     sampleAllNow(nowS)
                     ensureAnimating()
                     return TouchDecision.CLAIMED
@@ -1027,7 +1029,7 @@ class GestureController(
             }
 
             HandoffMode.SHEET -> {
-                val st = stepPointer(pid, PHASE_MOVE, event.x, event.y, nowS, EMPTY_LONGS)
+                val st = stepPointer(pid, PHASE_MOVE, x, y, nowS, EMPTY_LONGS)
                 if (st == STATE_BEGAN || st == STATE_CHANGED) {
                     gestureRecognized = true
                 }

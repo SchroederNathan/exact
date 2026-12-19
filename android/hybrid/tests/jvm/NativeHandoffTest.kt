@@ -269,12 +269,14 @@ internal object NativeHandoffTest {
         val controller = GestureController()
         canvas.nativeTouch = { origin, event ->
             check(origin == f.child.id && event.rawX == 110f && event.rawY == 620f)
+            check(event.getPointerId(0) == 7 && event.eventTime == 20L)
             if (event.actionMasked == MotionEvent.ACTION_DOWN) controller.rememberTouchOrigin(event)
             check(controller.touchX(event) == 10f && controller.touchY(event) == 20f)
             received.add(event.x to event.y)
         }
         fun forward(action: Int) {
             val event = MotionEvent.obtain(1L, 20L, action, 110f, 620f, 0)
+            event.setPointerIdForTest(7)
             check(f.route.forward(event))
             check(event.x == 110f && event.y == 620f)
             event.recycle()
@@ -434,14 +436,20 @@ internal object NativeHandoffTest {
     }
 
     private fun panVelocityAfterHandoff() {
-        for (direct in listOf(true, false)) {
+        for ((direct, pointer) in listOf(true to 0, false to 0, true to 7, false to 7)) {
+            val started = if (pointer == 0) 7L else 19L
+            val hit = CanvasHitResult()
             val controller = GestureController()
             val tracker = VelocityTracker.obtain()
             fun sample(time: Long, dx: Float, sheetX: Float): MotionEvent {
                 val action = if (time == 0L) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_MOVE
-                val event = MotionEvent.obtain(7L, 7L + time, action, 110f + dx, 220f, 0)
+                val event = MotionEvent.obtain(7L, started + time, action, 110f + dx, 220f, 0)
+                event.setPointerIdForTest(pointer)
                 event.setLocation(10f + dx - sheetX, 20f)
-                if (time == 0L) controller.rememberTouchOrigin(event)
+                if (time == 0L) {
+                    controller.rememberTouchOrigin(event)
+                    hit.rememberPanDown(event)
+                }
                 controller.addTouchSample(tracker, event, controller.touchX(event), controller.touchY(event))
                 return event
             }
@@ -449,18 +457,62 @@ internal object NativeHandoffTest {
             // Until recognition the child keeps these moves. The canvas sees them directly.
             if (direct) sample(10, 1f, -45f).recycle()
             val deciding = sample(25, 40f, -45f)
-            controller.startPanVelocity(tracker, deciding, 10f, 20f)
+            val saved = checkNotNull(hit.panDown)
+            check(!saved.recycled)
+            controller.startPanVelocity(tracker, deciding, hit)
+            check(saved.recycled && hit.panDown == null)
             check(deciding.x == 95f && !deciding.recycled)
             deciding.recycle()
             val flick = listOf(
-                Sample(MotionEvent.ACTION_DOWN, 7, 10f, 20f),
-                Sample(MotionEvent.ACTION_MOVE, 32, 50f, 20f),
+                Sample(MotionEvent.ACTION_DOWN, started, 10f, 20f, pointer),
+                Sample(MotionEvent.ACTION_MOVE, started + 25, 50f, 20f, pointer),
             )
             check(tracker.samples == flick) { tracker.samples }
             sample(38, 53f, 11f).recycle()
-            check(tracker.samples == flick + Sample(MotionEvent.ACTION_MOVE, 45, 63f, 20f)) { tracker.samples }
+            check(tracker.samples == flick + Sample(MotionEvent.ACTION_MOVE, started + 38, 63f, 20f, pointer)) { tracker.samples }
             tracker.recycle()
         }
+        with(Fixture(Context())) {
+            for (retire in listOf(false, true)) {
+                val hit = CanvasHitResult().apply { include(pane) }
+                val down = MotionEvent.obtain(1L, 1L, MotionEvent.ACTION_DOWN, 10f, 20f, 0)
+                hit.rememberPanDown(down)
+                val saved = checkNotNull(hit.panDown)
+                hit.refreshPans(scene, 0)
+                check(!saved.recycled)
+                if (retire) {
+                    pane.generation++
+                    hit.refreshPans(scene, 0)
+                } else {
+                    GestureController().cancelLayoutPan(hit)
+                }
+                check(saved.recycled && hit.panDown == null && !down.recycled)
+                hit.discardPans()
+                down.recycle()
+            }
+        }
+        movingSheetDragIntent()
+    }
+
+    private fun movingSheetDragIntent() {
+        val controller = GestureController()
+        val down = MotionEvent.obtain(1L, 1L, MotionEvent.ACTION_DOWN, 110f, 220f, 0)
+        down.setLocation(10f, 20f)
+        controller.rememberTouchOrigin(down)
+        down.recycle()
+        fun move(dx: Float, dy: Float, shiftX: Float, shiftY: Float, vertical: Boolean) {
+            val event = MotionEvent.obtain(1L, 30L, MotionEvent.ACTION_MOVE, 110f + dx, 220f + dy, 0)
+            event.setLocation(10f + dx - shiftX, 20f + dy - shiftY)
+            check(controller.reservesDrag(HEIGHT_HANDLE, event, 10f, 20f) == vertical) {
+                "A move of ($dx, $dy) changed axis when the sheet moved ($shiftX, $shiftY)"
+            }
+            check(controller.reservesDrag(PHOTO_HANDLE, event, 10f, 20f))
+            check(event.x == 10f + dx - shiftX && event.y == 20f + dy - shiftY)
+            event.recycle()
+        }
+        move(40f, 2f, 0f, -75f, false)
+        move(2f, -40f, 80f, 0f, true)
+        move(-30f, 30f, 20f, 10f, true)
     }
 
     private fun stationaryReleaseAfterRelocation() {
