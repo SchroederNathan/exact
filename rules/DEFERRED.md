@@ -99,6 +99,11 @@ Without one of the two, a reviewer refuses the change.
 
 ## Authoring and verification
 
+- **Compile-time selection of `page.platform` branches** ([LLP 1258.003 D4](../llp/1258.003-button-sizing-layered-shadows-and-admission-parity.rfc.md)).
+  Both arms remain subject to target admission in the beta. Reopen selection
+  after beta once every reader shares one resolved tree, both arms pass the
+  language checks now in lowering, and the migration preserves plan bytes,
+  web output and diagnostics across the app corpus.
 - **Verification-only syntax in ordinary app source** (`Id<T, carrier>`, `parseId`, `formatId`;
   LLP 1196). It stays opt-in until real apps show it earns its place (D6).
 - **A second primary authoring surface.** Contract is the primary surface (LLP 1207 D6).
@@ -117,6 +122,15 @@ Without one of the two, a reviewer refuses the change.
   package. Last commit holding the 49 retired schema-only stub package directories: `700ac3ab9`.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-19)
+
+- **Foreground-started iOS location recording** (LLP 1207 D8, LLP 1172.008.003 D2,
+  LLP 1266.003 D2). Granted on 2026-12-19 under the owner's delegation,
+  pending ratification before shipment. The modules and Apple builders
+  admit the paired grants for the port of a shipped track recorder under
+  When In Use authorization. Always access, background starts and relaunch
+  remain deferred. Recording on a locked physical iPhone is unverified.
+  Withhold the support announcement until D7 passes and revert the waiver
+  at beta exit if that evidence is missing.
 
 - **Routed cookie sessions and persisted drafts** (LLP 1172.009 E5, E15).
   Granted on 2026-12-18 under the owner's delegation for this backlog run,
@@ -175,9 +189,9 @@ Without one of the two, a reviewer refuses the change.
   `press`. Refuse reads on UIKit and Android until they can distinguish
   pointer clicks from keyboard and assistive activation.
 
-- **Beta Notes voice notes on the web** (LLP 1209.003 D1, LLP 1172.008.000 §3.5).
+- **Beta Notes voice notes on iOS and the web** (LLP 1209.003 D1, LLP 1172.008.000 §3.5).
   Granted on 2026-12-18 under the owner's delegation for the backlog run,
-  pending the owner's ratification. An app-owned web provider may read,
+  pending the owner's ratification. An app-owned provider on iOS or the web may read,
   retry and discard a finished `@exact/media` recording through the
   session's temporary app files. Speech recognition and persistent storage
   remain outside this waiver.

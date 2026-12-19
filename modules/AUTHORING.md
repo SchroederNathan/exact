@@ -52,6 +52,46 @@ The mutation's `then` action runs on a successful reply.
 Use lowercase words separated by hyphens for the slug.
 Keep the directory under the app root. Provider files must be regular files.
 
+## Tell a refresh from a relaunch
+
+If your app saves a marker to detect an interrupted run, save the process
+identifier with it. A refresh can start a new runtime in the same process.
+Checking the marker alone can make the refresh look like a crash.
+
+The [example screen](../apps/process-identity/app.contract) reads an
+identifier on startup and when you press **Read again**. Copy
+[the module](../apps/process-identity/modules/diagnostics/) into your
+app's `modules/` directory and add `local/diagnostics` to `packages`
+in [app.json](../apps/process-identity/app.json). In
+[app.ts](../apps/process-identity/app.ts), await the operation each time
+you check the marker.
+
+```ts
+import { processIdentity } from "local/diagnostics";
+
+export async function readHost(): Promise<string> {
+  return await processIdentity();
+}
+```
+
+Keep one immutable random string in the app's native code. Use a
+`static let` in [Swift](../apps/process-identity/modules/diagnostics/apple/Diagnostics.swift)
+on iOS and macOS or a top-level `val` in
+[Kotlin](../apps/process-identity/modules/diagnostics/android/Diagnostics.kt)
+on Android. Storing the value on the module instance gives each session
+its own identifier. Creating it in `app.ts` can give you a new value
+on the next call.
+
+Compare the strings only for equality. A match means the process survived,
+even if the app runtime restarted. Stop the app and launch it again to
+see a new value. A different value alone cannot tell you why the previous
+process ended. If the read fails, leave the result unknown.
+
+On the [web](../apps/process-identity/modules/diagnostics/web/index.mjs),
+the value lasts for one document load. Serve the example over HTTPS or
+localhost. Reloading the page changes the value even when the browser
+process survives.
+
 ## Choose the public interface
 
 Edit `module.contract`. Each package has one public surface. Scope it to
@@ -321,13 +361,6 @@ On Apple, `media.microphone` needs a nonblank purpose in
 `apple.permissions.NSMicrophoneUsageDescription`, and `photos.library`
 needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
 
-For When In Use location on iOS, declare `requires geolocation`, add
-`geolocation` to the app's `grants` and supply a nonblank purpose in
-`apple.permissions.NSLocationWhenInUseUsageDescription`. The selected
-provider can call `requestWhenInUseAuthorization()` on its Core Location
-manager. Handle denial in the provider. Always authorization and
-background location updates are unsupported.
-
 Changing a selected purpose requires a new native release.
 
 Run `exact check ios` to see which keys in `apple.permissions` the selected
@@ -363,6 +396,67 @@ modal GTK dialog, `WriteText` for `clipboard.write` or `RequestCamera` for
 granted, the module's view calls `events.camera(mode, receive)` to stream
 frames or scan barcodes. A second presentation while one is pending returns
 a busy error.
+
+### Record a route on iOS
+
+For foreground location, declare `requires geolocation` in `module.contract`,
+approve `geolocation` in the app's `grants` and supply a nonblank
+`apple.permissions.NSLocationWhenInUseUsageDescription`. Call
+`requestWhenInUseAuthorization()` and handle denial in the provider.
+
+**Recording while locked is unverified on a physical iPhone.** To test a
+recording that the user starts in the foreground, follow the
+[TrackProbe example](../apple/tool/tests/fixtures/track-probe/). Declare both
+requirements in the recording provider.
+
+```text
+module:
+  requires geolocation
+  requires geolocation.background-updates
+  present start() -> string
+  present stop() -> string
+  stream samples: string loss-tolerant(32)
+```
+
+Approve both names in `app.json` and explain what happens after lock.
+
+```json
+{
+  "grants": ["geolocation", "geolocation.background-updates"],
+  "apple": {
+    "permissions": {
+      "NSLocationWhenInUseUsageDescription": "Record your route while the screen is locked, until you press Stop."
+    }
+  }
+}
+```
+
+The builder adds `location` to `UIBackgroundModes` when it links the
+recorder. Leave it out of `host.ios.backgroundModes`. Remove the extra
+grant when removing the last recorder. A map can keep using `geolocation`.
+Adding recording or changing the purpose requires a new binary.
+
+Use a `present` operation for Start. Check the live foreground session with
+`self.context.present(call)` and recheck authorization before starting
+updates. Never start on a scheduled wake or resume after termination.
+Always authorization is refused. Stop updates on Stop, permission
+revocation and `destroy()`.
+
+The mode applies to the whole app. Only the approved recorder should
+enable it. Guard the assignment even when reusing the same Swift source
+in a foreground build. [Core Location terminates the app](https://developer.apple.com/documentation/corelocation/cllocationmanager/allowsbackgroundlocationupdates)
+if the flag is true without the mode. `exact check ios` checks declarations
+and cannot detect every Swift assignment.
+
+```swift
+let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]
+manager.allowsBackgroundLocationUpdates = modes?.contains("location") == true
+```
+
+Use a bounded `lossless(n)` stream or buffer in the provider when every
+sample matters. Use `loss-tolerant(n)` if dropping samples is acceptable.
+A `latest-value` stream flushes on `CADisplayLink`, which pauses while the
+screen is locked.
 
 ## Open a link in the app
 

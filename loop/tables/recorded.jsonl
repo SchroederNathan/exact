@@ -1500,3 +1500,4 @@
 {"command":"cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects --platform ios-simulator","seconds":1506.791921876,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects --platform ios-simulator","seconds":1732.771921876,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects --platform ios-simulator","seconds":1850.430670376,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"prepare: bun install --frozen-lockfile\ncheck: bun test web/game/build.test.mjs apps/plant-life/web/world-bridge.test.mjs","build_prepare":"cargo build --locked -p exact-cli --bin exact","seconds":5.0,"build_seconds":0.0,"evidence":"apportioned"}

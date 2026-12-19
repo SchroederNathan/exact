@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const CLOCK: &str = include_str!("FoldClock.swift");
 pub const STRIPS: &str = concat!(
     include_str!("../../../swift/ScrollPositionAxes.swift"),
     include_str!("../../../swift/ScrollPosition.swift"),
@@ -11,8 +12,14 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 52] {
+) -> [(PathBuf, &'static str, bool); 53] {
     [
+        (
+            "result_title",
+            "shift.y = position.leading.y - after.top",
+            "shift.y = position.leading.y - before.top",
+            "the expanded result title covered the reader",
+        ),
         (
             "window_adjustment",
             "scroll.contentInsetAdjustmentBehavior != .never",
@@ -582,6 +589,8 @@ pub fn compile_applier_probe(
             "-import-objc-header".to_owned(),
             tmp.join("ProbeBridge.h").to_str().unwrap().to_owned(),
         ];
+        let clock = probe_path.with_file_name("FoldClock.swift");
+        args.push(clock.to_str().unwrap().to_owned());
         for file in files {
             args.push(file.to_str().unwrap().to_owned());
         }
