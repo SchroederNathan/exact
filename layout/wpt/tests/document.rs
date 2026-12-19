@@ -136,13 +136,17 @@ pub(crate) fn skip_comments(mut source: &str) -> Result<&str, String> {
     }
 }
 
-fn unwrap_mutation_script(source: &str) -> Result<(When, &str), String> {
+fn script_characters(source: &str) -> Result<(), String> {
     if source
         .chars()
         .any(|c| !c.is_ascii() && !LINE_END.contains(&c))
     {
         return Err("script characters".into());
     }
+    Ok(())
+}
+
+fn unwrap_mutation_script(source: &str) -> Result<(When, &str), String> {
     static WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?s)^document\.fonts\.ready\.then\(\s*\(\s*\)[\t\x0B\x0C \u{A0}\u{FEFF}\p{Zs}]*=>\s*\{(.*)\}\s*\)\s*;?$")
             .unwrap()
@@ -190,12 +194,6 @@ fn unwrap_mutation_script(source: &str) -> Result<(When, &str), String> {
 }
 
 fn parse_script(source: &str) -> Result<(When, Vec<Call>, bool), String> {
-    if source
-        .chars()
-        .any(|c| !c.is_ascii() && !LINE_END.contains(&c))
-    {
-        return Err("script characters".into());
-    }
     static WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?s)^document\.fonts\.ready\.then\(\s*\(\s*\)[\t\x0B\x0C \u{A0}\u{FEFF}\p{Zs}]*=>\s*(.*?)\s*\)\s*;?$")
             .unwrap()
@@ -640,6 +638,7 @@ impl<'a> Document<'a> {
             let name = element.value().name();
             tag(element, &mut marker)?;
             if let Some(value) = element.attr("onload") {
+                script_characters(value)?;
                 match parse_script(value) {
                     Ok((when, found, is_setup)) => {
                         if found.is_empty() || is_setup || when.installs_load_handler() {
@@ -689,6 +688,7 @@ impl<'a> Document<'a> {
                         return Err("script type".into());
                     }
                     let source = element.text().collect::<String>();
+                    script_characters(&source)?;
                     match parse_script(&source) {
                         Ok((when, found, is_setup)) => {
                             if (is_setup && scripts == 0)

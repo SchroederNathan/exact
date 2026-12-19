@@ -156,6 +156,19 @@ fn the_width_change_must_preserve_every_other_rule_and_target() {
 }
 
 #[test]
+fn load_listeners_keep_the_script_character_restriction() {
+    let page = format!("<meta charset=utf-8>{AUTO_REPEAT}");
+    let script = |space| {
+        let source = RESIZE.replace("var count", &format!("var{space}count"));
+        format!("<script>{source}</script>")
+    };
+    refuse(&page, &script('\u{a0}'), "script characters");
+    for line in ['\u{2028}', '\u{2029}'] {
+        admit(&page, &script(line));
+    }
+}
+
+#[test]
 fn indexed_grid_checks_keep_the_loop_bounds_and_bindings() {
     let no_log = AUTO_REPEAT.replace("<div id=\"log\"></div>", "");
     for (from, to) in [
@@ -281,6 +294,11 @@ fn track_edits_replace_the_percentage_basis_on_both_axes() {
     let run = fixture(&page, "", HARNESS);
     assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
     assert_eq!((run.reading.elements, run.reading.expectations), (3, 6));
+    refuse(
+        &page.replace(r#"onload="edit()"#, r#"onload="&nbsp;edit()"#),
+        "",
+        "script characters",
+    );
     let stale = fixture(&page.replace("80px 120px", "100px 100px"), "", HARNESS);
     assert!(matches!(stale.outcome, Outcome::Differs(d) if d.got == "25"));
     for (before, after) in [

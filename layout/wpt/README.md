@@ -203,9 +203,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   sequence can run at the end of the body, from the body's load event, or inside a
   `document.fonts.ready` callback at either site. Inline `window.onload`
   assignments and `window.addEventListener("load", …)` accept a parameterless
-  function or arrow block containing the same checks. Named handlers cannot
-  reuse the implicit `event` or `arguments` bindings. Global functions must
-  leave the checker, harness and browser observer bindings intact. This
+  function or arrow block containing the same checks. Inline scripts and
+  `onload` attributes allow ASCII and the JavaScript line terminators U+2028
+  and U+2029. Named handlers cannot reuse the implicit `event` or `arguments`
+  bindings. Global functions must leave the checker, harness and browser
+  observer bindings intact. This
   includes built-ins such as `Array` and `Reflect`, the harness callbacks
   and the observer's `add_completion_callback` registration. The optional
   `setup({explicit_done:true})` must be inline after `testharness.js` and before checks.
