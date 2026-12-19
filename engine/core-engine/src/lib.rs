@@ -581,13 +581,7 @@ where
         target: exact_scene::Target,
         size: (f32, f32),
     ) -> Verdict {
-        if self.view.status.in_flight()
-            || self
-                .receiver
-                .refused
-                .binary_search(&target.revision)
-                .is_ok()
-        {
+        if self.view.status.in_flight() {
             return Verdict::Dropped;
         }
         let Some(id) = self.displayed(target, |scene, t| {

@@ -390,6 +390,11 @@ where
         mut target: Target,
         accepts: impl Fn(&exact_scene::Snapshot, &Target) -> bool,
     ) -> Option<exact_core::SlotId> {
+        // A recovery can reuse the node and generation from a rejected presentation.
+        #[cfg(not(exact_core_no_std))]
+        if self.receiver.refused(target.revision) {
+            return None;
+        }
         let s = self.session.as_ref()?;
         let id = s.shown_target(&self.view.numbers, target.node, target.generation)?;
         if self.view.status.recovering() || !accepts(&self.view.scene.snapshot(), &target) {
@@ -403,8 +408,7 @@ where
             if self.view.last.is_some() {
                 let base = s.core().scene_base();
                 if !self.view.status.routed()
-                    && (base.head == base.frozen.unwrap_or(base.acknowledged)
-                        || self.pending_preserves_published_input(s, base.head))
+                    && base.head == base.frozen.unwrap_or(base.acknowledged)
                 {
                     return Some(id);
                 }

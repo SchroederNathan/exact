@@ -35,7 +35,6 @@ pub(super) struct Receiver {
     pub dispatched: Verdict,
     #[cfg(all(exact_native, exact_canvas_pans))]
     pub pan: Option<(Target, exact_core::SlotId)>,
-    #[cfg(exact_native)]
     pub refused: Vec<u64>,
     #[cfg(all(test, debug_assertions, exact_native))]
     pub held_visits: usize,
@@ -45,6 +44,10 @@ pub(super) struct Receiver {
     composing: std::collections::BTreeMap<u32, (u32, u32, Option<String>)>,
 }
 impl Receiver {
+    pub(super) fn refused(&self, revision: u64) -> bool {
+        self.refused.binary_search(&revision).is_ok()
+    }
+
     pub fn new(epoch: reply_authority::ReplyEpoch) -> Self {
         Self {
             epoch,
@@ -53,7 +56,6 @@ impl Receiver {
             dispatched: Verdict::Idle,
             #[cfg(all(exact_native, exact_canvas_pans))]
             pan: None,
-            #[cfg(exact_native)]
             refused: Vec::new(),
             #[cfg(all(test, debug_assertions, exact_native))]
             held_visits: 0,
@@ -283,11 +285,6 @@ where
         let Some(id) = self.displayed(target, |scene, t| {
             t.revision != 0
                 && t.revision == scene.header.revision
-                && self
-                    .receiver
-                    .refused
-                    .binary_search(&target.revision)
-                    .is_err()
                 && scene.item(t.node).is_some_and(|item| {
                     item.node.generation == t.generation
                         && item.node.kind == Kind::NativeView as u32

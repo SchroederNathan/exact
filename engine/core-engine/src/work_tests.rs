@@ -1077,7 +1077,7 @@ fn publication_visits_only_the_compositions_held() {
 }
 
 /// The receiver's refused revisions are bounded by their construction: one entry per
-/// refused publication of a submit plan, and a remount, which is a new construction,
+/// refused publication after capture, and a remount, which is a new construction,
 /// starts with none and refuses a Return carrying the earlier construction's identity
 /// before its list is read. No tighter bound holds: a target may name any revision at
 /// or below the held one (`styles::a_refused_revision_is_dropped_after_later_acknowledgements_and_a_remount`).

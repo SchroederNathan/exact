@@ -78,9 +78,14 @@ where
         }
         if !present {
             self.view.scene.refused();
-            #[cfg(exact_native)]
-            if self.view.sites.submit || (self.receiver.captured && self.view.sites.native_views) {
-                self.receiver.refused.push(shown.revision);
+            #[cfg(not(exact_core_no_std))]
+            {
+                let tracked = self.receiver.captured;
+                #[cfg(exact_native)]
+                let tracked = tracked || self.view.sites.submit || self.view.sites.field_policy;
+                if tracked {
+                    self.receiver.refused.push(shown.revision);
+                }
             }
             #[cfg(all(exact_native, not(exact_core_no_std)))]
             state::take_commands(&mut self.view.dialogs.in_flight, shown);
