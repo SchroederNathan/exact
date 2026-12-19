@@ -254,6 +254,24 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
   }
 }
 
+for (const engine of ['chromium','firefox']) test(engine+'/release/Back activates before the import map', async () => {
+  const origin = site(published.dirs.get('split/release'), 'back-stream');
+  const page = await (await browserFor(engine, 'none')).newPage();
+  const map = page.locator('script[type="importmap"]');
+  try {
+    await page.goto(origin.url);
+    const original = await map.textContent();
+    await page.goto(origin.url+'outside');
+    await page.goBack({waitUntil:'commit'});
+    origin.release();
+    await page.waitForFunction(() => window.scriptArrived || document.querySelector('script[type="importmap"]'));
+    expect(await map.count()).toBe(0);
+    origin.finish();
+    await page.waitForLoadState();
+    expect(await map.textContent()).toBe(original);
+  } finally { await page.context().close().finally(origin.close); }
+});
+
 // The source already owns these three editors when the first destination is requested.
 for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
   for (const outcome of mode==='release'?['accepted','refused','seed']:['accepted','refused']) {
