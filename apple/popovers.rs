@@ -382,6 +382,8 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             role: word(n, AccessibilityRole).as_deref(),
             semantic_tag: word(n, SemanticTag).as_deref(),
             control_type: word(n, Type).as_deref(),
+            has_href: last_prop(plan, &node, Href)
+                .is_some_and(|b| all_closed_words(plan, &b, |s| !s.is_empty())),
             has_popover: has(n, Popover),
             press: handles(&node, EventKind::Press),
             opens: has(n, Popovertarget) || has(n, Commandfor),
@@ -473,6 +475,14 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                 continue;
             }
             if id == route {
+                continue 'menus;
+            }
+            // A destination can turn a group into one item and hide its opener.
+            if facts & fact::LINK == 0
+                && !child_ids(id).is_empty()
+                && last_prop(plan, &node, Href)
+                    .is_some_and(|b| !all_closed_words(plan, &b, str::is_empty))
+            {
                 continue 'menus;
             }
             // A single optional search field has its own native slot. Showing it

@@ -1149,6 +1149,20 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
     let spaces = |body: &str| format!("{calls}\ncomponent Space:\n  view:\n    {body}\n");
     let label = r#"text "Space" visibility="hidden""#;
     let shared = spaces(label);
+    for (href, item, group) in [
+        (r#""""#, false, true),
+        (r#""/""#, true, false),
+        (r#"(checked ? "/" : "/detail")"#, true, false),
+        (r#"(checked ? "" : "/")"#, false, false),
+    ] {
+        let link = shared.replace(
+            "header:",
+            &format!("header:\n            text \"Note\" href={href}"),
+        );
+        let row = shared.replace(r#"row role="group""#, &format!("row href={href}"));
+        check_mounts(&link, 2, item);
+        check_mounts(&row, 2, group);
+    }
     let boxed = spaces(&format!("column:\n      {label}"));
     let nested_boxes = spaces(&format!("column:\n      view:\n        {label}"));
     let sibling = spaces(&format!("column:\n      view height=4\n      {label}"));

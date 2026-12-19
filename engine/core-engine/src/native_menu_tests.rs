@@ -90,6 +90,19 @@ component App:
         .replace("column id=", "Space()\n          column id=")
         + space;
     check(both, 2, false);
+    for (href, item) in [(r#""""#, false), (r#""/""#, true)] {
+        let calls = menu.replace(
+            "button popovertarget=",
+            "Space()\n              Space()\n              button popovertarget=",
+        ) + space;
+        let link = calls.replace(
+            "header:",
+            &format!("header:\n            text \"Note\" href={href}"),
+        );
+        let row = calls.replace(r#"row role="group""#, &format!("row href={href}"));
+        check(link, 2, item);
+        check(row, 2, !item);
+    }
     let shared = menu
         .replace(
             "button popovertarget=",
