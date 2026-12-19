@@ -21,8 +21,8 @@ struct Axis {
 
 impl Axis {
     fn available(self) -> U {
-        (self.bounds - self.inset[0].unwrap_or_default() - self.inset[1].unwrap_or_default())
-            .max(ZERO)
+        let [start, end] = self.inset.map(Option::unwrap_or_default);
+        inset_modified_axis(self.bounds, start, end, false).1
     }
 
     fn offset(self, axis: usize, extent: U) -> U {

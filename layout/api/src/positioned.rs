@@ -44,8 +44,16 @@ pub fn abspos_self_alignment(style: &BoxStyle, axis: usize) -> GridAlignment {
     }
 }
 
-/// Paired auto margins split from the positioned child's start edge.
-/// Its end receives any remaining layout unit, including a negative one.
+/// Low edge and extent between insets. Crossed insets preserve the
+/// containing block's start edge. In logical order the start is always low.
+pub fn inset_modified_axis(bound: U, lo: U, hi: U, reverse: bool) -> (U, U) {
+    let lo = if reverse { lo.min(bound - hi) } else { lo };
+    (lo, (bound - lo - hi).max(Z))
+}
+
+/// Return one of a pair of automatic margins. Pass `true` when measuring
+/// from the child's logical end. That end takes any remaining layout unit,
+/// including a negative one.
 pub fn abspos_margin_share(space: U, child_end: bool) -> U {
     let start = U::from_raw(space.raw() / 2);
     if child_end {

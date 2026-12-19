@@ -46,13 +46,6 @@ fn abspos_alignment_shift(
     })
 }
 
-/// Physical low edge and extent between definite insets. When the
-/// insets cross, the containing block's logical start stays fixed.
-pub fn inset_modified_axis(bound: U, lo: U, hi: U, reverse: bool) -> (U, U) {
-    let lo = if reverse { lo.min(bound - hi) } else { lo };
-    (lo, (bound - lo - hi).max(Z))
-}
-
 impl PositionedBox {
     /// The answer belongs to this position until its final layout is placed.
     pub fn waiting(slot: &Option<Box<Self>>) -> bool {

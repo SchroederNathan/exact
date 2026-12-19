@@ -74,7 +74,7 @@ pub(super) fn automatic(
             let (Some(lo), Some(hi)) = (inset(low)?, inset(high)?) else {
                 return Some("0".into());
             };
-            exact_layout_block::positioned::inset_modified_axis(
+            inset_modified_axis(
                 bound,
                 lo,
                 hi,
