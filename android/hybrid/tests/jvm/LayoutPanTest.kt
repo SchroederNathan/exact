@@ -146,17 +146,46 @@ internal fun testCanvasMotion() {
     check(shownHit(90f) == photo.id)
 }
 
+internal enum class BeforeSlop {
+    COVERED, INERT, TRANSPARENT, HIDDEN_PARENT, SCROLL_LOSS, VISIBLE;
+
+    fun interrupt(canvas: ExactCanvasView, list: SceneNode, route: SceneNode = list) {
+        val flags = list.flags
+        when (this) {
+            COVERED -> route.flags = route.flags or FLAG_COVERED
+            INERT -> list.inert = true
+            TRANSPARENT -> list.opacity = 0f
+            HIDDEN_PARENT -> route.opacity = 0f
+            SCROLL_LOSS -> list.flags = flags and FLAG_SCROLLS.inv()
+            VISIBLE -> route.opacity = 0.5f
+        }
+        canvas.onSceneUpdated()
+        if (this == VISIBLE) return
+        route.flags = route.flags and FLAG_COVERED.inv()
+        route.opacity = 1f
+        list.inert = false
+        list.opacity = 1f
+        list.flags = flags
+        canvas.onSceneUpdated()
+    }
+}
+
 internal fun testScrollFlagBeforeSlop(canvas: ExactCanvasView, scene: SceneState) {
     val touch = touchStream(canvas)
     val list = scene.nodes.getValue(3)
     val outer = scene.nodes.getValue(1)
-    fun begin() {
+    fun begin(retireInner: Boolean = true) {
         list.flags = FLAG_SCROLLS or FLAG_PRESSABLE
         canvas.onSceneUpdated()
         touch(MotionEvent.ACTION_DOWN, 316)
         touch(MotionEvent.ACTION_MOVE, 312)
+        if (!retireInner) return
         list.flags = FLAG_PRESSABLE
         canvas.onSceneUpdated()
+    }
+    fun drag() {
+        touch(MotionEvent.ACTION_MOVE, 260)
+        touch(MotionEvent.ACTION_UP, 260)
     }
     begin()
     touch(MotionEvent.ACTION_UP, 312)
@@ -164,18 +193,33 @@ internal fun testScrollFlagBeforeSlop(canvas: ExactCanvasView, scene: SceneState
     outer.kind = KIND_SCROLL
     outer.flags = FLAG_SCROLLS
     outer.contentHeight = 1000f
+    fun rejectRestoredOuter(change: BeforeSlop, retireInner: Boolean = true) {
+        begin(retireInner)
+        change.interrupt(canvas, outer)
+        list.flags = FLAG_SCROLLS or FLAG_PRESSABLE
+        canvas.onSceneUpdated()
+        drag()
+        check(list.scrollY == 0f && outer.scrollY == 0f) { "old contact resumed after $change" }
+    }
+    for (change in listOf(BeforeSlop.COVERED, BeforeSlop.INERT, BeforeSlop.TRANSPARENT, BeforeSlop.SCROLL_LOSS)) {
+        rejectRestoredOuter(change)
+    }
+    list.contentHeight = list.height
+    list.contentWidth = 700f
+    rejectRestoredOuter(BeforeSlop.SCROLL_LOSS, retireInner = false)
+
+    list.contentWidth = list.width
+    list.contentHeight = 1000f
     begin()
     list.flags = FLAG_SCROLLS or FLAG_PRESSABLE
     canvas.onSceneUpdated()
-    touch(MotionEvent.ACTION_MOVE, 260)
-    touch(MotionEvent.ACTION_UP, 260)
+    drag()
     check(list.scrollY == 0f && outer.scrollY == 40f) { "the original outer list must take the drag" }
 
     outer.flags = 0
     outer.motion = CanvasMotion(0, 0, 12, 0f, 0f, 1f, null)
     begin()
-    touch(MotionEvent.ACTION_MOVE, 260)
-    touch(MotionEvent.ACTION_UP, 260)
+    drag()
 }
 
 internal fun testLayoutPan(pan: Int, release: Int, cancel: Int) {

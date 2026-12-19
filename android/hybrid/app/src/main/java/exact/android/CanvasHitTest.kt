@@ -39,17 +39,19 @@ internal data class CanvasHitResult(
         val id = node.id
         private val generation = node.generation
         private val token = node.inputIdentity()
-        fun mounted(node: SceneNode) = node.generation == generation && node.inputToken === token
+        private fun mounted(node: SceneNode) = node.generation == generation && node.inputToken === token
         fun live(node: SceneNode) = mounted(node) && node.isScrollable && !node.inert
-        fun scroller(scene: SceneState, axis: Int, root: Int): SceneNode? {
-            if (axes and axis == 0) return null
-            return scene.nodes[id]?.takeIf { live(it) && isCanvasTargetLive(scene, id, generation, root) }
+        fun target(scene: SceneState, root: Int) = scene.nodes[id]?.takeIf {
+            mounted(it) && isCanvasTargetLive(scene, id, generation, root)
         }
     }
     private val candidates = ArrayList<Candidate>(2)
 
-    internal fun scrollerAt(index: Int, scene: SceneState, axis: Int): SceneNode? =
-        candidates[index].scroller(scene, axis, rootOverride)
+    internal fun scrollerAt(index: Int, scene: SceneState, axis: Int): SceneNode? {
+        val candidate = candidates[index]
+        if (candidate.axes and axis == 0) return null
+        return candidate.target(scene, rootOverride)?.takeIf { it.isScrollable }
+    }
 
     // The hit unwinds from child to parent. An outer policy cannot revoke an inner pan.
     fun include(node: SceneNode) {
@@ -80,22 +82,17 @@ internal data class CanvasHitResult(
         candidates.add(Candidate(node, 3))
     }
 
-    fun live(scene: SceneState, id: Int, beforeSlop: Boolean = false) = candidates.any {
-        when {
-            it.id != id -> false
-            beforeSlop -> it.scroller(scene, it.axes, rootOverride) != null
-            else -> scene.nodes[id]?.let(it::live) == true
-        }
+    fun live(scene: SceneState, id: Int) = candidates.any {
+        it.id == id && scene.nodes[id]?.let(it::live) == true
     }
 
-    fun retireScroller(scene: SceneState, id: Int): Boolean {
-        val candidate = candidates.firstOrNull { it.id == id } ?: return false
-        val node = scene.nodes[id] ?: return false
-        if (node.isScrollable || !candidate.mounted(node) ||
-            !isCanvasTargetLive(scene, id, node.generation, rootOverride)
-        ) return false
-        // Keep pan and refresh indices stable. This contact cannot regain these axes.
-        candidate.axes = 0
+    // Losing only scrollability keeps taps and pans eligible. Pan and refresh indices stay fixed.
+    fun refreshScrollers(scene: SceneState): Boolean {
+        for (index in candidates.indices) {
+            val candidate = candidates[index]
+            val node = candidate.target(scene, rootOverride) ?: return false
+            if (!node.isScrollable) candidate.axes = 0
+        }
         return true
     }
 

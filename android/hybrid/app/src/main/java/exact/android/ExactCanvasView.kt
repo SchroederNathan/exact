@@ -201,8 +201,8 @@ class ExactCanvasView(
         syncGesturesFromScene()
         fling.reconcile()
         val hidden = activeScrollId != 0 && scene.isHiddenByCoverOrInert(activeScrollId, renderRootOverride)
-        val beforeSlop = activeScrollAxis == SCROLL_AXIS_NONE
-        if (activeScrollId != 0 && (hidden || downHit?.live(scene, activeScrollId, beforeSlop) == false ||
+        val lostHit = activeScrollAxis == SCROLL_AXIS_NONE && downHit?.refreshScrollers(scene) == false
+        if (lostHit || activeScrollId != 0 && (hidden || downHit?.live(scene, activeScrollId) == false ||
                 (edgeOwner != null && scene.nodes[activeScrollId]?.inputToken !== edgeOwner))) {
             // A report in flight can finish after the same mount becomes visible again.
             if (hidden) reports.discard(activeScrollId)
@@ -211,10 +211,7 @@ class ExactCanvasView(
                 releaseEdges()
                 reportVelocity(0f)
             }
-            // Losing only scrollability leaves the original press, outer scrolls and pans eligible.
-            val pending = beforeSlop && gestures.handoffPointerId < 0 &&
-                downHit?.retireScroller(scene, activeScrollId) == false
-            if (gestures.retireScrollHandoff(activeScrollId) || pending) finishHandoff {}
+            if (gestures.retireScrollHandoff(activeScrollId) || lostHit) finishHandoff {}
             activeScrollId = 0
             activeScrollAxis = SCROLL_AXIS_NONE
         }
