@@ -973,7 +973,7 @@ pub fn convert_with_overrides(
     let mut before_boxes: Vec<Option<(parity::Computed, String)>> =
         (0..styles.len()).map(|_| None).collect();
     let rem = styles.first().map_or(16., |r| r.font.size);
-    for (index, maybe_before) in doc.before_cascades().enumerate() {
+    for (index, maybe_before) in doc.sheet_cascades(crate::css::Subject::Before).enumerate() {
         let Some(before_cascade) = maybe_before? else {
             continue;
         };
