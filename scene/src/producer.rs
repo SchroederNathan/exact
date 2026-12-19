@@ -533,6 +533,29 @@ impl Producer {
 
 #[cfg(exact_native)]
 impl Producer {
+    /// A callback can still address the acknowledged scene while a new one is in flight.
+    pub fn row_at<R: Side>(&self, revision: u64, node: u32) -> Option<&(R, String)> {
+        let scene = self.snapshot();
+        if revision == scene.header.revision {
+            return scene.row::<R>(node);
+        }
+        if revision == 0 || revision != self.acknowledged_revision() {
+            return None;
+        }
+        if let Some(held) = self.acknowledged_tables() {
+            return R::of(&held.sides).get(&u64::from(node));
+        }
+        // A projected delta keeps a single copy of the tables. Its unchanged
+        // rows still describe the base the consumer sees.
+        if scene.header.base == revision
+            && scene.header.tables & Header::table_bit(R::TABLE as u32) == 0
+        {
+            scene.row::<R>(node)
+        } else {
+            None
+        }
+    }
+
     /// The last revision that the consumer confirmed, if it still has a base.
     #[doc(hidden)]
     pub fn acknowledged_revision(&self) -> u64 {

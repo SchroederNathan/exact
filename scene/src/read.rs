@@ -294,12 +294,19 @@ impl Snapshot {
         input_read(facts, || self.covered.contains(&id))
     }
 
+    /// A search field covered by its own header can finish a callback accepted
+    /// before disablement. A hidden header, another cover or authored inertness still wins.
+    #[cfg(exact_native)]
+    pub fn permits_header_cleanup(&self, node: u32) -> bool {
+        self.native_pointer(node) && self.is_native_chrome_item(node, None, true)
+    }
+
     /// Whether `node` is an active tab control projected onto a native `UITabBarController`
     /// item (`Table::TabBarItem` under a visible `Table::TabBar`), or an active header bar
     /// button projected onto a native `UINavigationBar` `UIBarButtonItem` (`Table::ChromeItem`
     /// under a visible `Table::Chrome`). Skips ONLY the bar's own native-chrome cover while
     /// preserving authored `inert`, open modals, and any other cover.
-    fn is_native_chrome_item(&self, id: u32, facts: Option<&Facts>) -> bool {
+    fn is_native_chrome_item(&self, id: u32, facts: Option<&Facts>, cleanup: bool) -> bool {
         #[cfg(exact_native)]
         {
             if let Some((item, _)) = input_read(facts, || self.row::<crate::TabBarItem>(id)) {
@@ -326,7 +333,7 @@ impl Snapshot {
                     let bar_visible = chrome.bar != 2 && chrome.header == item.header;
                     let enabled = item.flags & (1 << 1) == 0;
                     let readout = item.flags & (1 << 5) != 0;
-                    if !bar_visible || !enabled || readout {
+                    if !bar_visible || (!enabled && !cleanup) || readout {
                         return false;
                     }
                     if !self.modals.is_empty() && !self.modals.contains(&item.route) {
@@ -342,7 +349,7 @@ impl Snapshot {
                 }
             }
         }
-        let _ = (id, facts);
+        let _ = (id, facts, cleanup);
         false
     }
 
@@ -627,7 +634,7 @@ impl Snapshot {
             }
             Some(_)
                 if self.inert_reading(node, facts, self.authored_inert != 0)
-                    && !self.is_native_chrome_item(node, facts) =>
+                    && !self.is_native_chrome_item(node, facts, false) =>
             {
                 Some(TargetRefusal::Inert)
             }

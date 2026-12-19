@@ -378,6 +378,27 @@ fn projected_change(producer: &mut Producer, base: &mut Box<Tables>, value: &str
         .unwrap()
 }
 
+#[cfg(exact_native)]
+#[test]
+fn a_callback_can_read_the_acknowledged_row_only_while_it_is_known() {
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut base = Box::new(text("a"));
+    producer.walked(text("a")).unwrap();
+    producer.acknowledge(&ack(1)).unwrap();
+    projected_change(&mut producer, &mut base, "b");
+    assert_eq!(producer.row_at::<Text>(1, 2).unwrap().1, "a");
+    assert_eq!(producer.row_at::<Text>(2, 2).unwrap().1, "b");
+    producer.acknowledge(&ack(2)).unwrap();
+    assert!(producer.row_at::<Text>(1, 2).is_none());
+    assert!(producer.acknowledged_tables().is_none());
+    producer.effect_revision().unwrap();
+    assert_eq!(producer.row_at::<Text>(2, 2).unwrap().1, "b");
+    producer.acknowledge(&ack(3)).unwrap();
+    projected_change(&mut producer, &mut base, "c");
+    assert!(producer.row_at::<Text>(3, 2).is_none());
+    assert_eq!(producer.row_at::<Text>(4, 2).unwrap().1, "c");
+}
+
 #[test]
 fn an_unchanged_overlay_keeps_the_displayed_base_when_the_projection_changes() {
     use alloc::borrow::Cow;

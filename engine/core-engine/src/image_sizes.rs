@@ -768,6 +768,23 @@ where
         })
     }
 
+    /// A queued action can replace an image before the host takes its next revision.
+    #[cfg(exact_native)]
+    pub fn image_source_matches(&self, target: Target, kind: u32, source: &str) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        #[cfg(exact_canvas_images)]
+        let portable = self.view.sites.portable_symbols;
+        #[cfg(not(exact_canvas_images))]
+        let portable = false;
+        session
+            .shown_target(&self.view.numbers, target.node, target.generation)
+            .and_then(|slot| session.reader().get(slot))
+            .and_then(|row| resolved_image_source(&row, portable).ok().flatten())
+            .is_some_and(|(k, s, _)| k == kind && s == source)
+    }
+
     /// A companion can still show the old frame after an action covers or removes a scroller.
     pub fn image_scroll_visible(&self, node: u32, generation: u32) -> bool {
         self.session
