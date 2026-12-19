@@ -509,8 +509,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   collection. Require an empty item without data attributes so that
   no assertion leaves the tree. Apply every removal to the layout job
   before the load handler checks the surviving boxes. Removing a 108 px
-  item lets a stretched sibling shrink to its 14 px minimum. The read,
-  each removal and the check share the 256-action limit.
+  item lets a stretched sibling shrink to its 14 px minimum. For a
+  vertical sibling, the inline minimum still sizes the row. With 3 px
+  margins the row measures 20 px. The read, each removal and the
+  check share the 256-action limit.
   [CSS Flexbox §9.4](https://www.w3.org/TR/css-flexbox-1/#cross-sizing) ·
   [DOM live collections](https://dom.spec.whatwg.org/#concept-collection-live)
 

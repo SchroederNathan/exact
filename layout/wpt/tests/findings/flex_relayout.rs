@@ -89,6 +89,12 @@ fn removing_tall_siblings_resizes_stretched_items_on_both_axes() {
     let html = run.html.unwrap();
     assert_eq!(html.matches(r#"class="tall""#).count(), 2);
     assert!(html.contains("boxes[i].remove()"));
+    let vertical = REMOVE.replacen(
+        "<div data-expected-width",
+        r#"<div style="writing-mode:vertical-rl" data-expected-width"#,
+        1,
+    );
+    admit(&vertical, "");
     let changed = REMOVE.replace("min-height:14px", "min-height:24px");
     assert!(matches!(fixture(&changed, "", HARNESS).outcome, Outcome::Differs(d) if d.got == "30"));
 }
