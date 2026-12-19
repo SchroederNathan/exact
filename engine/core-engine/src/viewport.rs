@@ -45,12 +45,7 @@ fn to_core_fold(f: exact_engine_api::ViewportFold) -> exact_core::layout_seam::V
         hinge_y: f.hinge_y,
         hinge_h: f.hinge_h,
         segment_count: f.segment_count,
-        segments: [
-            to_core_segment(f.segments[0]),
-            to_core_segment(f.segments[1]),
-            to_core_segment(f.segments[2]),
-            to_core_segment(f.segments[3]),
-        ],
+        segments: f.segments.map(to_core_segment),
     }
 }
 
@@ -99,12 +94,7 @@ pub(super) fn from_core_fold(
         hinge_y: f.hinge_y,
         hinge_h: f.hinge_h,
         segment_count: f.segment_count,
-        segments: [
-            seg(f.segments[0]),
-            seg(f.segments[1]),
-            seg(f.segments[2]),
-            seg(f.segments[3]),
-        ],
+        segments: f.segments.map(seg),
     }
 }
 
@@ -386,6 +376,55 @@ where
         }
     }
 
+    fn commit_viewport(&mut self, viewport: Viewport, next: Constraints, body: BodyFont) {
+        #[cfg(all(
+            feature = "development",
+            not(exact_core_no_std),
+            not(exact_core_product)
+        ))]
+        if let Some(dev) = &mut self.inspect.dev {
+            dev.viewport = viewport;
+        }
+        self.window.points = self
+            .window
+            .points
+            .map(|_| [viewport.width, viewport.height]);
+        self.window.viewport = next;
+        self.window.body = body;
+    }
+
+    fn prepare_resize(&mut self, viewport: Viewport) -> Option<(Constraints, BodyFont)> {
+        let (next, body) = match sample(viewport) {
+            Ok(pair) => pair?,
+            Err(key) => {
+                self.log.resize_refused = Some(key);
+                return None;
+            }
+        };
+        #[cfg(exact_material_type)]
+        let body = self.window_font(body);
+        Some((next, body))
+    }
+
+    fn resize_error(&mut self, error: exact_core_plan::ActionError) -> Verdict {
+        let exact_core_plan::ActionError::Core(e) = error else {
+            return Verdict::AppRefused;
+        };
+        if let CoreVerdict::Refused(RefusalCause::Fault(CoreFault::LayoutRefused(key))) = e {
+            self.log.resize_refused = Some(key);
+        }
+        Verdict::CommitRefused
+    }
+
+    fn finish_resize(&mut self, split_changed: bool) {
+        if DATA && self.window.points.is_some() {
+            self.work_events();
+            #[cfg(not(exact_core_no_std))]
+            self.retire_clock_arm();
+        }
+        self.view.status.changed(split_changed);
+    }
+
     fn resize_viewport_at<const WITH_INSETS: bool, const DRAIN: bool>(
         &mut self,
         viewport: Viewport,
@@ -398,16 +437,9 @@ where
             }
             self.log.resize_refused = None;
         }
-        let (next, body) = match sample(viewport) {
-            Ok(Some(sample)) => sample,
-            Ok(None) => return (Verdict::AppRefused, None),
-            Err(key) => {
-                self.log.resize_refused = Some(key);
-                return (Verdict::AppRefused, None);
-            }
+        let Some((next, body)) = self.prepare_resize(viewport) else {
+            return (Verdict::AppRefused, None);
         };
-        #[cfg(exact_material_type)]
-        let body = self.window_font(body);
         let points = [viewport.width, viewport.height];
         let viewport_changed = next != self.window.viewport
             || body != self.window.body
@@ -429,20 +461,6 @@ where
             self.drain();
         }
         let mut published = false;
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let prev_dev_viewport = self.inspect.dev.as_ref().map(|d| d.viewport);
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        if let Some(dev) = &mut self.inspect.dev {
-            dev.viewport = viewport;
-        }
         #[cfg(not(exact_core_no_std))]
         let live_now = match recorded {
             Some(at) => Some(at.ms()),
@@ -485,22 +503,7 @@ where
             #[cfg(not(exact_core_no_std))]
             session.set_change_key(None);
             if let Err(error) = resized {
-                #[cfg(all(
-                    feature = "development",
-                    not(exact_core_no_std),
-                    not(exact_core_product)
-                ))]
-                if let (Some(dev), Some(prev)) = (&mut self.inspect.dev, prev_dev_viewport) {
-                    dev.viewport = prev;
-                }
-                let exact_core_plan::ActionError::Core(e) = error else {
-                    return (Verdict::AppRefused, None);
-                };
-                if let CoreVerdict::Refused(RefusalCause::Fault(CoreFault::LayoutRefused(key))) = e
-                {
-                    self.log.resize_refused = Some(key);
-                }
-                return (Verdict::CommitRefused, None);
+                return (self.resize_error(error), None);
             }
             published = epoch != session.reader().epoch()
                 || (insets.is_some() && session.reads_safe_geometry());
@@ -515,17 +518,10 @@ where
                 );
             }
             if viewport_changed || published || width_changed {
-                if DATA && self.window.points.is_some() {
-                    self.work_events();
-                    #[cfg(not(exact_core_no_std))]
-                    self.retire_clock_arm();
-                }
-                self.view.status.changed(width_changed);
+                self.finish_resize(width_changed);
             }
         }
-        self.window.points = self.window.points.map(|_| points);
-        self.window.viewport = next;
-        self.window.body = body;
+        self.commit_viewport(viewport, next, body);
         if let Some(values) = insets {
             self.window.insets = values;
         }
@@ -533,12 +529,7 @@ where
             boxed.env.viewport = points;
             boxed.font = viewport.font;
             if let Some(values) = insets {
-                boxed.env.safe_area = [
-                    values[0] as f32 / 64.0,
-                    values[1] as f32 / 64.0,
-                    values[2] as f32 / 64.0,
-                    values[3] as f32 / 64.0,
-                ];
+                boxed.env.safe_area = values.map(|value| value as f32 / 64.0);
             }
         }
         #[cfg(not(exact_core_no_std))]
@@ -613,16 +604,9 @@ where
             return Verdict::AppRefused;
         }
         let viewport = sample_in.viewport();
-        let (next, body) = match sample(viewport) {
-            Ok(Some(pair)) => pair,
-            Ok(None) => return Verdict::AppRefused,
-            Err(key) => {
-                self.log.resize_refused = Some(key);
-                return Verdict::AppRefused;
-            }
+        let Some((next, body)) = self.prepare_resize(viewport) else {
+            return Verdict::AppRefused;
         };
-        #[cfg(exact_material_type)]
-        let body = self.window_font(body);
         let mut core_env = to_core_env(&sample_in);
         core_env.keyboard_gap = gap.min(sample_in.keyboard_height);
         let Some(next_insets) = core_env.safe_area_units() else {
@@ -724,20 +708,6 @@ where
             .styles
             .is_some_and(|style| style.insets.is_some());
         let mut published = false;
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let prev_dev_viewport = self.inspect.dev.as_ref().map(|d| d.viewport);
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        if let Some(dev) = &mut self.inspect.dev {
-            dev.viewport = viewport;
-        }
         #[cfg(not(exact_core_no_std))]
         let live_now = self.read_live_now();
         if let Some(session) = &mut self.session {
@@ -765,22 +735,7 @@ where
             #[cfg(not(exact_core_no_std))]
             session.set_change_key(None);
             if let Err(error) = resized {
-                #[cfg(all(
-                    feature = "development",
-                    not(exact_core_no_std),
-                    not(exact_core_product)
-                ))]
-                if let (Some(dev), Some(prev)) = (&mut self.inspect.dev, prev_dev_viewport) {
-                    dev.viewport = prev;
-                }
-                let exact_core_plan::ActionError::Core(e) = error else {
-                    return Verdict::AppRefused;
-                };
-                if let CoreVerdict::Refused(RefusalCause::Fault(CoreFault::LayoutRefused(key))) = e
-                {
-                    self.log.resize_refused = Some(key);
-                }
-                return Verdict::CommitRefused;
+                return self.resize_error(error);
             }
             published = epoch != session.reader().epoch()
                 || keyboard_changed
@@ -799,17 +754,10 @@ where
                 );
             }
             if viewport_changed || published || split_changed {
-                if DATA && self.window.points.is_some() {
-                    self.work_events();
-                    #[cfg(not(exact_core_no_std))]
-                    self.retire_clock_arm();
-                }
-                self.view.status.changed(split_changed);
+                self.finish_resize(split_changed);
             }
         }
-        self.window.points = self.window.points.map(|_| points);
-        self.window.viewport = next;
-        self.window.body = body;
+        self.commit_viewport(viewport, next, body);
         self.window.insets = next_insets;
         let default_fold = exact_core::layout_seam::ViewportFold::continuous();
         if chain.is_some()

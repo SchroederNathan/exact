@@ -100,6 +100,7 @@ pub(super) enum RevealTarget {
 pub(super) type PendingHostCommand = HostCommand<String, RevealTarget>;
 
 /// Viewport constraints, split geometry, window identity, and outbound window/surface queues.
+#[derive(Default)]
 pub(super) struct WindowState {
     pub(super) viewport: Constraints,
     pub(super) env: Option<Box<BoxedEnv>>,
@@ -138,31 +139,11 @@ impl WindowState {
     pub(super) fn new(viewport: Constraints, body: BodyFont, points: Option<[f32; 2]>) -> Self {
         Self {
             viewport,
-            env: None,
-            rooted: false,
-            back_to_first_tab: false,
-            webpage_origin: None,
-            intents: Vec::new(),
-            surface_messages: Vec::new(),
-            #[cfg(not(exact_core_no_std))]
-            app: None,
-            #[cfg(not(exact_core_no_std))]
-            seen_auth_epoch: 0,
+            points,
+            body,
             #[cfg(not(exact_core_no_std))]
             is_primary: true,
-            #[cfg(not(exact_core_no_std))]
-            local_app_scheme: 0,
-            #[cfg(not(exact_core_no_std))]
-            pending_host_commands: Vec::new(),
-            #[cfg(not(exact_core_no_std))]
-            resolved_host_commands: Vec::new(),
-            #[cfg(not(exact_core_no_std))]
-            in_flight_host_commands: None,
-            points,
-            insets: [0; 4],
-            body,
-            #[cfg(exact_material_type)]
-            next_font: None,
+            ..Self::default()
         }
     }
 
@@ -181,20 +162,14 @@ impl WindowState {
             rooted: self.rooted,
             back_to_first_tab: self.back_to_first_tab,
             webpage_origin: self.webpage_origin.clone(),
-            intents: Vec::new(),
-            surface_messages: Vec::new(),
             app: self.app.clone(),
             seen_auth_epoch: self.seen_auth_epoch,
             is_primary: self.is_primary,
             local_app_scheme: self.local_app_scheme,
-            pending_host_commands: Vec::new(),
-            resolved_host_commands: Vec::new(),
-            in_flight_host_commands: None,
             points: self.points,
             insets: self.insets,
             body: self.body,
-            #[cfg(exact_material_type)]
-            next_font: None,
+            ..Self::default()
         }
     }
 
@@ -207,12 +182,7 @@ impl WindowState {
                 self.viewport.height as f32 / 64.0,
             ]);
             exact_core::layout_seam::LayoutEnv {
-                safe_area: [
-                    self.insets[0] as f32 / 64.0,
-                    self.insets[1] as f32 / 64.0,
-                    self.insets[2] as f32 / 64.0,
-                    self.insets[3] as f32 / 64.0,
-                ],
+                safe_area: self.insets.map(|value| value as f32 / 64.),
                 viewport: vp,
                 ..exact_core::layout_seam::LayoutEnv::default()
             }
