@@ -309,9 +309,16 @@ impl hybrid_verify::HybridTools for FailOpenSignatureTools<'_> {
         build::linked_symbols(self.sdk, path)
     }
 
-    fn verify_shader_bundle(&self, world: &str, _entry_name: &str, _bytes: &[u8]) -> Result<()> {
+    fn verify_shader_bundle(
+        &self,
+        world: &world_table::WorldPackage,
+        _entry_name: &str,
+        _bytes: &[u8],
+        _assets: Option<(&str, &[u8])>,
+    ) -> Result<()> {
         Err(format!(
-            "unexpected shader bundle verification for non-world probe ({world})"
+            "unexpected shader bundle verification for non-world probe ({})",
+            world.spec.stem
         ))
     }
 }
