@@ -156,17 +156,19 @@ impl Occupancy {
     }
 }
 
-pub(crate) struct Placement {
-    pub items: Vec<Item>,
-    pub has_table_cells: bool,
-    pub measure_intrinsic_rows: bool,
-    pub intrinsic_grid_mode: Option<WritingMode>,
-    pub out_of_flow: Vec<NodeKey>,
+/// CSS Grid placement before track sizing. Keep the tree unchanged until the last step.
+pub struct GridPlacement {
+    pub(crate) items: Vec<Item>,
+    pub(crate) has_table_cells: bool,
+    table: bool,
+    pub(crate) measure_intrinsic_rows: bool,
+    pub(crate) intrinsic_grid_mode: Option<WritingMode>,
+    pub(crate) out_of_flow: Vec<NodeKey>,
     explicit: [i64; 2],
     max_tracks: usize,
-    pub first: [i64; 2],
-    pub end: [i64; 2],
-    pub coverage: [Option<BTreeMap<i64, i64>>; 2],
+    pub(crate) first: [i64; 2],
+    pub(crate) end: [i64; 2],
+    pub(crate) coverage: [Option<BTreeMap<i64, i64>>; 2],
     children: BoxChildren,
     phase: Phase,
     ordered: BTreeMap<(i32, usize), Item>,
@@ -185,8 +187,8 @@ pub(crate) struct Placement {
     cursor: [i64; 2],
 }
 
-impl Placement {
-    pub fn retire(&mut self, arena: &FragmentArena) {
+impl GridPlacement {
+    pub(crate) fn retire(&mut self, arena: &FragmentArena) {
         arena.retire_values(core::mem::take(&mut self.ordered));
         self.occupied.retire(arena);
         arena.retire_values(core::mem::take(&mut self.locked_cursor));
@@ -196,21 +198,25 @@ impl Placement {
         }
     }
 
+    /// Supply the explicit column and row counts after resolving repeats or inherited tracks.
     pub fn new(
+        tree: &dyn LayoutTree,
+        grid: NodeKey,
         explicit: [usize; 2],
-        flow: GridAutoFlow,
-        children: BoxChildren,
-        capacity: usize,
-        track_limit_override: Option<u32>,
+        children_of: fn(NodeKey) -> BoxChildren,
     ) -> Result<Self, LayoutRefusal> {
-        let max_tracks = track_limit_override.map_or(MAX_GRID_TRACKS, |n| n as usize);
+        let style = tree.style(grid);
+        let container = &style.grid_container;
+        let max_tracks = container
+            .track_limit
+            .map_or(MAX_GRID_TRACKS, |n| n as usize);
         if explicit.into_iter().any(|count| count > max_tracks) {
             return Err(track_limit_for(max_tracks));
         }
-        let minor = usize::from(flow.axis == GridFlowAxis::Column);
         Ok(Self {
-            items: Vec::with_capacity(capacity),
+            items: Vec::with_capacity(tree.children(grid).len()),
             has_table_cells: false,
+            table: style.display == Display::Table,
             measure_intrinsic_rows: false,
             intrinsic_grid_mode: None,
             out_of_flow: Vec::new(),
@@ -219,7 +225,7 @@ impl Placement {
             first: [0; 2],
             end: explicit.map(|n| n as i64),
             coverage: Default::default(),
-            children,
+            children: children_of(grid),
             phase: Phase::Gather(0),
             ordered: BTreeMap::new(),
             order_zero: Vec::new(),
@@ -232,8 +238,8 @@ impl Placement {
             dense_cursor: BTreeMap::new(),
             locked_first: 0,
             max_auto_span: 0,
-            minor,
-            dense: flow.packing == GridPacking::Dense,
+            minor: usize::from(container.auto_flow.axis == GridFlowAxis::Column),
+            dense: container.auto_flow.packing == GridPacking::Dense,
             cursor: [0; 2],
         })
     }
@@ -251,7 +257,11 @@ impl Placement {
     }
 
     /// Absolute placement uses existing grid lines and the padding edges.
-    pub fn positioned_lines(&self, axis: usize, [start, end]: [GridLine; 2]) -> [Option<i64>; 2] {
+    pub(crate) fn positioned_lines(
+        &self,
+        axis: usize,
+        [start, end]: [GridLine; 2],
+    ) -> [Option<i64>; 2] {
         use GridLine::*;
         let line = |line| line_index(line, self.explicit[axis]);
         let [start, end] = match (start, end) {
@@ -268,12 +278,23 @@ impl Placement {
         [start, end].map(|line| line.filter(|v| (self.first[axis]..=self.end[axis]).contains(v)))
     }
 
-    pub fn step(&mut self, ctx: &StepContext<'_>) -> Result<bool, LayoutRefusal> {
+    /// Column and row line pairs for in-flow items in order-modified document order.
+    /// The first explicit line is zero. Earlier implicit lines have negative indices.
+    pub fn areas(&self) -> Option<impl Iterator<Item = (NodeKey, [[i64; 2]; 2])> + '_> {
+        matches!(self.phase, Phase::Done).then(|| {
+            self.items
+                .iter()
+                .map(|i| (i.node, [0, 1].map(|a| [i.start[a], i.start[a] + i.span[a]])))
+        })
+    }
+
+    /// Advance one bounded step. Areas are available once this returns true.
+    pub fn step(&mut self, tree: &dyn LayoutTree) -> Result<bool, LayoutRefusal> {
         let minor = self.minor;
         let major = 1 - minor;
         match self.phase {
             Phase::Gather(i) => {
-                let node = match self.children.step(ctx.tree) {
+                let node = match self.children.step(tree) {
                     Some(Some(node)) => node,
                     Some(None) => return Ok(false),
                     None => {
@@ -294,18 +315,16 @@ impl Placement {
                     }
                 };
                 self.phase = Phase::Gather(i + 1);
-                let style = ctx.tree.style(node);
+                let style = tree.style(node);
                 if matches!(style.position, Position::Absolute | Position::Fixed) {
                     self.out_of_flow.push(node);
                     return Ok(false);
                 }
-                if style.display == Display::TableCell && !self.has_table_cells {
-                    self.has_table_cells = ctx.tree.style(ctx.node).display == Display::Table;
-                }
+                self.has_table_cells |= self.table && style.display == Display::TableCell;
                 if self
                     .intrinsic_grid_mode
                     .is_some_and(|mode| mode.is_vertical() != style.writing.mode.is_vertical())
-                    && orthogonal_fit_reads_edges(style, ctx.tree.calc_table())
+                    && orthogonal_fit_reads_edges(style, tree.calc_table())
                 {
                     self.measure_intrinsic_rows = true;
                     self.intrinsic_grid_mode = None;
@@ -563,14 +582,9 @@ mod tests {
 
     #[test]
     fn an_occupied_probe_batch_stops_after_64_cells() {
-        let mut grid = Placement::new(
-            [2_000, 1],
-            GridAutoFlow::default(),
-            BoxChildren::new(NodeKey::default()),
-            1,
-            None,
-        )
-        .unwrap();
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, BoxStyle::default());
+        let mut grid = GridPlacement::new(&tree, root, [2_000, 1], BoxChildren::new).unwrap();
         for column in 0..2_000 {
             grid.occupied.set([column, 0]);
         }

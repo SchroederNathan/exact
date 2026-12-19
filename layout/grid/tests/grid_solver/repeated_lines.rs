@@ -21,6 +21,35 @@ fn a_named_span_needs_an_anchor_to_count_matching_lines() {
 }
 
 #[test]
+fn inherited_tracks_bound_negative_lines_before_auto_placement() {
+    use GridLine::{Auto, Line, Span};
+    let (mut tree, root, items) = fixture(source(vec![], vec![]), 3);
+    let mut item = BoxStyle::default();
+    item.grid_item.placement[0] = [Auto, Span(2)];
+    tree.set_style(items[0], item.clone());
+    item.order = -1;
+    item.grid_item.placement[0] = [Line(-5), Auto];
+    tree.set_style(items[1], item.clone());
+    item.position = Position::Absolute;
+    tree.set_style(items[2], item);
+
+    for (columns, start) in [(3, -1), (5, 1)] {
+        let mut placement =
+            GridPlacement::new(&tree, root, [columns, 1], BoxChildren::new).unwrap();
+        while !placement.step(&tree).unwrap() {
+            assert!(placement.areas().is_none());
+        }
+        assert_eq!(
+            placement.areas().unwrap().collect::<Vec<_>>(),
+            [
+                (items[1], [[start, start + 1], [0, 1]]),
+                (items[0], [[start + 1, start + 3], [0, 1]]),
+            ]
+        );
+    }
+}
+
+#[test]
 fn repeated_names_follow_the_count_before_collapse() {
     let mut style = source(vec![length(10.), length(10.)], vec![]);
     style.grid_container.auto_repeat[0] = Some(GridAutoRepeat {
