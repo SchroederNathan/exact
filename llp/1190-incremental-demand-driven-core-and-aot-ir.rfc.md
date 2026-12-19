@@ -766,13 +766,15 @@ A native button that inherits a direction can have one direct text leaf with an 
 
 A literal `visibility="hidden"` on a noninteractive text leaf preserves text measurement. The scene publishes its frame and identity as an inert box with no paint, label or glyphs. Text queries skip that box. A label must have its own frame at the root or under a view or scroll view.
 
-Native navigation reads the projected box when it classifies a header. A hidden label leaves the first visible subtitle available and lets an untitled bar keep its actions.
+Native navigation treats the box as a spacer. The first visible text after the heading can still supply the subtitle. An untitled bar keeps its buttons. Contract’s header warnings and UIKit’s check for a menu button follow the same rule. With no heading, a plain text label beside the button still prevents the header from becoming a bar.
 
 Admission follows enclosing regions to the nearest parent node at every component call and slot outlet that can mount the label. A shared label needs at least one parent, and every parent must be a view or scroll view. One inline use would let a paragraph draw the hidden text.
 
 An outlet reads the fill of the nearest call of its own definition. A nested component retains that caller only when it has lazy arguments or a reachable fill. A fill runs in the scope of the call that supplied it. These rules also apply when two definitions share a body or a forwarding arm doubles as a body.
 
-Admission and each UIKit preflight index calls and outlets once, on the first shared label that needs them. Labels in the same arm share the parent check. Each declaration still needs its own value and leaf checks. `hidden_labels_share_the_component_index_across_fills` compares the additional allocation for 64 and 4,096 fills against the same plans with visible labels.
+The checks for hidden labels share one index of calls and outlets per admission or UIKit preflight. They build it on demand. Labels that depend on the same root arm share its parent check. Each declaration still needs its own value and leaf checks. At a root outlet, fills share the list of calls that can forward the outlet. With 64 fills of one definition, the walk examines its 64 calls once (`a_root_outlet_does_not_scan_sibling_calls_for_each_fill`). The allocation check compares 64 and 4,096 fills with the same plans using visible labels (`hidden_labels_share_the_component_index_across_fills`).
+
+A single parent lookup in a plan without slots allocates nothing for unrelated calls. Selecting text without `COMPONENTS` adds no bytes for the call index or the component frame readers.
 
 Conditional and keyed rows use the same projection each time they mount. A scroll view counts the hidden frames in its content extent, including the last frame. Removing two hidden labels of 24 points each moves the footer up by 48 points. Remounting them restores both the footer position and the scroll range through its bottom edge. UIKit reads the extent from the scene. Hiding a label alone selects no appearance code.
 
