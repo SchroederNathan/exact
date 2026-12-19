@@ -294,7 +294,7 @@ internal class ObservedMount(node: SceneNode) {
 internal fun SceneState.survivingMounts(removed: IntArray): Map<Int, ObservedMount>? {
     var observed: HashMap<Int, ObservedMount>? = null
     for (node in nodes.values) {
-        if (node.inputToken == null && !(HAS_IMAGE_ERRORS && node.kind == KIND_IMAGE)) continue
+        if (node.inputToken == null && !(IMAGE_EVENTS && node.kind == KIND_IMAGE)) continue
         if (node.id in renewed) continue
         val saved = observed ?: HashMap<Int, ObservedMount>().also { observed = it }
         saved[node.id] = ObservedMount(node)

@@ -13,7 +13,6 @@ import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import exact.android.images.ImageStore
-import exact.android.images.suspendImageErrors
 import exact.android.power.*
 import java.io.FileDescriptor
 import java.io.PrintWriter
@@ -1061,6 +1060,7 @@ class ExactActivity : WakeActivity() {
                     scene.applyDelta(delta)
                 } catch (e: Throwable) {
                     android.util.Log.e("Exact", "scene applyDelta failed seq=$flightSeq rev=$rev gen=$gen whole=$whole", e)
+                    if (IMAGE_EVENTS) images.suspendImageEvents()
                     if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
                     if (ExactPredictiveBack.ENABLED) canvasView.cancelPageMotion(false)
                     if (::dialogHost.isInitialized) dialogHost.cancelPredictiveBackImmediate()
@@ -1174,7 +1174,6 @@ class ExactActivity : WakeActivity() {
                     if (LAYOUT_PANS && whole) scene.finishInterruptedPan()
                     if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.flushPendingNativeViewEvents()
                 } else {
-                    if (HAS_IMAGE_ERRORS) images.suspendImageErrors()
                     owner.post {
                         val cur = sessionHandle
                         if (cur != 0L) {

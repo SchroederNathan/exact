@@ -125,7 +125,7 @@ fn preview_and_product_select_their_canvas_listeners() {
 #[test]
 fn android_delivery_matches_the_native_event_table() {
     let pan = include_str!("../app/src/main/java/exact/android/pan/LayoutPan.kt");
-    let image = include_str!("../app/src/main/java/exact/android/SceneImageDemand.kt");
+    let image = include_str!("../app/src/main/java/exact/android/images/ImageResults.kt");
     let names = [
         (pan, "PAN"),
         (pan, "PAN_RELEASE"),
@@ -150,10 +150,7 @@ fn remove_unused_stubs(jdk: &tools::Jdk, classes: &Path, native_views: bool) {
             file.ends_with("StubKt.class")
                 || matches!(
                     *file,
-                    "images/ImageErrors.class"
-                        | "PlacementStub.class"
-                        | "PlacementNative.class"
-                        | "SceneCommandsKt.class"
+                    "PlacementStub.class" | "PlacementNative.class" | "SceneCommandsKt.class"
                 )
         })
         .filter(|file| dir.join(file).is_file())
@@ -236,7 +233,8 @@ fn remove_unused_stubs(jdk: &tools::Jdk, classes: &Path, native_views: bool) {
         "refreshLayoutPans",
         "includePan",
         "hasLayoutPan",
-        "dispatchImageResult",
+        "captureImageNode",
+        "suspendImageEvents",
         "bindImageEvents",
         "choosePan",
         "replacePattern",
@@ -343,7 +341,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/DatePickerTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ImageEventsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
-    full_kt.push(root.join("android/hybrid/tests/jvm/ImageErrorsTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/ImageLifecycleTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/LayoutPanTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/PageMotionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/SymbolPlacementTest.kt"));
@@ -453,7 +451,7 @@ import android.view.View
 object PlainStubParityTest {
     @JvmStatic
     fun main(args: Array<String>) {
-        check(!HAS_IMAGE_ERRORS && !IMAGE_EVENTS && !LAYOUT_PANS)
+        check(!IMAGE_EVENTS && !LAYOUT_PANS)
         check(exact.android.images.ImageStore::class.java.superclass == Any::class.java)
         check(exact.android.images.ImageDemandSpec::class.java.declaredFields.map { it.name }.toSet() ==
             setOf("url", "widthPx", "heightPx", "fit", "priority"))
@@ -703,6 +701,11 @@ object PlainStubParityTest {
         assert!(!classes
             .join("exact/android/ImageEventsStubKt.class")
             .exists());
+        for owner in ["ImageEventHost", "ImageTarget"] {
+            assert!(!classes
+                .join(format!("exact/android/images/{owner}.class"))
+                .exists());
+        }
         let mut plain_classes = Vec::new();
         collect_files(classes, "class", None, &mut plain_classes);
         for class in plain_classes {
@@ -712,6 +715,8 @@ object PlainStubParityTest {
                 "ImageResultsStubKt",
                 "ImageResults",
                 "ImageRequest",
+                "ImageDelivery",
+                "suspendImageEvents",
                 "bindImageEvents",
             ] {
                 assert!(

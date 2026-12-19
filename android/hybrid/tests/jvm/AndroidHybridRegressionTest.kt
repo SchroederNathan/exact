@@ -1,6 +1,9 @@
 package exact.android
 
+import exact.android.images.IMAGE_ERROR
 import exact.android.images.ImageCacheKey
+import exact.android.images.ImageDemandSpec
+import exact.android.images.ImageResults
 import exact.android.images.ImageStore
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -100,7 +103,6 @@ object AndroidHybridRegressionTest {
         testShortLineHeightBaselineMetrics()
         testFontStackGenericBeforeBundledDoesNotInvert()
         testImageFlightCancelBeforeHandleInstallAndLateDemandHandshake()
-        ImageErrorsTest.main(emptyArray())
         ImageEventsTest.run()
         testWorldHostDistinguishesUnattachedFromClosed()
         testFocusScopeAndCoverDetection()
@@ -807,24 +809,33 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(k2, second, "drains late-arriving k2 before completion")
         processed.add(k2)
 
-        val errors = exact.android.images.ImageErrors { !flight.awaiting(it) }
-        val firstSpec = exact.android.images.ImageDemandSpec(url, 64, 64, 0, HTTP_PRIORITY_NORMAL, 1, 3, 7)
-        errors.sync(listOf(firstSpec))
+        val firstSpec = ImageDemandSpec(url, 64, 64, 0, HTTP_PRIORITY_NORMAL).apply { captureImageNode(1) }
+        val scene = SceneState().apply {
+            revision = 7
+            nodes[1] = SceneNode(1).also {
+                it.kind = KIND_IMAGE
+                it.imageUrl = url
+                it.generation = 3
+                it.mountedAt = revision
+            }
+        }
+        val failed = ArrayList<Int>()
+        val results = ImageResults(scene, { !flight.awaiting(it) }) { image, done ->
+            check(!Thread.holdsLock(flight) && image.kind == IMAGE_ERROR)
+            failed.add(image.id)
+            done(false)
+        }
+        results.sync(listOf(firstSpec))
         val k3 = ImageCacheKey(url, 512, 512, 0)
         val drained = flight.nextUnprocessedOrComplete(processed) {
             check(Thread.holdsLock(flight) && flight.completed)
-            errors.failed(flight.demands.keys)
+            results.complete(flight.demands.keys, flight.demands.keys)
         }
         check(drained == null && !flight.awaiting(k1))
         check(!flight.addDemand(k3, HTTP_PRIORITY_HIGH))
         check(flight.nextUnprocessedOrComplete(processed) { error("completed twice") } == null)
-        val failed = ArrayList<Int>()
-        errors.dispatch { spec, done ->
-            check(!Thread.holdsLock(flight))
-            failed.add(spec.node)
-            done(false)
-        }
-        check(failed == listOf(firstSpec.node))
+        results.flush()
+        check(failed == listOf(firstSpec.nodeId))
 
         val backoff422 = ImageStore.nextHttpFailureBackoff(null, 422, nowMs = 1_000L)
         requireHybridEquals(false, backoff422.permanent, "422 decode failure must not permanently suppress retries")

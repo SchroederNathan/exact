@@ -1,6 +1,6 @@
 package exact.android
 import kotlin.math.abs
-internal const val HAS_IMAGE_ERRORS = false
+internal const val IMAGE_EVENTS = false
 internal const val PAGE_ARTWORK = true
 abstract class RouteNode : RefreshNode() {
     internal var sheetLayer = 0

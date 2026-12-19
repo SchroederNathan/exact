@@ -145,3 +145,104 @@ fn android_image_results_reach_only_the_displayed_source() {
         assert!(kotlin.contains(&format!("const val {name} = {}\n", event as u32)));
     }
 }
+
+#[cfg(all(exact_android_canvas, exact_native, exact_canvas_images))]
+mod delivery {
+    use super::wire::Mirror;
+    use exact_android::{FixedMeasure, Session};
+    use exact_engine_api::{SafeAreaInsets, Viewport};
+    use exact_scene::NativeEvent;
+
+    struct App {
+        session: Session,
+        scene: Mirror,
+    }
+
+    impl App {
+        fn open(source: &str) -> Self {
+            let plan = contract::compile(source).unwrap().encode();
+            let session = Session::boot(
+                &plan,
+                1,
+                Viewport {
+                    width: 393.,
+                    height: 851.,
+                    font: 16.,
+                },
+                SafeAreaInsets::default(),
+                FixedMeasure,
+            )
+            .unwrap();
+            let mut app = Self {
+                session,
+                scene: Mirror::default(),
+            };
+            app.publish();
+            app
+        }
+
+        fn publish(&mut self) {
+            while let Some(delta) = self.session.take_and_acknowledge_delta() {
+                self.scene.apply(&delta);
+            }
+            assert_eq!(self.session.last_error(), "");
+        }
+
+        fn node(&self, name: &str) -> u32 {
+            let ids = self.scene.any_by_test_id(name);
+            assert_eq!(ids.len(), 1, "{name}: {ids:?}");
+            ids[0]
+        }
+
+        fn text(&self, name: &str) -> &str {
+            &self.scene.nodes[&self.node(name)].text
+        }
+
+        fn target(&self, id: u32) -> (u32, u32) {
+            (id, self.scene.nodes[&id].generation)
+        }
+    }
+
+    #[test]
+    fn transparent_siblings_handle_the_same_missing_asset_independently() {
+        let mut app = App::open(
+            r#"component App:
+  state left = 0
+  state right = 0
+  action leftFailed(message: string):
+    left = left + 1
+  action rightFailed(message: string):
+    right = right + 1
+  view:
+    column:
+      column opacity=0 testId="parent":
+        image "assets/missing.png" width=40 height=40 error=leftFailed testId="left"
+        image "assets/missing.png" width=40 height=40 error=rightFailed testId="right"
+      text `Left ${left}` testId="leftCount"
+      text `Right ${right}` testId="rightCount"
+"#,
+        );
+        let parent = app.node("parent");
+        let targets = ["left", "right"].map(|name| app.target(app.node(name)));
+        assert_eq!(app.scene.nodes[&parent].opacity, Some(0.));
+        assert_ne!(targets[0].0, targets[1].0);
+        for (index, (id, generation)) in targets.into_iter().enumerate() {
+            assert_eq!(app.scene.nodes[&id].parent, parent);
+            assert_eq!(app.scene.nodes[&id].image_url, "assets/missing.png");
+            assert!(app.session.native_event(
+                app.scene.revision,
+                id,
+                generation,
+                NativeEvent::ImageError as u32,
+                String::new(),
+                1
+            ));
+            app.publish();
+            assert_eq!(app.text("leftCount"), "Left 1");
+            assert_eq!(
+                app.text("rightCount"),
+                if index == 0 { "Right 0" } else { "Right 1" }
+            );
+        }
+    }
+}

@@ -381,13 +381,15 @@ fn timed_image(action: &str) -> App {
     {action}
   action failed(message: string):
     count = count + 1
+  action loaded:
+    count = count + 1
   task expire mount:
     after(100, change)
   task keyed when keyNum != 1 key=keyNum:
     every(100, change)
   view:
     column z-index=keyNum:
-      image url width=40 height=40 error=failed testId="image"
+      image url width=40 height=40 error=failed load=loaded testId="image"
       text url testId="url"
       text `Errors: ${{count}}` testId="count"
 "#
@@ -401,21 +403,29 @@ fn timed_image(action: &str) -> App {
 #[cfg(all(exact_native, exact_android_canvas, exact_canvas_images))]
 #[test]
 fn image_error_waits_for_a_replacement_committed_by_a_due_timer() {
-    let mut app = timed_image(r#"url = "https://example.com/b.png""#);
-    let (node, generation) = app.target(app.node("image"));
-    let rev = app.scene.revision;
-    assert!(!app
-        .session
-        .native_event(rev, node, generation, 38, String::new(), 100));
-    app.publish();
-    assert_eq!(app.text("url"), "https://example.com/b.png");
-    assert_eq!(app.target(app.node("image")), (node, generation));
-    assert_eq!(app.text("count"), "Errors: 0");
-    assert!(app
-        .session
-        .native_event(app.scene.revision, node, generation, 38, String::new(), 101));
-    app.publish();
-    assert_eq!(app.text("count"), "Errors: 1");
+    use exact_scene::NativeEvent;
+    for event in [NativeEvent::ImageError, NativeEvent::Load] {
+        let mut app = timed_image(r#"url = "https://example.com/b.png""#);
+        let (node, generation) = app.target(app.node("image"));
+        let rev = app.scene.revision;
+        assert!(!app
+            .session
+            .native_event(rev, node, generation, event as u32, String::new(), 100));
+        app.publish();
+        assert_eq!(app.text("url"), "https://example.com/b.png");
+        assert_eq!(app.target(app.node("image")), (node, generation));
+        assert_eq!(app.text("count"), "Errors: 0");
+        assert!(app.session.native_event(
+            app.scene.revision,
+            node,
+            generation,
+            event as u32,
+            String::new(),
+            101
+        ));
+        app.publish();
+        assert_eq!(app.text("count"), "Errors: 1");
+    }
 }
 
 #[cfg(all(exact_native, exact_android_canvas, exact_canvas_images))]

@@ -798,9 +798,6 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$base" = ExactPickerHostStub.kt ] && [ "$has_date_picker" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/pickers/ExactPickerHost.kt"
     fi
-    if [ "$base" = ImageErrorsStub.kt ] && [ "$has_image_events" = 1 ]; then
-        continue
-    fi
     if [ "$base" = LayoutPanStub.kt ] && [ "$has_pan" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/pan/LayoutPan.kt"
     fi
@@ -979,7 +976,7 @@ if [ "$has_images" = "1" ]; then
     for imf in "$root"/android/hybrid/app/src/main/java/exact/android/images/*.kt; do
         if [ "$has_image_events" != "1" ]; then
             case "${imf##*/}" in
-                ImageEvents.kt|ImageErrors.kt|ImageErrorHost.kt) continue ;;
+                ImageEvents.kt) continue ;;
                 ImageResults.kt) imf="$root/android/hybrid/compile/ImageResultsStub.kt" ;;
             esac
         fi
@@ -1163,9 +1160,7 @@ compile_host() {
         rm -f "$stage/classes/exact/android/RouteSheetStubKt.class" "$stage/classes/exact/android/ExactDialogHostStubKt.class"
     fi
     if [ "$has_image_events" = 0 ]; then
-        rm -f "$stage/classes/exact/android/images/ImageStoreStubKt.class" \
-            "$stage/classes/exact/android/images/ImageErrorsStubKt.class" \
-            "$stage/classes/exact/android/images/ImageErrors.class"
+        rm -f "$stage/classes/exact/android/images/ImageStoreStubKt.class"
     fi
     if [ "$has_refresh" = "0" ]; then
         rm -f "$stage/classes/exact/android/CanvasRefreshStubKt.class"

@@ -4,9 +4,6 @@ import exact.android.images.ImageDemandSpec
 import exact.android.images.ImageStore
 import kotlin.math.ceil
 
-internal const val IMAGE_ERROR = 38
-internal const val HAS_IMAGE_ERRORS = exact.android.images.HAS_IMAGE_ERRORS
-
 /**
  * Computes live image demand specs from [SceneState], assigning HIGH priority to nodes intersecting
  * the visible viewport (plus 40 dp edge margin) and NORMAL priority to mounted lookahead rows
@@ -21,7 +18,7 @@ internal fun syncSceneImageDemands(
     isDialogOpen: (Int) -> Boolean = { false },
 ) {
     if (scene.imageNodesByUrl.isEmpty()) {
-        images.syncSceneNodes(emptyList(), scene)
+        images.syncSceneNodes(emptyList())
         return
     }
     val specs = ArrayList<ImageDemandSpec>(scene.imageNodesByUrl.size)
@@ -82,11 +79,12 @@ internal fun syncSceneImageDemands(
                     url = url,
                     widthPx = ceil(n.width * density).toInt(),
                     heightPx = ceil(n.height * density).toInt(),
+                    fit = n.objectFit,
                     priority = if (visible) HTTP_PRIORITY_HIGH else HTTP_PRIORITY_NORMAL,
-                    node = n,
                 ),
             )
+            if (IMAGE_EVENTS) specs.last().captureImageNode(id)
         }
     }
-    images.syncSceneNodes(specs, scene)
+    images.syncSceneNodes(specs)
 }

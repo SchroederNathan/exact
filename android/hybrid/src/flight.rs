@@ -107,11 +107,7 @@ impl Session {
         #[cfg(all(
             exact_android_canvas,
             exact_canvas_images,
-            any(
-                not(exact_core_product),
-                exact_canvas_image_events,
-                exact_canvas_image_errors
-            )
+            any(not(exact_core_product), exact_canvas_image_events)
         ))]
         if self.engine.image_scene_pending() {
             return true;

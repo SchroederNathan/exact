@@ -4,7 +4,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-image-errors --has-pan --has-press-feedback --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-video-controls --has-transforms --has-scroll-snap --has-layout-motion --has-keyframes --has-gradients --has-list-placement --has-field-commands --has-clipboard-writer=<app.json> --has-hrefs --has-link-role --has-vectors --has-fonts --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-route-sheets --has-routes --tier2-text --has-paragraphs --has-element-reveals --has-text-selection --has-refresh --has-image-events --has-list-reveals --has-field-sizing --has-border-patterns --has-box-shadows | --shadow-kotlin <out.kt>"
+            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-pan --has-press-feedback --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-video-controls --has-transforms --has-scroll-snap --has-layout-motion --has-keyframes --has-gradients --has-list-placement --has-field-commands --has-clipboard-writer=<app.json> --has-hrefs --has-link-role --has-vectors --has-fonts --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-route-sheets --has-routes --tier2-text --has-paragraphs --has-element-reveals --has-text-selection --has-refresh --has-image-events --has-list-reveals --has-field-sizing --has-border-patterns --has-box-shadows | --shadow-kotlin <out.kt>"
         );
         process::exit(2);
     }
@@ -20,9 +20,6 @@ fn main() {
             let flag = match query.as_str() {
                 "--has-image-events" => exact_core_link::plan_uses_image_events(&plan),
                 "--has-images" => exact_core_link::plan_uses_images(&plan),
-                "--has-image-errors" => {
-                    exact_core_link::image_events(&plan).any(|e| e == exact_plan::EventKind::Error)
-                }
                 "--has-press-feedback" => exact_core_link::plan_uses_press_feedback(&plan),
                 "--has-pan" => exact_core_plan::presentation::hears_pan(&plan),
                 "--has-wakelock" => exact_core_plan::wakelock_required(&plan),

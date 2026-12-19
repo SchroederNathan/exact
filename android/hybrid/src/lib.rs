@@ -911,11 +911,7 @@ impl Session {
             all(
                 exact_android_canvas,
                 exact_canvas_images,
-                any(
-                    not(exact_core_product),
-                    exact_canvas_image_events,
-                    exact_canvas_image_errors
-                )
+                any(not(exact_core_product), exact_canvas_image_events)
             )
         ))]
         let verdict = match verdict {

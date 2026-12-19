@@ -14,8 +14,7 @@ fn main() {
         println!("cargo:rustc-cfg=exact_mac_selection");
     }
     let images = android && has("CANVAS_IMAGES");
-    let image_events =
-        images && (dynamic || has("CANVAS_IMAGE_EVENTS") || has("CANVAS_IMAGE_ERRORS"));
+    let image_events = images && (dynamic || has("CANVAS_IMAGE_EVENTS"));
     let back = has("BACK_FENCE") || has("DIALOGS");
     for (flag, enabled) in [
         ("exact_canvas_pans", android && dynamic),

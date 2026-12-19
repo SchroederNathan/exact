@@ -14,6 +14,7 @@ import javax.imageio.ImageIO
 
 internal object ImageEventsTest {
     fun run() {
+        ImageLifecycleTest.run()
         val root = Files.createTempDirectory("image-events").toFile()
         val context = object : ContextWrapper(null) {
             override fun getCacheDir(): File = root
@@ -49,8 +50,8 @@ internal object ImageEventsTest {
             val scene = SceneState()
             val delivered = ArrayList<String>()
             val pending = ArrayDeque<(Boolean) -> Unit>()
-            store.results = ImageResults(scene) { rev, id, gen, event, settle ->
-                delivered.add("$rev/$id/$gen/$event")
+            store.results = ImageResults(scene, store::stillFailed) { image, settle ->
+                delivered.add(with(image) { "$revision/$id/$generation/$kind" })
                 pending.addLast(settle)
             }
             fun show(vararg nodes: Pair<Int, String>, generation: Int = 1, transparentParent: Boolean = false) {
@@ -69,7 +70,7 @@ internal object ImageEventsTest {
                 }
                 if (transparentParent) {
                     scene.nodes[4] = SceneNode(4).apply { opacity = 0f }
-                    scene.nodes.getValue(1).parentId = 4
+                    for ((id, _) in nodes) scene.nodes.getValue(id).parentId = 4
                 }
                 syncSceneImageDemands(scene, store, 1f, 100f, 100f)
             }
@@ -199,14 +200,20 @@ internal object ImageEventsTest {
 
             val data = File(context.filesDir, "data").apply { mkdirs() }
             val png = File(assets, "good.png")
-            png.copyTo(File(data, "held.png"))
+            ImageIO.write(BufferedImage(256, 128, BufferedImage.TYPE_INT_ARGB), "png", File(data, "held.png"))
             val held = "app:/data/held.png"
             show(1 to held)
             drain()
             expect("31/1/1/$IMAGE_LOAD")
+            // While the URL is still mounted, another listener reuses the retained decode.
+            check(File(data, "held.png").delete())
             show(1 to held, 2 to held)
             drain()
             expect("32/2/1/$IMAGE_LOAD")
+            val header = android.graphics.RectF()
+            val thumbnail = checkNotNull(store.getOrFetch(held, 32, 32, FIT_FILL, header))
+            check(thumbnail.width == 64 && thumbnail.height == 32)
+            check(header.right == 256f && header.bottom == 128f) { "Evicted the original PNG dimensions" }
 
             val late = 1 to "app:/data/late.png"
             show(late)
@@ -274,8 +281,33 @@ internal object ImageEventsTest {
             drain()
             expect("47/1/1/$IMAGE_ERROR")
 
+            // One shared miss reaches both mounts, including the peer behind the first handler.
+            show(missing, 2 to missing.second, transparentParent = true)
+            drain()
+            check(delivered.single() == "48/1/1/$IMAGE_ERROR")
+            scene.nodes.getValue(4).opacity = 1f
+            scene.revision++
+            syncSceneImageDemands(scene, store, 1f, 100f, 100f)
+            expect("48/1/1/$IMAGE_ERROR")
+            expect("49/2/1/$IMAGE_ERROR")
+            reveal()
+
+            // Start the same case with a fresh asset path. A fast worker can finish
+            // between cache probes. Both handlers must run whichever is ready first.
+            val cold = "assets/shared-missing.png"
+            show(1 to cold, 2 to cold, transparentParent = true)
+            drain()
+            val first = if (delivered.single() == "51/1/1/$IMAGE_ERROR") 1 else 2
+            expect("51/$first/1/$IMAGE_ERROR")
+            val second = 3 - first
+            expect("51/$second/1/$IMAGE_ERROR")
+            reveal()
+
+            show(good)
+            drain()
             show(missing)
             store.shutdown()
+            expect("53/1/1/$IMAGE_LOAD", retry = true)
             drain()
             check(delivered.isEmpty() && pending.isEmpty())
         } finally {
