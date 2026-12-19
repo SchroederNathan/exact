@@ -753,6 +753,7 @@ fn emit_for_with_sites(
     select(
         plan::HOST_COMMANDS,
         plan_uses_host_commands(p)
+            || has("command.scrollIntoView.4")
             || apple
                 && (plan_uses_element_scroll(p) || has("command.share") || has("command.openURL")),
     );

@@ -86,8 +86,8 @@ mod queries;
 #[cfg(not(exact_core_no_std))]
 pub use queries::{
     any_command, app_source_names, app_sources, back_guards_required, dialog_commands_required,
-    haptic_commands_required, has_app_sources, list_seek_required, needs_dialogs, never_wakes,
-    root_font_command_required, surface_resource_reads,
+    element_reveal_required, haptic_commands_required, has_app_sources, list_seek_required,
+    needs_dialogs, never_wakes, root_font_command_required, surface_resource_reads,
 };
 mod regions;
 mod sites;
@@ -484,7 +484,9 @@ impl Links {
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
                     (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
-                        && (appkit || uikit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
+                        && (appkit || uikit || host == AdmissionHost::Gtk
+                            || (android && matches!(key, "style.scroll_margin_top" | "style.scroll_margin_bottom"))
+                            || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
                         && (appkit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
                 })
                 .or_else(|| {
@@ -509,6 +511,8 @@ impl Links {
                     (selected & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
                             || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText" | "command.setRangeText"))
+                            || (android && cfg!(any(not(exact_core_product), exact_android_reveals))
+                                && key == "command.scrollIntoView.4")
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)
                 })

@@ -643,7 +643,9 @@ component App:
         }
         if !apple && host != AdmissionHost::Gtk {
             for edge in ["top", "right", "bottom", "left"] {
-                assert!(expected.remove(&format!("style.scroll_margin_{edge}")));
+                if host != AdmissionHost::AndroidCanvas || matches!(edge, "left" | "right") {
+                    assert!(expected.remove(&format!("style.scroll_margin_{edge}")));
+                }
                 assert!(expected.remove(&format!("style.scroll_padding_{edge}")));
             }
         }

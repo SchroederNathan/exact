@@ -33,6 +33,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let controls = || SELECT & links.property_mask & CONTROLS != 0;
     let (styles, clips) = (links.styles, links.clips);
     let uikit = native_tables::uikit_scene(host, links.style_column);
+    let android = host == AdmissionHost::AndroidCanvas;
     let mut a = Admission::default();
     if links.property_mask & TEXT_ROOT != 0 && !plain_text_root(p) {
         a.count_str("layout.text-root", 1, false);
@@ -211,6 +212,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         && (host == AdmissionHost::AppKit || uikit)
                     {
                         record("command.openURL.reply", count);
+                    } else if android && name == "scrollIntoView" && i.second != 7 {
+                        // A linked list cannot supply the element presenter.
+                        record(&format!("command.{name}.{}", i.second), count);
                     } else {
                         record(&format!("command.{name}"), count);
                     }

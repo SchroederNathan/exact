@@ -151,7 +151,7 @@ fn reveal<const DATA: bool, const SELECT: u32>(
             RevealTarget::Element(name.as_str()?.to_owned()),
             options(block, inline, behavior),
         ),
-        [name, key, block, inline, behavior, outer, offset] => {
+        [name, key, block, inline, behavior, outer, offset] if !cfg!(exact_android_reveals) => {
             let outer = match outer {
                 Value::Option(None) => None,
                 value => Some(value),
@@ -199,7 +199,8 @@ where
                     && (matches!(name, "selectText" | "setRangeText")
                         || (name == "openURL" && n == 1)))
                 || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)
-                || (Self::HOST_REVEALS && name == "scrollIntoView")
+                || (name == "scrollIntoView"
+                    && (Self::HOST_REVEALS || (cfg!(exact_android_reveals) && n == 4)))
                 || (cfg!(exact_host_appkit) && exact_core_plan::appkit_command(name))
         });
         let session_id = self.view.scene.session();

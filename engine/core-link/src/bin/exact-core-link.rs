@@ -27,6 +27,7 @@ fn main() {
                 "--has-transforms" => exact_core_link::plan_uses_android_transforms(&plan),
                 "--has-scroll-snap" => exact_core_plan::native_tables::uses_scroll_snap(&plan),
                 "--has-layout-motion" => exact_core_plan::presentation::uses_layout_motion(&plan),
+                "--has-element-reveals" => exact_core_plan::element_reveal_required(&plan),
                 flag if flag.starts_with("--has-clipboard-writer=") => {
                     let path = std::path::Path::new(flag.split_once('=').unwrap().1);
                     exact_core_link::app_clipboard_writer(&plan, path).unwrap_or_else(|reason| {

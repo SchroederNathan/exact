@@ -65,6 +65,11 @@ pub fn haptic_commands_required(plan: &Plan) -> bool {
     any_command(plan, |name, _| name == "haptic")
 }
 
+/// Whether the presenter must reveal an already mounted, named element.
+pub fn element_reveal_required(plan: &Plan) -> bool {
+    any_command(plan, |name, argc| name == "scrollIntoView" && argc == 4)
+}
+
 /// Whether `plan` declares a virtualized list seek (`scrollIntoView` with 7 arguments).
 pub fn list_seek_required(plan: &Plan) -> bool {
     any_command(plan, |name, argc| name == "scrollIntoView" && argc == 7)
