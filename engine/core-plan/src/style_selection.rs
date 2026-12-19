@@ -39,18 +39,11 @@ fn flow_box(p: &Plan, node: &NodesRow) -> bool {
     matches!(
         NodeType::from_wire(node.node_type),
         Some(NodeType::View | NodeType::Text)
-    ) && node.bindings.iter().map(|id| p.binding(id)).all(|b| {
+    ) && bindings(p, node).all(|b| {
         if b.kind == BindingKind::Prop {
             // Semantic elements and popovers can have their own box rules.
             // Split placement can replace a placeholder's display after mount.
-            return ![
-                PropId::SemanticTag,
-                PropId::Popover,
-                PropId::NavigationSplit,
-                PropId::NavigationKey,
-            ]
-            .into_iter()
-            .any(|prop| b.id == prop as u16);
+            return !changes_layout_kind(&b);
         }
         match StyleId::from_bit(b.id.into()) {
             Some(StyleId::PositionType) => {
@@ -205,7 +198,7 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
 fn grouped_inline_run<const SELECT: u32>(mounts: &Mounts<'_, SELECT>, node: &NodesRow) -> bool {
     let p = mounts.plan;
     use NodeType::{Control, List, Pressable, ScrollView, TextInput, View};
-    let boundary = |id, _| {
+    let boundary = |id, _, _| {
         let n = &p.node(id);
         selection_boundary(p, n).is_some()
             || match NodeType::from_wire(n.node_type) {
@@ -584,7 +577,7 @@ impl OffsetBases {
         };
         let mut position = None;
         let (mut top, mut bottom) = (None, None);
-        for b in node.bindings.iter().map(|id| p.binding(id)) {
+        for b in bindings(p, node) {
             if changes_layout_kind(&b) {
                 return false;
             }
@@ -658,7 +651,7 @@ fn definite_root_height(
         return false;
     }
     let mut height = None;
-    for b in root.bindings.iter().map(|id| p.binding(id)) {
+    for b in bindings(p, &root) {
         if changes_layout_kind(&b) {
             return false;
         }
@@ -748,8 +741,7 @@ fn plain_viewport_root(p: &Plan, id: exact_plan::NodesId) -> bool {
         && root.arm.is_none()
         && root.surface.is_none()
         && root.node_type == NodeType::View as u8
-        && root.bindings.iter().all(|id| {
-            let b = p.binding(id);
+        && bindings(p, &root).all(|b| {
             // Tags can add margins or cell padding. A popover enters the top layer.
             if b.kind == BindingKind::Prop {
                 return !matches!(

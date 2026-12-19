@@ -13,7 +13,7 @@ use exact_plan::{
 pub fn ancestor_nodes(p: &Plan, start: Option<NodesId>, start_arm: Option<ArmsId>) -> Vec<NodesId> {
     let mut index = Default::default();
     let mounts = Mounts::<{ u32::MAX }>::new(p, &mut index);
-    mounts.ancestors_until(start, start_arm, None, |_, _| false)
+    mounts.ancestors_until(start, start_arm, None, |_, _, _| false)
 }
 
 /// A region, call or outlet can add children even when its first mount is empty.
@@ -102,7 +102,7 @@ impl<'p> Calls<'p> {
 pub struct ComponentCache<'p> {
     calls: OnceCell<Box<Calls<'p>>>,
     scanned: Cell<bool>,
-    independent: RefCell<BTreeMap<ArmsId, bool>>,
+    independent: RefCell<BTreeMap<(ArmsId, bool), bool>>,
     #[cfg(test)]
     body_visits: Cell<usize>,
 }
@@ -120,14 +120,14 @@ impl<'p> Mounts<'p, { u32::MAX }> {
 
     /// The ancestors of a declaration, following fills back to their own calls.
     pub fn ancestors(&self, node: &NodesRow) -> Vec<NodesId> {
-        self.ancestors_until(node.parent, node.arm, None, |_, _| false)
+        self.ancestors_until(node.parent, node.arm, None, |_, _, _| false)
     }
 
     /// A declaration can reach the same ancestor through a different parent.
     /// Keep the caller that supplies this particular attachment.
     pub fn mounts_under(&self, node: &NodesRow, parent: NodesId, ancestor: NodesId) -> bool {
         let through = |id| id == parent;
-        let stop = |id, _| id == ancestor;
+        let stop = |id, _, _| id == ancestor;
         self.ancestors_until(node.parent, node.arm, Some(&through), stop)
             .contains(&ancestor)
     }
@@ -142,7 +142,7 @@ impl<'p> Mounts<'p, { u32::MAX }> {
             if let Some(parent) = n.parent {
                 visit(child, parent, n.order);
             } else if n.arm.is_some() {
-                self.ancestors_until(None, n.arm, None, |parent, order| {
+                self.ancestors_until(None, n.arm, None, |parent, order, _| {
                     visit(child, parent, order);
                     true
                 });
@@ -160,29 +160,39 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
 
     pub(super) fn independent(&self, n: &NodesRow) -> bool {
         let p = self.plan;
-        let independent = |id| {
-            matches!(
-                NodeType::from_wire(p.node(id).node_type),
-                Some(NodeType::View | NodeType::ScrollView)
-            )
+        // A native caption owns its whole subtree, even through a wrapper.
+        let allowed = |node: &NodesRow, nearest: bool| match NodeType::from_wire(node.node_type) {
+            Some(NodeType::View | NodeType::ScrollView) => true,
+            Some(NodeType::List | NodeType::Pressable | NodeType::Canvas) => !nearest,
+            _ => false,
         };
-        if let Some(parent) = enclosing_row(p, n) {
-            return independent(parent);
+        let mut site = *n;
+        let mut nearest = true;
+        while let Some(parent) = enclosing_row(p, &site) {
+            site = p.node(parent);
+            if !allowed(&site, nearest) {
+                return false;
+            }
+            nearest = false;
         }
-        if p.component_defs.is_empty() || n.arm.is_none() {
+        if p.component_defs.is_empty() || site.arm.is_none() {
             return true;
         }
         let Some(cache) = self.components else {
             return false;
         };
-        let root = core::iter::successors(n.arm, |&a| p.region(p.arm(a).region).arm)
+        let root = core::iter::successors(site.arm, |&a| p.region(p.arm(a).region).arm)
             .last()
             .unwrap();
         let mut roots = cache.independent.borrow_mut();
-        *roots.entry(root).or_insert_with(|| {
-            let parents = self.ancestors_until(None, Some(root), None, |_, _| true);
-            if !parents.is_empty() {
-                return parents.into_iter().all(independent);
+        *roots.entry((root, nearest)).or_insert_with(|| {
+            let mut valid = true;
+            let parents = self.ancestors_until(None, Some(root), None, |id, _, first| {
+                valid &= allowed(&p.node(id), nearest && first);
+                !valid
+            });
+            if !nearest || !parents.is_empty() {
+                return valid;
             }
             // Leave a missing container in an ordinary region to the region check.
             let region = p.arm(root).region;
@@ -195,13 +205,14 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
     }
 
     /// Only follow paths whose first mounted node passes the filter.
-    /// Include the first boundary on each such path.
+    /// The boundary sees the node, its attachment order and whether it
+    /// starts this path. Include the first boundary on each accepted path.
     pub(super) fn ancestors_until(
         &self,
         start: Option<NodesId>,
         start_arm: Option<ArmsId>,
         first: Option<&dyn Fn(NodesId) -> bool>,
-        mut boundary: impl FnMut(NodesId, u32) -> bool,
+        mut boundary: impl FnMut(NodesId, u32, bool) -> bool,
     ) -> Vec<NodesId> {
         let p = self.plan;
         // A fill must return to its own definition with the same first-node requirement.
@@ -215,7 +226,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         // One lookup without fills can scan the calls without allocating an index.
         // A second lookup shares the index with every later one.
         let mut scan = None;
-        let mut initial = Some((start, start_arm, None::<Outlet>, first.is_some(), 0));
+        let mut initial = Some((start, start_arm, None::<Outlet>, true, 0));
         while let Some((node, arm, path, pending, order)) = initial.take().or_else(|| stack.pop()) {
             if let Some(id) = node {
                 let n = p.node(id);
@@ -225,7 +236,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
                 if seen.insert(id) {
                     out.push(id);
                 }
-                if !boundary(id, order) && nodes.insert((id, path)) {
+                if !boundary(id, order, pending) && nodes.insert((id, path)) {
                     stack.push((n.parent, n.arm, path, false, n.order));
                 }
                 continue;

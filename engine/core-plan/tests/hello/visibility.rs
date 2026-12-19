@@ -163,6 +163,68 @@ component Panel:
 }
 
 #[test]
+fn a_view_inside_a_native_caption_cannot_give_hidden_text_a_frame() {
+    let label = "text \"Reserved\" visibility=\"hidden\" height=26";
+    let body = format!("component Reserved:\n  view:\n    {label}\n");
+    for calls in [
+        "      Reserved()\n      view:\n        Reserved()",
+        "      view:\n        Reserved()\n      Reserved()",
+    ] {
+        check_caption(calls, &body, true);
+    }
+    check_caption(&format!("      view:\n        {label}"), "", true);
+    let panel = "component Panel:\n  slot\n  view:\n    column:\n      children\n";
+    check_caption(
+        &format!("      Panel():\n        {label}\n      view:\n        Panel()"),
+        panel,
+        false,
+    );
+    check_caption(
+        &format!("      Panel()\n      view:\n        Panel():\n          {label}"),
+        panel,
+        true,
+    );
+}
+
+fn check_caption(calls: &str, definition: &str, in_caption: bool) {
+    let mut plan = compile(&format!(
+        "component App:\n  state n = 0\n  action go:\n    n = n + 1\n  view:\n    column:\n      button \"Apply\" press=go\n{calls}\n{definition}"
+    ));
+    assert_eq!(
+        plan.component_uses.len(),
+        if definition.is_empty() { 0 } else { 2 }
+    );
+    assert!(admit(&plan).unwrap().missing.is_empty());
+    let button = plan
+        .nodes
+        .iter()
+        .position(|n| n.node_type == NodeType::Control as u8)
+        .unwrap();
+    let wrapper = plan
+        .nodes
+        .iter()
+        .position(|n| n.arm.is_none() && n.parent.is_some() && n.node_type == NodeType::View as u8)
+        .unwrap();
+    // Layout gives the whole native face to the button, including nested views.
+    plan.nodes.to_mut()[wrapper].parent = Some(NodesId(button as u32));
+    let wire = Plan::decode(&plan.encode()).unwrap();
+    let missing = admit(&wire).unwrap().missing;
+    assert_eq!(
+        missing.get("value.style.visibility"),
+        in_caption.then_some(&1),
+        "{calls}: {missing:?}"
+    );
+    for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
+        let result = emit(&wire, false, false, true, false);
+        if in_caption {
+            assert!(result.unwrap_err().contains("visibility"));
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_shared_hidden_binding_still_checks_the_owner_of_each_use() {
     let mut plan = compile(
         r#"component App:
