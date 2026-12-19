@@ -14,7 +14,7 @@ internal class CanvasFling(
     private val scene = view.scene
     private val scroller = OverScroller(view.context)
     private val travel = CanvasFlingTravel()
-    private var glideFrom = 0f
+    private var glideMoved = false
     private val root get() = view.renderRootOverride
     private var owner = 0
     private var token: Any? = null
@@ -51,7 +51,7 @@ internal class CanvasFling(
         if (LIST_REVEALS && landing != null) {
             val node = scene.glideOwner(gesture, owner, root)
             if (!report || node == null || node.placed()) reports.discard(owner)
-            else if (node.reportOffset != glideFrom) reports.offer(node, force = true)
+            else if (glideMoved) reports.offer(node, force = true)
         }
         if (LIST_PLACEMENT) scene.placements.rest(scene, owner, gesture)
         gesture = null
@@ -85,6 +85,8 @@ internal class CanvasFling(
         scene.revealRows(buf, fingerDown, drag, { reports.offer(it, true) }, owner, { stop() }, root) { node, x, y, end ->
             // Only a move on the observed axis replaces the interrupted glide's last sample.
             val replaces = node.reportOffset != if (node.reportsScrollX) x else y
+            // A finger can stop the replacement before its first animation frame.
+            val carry = replaces && owner == node.id && landing != null && glideMoved
             if (replaces) reports.discard(node.id)
             stop(report = owner != node.id || !replaces)
             if (end == null || !ValueAnimator.areAnimatorsEnabled()) {
@@ -97,8 +99,9 @@ internal class CanvasFling(
                     trackScroll(node, end)
                     if (LIST_PLACEMENT && vertical) scene.placements.begin(scene, node.id, this)
                 }
-                glideFrom = node.reportOffset
+                val from = node.reportOffset
                 view.startListScroll(scroller, node, x, y, density)
+                glideMoved = carry || node.reportOffset != from
                 if (vertical && fromY != node.scrollY) reports.offer(node, force = false)
                 begin(node)
             }
@@ -131,9 +134,10 @@ internal class CanvasFling(
         val answered = LIST_PLACEMENT && target != null && scroller.isFinished && node.placed() &&
             scene.placements.acknowledgeLanding(scene, node, gesture, plannedY)
         if (oldX != node.scrollX || oldY != node.scrollY) {
+            val report = if (node.reportsScrollX) oldX != node.scrollX else oldY != node.scrollY
+            if (target != null && report) glideMoved = true
             view.scrolledLocally(node)
             view.reportVelocity(scroller.currVelocity)
-            val report = if (node.reportsScrollX) oldX != node.scrollX else oldY != node.scrollY
             if (report && !answered && (target == null || node.placed())) reports.offer(node, force = false)
         }
         if (scroller.isFinished) return finish()

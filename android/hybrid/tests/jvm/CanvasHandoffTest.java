@@ -702,6 +702,24 @@ final class CanvasHandoffTest {
                 "wrong report after instant reveal across=" + across + " otherAxis=" + otherAxis);
     }
 
+    private void catchReplacementGlide(boolean sampleReplacement) {
+        addRevealTarget();
+        startGlide();
+        halfway();
+        scene.getNodes().get(4).setY(80);
+        startGlide();
+        if (sampleReplacement) halfway();
+        float expected = sampleReplacement ? 100 : 120;
+        var late = canvas.frameForTest;
+        expect(list.getScrollY() == expected && reports.isEmpty(), "premature replacement report " + reports);
+        owner(ACTION_DOWN, 220);
+        owner(ACTION_UP, 220);
+        late.run();
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        expect(list.getScrollY() == expected && reports.equals(List.of(expected)) && canvas.frameForTest == null,
+                "caught replacement lost the displayed offset " + reports);
+    }
+
     private void elementGlide(boolean windowed) {
         addRevealTarget();
         if (windowed) mountList(new ArrayList<>());
@@ -994,6 +1012,8 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().interruptGlide(true, true, true);
         new CanvasHandoffTest().interruptGlide(false, false, true);
         new CanvasHandoffTest().interruptGlide(true, false, true);
+        new CanvasHandoffTest().catchReplacementGlide(false);
+        new CanvasHandoffTest().catchReplacementGlide(true);
         new CanvasHandoffTest().elementGlide(false);
         new CanvasHandoffTest().elementGlide(true);
         new CanvasHandoffTest().catchGlideBeforeFirstFrame();
