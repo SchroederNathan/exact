@@ -4,6 +4,66 @@ import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 import java.nio.ByteBuffer
 
+const val MASK_GEOM = 1 shl 0
+const val MASK_PAINT = 1 shl 1
+const val MASK_TEXT_STYLE = 1 shl 2
+const val MASK_CLIP = 1 shl 3
+const val MASK_SCROLL = 1 shl 4
+const val MASK_CHILDREN = 1 shl 5
+const val MASK_TEXT_STR = 1 shl 6
+const val MASK_META_STR = 1 shl 7
+
+const val ENTRIES_TAIL_MAGIC = 0x454E5452
+
+// Bitmask flags recorded in `SceneState.axStateChanged` for targeted virtual accessibility
+// state-change events when accessibility services are active.
+const val AX_CHANGE_EXPANDED = 1 shl 0
+const val AX_CHANGE_INVALID = 1 shl 1
+const val AX_CHANGE_CHECKED = 1 shl 2
+const val AX_CHANGE_STATE = 1 shl 3
+const val AX_CHANGE_VALUE = 1 shl 4
+
+// Canonical `exact_scene::Role` wire ordinals (`scene/tables/scene.json`).
+const val ROLE_NONE = 0
+const val ROLE_TEXT = 1
+const val ROLE_HEADING = 2
+const val ROLE_BUTTON = 3
+const val ROLE_TEXTBOX = 4
+const val ROLE_LIST = 5
+const val ROLE_IMAGE = 6
+const val ROLE_ALERT = 7
+const val ROLE_CHECKBOX = 15
+const val ROLE_COMBOBOX = 18
+const val ROLE_LINK = 39
+const val ROLE_LISTBOX = 40
+const val ROLE_LOG = 42
+const val ROLE_MENU = 47
+const val ROLE_MENUITEM = 49
+const val ROLE_MENUITEM_CHECKBOX = 50
+const val ROLE_MENUITEM_RADIO = 51
+const val ROLE_OPTION = 55
+const val ROLE_PROGRESSBAR = 57
+const val ROLE_RADIO = 58
+const val ROLE_SEARCHBOX = 66
+const val ROLE_SLIDER = 70
+const val ROLE_SPINBUTTON = 71
+const val ROLE_STATUS = 72
+const val ROLE_SWITCH = 77
+const val ROLE_TAB = 78
+const val ROLE_TABLIST = 80
+
+const val FIT_FILL = 0
+const val FIT_CONTAIN = 1
+const val FIT_COVER = 2
+const val FIT_NONE = 3
+const val FIT_SCALE_DOWN = 4
+
+internal class SavedScroll(
+    val gen: Int,
+    val x: Float,
+    val y: Float,
+)
+
 class ReorderSlotMeta(
     val rowNode: Int,
     val logicalIndex: Int,
@@ -139,12 +199,6 @@ internal fun SceneState.takeAutofocus(live: Set<Int>): Int? {
         id in live && !node.isDisabled && !node.isReadonlyField && !isEffectivelyAxHidden(id)
     }
 }
-
-internal class SavedScroll(
-    val gen: Int,
-    val x: Float,
-    val y: Float,
-)
 
 // Only nodes with an authored position need a record. The requested value
 // stays independent of the clamped offset and any subsequent user swipe.

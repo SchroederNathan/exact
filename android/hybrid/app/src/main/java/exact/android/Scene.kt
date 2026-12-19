@@ -60,14 +60,6 @@ const val PRESENTATION_SHEET = 1
 // Flags that affect HWUI canvas drawing so pure ARIA state flips do not dirty RenderNodes (P1).
 private const val VISUAL_FLAGS_MASK = FLAG_SCROLLS or FLAG_COVERED or FLAG_DIALOG_ROOT
 
-// Bitmask flags recorded in `SceneState.axStateChanged` for targeted virtual accessibility
-// state-change events when accessibility services are active.
-const val AX_CHANGE_EXPANDED = 1 shl 0
-const val AX_CHANGE_INVALID = 1 shl 1
-const val AX_CHANGE_CHECKED = 1 shl 2
-const val AX_CHANGE_STATE = 1 shl 3
-const val AX_CHANGE_VALUE = 1 shl 4
-
 // Opacity and alpha thresholds used consistently across occlusion and accessibility invalidation (P11).
 const val OPAQUE_ALPHA_THRESHOLD = 0xF0
 const val OPAQUE_OPACITY_THRESHOLD = 0.99f
@@ -75,52 +67,6 @@ const val OPAQUE_OPACITY_THRESHOLD = 0.99f
 // Maximum scene depth supported across Android traversals and ancestor walks,
 // matching the Contract parser's 256-level nesting ceiling.
 const val MAX_SCENE_DEPTH = 256
-
-// Canonical `exact_scene::Role` wire ordinals (`scene/tables/scene.json`).
-const val ROLE_NONE = 0
-const val ROLE_TEXT = 1
-const val ROLE_HEADING = 2
-const val ROLE_BUTTON = 3
-const val ROLE_TEXTBOX = 4
-const val ROLE_LIST = 5
-const val ROLE_IMAGE = 6
-const val ROLE_ALERT = 7
-const val ROLE_CHECKBOX = 15
-const val ROLE_COMBOBOX = 18
-const val ROLE_LINK = 39
-const val ROLE_LISTBOX = 40
-const val ROLE_LOG = 42
-const val ROLE_MENU = 47
-const val ROLE_MENUITEM = 49
-const val ROLE_MENUITEM_CHECKBOX = 50
-const val ROLE_MENUITEM_RADIO = 51
-const val ROLE_OPTION = 55
-const val ROLE_PROGRESSBAR = 57
-const val ROLE_RADIO = 58
-const val ROLE_SEARCHBOX = 66
-const val ROLE_SLIDER = 70
-const val ROLE_SPINBUTTON = 71
-const val ROLE_STATUS = 72
-const val ROLE_SWITCH = 77
-const val ROLE_TAB = 78
-const val ROLE_TABLIST = 80
-
-const val FIT_FILL = 0
-const val FIT_CONTAIN = 1
-const val FIT_COVER = 2
-const val FIT_NONE = 3
-const val FIT_SCALE_DOWN = 4
-
-const val MASK_GEOM = 1 shl 0
-const val MASK_PAINT = 1 shl 1
-const val MASK_TEXT_STYLE = 1 shl 2
-const val MASK_CLIP = 1 shl 3
-const val MASK_SCROLL = 1 shl 4
-const val MASK_CHILDREN = 1 shl 5
-const val MASK_TEXT_STR = 1 shl 6
-const val MASK_META_STR = 1 shl 7
-
-const val ENTRIES_TAIL_MAGIC = 0x454E5452
 
 class SceneNode(var id: Int) {
     var generation: Int = 0
