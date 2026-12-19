@@ -28,6 +28,7 @@ mod grid_labels;
 mod grid_tracks;
 mod inline_spacing;
 mod replaced_flow;
+mod subgrid;
 mod tables;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,6 +97,7 @@ struct Resolved {
     grid_line_names: [Option<exact_layout_grid::GridLineNames>; 2],
     grid_placement_raw: [[String; 2]; 2],
     track_lists: [Option<String>; 4],
+    subgrid: Option<subgrid::SharedTracks>,
     abspos_align_self: Option<String>,
     abspos_justify_self: Option<String>,
     replaced: Option<ReplacedInfo>,
@@ -165,6 +167,7 @@ fn compute(
                     ["auto".to_owned(), "auto".to_owned()],
                 ],
                 track_lists: [None, None, None, None],
+                subgrid: None,
                 abspos_align_self: None,
                 abspos_justify_self: None,
                 replaced: None,
@@ -467,6 +470,7 @@ fn compute(
             name == "html" || (name == "body" && root_overflow == [Overflow::Visible; 2]);
         let flex_parent = formatting_parent.is_some_and(|id| flex(styles[id].display));
         let grid_parent = formatting_parent.is_some_and(|id| grid(styles[id].display));
+        let subgrid = subgrid::shared_tracks(&rules, grid_parent && grid(display))?;
         let block_parent = formatting_parent.is_some_and(|id| {
             matches!(
                 styles[id].display,
@@ -524,6 +528,11 @@ fn compute(
                     }
                     continue;
                 }
+                "grid-template-rows" | "grid-template-columns" if subgrid.is_some() => {
+                    reading_extras.push_str(&format!("{name}:{value};"));
+                    continue;
+                }
+                "row-gap" | "column-gap" if subgrid.is_some() && value == "normal" => continue,
                 "overflow-x" | "overflow-y" => {
                     overflow[usize::from(name == "overflow-y")] = match value.as_str() {
                         "hidden" => Overflow::Hidden,
@@ -828,6 +837,7 @@ fn compute(
             grid_line_names: [None, None],
             grid_placement_raw,
             track_lists,
+            subgrid,
             abspos_align_self,
             abspos_justify_self,
             replaced,
@@ -1023,6 +1033,7 @@ pub fn convert_with_overrides(
         }
     }
     trim::apply(doc, &styles, &nodes, &mut tree)?;
+    subgrid::apply(doc, &styles, &nodes, &mut tree)?;
     let before_reading = before_boxes
         .into_iter()
         .map(|b| b.map(|(_, css)| css))
@@ -1274,6 +1285,7 @@ impl Build<'_, '_, '_> {
                 .any(|child| matches!(child, Child::Text(t) if !css_whitespace(t)))
             && self.independent_replaced_sizes(index);
         let atomic_gaps = local_scroll || (!maintained_space && self.atomic_gaps(index, &children));
+        let zero_spaces = self.zero_grid_spaces(index, &children);
         let body = node.name == "body" && !maintained_space;
         let local_geometry =
             body && self.styles[0].unstyled && style.unstyled && self.local_geometry_only(index);
@@ -1333,7 +1345,7 @@ impl Build<'_, '_, '_> {
                     if !verified_font && self.precedes_floats(index) {
                         continue;
                     }
-                    if !verified_font {
+                    if !verified_font && !zero_spaces {
                         if let Some(&line) = self.fixed_lines.get(&index) {
                             self.add_lines(key, style.writing, text, line)?;
                             continue;

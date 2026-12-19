@@ -15,6 +15,7 @@ mod buttons;
 mod margins;
 mod sizing;
 mod stretch;
+mod subgrid;
 mod tables;
 mod track_pairs;
 pub(crate) mod track_resizing;
