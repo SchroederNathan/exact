@@ -102,6 +102,7 @@ internal class CanvasPrimitives(
         }
         val paint = measurer.drawPaintFor(
             face.fontSize, face.fontWeight, face.fontFamily, face.italic, face.tabularNums, tint(face),
+            face.letterSpacing,
         )
         val size = if (symbol == null) 0f else {
             val points = if (symbol.fontSize > 0f) symbol.fontSize else 18f
@@ -313,7 +314,7 @@ internal class CanvasPrimitives(
         return PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN).also { lastTintFilter = it }
     }
 
-    fun drawTextFast(canvas: Canvas, node: SceneNode, wPx: Float, fallbackInk: Int) {
+    fun drawTextFast(canvas: Canvas, node: SceneNode, wPx: Float, fallbackInk: Int, originYPx: Float = Float.NaN) {
         val color = if (node.hasTextColor) node.textColor else fallbackInk
         if (node.singleLineState != 2) {
             val drawPaint = measurer.drawPaintFor(
@@ -323,12 +324,14 @@ internal class CanvasPrimitives(
                 node.italic,
                 node.tabularNums,
                 color,
+                node.letterSpacing,
             )
             if (node.singleLineState == 0) {
                 val text = node.text
-                if (text.indexOf('\n') < 0 && (!node.singleLine || text.indexOf('\r') < 0)) {
+                if (text.indexOf('\n') < 0 && (!node.noWrap || (text.indexOf('\r') < 0 && text.indexOf('\t') < 0))) {
                     val tw = drawPaint.measureText(text)
-                    if (tw <= wPx || (!node.singleLine && tw <= wPx + 1.5f)) {
+                    val room = if (node.ellipsize) ceil(wPx) else wPx + 1.5f
+                    if (tw <= room || (node.noWrap && !node.ellipsize)) {
                         node.singleLineState = 1
                         node.singleLineWidthPx = tw
                     } else {
@@ -345,40 +348,27 @@ internal class CanvasPrimitives(
                     2 -> (wPx - tw).coerceAtLeast(0f)
                     else -> 0f
                 }
-                val ascent = drawPaint.ascent()
-                val shiftPx = if (node.lineHeight.isFinite() && node.lineHeight > 0f) {
-                    lineLeadingShiftPx(ascent, drawPaint.descent(), node.lineHeight * density)
-                } else {
-                    0f
-                }
-                canvas.drawText(node.text, tx, -ascent + shiftPx, drawPaint)
+                val baseline = lineBaseline(node.lineHeight * density, drawPaint.ascent(), drawPaint.descent())
+                canvas.drawText(node.text, tx, baseline, drawPaint)
                 return
             }
         }
-        val layout = obtainLayout(node, wPx, color) { node.text }
-        if (node.lineHeight.isFinite() && node.lineHeight > 0f) {
-            val lp = layout.paint
-            val shiftPx = lineLeadingShiftPx(lp.ascent(), lp.descent(), node.lineHeight * density)
-            if (shiftPx != 0f) {
-                val save = canvas.save()
-                canvas.translate(0f, shiftPx)
-                layout.draw(canvas)
-                canvas.restoreToCount(save)
-                return
-            }
-        }
-        layout.draw(canvas)
+        val phase = if (node.lineHeight > 0f && !node.animatingLayout && !node.animatingTranslation) {
+            textOriginPhase(originYPx + (node.fieldStyle?.top ?: 0f) * density)
+        } else 0f
+        obtainLayout(node, wPx, color, phase) { node.text }.draw(canvas)
     }
 
     internal inline fun obtainLayout(
         node: SceneNode,
         wPx: Float,
         color: Int,
+        baselinePhase: Float = 0f,
         content: () -> CharSequence,
     ): StaticLayout {
         val widthInt = ceil(wPx).toInt().coerceAtLeast(1)
         val cached = node.cachedLayout
-        if (cached != null && node.cachedLayoutWidthPx == widthInt) {
+        if (cached != null && node.cachedLayoutWidthPx == widthInt && node.cachedLayoutPhase == baselinePhase) {
             return cached
         }
         val drawPaint = measurer.drawPaintFor(
@@ -388,22 +378,20 @@ internal class CanvasPrimitives(
             node.italic,
             node.tabularNums,
             color,
+            node.letterSpacing,
         )
         val align = when (node.textAlign) {
             1 -> Layout.Alignment.ALIGN_CENTER
             2 -> Layout.Alignment.ALIGN_OPPOSITE
             else -> Layout.Alignment.ALIGN_NORMAL
         }
-        val source = content()
-        val text = if (source is String) node.layoutText(source) else source
-        // Without ellipsis, setMaxLines alone still lays out wrapped lines. Give an
-        // unclamped nowrap label its natural advance and let the canvas clip its ink.
-        val lineWidth = if (node.singleLine && !node.ellipsize) {
-            maxOf(widthInt, ceil(Layout.getDesiredWidth(text, drawPaint)).toInt())
-        } else widthInt
-        val layout = measurer.layout(text, drawPaint, lineWidth, node.lineHeight, node.maxLines, align, node.ellipsize)
+        val layout = textLayout(
+            content(), drawPaint, widthInt, align, node.lineHeight * density, node.maxLines, node.ellipsize,
+            baselinePhase,
+        )
         node.cachedLayout = layout
         node.cachedLayoutWidthPx = widthInt
+        node.cachedLayoutPhase = baselinePhase
         return layout
     }
 

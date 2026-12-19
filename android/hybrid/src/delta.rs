@@ -61,6 +61,10 @@ fn child_authored_inert(
     })
 }
 
+fn row_text<'a, T: exact_scene::Side + 'a>(snapshot: &'a Snapshot, id: u32) -> &'a str {
+    snapshot.row::<T>(id).map_or("", |(_, text)| text.as_str())
+}
+
 fn set_membership(set: &mut BTreeSet<u32>, id: u32, present: bool) -> bool {
     if present {
         set.insert(id)
@@ -385,14 +389,15 @@ impl Session {
             for row in &rev.paints {
                 add_mask(row.node, MASK_PAINT);
             }
-            for row in &rev.colours {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
-            for row in &rev.fonts {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
-            for row in &rev.headings {
-                add_mask(row.node, MASK_TEXT_STYLE);
+            for id in rev
+                .colours
+                .iter()
+                .map(|row| row.node)
+                .chain(rev.fonts.iter().map(|row| row.node))
+                .chain(rev.headings.iter().map(|row| row.node))
+                .chain(rev.typography.iter().map(|row| row.node))
+            {
+                add_mask(id, MASK_TEXT_STYLE);
             }
             for row in &rev.typography {
                 add_mask(row.node, MASK_TEXT_STYLE);
@@ -895,11 +900,13 @@ impl Session {
                     None
                 };
                 let heading = self.snapshot.row::<Heading>(id).map(|(h, _)| h);
-                let font = self.snapshot.row::<Font>(id).map(|(f, _)| f.size);
-                let font_size = font.or_else(|| heading.map(|h| h.size)).unwrap_or_default();
+                let font_size = self
+                    .snapshot
+                    .row::<Font>(id)
+                    .map_or_else(|| heading.map_or(0.0, |h| h.size), |(f, _)| f.size);
                 let mut font_weight = heading.map_or(400, |h| h.weight as u16);
-                #[allow(unused_mut)]
-                let mut line_height = 0.0f32;
+                let style = self.snapshot.row::<TextStyle>(id).map(|(ts, _)| ts);
+                let (line_height, spacing) = crate::measure::line_metrics(style);
                 let mut text_align = 0u8;
                 #[allow(unused_mut)]
                 let mut text_flags = 0u8;
@@ -933,7 +940,7 @@ impl Session {
                 #[cfg(not(exact_canvas_images))]
                 let object_fit = 0u8;
 
-                if let Some((ts, _)) = self.snapshot.row::<TextStyle>(id) {
+                if let Some(ts) = style {
                     if ts.weight != 0 {
                         font_weight = ts.weight as u16;
                     }
@@ -944,9 +951,6 @@ impl Session {
                     };
                     #[cfg(exact_typography)]
                     {
-                        if ts.line_height_set != 0 {
-                            line_height = ts.line_height;
-                        }
                         text_flags = (ts.numeric & 1) as u8 | (u8::from(ts.slant != 0) << 1);
                         if cfg!(feature = "inline-text") {
                             text_flags |= ((ts.decoration & 3) as u8) << 2;
@@ -981,7 +985,7 @@ impl Session {
                 push_f32(&mut buf, font_size);
                 push_u16(&mut buf, font_weight);
                 push_f32(&mut buf, line_height);
-                buf.push(text_align);
+                buf.push(text_align | (u8::from(spacing != 0.) << 4));
                 // Bits 2 and 3 already encode inline text decoration.
                 buf.push(text_flags | (has_text_color << 4));
                 push_f32(&mut buf, opacity);
@@ -990,6 +994,9 @@ impl Session {
                 #[cfg(exact_typography)]
                 if max_lines > 1 {
                     push_u32(&mut buf, max_lines);
+                }
+                if spacing != 0. {
+                    push_f32(&mut buf, spacing);
                 }
             }
 
@@ -1017,18 +1024,11 @@ impl Session {
             }
 
             if mask & MASK_TEXT_STR != 0 {
-                let text = self
-                    .snapshot
-                    .row::<Text>(id)
-                    .map_or("", |(_, s)| s.as_str());
-                push_str(&mut buf, text);
+                push_str(&mut buf, row_text::<Text>(&self.snapshot, id));
             }
 
             if mask & MASK_META_STR != 0 {
-                let label = self
-                    .snapshot
-                    .row::<Label>(id)
-                    .map_or("", |(_, s)| s.as_str());
+                let label = row_text::<Label>(&self.snapshot, id);
                 let test_id = self.test_ids.get(&id).map_or("", String::as_str);
                 #[cfg(exact_canvas_images)]
                 let symbol;
@@ -1044,10 +1044,7 @@ impl Session {
                 #[cfg(not(exact_canvas_images))]
                 let image_url = "";
                 #[cfg(exact_native)]
-                let placeholder = self
-                    .snapshot
-                    .row::<FieldHints>(id)
-                    .map_or("", |(_, s)| s.as_str());
+                let placeholder = row_text::<FieldHints>(&self.snapshot, id);
                 #[cfg(not(exact_native))]
                 let placeholder = "";
                 push_str(&mut buf, label);

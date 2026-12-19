@@ -105,10 +105,11 @@ class SceneNode(var id: Int) {
     val ellipsize: Boolean get() = (textFlags and 128) != 0
 
     fun layoutText(source: String): String =
-        if (singleLine) source.replace('\n', ' ').replace('\r', ' ') else source
+        if (singleLine) source.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ') else source
 
     var lineHeight: Float = 0f
-    var textAlign: Int = 0
+    var letterSpacing: Float = 0f
+    internal var paragraphFlags: Int = 0
     val tabularNums: Boolean get() = (textFlags and 1) != 0
     internal var modelOpacity: Float = 1f
     internal val unpressedOpacity: Float
@@ -136,8 +137,6 @@ class SceneNode(var id: Int) {
 
     var contentWidth: Float = 0f
     var contentHeight: Float = 0f
-    var reportsScrollX: Boolean = false
-    val reportOffset: Float get() = if (reportsScrollX) scrollX else scrollY
     var quietLo: Float = Float.POSITIVE_INFINITY
     var quietHi: Float = Float.NEGATIVE_INFINITY
     var inert: Boolean = false
@@ -177,6 +176,8 @@ class SceneNode(var id: Int) {
     // Platform-owned scroll state for scrollable containers.
     var scrollX: Float = 0f
     var scrollY: Float = 0f
+    var reportsScrollX: Boolean = false
+    val reportOffset: Float get() = if (reportsScrollX) scrollX else scrollY
 
     // Cached HWUI display list for list rows and static panels.
     var renderNode: RenderNode? = null
@@ -185,6 +186,7 @@ class SceneNode(var id: Int) {
     // Cached StaticLayout & single-line fast-path metrics for text nodes.
     var cachedLayout: StaticLayout? = null
     var cachedLayoutWidthPx: Int = -1
+    var cachedLayoutPhase: Float = 0f
     var singleLineState: Int = 0 // 0=unknown, 1=single-line drawText, 2=needs StaticLayout
     var singleLineWidthPx: Float = 0f
 
@@ -235,11 +237,13 @@ class SceneNode(var id: Int) {
         bgColor = 0; borderTop = 0f; borderRight = 0f; borderBottom = 0f; borderLeft = 0f
         borderColorTop = 0; borderColorRight = 0; borderColorBottom = 0; borderColorLeft = 0
         radiusTL = 0f; radiusTR = 0f; radiusBR = 0f; radiusBL = 0f
-        textColor = 0; fontSize = 0f; fontWeight = 400; fontFamily = 0; textFlags = 0; maxLines = 0; lineHeight = 0f
-        textAlign = 0; opacity = 1f; objectFit = FIT_FILL
+        textColor = 0; fontSize = 0f; fontWeight = 400; fontFamily = 0; textFlags = 0; lineHeight = 0f
+        letterSpacing = 0f
+        maxLines = 0
+        reportsScrollX = false
+        paragraphFlags = 0; opacity = 1f; objectFit = FIT_FILL
         clipEnabled = false; clipX = 0f; clipY = 0f; clipW = 0f; clipH = 0f
         contentWidth = 0f; contentHeight = 0f
-        reportsScrollX = false
         quietLo = Float.POSITIVE_INFINITY; quietHi = Float.NEGATIVE_INFINITY
         inert = false; axValue = 0; lastApplyStamp = 0; children = EMPTY_INTS
         sourceOrder = null; childListSupplied = false
@@ -619,7 +623,8 @@ class SceneState : CanvasPanState() {
             val oldTextFlags = node.textFlags
             val oldMaxLines = node.maxLines
             val oldLineHeight = node.lineHeight
-            val oldTextAlign = node.textAlign
+            val oldLetterSpacing = node.letterSpacing
+            val oldParagraphFlags = node.paragraphFlags
             val oldFieldStyle = node.fieldStyle
             val oldOpacity = node.opacity
             val oldObjectFit = node.objectFit
@@ -730,20 +735,7 @@ class SceneState : CanvasPanState() {
             }
 
             if ((mask and MASK_TEXT_STYLE) != 0) {
-                node.textColor = buf.int
-                node.fontSize = buf.float
-                node.fontWeight = buf.short.toInt() and 0xFFFF
-                node.lineHeight = buf.float
-                node.textAlign = buf.get().toInt() and 0xFF
-                node.textFlags = buf.get().toInt() and 0xFF
-                node.opacity = buf.float
-                node.objectFit = buf.get().toInt() and 0xFF
-                node.fontFamily = buf.short.toInt() and 0xFFFF
-                node.maxLines = when {
-                    node.singleLine -> 1
-                    node.ellipsize -> buf.int.also { require(it > 1) }
-                    else -> 0
-                }
+                readTextStyle(node, buf, isNew)
             }
 
             if ((mask and MASK_CLIP) != 0) {
@@ -901,14 +893,14 @@ class SceneState : CanvasPanState() {
                 scrollableTopologyChanged = true
             }
 
-            val textStyleChanged =
+            val textStyleChanged = oldLetterSpacing != node.letterSpacing ||
                 oldFontSize != node.fontSize ||
                 oldFontWeight != node.fontWeight ||
                 oldFontFamily != node.fontFamily ||
                 oldTextFlags != node.textFlags ||
                 oldMaxLines != node.maxLines ||
                 oldLineHeight != node.lineHeight ||
-                oldTextAlign != node.textAlign ||
+                oldParagraphFlags != node.paragraphFlags ||
                 oldFieldStyle != node.fieldStyle
             if (isNew ||
                 (INLINE_PARAGRAPHS && childrenChanged && node.kind == KIND_TEXT) ||

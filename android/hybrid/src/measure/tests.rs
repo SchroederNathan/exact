@@ -338,6 +338,7 @@ fn measurement_header_packs_the_line_limit_without_aliasing_text_or_flags() {
                     line_bits: 0,
                     tabular,
                     width_bits: 0,
+                    spacing_bits: 0,
                     max_lines,
                 };
                 let mut bytes = Bytes::default();
@@ -345,6 +346,13 @@ fn measurement_header_packs_the_line_limit_without_aliasing_text_or_flags() {
                 let (header, suffix) = bytes.0.split_at(24);
                 assert!(headers.insert(header.to_vec()));
                 assert!(suffix.starts_with(text.as_bytes()));
+                let mut spaced = Bytes::default();
+                MeasureKey {
+                    spacing_bits: 0.5f32.to_bits(),
+                    ..key
+                }
+                .hash(&mut spaced);
+                assert_ne!(bytes.0, spaced.0);
             }
         }
     }

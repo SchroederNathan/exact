@@ -53,6 +53,8 @@ pub struct Node {
     pub text_color: u32,
     pub has_text_color: bool,
     pub text_flags: u8,
+    pub paragraph_flags: u8,
+    pub spacing: f32,
     pub max_lines: u32,
     pub pointer_none: bool,
     pub opacity: Option<f32>,
@@ -232,7 +234,8 @@ impl Mirror {
             if mask & MASK_TEXT_STYLE != 0 {
                 // Colour, size, weight, line height, alignment, text flags, opacity, fit, font_family.
                 node.text_color = r.u32();
-                r.take(4 + 2 + 4 + 1);
+                r.take(4 + 2 + 4);
+                node.paragraph_flags = r.u8();
                 node.text_flags = r.u8();
                 node.has_text_color = (node.text_flags & 16) != 0;
                 node.pointer_none = (node.text_flags & 32) != 0;
@@ -242,6 +245,11 @@ impl Mirror {
                     r.u32()
                 } else {
                     u32::from(node.text_flags & 0x40 != 0)
+                };
+                node.spacing = if node.paragraph_flags & 16 != 0 {
+                    r.f32()
+                } else {
+                    0.
                 };
             }
             if mask & MASK_CLIP != 0 {

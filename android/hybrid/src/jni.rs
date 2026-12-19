@@ -309,10 +309,15 @@ impl JniMeasure {
                 env,
                 cls,
                 b"measureRuns\0",
-                b"(Ljava/lang/String;FIIZFZFI[F[B)V\0",
+                b"(Ljava/lang/String;FIIZFZFFI[F[B)V\0",
             )
         } else {
-            get_method_id(env, cls, b"measure\0", b"(Ljava/lang/String;FIIZFZFI[F)V\0")
+            get_method_id(
+                env,
+                cls,
+                b"measure\0",
+                b"(Ljava/lang/String;FIIZFZFFI[F)V\0",
+            )
         };
         delete_local_ref(env, cls);
         if method.is_null() {
@@ -405,6 +410,9 @@ impl AndroidMeasure for JniMeasure {
                     },
                     JValue {
                         z: u8::from(style.font_variant_numeric & 1 != 0),
+                    },
+                    JValue {
+                        f: style.letter_spacing,
                     },
                     JValue { f: max_width },
                     JValue {

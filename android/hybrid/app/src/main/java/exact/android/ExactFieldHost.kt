@@ -910,6 +910,8 @@ internal class ExactFieldHost(
             binding.fontSize = fSize
             edit.setTextSize(TypedValue.COMPLEX_UNIT_DIP, fSize)
         }
+        val em = spacingEm(node.letterSpacing, fSize)
+        if (edit.letterSpacing != em) edit.letterSpacing = em
         val fWeight = if (node.fontWeight > 0) node.fontWeight else 400
         if (binding.fontFamily != node.fontFamily || binding.fontWeight != fWeight || binding.italic != node.italic) {
             binding.fontFamily = node.fontFamily

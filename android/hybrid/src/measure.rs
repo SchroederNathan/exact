@@ -79,6 +79,22 @@ pub trait AndroidMeasure: 'static {
     }
 }
 
+/// Logical line height and letter spacing in the canvas text-style record.
+pub(crate) fn line_metrics(style: Option<&exact_scene::TextStyle>) -> (f32, f32) {
+    match style {
+        #[cfg(exact_typography)]
+        Some(ts) => (
+            if ts.line_height_set != 0 {
+                ts.line_height
+            } else {
+                0.
+            },
+            ts.spacing,
+        ),
+        _ => (0., 0.),
+    }
+}
+
 /// Deterministic fallback measurer for hostless unit tests.
 pub struct FixedMeasure;
 
@@ -137,6 +153,7 @@ struct MeasureKey<'a> {
     line_bits: u32,
     tabular: bool,
     width_bits: u32,
+    spacing_bits: u32,
     max_lines: u32,
 }
 
@@ -150,6 +167,7 @@ impl Hash for MeasureKey<'_> {
         let counts = (self.text.len() as u64) << 33 | u64::from(self.max_lines) << 2;
         state.write_u64(counts | u64::from(self.italic) << 1 | u64::from(self.tabular));
         state.write(self.text.as_bytes());
+        state.write_u32(self.spacing_bits);
         #[cfg(any(feature = "inline-text", not(exact_native)))]
         self.runs.hash(state);
     }
@@ -190,6 +208,7 @@ impl<M: AndroidMeasure> CachedMeasure<M> {
                     runs.extend_from_slice(&style.font_family.to_le_bytes());
                     runs.push(style.font_style as u8);
                     runs.push(style.font_variant_numeric & 1);
+                    runs.extend_from_slice(&style.letter_spacing.to_le_bytes());
                 }
                 (Cow::Owned(combined), r.paragraph.strut)
             } else {
@@ -199,14 +218,15 @@ impl<M: AndroidMeasure> CachedMeasure<M> {
                 )
             };
         // Preserve the UTF-16 offsets already recorded for inline runs.
-        if max_lines == 1 && combined.contains(['\n', '\r']) {
-            combined = Cow::Owned(combined.replace(['\n', '\r'], " "));
+        if max_lines == 1 && combined.contains(['\n', '\r', '\t']) {
+            combined = Cow::Owned(combined.replace(['\n', '\r', '\t'], " "));
         }
         let key = MeasureKey {
             text: combined,
             #[cfg(any(feature = "inline-text", not(exact_native)))]
             runs,
             size_bits: style.font_size.to_bits(),
+            spacing_bits: style.letter_spacing.to_bits(),
             weight: style.font_weight,
             family: style.font_family,
             italic: style.font_style as u8 != 0,

@@ -68,7 +68,7 @@ fn line_limits_set_the_frame_and_keep_the_full_label() {
       text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" white-space="nowrap" text-overflow="ellipsis" overflow="hidden" testId="nowrap"
       text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" testId="normal"
       text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" line-clamp=1 testId="clamp"
-      text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" line-clamp=2 text-overflow="ellipsis" testId="two"
+      text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" line-clamp=2 letter-spacing="0.5px" text-overflow="ellipsis" testId="two"
       text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" white-space="nowrap" overflow="hidden" testId="clip"
 "#;
     let viewport = Viewport {
@@ -97,6 +97,7 @@ fn line_limits_set_the_frame_and_keep_the_full_label() {
         assert_eq!(&node.frame[2..], &[160.0, height], "{id}");
         assert_eq!(node.text_flags & 0xc0, flags, "{id}");
         assert_eq!(node.max_lines, lines, "{id}");
+        assert_eq!(node.spacing, if id == "two" { 0.5 } else { 0. }, "{id}");
         assert_eq!(
             node.text,
             "A line with enough words to wrap over several rows."

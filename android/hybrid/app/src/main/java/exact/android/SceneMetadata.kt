@@ -13,6 +13,9 @@ const val MASK_CHILDREN = 1 shl 5
 const val MASK_TEXT_STR = 1 shl 6
 const val MASK_META_STR = 1 shl 7
 
+internal val SceneNode.textAlign: Int get() = paragraphFlags and 3
+internal val SceneNode.noWrap: Boolean get() = singleLine
+
 const val ENTRIES_TAIL_MAGIC = 0x454E5452
 
 // Bitmask flags recorded in `SceneState.axStateChanged` for targeted virtual accessibility
@@ -102,8 +105,27 @@ internal fun SceneState.readPaintOrder(buf: ByteBuffer, stamp: Int): Boolean {
     return true
 }
 
+internal fun SceneState.readTextStyle(node: SceneNode, buf: ByteBuffer, isNew: Boolean) {
+    node.textColor = buf.int
+    node.fontSize = buf.float
+    node.fontWeight = buf.short.toInt() and 0xFFFF
+    node.lineHeight = buf.float
+    node.paragraphFlags = buf.get().toInt() and 0xFF
+    node.textFlags = buf.get().toInt() and 0xFF
     val previousOpacity = node.modelOpacity
+    node.opacity = buf.float
     if (!isNew) layoutMotion.opacity(node, previousOpacity)
+    node.objectFit = buf.get().toInt() and 0xFF
+    node.fontFamily = buf.short.toInt() and 0xFFFF
+    node.maxLines = when {
+        node.singleLine -> 1
+        node.ellipsize -> buf.int.also { require(it > 1) }
+        else -> 0
+    }
+    node.letterSpacing = if (node.paragraphFlags and 16 != 0) buf.float else 0f
+    check(node.letterSpacing.isFinite()) { "non-finite letter spacing" }
+}
+
 // Tag 2 is date bounds on a button and insets on a text run.
 internal fun SceneState.readFieldMetadata(node: SceneNode, buf: ByteBuffer, mask: Int) {
     if (DATE_PICKERS) {
