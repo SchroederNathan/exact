@@ -523,3 +523,57 @@ fn a_full_subgrid_inherits_the_standalone_rows_and_their_names() {
         "subgrid inheritance",
     );
 }
+
+#[test]
+fn words_above_a_column_subgrid_use_its_interior_lines() {
+    let page = format!(
+        r#"{AHEM}<style>
+          body {{margin:0;font:15px/1 Ahem}}
+          #t {{display:inline-grid;position:relative;grid-template-columns:auto auto;
+               grid-template-rows:[first] min-content [next] min-content}}
+          .both {{display:grid;grid-template:subgrid/subgrid;grid-area:1/1/-1/-1;align-items:baseline}}
+          .columns {{display:grid;grid-column:1/-1;grid-row:next;grid-template-columns:subgrid;
+                     grid-template-rows:min-content min-content}}
+          .bottom {{display:grid;grid-column:1/-1;grid-template-columns:subgrid;
+                    grid-template-rows:minmax(32px,auto) auto}}
+          .rows {{display:grid;grid-row:1/-1;grid-template-rows:subgrid;
+                  grid-template-columns:auto auto;align-items:baseline}}
+        </style>
+        <div id="t" data-expected-width="95" data-expected-height="57"><div class="both">
+          <div style="grid-column:1;grid-row:first;font-size:25px">W</div>
+          <div style="grid-column:2;grid-row:first" data-offset-x="45" data-offset-y="8">X</div>
+          <div class="columns" data-offset-y="25" data-expected-height="32">
+            <div class="bottom" data-offset-y="25" data-expected-width="95">
+              <div class="rows" data-expected-width="45">
+                <div data-offset-y="37">A</div><div style="font-size:30px">B</div>
+              </div>
+              <div class="rows" data-offset-x="45" data-expected-width="50">
+                <div style="font-size:20px" data-offset-y="33">C</div><div data-offset-x="65">DD</div>
+              </div>
+            </div>
+          </div>
+        </div></div>"#
+    );
+    admit(&page, READY);
+    let changed = page.replace(">A<", ">AA<").replace(">DD<", ">D<");
+    let run = fixture(&changed, READY, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(d)
+        if d.attribute == "data-offset-x" && d.got == "60"));
+    let implicit = page
+        .replace("grid-row:1/-1", "grid-row:3")
+        .replace(r#"height="57""#, r#"height="87""#)
+        .replace(r#"height="32""#, r#"height="62""#)
+        .replace(r#"y="37""#, r#"y="69""#)
+        .replace(r#"y="33""#, r#"y="65""#);
+    admit(&implicit, READY);
+    for invalid in [
+        page.replace("grid-row:next", "grid-row:next;border:2px solid"),
+        page.replace(
+            "grid-template-rows:min-content min-content",
+            "grid-template-rows:18px min-content",
+        ),
+        page.replace("grid-row:first", "grid-row:next"),
+    ] {
+        refuse(&invalid, READY, "subgrid contribution");
+    }
+}

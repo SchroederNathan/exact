@@ -256,6 +256,13 @@ refuse lost matches by name, and the ordinary replay names new matches.
   whole-pixel ascents. A one-word column subgrid needs an automatic
   row without vertical margins, borders or padding.
 
+  A word above each column can share its boundaries with the row
+  subgrids below. Place the words across their groups of standalone
+  columns and size the tracks together. The intervening grids must
+  have no box edges and just one occupied row among content-sized
+  rows. Keep each wrapper over the full span of the innermost rows,
+  including any implicit rows.
+
   A grid item can share both axes with its parent. The grid
   solver places the item first, then places its children using the inherited
   track counts. The children share track sizing and first or last baselines
