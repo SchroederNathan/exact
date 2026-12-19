@@ -99,9 +99,9 @@ internal enum class DrainOutcome {
 }
 
 internal class OwnerSettleWaiter(
-    var targetAckSeq: Long,
-    var followUpAllowed: Boolean,
-    val action: () -> Unit,
+    @JvmField var targetAckSeq: Long,
+    @JvmField var followUpAllowed: Boolean,
+    @JvmField val action: () -> Unit,
 )
 
 internal fun ArrayList<OwnerSettleWaiter>.takeReadyOnDelta(
