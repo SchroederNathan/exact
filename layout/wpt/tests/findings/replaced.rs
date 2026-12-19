@@ -1,6 +1,37 @@
 use super::*;
 use crate::seeds::HARNESS;
 
+const FLOAT: &str = r#"<p>Picture</p><div id="t" style="height:140px">
+    <div style="height:100%" data-expected-height="80">
+        <div style="float:right;height:100%" data-expected-width="120">
+            <canvas width="30" height="20" style="display:block;height:100%" data-expected-width="120"></canvas>
+        </div>
+    </div>
+</div>"#;
+const RESIZE: &str = "document.body.offsetTop; document.getElementById('t').style.height = '80px'; checkLayout('#t');";
+
+#[test]
+fn a_float_takes_its_replaced_width_from_the_new_percentage_height() {
+    let script = format!("<script>{RESIZE}</script>");
+    for label in ["Picture".into(), "Picture ".repeat(50)] {
+        admit(&FLOAT.replace("Picture", &label), &script);
+    }
+    let shorter = script.replace("80px", "60px");
+    let run = fixture(FLOAT, &shorter, HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(d) if d.got == "60"));
+    admit(&FLOAT.replace("80", "60").replace("120", "90"), &shorter);
+    for changed in [
+        FLOAT.replace("data-expected-width", "data-offset-y"),
+        FLOAT.replace("data-expected-height", "data-expected-client-height"),
+        FLOAT.replace("height:140px", "height:auto"),
+        FLOAT.replace("height:100%", "height:100%;margin-top:3px"),
+        FLOAT.replace("<canvas", "<div></div><canvas"),
+        format!("{FLOAT}<div></div>"),
+    ] {
+        refuse(&changed, &script, "font");
+    }
+}
+
 #[test]
 fn cyclic_canvas_percentages_contribute_zero_to_the_inline_block_minimum() {
     let page = r#"<style>.item {display:inline-block; margin:7px; border:2px solid}</style>

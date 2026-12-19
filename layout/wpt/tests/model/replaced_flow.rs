@@ -28,6 +28,14 @@ fn replaced_child<'a>(
     {
         return None;
     }
+    let item = &computed[only_child(doc, i)?].style;
+    (item.leaf_sizing.is_replaced()
+        && item.position == Position::Static
+        && item.float == FloatSide::None)
+        .then_some(item)
+}
+
+fn only_child(doc: &Document<'_>, i: usize) -> Option<usize> {
     let mut contents = doc.elements[i]
         .children
         .iter()
@@ -35,11 +43,40 @@ fn replaced_child<'a>(
     let (Some(Child::Element(id)), None) = (contents.next(), contents.next()) else {
         return None;
     };
-    let item = &computed[*id].style;
-    (item.leaf_sizing.is_replaced()
-        && item.position == Position::Static
-        && item.float == FloatSide::None)
-        .then_some(item)
+    Some(*id)
+}
+
+// A preceding paragraph can move the float but cannot change the height
+// that supplies its sole replaced child's intrinsic width (CSS Sizing 3 §5.2).
+pub(super) fn height_sized_float(
+    doc: &Document<'_>,
+    computed: &[parity::Computed],
+    mut i: usize,
+) -> bool {
+    let block = |i: usize| {
+        let s = &computed[i].style;
+        s.display == Display::Block
+            && s.position == Position::Static
+            && s.writing == Writing::default()
+            && s.size[0] == LengthValue::Auto
+            && (s.size[1].is_nonneg_finite_px() || s.size[1].is_percentage())
+            && s.margin.iter().all(|m| m.is_zero_px())
+            && computed[i].text.white_space == WhiteSpace::Normal
+    };
+    if !computed[i].style.size[1].is_nonneg_finite_px() {
+        return false;
+    }
+    while block(i) {
+        let Some(child) = only_child(doc, i) else {
+            return false;
+        };
+        if computed[i].style.float != FloatSide::None {
+            let leaf = &computed[child].style;
+            return block(child) && leaf.float == FloatSide::None && leaf.leaf_sizing.is_replaced();
+        }
+        i = child;
+    }
+    false
 }
 
 impl Build<'_, '_, '_> {
