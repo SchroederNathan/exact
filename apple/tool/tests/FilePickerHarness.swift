@@ -33,7 +33,19 @@ let kept = try manager.contentsOfDirectory(
 precondition(kept == [selection.directory.lastPathComponent])
 
 final class UIDocumentPickerViewController {}
-struct NativeTarget {}
+struct NativeTarget {
+  var target = (node: UInt32(4), generation: UInt32(2), revision: UInt64(1))
+  let authority = NSObject()
+}
+struct Snapshot {
+  var header = (session: UInt64(9), revision: UInt64(5))
+  var generation = UInt32(2)
+  var covered = false
+  func inert(_ id: UInt32) -> Bool { covered }
+  func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool {
+    id == 4 && self.generation == generation
+  }
+}
 
 // The presenter can dismiss and release a picker without a delegate callback.
 var dismissed: UIDocumentPickerViewController? = UIDocumentPickerViewController()
@@ -49,3 +61,13 @@ precondition(selectionRequest.beginImport(picked!))
 precondition(!selectionRequest.beginImport(picked!))
 picked = nil
 precondition(selectionRequest.active)
+
+var snapshot = Snapshot()
+let refreshed = selectionRequest.target(in: snapshot)
+precondition(refreshed?.target.revision == snapshot.header.revision)
+precondition(refreshed?.authority === selectionRequest.input.authority)
+snapshot.covered = true
+precondition(selectionRequest.target(in: snapshot) == nil)
+snapshot.covered = false
+snapshot.generation += 1
+precondition(selectionRequest.target(in: snapshot) == nil)

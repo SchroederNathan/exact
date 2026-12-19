@@ -213,3 +213,93 @@ fn empty_day_is_unselected_until_chosen() {
         assert!(log.lines().any(|line| line.trim() == expected), "{log}");
     }
 }
+
+#[test]
+#[ignore = "launches a signed UIKit document import fixture on Mac Catalyst"]
+fn retained_document_import_delivers_or_discards_the_copied_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let contents = dir.path().join("Import.app/Contents");
+    let executable = contents.join("MacOS/Import");
+    fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    fs::write(
+        contents.join("Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.exact.document-import</string>
+<key>CFBundleName</key><string>Import</string>
+<key>CFBundleExecutable</key><string>Import</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSUIElement</key><true/>
+<key>UIApplicationSceneManifest</key><dict>
+  <key>UIApplicationSupportsMultipleScenes</key><false/>
+  <key>UISceneConfigurations</key><dict>
+    <key>UIWindowSceneSessionRoleApplication</key><array><dict>
+      <key>UISceneClassName</key><string>UIWindowScene</string>
+      <key>UISceneConfigurationName</key><string>Picker</string>
+      <key>UISceneDelegateClassName</key><string>PickerTest.PickerScene</string>
+    </dict></array>
+  </dict>
+</dict></dict></plist>"#,
+    )
+    .unwrap();
+    let source = dir.path().join("Picker.swift");
+    let picker =
+        fs::read_to_string(exact_apple_tool::root().join("apple/swift/FilePicker.swift")).unwrap();
+    // Catalyst chooses its own temporary directory even with TMPDIR set.
+    let destination = "PickedFiles.copy(urls, under: FileManager.default.temporaryDirectory)";
+    assert_eq!(picker.matches(destination).count(), 1);
+    let picker = picker.replace(destination, "PickedFiles.copy(urls, under: importRoot)");
+    fs::write(&source, picker + include_str!("FilePickerDelivery.swift")).unwrap();
+    let sdk = Command::new("xcrun")
+        .args(["--sdk", "macosx", "--show-sdk-path"])
+        .output()
+        .unwrap();
+    assert!(sdk.status.success());
+    let sdk = String::from_utf8(sdk.stdout).unwrap();
+    let ios = std::path::Path::new(sdk.trim()).join("System/iOSSupport");
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let build = Command::new("xcrun")
+        .args([
+            "--sdk",
+            "macosx",
+            "swiftc",
+            "-parse-as-library",
+            "-target",
+            &format!("{arch}-apple-ios17.0-macabi"),
+            "-module-name",
+            "PickerTest",
+        ])
+        .arg("-Fsystem")
+        .arg(ios.join("System/Library/Frameworks"))
+        .arg("-L")
+        .arg(ios.join("usr/lib"))
+        .arg(exact_apple_tool::root().join("apple/scene/PickedFiles.swift"))
+        .arg(exact_apple_tool::root().join("apple/swift/PickerButton.swift"))
+        .arg(source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(Command::new("codesign")
+        .args(["-f", "-s", "-"])
+        .arg(contents.parent().unwrap())
+        .status()
+        .unwrap()
+        .success());
+    let run = Command::new(executable).arg(dir.path()).output().unwrap();
+    assert!(
+        run.status.success()
+            && String::from_utf8_lossy(&run.stdout).contains("PICKER_IMPORT_PASSED"),
+        "{run:?}"
+    );
+}

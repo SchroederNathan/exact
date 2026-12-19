@@ -12,6 +12,16 @@ final class DocumentRequest {
     self.input = input
   }
 
+  func target(in snapshot: Snapshot) -> NativeTarget? {
+    let id = input.target.node
+    guard !snapshot.inert(id), snapshot.acceptsTarget(id, generation: input.target.generation)
+    else { return nil }
+    // The import can finish several presentations later. Retain the original session authority.
+    var current = input
+    current.target.revision = snapshot.header.revision
+    return current
+  }
+
   func beginImport(_ controller: UIDocumentPickerViewController) -> Bool {
     guard picker === controller else { return false }
     picker = nil
@@ -70,23 +80,23 @@ final class SceneFilePicker: ScenePickerButton, UIDocumentPickerDelegate {
       return
     }
     Task { [weak self] in
-      let result = await Task.detached(priority: .userInitiated) {
-        try PickedFiles.copy(urls, under: FileManager.default.temporaryDirectory)
-      }.result
       defer {
         if self?.request === request { self?.request = nil }
       }
-      switch result {
-      case .failure(let error):
+      do {
+        let files = try await Task.detached(priority: .userInitiated) {
+          try PickedFiles.copy(urls, under: FileManager.default.temporaryDirectory)
+        }.value
+        guard let self, self.request === request, let snapshot = self.host?.snapshot,
+          let target = request.target(in: snapshot), self.deliver(target, files.payload)
+        else {
+          Task.detached { try? FileManager.default.removeItem(at: files.directory) }
+          return
+        }
+      } catch {
         guard let self, self.request === request, self.window != nil else { return }
         self.setTitle(error.localizedDescription, for: .normal)
         UIAccessibility.post(notification: .announcement, argument: error.localizedDescription)
-      case .success(let files):
-        guard self?.request === request, self?.deliver(request.input, files.payload) == true else {
-          let directory = files.directory
-          Task.detached { try? FileManager.default.removeItem(at: directory) }
-          return
-        }
       }
     }
   }
