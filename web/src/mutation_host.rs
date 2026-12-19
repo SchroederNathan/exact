@@ -65,11 +65,16 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
             format!("  const clean=typeof leafPaint==='undefined'||!leafPaint.size;\n{commit}  const {result}=hostModeStamp({prepared},{previous},clean);\n")
         }, "      const entry=hostSites[n.dataset.site],selection=n._row?.selection?JSON.parse(n._row.selection())[property]:undefined;\n")
     } else {
-        let stamp = "  const stamp=JSON.stringify(prepared);\n";
-        let stamp = if !window && blur {
-            format!("{commit}{stamp}")
+        // Lazy rows share all source items and keys. Stamp each owner once per commit.
+        let stamp = if census.list_windows.lazy {
+            "const owners=new Map(),stamp=JSON.stringify(prepared,(k,v)=>{if(k==='_w'&&typeof v?.emit==='function'){if(owners.has(v))return owners.get(v);owners.set(v,owners.size);}return v;});"
         } else {
-            format!("{stamp}{commit}")
+            "const stamp=JSON.stringify(prepared);"
+        };
+        let stamp = if !window && blur {
+            format!("{commit}  {stamp}\n")
+        } else {
+            format!("  {stamp}\n{commit}")
         };
         (stamp,
          "      const entry=hostSites[n.dataset.site],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;\n")

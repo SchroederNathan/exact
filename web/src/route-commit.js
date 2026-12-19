@@ -1,4 +1,5 @@
-/*continuation{*//*}else{*/navigation.addEventListener('navigate',routeCapture);/*}continuation*/
+/*route-scroll{*/addEventListener('pagehide',()=>historyEntry().getState()?.scope===routeScope&&routeCapture());/*}else{*//*}route-scroll*/
+/*continuation{*//*}else{*/navigation.addEventListener('navigate',/*private-rows{*/e=>{if(e.navigationType!=='replace'||!e.destination.sameDocument)routeCapture(e);}/*}else{*/routeCapture/*}private-rows*/);/*}continuation*/
 /*native-pop{*//*owner-kept{*//*}else{*//*recent-push{*/let recentPush;
 /*}else{*//*}recent-push*//*}owner-kept*/function routeTarget([id,,path]){
   const at=historyEntry().index,url=location.origin+path;

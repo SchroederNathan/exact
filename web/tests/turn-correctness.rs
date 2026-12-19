@@ -182,6 +182,22 @@ fn covered_conditional_owner_fixture_publishes() {
     covered_publications("covered-arm", &source.replace(from, "for id in [0, 1] key=id:\n                if id != 0 || shown:\n                  Editor(id=id)"));
 }
 
+/// Expanding a styled view must keep the split and leave no sheet tokens in its modules.
+#[test]
+fn literal_regions_survive_css_expansion() {
+    let source = concat!(
+        include_str!("commit-windows/handoff-literal/app.contract"),
+        "      text \"End\" height=1800\n      for entry in [\"One\", \"Two\"] key=entry:\n        text entry\n",
+    );
+    let site = publish_with("literal-css", source, false, |out| {
+        for module in std::fs::read_dir(out.join("regions")).expect("split literal routes") {
+            let script = std::fs::read(module.unwrap().path()).unwrap();
+            assert!(!script.contains(&0x1d));
+        }
+    });
+    assert!(site.result["regions"]["templates"]["detail"].is_string());
+}
+
 #[test]
 fn release_literal_fixture_publishes() {
     publish(

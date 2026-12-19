@@ -57,10 +57,24 @@ pub(crate) struct Document {
 }
 
 impl Document {
-    pub(crate) fn remap_ranges(&mut self, map: &impl Fn(usize) -> usize) {
+    pub(crate) fn remap_ranges(
+        &mut self,
+        map: impl Fn(usize) -> usize,
+        mut resolve: impl FnMut(&str) -> String,
+    ) {
         self.view = map(self.view.start)..map(self.view.end);
+        let mut expand = |text: &mut String| {
+            if text.contains(crate::css_sheet::Sheet::MARK) {
+                *text = resolve(text);
+            }
+        };
         for edit in &mut self.edits {
             edit.range = map(edit.range.start)..map(edit.range.end);
+            // Preserve the independent edit check across CSS expansion.
+            expand(&mut edit.source);
+            if let Change::Replace(body) = &mut edit.change {
+                expand(body);
+            }
         }
     }
 }
