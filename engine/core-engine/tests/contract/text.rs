@@ -278,7 +278,7 @@ fn mounted_hidden_component_labels_reserve_space_after_remount() {
   action toggle:
     shown = !shown
   view:
-    column:
+    view height=32:
       button "Toggle" press=toggle
       if shown:
         Reserved()
@@ -288,9 +288,19 @@ component Reserved:
   view:
     text "Reserved" visibility="hidden" height=24 aria-label="Private"
 "#;
-    let plan = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let mut plan = contract::compile(source).unwrap();
     assert_eq!(plan.component_uses.len(), 2);
-    check_mounted_labels(&plan, false);
+    check_mounted_labels(&Plan::decode(&plan.encode()).unwrap(), false);
+
+    // The compiler inlines calls under scroll. A plain view preserves them with the same bindings.
+    let root = plan
+        .nodes
+        .to_mut()
+        .iter_mut()
+        .find(|n| n.parent.is_none() && n.arm.is_none())
+        .unwrap();
+    root.node_type = exact_core_plan::vocab::NodeType::ScrollView as u8;
+    check_mounted_labels(&Plan::decode(&plan.encode()).unwrap(), true);
 }
 
 fn check_mounted_labels(plan: &Plan, scroll: bool) {
