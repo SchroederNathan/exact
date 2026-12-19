@@ -6068,6 +6068,18 @@
       "material",
       "M12 17.5Q13.875 17.5 15.1875 16.1875Q16.5 14.875 16.5 13Q16.5 11.125 15.1875 9.8125Q13.875 8.5 12 8.5Q10.125 8.5 8.8125 9.8125Q7.5 11.125 7.5 13Q7.5 14.875 8.8125 16.1875Q10.125 17.5 12 17.5ZM12 15.5Q10.95 15.5 10.225 14.775Q9.5 14.05 9.5 13Q9.5 11.95 10.225 11.225Q10.95 10.5 12 10.5Q13.05 10.5 13.775 11.225Q14.5 11.95 14.5 13Q14.5 14.05 13.775 14.775Q13.05 15.5 12 15.5ZM4 21Q3.175 21 2.5875 20.4125Q2 19.825 2 19L2 7Q2 6.175 2.5875 5.5875Q3.175 5 4 5L7.15 5L9 3L15 3L16.85 5L20 5Q20.825 5 21.4125 5.5875Q22 6.175 22 7L22 19Q22 19.825 21.4125 20.4125Q20.825 21 20 21L4 21ZM4 19L20 19L20 7L15.95 7L14.125 5L9.875 5L8.05 7L4 7L4 19Z",
       true
+    ],
+    [
+      "chooser",
+      "material",
+      "M12 21L7.5 16.5L8.95 15.05L12 18.1L15.05 15.05L16.5 16.5L12 21ZM8.95 9.05L7.5 7.6L12 3.1L16.5 7.6L15.05 9.05L12 6L8.95 9.05Z",
+      true
+    ],
+    [
+      "info-fill",
+      "material",
+      "M11 17L13 17L13 11L11 11L11 17ZM12.7125 8.7125Q13 8.425 13 8Q13 7.575 12.7125 7.2875Q12.425 7 12 7Q11.575 7 11.2875 7.2875Q11 7.575 11 8Q11 8.425 11.2875 8.7125Q11.575 9 12 9Q12.425 9 12.7125 8.7125ZM12 22Q9.925 22 8.1 21.2125Q6.275 20.425 4.925 19.075Q3.575 17.725 2.7875 15.9Q2 14.075 2 12Q2 9.925 2.7875 8.1Q3.575 6.275 4.925 4.925Q6.275 3.575 8.1 2.7875Q9.925 2 12 2Q14.075 2 15.9 2.7875Q17.725 3.575 19.075 4.925Q20.425 6.275 21.2125 8.1Q22 9.925 22 12Q22 14.075 21.2125 15.9Q20.425 17.725 19.075 19.075Q17.725 20.425 15.9 21.2125Q14.075 22 12 22Z",
+      true
     ]
   ],
   "_symbols": "[role, Apple system symbol name, browser SVG path in a 24-unit box]. The path keeps to about the box's 20-unit live area, which the web draws an em across, as an SF Symbol's glyph is (the neutral look's `symbol-scale`). The path is stroked; a filled state is its own role, `<role>-fill` for Apple's `<name>.fill`, whose path is a filled silhouette (even-odd, so a cutout is a subpath). Two roles may share an Apple glyph when Material draws their meanings apart (`reorder`, `menu`); the Apple name then answers to the earlier row. Portable roles only; symbol:sf/<name> passes an opaque name directly to Apple (LLP 1035.004.000), without a table entry. The sf namespace is reserved.",

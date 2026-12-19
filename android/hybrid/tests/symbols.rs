@@ -459,3 +459,37 @@ fn android_person_fill_and_camera_use_material_geometry() {
         assert_ne!(symbol_path_in(role, SymbolSet::Material), Some(neutral));
     }
 }
+
+#[test]
+fn android_chooser_and_info_fill_use_material_geometry() {
+    use exact_android::symbols::encode_symbol;
+    use exact_schema::{apple_symbol_name, symbol_path, symbol_path_in, SymbolSet};
+
+    let chooser = encode_symbol("chooser").unwrap();
+    assert_eq!(
+        chooser,
+        concat!(
+            "exact-vec:0,0,24,24,3:M12,21;L7.5,16.5;L8.95,15.05;L12,18.1;",
+            "L15.05,15.05;L16.5,16.5;L12,21;Z;M8.95,9.05;L7.5,7.6;L12,3.1;",
+            "L16.5,7.6;L15.05,9.05;L12,6;L8.95,9.05;Z;"
+        )
+    );
+    assert_eq!(encode_symbol("unfold-more"), Some(chooser));
+
+    let info = encode_symbol("info-fill").unwrap();
+    assert!(info.starts_with("exact-vec:0,0,24,24,3:M11,17;L13,17;L13,11;L11,11;L11,17;Z;"));
+    assert!(info.contains(",13,8;C"));
+    assert!(info.contains("Z;M12,22;C"));
+    assert_eq!(info.matches("Z;").count(), 3);
+
+    for (role, sf) in [
+        ("chooser", "chevron.up.chevron.down"),
+        ("info-fill", "info.circle.fill"),
+    ] {
+        assert_eq!(apple_symbol_name(role), sf);
+        assert_eq!(encode_symbol(&format!("sf/{sf}")), encode_symbol(role));
+        let neutral = symbol_path(role).unwrap();
+        assert_eq!(symbol_path_in(role, SymbolSet::Fluent), Some(neutral));
+        assert_ne!(symbol_path_in(role, SymbolSet::Material), Some(neutral));
+    }
+}
