@@ -32,7 +32,7 @@ private final class GlassRoom: CALayer {}
 private final class GlassPress: UIGestureRecognizer {
   private weak var scroll: SceneScroll?
   private weak var room: GlassRoom?
-  weak var target: SceneControl?
+  private weak var target: SceneControl?
 
   // UIKit animates glass only for touches in its subtree. Keep authored children
   // in front and let the original control own the action and accessibility.
@@ -89,7 +89,13 @@ private final class GlassPress: UIGestureRecognizer {
     releaseRoom()
   }
 
-  func releaseRoom() {
+  func detach() {
+    releaseRoom()
+    target?.removeFromSuperview()
+    view?.removeGestureRecognizer(self)
+  }
+
+  private func releaseRoom() {
     defer { room = nil }
     guard let scroll, let room, let mask = room.superlayer, mask === scroll.layer.mask else {
       return
@@ -100,6 +106,10 @@ private final class GlassPress: UIGestureRecognizer {
 }
 
 private final class GlassEffectView: UIVisualEffectView {
+  var isGroup = false
+  var applied: ExactSceneMaterial?
+  var press: GlassPress?
+
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     let hit = super.hitTest(point, with: event)
     return (hit === self || hit === contentView) ? nil : hit
@@ -120,27 +130,7 @@ func layoutTextMaterial(_ editor: UITextView) {
 /// Opt-in UIKit materials and button styles (LLP 1053.000, LLP 1069.011).
 @MainActor
 private final class GlassHost {
-  final class Entry {
-    let effectView: UIVisualEffectView
-    let isGroup: Bool
-    var applied: ExactSceneMaterial?
-    var press: GlassPress?
-
-    @MainActor func removePress() {
-      guard let press else { return }
-      press.releaseRoom()
-      press.target?.removeFromSuperview()
-      press.view?.removeGestureRecognizer(press)
-      self.press = nil
-    }
-
-    init(effectView: UIVisualEffectView, isGroup: Bool) {
-      self.effectView = effectView
-      self.isGroup = isGroup
-    }
-  }
-
-  var entries: [UInt32: Entry] = [:]
+  var entries: [UInt32: GlassEffectView] = [:]
   var styledButtons: Set<UInt32> = []
 
   func sync(_ id: UInt32, on session: SessionView) {
@@ -168,12 +158,9 @@ private final class GlassHost {
       row.interactive = enabled ? 2 : 1
     }
 
-    let entry: Entry
-    if let existing = entries[id], existing.isGroup == isGroup,
-      existing.effectView.superview === hostView
-    {
-      entry = existing
-      let effect = entry.effectView
+    let effect: GlassEffectView
+    if let existing = entries[id], existing.isGroup == isGroup, existing.superview === hostView {
+      effect = existing
       if effect.frame != hostView.bounds { effect.frame = hostView.bounds }
       if effect.contentView.tag != Int(id) { effect.contentView.tag = Int(id) }
       if !effect.isUserInteractionEnabled { effect.isUserInteractionEnabled = true }
@@ -186,32 +173,34 @@ private final class GlassHost {
       ev.contentView.tag = Int(id)
       ev.isUserInteractionEnabled = true
       // A group lets its children overflow unless the box clips them.
+      ev.isGroup = isGroup
       ev.clipsToBounds = !isGroup
       // Only scene children belong inside the effect. UIKit owns the editor's
       // scrolling text, selection and cursor.
       hostView.insertSubview(ev, at: 0)
-      entry = Entry(effectView: ev, isGroup: isGroup)
-      entries[id] = entry
+      effect = ev
+      entries[id] = ev
       refreshGradient(hostView)
       session.remountMaterialChildren(of: id)
     }
 
-    let old = entry.applied
+    let old = effect.applied
     if old?.material != row.material || old?.group != row.group
       || old?.group_spacing != row.group_spacing || old?.interactive != row.interactive
       || old?.tinted != row.tinted || old?.tint_light != row.tint_light
       || old?.tint_dark != row.tint_dark
     {
-      entry.applied = row
-      applyEffect(to: entry.effectView, row)
+      effect.applied = row
+      applyEffect(to: effect, row)
       if #available(iOS 26, *), !isGroup, isGlassMaterial(row.material), row.interactive == 2 {
-        if entry.press == nil {
+        if effect.press == nil {
           let press = GlassPress(target: nil, action: nil)
-          press.install(on: hostView, behindChildrenIn: entry.effectView.contentView)
-          entry.press = press
+          press.install(on: hostView, behindChildrenIn: effect.contentView)
+          effect.press = press
         }
       } else {
-        entry.removePress()
+        effect.press?.detach()
+        effect.press = nil
       }
     }
 
@@ -220,25 +209,22 @@ private final class GlassHost {
   }
 
   func clipCorners(_ id: UInt32, from paintLayer: CALayer?) {
-    guard let entry = entries[id] else { return }
-    let ev = entry.effectView
+    guard let ev = entries[id] else { return }
     if let m = paintLayer?.mask as? CAShapeLayer, let p = m.path {
       let c = (ev.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
       (c.frame, c.contentsScale, c.path) = (m.frame, m.contentsScale, p)
       if ev.layer.mask !== c { ev.layer.mask = c }
       if ev.layer.cornerRadius != 0 { ev.layer.cornerRadius = 0 }
       ev.clipsToBounds = true
-    } else if let l = paintLayer, l.cornerRadius > 0 {
-      if ev.layer.mask != nil { ev.layer.mask = nil }
-      if ev.layer.cornerRadius != l.cornerRadius { ev.layer.cornerRadius = l.cornerRadius }
-      if ev.layer.cornerCurve != l.cornerCurve { ev.layer.cornerCurve = l.cornerCurve }
-      if ev.layer.maskedCorners != l.maskedCorners { ev.layer.maskedCorners = l.maskedCorners }
-      ev.clipsToBounds = true
-    } else {
-      if ev.layer.mask != nil { ev.layer.mask = nil }
-      if ev.layer.cornerRadius != 0 { ev.layer.cornerRadius = 0 }
-      ev.clipsToBounds = !entry.isGroup
+      return
     }
+    if ev.layer.mask != nil { ev.layer.mask = nil }
+    let radius = max(0, paintLayer?.cornerRadius ?? 0)
+    if ev.layer.cornerRadius != radius { ev.layer.cornerRadius = radius }
+    ev.clipsToBounds = radius > 0 || !ev.isGroup
+    guard radius > 0, let l = paintLayer else { return }
+    if ev.layer.cornerCurve != l.cornerCurve { ev.layer.cornerCurve = l.cornerCurve }
+    if ev.layer.maskedCorners != l.maskedCorners { ev.layer.maskedCorners = l.maskedCorners }
   }
 
   func retire(
@@ -246,21 +232,18 @@ private final class GlassHost {
     removingNode: Bool = false, keepingDisplay: Bool = false
   ) {
     let removed = entries.removeValue(forKey: id)
-    removed?.removePress()
-    if let parent, !keepingDisplay {
-      clearButtonStyle(id, view: parent)
-    } else {
-      styledButtons.remove(id)
+    removed?.press?.detach()
+    removed?.press = nil
+    clearButtonStyle(id, view: keepingDisplay ? nil : parent)
+    guard !keepingDisplay, let effect = removed else { return }
+    if !removingNode, let parent = parent ?? effect.superview {
+      for child in effect.contentView.subviews { parent.addSubview(child) }
     }
-    guard !keepingDisplay, let entry = removed else { return }
-    if !removingNode, let parent = parent ?? entry.effectView.superview {
-      for child in entry.effectView.contentView.subviews { parent.addSubview(child) }
-    }
-    entry.effectView.removeFromSuperview()
+    effect.removeFromSuperview()
     if !removingNode { session?.remountMaterialChildren(of: id) }
   }
 
-  func clearButtonStyle(_ id: UInt32, view: UIView) {
+  func clearButtonStyle(_ id: UInt32, view: UIView?) {
     guard styledButtons.remove(id) != nil, let button = view as? UIButton else { return }
     button.configurationUpdateHandler = nil
     button.configuration = nil
@@ -462,7 +445,7 @@ extension SessionView {
   }
 
   func materialMountTarget(for view: UIView) -> UIView {
-    guard view.tag > 0, let effect = glassHost?.entries[UInt32(view.tag)]?.effectView,
+    guard view.tag > 0, let effect = glassHost?.entries[UInt32(view.tag)],
       effect.superview === view
     else { return view }
     return effect.contentView
@@ -514,9 +497,9 @@ extension SessionView {
 
   func detachMaterialHost() {
     guard let glassHost else { return }
-    for entry in glassHost.entries.values {
-      entry.removePress()
-      entry.effectView.removeFromSuperview()
+    for effect in glassHost.entries.values {
+      effect.press?.detach()
+      effect.removeFromSuperview()
     }
     self.glassHost = nil
   }
