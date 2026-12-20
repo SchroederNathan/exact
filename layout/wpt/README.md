@@ -913,7 +913,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Absolute grid alignment.** A relatively positioned inline grid at
   the start of an unstyled body can align absolute children independently
   of later static blocks. Require an unstyled root, fixed tracks on both
-  axes, verified Ahem in the grid and no in-flow grid items. Check only
+  axes, verified Ahem in the grid and no in-flow grid items. Exclude
+  `auto-fill` and `auto-fit` even beside fixed tracks. Check only
   direct children's border-box sizes and offsets from the grid.
   Leave only serif labels unmeasured in later static `div` blocks. Require
   visible overflow, normal white space and plain breaks. Measure verified

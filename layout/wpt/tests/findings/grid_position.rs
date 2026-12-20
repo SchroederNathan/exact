@@ -247,6 +247,27 @@ fn a_second_grid_check_can_observe_styles_on_the_new_harness_log() {
 }
 
 #[test]
+fn unmeasured_following_text_requires_fixed_grid_tracks_on_both_axes() {
+    let page = format!(
+        r#"{AHEM}<div id="t" style="display:inline-grid;position:relative;font:10px/1 Ahem;
+            grid-template-columns:20px;grid-template-rows:20px">
+            <div style="position:absolute" data-expected-width="10">X</div>
+        </div><div>Label</div>"#
+    );
+    for axis in ["columns", "rows"] {
+        let prefix = format!("grid-template-{axis}:20px");
+        let tracks = |list: &str| page.replace(&prefix, &format!("{prefix} {list}"));
+        admit(&tracks("repeat(2, 20px)"), READY);
+        refuse(
+            &tracks("repeat(auto-fill, minmax(20px, 1fr))"),
+            READY,
+            "font",
+        );
+        refuse(&tracks("repeat(auto-fit, 25%)"), READY, "font");
+    }
+}
+
+#[test]
 fn later_text_must_preserve_scrollport_and_viewport_checks() {
     let page = format!("{AHEM}{ALIGNED}");
     let scroll = page.replace("direction:rtl", "overflow:auto;width:10px;height:10px");

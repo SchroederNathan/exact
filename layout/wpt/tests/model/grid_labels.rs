@@ -10,6 +10,12 @@ pub(super) fn fixed(tracks: &[GridTrackSize]) -> bool {
             .all(|t| matches!(t, GridTrackSize::Length(LengthValue::Px(_))))
 }
 
+fn fixed_explicit_tracks(style: &BoxStyle) -> bool {
+    style.grid_container.auto_repeat.iter().all(Option::is_none)
+        && fixed(&style.grid.columns)
+        && fixed(&style.grid.rows)
+}
+
 // A single anonymous item occupies the first explicit column. Its text
 // can overflow that column, but cannot resize a fixed track or consume
 // space for an overlay scrollbar (CSS Grid 2 §§8.5 and 12.4).
@@ -85,8 +91,7 @@ pub(super) fn following_text(
     if s.display != Display::InlineGrid
         || s.position != Position::Relative
         || !styles[grid].font.ready(doc)
-        || !fixed(&s.grid.columns)
-        || !fixed(&s.grid.rows)
+        || !fixed_explicit_tracks(s)
         || !styles[0].unstyled
         || !styles[body].unstyled
         || !static_checks(doc)
@@ -199,9 +204,7 @@ pub(super) fn independent(doc: &Document<'_>, computed: &[parity::Computed], gri
         || style.overflow != [Overflow::Visible; 2]
         || !stretches(container.align_items)
         || !stretches(container.justify_items)
-        || container.auto_repeat.iter().any(Option::is_some)
-        || !fixed(&style.grid.columns)
-        || !fixed(&style.grid.rows)
+        || !fixed_explicit_tracks(style)
     {
         return false;
     }
