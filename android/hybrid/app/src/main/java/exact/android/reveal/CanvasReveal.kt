@@ -139,13 +139,14 @@ internal class ElementReveal(
     private val top: Float, private val bottom: Float,
 ) {
     val smooth get() = mode and 16 != 0
+    private val SceneNode.stationary get() = inert || width <= 0f || height <= 0f
 
     fun live(scene: SceneState, root: Int, owner: Int): Boolean {
         if (!isCanvasTargetLive(scene, target, generation, root)) return false
         var id = target
         while (id != 0 && id != root) {
             id = scene.nodes.getValue(id).parentId
-            if (id == owner) return true
+            if (id == owner) return scene.nodes[id]?.stationary == false
         }
         return false
     }
@@ -161,7 +162,10 @@ internal class ElementReveal(
             x += scene.revealX(node)
             y += scene.revealY(node)
             node = scene.nodes.getValue(node.parentId)
-            if (node.isScrollable) {
+            if (node.isScrollable && node.stationary) {
+                x -= node.scrollX
+                y -= node.scrollY
+            } else if (node.isScrollable) {
                 val left = revealOffset(node.scrollX, node.width, x, x + width, mode shr 2 and 3).coerceIn(0f, node.maxScrollX)
                 val up = revealOffset(node.scrollY, node.height, y, y + height, mode and 3).coerceIn(0f, node.maxScrollY)
                 move(node, ExactCanvasView.ScrollStepResult(left, up))

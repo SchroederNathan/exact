@@ -129,6 +129,22 @@ private fun testInertScrollOffset(commands: (Array<out IntArray>) -> ByteBuffer)
         width = 100f
         height = 40f
     }
+    val element = ElementReveal(4, scene.nodes.getValue(4).generation, 0, 0f, 0f)
+    fun stationaryWrapper() {
+        val steps = mutableListOf<Triple<Int, Float, Float>>()
+        element.visit(scene, 0) { node, step -> steps.add(Triple(node.id, step.nextX, step.nextY)) }
+        check(steps == listOf(Triple(3, 0f, 1000f), Triple(1, 160f, 380f))) {
+            "element moved a stationary wrapper: $steps"
+        }
+        check(!element.live(scene, 0, wrapper.id) && element.live(scene, 0, modal.id))
+    }
+    stationaryWrapper()
+    wrapper.inert = false
+    check(element.live(scene, 0, wrapper.id))
+    wrapper.width = 0f
+    stationaryWrapper()
+    wrapper.width = 300f
+    wrapper.inert = true
     val owners = mutableListOf<Int>()
     var landing: ListLanding? = null
     scene.revealRows(commands(arrayOf(intArrayOf(4, 1, 0, 0, 1, 0))), false, 0, {}, 0, {}) { node, x, y, end ->

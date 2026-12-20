@@ -427,7 +427,24 @@ final class CanvasContactTest {
         check(list.getScrollY() == 40, "late frame moved a detached list");
     }
 
+    private void stopElementReveal(boolean collapsed) {
+        int target = row(list);
+        var request = ByteBuffer.allocate(28).putInt(0x314c5652).putInt(1)
+                .putInt(target).putInt(scene.getNodes().get(target).getGeneration()).putInt(16).putLong(0);
+        scene.readReveals$main(request.flip());
+        CanvasRevealKt.applyReveals(scene, canvas);
+        android.animation.ValueAnimator.tick(.5f);
+        check(list.getScrollY() == 120, "no partial element reveal");
+        if (collapsed) list.setHeight(0);
+        else list.setInert(true);
+        android.animation.ValueAnimator.tick(.75f);
+        check(list.getScrollY() == 120 && android.animation.ValueAnimator.count() == 0,
+                "element moved a stationary wrapper during animation");
+    }
+
     static void element() {
+        CanvasHandoffTest.contact().stopElementReveal(false);
+        CanvasHandoffTest.contact().stopElementReveal(true);
         var f = CanvasHandoffTest.contact();
         f.retire();
         int target = f.row(f.list);
