@@ -21,6 +21,25 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 `exact3`'s Windows UI host owns its Win32 window class, `CreateWindowExW`, `WndProc`, and message loop directly over `windows` / `windows-sys`. (`exact3`'s standalone `game/native` harness stays governed by `LLP 1183`.)
 
 - **Admission.** Derive capabilities from the selected links. Inspect the entire validated plan, including inactive routes, conditional bodies, application calls and the declared update envelope. Check at bake and again before creating a window or replacing a revision. Name the unsupported feature. The loose-plan preview checks at load and has no update channel.
+- **Application functions.** A packaged display can bind a trusted
+  Contract to a window's [source provider](../host/windows/src/lib.rs).
+  Reject a reference outside its declared names before opening the
+  window. The loose-plan runner links no provider. Neither path admits
+  HTTP or native modules. Use the asynchronous answer and mailbox in
+  LLP 1231 D8. The mailbox wakes only its own window. Settle after
+  installing the wake to cover an early answer, then on each input
+  turn so a full queue cannot strand a reply. A late answer holds
+  neither the window nor its input channel open. [Check the idle
+  and closed cases](../host/windows/tests/window.rs).
+- **Folder access.** [Files](../apps/files/app.contract) uses an
+  embedded plan. Give a worker the directory handle selected at
+  launch and a read grant for one [document](../host/windows/files/main.rs).
+  Keep paths and handles in the worker. Return display names, sizes,
+  kinds and opaque navigation keys. Resolve only the root, current
+  directory, parent and folders on the current page. Retire the
+  previous keys on a successful read. Sort the full name list before
+  requesting metadata for up to 128 entries. [Check navigation,
+  virtualization and stale keys](../host/windows/tests/files/folder.rs).
 - **One application owner.** Use LLP 1172.017 E11 and LLP 1212.000 D1. The app owns shared facts and durable writes. Each session owns its router, viewport, focus, capture, scroll offsets, presentation and live edit. Navigation causes zero writes or wakes in another window. Both windows see an app-scoped write within one commit. Close A during a reply and verify that B continues without duplicate work. Keep the preview single-window until these checks pass.
 - **Input at acquisition.** Publish the displayed window, revision, target
   identities, clips and physical transform as one immutable result. Capture
@@ -3265,6 +3284,20 @@ dismissal against the picker window itself.
   code and links with DirectWrite. Links stay inert.
   Collapsing syntax and replacing markers with controls need separate
   geometry and accessibility checks.
+  - Ctrl+B and Ctrl+I toggle bold and italic. The field menu also
+    offers inline code and strikethrough. Use the [shared formatting
+    commands](../markdown/src/edit.rs) on the blocks covering the
+    selection. Submit the changed span as one edit, including both
+    delimiters. Preserve the selection on undo and redo. Ignore
+    formatting during composition and refuse the whole edit when
+    the markers would exceed the field limit.
+  - In a document build, Ctrl+F opens the Windows Find dialog for a
+    multiline field. A single-line selection shorter than 512 UTF-16
+    units supplies the initial query. Use the same bounded ordinal
+    search as UI Automation. F3 and Shift+F3 repeat in either direction
+    and wrap through the starting caret. Change only the selection.
+    Each window owns the dialog and the query. Discard a result if the
+    field has been replaced.
   - Use the [same worker](../host/windows/editor/src/tsf/prepare.rs)
     and length thresholds as plain fields. Parse styles on the window
     thread. For each decorated range create a brush on the software
@@ -4840,6 +4873,28 @@ tree and replaces identities on revision changes. It cannot establish
 incremental cost, stable identity for surviving nodes or Narrator support.
 
 ### D6. Windows delivery, per-user packaging, unified CRT policy, Windows 10 floor, and durable-storage gate
+
+The private [Notes document](../apps/notes/document/app.contract) uses
+one fixed textarea. A build with `documents` can load a companion plan
+named after the executable. Only the path chosen at launch can supply
+the document. The plan has no file operations. Admit a regular UTF-8
+Markdown file of at most 16 MiB without nulls, or a new path. Reject
+another editor holding the same sidecar lock. Load the field before
+its first frame and retain its mount across saves.
+
+The [form worker](../host/windows/form/src/desktop/save.rs) starts a
+400 ms timer at the first unsaved edit. Further edits share the deadline.
+At the next opportunity, flush a sibling file, check the original content
+and replace the file. Keep a displaced version if it changed during
+replacement. A new file must still be absent. Only a successful write
+acknowledges the field revision. Finish queued input before closing.
+On failure, keep the draft available for copying and retry on close.
+Discard requires an explicit choice.
+
+[Check](../host/windows/form/tests/document.rs) Unicode edits, restart,
+a second writer, conflicting content and invalid input. A process exit
+can lose work since the last successful save. Collection storage, power
+loss and signed update qualification remain open.
 
 1. **Durable-storage gate and opt-in update store (`LLP 1172.014` E1, E9; `LLP 1115.004` D15):**
    - Qualify durable storage on Windows (atomic renames under antivirus/indexer locks, crash recovery) before enabling an update store.

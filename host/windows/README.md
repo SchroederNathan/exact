@@ -9,6 +9,72 @@ for the build, tests and file transfers. Wait on Windows. Interactive
 tests need the signed-in desktop and run one at a time. Record
 [private desktop and foreground results separately](../../llp/1197-the-windows-host-in-exact3.rfc.md#d7-native-windows-msvc-ci-by-capability-class-and-m3-platform-order).
 
+## Answer a Contract resource in a packaged app
+
+Embed the trusted plan in the product. Give each window an implementation
+of [Calls](../linux/src/host.rs) and declare the function names it answers
+in [Sources](src/lib.rs). Pass both the plan and the provider to
+`exact_windows::run_with_calls`. The loose-plan runner has no provider.
+
+Copy the arguments a worker needs before returning from `call`.
+Move the `Answer` to the worker and call `give` once with the result
+or an error. The window wakes when the answer arrives. The provider
+owns any permission to access files. A string in a plan cannot grant
+that permission. Keep the provider separate from any plan loader.
+
+[Test without a window](tests/window.rs) with `Display::with_calls`.
+Deliver `Input::Tick` when the wake callback fires.
+
+## Browse a folder
+
+Build [Files](../../apps/files/app.contract) on Windows.
+
+```powershell
+cargo build --release -p exact-windows --features files --bin exact-files
+.\target\release\exact-files.exe
+```
+
+Choose a local folder at launch or pass its path as the only argument.
+Select a folder to enter it or a file to see its byte count. Up returns
+to the parent. Home returns to the folder you chose. Refresh reads the
+directory again. Files cannot change the directory or open file contents.
+
+The [host](files/main.rs) embeds the Contract and holds the chosen
+directory open. A worker reads and sorts the names for each request,
+then requests metadata for at most 128 entries. The Contract renders
+the visible rows and handles selection and paging.
+
+## Open a Markdown note
+
+Build the [Notes document](../../apps/notes/document/app.contract) on Windows.
+
+```powershell
+cargo build --release -p exact-windows-form --features documents
+Copy-Item target/release/exact-windows-form.exe target/release/Notes.exe
+cargo run -p contract --bin contract -- build apps/notes/document/app.contract --target windows -o target/release/Notes.plan
+.\target\release\Notes.exe
+```
+
+Keep the executable and plan together. Choose a local `.md` file or
+type a new name. You can also drop a file onto the executable. Use
+test copies. The editor saves automatically, including on close.
+A dot before the file name means a save is pending. Closing another
+window lets you reopen the same file. The empty `.exact-lock` file
+can stay beside the note.
+
+Select text and press Ctrl+B or Ctrl+I to toggle bold or italic.
+Right-click for inline code and strikethrough. Markdown markers stay
+visible. Ctrl+Z undoes the formatting in one step.
+
+Press Ctrl+F to find text in the active note. Select a short phrase
+first to put it in the Find box. F3 repeats the search and Shift+F3
+searches backward. Both wrap at the end of the note.
+
+If another program changes your file, copy the draft before closing.
+The editor retries on close and asks before discarding unsaved text.
+An interruption can lose changes since the last save. The document
+preview works offline and independently of the Notes account.
+
 ## Open a form and a routed app with one executable
 
 Build the private preview with `apps` to open both kinds of plan.
