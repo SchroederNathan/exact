@@ -589,8 +589,7 @@ fn the_slot_parent_decides_whether_a_link_needs_inline_controls() {
     assert_eq!(plan.component_uses.len(), 64);
     assert_eq!(plan.component_use_frames.len(), 64);
     let titles = button_metrics::content(&plan).unwrap().titles;
-    assert_eq!(titles.len(), 1);
-    assert_eq!(titles[&(1, 1)], ["Save".to_owned()].into());
+    assert_eq!(titles, [((1, 2), ["Save".to_owned()].into())].into());
     let inline =
         |plan: &exact_plan::Plan| super::text_sources(&mut Vec::new(), false, false, plan, false);
     assert!(!inline(&plan));
