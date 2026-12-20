@@ -50,19 +50,34 @@ internal class FieldFocus(private val id: Int, private val generation: Int) {
 // Keep the stream on the common parent once the canvas takes it. Scrolling can
 // move the original editor under a footer and remove it before the finger lifts.
 internal open class FieldScrollLayout(context: Context) : FrameLayout(context) {
+    // A policy change on a wrapper can invalidate the original DOWN even
+    // when the wrapper is neither a scroller nor a pan target.
+    private class Target(node: SceneNode) {
+        val id = node.id
+        val generation = node.generation
+        private val parent = node.parentId
+        private val token = node.inputIdentity()
+        private val mountedAt = node.mountedAt
+        private val inert = node.inert
+        private val gesture = node.gestureSpec
+        private val policy = node.motion?.policy ?: 0
+
+        fun matches(node: SceneNode?) = node != null && node.generation == generation &&
+            node.inputToken === token && node.mountedAt == mountedAt && node.parentId == parent &&
+            node.inert == inert && node.gestureSpec == gesture && (node.motion?.policy ?: 0) == policy
+    }
+
     private class Contact(
         val edit: EditText,
         val scene: SceneState,
         val canvas: ExactCanvasView,
-        field: SceneNode,
+        private val path: List<Target>,
         val hit: CanvasHitResult,
         event: MotionEvent,
     ) {
         val root = canvas.renderRootOverride
         private val document = scene.generation
-        private val id = field.id
-        private val generation = field.generation
-        private val mountedAt = field.mountedAt
+        private val editor = path.first()
         // Capture the original pointer and screen sample before the sheet moves.
         val down = MotionEvent.obtain(event).apply {
             offsetLocation((edit.left - canvas.left).toFloat(), (edit.top - canvas.top).toFloat())
@@ -70,7 +85,8 @@ internal open class FieldScrollLayout(context: Context) : FrameLayout(context) {
         var scrolling = false
 
         fun current() = root == canvas.renderRootOverride && document == scene.generation &&
-            scene.nodes[id]?.mountedAt == mountedAt && isCanvasTargetLive(scene, id, generation, root)
+            path.all { it.matches(scene.nodes[it.id]) } &&
+            isCanvasTargetLive(scene, editor.id, editor.generation, root)
 
         fun canHandOff(dx: Float, dy: Float, pan: Boolean): Boolean {
             if (edit.canScrollVertically(if (dy < 0) 1 else -1) || !current()) return false
@@ -105,13 +121,15 @@ internal open class FieldScrollLayout(context: Context) : FrameLayout(context) {
                 val field = scene.nodes[id] ?: return@setOnTouchListener false
                 val hit = CanvasHitResult(rootOverride = canvas.renderRootOverride)
                 var node = field
+                val path = ArrayList<Target>(4)
                 for (depth in 0 until scene.nodes.size) {
+                    path.add(Target(node))
                     if (!node.inert) hit.include(node)
                     if (node.id == canvas.renderRootOverride || node.isDialogRoot) break
                     node = scene.nodes[node.parentId] ?: break
                 }
                 if (hit.scrollId != 0 || (LAYOUT_PANS && hit.hasPan)) {
-                    contact = Contact(edit, scene, canvas, field, hit, event)
+                    contact = Contact(edit, scene, canvas, path, hit, event)
                 }
             }
             false

@@ -395,7 +395,7 @@ internal object NativeHandoffTest {
         }
     }
 
-    private enum class FieldChange { BOTH, INNER, COVER, INERT, FADE, PAN, VISIBLE, MODAL }
+    private enum class FieldChange { BOTH, INNER, COVER, INERT, FADE, PAN, VISIBLE, MODAL, AXIS, HANDOFF, REPARENT }
 
     private fun pendingFieldContact() {
         for (change in FieldChange.entries) with(Fixture(Context())) {
@@ -456,12 +456,18 @@ internal object NativeHandoffTest {
                 FieldChange.INERT -> child.inert = true
                 FieldChange.FADE -> pane.opacity = 0f
                 FieldChange.PAN -> pane.motion = null
+                FieldChange.AXIS -> child.motion = CanvasMotion(0, 0, 1, 0f, 0f, 1f, null)
+                FieldChange.HANDOFF -> inner.gestureSpec = "pan scroll=handoff"
+                FieldChange.REPARENT -> child.parentId = pane.id
                 FieldChange.VISIBLE, FieldChange.MODAL -> pane.opacity = 0.5f
             }
             host.refreshPendingContact()
             pane.flags = if (pan) 0 else FLAG_SCROLLS
             inner.flags = pane.flags
             child.inert = false
+            child.motion = null
+            child.parentId = inner.id
+            inner.gestureSpec = ""
             pane.opacity = 1f
             pane.motion = originalMotion
             host.refreshPendingContact()
