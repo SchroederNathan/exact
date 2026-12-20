@@ -57,7 +57,7 @@ final class CanvasContactTest {
         canvas.revealRows$main(request.flip(), true);
     }
 
-    private void revealBesideFadedDrag(boolean earlyReply, int end) {
+    private void queueFadedDrag() {
         list.setQuietHi(30);
         check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_MOVE, 240), "missing drag");
         check(list.getScrollY() == 60 && reports.equals(List.of(40f)), "missing deferred offset");
@@ -78,6 +78,32 @@ final class CanvasContactTest {
         glide(row(sibling));
         canvas.onSceneUpdated();
         check(sibling.getScrollY() == 240 && reports.equals(List.of(40f)), "missing deferred reveal");
+    }
+
+    private void replaceFadedDrag(int end) {
+        queueFadedDrag();
+        check(send(end, 240), "missing lift before write");
+        scene.setRevision(scene.getRevision() + 1);
+        var write = SceneMetadataKt.readScrollRequest(scene, list, 8, ByteBuffer.allocate(4).putFloat(120).flip());
+        check(SceneMetadataKt.applyScrollBounds(list, null, write, false), "missing replacement write");
+        canvas.syncGesturesFromScene$main();
+        canvas.applyAuthoredScroll$main();
+        canvas.onSceneUpdated();
+        canvas.onScrollReportComplete(3, true, 0, 0);
+        check(reports.equals(List.of(40f, 240f)), "hidden write bypassed visibility " + reports);
+        canvas.onScrollReportComplete(6, false, 0, 300);
+        list.setOpacity(1);
+        scene.setRevision(scene.getRevision() + 1);
+        canvas.applyAuthoredScroll$main();
+        canvas.syncGesturesFromScene$main();
+        canvas.onSceneUpdated();
+        check(reports.equals(List.of(40f, 240f, 120f)), "restored write failed " + reports);
+        canvas.onScrollReportComplete(3, false, 0, 200);
+        check(reports.size() == 3 && list.getQuietHi() == 200, "replacement reported twice or lost its reply");
+    }
+
+    private void revealBesideFadedDrag(boolean earlyReply, int end) {
+        queueFadedDrag();
         if (earlyReply) canvas.onScrollReportComplete(3, false, 0, 300);
         check(send(end, 240), "missing release");
         canvas.onSceneUpdated();
@@ -240,6 +266,7 @@ final class CanvasContactTest {
 
     static void full() {
         for (int end : new int[]{ACTION_UP, ACTION_CANCEL}) {
+            CanvasHandoffTest.contact().replaceFadedDrag(end);
             CanvasHandoffTest.contact().revealBesideFadedDrag(false, end);
             CanvasHandoffTest.contact().revealBesideFadedDrag(true, end);
         }
