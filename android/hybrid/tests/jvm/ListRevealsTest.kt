@@ -34,10 +34,58 @@ internal fun testListReveals(emptyScene: () -> ByteBuffer) {
     requireThrows("targeted blur") { commands(intArrayOf(7, 4, 0, 0, 0, 0)) }
     requireThrows("invalid field command padding") { commands(intArrayOf(7, 3, 1, 0, 0, 0)) }
     testListRevealMoves { commands(*it) }
+    testInertScrollOffset { commands(*it) }
     testSheetRevealMoves { commands(*it) }
     requireThrows("truncated reveal") { commands(intArrayOf(2, 1, 0)) }
     requireThrows("invalid offset") { commands(intArrayOf(2, 2, Float.NaN.toBits(), 0, 0, 0)) }
     testListRevealScrollWrites()
+}
+
+private fun testInertScrollOffset(commands: (Array<out IntArray>) -> ByteBuffer) {
+    val scene = SceneState()
+    fun scroller(id: Int) = SceneNode(id).apply {
+        flags = FLAG_SCROLLS
+        parentId = id - 1
+        width = 300f
+        height = 350f
+        contentWidth = 1000f
+        contentHeight = 1500f
+        children = intArrayOf(id + 1)
+        scene.nodes[id] = this
+    }
+    val page = scroller(1)
+    scene.roots = intArrayOf(page.id)
+    val wrapper = scroller(2).apply {
+        inert = true
+        x = 200f
+        scrollX = 40f
+        scrollY = 120f
+    }
+    val modal = scroller(3).apply { y = 500f }
+    val entry = SceneEntry(1, modal.id, 1, 0f, 0f, 0, 1, 0, 0, true, false, false)
+    scene.entries.add(entry)
+    scene.entryByNode[modal.id] = entry
+    scene.nodes[4] = SceneNode(4).apply {
+        parentId = modal.id
+        y = 1000f
+        width = 100f
+        height = 40f
+    }
+    val owners = mutableListOf<Int>()
+    var landing: ListLanding? = null
+    scene.revealRows(commands(arrayOf(intArrayOf(4, 1, 0, 0, 1, 0))), false, 0, {}, 0, {}) { node, x, y, end ->
+        owners.add(node.id)
+        node.scrollX = x
+        node.scrollY = y
+        landing = end
+    }
+    check(owners == listOf(modal.id, page.id) && modal.scrollY == 1000f && wrapper.scrollY == 120f)
+    check(page.scrollX == 160f && page.scrollY == 380f) {
+        "modal reveal lost the wrapper offset: ${page.scrollX}, ${page.scrollY}"
+    }
+    wrapper.scrollX = 60f
+    wrapper.scrollY = 130f
+    requireHybridEquals(140f to 370f, checkNotNull(landing)(), "remeasure the stationary wrapper on landing")
 }
 
 private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
