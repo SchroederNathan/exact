@@ -318,10 +318,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   case-sensitive name counts once on that edge. Even when a template
   declares no names, a missing name starts counting beyond the expanded
   explicit grid. An absolute box can use such a line only if an in-flow
-  item created it. A fixed child uses the viewport and ignores the grid's
-  line names. Resolving names across an automatic repeat requires a
-  size known before child placement, either a pixel size or an automatic
-  block size with a pixel limit. The grid must have a block,
+  item created it. A fixed child ignores the grid's line names, even when
+  the repeat count depends on layout. Resolving names across an automatic
+  repeat requires a size known before child placement, either a pixel size
+  or an automatic block size with a pixel limit. The grid must have a block,
   flow-root or inline-block parent. Positioned grids outside the flow, aspect
   ratios and unresolved box constraints are refused.
   A bare `span` on any edge invalidates the static placement declaration
