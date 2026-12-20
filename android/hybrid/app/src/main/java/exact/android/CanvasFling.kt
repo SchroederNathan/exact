@@ -40,7 +40,7 @@ internal class CanvasFling(
     private fun live(): SceneNode? {
         val node = scene.nodes[owner] ?: return null
         if (node.inputToken !== token) return null
-        if (node.isScrollable && isCanvasTargetLive(scene, owner, node.generation, root)) return node
+        if (scene.canReplayScroll(node, root)) return node
         // A previous report can finish after this same mount becomes visible again.
         reports.discard(owner)
         return null
@@ -55,6 +55,7 @@ internal class CanvasFling(
     fun release(
         node: SceneNode, across: Boolean, velocity: Float, minVelocity: Int, hit: CanvasHitResult?,
     ): Boolean {
+        if (!scene.canReplayScroll(node, root)) return false
         if (!scroller.releaseScroll(scene, node, across, velocity, minVelocity, density, travel)) return false
         if (LIST_PLACEMENT && !across) gesture = hit
         view.reportVelocity(velocity)
@@ -106,7 +107,7 @@ internal class CanvasFling(
             val replaces = node.changesReportOffset(x, y)
             // A finger can stop the replacement before its first animation frame.
             val carry = replaces && (reports.pendingFor(node) ||
-                owner == node.id && landing != null && gesture?.live(scene, node.id) == true && glideChanged(node))
+                owner == node.id && landing != null && gesture?.live(scene, node.id, root) == true && glideChanged(node))
             if (replaces) reports.discard(node.id)
             stop(report = owner != node.id || !replaces)
             if (end == null || !ValueAnimator.areAnimatorsEnabled()) {
@@ -114,7 +115,7 @@ internal class CanvasFling(
             } else {
                 val fromY = node.scrollY
                 val vertical = node.placed() && fromY != y
-                gesture = CanvasHitResult().apply {
+                gesture = CanvasHitResult(rootOverride = root).apply {
                     trackScroll(node, end)
                     if (LIST_PLACEMENT && vertical) scene.placements.begin(scene, node.id, this)
                 }

@@ -548,7 +548,7 @@ private class RouteCard(
     private fun move(e: MotionEvent): Boolean {
         val down = touch ?: return false
         if (!canPull() || e.pointerCount != 1 || scene.nodes[spec.node]?.inputToken !== spec.mount ||
-            down.hit.scrollables.any { !down.hit.live(scene, it) || scene.isHiddenByCoverOrInert(it, spec.node) }) {
+            down.hit.scrollables.any { !down.hit.live(scene, it, spec.node, down.captured) }) {
             cancelPull()
             return false
         }

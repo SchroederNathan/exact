@@ -137,6 +137,25 @@ final class CanvasContactTest {
                 && list.getScrollY() == 80, "new contact after detach");
     }
 
+    private enum DragChange { FADE, NO_HEIGHT, NO_WIDTH, OTHER_DIALOG, DETACHED }
+
+    private void changedDuringDrag(DragChange change) {
+        VelocityTracker.yForTest.put(0, -400f);
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && list.getScrollY() == 40, "missing drag");
+        var parent = scene.getNodes().get(1);
+        switch (change) {
+            case FADE -> parent.setOpacity(0);
+            case NO_HEIGHT -> list.setHeight(0);
+            case NO_WIDTH -> list.setWidth(0);
+            case OTHER_DIALOG -> parent.setFlags(FLAG_DIALOG_ROOT);
+            case DETACHED -> scene.setRoots(new int[0]);
+        }
+        canvas.onSceneUpdated();
+        check(send(ACTION_MOVE, 240) && list.getScrollY() == (change == DragChange.FADE ? 60f : 40f),
+                "wrong capture after " + change);
+        check(send(ACTION_UP, 240) && canvas.frameForTest == null, "invisible list coasted after " + change);
+    }
+
     private void flingDetach() {
         VelocityTracker.yForTest.put(0, -400f);
         check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_UP, 260), "missing drag");
@@ -170,6 +189,7 @@ final class CanvasContactTest {
     }
 
     static void plain() {
+        for (var change : DragChange.values()) CanvasHandoffTest.contact().changedDuringDrag(change);
         CanvasHandoffTest.contact().flingDetach();
         CanvasHandoffTest.contact().fieldDetach();
     }

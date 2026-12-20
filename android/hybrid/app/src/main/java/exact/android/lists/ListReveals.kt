@@ -138,4 +138,4 @@ internal fun ExactCanvasView.startListScroll(scroller: OverScroller, node: Scene
 
 // A new window can remove the destination row while its owner stays visible.
 internal fun SceneState.glideOwner(hit: CanvasHitResult?, id: Int, root: Int): SceneNode? =
-    nodes[id]?.takeIf { hit?.live(this, id) == true && canReplayScroll(it, root) }
+    nodes[id]?.takeIf { hit?.live(this, id, root) == true }
