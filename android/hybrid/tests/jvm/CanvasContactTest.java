@@ -3,6 +3,7 @@ package exact.android;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import java.nio.ByteBuffer;
+import java.util.List;
 import static android.view.MotionEvent.*;
 import static exact.android.SceneKt.*;
 
@@ -11,9 +12,11 @@ final class CanvasContactTest {
     private final ExactCanvasView canvas;
     private final SceneState scene;
     private final SceneNode list;
+    private final List<Float> reports;
     private long time;
 
-    CanvasContactTest(ExactCanvasView canvas, SceneState scene, SceneNode list) {
+    CanvasContactTest(ExactCanvasView canvas, SceneState scene, SceneNode list, List<Float> reports) {
+        this.reports = reports;
         this.canvas = canvas;
         this.scene = scene;
         this.list = list;
@@ -154,6 +157,28 @@ final class CanvasContactTest {
         check(send(ACTION_MOVE, 240) && list.getScrollY() == (change == DragChange.FADE ? 60f : 40f),
                 "wrong capture after " + change);
         check(send(ACTION_UP, 240) && canvas.frameForTest == null, "invisible list coasted after " + change);
+        if (change == DragChange.FADE) {
+            check(reports.equals(List.of(60f)), "lost final offset through fade " + reports);
+        } else check(reports.isEmpty(), "retired list reported after " + change);
+    }
+
+    private void fadeDuringDrag(boolean pending, int end) {
+        if (pending) list.setQuietHi(30);
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260), "missing drag");
+        list.setOpacity(0);
+        canvas.syncGesturesFromScene$main();
+        canvas.applyAuthoredScroll$main();
+        canvas.onSceneUpdated();
+        if (pending) check(send(ACTION_MOVE, 240), "missing second move");
+        check(send(end, 240) && canvas.frameForTest == null && reports.equals(List.of(40f)),
+                "lost last visible move " + reports);
+        canvas.onSceneUpdated();
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(reports.equals(pending ? List.of(40f, 60f) : List.of(40f)), "lost queued offset on fade " + reports);
+        if (pending) canvas.onScrollReportComplete(3, false, 0, 300);
+        list.setOpacity(1);
+        canvas.onSceneUpdated();
+        check(reports.size() == (pending ? 2 : 1), "replayed the same offset after fade");
     }
 
     private void flingDetach() {
@@ -190,6 +215,10 @@ final class CanvasContactTest {
 
     static void plain() {
         for (var change : DragChange.values()) CanvasHandoffTest.contact().changedDuringDrag(change);
+        for (int action : new int[]{ACTION_UP, ACTION_CANCEL}) {
+            CanvasHandoffTest.contact().fadeDuringDrag(false, action);
+            CanvasHandoffTest.contact().fadeDuringDrag(true, action);
+        }
         CanvasHandoffTest.contact().flingDetach();
         CanvasHandoffTest.contact().fieldDetach();
     }

@@ -185,7 +185,7 @@ class ExactCanvasView(
 
     internal fun syncGesturesFromScene() {
         // A sheet can detach and settle a drag before onSceneUpdated runs. Authored writes win.
-        reports.discardAuthored(renderRootOverride)
+        reports.discardAuthored(renderRootOverride, capturedScroll)
         if (LAYOUT_PANS) gestures.refreshLayoutPans(downHit)
         if (lastGesturesVersion != scene.gesturesVersion) {
             lastGesturesVersion = scene.gesturesVersion
@@ -238,7 +238,7 @@ class ExactCanvasView(
     internal fun cancelActiveInteractionForPredictiveBack() = cancelInteraction()
 
     internal fun applyAuthoredScroll() {
-        reports.discardAuthored(renderRootOverride)
+        reports.discardAuthored(renderRootOverride, capturedScroll)
         reports.resetAuthored()
         fling.interruptWrites()
         reports.queueWrites(renderRootOverride)
@@ -564,7 +564,7 @@ class ExactCanvasView(
     fun onScrollReportComplete(nodeId: Int, hasDelta: Boolean, quietLo: Float, quietHi: Float) {
         reports.complete(nodeId, hasDelta, quietLo, quietHi)
         reports.sendPending()
-        reports.flush(settled = !dragging && !fling.running && !gestures.isReorderAutoScrolling())
+        reports.flush(!dragging && !fling.running && !gestures.isReorderAutoScrolling(), capturedScroll)
     }
 
     internal fun reportVelocity(pxPerSec: Float) {
@@ -1351,6 +1351,7 @@ class ExactCanvasView(
     }
 
     private val draggingScroll get() = dragging && activeScrollId != 0 && activeScrollAxis != SCROLL_AXIS_NONE
+    private val capturedScroll get() = if (draggingScroll) activeScrollId else 0
 
     private inline fun finishHandoff(endScroll: () -> Unit) {
         if (LAYOUT_PANS) downHit?.discardPans()
@@ -1374,16 +1375,17 @@ class ExactCanvasView(
         } ?: 0f
         if (node == null || !fling.release(node, across, velocity, minFlingVel, downHit)) {
             reportVelocity(0f)
-            reports.flush()
+            reports.flush(captured = activeScrollId)
         }
     }
 
     private fun cancelScroll() {
         finishPlacementDrag()
+        val captured = capturedScroll
         activeScrollAxis = SCROLL_AXIS_NONE
         releaseEdges()
         reportVelocity(0f)
-        reports.flush()
+        reports.flush(captured = captured)
     }
 
     internal fun hitTest(xDp: Float, yDp: Float): CanvasHitResult =
