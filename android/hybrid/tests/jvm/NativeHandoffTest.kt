@@ -151,6 +151,7 @@ internal object NativeHandoffTest {
         nativeInMovingSheet()
         nativeContactEnds()
         detachedField()
+        pendingFieldContact()
     }
 
     private fun splitStreams() {
@@ -359,6 +360,88 @@ internal object NativeHandoffTest {
                 }
                 check(down.liveCopies == 0) { "Native contact survived $exit" }
             }
+        }
+    }
+
+    private enum class FieldChange { BOTH, INNER, COVER, INERT, FADE, PAN, VISIBLE }
+
+    private fun pendingFieldContact() {
+        for (change in FieldChange.entries) with(Fixture(Context())) {
+            child.kind = KIND_FIELD
+            val pan = change == FieldChange.PAN
+            pane.motion = if (pan) CanvasMotion(0, 0, 12, 0f, 0f, 1f, null) else null
+            if (pan) pane.flags = 0
+            val inner = SceneNode(3).apply {
+                parentId = pane.id
+                flags = pane.flags
+                width = 200f
+                height = 200f
+                contentHeight = 600f
+                children = intArrayOf(child.id)
+            }
+            scene.nodes[inner.id] = inner
+            child.parentId = inner.id
+            pane.children = intArrayOf(inner.id)
+            if (!pan) scene.scrollableIds.addAll(listOf(pane.id, inner.id))
+
+            val calls = ArrayList<String>()
+            val host = FieldScrollLayout(context)
+            val edit = object : EditText(context) {
+                override fun onTouchEvent(event: MotionEvent): Boolean {
+                    calls.add("field:" + event.actionMasked)
+                    return true
+                }
+            }
+            host.addView(edit)
+            host.watch(edit, child.id, scene, canvas)
+            canvas.fieldTouch = { event, hit ->
+                calls.add("canvas:" + event.actionMasked)
+                if (hit != null) {
+                    val expected = if (change == FieldChange.INNER) pane.id else inner.id
+                    check(hit.choose(scene, 0f, 40f).nodeId == expected) { "revived owner after $change" }
+                }
+                true
+            }
+            fun send(action: Int, y: Float, time: Long): MotionEvent {
+                val event = MotionEvent.obtain(1, time, action, 10f, y, 0)
+                check(host.dispatchTouchEvent(event)) { "lost event $action after $change" }
+                event.recycle()
+                return event
+            }
+            val down = send(MotionEvent.ACTION_DOWN, 60f, 1)
+            check(down.liveCopies == 1)
+            val originalMotion = pane.motion
+            when (change) {
+                FieldChange.BOTH -> {
+                    inner.flags = 0
+                    pane.flags = 0
+                }
+                FieldChange.INNER -> inner.flags = 0
+                FieldChange.COVER -> pane.flags = pane.flags or FLAG_COVERED
+                FieldChange.INERT -> child.inert = true
+                FieldChange.FADE -> pane.opacity = 0f
+                FieldChange.PAN -> pane.motion = null
+                FieldChange.VISIBLE -> pane.opacity = 0.5f
+            }
+            host.refreshPendingContact()
+            pane.flags = if (pan) 0 else FLAG_SCROLLS
+            inner.flags = pane.flags
+            child.inert = false
+            pane.opacity = 1f
+            pane.motion = originalMotion
+            host.refreshPendingContact()
+
+            send(MotionEvent.ACTION_MOVE, 20f, 21)
+            val transferred = change == FieldChange.INNER || change == FieldChange.VISIBLE
+            if (transferred) {
+                host.removeView(edit)
+                host.refreshPendingContact()
+                send(MotionEvent.ACTION_MOVE, 10f, 31)
+            }
+            send(MotionEvent.ACTION_UP, 10f, 41)
+            val expected = if (transferred) listOf("field:0", "field:3", "canvas:0", "canvas:2", "canvas:2", "canvas:1")
+                else listOf("field:0", "field:2", "field:1")
+            check(calls == expected && down.liveCopies == 0) { "field after $change got $calls" }
         }
     }
 
