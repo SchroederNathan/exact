@@ -451,6 +451,7 @@ internal class ExactFieldHost(
     // Keep EditText and its input connection mounted at the committed size. Only
     // the presentation and clip change on a display tick, never LayoutParams.
     private fun presentFields() {
+        if (rootLayout is FieldScrollLayout) rootLayout.refreshPendingContact()
         val canvas = canvasView ?: return
         val root = canvas.renderRootOverride
         val density = context.resources.displayMetrics.density

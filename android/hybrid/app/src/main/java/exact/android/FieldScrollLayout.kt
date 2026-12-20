@@ -69,11 +69,11 @@ internal open class FieldScrollLayout(context: Context) : FrameLayout(context) {
         }
         var scrolling = false
 
+        fun current() = root == canvas.renderRootOverride && document == scene.generation &&
+            scene.nodes[id]?.mountedAt == mountedAt && isCanvasTargetLive(scene, id, generation, root)
+
         fun canHandOff(dx: Float, dy: Float, pan: Boolean): Boolean {
-            if (edit.canScrollVertically(if (dy < 0) 1 else -1)) return false
-            if (root != canvas.renderRootOverride || document != scene.generation ||
-                scene.nodes[id]?.mountedAt != mountedAt || !isCanvasTargetLive(scene, id, generation, root)
-            ) return false
+            if (edit.canScrollVertically(if (dy < 0) 1 else -1) || !current()) return false
             if (pan) return true
             val lock = hit.choose(scene, dx, abs(dy))
             return lock.axis == ExactCanvasView.SCROLL_AXIS_Y && scene.nodes[lock.nodeId]?.canScrollY == true
@@ -85,6 +85,17 @@ internal open class FieldScrollLayout(context: Context) : FrameLayout(context) {
             field?.down?.recycle()
             field = value
         }
+
+    // While the editor owns the stream, the canvas cannot refresh its saved DOWN.
+    fun refreshPendingContact() {
+        val c = contact ?: return
+        if (c.scrolling) return
+        if (c.edit.parent !== this || !c.current() || !c.hit.refreshScrollers(c.scene)) {
+            contact = null
+        } else if (LAYOUT_PANS) {
+            c.hit.refreshPans(c.scene, c.root)
+        }
+    }
 
     fun watch(edit: EditText, id: Int, scene: SceneState, canvas: ExactCanvasView) {
         edit.setOnTouchListener { _, event ->
