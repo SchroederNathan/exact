@@ -3,6 +3,7 @@ package exact.android;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import java.nio.ByteBuffer;
+import java.util.List;
 import static android.view.MotionEvent.*;
 import static exact.android.SceneKt.*;
 
@@ -11,9 +12,11 @@ final class CanvasContactTest {
     private final ExactCanvasView canvas;
     private final SceneState scene;
     private final SceneNode list;
+    private final List<Float> reports;
     private long time;
 
-    CanvasContactTest(ExactCanvasView canvas, SceneState scene, SceneNode list) {
+    CanvasContactTest(ExactCanvasView canvas, SceneState scene, SceneNode list, List<Float> reports) {
+        this.reports = reports;
         this.canvas = canvas;
         this.scene = scene;
         this.list = list;
@@ -52,6 +55,38 @@ final class CanvasContactTest {
     private void glide(int target) {
         var request = ByteBuffer.allocate(24).putInt(target).putInt(1).putInt(0).putInt(0).putInt(1).putInt(0);
         canvas.revealRows$main(request.flip(), true);
+    }
+
+    private void revealBesideFadedDrag(boolean earlyReply, int end) {
+        list.setQuietHi(30);
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_MOVE, 240), "missing drag");
+        check(list.getScrollY() == 60 && reports.equals(List.of(40f)), "missing deferred offset");
+
+        var sibling = new SceneNode(6);
+        sibling.setKind(KIND_SCROLL);
+        sibling.setFlags(FLAG_SCROLLS);
+        sibling.setWidth(400);
+        sibling.setHeight(700);
+        sibling.setContentHeight(1000);
+        sibling.setQuietLo(0);
+        sibling.setQuietHi(300);
+        scene.getNodes().put(6, sibling);
+        scene.setRoots(new int[]{1, 6});
+        list.setOpacity(0);
+        canvas.syncGesturesFromScene$main();
+        canvas.applyAuthoredScroll$main();
+        glide(row(sibling));
+        canvas.onSceneUpdated();
+        check(sibling.getScrollY() == 240 && reports.equals(List.of(40f)), "missing deferred reveal");
+        if (earlyReply) canvas.onScrollReportComplete(3, false, 0, 300);
+        check(send(end, 240), "missing release");
+        canvas.onSceneUpdated();
+        if (!earlyReply) canvas.onScrollReportComplete(3, false, 0, 300);
+        check(reports.equals(List.of(40f, 60f)), "sibling displaced drag, early reply " + earlyReply + ": " + reports);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(reports.equals(List.of(40f, 60f, 240f)), "missing sibling report " + reports);
+        canvas.onScrollReportComplete(6, false, 0, 300);
+        check(reports.size() == 3, "replayed a settled offset");
     }
 
     private void retiredGlide(boolean other, int end) {
@@ -154,6 +189,10 @@ final class CanvasContactTest {
     }
 
     static void full() {
+        for (int end : new int[]{ACTION_UP, ACTION_CANCEL}) {
+            CanvasHandoffTest.contact().revealBesideFadedDrag(false, end);
+            CanvasHandoffTest.contact().revealBesideFadedDrag(true, end);
+        }
         CanvasHandoffTest.contact().retiredGlide(false, ACTION_UP);
         CanvasHandoffTest.contact().retiredGlide(true, ACTION_CANCEL);
         CanvasHandoffTest.contact().nativeCancel();
