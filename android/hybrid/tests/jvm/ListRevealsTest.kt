@@ -230,8 +230,8 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     row.generation++
     check(end() == null)
     val pending = linkedMapOf(
-        4 to (0 to false), 2 to (row.generation to false),
-        1 to (list.generation to false), 3 to (outer.generation to false),
+        4 to ScrollOwner(SceneNode(4)), 2 to ScrollOwner(row),
+        1 to ScrollOwner(list), 3 to ScrollOwner(outer),
     )
     check(scene.takePendingScroll(pending, 0) === list)
     check(scene.takePendingScroll(pending, 0) === outer)
@@ -242,17 +242,17 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     outer.generation++
     check(scene.glideOwner(hit, outer.id, 0) == null)
     outer.generation--
-    pending[3] = outer.generation to false
-    val deferred = pending.nextDeferred(1, list.generation, false, 3, defer = false)
-    requireHybridEquals(1, deferred, "an immediate report preserves the other owner's quiet drag")
+    pending[3] = ScrollOwner(outer)
+    val deferred = pending.nextDeferred(ScrollOwner(list), ScrollOwner(outer), defer = false)
+    requireHybridEquals(1, deferred?.id, "an immediate report preserves the other owner's quiet drag")
     check(pending.isEmpty())
-    requireHybridEquals(0, pending.nextDeferred(deferred, list.generation, false, 1, defer = false), "settle clears its own drag")
-    requireHybridEquals(3, pending.nextDeferred(1, list.generation, false, 3, defer = true), "another deferred report queues the old owner")
+    requireHybridEquals(null, pending.nextDeferred(deferred, ScrollOwner(list), defer = false), "settle clears its own drag")
+    requireHybridEquals(3, pending.nextDeferred(ScrollOwner(list), ScrollOwner(outer), defer = true)?.id, "another deferred report queues the old owner")
     check(scene.takePendingScroll(pending, 0) === list)
     outer.reportsScrollX = true
-    pending.nextDeferred(3, outer.generation, true, 1, defer = true)
+    pending.nextDeferred(ScrollOwner(outer), ScrollOwner(list), defer = true)
     check(scene.takePendingScroll(pending, 0) === outer)
-    pending.nextDeferred(3, outer.generation, true, 1, defer = true)
+    pending.nextDeferred(ScrollOwner(outer), ScrollOwner(list), defer = true)
     outer.reportsScrollX = false
     check(scene.takePendingScroll(pending, 0) == null && pending.isEmpty())
     // The inner offset waits between an outer report in flight and its final sample.
@@ -278,6 +278,30 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     checkRetiredInner { list.flags = FLAG_SCROLLS or FLAG_COVERED }
     checkRetiredInner { list.inert = true }
     checkRetiredInner { list.opacity = 0f }
+    checkRetiredInner { list.inputToken = null }
+
+    // A replacement can keep the numeric ID and generation between sending and delivery.
+    run {
+        val sent = mutableListOf<Int>()
+        val queue = CanvasScrollReports(scene) { id, _ -> sent.add(id) }
+        queue.offer(list, force = true)
+        queue.offer(list, force = true)
+        list.inputToken = null
+        list.inputIdentity()
+        queue.complete(list.id, false, 0f, 2000f)
+        queue.flush()
+        check(list.quietLo > list.quietHi) { "a renewed list inherited a quiet interval" }
+        check(sent == listOf(list.id)) { "a deferred offset crossed a renewal" }
+        queue.offer(list, force = false)
+        check(sent == listOf(list.id, list.id)) { "a fresh mount lost its first equal offset" }
+    }
+    run {
+        val queue = CanvasScrollReports(scene) { _, _ -> }
+        queue.offer(list, force = true)
+        queue.discard(list.id)
+        queue.complete(list.id, false, 0f, 2000f)
+        check(list.quietLo > list.quietHi) { "a discarded report restored the old quiet interval" }
+    }
 
     // Cover and restore the ancestor while the inner report and its next sample are outstanding.
     val sent = mutableListOf<Int>()
@@ -296,7 +320,7 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     check(sent == listOf(list.id, list.id)) { "the restored list suppressed a fresh sample" }
 
     fun checkHiddenOwner() {
-        pending[1] = list.generation to false
+        pending[1] = ScrollOwner(list)
         check(!scene.canReplayScroll(list, 0))
         check(scene.takePendingScroll(pending, 0) == null && pending.isEmpty())
     }
@@ -316,7 +340,7 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     checkHiddenOwner()
     scene.roots = intArrayOf(3)
     check(scene.canReplayScroll(list, 0))
-    pending[1] = list.generation to false
+    pending[1] = ScrollOwner(list)
     list.generation++
     check(scene.takePendingScroll(pending, 0) == null && pending.isEmpty())
 }

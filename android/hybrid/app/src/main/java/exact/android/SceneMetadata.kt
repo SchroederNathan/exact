@@ -415,21 +415,32 @@ fun SceneState.hasEntryVisit(visit: Long): Boolean {
     return false
 }
 
+// A document change can reuse both the numeric ID and the generation.
+internal class ScrollOwner(node: SceneNode) {
+    val id = node.id
+    val generation = node.generation
+    val across = node.reportsScrollX
+    private val token = node.inputIdentity()
+
+    fun matches(node: SceneNode) = node.id == id && node.generation == generation &&
+        node.inputToken === token && node.reportsScrollX == across
+}
+
 // A distant write can leave all mounted rows outside the viewport. Queue
 // the owner so a reveal in this publication can still change its offset.
 internal fun SceneState.queueScrollWrites(
-    pending: LinkedHashMap<Int, Pair<Int, Boolean>>?, root: Int,
-): LinkedHashMap<Int, Pair<Int, Boolean>>? {
+    pending: LinkedHashMap<Int, ScrollOwner>?, root: Int,
+): LinkedHashMap<Int, ScrollOwner>? {
     var reports = pending
     for ((id, request) in scrollRequests ?: return reports) {
         if (!request.reportDue) continue
         val node = nodes[id] ?: continue
-        if (!canReplayScroll(node, root)) continue
+        if (node.generation != request.generation || !canReplayScroll(node, root)) continue
         request.reportDue = false
         // Placement reports authored vertical writes when it commits the mount.
         if (LIST_PLACEMENT && !node.reportsScrollX && placements.owns(node)) continue
         if (reports == null) reports = LinkedHashMap()
-        reports[id] = request.generation to node.reportsScrollX
+        reports[id] = ScrollOwner(node)
     }
     return reports
 }
@@ -449,26 +460,25 @@ internal inline fun SceneState.walkScrollChain(start: SceneNode, root: Int, visi
 }
 
 // An immediate send for another owner leaves the quiet drag deferred until it settles.
-internal fun MutableMap<Int, Pair<Int, Boolean>>.nextDeferred(
-    current: Int, generation: Int, across: Boolean, incoming: Int, defer: Boolean,
-): Int {
-    remove(incoming)
-    if (!defer) return if (current == incoming) 0 else current
-    if (current != incoming && current != 0) put(current, generation to across)
+internal fun MutableMap<Int, ScrollOwner>.nextDeferred(
+    current: ScrollOwner?, incoming: ScrollOwner, defer: Boolean,
+): ScrollOwner? {
+    remove(incoming.id)
+    if (!defer) return current?.takeUnless { it.id == incoming.id }
+    if (current != null && current.id != incoming.id) put(current.id, current)
     return incoming
 }
 
 internal fun SceneState.canReplayScroll(node: SceneNode, root: Int): Boolean =
     node.isScrollable && node.width > 0f && node.height > 0f && walkScrollChain(node, root) {}
 
-internal fun SceneState.takePendingScroll(pending: MutableMap<Int, Pair<Int, Boolean>>, root: Int): SceneNode? {
+internal fun SceneState.takePendingScroll(pending: MutableMap<Int, ScrollOwner>, root: Int): SceneNode? {
     val entries = pending.entries.iterator()
     while (entries.hasNext()) {
         val (id, report) = entries.next()
         entries.remove()
         val node = nodes[id] ?: continue
-        val (generation, across) = report
-        if (node.generation == generation && node.reportsScrollX == across &&
+        if (report.matches(node) &&
             !isUnboundedQuiet(node.quietLo, node.quietHi) &&
             canReplayScroll(node, root)
         ) return node

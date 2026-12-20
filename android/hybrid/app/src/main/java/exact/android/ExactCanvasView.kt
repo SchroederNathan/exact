@@ -185,7 +185,7 @@ class ExactCanvasView(
 
     internal fun syncGesturesFromScene() {
         // A sheet can detach and settle a drag before onSceneUpdated runs. Authored writes win.
-        reports.discardAuthored()
+        reports.discardAuthored(renderRootOverride)
         if (LAYOUT_PANS) gestures.refreshLayoutPans(downHit)
         if (lastGesturesVersion != scene.gesturesVersion) {
             lastGesturesVersion = scene.gesturesVersion
@@ -237,7 +237,7 @@ class ExactCanvasView(
     internal fun cancelActiveInteractionForPredictiveBack() = cancelInteraction()
 
     internal fun applyAuthoredScroll() {
-        reports.discardAuthored()
+        reports.discardAuthored(renderRootOverride)
         reports.resetAuthored()
         fling.interruptWrites()
         reports.queueWrites(renderRootOverride)
