@@ -31,6 +31,52 @@ fn a_positioned_descendants_padding_uses_its_own_grid_area() {
 }
 
 #[test]
+fn missing_line_names_count_every_automatic_track_before_clipping() {
+    let page = r#"<div id="t" style="display:grid;position:relative;width:134px;
+        padding:0 11px 0 7px;grid-template-columns:repeat(auto-fill,20px);column-gap:6px">
+        <div style="grid-column:1">
+            <div style="position:absolute;left:0;width:100%;grid-column:missing / auto"
+                data-offset-x="0" data-expected-width="152"></div>
+        </div>
+        <div style="position:absolute;left:0;width:100%;grid-column:1 / span missing"
+            data-offset-x="7" data-expected-width="145"></div>
+        <div style="position:absolute;left:0;width:100%;grid-column:auto / -1 missing"
+            data-offset-x="0" data-expected-width="152"></div>
+    </div>"#;
+    admit(page, CHECK);
+    admit(&page.replace("auto-fill", "auto-fit"), CHECK);
+}
+
+#[test]
+fn a_missing_name_can_use_a_line_created_by_an_in_flow_item() {
+    let page = r#"<div id="t" style="display:grid;position:relative;width:100px;
+        grid-template-columns:repeat(auto-fill,20px);grid-auto-columns:17px">
+        <div style="grid-column:6"></div>
+        <div style="position:absolute;left:0;width:100%;grid-column:auto / missing"
+            data-expected-width="117"></div>
+    </div>"#;
+    admit(page, CHECK);
+    let shorter = page.replace("grid-column:6", "grid-column:5");
+    assert!(matches!(fixture(&shorter, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "100"));
+
+    let percentage = page.replace("100px", "50%");
+    admit(
+        &percentage
+            .replace("auto / missing", "1 / 3")
+            .replace("117", "40"),
+        CHECK,
+    );
+    refuse(
+        &percentage
+            .replace("auto / missing", "1 / span missing")
+            .replace("117", "392"),
+        CHECK,
+        "grid repeat constraint",
+    );
+}
+
+#[test]
 fn a_percentage_padding_check_needs_a_positioned_grid_and_whole_pixels() {
     for page in [
         AREA.replace("position:relative;", ""),

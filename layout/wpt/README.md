@@ -315,9 +315,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Named grid lines.** Track lists retain line names and `repeat()` in the
   browser reading. For placement, the grid solver numbers lines before
   `auto-fit` collapses empty tracks. Adjacent copies share an edge and each
-  case-sensitive name counts once on that edge. A named automatic repeat
-  requires a size known before child placement, either a pixel size or an
-  automatic block size with a pixel limit. The grid must have a block,
+  case-sensitive name counts once on that edge. Even when a template
+  declares no names, a missing name starts counting beyond the expanded
+  explicit grid. An absolute box can use such a line only if an in-flow
+  item created it. Resolving names across an automatic repeat requires a
+  size known before child placement, either a pixel size or an automatic
+  block size with a pixel limit. The grid must have a block,
   flow-root or inline-block parent. Positioned grids outside the flow, aspect
   ratios and unresolved box constraints are refused.
   A bare `span` on any edge invalidates the static placement declaration
