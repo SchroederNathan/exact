@@ -196,7 +196,8 @@ class ExactCanvasView(
         val lostOwner = activeScrollId != 0 &&
             downHit?.live(scene, activeScrollId, renderRootOverride, captured = draggingScroll) == false
         if (lostHit || lostOwner) {
-            reports.discard(activeScrollId)
+            // Sync already pruned stale mounts. A replacement may have queued its own write.
+            if (downHit?.owns(scene.nodes[activeScrollId]) == true) reports.discard(activeScrollId)
             // Stop before clearing the owner. Placement needs the hit that began the drag.
             stopFling(report = false)
             if (draggingScroll) cancelScroll()
@@ -504,7 +505,7 @@ class ExactCanvasView(
         if (LIST_REVEALS && downHit?.landing != null) {
             val owner = scene.glideOwner(downHit, activeScrollId, renderRootOverride)
             if (report && owner != null) reports.offer(owner, true)
-            else reports.discardDeferred(activeScrollId)
+            else if (downHit?.owns(scene.nodes[activeScrollId]) == true) reports.discardDeferred(activeScrollId)
         }
         scroller.abortAnimation()
         removeCallbacks(flingRunnable)

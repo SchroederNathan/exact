@@ -496,6 +496,31 @@ final class CanvasHandoffTest {
         settled(40);
     }
 
+    private void replaceDraggingList(boolean pending) {
+        registerSheet(false);
+        if (pending) list.setQuietHi(30);
+        owner(ACTION_DOWN, 316);
+        owner(ACTION_MOVE, 260);
+        expect(list.getScrollY() == 40 && reports.equals(pending ? List.of(40f) : List.of()), "initial drag");
+        scene.setRevision(scene.getRevision() + 1);
+        list.setInputToken$main(null);
+        var write = SceneMetadataKt.readScrollRequest(scene, list, 8, ByteBuffer.allocate(4).putFloat(120).flip());
+        expect(SceneMetadataKt.applyScrollBounds(list, null, write, false), "missing replacement write");
+        canvas.syncGesturesFromScene$main();
+        canvas.applyAuthoredScroll$main();
+        canvas.onSceneUpdated();
+        if (pending) {
+            canvas.onScrollReportComplete(3, false, 0, 300);
+            expect(list.getQuietHi() == 30, "old reply silenced replacement write");
+        }
+        owner(ACTION_UP, 260);
+        expect(reports.equals(pending ? List.of(40f, 120f) : List.of(120f)),
+                "retired drag erased replacement write " + reports);
+        canvas.onScrollReportComplete(3, false, 0, 200);
+        expect(list.getQuietHi() == 200, "lost reply for new list");
+        freshTap();
+    }
+
     private void sheetRemovedWithScrollWrite() {
         drag();
         scene.setRevision(scene.getRevision() + 1);
@@ -821,6 +846,8 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().sheetRemovedBeforeLift();
         new CanvasHandoffTest().sheetReplacedDuringDrag();
         new CanvasHandoffTest().interruptedAfterRemoval();
+        new CanvasHandoffTest().replaceDraggingList(false);
+        new CanvasHandoffTest().replaceDraggingList(true);
         new CanvasHandoffTest().sheetRemovedWithScrollWrite();
         new CanvasHandoffTest().sheetRemovedWithOtherAxisWrite();
         new CanvasHandoffTest().sheetRemovedDuringPress();
