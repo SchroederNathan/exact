@@ -228,6 +228,12 @@ offline data in the account collection. Use the declared request header
 for credentials. TypeScript receives only the arguments you pass it.
 Include both `origin.plan` and `app.ibc` when signing a release.
 
+For files, run `exact module install storage` and add `storage.files` to
+`grants`. Call `local/storage` from `app.ts` while signed in. On this iOS
+host, file access follows the account partition. A second account cannot
+open the first account's files. Signing out retains the files for the next
+login to that account. Delete them before sign-out if required.
+
 The standalone iOS account host supports SVG, alerts, dialogs, gestures,
 drag handles, reorder lists and `share`. For `copyText`, declare
 `@exact/clipboard` in `packages` and `clipboard.write` in `grants`.
@@ -294,6 +300,34 @@ Keep the client public. Never put a client secret in the site.
   a new tab or an expired token needs a fresh sign-in. Sign-out clears
   this tab. The provider can still have a browser session. For a login
   that survives reloads, use a cookie session.
+
+### Request two resources from one issuer
+
+For a second public client, set `auth.resource` for the first one and add
+`additionalClients` inside `auth.web`. Give each API a distinct origin.
+Both clients must register the same browser callback.
+
+```json
+"web": {
+  "kind": "oauth2-pkce",
+  "clientId": "books-browser",
+  "origin": "https://api.example.org",
+  "additionalClients": [
+    {
+      "clientId": "editor-browser",
+      "resource": "https://editor.example.org/edits",
+      "origin": "https://editor.example.org"
+    }
+  ]
+}
+```
+
+One press starts the authorizations in order in the same popup. The
+provider must return the same UserInfo `sub` for each client. A provider
+that assigns different subject identifiers per client cannot use this
+flow. The worker publishes a login only after every exchange succeeds.
+Each origin receives only its own token. Sign-out or expiration of any
+one token ends the whole login. This option applies to browser clients.
 
 ### Use an account server
 

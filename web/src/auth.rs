@@ -211,7 +211,8 @@ pub(crate) fn runtime(
     }
     if let Some(provider) = &web.pkce {
         let config = serde_json::json!({
-            "client": provider.client_id,
+            "clientId": provider.client_id,
+            "additionalClients": web.additional_clients,
             "scope": provider.scopes.join(" "),
             "issuer": provider.issuer,
             "authorization": provider.authorization_endpoint,

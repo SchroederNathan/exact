@@ -649,6 +649,8 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [107, "Keep gestures, sharing, dialogs and vector controls in the iOS account host alongside native button overrides (LLP 1172.026.006 §8)."],
+  [149, "Run standard storage calls under the active iOS account lease, including binary writes from TypeScript (LLP 1172.026.006 §8)."],
   [85, "Check UIKit panel targets before building or stamping an app and keep the panel anchored at compact widths (LLP 1258.003)."],
   [34, "Share the native cell inset between grouped list layout and separator painting in selected products (LLP 1263.004 D5)."],
   [14, "Refresh presented sheets when the window root changes and reuse unchanged document readings (LLP 1263.000 D6)."],
@@ -1523,6 +1525,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [22, "Route the mounted account’s gesture and panel callbacks through the origin engine alongside native button overrides (LLP 1172.026.006 §8)."],
   [24, "Bind the host row inset to implicit cell and section padding while preserving fixed card margins (LLP 1263.004 D5)."],
   [38, "Use the mounted dialog as its solver viewport while preserving explicit dimensions and intrinsic height (LLP 1245.000 S3)."],
   [1, "Carry raw AppKit pane insets independently of the zoomed layout allocation (LLP 1263.000 D6)."],
