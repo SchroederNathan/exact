@@ -60,10 +60,22 @@ internal open class FieldScrollLayout(context: Context) : FrameLayout(context) {
         private val inert = node.inert
         private val gesture = node.gestureSpec
         private val policy = node.motion?.policy ?: 0
+        private val disabled = node.isDisabled
+        private val pointerNone = node.isPointerNone
+        private val kind = node.motion?.kind ?: 0
+        private val depth = node.motion?.depth ?: 0
+        private val reorder = node.isReorderHandle
+        private val handleDisabled = node.reorderHandleDisabled
+        private val row = node.reorderRowNode
+        private val list = node.reorderListNode
 
         fun matches(node: SceneNode?) = node != null && node.generation == generation &&
             node.inputToken === token && node.mountedAt == mountedAt && node.parentId == parent &&
-            node.inert == inert && node.gestureSpec == gesture && (node.motion?.policy ?: 0) == policy
+            node.inert == inert && node.gestureSpec == gesture && (node.motion?.policy ?: 0) == policy &&
+            node.isDisabled == disabled && node.isPointerNone == pointerNone &&
+            (node.motion?.kind ?: 0) == kind && (node.motion?.depth ?: 0) == depth &&
+            node.isReorderHandle == reorder && node.reorderHandleDisabled == handleDisabled &&
+            node.reorderRowNode == row && node.reorderListNode == list
     }
 
     private class Contact(
