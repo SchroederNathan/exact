@@ -84,8 +84,11 @@ internal class CanvasFling(
         // stop() already settles a vertical placement. Offering it again begins a new epoch.
         val cur = if (running && landing == null) live()?.takeUnless { it.placed() } else null
         stop()
-        if (cur != null && (cur.reportOffset < cur.quietLo || cur.reportOffset > cur.quietHi)) {
-            reports.offer(cur, force = false)
+        if (cur != null) {
+            val pending = reports.pendingFor(cur)
+            if (pending || cur.reportOffset < cur.quietLo || cur.reportOffset > cur.quietHi) {
+                reports.offer(cur, force = pending)
+            }
         }
     }
 

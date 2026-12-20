@@ -13,9 +13,11 @@ final class CanvasContactTest {
     private final SceneState scene;
     private final SceneNode list;
     private final List<Float> reports;
+    private final Runnable halfway;
     private long time;
 
-    CanvasContactTest(ExactCanvasView canvas, SceneState scene, SceneNode list, List<Float> reports) {
+    CanvasContactTest(ExactCanvasView canvas, SceneState scene, SceneNode list, List<Float> reports, Runnable halfway) {
+        this.halfway = halfway;
         this.reports = reports;
         this.canvas = canvas;
         this.scene = scene;
@@ -393,6 +395,27 @@ final class CanvasContactTest {
         check(reports.size() == 1 && list.getQuietHi() == 200, "lost new reply");
     }
 
+    private void catchQuietFling(boolean outstanding) {
+        if (outstanding) list.setQuietHi(30);
+        VelocityTracker.yForTest.put(0, -400f);
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_UP, 260), "missing fling");
+        halfway.run();
+        float held = list.getScrollY();
+        check(held > 40 && canvas.frameForTest != null, "fling did not advance");
+        list.setHeight(300);
+        canvas.onSceneUpdated();
+        check(send(ACTION_DOWN, 316) && canvas.frameForTest == null, "missed the moving list");
+        if (outstanding) {
+            check(reports.equals(List.of(40f)) && send(ACTION_MOVE, 372), "no intervening drag");
+            canvas.onScrollReportComplete(3, false, 0, 300);
+        }
+        check(send(ACTION_UP, 316) && list.getScrollY() == held, "tap moved the list");
+        var expected = outstanding ? List.of(40f, held) : List.of(held);
+        check(reports.equals(expected), "tap lost the stopped fling, outstanding " + outstanding + ": " + reports);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(reports.equals(expected), "reported a stopped fling twice");
+    }
+
     private void flingDetach() {
         VelocityTracker.yForTest.put(0, -400f);
         check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_UP, 260), "missing drag");
@@ -439,6 +462,8 @@ final class CanvasContactTest {
             CanvasHandoffTest.contact().nextDragBeforeReply(end, true);
         }
         CanvasHandoffTest.contact().replaceOuterBeforeSlop();
+        CanvasHandoffTest.contact().catchQuietFling(false);
+        CanvasHandoffTest.contact().catchQuietFling(true);
         CanvasHandoffTest.contact().flingDetach();
         CanvasHandoffTest.contact().fieldDetach();
     }
