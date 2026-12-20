@@ -26,11 +26,12 @@ pub(crate) fn grid_area_parent<'a>(
     position: Position,
     style: impl Fn(usize) -> &'a BoxStyle,
 ) -> Option<usize> {
-    let parent = if position == Position::Absolute {
-        doc.ancestors(index)
-            .find(|&p| style(p).position != Position::Static)
-    } else {
-        doc.elements[index].parent
+    let parent = match position {
+        Position::Fixed => return None,
+        Position::Absolute => doc
+            .ancestors(index)
+            .find(|&p| style(p).position != Position::Static),
+        Position::Static | Position::Relative | Position::Sticky => doc.elements[index].parent,
     };
     parent.filter(|&p| grid(style(p).display))
 }

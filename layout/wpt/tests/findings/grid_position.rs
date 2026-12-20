@@ -77,6 +77,21 @@ fn a_missing_name_can_use_a_line_created_by_an_in_flow_item() {
 }
 
 #[test]
+fn a_fixed_box_ignores_grid_names_when_layout_determines_the_repeat_count() {
+    let page = r#"<div id="t" style="display:grid;position:relative;width:50%;
+        grid-template-columns:repeat(auto-fill,20px)">
+        <div style="position:fixed;left:0;top:0;width:10%;height:10px;grid-column:missing"
+            data-expected-width="80" data-offset-x="0" data-offset-y="0"></div>
+    </div>"#;
+    admit(page, CHECK);
+    refuse(
+        &page.replace("position:fixed", "position:absolute"),
+        CHECK,
+        "grid repeat constraint",
+    );
+}
+
+#[test]
 fn a_percentage_padding_check_needs_a_positioned_grid_and_whole_pixels() {
     for page in [
         AREA.replace("position:relative;", ""),
