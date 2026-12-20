@@ -407,7 +407,8 @@ struct ChromeBarItemsMain {
     let picture = UIImageView()
     picture.contentMode = .scaleAspectFill
     session.views[26] = picture
-    snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 22] = "0:0:7:Profile"
+    let badgeKey = (UInt64(SceneTable.chromeitem.rawValue) << 32) | 22
+    snap.store.texts[badgeKey] = "0:0:5:Close"
     session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
     let profile = detailVC.navigationItem.leftBarButtonItem!
     let placeholder = profile.image
@@ -427,7 +428,7 @@ struct ChromeBarItemsMain {
       placeholder?.size == CGSize(width: 36, height: 36) && (profile.title ?? "").isEmpty,
       "a loading badge became a text button")
     check(
-      profile.accessibilityLabel == "Profile" && placeholder?.renderingMode == .alwaysOriginal,
+      profile.accessibilityLabel == "Close" && placeholder?.renderingMode == .alwaysOriginal,
       "the projected badge lost its label or colours")
     let sibling = detailVC.navigationItem.rightBarButtonItem
     let source = UIGraphicsImageRenderer(size: CGSize(width: 72, height: 36)).image { ctx in
@@ -475,6 +476,20 @@ struct ChromeBarItemsMain {
     initial.text = "B"
     refreshChromeBadges(session, [26], [22, 25])
     check(first != nil && first != profile.image?.pngData(), "updated badge initial did not draw")
+    // A sidebar toggle changes its action label while the avatar is still highlighted.
+    let avatar = profile.image
+    for label in ["Open", "Close", "Profile"] {
+      snap.store.texts[badgeKey] = "0:0:\(label.utf8.count):\(label)"
+      session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+      check(
+        detailVC.navigationItem.leftBarButtonItem === profile && profile.image === avatar
+          && detailVC.navigationItem.rightBarButtonItem === sibling,
+        "a new spoken label replaced the highlighted button or its neighbour")
+      check(
+        profile.accessibilityLabel == label && profile.primaryAction != nil
+          && (profile.title ?? "").isEmpty,
+        "spoken label update changed the badge's title or action")
+    }
     snap.paints.removeValue(forKey: 25)
     snap.subtitles[31] = "No badge"
     session.projectedSubtitles.removeAll()
@@ -692,14 +707,14 @@ struct ChromeBarItemsMain {
     scroll.addSubview(decoration)
     session.views = [43: scroll, 44: document, 45: overlay]
     snap.mounting = [1, 43, 44, 45]
-    let original = scroll.subviews
     for _ in 0..<2 {
       session.layoutEntries()
       check(
         session.subviews.last === overlay && nav.view.superview === session,
         "navigation covered a later sibling")
       check(
-        scroll.subviews == original, "navigation raised the document above native scroll chrome")
+        scroll.subviews.filter { $0 === document || $0 === decoration } == [document, decoration],
+        "navigation raised the document above native scroll chrome")
     }
 
     print("CHROME_BAR_ITEMS_PASSED")

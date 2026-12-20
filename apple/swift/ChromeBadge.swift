@@ -1,4 +1,3 @@
-import ObjectiveC
 import UIKit
 
 // UIKit lays out a covered header's children at zero size. Use the scene's
@@ -94,22 +93,28 @@ private struct BarFace: Equatable {
   }
 }
 
-// The item owns its cached pixels. Removing the item releases the cache
-// without keeping the session, image view or controller alive.
+private final class BadgeButton: ProjectedBarButton {
+  var faceCache: (title: String?, image: UIImage?, face: BarFace)?
+}
+
+@MainActor func chromeButton(_: SessionView) -> ProjectedBarButton { BadgeButton() }
+
+// Keep the highlighted button while its spoken action changes.
 @MainActor
-private final class BarBadge {
-  private static let token = NSObject()
-  static func key() -> UnsafeRawPointer {
-    UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
-  }
-  let title: String?
-  let image: UIImage?
-  var face: BarFace
-  init(_ item: UIBarButtonItem, _ face: BarFace) {
-    title = item.title
-    image = item.image
-    self.face = face
-  }
+func relabelBadge(
+  _ prior: ChromeBarSignature, _ next: ChromeBarSignature, _ cache: ChromeBarCache,
+  _ owned: () -> Bool
+) -> Bool {
+  guard let (id, before, after) = prior.changedSpec(to: next),
+    let item = cache.itemsByNode[id] as? BadgeButton, item.faceCache != nil,
+    item.primaryAction != nil, item.menu == nil, owned()
+  else { return false }
+  let (oldTitle, oldSymbol, _) = decodeChromeItemSpec(before)
+  let (title, symbol, label) = decodeChromeItemSpec(after)
+  guard oldTitle == title, oldSymbol.isEmpty, symbol.isEmpty, !label.isEmpty else { return false }
+  item.faceCache?.title = title.isEmpty ? label : title
+  item.accessibilityLabel = label
+  return true
 }
 
 // A plan without materials omits GlassHost and the material table.
@@ -118,7 +123,6 @@ private final class BarBadge {
 @MainActor
 func projectChromeBadge(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) {
   guard item.customView == nil else { return }
-  let old = objc_getAssociatedObject(item, BarBadge.key()) as? BarBadge
   let face = BarFace(host, id)
   if #available(iOS 26, *) {
     // The bar supplies the glass itself. A filled face without glass needs
@@ -128,21 +132,18 @@ func projectChromeBadge(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonIt
     if item.hidesSharedBackground != hides { item.hidesSharedBackground = hides }
     if item.sharesBackground == glass { item.sharesBackground = !glass }
   }
+  guard let item = item as? BadgeButton else { return }
+  let old = item.faceCache
   guard let face else {
     if let old {
       item.image = old.image
       item.title = old.title
-      objc_setAssociatedObject(item, BarBadge.key(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+      item.faceCache = nil
     }
     return
   }
   guard old?.face != face else { return }
-  if let old {
-    old.face = face
-  } else {
-    objc_setAssociatedObject(
-      item, BarBadge.key(), BarBadge(item, face), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-  }
+  item.faceCache = old.map { ($0.title, $0.image, face) } ?? (item.title, item.image, face)
   item.title = nil
   item.image = face.render()
 }

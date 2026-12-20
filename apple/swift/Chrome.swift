@@ -5,7 +5,7 @@ let chromeReadoutFlag: UInt32 = 1 << 5
 
 // A module can install a menu anywhere in the navigation item. Replace
 // only the buttons created here, in UIKit order from the outside edge.
-private class ProjectedBarButton: UIBarButtonItem {
+class ProjectedBarButton: UIBarButtonItem {
   var toolbarGroup: UInt32?
   weak var owner: UIViewController?
 
@@ -90,7 +90,7 @@ private struct WeakViewRef: Equatable {
 private struct ChromeBarItemKey: Equatable {
   let group: UInt32?
   let id, generation, flags: UInt32
-  let spec: String
+  var spec: String
   let testId: String?
   let readout: WeakViewRef?
 }
@@ -133,11 +133,22 @@ extension UINavigationItem {
   }
 }
 
-private struct ChromeBarSignature: Equatable {
+struct ChromeBarSignature: Equatable {
   let route: UInt32
-  let back: ChromeBackKey?
-  let leading: [ChromeBarItemKey]
-  let trailing: [ChromeBarItemKey]
+  fileprivate let back: ChromeBackKey?
+  fileprivate let leading: [ChromeBarItemKey]
+  fileprivate let trailing: [ChromeBarItemKey]
+
+  func changedSpec(to next: Self) -> (UInt32, String, String)? {
+    guard route == next.route, back == next.back, leading.count == next.leading.count,
+      trailing.count == next.trailing.count
+    else { return nil }
+    let changes = zip(leading + trailing, next.leading + next.trailing).filter { $0.0 != $0.1 }
+    guard changes.count == 1, let (before, after) = changes.first else { return nil }
+    var revised = before
+    revised.spec = after.spec
+    return revised == after ? (before.id, before.spec, after.spec) : nil
+  }
 }
 
 // Keep title styling local to the item. A controller can outlive the heading
@@ -252,9 +263,10 @@ final class ChromeBarCache {
       func owns(_ item: ChromeBarItemKey) -> Bool {
         (itemsByNode[item.id] as? ProjectedBarButton)?.owner === controller
       }
-      if old.controller === controller, prior == next,
-        prior.leading.allSatisfy(owns), prior.trailing.allSatisfy(owns)
-      {
+      let owned = { prior.leading.allSatisfy(owns) && prior.trailing.allSatisfy(owns) }
+      if old.controller === controller, prior == next, owned() { return false }
+      if old.controller === controller, let next, relabelBadge(prior, next, self, owned) {
+        entries[key]?.signature = next
         return false
       }
       let trackReadouts = chromeReadoutCacheEnabled(self)
@@ -314,7 +326,10 @@ final class ChromeBarCache {
   }
 }
 
-private func decodeChromeItemSpec(_ raw: String) -> (String, String, String) {
+@MainActor private func chromeButton(_: some UIView) -> ProjectedBarButton { ProjectedBarButton() }
+private func relabelBadge<T>(_: T, _: T, _: ChromeBarCache, _: () -> Bool) -> Bool { false }
+
+func decodeChromeItemSpec(_ raw: String) -> (String, String, String) {
   var bytes = raw.utf8[...]
   func readField() -> String {
     guard let end = bytes.firstIndex(where: { !(48...57).contains($0) }), bytes[end] == 58,
@@ -561,7 +576,7 @@ extension SessionView {
         if #available(iOS 26, *) { barButton.hidesSharedBackground = true }
         if !item.spec.isEmpty { barButton.accessibilityLabel = item.spec }
       } else {
-        barButton = ProjectedBarButton()
+        barButton = chromeButton(self)
         let (title, symbol, label) = decodeChromeItemSpec(item.spec)
         let image = symbolImage(symbol, points: 22)
         barButton.menu = barMenu(self, id, barButton)
