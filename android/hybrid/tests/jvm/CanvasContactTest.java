@@ -266,7 +266,7 @@ final class CanvasContactTest {
         check(list.getQuietHi() == 200 && canvas.frameForTest == null, "replacement still in motion or missing reply");
     }
 
-    private void nextDragBeforeReply(int end) {
+    private void nextDragBeforeReply(int end, boolean reporting) {
         list.setQuietHi(30);
         check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260), "missing drag");
         list.setOpacity(0);
@@ -274,15 +274,14 @@ final class CanvasContactTest {
         check(send(ACTION_MOVE, 280) && send(end, 280) && list.getScrollY() == 20, "missing final move");
         check(reports.equals(List.of(40f)), "expected outstanding report");
 
-        // The next drag does not report its own unbounded quiet range.
         var next = new SceneNode(6);
         next.setKind(KIND_SCROLL);
         next.setFlags(FLAG_SCROLLS);
         next.setWidth(400);
         next.setHeight(700);
         next.setContentHeight(1000);
-        next.setQuietLo(Float.NEGATIVE_INFINITY);
-        next.setQuietHi(Float.POSITIVE_INFINITY);
+        next.setQuietLo(reporting ? 0 : Float.NEGATIVE_INFINITY);
+        next.setQuietHi(reporting ? 300 : Float.POSITIVE_INFINITY);
         scene.getNodes().put(6, next);
         scene.setRoots(new int[]{1, 6});
         canvas.onSceneUpdated();
@@ -290,9 +289,14 @@ final class CanvasContactTest {
         canvas.onScrollReportComplete(3, false, 0, 300);
         canvas.onSceneUpdated();
         check(send(ACTION_UP, 260), "lost second release");
-        check(reports.equals(List.of(40f, 20f)), "later drag silenced previous settlement " + reports);
+        check(reports.equals(List.of(40f, 20f)), (reporting
+                ? "second reporting drag displaced prior settlement " : "later drag silenced previous settlement ") + reports);
         canvas.onScrollReportComplete(3, false, 0, 300);
-        check(reports.size() == 2, "repeated the previous settlement");
+        if (reporting) {
+            check(reports.equals(List.of(40f, 20f, 40f)), "second settlement lost " + reports);
+            canvas.onScrollReportComplete(6, false, 0, 300);
+        }
+        check(reports.size() == (reporting ? 3 : 2), "repeated the previous settlement");
     }
 
     private void replaceOuterBeforeSlop() {
@@ -353,8 +357,10 @@ final class CanvasContactTest {
         }
         CanvasHandoffTest.contact().replacementWrite(false, false);
         CanvasHandoffTest.contact().replacementWrite(true, false);
-        CanvasHandoffTest.contact().nextDragBeforeReply(ACTION_UP);
-        CanvasHandoffTest.contact().nextDragBeforeReply(ACTION_CANCEL);
+        for (int end : new int[]{ACTION_UP, ACTION_CANCEL}) {
+            CanvasHandoffTest.contact().nextDragBeforeReply(end, false);
+            CanvasHandoffTest.contact().nextDragBeforeReply(end, true);
+        }
         CanvasHandoffTest.contact().replaceOuterBeforeSlop();
         CanvasHandoffTest.contact().flingDetach();
         CanvasHandoffTest.contact().fieldDetach();

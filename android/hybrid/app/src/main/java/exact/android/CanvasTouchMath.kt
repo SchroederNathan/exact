@@ -593,6 +593,9 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
         }
         val defer = scrollReportInFlight || !shouldWakeForScroll(offset, node.quietLo, node.quietHi, force)
         val owner = ownerOf(node)
+        if (defer && pendingScrolls == null && deferred?.let { it.id != node.id } == true) {
+            pendingScrolls = LinkedHashMap()
+        }
         val pending = pendingScrolls
         if (pending != null) {
             deferred = pending.nextDeferred(deferred, owner, defer)
