@@ -135,6 +135,34 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     run(align(0, 1))
     outer.opacity = 1f
     requireHybridEquals(count, moves.size, "an unavailable ancestor prevents even the inner move")
+    outer.inert = true
+    for ((group, presentation) in listOf(1 to 0, 0 to PRESENTATION_SHEET)) {
+        val entry = SceneEntry(1, list.id, 1, 0f, 0f, 0, group, 0, presentation, true, false, false)
+        scene.entries.add(entry)
+        scene.entryByNode[list.id] = entry
+        check(scene.canReplayScroll(list, 0)) { "active inline modal lost its scroller" }
+        check(!scene.canReplayScroll(outer, 0))
+        outer.opacity = 0f
+        check(!scene.canReplayScroll(list, 0))
+        outer.opacity = 1f
+        outer.flags = FLAG_SCROLLS or FLAG_COVERED
+        check(!scene.canReplayScroll(list, 0))
+        outer.flags = FLAG_SCROLLS
+        list.inert = true
+        check(!scene.canReplayScroll(list, 0))
+        list.inert = false
+        run(align(0))
+        check(moves.size == count + 1 && owners.last() == list.id && outer.scrollY == 0f) {
+            "a modal reveal must move only the live inner owner"
+        }
+        list.scrollY = 0f
+        moves.removeAt(count)
+        owners.removeAt(owners.lastIndex)
+        scene.entries.clear()
+        scene.entryByNode.clear()
+        check(!scene.canReplayScroll(list, 0))
+    }
+    outer.inert = false
     run(align(0, 1), finger = true, drag = 1)
     requireHybridEquals(listOf(1), reports, "drag restores its own virtual window")
     requireHybridEquals(count, moves.size, "no reveal fights the drag")

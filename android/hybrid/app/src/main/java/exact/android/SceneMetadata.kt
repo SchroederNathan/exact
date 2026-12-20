@@ -250,14 +250,18 @@ internal inline fun SceneState.walkScrollChain(
 ): Boolean {
     var node = start
     var depth = 0
+    // The captured target already carries effective inertness up to its modal boundary.
+    var aboveModal = false
     while (true) {
-        // The captured target already has effective inertness up to its modal boundary.
-        // A reveal or queued write still requires every ancestor to be available.
         if (node.isCovered || ++depth > nodes.size || (node === start && node.inert)) return false
-        if (!captured && (node.inert || node.opacity <= 0f)) return false
+        if (!captured && (node.opacity <= 0f || (node.inert && !aboveModal))) return false
         if (node.isDialogRoot && node.id != root) return false
         visit(node)
         if (root != 0 && node.id == root) return true
+        if (!captured && !aboveModal && entryByNode.isNotEmpty()) {
+            val entry = entryByNode[node.id]
+            aboveModal = entry != null && (entry.modalGroup != 0 || entry.presentation == PRESENTATION_SHEET)
+        }
         if (node.parentId == 0) return root == 0 && node.id in roots
         node = nodes[node.parentId] ?: return false
     }

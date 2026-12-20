@@ -49,7 +49,7 @@ private class RowReveal(
         val steps = ArrayList<ListStep>()
         val attached = scene.walkScrollChain(row, root) { node ->
             if (node !== row) {
-                if (node.isScrollable && (offset == null || steps.isEmpty())) {
+                if (!node.inert && node.isScrollable && (offset == null || steps.isEmpty())) {
                     if (node.width <= 0f || node.height <= 0f) return emptyList()
                     val padding = edges[node.id]
                     val across = node.canScrollX && !node.canScrollY
