@@ -611,7 +611,9 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
     }
 
     private fun ownerOf(node: SceneNode): ScrollOwner =
-        lastReported?.takeIf { it.matches(node) } ?: deferred?.takeIf { it.matches(node) } ?: ScrollOwner(node)
+        lastReported?.takeIf { it.matches(node) }
+            ?: deferred?.takeIf { !it.settled && it.matches(node) }
+            ?: ScrollOwner(node)
 
     fun flush(settled: Boolean = true, captured: Int = 0) {
         if (scrollReportInFlight) {

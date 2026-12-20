@@ -329,6 +329,32 @@ final class CanvasContactTest {
         check(reports.equals(expected), "settled twice");
     }
 
+    private void dragAfterReveal(boolean fade, int end) {
+        queueFadedDrag();
+        check(send(end, 240), "missing first lift");
+        var next = scene.getNodes().get(6);
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && next.getScrollY() == 280, "no new drag");
+        if (fade) {
+            next.setOpacity(0);
+            canvas.onSceneUpdated();
+            check(send(end, 260), "missing faded release");
+            next.setOpacity(1);
+            canvas.onSceneUpdated();
+            check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 372) && next.getScrollY() == 240, "no return drag");
+            check(send(end, 372), "missing visible release");
+            next.setOpacity(0);
+            canvas.onSceneUpdated();
+        }
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(reports.equals(List.of(40f, 60f)), "fresh drag inherited settlement, fade " + fade + ": " + reports);
+        if (!fade) {
+            check(send(end, 260) && reports.equals(List.of(40f, 60f, 280f)), "missing new settlement");
+            canvas.onScrollReportComplete(6, false, 0, 300);
+            check(reports.size() == 3, "duplicate settlement");
+        }
+    }
+
     private void replaceOuterBeforeSlop() {
         var outer = scene.getNodes().get(1);
         outer.setFlags(FLAG_SCROLLS);
@@ -399,6 +425,8 @@ final class CanvasContactTest {
 
     static void full() {
         for (int end : new int[]{ACTION_UP, ACTION_CANCEL}) {
+            CanvasHandoffTest.contact().dragAfterReveal(true, end);
+            CanvasHandoffTest.contact().dragAfterReveal(false, end);
             CanvasHandoffTest.contact().sidewaysBeforeReply(true, end);
             CanvasHandoffTest.contact().replaceFadedDrag(end);
             CanvasHandoffTest.contact().revealBesideFadedDrag(false, end);
