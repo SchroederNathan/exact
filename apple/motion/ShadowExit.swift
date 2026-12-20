@@ -1,15 +1,21 @@
 import UIKit
 
 @MainActor
-func drawExitShadows(
+func drawDisplayedExit(
   _ view: UIView, over paint: CALayer?, from presented: CALayer?, bounds: CGRect,
   in context: CGContext
 ) -> Bool {
-  func hasShadow(_ layer: CALayer) -> Bool {
-    layer.shadowOpacity > 0 || layer.sublayers?.contains(where: hasShadow) == true
+  // Layer rendering omits shadows and the backdrop behind a scroll-edge title.
+  func needsDisplayCapture(_ layer: CALayer) -> Bool {
+    if layer.shadowOpacity > 0 { return true }
+    if #available(iOS 26.0, *), let owner = layer.delegate as? UIView,
+      owner.interactions.contains(where: { $0 is UIScrollEdgeElementContainerInteraction })
+    {
+      return true
+    }
+    return layer.sublayers?.contains(where: needsDisplayCapture) == true
   }
-  guard presented?.bounds == bounds, hasShadow(view.layer) else { return false }
-  // CALayer.render omits shadows. Capture the displayed subtree over the separate paint.
+  guard presented?.bounds == bounds, needsDisplayCapture(view.layer) else { return false }
   paint?.render(in: context)
   let rect = CGRect(origin: .zero, size: bounds.size)
   if view.drawHierarchy(in: rect, afterScreenUpdates: false) { return true }

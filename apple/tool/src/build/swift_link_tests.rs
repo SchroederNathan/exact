@@ -1268,3 +1268,62 @@ fn only_search_inputs_select_the_search_editor() {
         );
     }
 }
+
+#[test]
+fn displayed_exits_are_selected_for_shadows_or_scroll_edges_with_motion() {
+    let app = super::root().join("apps/hello");
+    for motion in [false, true] {
+        for shadow in [false, true] {
+            for edge in [false, true] {
+                let press = if motion {
+                    "-exact-press-opacity=0.72"
+                } else {
+                    ""
+                };
+                let shade = if shadow {
+                    r##"box-shadow="0px 2px 3px #000000""##
+                } else {
+                    ""
+                };
+                let effect = if edge {
+                    r#"-exact-scroll-edge-effect-style="top hard""#
+                } else {
+                    ""
+                };
+                let plan = contract::compile(&format!(
+                    r#"component App:
+  state on = false
+  action toggle:
+    on = !on
+  view:
+    scroll height=160 {effect}:
+      button press=toggle {press} {shade}:
+        text "Apply"
+"#,
+                ))
+                .unwrap();
+                let mut sources = Vec::new();
+                let hosts = select_opt_in_hosts(
+                    &plan,
+                    &app,
+                    false,
+                    false,
+                    false,
+                    &mut sources,
+                    &Default::default(),
+                )
+                .unwrap();
+                assert_eq!(
+                    (hosts.motion, hosts.box_shadow, hosts.scroll_edge),
+                    (motion, shadow, edge)
+                );
+                let selected = sources.iter().any(|p| p.ends_with("ShadowExit.swift"));
+                assert_eq!(
+                    selected,
+                    motion && (shadow || edge),
+                    "motion={motion} shadow={shadow} edge={edge}"
+                );
+            }
+        }
+    }
+}

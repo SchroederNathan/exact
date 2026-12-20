@@ -11,7 +11,7 @@ private let pressDuration: CFTimeInterval = 0.12
 private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
 
 @inline(__always)
-private func drawExitShadows<T: UIView>(
+private func drawDisplayedExit<T: UIView>(
   _: T, over _: CALayer?, from _: CALayer?, bounds _: CGRect, in _: CGContext
 ) -> Bool { false }
 
@@ -305,7 +305,7 @@ final class MotionHost: NSObject {
       let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
       let image = renderer.image { ctx in
         if let view, liveOpacity == 1, savedViewOp == 1, !exitHasBg,
-          drawExitShadows(
+          drawDisplayedExit(
             view, over: paintLayer, from: presented, bounds: bounds, in: ctx.cgContext)
         {
           return

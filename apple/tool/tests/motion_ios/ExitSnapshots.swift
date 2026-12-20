@@ -40,22 +40,39 @@ func checkExitSnapshots(
     check(scale == 2048 / max(size.width, size.height), "oversized exit escaped the edge limit")
   }
 
-  // A nested shadow belongs in the displayed exit image. A failed capture may
-  // have drawn partial pixels, and must not double the separate paint layer.
-  for (index, mode) in ["shown", "partial", "alpha", "fill", "plain", "new"].enumerated() {
+  // A failed capture may have drawn partial pixels. Repaint the backing only once.
+  var modes = ["shown", "partial", "alpha", "fill", "plain", "new"]
+  if #available(iOS 26.0, *) { modes += ["edge", "edgeTop", "edgePartial"] }
+  for (index, mode) in modes.enumerated() {
+    let edge = mode.hasPrefix("edge")
     let id = UInt32(index + 401)
     let wire = mode == "fill" ? exitBgWire : exitWire
     let view = ExitView(frame: CGRect(x: 0, y: 0, width: 16, height: 16))
     (view.layer as! PresentedLayer).displayed = mode != "new"
-    view.complete = mode != "partial"
+    view.complete = mode != "partial" && mode != "edgePartial"
     view.alpha = mode == "alpha" ? 0.5 : 1
     if mode != "fill" { view.backgroundColor = UIColor.red.withAlphaComponent(0.25) }
     let child = UIView(frame: view.bounds)
     view.addSubview(child)
     let shade = CALayer()
     shade.frame = child.bounds
-    shade.shadowOpacity = mode == "plain" ? 0 : 1
+    shade.shadowOpacity = mode == "plain" || edge ? 0 : 1
     child.layer.addSublayer(shade)
+    if #available(iOS 26.0, *), edge {
+      // The title owns the interaction. Its sibling scrolls beneath it.
+      child.frame.size.height = 2
+      let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 16, height: 6))
+      scroll.contentInsetAdjustmentBehavior = .never
+      scroll.contentSize = CGSize(width: 16, height: 32)
+      scroll.contentOffset.y = mode == "edgeTop" ? 0 : 12
+      scroll.topEdgeEffect.style = .hard
+      scroll.topEdgeEffect.isHidden = mode == "edgeTop"
+      view.insertSubview(scroll, belowSubview: child)
+      let interaction = UIScrollEdgeElementContainerInteraction()
+      interaction.scrollView = scroll
+      interaction.edge = .top
+      child.addInteraction(interaction)
+    }
     let paint = CALayer()
     paint.frame = view.frame
     paint.backgroundColor = UIColor.blue.withAlphaComponent(0.5).cgColor
@@ -69,13 +86,13 @@ func checkExitSnapshots(
     session.syncMotionApply([id])
     snap.nodes.removeValue(forKey: id)
     session.prepareExitMotion(id)
-    let captures = mode == "shown" || mode == "partial" ? 1 : 0
+    let captures = mode == "shown" || mode == "partial" || edge ? 1 : 0
     check(view.captures == captures, "unexpected displayed capture count for \(mode)")
     let ghost = session.layer.sublayers!.last!
     let pixel = centerPixelRGBA(ghost.contents as! CGImage)
     if mode == "fill" {
       check(pixel.3 == 0 && ghost.backgroundColor != nil, "animated fill baked into exit")
-    } else if mode == "shown" {
+    } else if captures == 1 && view.complete {
       check(
         pixel.1 > 100 && pixel.2 > 40 && (185...198).contains(pixel.3),
         "displayed pixels must composite over paint, got \(pixel)")
