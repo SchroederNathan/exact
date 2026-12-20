@@ -119,8 +119,8 @@ func layoutTextMaterial(_ editor: UITextView) {
 
 /// Opt-in UIKit materials and button styles (LLP 1053.000, LLP 1069.011).
 @MainActor
-final class GlassHost {
-  private final class Entry {
+private final class GlassHost {
+  final class Entry {
     let effectView: UIVisualEffectView
     let isGroup: Bool
     var applied: ExactSceneMaterial?
@@ -140,40 +140,8 @@ final class GlassHost {
     }
   }
 
-  private var entries: [UInt32: Entry] = [:]
-  private var styledButtons: Set<UInt32> = []
-
-  private static let token = NSObject()
-  private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
-
-  static func attached(to view: SessionView) -> GlassHost? {
-    objc_getAssociatedObject(view, key) as? GlassHost
-  }
-
-  static func ensure(on view: SessionView) -> GlassHost {
-    if let existing = attached(to: view) { return existing }
-    let host = GlassHost()
-    objc_setAssociatedObject(view, key, host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-    return host
-  }
-
-  static func detach(from view: SessionView) {
-    guard let host = attached(to: view) else { return }
-    for entry in host.entries.values {
-      entry.removePress()
-      entry.effectView.removeFromSuperview()
-    }
-    host.entries.removeAll()
-    host.styledButtons.removeAll()
-    objc_setAssociatedObject(view, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-  }
-
-  func mountTarget(for view: UIView) -> UIView {
-    guard view.tag > 0, let entry = entries[UInt32(view.tag)],
-      entry.effectView.superview === view
-    else { return view }
-    return entry.effectView.contentView
-  }
+  var entries: [UInt32: Entry] = [:]
+  var styledButtons: Set<UInt32> = []
 
   func sync(_ id: UInt32, on session: SessionView) {
     guard let snapshot = session.snapshot, let node = snapshot.node(id),
@@ -187,7 +155,7 @@ final class GlassHost {
       // Replace a live configuration directly so UIKit never sees a missing configuration.
       if entries[id] != nil { retire(id, restoringTo: hostView, on: session) }
       styledButtons.insert(id)
-      applyButtonStyle(button, id: id, row: row, session: session)
+      applyButtonStyle(button, node: node, row: row, session: session, snapshot: snapshot)
       return
     }
     let isGroup = row.group != 0
@@ -292,11 +260,6 @@ final class GlassHost {
     if !removingNode { session?.remountMaterialChildren(of: id) }
   }
 
-  func refreshAppearance(on session: SessionView) {
-    for id in entries.keys { sync(id, on: session) }
-    for id in styledButtons { sync(id, on: session) }
-  }
-
   func clearButtonStyle(_ id: UInt32, view: UIView) {
     guard styledButtons.remove(id) != nil, let button = view as? UIButton else { return }
     button.configurationUpdateHandler = nil
@@ -366,44 +329,42 @@ final class GlassHost {
   }
 
   private func applyButtonStyle(
-    _ button: UIButton, id: UInt32, row: ExactSceneMaterial, session: SessionView
+    _ button: UIButton, node: ExactSceneNode, row: ExactSceneMaterial, session: SessionView,
+    snapshot: Snapshot
   ) {
     var config = buttonConfiguration(
       style: row.button_style, size: row.control_size, traits: session.traitCollection)
     button.tintAdjustmentMode = .automatic
     let measured = measuredButton(session, row.button_style, row.control_size)
-    if let snapshot = session.snapshot {
-      let ids = snapshot.subtree([id])
-      let caption = snapshot.buttonCaption(ids)
-      if caption.first != nil { config.title = caption.title }
-      #if IMAGES
-        config.image = button.image(for: .normal)
-        config.preferredSymbolConfigurationForImage =
-          measured
-          ? UIImage.SymbolConfiguration(
-            font: .preferredFont(forTextStyle: .body, compatibleWith: session.traitCollection))
-          : button.preferredSymbolConfigurationForImage(in: .normal)
-      #endif
-      // UIKit can replace the title label while updating a configuration.
-      // Resolve an authored title from the same snapshot as its symbol.
-      if !measured, let titleNode = caption.first {
-        let font = session.platformFont(titleNode)
-        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
-          incoming in
-          var out = incoming
-          out.font = font
-          return out
-        }
+    let caption = snapshot.buttonCaption(snapshot.subtree([node.node]))
+    if caption.first != nil { config.title = caption.title }
+    #if IMAGES
+      config.image = button.image(for: .normal)
+      config.preferredSymbolConfigurationForImage =
+        measured
+        ? UIImage.SymbolConfiguration(
+          font: .preferredFont(forTextStyle: .body, compatibleWith: session.traitCollection))
+        : button.preferredSymbolConfigurationForImage(in: .normal)
+    #endif
+    // UIKit can replace the title label while updating a configuration.
+    // Resolve an authored title from the same snapshot as its symbol.
+    if !measured, let titleNode = caption.first {
+      let font = session.platformFont(titleNode)
+      config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+        incoming in
+        var out = incoming
+        out.font = font
+        return out
       }
-      if let ink = snapshot.buttonTitleInk(caption.first, button: id) {
-        config.baseForegroundColor = dynamicColor(light: ink.light, dark: ink.dark)
-      }
+    }
+    if let ink = snapshot.buttonTitleInk(caption.first, button: node.node) {
+      config.baseForegroundColor = dynamicColor(light: ink.light, dark: ink.dark)
     }
     if let tint = glassTint(row) { config.baseBackgroundColor = tint }
     #if VISUAL_STYLE
       // Preserve an authored disabled appearance without enabling the control.
-      if (session.snapshot?.node(id)?.flags ?? 0) & SceneFlag.disabled != 0,
-        let effect: ExactSceneEffect = session.snapshot?.row(id, .effect),
+      if node.flags & SceneFlag.disabled != 0,
+        let effect: ExactSceneEffect = snapshot.row(node.node, .effect),
         effect.disabled_styled == 1
       {
         // UIKit replaces a filled button's background on disable. Keep the button's
@@ -411,28 +372,20 @@ final class GlassHost {
         let keepFill = row.button_style == 4 || row.button_style == 8
         // A nil background color resolves against the view's current tint in UIKit.
         if keepFill { config.background.backgroundColor = config.baseBackgroundColor }
-        if let foreground = config.baseForegroundColor {
+        let foreground = config.baseForegroundColor
+        if foreground != nil || keepFill {
+          let fill = config.baseBackgroundColor
+          let ink = { [weak button] in
+            foreground ?? GlassHost.contrastingFilledForeground(fill: fill, button: button)
+          }
           let title = config.titleTextAttributesTransformer
           config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
             incoming in
             var attributes = title?(incoming) ?? incoming
-            attributes.foregroundColor = foreground
+            attributes.foregroundColor = ink()
             return attributes
           }
-          config.imageColorTransformer = UIConfigurationColorTransformer { _ in foreground }
-        } else if keepFill {
-          let fill = config.baseBackgroundColor
-          let title = config.titleTextAttributesTransformer
-          config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
-            [weak button] incoming in
-            var attributes = title?(incoming) ?? incoming
-            attributes.foregroundColor = GlassHost.contrastingFilledForeground(
-              fill: fill, button: button)
-            return attributes
-          }
-          config.imageColorTransformer = UIConfigurationColorTransformer { [weak button] _ in
-            GlassHost.contrastingFilledForeground(fill: fill, button: button)
-          }
+          config.imageColorTransformer = UIConfigurationColorTransformer { _ in ink() }
         }
       }
     #endif
@@ -492,20 +445,35 @@ final class GlassHost {
 }
 
 extension SessionView {
+  private static let glassToken = NSObject()
+  private static let glassKey = UnsafeRawPointer(Unmanaged.passUnretained(glassToken).toOpaque())
+  private var glassHost: GlassHost? {
+    get { objc_getAssociatedObject(self, Self.glassKey) as? GlassHost }
+    set {
+      objc_setAssociatedObject(self, Self.glassKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
+  }
+
   func syncMaterialFace(_ id: UInt32) {
-    GlassHost.ensure(on: self).sync(id, on: self)
+    if let glassHost { return glassHost.sync(id, on: self) }
+    let host = GlassHost()
+    glassHost = host
+    host.sync(id, on: self)
   }
 
   func materialMountTarget(for view: UIView) -> UIView {
-    GlassHost.attached(to: self)?.mountTarget(for: view) ?? view
+    guard view.tag > 0, let effect = glassHost?.entries[UInt32(view.tag)]?.effectView,
+      effect.superview === view
+    else { return view }
+    return effect.contentView
   }
 
   func clipMaterialCorners(_ id: UInt32, _ layer: CALayer?) {
-    GlassHost.attached(to: self)?.clipCorners(id, from: layer)
+    glassHost?.clipCorners(id, from: layer)
   }
 
   func retireMaterialView(_ id: UInt32, _ view: UIView, keepingDisplay: Bool = false) {
-    GlassHost.attached(to: self)?.retire(
+    glassHost?.retire(
       id, restoringTo: view, on: self, removingNode: true, keepingDisplay: keepingDisplay)
   }
 
@@ -514,15 +482,12 @@ extension SessionView {
       scroll.layer.mask?.sublayers = nil
       clip(id, scroll)
     }
-    GlassHost.attached(to: self)?.retire(id, restoringTo: view, on: self, removingNode: false)
+    glassHost?.retire(id, restoringTo: view, on: self, removingNode: false)
   }
 
   func prepareButtonMaterial(_ id: UInt32) {
-    guard let button = views[id] as? UIButton else { return }
-    let row: ExactSceneMaterial? = snapshot?.row(id, .material)
-    if row == nil || row?.button_style == 0 {
-      GlassHost.attached(to: self)?.clearButtonStyle(id, view: button)
-    }
+    guard let button = views[id] as? UIButton, !usesButtonMaterialStyle(self, id) else { return }
+    glassHost?.clearButtonStyle(id, view: button)
   }
 
   // Switching the material moves views and standalone paint layers between
@@ -542,11 +507,18 @@ extension SessionView {
   }
 
   func refreshMaterialAppearance() {
-    GlassHost.attached(to: self)?.refreshAppearance(on: self)
+    guard let glassHost else { return }
+    for id in glassHost.entries.keys { glassHost.sync(id, on: self) }
+    for id in glassHost.styledButtons { glassHost.sync(id, on: self) }
   }
 
   func detachMaterialHost() {
-    GlassHost.detach(from: self)
+    guard let glassHost else { return }
+    for entry in glassHost.entries.values {
+      entry.removePress()
+      entry.effectView.removeFromSuperview()
+    }
+    self.glassHost = nil
   }
 }
 
