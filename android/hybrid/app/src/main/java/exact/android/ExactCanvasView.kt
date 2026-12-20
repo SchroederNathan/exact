@@ -219,7 +219,7 @@ class ExactCanvasView(
         ripple.reconcile()
         invalidate()
         ax.onSceneUpdated()
-        reports.sendPending()
+        reports.sendPending(capturedScroll)
     }
 
     internal fun scrolledLocally(node: SceneNode, syncOverlays: Boolean = true) {
@@ -563,7 +563,7 @@ class ExactCanvasView(
 
     fun onScrollReportComplete(nodeId: Int, hasDelta: Boolean, quietLo: Float, quietHi: Float) {
         reports.complete(nodeId, hasDelta, quietLo, quietHi)
-        reports.sendPending()
+        reports.sendPending(capturedScroll)
         reports.flush(!dragging && !fling.running && !gestures.isReorderAutoScrolling(), capturedScroll)
     }
 

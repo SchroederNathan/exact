@@ -934,7 +934,7 @@ final class CanvasHandoffTest {
         queue.offer(other, true);
         for (int i = 0; i < 3; i++) {
             queue.complete(listeners.get(listeners.size() - 1), false, 0, 300);
-            queue.sendPending();
+            queue.sendPending(0);
             queue.flush(true, 0);
         }
         expect(listeners.equals(renew ? List.of(3, 1) : List.of(3, 3, 1)) &&

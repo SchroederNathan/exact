@@ -478,7 +478,7 @@ internal fun MutableMap<Int, ScrollOwner>.nextDeferred(
 internal fun SceneState.canReplayScroll(node: SceneNode, root: Int, captured: Boolean = false): Boolean =
     node.isScrollable && node.width > 0f && node.height > 0f && walkScrollChain(node, root, captured) {}
 
-internal fun SceneState.takePendingScroll(pending: MutableMap<Int, ScrollOwner>, root: Int): SceneNode? {
+internal fun SceneState.takePendingScroll(pending: MutableMap<Int, ScrollOwner>, root: Int, captured: Int = 0): SceneNode? {
     val entries = pending.entries.iterator()
     while (entries.hasNext()) {
         val (id, report) = entries.next()
@@ -486,7 +486,7 @@ internal fun SceneState.takePendingScroll(pending: MutableMap<Int, ScrollOwner>,
         val node = nodes[id] ?: continue
         if (report.matches(node) &&
             !isUnboundedQuiet(node.quietLo, node.quietHi) &&
-            canReplayScroll(node, root, report.throughFade)
+            canReplayScroll(node, root, report.throughFade || id == captured)
         ) return node
     }
     return null
