@@ -99,7 +99,13 @@ public class ViewGroup extends View implements ViewParent {
     private boolean dispatchToChild(View child, MotionEvent event) {
         float x = event.getX();
         float y = event.getY();
-        event.offsetLocation(-child.getLeft(), -child.getTop());
+        float[] local = { x - child.getLeft(), y - child.getTop() };
+        if (!child.getMatrix().isIdentity()) {
+            var inverse = new android.graphics.Matrix();
+            if (!child.getMatrix().invert(inverse)) return false;
+            inverse.mapPoints(local);
+        }
+        event.setLocation(local[0], local[1]);
         try {
             return child.dispatchTouchEvent(event);
         } finally {

@@ -179,6 +179,7 @@ internal object NativeHandoffTest {
         panVelocityAfterHandoff()
         fieldInOffsetSheet()
         fieldInOffsetSheet(overCoveredPage = true)
+        fieldInOffsetSheet(transformed = true)
         fieldInPanOnlySheet()
         nativeInMovingSheet()
         nativeContactEnds()
@@ -530,7 +531,7 @@ internal object NativeHandoffTest {
         down.recycle()
     }
 
-    private fun fieldInOffsetSheet(overCoveredPage: Boolean = false) {
+    private fun fieldInOffsetSheet(overCoveredPage: Boolean = false, transformed: Boolean = false) {
         val moves = if (overCoveredPage) listOf(0f to -40f)
             else listOf(0f to 40f, 0f to -40f, 12f to 13f, 13f to 12f)
         for ((dx, dy) in moves) with(Fixture(Context())) {
@@ -553,6 +554,10 @@ internal object NativeHandoffTest {
             val field = EditText(context)
             sheet.addView(field)
             field.setPositionForTest(7, 13)
+            if (transformed) {
+                field.matrix.setScale(2f, 0.5f)
+                field.matrix.postTranslate(3f, 7f)
+            }
             canvas.setPositionForTest(5, 8)
             sheet.watch(field, child.id, scene, canvas)
             val controller = GestureController()
@@ -567,7 +572,7 @@ internal object NativeHandoffTest {
             canvas.fieldTouch = { event, initial ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     hit = checkNotNull(initial)
-                    check(event.x == 15f && event.y == 42f)
+                    check(event.x == 15f && event.y == 42f) { "wrong editor touch origin: ${event.x}, ${event.y}" }
                     check(event.rawX == 120f && event.rawY == 650f)
                     controller.rememberTouchOrigin(event)
                 } else {
@@ -588,6 +593,7 @@ internal object NativeHandoffTest {
                 event.recycle()
             }
             send(0f, 0f, 0)
+            if (transformed) field.matrix.reset()
             // The sheet moves up 60 px under a stationary finger.
             send(0f, 0f, 10)
             if (dy < 0) send(12f, -13f, 15)

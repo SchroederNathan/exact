@@ -92,7 +92,9 @@ internal open class FieldScrollLayout(context: Context) : FrameLayout(context) {
         private val editor = path.first()
         // Capture the original pointer and screen sample before the sheet moves.
         val down = MotionEvent.obtain(event).apply {
-            offsetLocation((edit.left - canvas.left).toFloat(), (edit.top - canvas.top).toFloat())
+            val point = floatArrayOf(x, y)
+            edit.matrix.mapPoints(point)
+            setLocation(point[0] + (edit.left - canvas.left), point[1] + (edit.top - canvas.top))
         }
         var scrolling = false
 
