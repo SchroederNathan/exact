@@ -395,7 +395,10 @@ internal object NativeHandoffTest {
         }
     }
 
-    private enum class FieldChange { BOTH, INNER, COVER, INERT, FADE, PAN, VISIBLE, MODAL, AXIS, HANDOFF, REPARENT }
+    private enum class FieldChange {
+        BOTH, INNER, COVER, INERT, FADE, PAN, VISIBLE, MODAL, AXIS, HANDOFF, REPARENT,
+        DISABLED, POINTER_NONE, HEIGHT, DEPTH, REORDER, HANDLE_DISABLED, ROW, LIST,
+    }
 
     private fun pendingFieldContact() {
         for (change in FieldChange.entries) with(Fixture(Context())) {
@@ -417,6 +420,17 @@ internal object NativeHandoffTest {
             child.parentId = inner.id
             pane.children = intArrayOf(inner.id)
             if (!pan) scene.scrollableIds.addAll(listOf(pane.id, inner.id))
+
+            if (change == FieldChange.DEPTH) child.motion = CanvasMotion(HEIGHT_HANDLE, 1, 0, 0f, 0f, 1f, null)
+            val initialMotion = child.motion
+            val reorder = change in listOf(FieldChange.HANDLE_DISABLED, FieldChange.ROW, FieldChange.LIST)
+            inner.isReorderHandle = reorder
+            if (reorder) {
+                inner.reorderRowNode = 4
+                inner.reorderListNode = 5
+            }
+            val initialFlags = child.flags
+            val initialText = child.textFlags
 
             val calls = ArrayList<String>()
             val host = FieldScrollLayout(context)
@@ -459,13 +473,28 @@ internal object NativeHandoffTest {
                 FieldChange.AXIS -> child.motion = CanvasMotion(0, 0, 1, 0f, 0f, 1f, null)
                 FieldChange.HANDOFF -> inner.gestureSpec = "pan scroll=handoff"
                 FieldChange.REPARENT -> child.parentId = pane.id
+                FieldChange.DISABLED -> child.flags = child.flags or FLAG_DISABLED
+                FieldChange.POINTER_NONE -> child.textFlags = child.textFlags or 32
+                FieldChange.HEIGHT, FieldChange.DEPTH -> child.motion = CanvasMotion(HEIGHT_HANDLE, 2, 0, 0f, 0f, 1f, null)
+                FieldChange.REORDER -> inner.isReorderHandle = true
+                FieldChange.HANDLE_DISABLED -> inner.reorderHandleDisabled = true
+                FieldChange.ROW -> inner.reorderRowNode++
+                FieldChange.LIST -> inner.reorderListNode++
                 FieldChange.VISIBLE, FieldChange.MODAL -> pane.opacity = 0.5f
             }
             host.refreshPendingContact()
             pane.flags = if (pan) 0 else FLAG_SCROLLS
             inner.flags = pane.flags
             child.inert = false
-            child.motion = null
+            child.flags = initialFlags
+            child.textFlags = initialText
+            child.motion = initialMotion
+            inner.isReorderHandle = reorder
+            inner.reorderHandleDisabled = false
+            if (reorder) {
+                inner.reorderRowNode = 4
+                inner.reorderListNode = 5
+            }
             child.parentId = inner.id
             inner.gestureSpec = ""
             pane.opacity = 1f
