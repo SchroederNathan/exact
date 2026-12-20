@@ -178,7 +178,7 @@ class ExactCanvasView(
 
     internal fun syncGesturesFromScene() {
         // A sheet can detach and settle a drag before onSceneUpdated runs. Authored writes win.
-        reports.discardAuthored(renderRootOverride)
+        reports.discardAuthored(renderRootOverride, capturedScroll)
         if (LAYOUT_PANS) gestures.refreshLayoutPans(downHit)
         if (lastGesturesVersion != scene.gesturesVersion) {
             lastGesturesVersion = scene.gesturesVersion
@@ -516,7 +516,7 @@ class ExactCanvasView(
 
     // An app-written axis supersedes feedback and motion that came before it.
     internal fun applyAuthoredScroll() {
-        reports.discardAuthored(renderRootOverride)
+        reports.discardAuthored(renderRootOverride, capturedScroll)
         reports.resetAuthored()
         if (flinging) scene.interruptScroll(
             activeScrollId, activeScrollAxis == SCROLL_AXIS_X, LIST_REVEALS && downHit?.landing != null, ::stopFling,
@@ -576,7 +576,7 @@ class ExactCanvasView(
     fun onScrollReportComplete(nodeId: Int, hasDelta: Boolean, quietLo: Float, quietHi: Float) {
         reports.complete(nodeId, hasDelta, quietLo, quietHi)
         reports.sendPending(renderRootOverride)
-        reports.flush(renderRootOverride, settled = !dragging && !flinging && !gestures.isReorderAutoScrolling())
+        reports.flush(renderRootOverride, !dragging && !flinging && !gestures.isReorderAutoScrolling(), capturedScroll)
     }
 
     private fun reportVelocity(pxPerSec: Float) {
@@ -1332,6 +1332,7 @@ class ExactCanvasView(
     }
 
     private val draggingScroll get() = dragging && activeScrollId != 0 && activeScrollAxis != SCROLL_AXIS_NONE
+    private val capturedScroll get() = if (draggingScroll) activeScrollId else 0
 
     private inline fun finishHandoff(endScroll: () -> Unit) {
         if (LAYOUT_PANS) downHit?.discardPans()
@@ -1360,16 +1361,17 @@ class ExactCanvasView(
             postOnAnimation(flingRunnable)
         } else {
             reportVelocity(0f)
-            reports.flush(renderRootOverride)
+            reports.flush(renderRootOverride, captured = activeScrollId)
         }
     }
 
     private fun cancelScroll() {
         if (LIST_PLACEMENT && activeScrollAxis == SCROLL_AXIS_Y) scene.placements.rest(scene, activeScrollId, downHit)
+        val captured = capturedScroll
         activeScrollAxis = SCROLL_AXIS_NONE
         releaseEdges()
         reportVelocity(0f)
-        reports.flush(renderRootOverride)
+        reports.flush(renderRootOverride, captured = captured)
     }
 
     private fun finishTouch() {

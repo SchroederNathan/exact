@@ -206,7 +206,11 @@ final class CanvasHandoffTest {
         expect(moves.equals(change == DragChange.FADE ? List.of(40f, 60f) : List.of(40f)),
                 "wrong capture after " + change);
         owner(ACTION_UP, 240);
-        expect(canvas.frameForTest == null && reports.isEmpty(), "invisible list coasted after " + change);
+        expect(canvas.frameForTest == null, "invisible list coasted after " + change);
+        if (change == DragChange.FADE) {
+            expect(reports.equals(List.of(60f)), "lost final offset through fade " + reports);
+            canvas.onScrollReportComplete(3, false, 0, 300);
+        } else expect(reports.isEmpty(), "retired list reported after " + change);
         parent.setFlags(0);
         parent.setOpacity(1);
         list.setWidth(400);
@@ -214,6 +218,28 @@ final class CanvasHandoffTest {
         scene.setRoots(new int[]{1});
         canvas.onSceneUpdated();
         freshTap();
+    }
+
+    private void fadeDuringDrag(boolean pending, boolean cancel) {
+        registerSheet(false);
+        if (pending) list.setQuietHi(30);
+        owner(ACTION_DOWN, 316);
+        owner(ACTION_MOVE, 260);
+        list.setOpacity(0);
+        canvas.syncGesturesFromScene$main();
+        canvas.applyAuthoredScroll$main();
+        canvas.onSceneUpdated();
+        if (pending) owner(ACTION_MOVE, 240);
+        owner(cancel ? ACTION_CANCEL : ACTION_UP, 240);
+        expect(canvas.frameForTest == null && reports.equals(List.of(40f)), "lost last visible move " + reports);
+        canvas.onSceneUpdated();
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        expect(reports.equals(pending ? List.of(40f, 60f) : List.of(40f)), "lost queued offset on fade " + reports);
+        if (pending) canvas.onScrollReportComplete(3, false, 0, 300);
+        list.setOpacity(1);
+        canvas.onSceneUpdated();
+        freshTap();
+        expect(reports.size() == (pending ? 2 : 1), "replayed the same offset after fade");
     }
 
     private void hiddenBeforeSlop(BeforeSlop change, boolean sheet) {
@@ -753,6 +779,10 @@ final class CanvasHandoffTest {
 
     static void run() {
         for (var change : DragChange.values()) new CanvasHandoffTest().changedDuringDrag(change);
+        for (boolean cancel : new boolean[]{false, true}) {
+            new CanvasHandoffTest().fadeDuringDrag(false, cancel);
+            new CanvasHandoffTest().fadeDuringDrag(true, cancel);
+        }
         for (var change : BeforeSlop.values()) {
             new CanvasHandoffTest().hiddenBeforeSlop(change, false);
             if (change != BeforeSlop.VISIBLE) new CanvasHandoffTest().hiddenBeforeSlop(change, true);

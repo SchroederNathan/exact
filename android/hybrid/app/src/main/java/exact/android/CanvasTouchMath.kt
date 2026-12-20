@@ -475,9 +475,9 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
     private var lastReportedOffset = -1f
     private var scrollReportInFlight = false
 
-    fun discardAuthored(root: Int = 0) {
+    fun discardAuthored(root: Int = 0, captured: Int = 0) {
         fun lost(owner: ScrollOwner) = scene.nodes[owner.id]?.let {
-            owner.matches(it) && scene.canReplayScroll(it, root)
+            owner.matches(it) && scene.canReplayScroll(it, root, owner.throughFade || owner.id == captured)
         } != true
 
         // The reply still releases the queue, but cannot silence an owner that reappears.
@@ -550,11 +550,22 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
         onScrollReport(node.id, lastReportedOffset)
     }
 
-    fun flush(renderRootOverride: Int, settled: Boolean = true) {
-        if (scrollReportInFlight) return
+    fun flush(renderRootOverride: Int, settled: Boolean = true, captured: Int = 0) {
         val owner = deferred ?: return
+        val node = scene.nodes[owner.id]
+        val held = owner.id == captured
+        if (scrollReportInFlight) {
+            // A reply may arrive after the finger lifts. Only the final offset of a
+            // drag that finished while faded can outlive its visibility check.
+            if (held && settled && node != null && owner.matches(node) &&
+                !scene.canReplayScroll(node, renderRootOverride) &&
+                scene.canReplayScroll(node, renderRootOverride, captured = true)
+            ) deferred = ScrollOwner(node, throughFade = true)
+            return
+        }
         deferred = null
-        val node = scene.nodes[owner.id] ?: return
-        if (owner.matches(node) && scene.canReplayScroll(node, renderRootOverride)) offer(node, force = settled)
+        if (node != null && owner.matches(node) &&
+            scene.canReplayScroll(node, renderRootOverride, held || owner.throughFade)
+        ) offer(node, force = settled)
     }
 }

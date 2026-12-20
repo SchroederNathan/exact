@@ -215,7 +215,7 @@ internal fun SceneNode.applyScrollBounds(saved: SavedScroll?, request: ScrollReq
 }
 
 // A document change can reuse both the numeric ID and the generation.
-internal class ScrollOwner(node: SceneNode) {
+internal class ScrollOwner(node: SceneNode, val throughFade: Boolean = false) {
     val id = node.id
     val generation = node.generation
     val across = node.reportsScrollX
@@ -282,7 +282,7 @@ internal fun SceneState.takePendingScroll(pending: MutableMap<Int, ScrollOwner>,
         val node = nodes[id] ?: continue
         if (report.matches(node) &&
             !isUnboundedQuiet(node.quietLo, node.quietHi) &&
-            canReplayScroll(node, root)
+            canReplayScroll(node, root, report.throughFade)
         ) return node
     }
     return null
