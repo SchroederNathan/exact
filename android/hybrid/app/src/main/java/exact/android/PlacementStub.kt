@@ -11,6 +11,7 @@ internal object PlacementStub {
     fun deferRest() {}
     fun resetOnDecodeFailure() {}
     fun owns(node: SceneNode) = false
+    fun ownsScrollWrite(node: SceneNode) = false
     fun commit(scene: SceneState) {}
     fun begin(scene: SceneState, id: Int, gesture: Any, replace: Boolean = true) {}
     fun acknowledgeLanding(scene: SceneState, node: SceneNode, gesture: Any?, initialY: Float, rowY: Float) = false

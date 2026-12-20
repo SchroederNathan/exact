@@ -123,6 +123,10 @@ internal class ListPlacement {
 
     fun owns(node: SceneNode) = mounts[node.id]?.generation == node.generation
 
+    // Native sheets route authored scroll writes before commit. The decoded
+    // set is complete, so a missing row already means the list left placement.
+    fun ownsScrollWrite(node: SceneNode) = incoming?.let { it[node.id]?.first == node.generation } ?: owns(node)
+
     fun attach(deliver: (ListReport) -> Unit, invalidate: (SceneNode) -> Unit) {
         send = deliver
         moved = invalidate
