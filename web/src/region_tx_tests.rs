@@ -319,6 +319,14 @@ fn seeded_tx_plain_patch_tx_split_supports_cold_patch_keep_and_wake() {
             && !pricing.contains("function each("),
         "zero-request routed plan must omit dead delivery and unused each helpers"
     );
+    let authored = src.replace(
+        "Pricing Header",
+        "Pricing /*tx.cold.nav*/ /*tx.region.val*/",
+    );
+    let (_dir, out, built) = build_app(&authored);
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let html = std::fs::read_to_string(out.join("pricing/index.html")).unwrap();
+    assert!(html.contains("Pricing /*tx.cold.nav*/ /*tx.region.val*/"));
 }
 
 #[test]
@@ -479,6 +487,26 @@ fn seeded_tx_request_resource_tx_split_splits_routes() {
             && !pdp_js.contains("Full Catalog Route"),
         "PDP cold script (inline or external) must initialize regionViews and omit sibling views"
     );
+    std::fs::write(
+        dir.path().join("app.contract"),
+        src.replace("Storefront Home", ",keep:1}"),
+    )
+    .unwrap();
+    let marker = dir.path().join("marker");
+    let built = crate::build(&crate::Build {
+        app: dir.path().into(),
+        out: marker.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let marked = std::fs::read_to_string(marker.join("index.html")).unwrap();
+    let paths = |html: &str| -> serde_json::Value {
+        let js = html.split_once("const regionPaths=").unwrap().1;
+        serde_json::from_str(js.split_once(",regionCss=").unwrap().0).unwrap()
+    };
+    assert!(paths(&home).get("home").is_none());
+    assert_eq!(paths(&marked), paths(&home));
     // Seeded refusal 1: snapshot (`web.url_states`) plans remain excluded from `tx_split`.
     let compiled = contract::compile(&src).unwrap();
     let plan = crate::plan::Plan::new(&compiled);
@@ -503,4 +531,15 @@ fn seeded_tx_request_resource_tx_split_splits_routes() {
         missing,
         vec!["controlEditor".to_string(), "kept".to_string()]
     );
+}
+
+#[test]
+fn folded_strings_use_inline_script_escaping() {
+    for text in ["plain", "-->", "</script>", "a\u{2028}b", "\"\\"] {
+        let value = exact_plan::Value::str(text);
+        assert_eq!(
+            super::js_value(&value).unwrap(),
+            crate::resource::quote(text)
+        );
+    }
 }

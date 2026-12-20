@@ -31,7 +31,7 @@ pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Ve
         Err(errors) => {
             return errors
                 .into_iter()
-                .map(|e| compile_refusal(e, entry, &root))
+                .map(|e| crate::diagnostic::compiler_refusal(e, entry, &root, Some(session)))
                 .collect()
         }
     };
@@ -92,36 +92,6 @@ pub(crate) fn authored_account(manifest: &serde_json::Value) -> Result<(), Box<D
     Ok(())
 }
 
-pub(crate) fn compile_refusal(e: contract::CompileError, entry: &Path, app: &Path) -> Diagnostic {
-    if e.id == "target-account-unsupported" {
-        for fix in [contract::WEB_FIX, contract::WEB_PATHS] {
-            if let Some(message) = e.message.strip_suffix(&format!(". {fix}")) {
-                return refusal(STATIC, message, fix);
-            }
-        }
-        return refusal(STATIC, &e.message, contract::WEB_FIX);
-    }
-    if e.id != "app-auth-required" {
-        return crate::diagnostic::compiler_refusal(e, entry, app);
-    }
-    let mut d = account_refusal(e.auth_required_construct().unwrap_or(&e.message), None);
-    let file = e.file.as_deref().unwrap_or(entry);
-    if let Ok(text) = std::fs::read_to_string(file) {
-        let start = text
-            .split_inclusive('\n')
-            .take(e.span.line.saturating_sub(1) as usize)
-            .map(str::len)
-            .sum::<usize>();
-        d.range = Some(exact_diag::Range::in_text(
-            file.strip_prefix(app).unwrap_or(file).to_string_lossy(),
-            &text,
-            start + e.span.col.saturating_sub(1) as usize,
-            start + e.span.end_col.saturating_sub(1) as usize,
-        ));
-    }
-    d
-}
-
 pub(crate) fn authored_data(manifest: &serde_json::Value) -> Result<(), Box<Diagnostic>> {
     if let Some(words) = manifest["data"].as_array() {
         for word in words.iter().filter_map(serde_json::Value::as_str) {
@@ -152,13 +122,8 @@ pub(crate) fn snapshot_data(
         if !crate::regions::included(&selected, node.parent, node.arm) {
             continue;
         }
-        for binding in node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .filter(props::dataset)
-        {
-            let scope = props::site_scope(plan, node.parent, node.arm);
+        for binding in crate::plan::bindings(plan, &node).filter(props::dataset) {
+            let scope = crate::expr::Scope::at_arm(plan, node.arm);
             let diagnostic = |why: String| {
                 let mut diagnostic = refusal(
                     STATIC,
@@ -199,13 +164,10 @@ pub(crate) fn omit_native_hatch_props(plan: &mut exact_plan::Plan) {
     }
     let mut omitted = Vec::new();
     for node in plan.nodes.iter() {
-        let hatch = node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .find(props::hatch);
+        let hatch = crate::plan::bindings(plan, &node).find(props::hatch);
         if let Some(hatch) = hatch.filter(|h| {
-            props::hatch_word(plan, h.expr).is_some_and(|word| !plan.handles_hatch(word, "web"))
+            crate::plan::literal_string(plan, h.expr)
+                .is_some_and(|word| !plan.handles_hatch(word, "web"))
         }) {
             for id in node.bindings.iter() {
                 let binding = plan.binding(id);
@@ -231,13 +193,8 @@ fn authored_hatches(
 ) {
     use crate::projection::props;
     for (site, node) in plan.view_nodes() {
-        for binding in node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .filter(props::hatch)
-        {
-            let word = props::hatch_word(plan, binding.expr);
+        for binding in crate::plan::bindings(plan, &node).filter(props::hatch) {
+            let word = crate::plan::literal_string(plan, binding.expr);
             let (message, fix) = match word {
                 Some(word) if plan.handles_hatch(word, "web") => {
                     let hosts = manifest["hatches"]
@@ -376,8 +333,8 @@ pub(crate) fn admit(
     if let Some(name) = delivery {
         let mut diagnostic = refusal(
             STATIC,
-            format!("The web target does not support `exactDelivery()` for resource `{name}`"),
-            format!("Remove `{name}` and its reads from the web app, or build for a native host"),
+            format!("The web target cannot publish this `exactDelivery()` shape or lifetime for resource `{name}`"),
+            format!("Remove `{name}` or use a fixed record with version, buildNumber or production"),
         );
         match provenance::declared(map, name, app) {
             Ok(range) => diagnostic.range = range,
@@ -392,10 +349,9 @@ pub(crate) fn admit(
     }
 }
 
-/// Whether the document changes without navigation input, so every route keeps the live
-/// session: a clock ticks, or the account's login can change.
+/// A clock tick, login or language change can update a route without navigation.
 pub(crate) fn live(plan: &Plan) -> bool {
-    clock::enabled(plan) || auth::declared(plan)
+    clock::enabled(plan) || auth::declared(plan) || crate::texts::enabled(plan)
 }
 
 pub(crate) fn account_sources(
@@ -417,7 +373,7 @@ pub(crate) fn account_sources(
         }) {
             return Err(refusal(
                 STATIC,
-                "the `Exact-Login` header is reserved: `auth.web` sets it on every request to the page's origin",
+                "the `Exact-Login` header is reserved: `auth.web` sets it on every request to the account origin",
                 "Remove the `Exact-Login` header from the source",
             )
             .into());
@@ -466,16 +422,13 @@ pub(crate) fn admit_static(
 ) -> Result<(), Box<Diagnostic>> {
     for (site, node) in plan.view_nodes() {
         let active = !node.handlers.is_empty()
-            || node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+            || crate::plan::bindings(plan, &node).any(|b| {
                 !crate::projection::props::inert_binding(&b)
                     && !crate::projection::props::dataset(&b)
                     && !crate::bindings::fixed_style(plan, &b)
                     && crate::active::reads_state(plan, b.expr)
             });
-        if active
-            && repeated(plan, node.parent, node.arm)
-            && !crate::bindings::dead_length_site(plan, &node)
-        {
+        if active && plan.repeated(node.arm) && !crate::bindings::dead_length_site(plan, &node) {
             let d = refusal(
                 crate::diagnostic::REPEATED,
                 format!("Node {site} is an active site inside a repeated region"),
@@ -537,21 +490,6 @@ fn reject(
         Err(e) => d.message.push_str(&format!("; {e}")),
     }
     d
-}
-
-// A loop may enclose ordinary nodes and conditional regions before the active site.
-pub(crate) fn repeated(
-    plan: &Plan,
-    parent: Option<exact_plan::NodesId>,
-    arm: Option<exact_plan::ArmsId>,
-) -> bool {
-    parent.is_some_and(|id| {
-        let node = plan.node(id);
-        repeated(plan, node.parent, node.arm)
-    }) || arm.is_some_and(|id| {
-        let region = &plan.regions[plan.arms[id.0 as usize].region.0 as usize];
-        region.kind == exact_plan::RegionKind::Each || repeated(plan, region.parent, region.arm)
-    })
 }
 
 #[cfg(test)]

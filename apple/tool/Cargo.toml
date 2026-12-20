@@ -13,6 +13,8 @@ path = "src/main.rs"
 exact-static-web = { path = "../../web" }
 exact-js-ts-build = { path = "../../js/ts-build" }
 exact-js-ibex = { path = "../../js/ibex" }
+exact-pkg-notifications = { path = "../../modules/packages/notifications" }
+exact-pkg-media = { path = "../../modules/packages/media" }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard" }
 exact-pkg-background = { path = "../../modules/packages/background" }
 exact-module-schema = { path = "../../modules/schema" }
@@ -41,7 +43,7 @@ exact-loader = { path = "../../loader" }
 exact-scene = { path = "../../scene", features = ["native_headers"] }
 exact-plan = { path = "../../plan" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 tempfile = "3"
 toml = "1"

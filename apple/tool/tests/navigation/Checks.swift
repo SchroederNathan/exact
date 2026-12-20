@@ -361,8 +361,10 @@ final class NavigationChecks {
       return
     }
     let pushedList = argument("--pushed-list") != nil || argument("--pushed-scroll") != nil
+    let opening = pushedList && stage == 1
     if h.snapshot == nil || h.acknowledgement != nil || h.barsMoving()
-      || (pushedList && stage == 1 && url() != "/detail")
+      || (opening
+        && (url() != "/detail" || h.navigation.values.first?.transitionCoordinator != nil))
     {
       ticks += 1
       if ticks > 140 {
@@ -381,18 +383,12 @@ final class NavigationChecks {
         DispatchQueue.main.async { self.next() }
         return
       }
-      defer { finish() }
       guard let window = h.window, let nav = h.navigation.values.first,
         let page = nav.topViewController?.view,
-        let list = h.views.values.compactMap({ $0 as? UIScrollView }).first(where: {
-          $0.isDescendant(of: page)
-        }),
-        let heading = h.views.values.compactMap({ $0 as? UILabel }).first(where: {
-          $0.text == "Peaks" && $0.isDescendant(of: list)
-        })
+        let (list, heading) = h.listAndHeading("Peaks", in: page)
       else {
         check(false, "missing pushed list or first heading")
-        return
+        return finish()
       }
       let bar = nav.navigationBar
       geometry.append([
@@ -402,7 +398,9 @@ final class NavigationChecks {
         "heading": heading.convert(heading.bounds, to: window).minY,
         "bar": bar.convert(bar.bounds, to: window).maxY,
       ])
-      if argument("--pushed-list") != nil { checkCard(h, list, heading, page) }
+      guard argument("--pushed-list") != nil else { return finish() }
+      checkCard(h, list, heading, page)
+      PanelPush(self).start()
       return
     }
     if argument("--automatic-route-insets") != nil {
@@ -1398,15 +1396,18 @@ final class NavigationChecks {
       return
     }
     if stage == 2 || stage == 3 {
-      // Start one pixel inside the top edge so restoration runs even on
-      // panes where UIKit leaves an exact zero unchanged.
-      for case let route as UIScrollView in host.views.values
-      where route.accessibilityLabel == "Route scroll" {
+      // The returning bar must distinguish the top from one pixel below it.
+      let routes = host.views.values.compactMap { $0 as? UIScrollView }
+        .filter { $0.accessibilityLabel == "Route scroll" }
+        .sorted { $0.tag < $1.tag }
+      for (index, route) in routes.enumerated() {
+        let pixel = 1 / route.traitCollection.displayScale
+        let y = (index == 0 ? 0 : pixel) - route.adjustedContentInset.top
         if stage == 2 {
-          route.contentOffset.y =
-            1 / route.traitCollection.displayScale - route.adjustedContentInset.top
+          route.contentOffset.y = y
         } else {
-          check(route.contentOffset.y == -route.adjustedContentInset.top, "route lost its top edge")
+          let actual = route.contentOffset.y
+          check(abs(actual - y) < pixel / 2, "route offset \(actual) expected \(y)")
         }
       }
     }

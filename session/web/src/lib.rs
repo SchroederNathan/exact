@@ -1146,36 +1146,15 @@ impl Web {
         record: Record,
         place: Option<&exact_session_host::selection::Place>,
     ) -> Answer {
-        let Record::SetStyle {
-            test_id,
-            property,
-            value,
-        } = &record
-        else {
-            unreachable!("only a style record names a style edit")
-        };
         let beginning = exact_static_web::edit_timing::start();
-        let overlays = self.design.source_overlays();
-        let design = self.design.selected_design();
-        let edit = match place {
-            Some(place) => exact_session::edit::locate_at_with_design(
-                self.design.app(),
-                place,
-                test_id,
-                property,
-                value,
-                &overlays,
-                design,
-            ),
-            None => exact_session::edit::locate_in_with_design(
-                self.design.app(),
-                test_id,
-                property,
-                value,
-                &overlays,
-                design,
-            ),
-        };
+        let edit = exact_session::edit::locate_record(
+            self.design.app(),
+            &record,
+            place,
+            &self.design.source_overlays(),
+            self.design.selected_design(),
+            None,
+        );
         let edit = match edit {
             Ok(edit) => edit,
             Err(r @ exact_session::edit::Refusal::TargetAt(..)) => {

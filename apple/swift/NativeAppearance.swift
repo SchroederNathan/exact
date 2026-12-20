@@ -71,16 +71,6 @@ extension SessionView {
         if view.isUserInteractionEnabled != enabled { view.isUserInteractionEnabled = enabled }
         applyTextAreaGate(self, view, enabled: enabled, node: n)
       }
-      #if BUTTON
-        if let button = view as? SceneButton, button.configuration == nil {
-          let styled = r?.disabled_styled == 1
-          (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (
-            !styled, styled ? .normal : .automatic
-          )
-          button.setTitleColor(
-            styled ? button.titleColor(for: .normal) ?? button.tintColor : nil, for: .disabled)
-        }
-      #endif
     }
     if let layer = layers[id], layer.opacity != Float(alpha) { layer.opacity = Float(alpha) }
     for shadow in outerShadowLayers(self, id) where shadow.opacity != Float(alpha) {

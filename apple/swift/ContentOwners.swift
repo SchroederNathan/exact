@@ -54,6 +54,16 @@ private final class OwnerReport {
   OwnerReport.forContent(content).deliver(content)
 }
 
+@MainActor func flushPushLayout(_ host: SessionView, _ revision: Revision) -> Bool {
+  for entry in revision.entries {
+    guard let page = host.controllers[entry.visit], host.isPushing(page),
+      let content = page.viewIfLoaded as? SceneContent
+    else { continue }
+    OwnerReport.forContent(content).deliver(content)
+  }
+  return host.pendingPushOwner != nil
+}
+
 @MainActor func refreshPresentedRoute(_ host: SessionView, _ nav: UINavigationController) {
   guard let content = nav.topViewController?.viewIfLoaded as? SceneContent,
     content.window != nil
@@ -62,8 +72,7 @@ private final class OwnerReport {
 }
 
 extension SessionView {
-  // UIKit may call both layout and safe-area callbacks during apply. Resolve the
-  // mount again after layout, either inside the resize animation or on the next turn.
+  // Coalesce layout and safe-area callbacks for the same mount during apply.
   func scheduleOwnerReport(_ content: SceneContent) {
     guard content.host === self, let node = UInt32(exactly: content.tag),
       let entry = entryByNode[node],
@@ -98,26 +107,24 @@ extension SessionView {
     guard bounds.width > 0, bounds.height > 0, rect.width > 0, rect.height > 0 else { return }
     guard let controller = content.next as? UIViewController, controller.viewIfLoaded === content
     else { return }
-    let sheet = controller.inPresentedSheet
-    let cover = self.viewportCover
-    let safe =
+    let cover = viewportCover
+    let guide =
       cover || rect == bounds
-      ? content.safeAreaInsets
+      ? nil
       : UIEdgeInsets(
         top: max(0, rect.minY - bounds.minY), left: max(0, rect.minX - bounds.minX),
         bottom: max(0, bounds.maxY - rect.maxY), right: max(0, bounds.maxX - rect.maxX))
     guard
       let result = submitControllerSample(
-        controller, content, node, generation, session, safe: safe, cover: cover && !sheet)
+        controller, content, node, generation, session, guide: guide,
+        cover: cover && !controller.inPresentedSheet)
     else { return }
-    if result < 0 { self.refuse(self.sessionError()) }
-    if result >= 0 {
-      let measured = sampleViewGeometry(self)
-      if result > 0, acknowledgement != nil, isPushing(controller) {
-        pendingPushOwner = controller
-      }
-      if result > 0 || measured { self.take() }
+    guard result >= 0 else { return refuse(sessionError()) }
+    let measured = sampleViewGeometry(self)
+    if result > 0, acknowledgement != nil, isPushing(controller) {
+      pendingPushOwner = controller
     }
+    if result > 0 || measured { take() }
     // Cover can change only the inset terms, with no new scene to take.
     if result == 0 { refreshScrollTerms(self, within: content) }
   }

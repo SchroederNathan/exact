@@ -1,7 +1,9 @@
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::{catalog::ROLES, support::Field};
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 use exact_core::{CoreFault, SlotId, Turn};
 use exact_plan::{BindingsId, Plan, Value};
 
@@ -59,14 +61,9 @@ pub(super) fn publish<const SELECT: u32>(
     // A literal arrives resolved. A computed token still names a plan row.
     let symbol = match (field, value) {
         (Field::String(StringProperty::ImageSource), Some(Operand::Text(src)))
-            if cfg!(exact_host_appkit) && (crate::IMAGE_NODES || SELECT & crate::IMAGES != 0) =>
+            if crate::IMAGE_NODES || SELECT & crate::IMAGES != 0 =>
         {
-            src.strip_prefix("symbol:")
-                .filter(|name| name.starts_with("icon."))
-                .and_then(|name| plan.icons.iter().find(|row| plan.str(row.name) == name))
-                .map(|row| plan.str(row.sf))
-                .filter(|sf| !sf.is_empty())
-                .map(|sf| format!("symbol:sf/{sf}"))
+            crate::icons::resolve_source(plan, src)
         }
         _ => None,
     };

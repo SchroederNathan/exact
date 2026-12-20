@@ -179,11 +179,17 @@ impl LayoutRow {
             border: borders.map_or_else(Default::default, |read| read(style)),
             bounds: match self.interior.as_deref() {
                 Some([LayoutInterior::Scroll(bounds)]) => *bounds,
-                Some([LayoutInterior::FieldInsets(edges)]) => ScrollBounds {
-                    padding: *edges,
-                    ..Default::default()
-                },
-                None => ScrollBounds::default(),
+                interior => {
+                    let mut bounds = ScrollBounds::default();
+                    if let Some([LayoutInterior::FieldInsets(edges)]) = interior {
+                        bounds.padding = *edges;
+                    }
+                    #[cfg(all(exact_native, exact_android_canvas))]
+                    if matches!(self.kind, LayoutKind::Field | LayoutKind::TextArea) {
+                        [bounds.top, _, bounds.overflow_bottom, _] = style.scroll_margins();
+                    }
+                    bounds
+                }
             },
             typography: style.typography(),
             interactive: style.interactive(),
@@ -224,7 +230,7 @@ impl LayoutSeam {
         driver: &mut Option<Box<dyn LayoutDriver>>,
     ) -> Result<(), CoreFault> {
         let row = self.row(id)?;
-        let mut style = row.style.get().try_copy()?;
+        let mut style = row.style.get().clone();
         for (index, property) in [
             StylePropId::TOP,
             StylePropId::RIGHT,
@@ -312,7 +318,7 @@ impl LayoutSeam {
         let other = self.rows.get(peer)?;
         if kind != other.kind
             || site.ptr_key() != other.site.ptr_key()
-            || *state != other.state
+            || (*state != other.state && site.reads_state())
             || *inline != other.inline
         {
             return None;
@@ -442,7 +448,7 @@ pub type ShaperAttachHook =
 
 /// Inputs consumed when booting a fresh layout session.
 pub struct SessionInputs {
-    #[cfg(exact_mac_markdown)]
+    #[cfg(exact_markdown_runs)]
     pub markdown_runs: Option<MarkdownRuns>,
     /// Host dimensions before rounding the layout constraints.
     pub viewport_points: Option<[f32; 2]>,
@@ -472,7 +478,7 @@ impl From<u64> for SessionInputs {
     fn from(id: u64) -> Self {
         Self {
             id,
-            #[cfg(exact_mac_markdown)]
+            #[cfg(exact_markdown_runs)]
             markdown_runs: None,
             viewport_points: None,
             insets: [0; 4],
@@ -517,7 +523,7 @@ impl SessionInputs {
         let mut result = CoreSession::with_borders(self.id, borders);
         result.layout.link(self.column, styles);
         result.layout.body = self.body;
-        #[cfg(exact_mac_markdown)]
+        #[cfg(exact_markdown_runs)]
         {
             result.layout.markdown_runs = self.markdown_runs;
         }
@@ -707,18 +713,19 @@ impl CoreSession {
             .tight_text_width(id, max_width, precision)
     }
 
-    #[cfg(exact_native)]
+    #[cfg(any(
+        not(exact_core_product),
+        exact_native,
+        exact_button_metrics,
+        exact_canvas_images
+    ))]
     pub(crate) fn project_control_content(
         &mut self,
         id: SlotId,
         field: crate::scene_delta::StringProperty,
         value: Option<&Text>,
     ) -> Result<(), CoreFault> {
-        use crate::scene_delta::StringProperty::{Placeholder, Value};
-        #[cfg(exact_button_metrics)]
-        if field == crate::scene_delta::StringProperty::ImageSource
-            && self.layout_links.text.buttons().is_some()
-        {
+        if field == crate::scene_delta::StringProperty::ImageSource {
             if let Some(driver) = self.layout_links.driver.as_mut() {
                 self.layout.needs_flush |= match value {
                     Some(text) => text.with_str(|s| driver.set_button_symbol(id, s))?,
@@ -727,32 +734,38 @@ impl CoreSession {
             }
             return Ok(());
         }
-        if !matches!(field, Value | Placeholder)
-            || !self.layout.rows.get(id).is_some_and(|row| {
-                matches!(row.kind, LayoutKind::Field | LayoutKind::TextArea)
-                    && row.style.get().content_sized_field()
-            })
+        #[cfg(exact_native)]
         {
-            return Ok(());
-        }
-        if field == Value {
-            let text = match value {
-                Some(value) => value.clone(),
-                None => self.text("")?,
-            };
-            self.layout.set_text(
-                id,
-                &text,
-                &mut self.scratch.journal,
-                &mut self.layout_links.driver,
-            )?;
-        } else if let Some(driver) = self.layout_links.driver.as_mut() {
-            match value {
-                Some(text) => text.with_str(|s| driver.set_text_reservation(id, Some(s)))?,
-                None => driver.set_text_reservation(id, None)?,
+            use crate::scene_delta::StringProperty::{Placeholder, Value};
+            if !matches!(field, Value | Placeholder)
+                || !self.layout.rows.get(id).is_some_and(|row| {
+                    matches!(row.kind, LayoutKind::Field | LayoutKind::TextArea)
+                        && row.style.get().content_sized_field()
+                })
+            {
+                return Ok(());
             }
-            self.layout.needs_flush = true;
+            if field == Value {
+                let text = match value {
+                    Some(value) => value.clone(),
+                    None => self.text("")?,
+                };
+                self.layout.set_text(
+                    id,
+                    &text,
+                    &mut self.scratch.journal,
+                    &mut self.layout_links.driver,
+                )?;
+            } else if let Some(driver) = self.layout_links.driver.as_mut() {
+                match value {
+                    Some(text) => text.with_str(|s| driver.set_text_reservation(id, Some(s)))?,
+                    None => driver.set_text_reservation(id, None)?,
+                }
+                self.layout.needs_flush = true;
+            }
         }
+        #[cfg(not(exact_native))]
+        let _ = (id, value);
         Ok(())
     }
 
@@ -794,7 +807,7 @@ impl Turn<'_> {
     /// uses the current application style, including edits during a drag.
     pub fn present_height(&mut self, id: SlotId, height: Option<f32>) -> Result<(), CoreFault> {
         self.stage(|s| {
-            let mut style = s.layout.style(id).ok_or(CoreFault::StaleSlot)?.try_copy()?;
+            let mut style = s.layout.style(id).ok_or(CoreFault::StaleSlot)?.clone();
             if let Some(h) = height {
                 if !h.is_finite() || h < 0. || !style.border_box {
                     return Err(CoreFault::InvalidPlan);
@@ -879,8 +892,11 @@ impl Turn<'_> {
         })
     }
     /// The source stays available for bindings when a label switches markup.
-    #[cfg(not(exact_mac_markdown))]
     pub fn set_markdown(&mut self, id: SlotId, enabled: bool) -> Result<(), CoreFault> {
+        #[cfg(exact_markdown_runs)]
+        if self.session.layout.markdown_runs.is_some() {
+            return self.set_markdown_runs(id, enabled);
+        }
         self.stage(|s| {
             if let Some(driver) = s.layout_links.driver.as_mut() {
                 s.layout.needs_flush |= driver.set_markdown(id, enabled)?;
@@ -968,12 +984,11 @@ impl Turn<'_> {
     pub fn set_view_regions(
         &mut self,
         id: SlotId,
-        generation: u32,
-        bands: Option<[[i32; 4]; 4]>,
+        report: driver::ViewReport,
     ) -> Result<(), CoreFault> {
         self.stage(|s| {
             if let Some(driver) = s.layout_links.driver.as_mut() {
-                driver.set_view_regions(id, generation, bands);
+                driver.set_view_regions(id, report);
                 s.layout.needs_flush = true;
             }
             Ok(())
@@ -1064,6 +1079,9 @@ impl Turn<'_> {
     ) -> Result<SlotId, CoreFault> {
         let id = self.create_text(text)?;
         self.stage(|s| {
+            if cfg!(exact_text_root) && parent.is_some() {
+                return Err(CoreFault::InvalidPlan);
+            }
             let Some(Write::Create(_, text_val)) = s.scratch.writes.last() else {
                 return Err(CoreFault::StaleSlot);
             };
@@ -1119,6 +1137,9 @@ impl Turn<'_> {
     }
     pub fn selector_state(&mut self, id: SlotId, change: StateChange) -> Result<(), CoreFault> {
         self.stage(|s| {
+            if !s.layout.row(id)?.state.changes(change) {
+                return Ok(());
+            }
             let row = s.layout.edit(id, &mut s.scratch.journal)?;
             if row.site.event(&mut row.state, change)? {
                 s.layout
@@ -1142,6 +1163,10 @@ impl Turn<'_> {
     ) -> Result<(), CoreFault> {
         let run = self.style_run.filter(|(target, _, _)| *target == id);
         let change = self.stage(|s| {
+            let current = s.layout.row(id)?.inline.get(property);
+            if value.is_some() && current == value {
+                return Ok(InlineChanges::Clean);
+            }
             let row = s.layout.edit(id, &mut s.scratch.journal)?;
             let pixel =
                 |operand| matches!(operand, Some(StyleOperand::Value(StyleValue::Length(_))));
@@ -1151,7 +1176,7 @@ impl Turn<'_> {
                     StylePropId::TOP | StylePropId::RIGHT | StylePropId::BOTTOM | StylePropId::LEFT
                 )
                 && pixel(value)
-                && pixel(row.inline.get(property));
+                && pixel(current);
             let initial = run.map_or(1, |(_, _, n)| n);
             Ok(if !row.inline.set(property, value, initial)? {
                 InlineChanges::Clean
@@ -1302,6 +1327,6 @@ impl ViewQuery<'_, '_> {
     }
     pub fn computed_style(&mut self, id: SlotId) -> Result<ComputedStyle, CoreFault> {
         self.turn
-            .guarded(|s| s.layout.style(id).ok_or(CoreFault::StaleSlot)?.try_copy())
+            .guarded(|s| Ok(s.layout.style(id).ok_or(CoreFault::StaleSlot)?.clone()))
     }
 }

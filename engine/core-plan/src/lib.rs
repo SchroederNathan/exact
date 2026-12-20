@@ -9,9 +9,7 @@ extern crate alloc;
 extern crate self as exact_core_plan;
 #[doc(hidden)]
 pub mod vocab;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use vocab::no_std_prelude::*;
+use alloc::{format, string::String, vec, vec::Vec};
 mod catalog;
 /// Identifiers belong to the package. The plan reader must also build without std.
 #[path = "../../../modules/packages/clipboard/src/identity.rs"]
@@ -55,6 +53,7 @@ pub use exact_core_data::{
 };
 pub use exact_core_eval::{untyped, ReadSite, Trap};
 mod field;
+pub mod icons;
 pub use field::style_refusal;
 pub mod live_time;
 mod panels;
@@ -102,12 +101,16 @@ mod sites;
 mod state;
 pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
-pub use mounts::{ancestor_nodes, mount_parents, ComponentCache, Mounts};
+pub use mounts::{ancestor_nodes, ComponentCache, Mounts};
 pub use sites::{
-    bindings as node_bindings, bound_overflow, bound_overflows, button_box, button_size,
-    button_size_binding, button_sizes, clock_minutes, file_inputs, implicit_control_size,
-    measured_button_style, needs_button_metrics, needs_clips, needs_date_picker, needs_switch,
-    props as node_props, style_rows, Site,
+    bound_overflow, bound_overflows, button_box, clock_minutes, enclosing_row, file_inputs,
+    mount_parents, needs_clips, needs_date_picker, needs_switch, node_bindings, range_inputs,
+    BindingKey, Site,
+};
+pub use sites::{
+    button, button_metrics_eligible_nodes, button_size, button_size_binding, button_sizes,
+    button_symbol, implicit_control_size, measured_button_style, needs_button_face,
+    needs_button_metrics,
 };
 pub mod visibility;
 pub use exact_scroll_placement::{
@@ -119,10 +122,10 @@ pub use state::hooks::{geometry_record, ActionHook, CanonicalPlanOptions, RootSe
 pub use state::HistoryStep;
 pub use state::{
     boot_linked, boot_product, boot_selected, direct, geometry_bar, geometry_chrome,
-    geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking, geometry_view,
-    is_carryable_root_slot, mouse_record, needs_session, plain_text_root, types_compatible,
-    ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session, TabGuardVerdict,
-    TerminalCarry, WindowFeedback, MAX_CLOCK,
+    geometry_hierarchy, geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking,
+    geometry_view, is_carryable_root_slot, mouse_record, needs_session, plain_text_root,
+    types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session,
+    TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
@@ -221,25 +224,11 @@ pub struct Bodies {
 #[derive(Clone, Copy)]
 pub struct Decoder {
     validate: exact_plan::input::Validator,
+    tables: exact_plan::input::Tables,
     paged: bool,
-    #[cfg(not(exact_literal_timers))]
-    timer_delays: bool,
 }
 
 impl Decoder {
-    const fn tables(
-        properties: u32,
-        failures: bool,
-        timer_delays: bool,
-    ) -> exact_plan::input::Tables {
-        exact_plan::input::Tables {
-            components: properties & DECODE_COMPONENTS != 0,
-            paginated: properties & PAGINATED != 0,
-            failures,
-            timer_delays,
-        }
-    }
-
     pub const fn new(properties: u32, paged: bool) -> Self {
         Self::select(properties, paged, false, false)
     }
@@ -253,23 +242,24 @@ impl Decoder {
     }
 
     const fn select(properties: u32, paged: bool, failures: bool, timer_delays: bool) -> Self {
+        let tables = exact_plan::input::Tables {
+            components: properties & DECODE_COMPONENTS != 0,
+            paginated: properties & PAGINATED != 0,
+            failures,
+            timer_delays: timer_delays && !cfg!(exact_literal_timers),
+            refusals: false,
+        };
         Self {
-            validate: Self::tables(properties, failures, timer_delays).validator(),
+            validate: tables.validator(),
+            tables,
             paged,
-            #[cfg(not(exact_literal_timers))]
-            timer_delays,
         }
     }
 
-    const fn reads_timer_delays(&self) -> bool {
-        #[cfg(exact_literal_timers)]
-        {
-            false
-        }
-        #[cfg(not(exact_literal_timers))]
-        {
-            self.timer_delays
-        }
+    pub const fn with_refusals(mut self) -> Self {
+        self.tables.refusals = true;
+        self.validate = self.tables.validator();
+        self
     }
 }
 
@@ -317,16 +307,24 @@ pub struct Links {
     pub native: Option<&'static native_tables::NativeTables>,
 }
 
-fn word_property(b: &exact_plan::BindingsRow) -> bool {
-    use crate::vocab::PropId;
-    b.kind == BindingKind::Prop
-        && (b.id == PropId::AccessibilityRole as u16
-            || b.id == PropId::SemanticTag as u16
-            || b.id == PropId::Type as u16
-            || cfg!(exact_native) && b.id == PropId::NavigationBar as u16)
+fn word_binding(b: &exact_plan::BindingsRow, native: bool) -> bool {
+    use crate::{sites::BindingKey, vocab::PropId::*};
+    button_size_binding(b)
+        || b.is_style(vocab::StyleId::PressHaptic)
+        || b.is_prop(Type)
+        || b.is_prop(SemanticTag)
+        || b.is_prop(AccessibilityRole)
+        || (native && b.is_prop(NavigationBar))
+        || (!native && (b.is_prop(NavigationDetent) || b.is_prop(NavigationGrabber)))
 }
+
 pub fn needs_property_words(p: &Plan) -> bool {
-    p.bindings.iter().any(|b| word_property(&b))
+    needs_property_words_for(p, cfg!(exact_native))
+}
+
+/// Native archives validate sheet words through their dialog table.
+pub fn needs_property_words_for(p: &Plan, native: bool) -> bool {
+    p.bindings.iter().any(|b| word_binding(&b, native))
 }
 
 fn binds_property(plan: &Plan, prop: crate::vocab::PropId) -> bool {
@@ -349,8 +347,8 @@ pub fn sets_root_font(used: &Counts) -> bool {
 }
 
 #[inline]
-fn android_opener(host: AdmissionHost) -> bool {
-    support::URL_ROWS && host == AdmissionHost::AndroidCanvas
+fn url_opener(host: AdmissionHost, apple: bool, preview: bool) -> bool {
+    preview || apple || (support::URL_ROWS && host == AdmissionHost::AndroidCanvas)
 }
 
 impl Links {
@@ -389,11 +387,13 @@ impl Links {
     /// whenever `DECODE_COMPONENTS` is set on `property_mask` (typed routes OR
     /// compiled components), independently of `COMPONENTS` execution linking.
     pub const fn admitted_tables_mask(&self) -> u128 {
-        Decoder::tables(
-            self.property_mask,
-            matches!(self.data, Some(d) if d.failures),
-            self.property_mask & TIMERS != 0 && self.decoder.reads_timer_delays(),
-        )
+        exact_plan::input::Tables {
+            components: self.property_mask & DECODE_COMPONENTS != 0,
+            paginated: self.property_mask & PAGINATED != 0,
+            failures: matches!(self.data, Some(d) if d.failures),
+            timer_delays: self.property_mask & TIMERS != 0 && self.decoder.tables.timer_delays,
+            ..self.decoder.tables
+        }
         .mask()
     }
 
@@ -483,26 +483,37 @@ impl Links {
         self.target_lookup::<SELECT>(self.admission_host())
     }
 
+    fn preview(&self, host: AdmissionHost) -> bool {
+        cfg!(not(exact_core_product))
+            && host == AdmissionHost::Portable
+            && self.native.is_some_and(|tables| tables.preview)
+    }
+
     fn target_lookup<const SELECT: u32>(
         self,
         host: AdmissionHost,
     ) -> impl Fn(&str) -> Option<Lower> {
         let host = host.presenter();
+        let preview = self.preview(host);
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
+        let apple = appkit || uikit;
+        let canvas_styles = apple || preview || host == AdmissionHost::AndroidCanvas;
+        let clipboard_writer = self.property_mask & CLIPBOARD_WRITER != 0
+            && (host.supports_clipboard()
+                || host == AdmissionHost::Portable && self.clipboard.is_some());
         let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
-        let image_errors = uikit
-            || appkit
+        let image_errors = apple
             || host == AdmissionHost::Gtk
             || (host == AdmissionHost::AndroidCanvas
                 && (IMAGE_NODES || SELECT & self.property_mask & IMAGES != 0))
             || (host == AdmissionHost::Portable && self.property_mask & IMAGE_ERRORS != 0);
         move |key| {
-            // Only the authored runner installs UIKIT_TEST. A native presenter
-            // still needs its own source of resize events.
+            // UIKIT_TEST drives resize events and walks controls without a text selection
+            // interaction. A native presenter still has to implement each capability.
             #[cfg(any(not(exact_native), not(exact_core_product)))]
             if host == AdmissionHost::UIKit
-                && key == "handlers.event.resize"
+                && matches!(key, "handlers.event.resize" | "value.style.user_select")
                 && self.native.and_then(|t| t.host) == Some(AdmissionHost::UIKit)
             {
                 return Some(Lower::Metadata);
@@ -520,23 +531,39 @@ impl Links {
             }
             let selected = SELECT & self.property_mask;
             let metadata = |enabled: bool| enabled.then_some(Lower::Metadata);
+            #[cfg(feature = "desktop-audio")]
+            if host == AdmissionHost::Portable
+                && self.native.is_some_and(|tables| match key {
+                    "handlers.event.ended" | "handlers.event.error" => tables.desktop_audio,
+                    "command.fastSeek" => tables.media_seek,
+                    "handlers.event.timeupdate" | "handlers.event.durationchange" => {
+                        tables.media_time
+                    }
+                    _ => false,
+                })
+            {
+                return Some(Lower::Metadata);
+            }
+            #[cfg(feature = "text-export")]
+            if host == AdmissionHost::Portable
+                && self.native.is_some_and(|tables| tables.text_export)
+                && key == "command.saveFile.text"
+            {
+                return Some(Lower::Metadata);
+            }
             let terminal = self.style_column == Some(StyleColumn::Terminal);
             if appkit && !cfg!(exact_core_no_std) && support::APPKIT_SELECTION.contains(&key) {
                 return metadata(!key.starts_with("command.") || selected & HOST_COMMANDS != 0);
             }
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
-                    (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
+                    (canvas_styles || !matches!(key, "style.rotate" | "style.rotate_axis" | "style.background_image" | "style.layout_transition"))
+                        && (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
                         && (host != AdmissionHost::Portable || uikit || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
                         && (appkit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
                 })
-                .or_else(|| {
-                    (host.supports_clipboard()
-                        && key == "command.copyText"
-                        && self.property_mask & CLIPBOARD_WRITER != 0)
-                        .then_some(Lower::Metadata)
-                })
-                .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
+                .or_else(|| metadata(clipboard_writer && key == "command.copyText"))
+                .or_else(|| metadata(apple && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")))
                 .or_else(|| metadata(host == AdmissionHost::Gtk && key.strip_prefix("command.").and_then(text_method).is_some()))
                 .or_else(|| (SELECT & CARRIED != 0).then(|| support::screen(host, key, self.property_mask)).flatten())
                 .or_else(|| metadata(uikit && matches!(key, "handlers.event.scrolldragstart" | "handlers.event.selectionchange")))
@@ -552,13 +579,14 @@ impl Links {
                 .or_else(|| {
                     (selected & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
-                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText" | "command.setRangeText"))
-                            || (android_opener(host) && key == "command.openURL")
+                            || (apple && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.selectText" | "command.setRangeText" | "command.setSelectionRange"))
+                            || (url_opener(host, apple, preview) && key == "command.openURL")
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)
                 })
                 .or_else(|| metadata(selected & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY))
-                .or_else(|| metadata(self.decoder.reads_timer_delays() && selected & TIMERS != 0 && key == "table.timer_delays"))
+                .or_else(|| metadata(self.decoder.tables.timer_delays && selected & TIMERS != 0 && key == "table.timer_delays"))
+                .or_else(|| metadata(key == "table.refusals" && self.decoder.tables.refusals))
                 .or_else(|| metadata(key == "table.mutation_failures" && self.data.is_some_and(|d| d.failures)))
                 .or_else(|| metadata(self.admits_pages::<SELECT>() && catalog::PAGE_TABLES.contains(&key)))
                 .or_else(|| terminal.then(|| terminal::lookup(key)).flatten())

@@ -42,6 +42,86 @@ mod native_call_tests {
     use exact_engine_api::SafeAreaInsets;
     use std::path::PathBuf;
 
+    #[test]
+    fn android_account_refreshes_after_sign_in_and_sign_out() {
+        use exact_plan::Value;
+        let source =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/account/app.contract");
+        let plan = contract::compile_path(&source).unwrap();
+        let mut session = Session::boot(
+            &plan.encode(),
+            71,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap();
+        let mut mirror = Mirror::default();
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        let mut tick = 0;
+        for (press, operation, subject) in [
+            ("", "", ""),
+            ("login", "exactSignIn", "reader"),
+            ("logout", "exactSignOut", ""),
+        ] {
+            let mut answer = |session: &mut Session, operation: &str, subject: &str| {
+                let (ticket, activation) = super::wire::local_call(
+                    &session.take_local_calls(),
+                    "exact/account",
+                    operation,
+                    Value::list(vec![]),
+                );
+                assert_eq!(activation != 0, operation != "exactAccount");
+                let row = plan
+                    .sources
+                    .iter()
+                    .find(|r| plan.str(r.name) == operation)
+                    .unwrap();
+                let value = Value::record(
+                    plan.type_(row.ty)
+                        .fields
+                        .iter()
+                        .map(|field| match plan.str(plan.field(field).name) {
+                            "state" => Value::str(if subject.is_empty() {
+                                "signed-out"
+                            } else {
+                                "signed-in"
+                            }),
+                            "subject" => Value::str(subject),
+                            "ok" => Value::Bool(true),
+                            "code" => Value::str("ok"),
+                            _ => panic!(),
+                        })
+                        .collect(),
+                );
+                tick += 10;
+                assert!(session.complete_local_call(ticket, Some(value.to_bytes()), tick));
+                assert!(!session.complete_local_call(ticket, None, tick));
+            };
+            if !press.is_empty() {
+                let node = mirror.by_test_id(press).unwrap();
+                assert!(session.press(
+                    mirror.revision,
+                    node,
+                    mirror.nodes[&node].generation,
+                    if press == "login" { 12 } else { 32 }
+                ));
+                answer(&mut session, operation, "");
+            }
+            answer(&mut session, "exactAccount", subject);
+            mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+            let state = mirror.by_test_id("state").unwrap();
+            assert_eq!(
+                mirror.nodes[&state].text,
+                if subject.is_empty() {
+                    "signed-out"
+                } else {
+                    "signed-in"
+                }
+            );
+        }
+    }
+
     #[cfg(feature = "app-modules")]
     #[test]
     fn local_stream_preserves_one_lease_until_resource_stop_and_rejects_stale_samples() {
@@ -940,7 +1020,7 @@ component NotFound:
     }
 
     /// Compiles `ExactNativeViewHost.kt`, `Scene.kt`, `CanvasAccessibility.kt`, and
-    /// `tests/jvm/NativeViewHost*.kt` against `android.jar` and runs all 10 Kotlin JVM suites
+    /// `tests/jvm/NativeViewHost*.kt` against `android.jar` and runs the Kotlin JVM suites
     /// with wire ordinals derived directly from `exact_scene::NativeEvent`.
     #[test]
     #[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
@@ -999,6 +1079,10 @@ internal fun GestureController.TransformState?.heightOr(layoutHeight: Float): Fl
     return if (sampled.isFinite() && sampled >= 0f) sampled else layoutHeight
 }
 class ExactCanvasView(context: android.content.Context) : android.view.View(context) {
+    override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.isFocusable = true
+    }
     class ScrollAxisLock(val nodeId: Int, val axis: Int)
     class ScrollStepResult(val nextX: Float, val nextY: Float)
     var renderRootOverride: Int = 0
@@ -1210,7 +1294,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             run.status.success()
                 && stdout
                     .lines()
-                    .any(|line| line == "NativeViewHostTest: all 10 suites passed"),
+                    .any(|line| line == "NativeViewHostTest: all suites passed"),
             "NativeViewHostTest did not finish all suites:\nstdout: {stdout}\nstderr: {}",
             tools::diagnostic(&run.stderr)
         );

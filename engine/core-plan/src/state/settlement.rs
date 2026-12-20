@@ -1,8 +1,5 @@
 //! Prepare the graph, work and mounted scene in the same core turn.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use exact_core_data::cell;
 use exact_core_eval::ResourcePart;
 
@@ -249,8 +246,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let mut did_reset = false;
             if let Some(slot) = self.plan.router {
                 if let Some((_, value)) = writes.iter().rev().find(|(id, _)| *id == slot) {
-                    let (routes, link) = admit_router(state, &self.plan, value)
-                        .map_err(|e| refuse(e, CoreFault::InvalidPlan))?;
+                    let (routes, link) = state
+                        .routing()
+                        .filter(|(routes, link)| link.admits(&self.plan, routes, value))
+                        .ok_or_else(|| {
+                            refuse(ActionError::RouterRefused, CoreFault::InvalidPlan)
+                        })?;
                     did_reset = action_did_reset
                         && (link.operations.reset)(
                             routes,
@@ -264,35 +265,33 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     next_size = font.stage(turn, &mut commands, &mut journal)?;
                 }
             }
-            if let Some((link, routes)) = state.router.zip(state.routes.as_ref()) {
+            if let Some((routes, link)) = state.routing() {
                 (link.operations.windows)(routes, &mut commands)
                     .map_err(|e| refuse(e, CoreFault::InvalidPlan))?;
             }
             let clock = state.graph.clock_source();
             let clock_changed = state.now_ms != state.settled_ms;
-            let mut affected = state.graph.clock_readers(clock_changed);
-            let mut candidate = Candidate::default();
+            let mut staging = data::Staging {
+                plan: &self.plan,
+                state,
+                candidate: Candidate::default(),
+                affected: state.graph.clock_readers(clock_changed),
+                questions: BTreeMap::new(),
+            };
             #[cfg(feature = "app-modules")]
             if let Some((resource, value)) = sample {
-                data::stage_reply(
-                    &self.plan,
-                    state,
-                    turn,
-                    &mut candidate,
-                    &mut affected,
-                    resource,
-                    Ok(value),
-                )?;
+                staging.reply(turn, resource, Ok(value))?;
             }
-            let mut questions = BTreeMap::new();
             if did_reset && !self.plan.route_guards.is_empty() {
                 settled_view.clear();
             }
             if let (true, Some(mutations)) = (DATA, &mutation_changes) {
-                data::stage_mutations(state, turn, &mut candidate, &mut affected, mutations)?;
+                staging.mutations(turn, mutations)?;
             }
             if let (true, Some(data)) = (DATA, &state.data) {
-                affected.extend(demands.keys().map(|&resource| data.binding(resource)));
+                staging
+                    .affected
+                    .extend(demands.keys().map(|&resource| data.binding(resource)));
                 let owed = data
                     .pending_failures()
                     .iter()
@@ -313,8 +312,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             .pagination(exact_plan::ResourcesId(resource as u32))
                             .is_some()
                     {
-                        let mut scope = Image::<DATA>::new(state, &candidate.changes);
-                        scope.questions = Some(&questions);
+                        let mut scope = Image::<DATA>::new(state, &staging.candidate.changes);
+                        scope.questions = Some(&staging.questions);
                         let run = state.run.ok_or(CoreFault::InvalidPlan)?;
                         let question = data
                             .page_answer(resource, &self.plan, run, &mut scope, answer)
@@ -324,36 +323,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                     CoreFault::InvalidPlan,
                                 )
                             })?;
-                        data::stage_question::<SELECT>(
-                            &self.plan,
-                            state,
-                            turn,
-                            &mut candidate,
-                            &mut affected,
-                            resource,
-                            &question,
-                        )?;
-                        questions.insert(resource, question);
+                        staging.question::<SELECT>(turn, resource, question)?;
                     } else {
                         // Only the live reply can own the list retained by the decoder.
-                        let stage = if is_live {
-                            delivered::staged::<SELECT>()
+                        if is_live && SELECT & delivered::DELIVERED != 0 {
+                            delivered::stage_reply(&mut staging, turn, resource, answer)?;
                         } else {
-                            data::stage_reply
-                        };
-                        stage(
-                            &self.plan,
-                            state,
-                            turn,
-                            &mut candidate,
-                            &mut affected,
-                            resource,
-                            answer,
-                        )?;
+                            staging.reply(turn, resource, answer)?;
+                        }
                     }
                 }
-            }
-            if let (true, Some(data)) = (DATA, &state.data) {
                 let owed = data
                     .pending_failures()
                     .iter()
@@ -365,33 +344,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     });
                 for (family, id, answer) in owed.chain(member_reply) {
                     let question =
-                        data.member_answer(family, id, answer, questions.remove(&family));
-                    data::stage_question::<SELECT>(
-                        &self.plan,
-                        state,
-                        turn,
-                        &mut candidate,
-                        &mut affected,
-                        family,
-                        &question,
-                    )?;
-                    questions.insert(family, question);
+                        data.member_answer(family, id, answer, staging.questions.remove(&family));
+                    staging.question::<SELECT>(turn, family, question)?;
                 }
             }
-            let stage = |candidate: &mut Candidate<Value>,
-                         turn: &mut Turn<'_>,
-                         affected: &mut BTreeSet<usize>,
-                         slot: usize,
-                         value: Value| {
-                candidate.stage(
-                    &state.graph,
-                    turn,
-                    slot,
-                    value,
-                    affected,
-                    exact_core_eval::equivalent,
-                )
-            };
             // An optimistic value changes readers without settling the outstanding load.
             for (index, value) in overlays {
                 let row = self
@@ -402,9 +358,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 if !value.conforms(&self.plan, row.ty) {
                     return Err(CoreFault::TypeMismatch);
                 }
-                let slot = cell(&self.plan, index, ResourcePart::Value);
-                let next = state.resource_write(index, value);
-                stage(&mut candidate, turn, &mut affected, slot, next)?;
+                staging.value(turn, index, value)?;
             }
             // Stable sorting keeps the final write first within each slot.
             writes.reverse();
@@ -412,7 +366,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             writes.dedup_by_key(|(id, _)| *id);
             for (id, value) in writes {
                 if self.plan.slot(id).owner.is_none() {
-                    stage(&mut candidate, turn, &mut affected, id.0 as usize, value)?;
+                    staging.stage(turn, id.0 as usize, value)?;
                 } else {
                     context.stage(&mut locals, id.0, value, exact_core_eval::equivalent)?;
                 }
@@ -440,7 +394,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let hold = self.plan.route_hold_slot().map(|s| s.0 as usize);
             let mut deferred = Vec::new();
             loop {
-                while let Some(index) = affected.pop_first() {
+                while let Some(index) = staging.affected.pop_first() {
                     let binding = &state.graph.bindings[index];
                     if guarding
                         && (!matches!(binding.target, Destination::Derive(..))
@@ -453,9 +407,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         continue;
                     }
                     runs += 1;
-                    let mut scope = Image::<DATA>::new(state, &candidate.changes);
+                    let mut scope = Image::<DATA>::new(state, &staging.candidate.changes);
                     scope.reads = core::mem::take(&mut pool);
-                    scope.questions = Some(&questions);
+                    scope.questions = Some(&staging.questions);
                     if let (true, Destination::Resource(resource)) = (DATA, &binding.target) {
                         let resource = *resource;
                         let question = data::ask(
@@ -464,7 +418,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             resource,
                             &mut scope,
                             demands.get(&resource).copied().unwrap_or(Demand::Observe),
-                            questions.get(&resource),
+                            staging.questions.get(&resource),
                         )
                         .map_err(|e| {
                             refuse(
@@ -473,18 +427,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             )
                         })?;
                         let reads = scope.reads;
-                        finish(&mut candidate, index, reads, &mut pool);
+                        finish(&mut staging.candidate, index, reads, &mut pool);
                         if let Some(question) = question {
-                            data::stage_question::<SELECT>(
-                                &self.plan,
-                                state,
-                                turn,
-                                &mut candidate,
-                                &mut affected,
-                                resource,
-                                &question,
-                            )?;
-                            questions.insert(resource, question);
+                            staging.question::<SELECT>(turn, resource, question)?;
                         }
                         continue;
                     }
@@ -520,9 +465,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             (Some(v), pc)
                         }
                     };
-                    journal.append(&mut scope.journal);
+                    journal.append(&mut scope.turn.journal);
                     let reads = scope.reads;
-                    finish(&mut candidate, index, reads, &mut pool);
+                    finish(&mut staging.candidate, index, reads, &mut pool);
                     match binding.target {
                         Destination::Resource(_) => unreachable!("settled resource question"),
                         Destination::Property(node, field, _) => {
@@ -562,7 +507,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             let v = value.ok_or(CoreFault::TypeMismatch)?;
                             check_derive(&self.plan, ty, id, &v, pc)
                                 .map_err(|cause| refuse(cause, CoreFault::TypeMismatch))?;
-                            stage(&mut candidate, turn, &mut affected, slot.0 as usize, v)?;
+                            staging.stage(turn, slot.0 as usize, v)?;
                         }
                     }
                 }
@@ -570,24 +515,29 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     break;
                 }
                 guarding = false;
-                affected.extend(deferred.drain(..));
-                let link = state.router.ok_or(CoreFault::InvalidPlan)?;
+                staging.affected.extend(deferred.drain(..));
+                let (_, link) = state.routing().ok_or(CoreFault::InvalidPlan)?;
                 let writes = (link.operations.guards)(
                     &self.plan,
                     state,
-                    &candidate.changes,
+                    &staging.candidate.changes,
                     &settled_view,
                     false,
                 )
                 .ok_or_else(|| refuse(ActionError::RouterRefused, CoreFault::InvalidPlan))?;
                 for (index, value) in writes.slots.into_iter().flatten() {
-                    stage(&mut candidate, turn, &mut affected, index, value)?;
+                    staging.stage(turn, index, value)?;
                 }
                 if writes.reset {
                     did_reset = true;
                     settled_view.clear();
                 }
             }
+            let data::Staging {
+                candidate,
+                questions,
+                ..
+            } = staging;
             if did_reset && !self.plan.route_guards.is_empty() {
                 commands.retain(|(cmd, _)| cmd != "openWindow");
             }
@@ -735,7 +685,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                 Some(RegionChange::WithWindows(Box::new((region_reads, change))));
                         }
                     }
-                    journal.append(&mut image.journal);
+                    journal.append(&mut image.turn.journal);
                 }
             }
             if let Some(columns) = state.columns::<SELECT>() {
@@ -815,7 +765,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     return Err(CoreFault::InvalidPlan);
                 }
             }
-            if let Some(link) = state.router {
+            if let Some((_, link)) = state.routing() {
                 (link.operations.stage_columns)(
                     &self.plan,
                     state,
@@ -965,17 +915,4 @@ pub(super) fn region_refusal(plan: &Plan, e: Trap) -> ActionError {
         }
         e => ActionError::Trap(e),
     }
-}
-
-fn admit_router<'a>(
-    state: &'a State,
-    plan: &Plan,
-    value: &Value,
-) -> Result<(&'a exact_core_eval::routes::Routes, crate::RouteLinks), ActionError> {
-    state
-        .routes
-        .as_ref()
-        .zip(state.router)
-        .filter(|(routes, link)| link.admits(plan, routes, value))
-        .ok_or(ActionError::RouterRefused)
 }

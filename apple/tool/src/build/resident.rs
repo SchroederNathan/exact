@@ -94,7 +94,7 @@ impl Resident {
             fs::remove_dir_all(source.parent().unwrap()).map_err(|e| e.to_string())?;
         }
         copy(app, source.parent().unwrap())?;
-        prebuilt::stamp_with(session, || Ok(output), &source, app, stage, None, None)
+        prebuilt::stamp_with(session, || Ok(output), &source, app, stage, None)
     }
 }
 pub(super) fn copy(from: &Path, to: &Path) -> Result<()> {
@@ -269,10 +269,6 @@ fn inspect(
         .into_iter()
         .flatten()
     {
-        admission.push(message.into(), message.into());
-    }
-    if button_metrics::sized(plan) {
-        let message = button_metrics::UNSUPPORTED;
         admission.push(message.into(), message.into());
     }
     if swift_hooks::needs_gesture_bridge(plan) {

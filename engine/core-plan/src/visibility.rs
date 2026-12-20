@@ -1,4 +1,4 @@
-use crate::sites::{bindings, literal_string};
+use crate::sites::{node_bindings, BindingKey};
 use crate::support::{VISIBILITY_ID, VISIBILITY_KEY};
 use crate::vocab::{NodeType, PropId};
 use exact_plan::{BindingKind, BindingsRow, NodesRow, Plan};
@@ -13,7 +13,7 @@ pub fn declaration(b: &BindingsRow) -> bool {
 
 /// Scene projection of an admitted declaration. Admission checked the value and its owner.
 pub fn at(p: &Plan, id: exact_plan::NodesId) -> bool {
-    bindings(p, &p.node(id)).any(|b| declaration(&b))
+    node_bindings(p, &p.node(id)).any(|b| declaration(&b))
 }
 
 /// This checks the declaration. Callers check for children and admission
@@ -23,9 +23,9 @@ pub fn passive_hidden_text(p: &Plan, n: &NodesRow) -> bool {
         return false;
     }
     let (mut hidden, mut text) = (false, false);
-    for b in bindings(p, n) {
+    for b in node_bindings(p, n) {
         if declaration(&b) {
-            if hidden || literal_string(p, b.expr) != Some("hidden") {
+            if hidden || b.direct_text(p) != Some("hidden") {
                 return false;
             }
             hidden = true;

@@ -100,12 +100,15 @@ impl Locations {
     }
 }
 
+type Admissions = [std::cell::OnceCell<Result<Admitted<true, { u32::MAX }>, String>>; 2];
+
 /// An app compiled once: its plan and its development source map, from which
 /// [`CoreEngine::compiled`] builds each engine without recompiling.
 pub struct Compiled {
-    manifest: PathBuf,
+    clipboard_writer: Result<bool, String>,
     plan: exact_core_plan::PlanRef,
-    portable: [std::cell::OnceCell<Result<Admitted<true, { u32::MAX }>, String>>; 2],
+    portable: Admissions,
+    native: Admissions,
     dev: DevState,
 }
 
@@ -164,6 +167,11 @@ impl Compiled {
         &self.plan
     }
 
+    /// Whether portable admission failed before boot, without authored list simulation.
+    pub fn preview_refused(&self) -> bool {
+        self.portable[0].get().is_some_and(Result::is_err)
+    }
+
     /// An app compiled elsewhere: `plan` with the source `map` and its capture mode,
     /// named against the app's canonical `directory`.
     pub fn mapped<D: Into<PathBuf>>(
@@ -176,10 +184,12 @@ impl Compiled {
         let mut dev = DevState::new(Locations::read(map, &bytes)?, DEFAULT_VIEWPORT);
         dev.directory = directory.into();
         dev.declarations = declarations.into();
+        let manifest = map.compiled_app_root().join("app.json");
         Ok(Self {
-            manifest: map.compiled_app_root().join("app.json"),
+            clipboard_writer: exact_core_link::app_clipboard_writer(&plan, &manifest),
             plan: plan.into(),
             portable: Default::default(),
+            native: Default::default(),
             dev,
         })
     }
@@ -327,6 +337,12 @@ impl exact_scene::text::StyledPlatform for Monospace {
     }
 }
 
+enum Mode {
+    Preview,
+    Verification,
+    Authored,
+}
+
 impl CoreEngine {
     /// Compile `app` (`app.contract`) and open a development [`CoreEngine`] on it.
     pub fn from_app(app: &Path, session: u64) -> Result<Self, String> {
@@ -335,17 +351,22 @@ impl CoreEngine {
 
     /// Construct a development [`CoreEngine`] from a precompiled [`Compiled`] app.
     pub fn compiled(app: &Compiled, session: u64) -> Result<Self, String> {
-        Self::development(app, session, false, false)
+        Self::development(app, session, false, Mode::Preview)
     }
 
     /// Construct a development [`CoreEngine`] with account sources admitted and enabled.
     pub fn compiled_with_accounts(app: &Compiled, session: u64) -> Result<Self, String> {
-        Self::development(app, session, true, false)
+        Self::development(app, session, true, Mode::Preview)
+    }
+
+    /// Verify a native scene without enabling authored input simulation.
+    pub fn compiled_for_verification(app: &Compiled, session: u64) -> Result<Self, String> {
+        Self::development(app, session, false, Mode::Verification)
     }
 
     /// Authored tests can exercise actions without presenting the native scene.
     pub fn compiled_for_test(app: &Compiled, session: u64, accounts: bool) -> Result<Self, String> {
-        Self::development(app, session, accounts, true)
+        Self::development(app, session, accounts, Mode::Authored)
     }
 
     /// Run one clock input. A virtual seek gives the host a chance to answer
@@ -433,45 +454,45 @@ impl CoreEngine {
         app: &Compiled,
         session: u64,
         accounts: bool,
-        test: bool,
+        mode: Mode,
     ) -> Result<Self, String> {
-        use exact_core_plan::StyleColumn;
+        use exact_core_plan::{native_tables::NativeTables, StyleColumn};
         let plan = &app.plan;
+        let writer = app.clipboard_writer.clone()?;
+        let test = matches!(mode, Mode::Authored);
         let hostless = test && exact_core_plan::lists::uses_window(plan);
-        let links = |column| {
-            let mut links =
-                exact_core_link::development(plan, column, accounts).with_wakelock(true);
+        let index = usize::from(hostless);
+        let start = |column, native, cache: &Admissions| {
+            let mut links = exact_core_link::development(plan, column, accounts)
+                .with_clipboard_writer(writer)
+                .with_wakelock(true)
+                .with_orientationlock(!accounts);
+            links.native = Some(native);
             if let Some(regions) = &mut links.regions {
                 regions.hostless_lists = hostless;
             }
-            links.with_orientationlock(!accounts)
-        };
-        let start = |column, links| {
             let host = HostInputs {
                 viewport: DEFAULT_VIEWPORT,
                 platform: Box::new(Monospace),
                 column,
             };
-            if accounts || !matches!(column, StyleColumn::Web) {
+            if accounts {
                 return Self::selected(plan, session, host, links);
             }
             Self::product_with(app.plan.clone(), session, host, links, |plan, links| {
-                app.portable[usize::from(hostless)]
+                cache[index]
                     .get_or_init(|| Admitted::new(plan, links))
                     .clone()
             })
         };
-        let portable = start(StyleColumn::Web, links(StyleColumn::Web));
-        let mut engine = match (portable, test) {
-            (Err(_), true) => {
-                let writer = exact_core_link::app_clipboard_writer(plan, &app.manifest)?;
-                let ios = Links {
-                    native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
-                    ..links(StyleColumn::Ios)
-                };
-                start(StyleColumn::Ios, ios.with_clipboard_writer(writer))?
+        let portable = start(StyleColumn::Web, &NativeTables::PREVIEW, &app.portable);
+        // A failed boot after successful admission must remain visible to the verifier.
+        let refused = matches!(mode, Mode::Verification) && app.preview_refused();
+        let mut engine = match portable {
+            Err(_) if test || refused => {
+                start(StyleColumn::Ios, &NativeTables::UIKIT_TEST, &app.native)?
             }
-            (result, _) => result?,
+            result => result?,
         };
         let mut dev = app.dev.clone();
         dev.authored = test;
@@ -540,8 +561,7 @@ where
     }
 
     pub(super) fn dev_site(&mut self, node: Node) -> Option<Site> {
-        let session = self.session.as_ref()?;
-        let id = self.view.numbers.resolve(&session.reader(), node)?;
+        let (session, id) = self.mounted_node(node)?;
         let (_, site) = self.view.sites.site(session.core(), id)?;
         let declaration = site.declaration;
         if declaration == exact_core_plan::lists::VIEW {
@@ -794,10 +814,7 @@ where
         if let Some(error) = dev.and_then(|d| d.list_error.as_ref()) {
             return Err(error.clone());
         }
-        let mut numbers = view.numbers.clone();
-        let projection =
-            view.sites
-                .project::<EDITS>(&session.style_reader(), &view.entries, &mut numbers)?;
+        let (projection, _) = view.project::<EDITS>(&session.style_reader())?;
         #[cfg(debug_assertions)]
         if let Some(dev) = dev {
             dev.visits

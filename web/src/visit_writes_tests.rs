@@ -169,3 +169,30 @@ component App
     let compiled = contract::compile(&known).unwrap();
     assert_eq!(addresses(&Plan::new(&compiled)).unwrap().len(), 1);
 }
+
+#[test]
+fn action_props_carry_field_values_to_the_bound_parameter() {
+    let plan = contract::compile_at_tier(
+        r#"component App:
+  state draft = ""
+  action edit(value: string):
+    draft = value
+  action visit(prefix: string, value: string):
+    openURL(prefix + value)
+  view:
+    column:
+      input type="password" input=edit aria-label="Password"
+      Link(value=draft, follow=visit("https://a.example/"))
+      Link(value=draft, follow=visit("https://b.example/"))
+component Link(value: string, follow: action(string)):
+  action submit:
+    follow(value)
+  view:
+    button "Visit" press=submit
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    assert_eq!(plan.component_defs.len(), 1);
+    assert_eq!(addresses(&plan).unwrap().len(), 1);
+}

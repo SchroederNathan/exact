@@ -571,10 +571,10 @@ More: docs/recipes/list-rows.md (search, filter, the long-press menu)
 ## task: a timer, once or repeating (every, after)
 names: every, after, timer, interval, setInterval, setTimeout, debounce
 
-A root `task` has one schedule: `every(ms, action)` repeats, `after(ms, action)` fires once,
-`every(frame, action)` ticks once a display frame. `task t mount` runs from launch; `task t
-when cond` only while `cond` holds, and `key=x` restarts it when `x` changes. The interval is
-a literal number of milliseconds, and the action takes no parameters.
+`every(ms, action)` repeats, `after(ms, action)` fires once and `every(frame, action)`
+ticks each display frame. The action takes no parameters. Use literal milliseconds
+except for a gated or keyed `after`. `mount` starts at launch, `when cond` runs while
+`cond` holds and `key=x` restarts the task when `x` changes.
 
 ```contract
 component App
@@ -587,12 +587,13 @@ component App
     text `${seconds}s` testId="n"
 ```
 
-- A `derive` that reads `performanceNow()` is not read again as time passes: the tick's action
-  writes it to state. In a test `clock +N` fires the timers; never wait in real time.
-- Measure time, never count ticks: on a device, ticks missed while the app was suspended fire
-  once, not once each.
+- Store `performanceNow()` in state. A derive does not update as time passes.
+  Missed ticks fire once on resume. In tests, advance time with `clock +N`.
+- Each child use gets its own timer. An `if` or view `match` arm stops it
+  while hidden and keeps the child's state. In a `for` row, an optional
+  `match` arm, a tab panel or a route screen, keep the task in the root.
 
-More: docs/recipes/timers.md
+More: docs/recipes/timers.md, docs/recipes/timer-in-a-component.md
 
 ## mutation: send a write and observe its reply
 names: send, mutate, post, put, patch, request
@@ -657,7 +658,7 @@ component App
 More: docs/recipes/fetch-loading-error.md
 
 ## source: one HTTP request declared in Contract (a GET, a GraphQL query), with no data module
-names: declared, http, get, rest, endpoint, url, api, graphql, json, pointer
+names: declared, http, get, rest, endpoint, url, api, graphql, json, pointer, refusal
 
 `source name(param: type) -> T` (or inside an `api` block) at the top of `app.contract` declares
 an HTTP read or write directly in Contract: `url` (required; `{param}` puts the argument in,
@@ -684,9 +685,13 @@ component App
     text `${now.temperature_2m}°` testId="temp"
 ```
 
-- `failure(now)`: `offline`, `timeout` or `refused` as the network failed, `error` for a status
-  outside 200–299 or a GraphQL `errors` (its `extensions.code` is `reason`), `shape` for an answer
-  outside the shape. Custom transforms, token refresh, pagination, and offline queues use named
+- For a status outside 200–299, a nonempty top-level string `reason` supplies both
+  `code` and `reason`. Add `refusal "error"` to try `error` second. An `api` sets a default
+  that a source can override or clear with `refusal none`. Without a matching string,
+  `code` is `"error"` and `reason` is `""`.
+- `failure(now)` can also report `offline`, `timeout`, `refused`, a GraphQL error
+  (`extensions.code` supplies `reason`) or `shape` for an answer outside the shape.
+  Custom transforms, token refresh, pagination, and offline queues use named
   exports in `app.ts`, or Rust when TypeScript cannot express the work well.
 - A `send` may use one with `method "POST"` and `body json`; rename a field in a `derive`.
 
@@ -862,7 +867,7 @@ component Tag
       text label
 ```
 
-- Resources, mutations and tasks are the root's: a child takes their results as props.
+- Pass results of root tasks, mutations and resources to children as props.
 
 ## derive: a value computed from state
 names: computed, memo, useMemo, selector, getter
@@ -1344,7 +1349,7 @@ component App:
       text `${n}`
 ```
 
-For iOS and Android, call `haptic(kind)` in the action. It plays after the action commits.
+On iOS, Android and the web, call `haptic(kind)` to request feedback after the action commits.
 An action can also report an outcome with `"success"`, `"warning"` or `"error"`.
 Use `exact check web`, `exact check ios` or `exact check android` to check the app for its host.
 

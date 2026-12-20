@@ -28,17 +28,16 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import exact.android.images.ImageStore
 import java.nio.ByteBuffer
-import java.nio.charset.StandardCharsets
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-/**
- * Opt-in JNI bridge for native dialog actions and dismissals. Linked only into APKs with
- * `--has-dialogs == 1` (`--cfg exact_dialogs`) so dialog-free APKs carry zero dialog JNI symbols
- * in DEX (`P9`).
- */
+/** Only APKs with dialogs link these entry points. */
 internal object DialogNative {
+    @JvmStatic external fun resizeSheet(
+        handle: Long, node: Int, generation: Int, width: Float, height: Float,
+    ): Boolean
+
     @JvmStatic external fun activateDialogAction(
         handle: Long,
         revision: Long,
@@ -57,18 +56,9 @@ internal object DialogNative {
 }
 
 /**
- * Session-owned native Android modal `<dialog>` / `role="alertdialog"` presenter (`P9`, `P12`).
- *
- * Linked only into APKs whose plan declares `<dialog>`, `alertdialog`, `commandfor`, `popover`,
- * or imperative `showModal`/`close` (`--has-dialogs == 1`). Presents:
- * - `kind == 0` (alert) and `kind == 2` (action sheet): native Android [AlertDialog] using button
- *   slots when actions fit cleanly (`<= 2` regular + optional cancel), or a custom message +
- *   enabled-aware `ListView` body whenever actions exceed button slots so message text and every
- *   action render together. Prompt alerts containing an `<input>` attach a scoped [ExactFieldHost].
- * - `kind == 1` (custom `<dialog>` sheet) and `kind == 3` (popover): native Android [Dialog]
- *   hosting a dedicated [ExactCanvasView] (`renderRootOverride = dialog.node`) and scoped
- *   [ExactFieldHost] so editable inputs, scrolling, gestures, images, and accessibility work
- *   inside the modal window while the underlying page stays hidden behind the modal backdrop.
+ * Alerts and action sheets use [AlertDialog] with a list when the actions exceed its
+ * button slots. Sheets and popovers each have a [Dialog] with their own [ExactCanvasView]
+ * and [ExactFieldHost] so input and accessibility stay inside the modal window.
  */
 internal class ExactDialogHost(
     private val activity: ExactActivity,
@@ -114,7 +104,9 @@ internal class ExactDialogHost(
         val detents: String = "",
         val message: String,
         val actions: List<AlertActionSpec>,
-    )
+    ) {
+        fun syncSheet(state: SheetDetentState): Boolean = state.sync(detents, grabber, closedby != 0)
+    }
 
     private class PreservedRestore(
         val parentDialogId: Int,
@@ -1080,13 +1072,11 @@ internal class ExactDialogHost(
             context = activity,
             detentState = detentState,
             canDrag = {
-                val r = recordRef
-                r != null && presented[spec.node] === r && detentState != null &&
-                    (detentState.canDragDetents || (detentState.grabberVisible && r.spec.closedby == 2))
+                recordRef != null && presented[spec.node] === recordRef && detentState?.canDrag == true
             },
             canDismiss = {
                 val r = recordRef
-                r != null && presented[spec.node] === r && r.spec.closedby == 2 &&
+                r != null && presented[spec.node] === r && detentState?.canDismiss == true &&
                     r.predictiveBack?.phase != SheetPredictiveBackState.Phase.COMMITTING
             },
             isBlockedByPredictiveBack = { recordRef?.predictiveBack?.isActive == true },
@@ -1181,6 +1171,15 @@ internal class ExactDialogHost(
         backdrop.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             if (presented[record.spec.node] !== record) return@addOnLayoutChangeListener
             val (availW, availH) = resolveSheetAvailSize(backdrop, record.backdropInsetsApplied)
+            detentState?.reportSize(availW, availH, sheetCanvas.height) { width, height ->
+                owner.execute {
+                    val h = handleProvider()
+                    if (h == 0L) return@execute
+                    if (DialogNative.resizeSheet(h, spec.node, spec.generation, width / density, height / density)) {
+                        onDrainOwner()
+                    }
+                }
+            }
             if (shouldResyncSheetAfterLayout(availW, availH, record.lastAvailW, record.lastAvailH)) {
                 backdrop.post {
                     if (presented[record.spec.node] === record) {
@@ -1192,14 +1191,7 @@ internal class ExactDialogHost(
                 }
             }
         }
-        card.isClickable = true
-        card.content.addView(
-            sheetCanvas,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
+        card.mountCanvas(sheetCanvas, restoring = recreatedSameSheet)
         backdrop.addView(card)
         dialog.setContentView(
             backdrop,
@@ -1264,7 +1256,7 @@ internal class ExactDialogHost(
                 }
             }
             if (recreatedSameSheet && detentState != null) {
-                detentState.sync(spec.detents, spec.grabber)
+                spec.syncSheet(detentState)
                 detentState.selectIndex(preserved!!.ownSelectedDetentIndex)
             }
             presented[spec.node] = record
@@ -1316,13 +1308,10 @@ internal class ExactDialogHost(
             record.lastAvailW = availW
             record.lastAvailH = availH
             val detentState = record.detentState
-            val detentsChanged = if (spec.kind == 1 && detentState != null) {
-                detentState.sync(spec.detents, spec.grabber)
-            } else {
-                false
-            }
+            val detentsChanged = spec.kind == 1 && detentState != null && spec.syncSheet(detentState)
             if (detentsChanged) {
                 card.cancelDetentAnimation()
+                card.requestLayout()
             }
             val wPx = if (node.width > 0f) ceil(node.width * density).toInt().coerceIn(1, availW) else availW
             val hPx = if (spec.kind == 1 && detentState != null) {
@@ -1354,6 +1343,7 @@ internal class ExactDialogHost(
                     visible = detentState.grabberVisible,
                     pillArgb = grabberPillArgb(themeState.onSurfaceArgb(darkMode)),
                     canCycle = detentState.canCycle(node.height, availH, density),
+                    insetPx = detentState.handleInsetPx(node.height, availH, density),
                 )
             } else {
                 card.syncGrabber(visible = false, pillArgb = 0, canCycle = false)

@@ -172,7 +172,7 @@ fn seeded_ungranted_globals_and_lazy_trap_rewrite() {
         admit_and_rewrite_traps(in_fn, ModuleOrigin::NodeModules, Default::default()).unwrap();
     assert_eq!(rep.admitted_traps.len(), 1);
     assert!(rewritten.contains("{ window: 1 }"));
-    assert!(rewritten.contains("ExactForbiddenGlobalError(\"window\")"));
+    assert!(rewritten.contains("may not read `window`"));
 
     // Shorthand object property `{ window }` in node_modules rewrites to valid `window: <trap>`.
     let shorthand_fn = "export function snap() { return { window, ok: 1 }; }";
@@ -181,9 +181,12 @@ fn seeded_ungranted_globals_and_lazy_trap_rewrite() {
             .unwrap();
     assert_eq!(sh_rep.admitted_traps.len(), 1);
     assert!(sh_rep.admitted_traps[0].shorthand_key);
-    assert!(
-        sh_rewritten.contains("window: (()=>{throw new ExactForbiddenGlobalError(\"window\");})()"),
-        "expected valid shorthand rewrite, got: {sh_rewritten}"
+    // The trap throws the error a read of an absent global raises, with a message that
+    // names the global. `js/ibex` runs this text
+    // (`seeded_a_trapped_read_throws_an_error_that_names_the_global`).
+    assert_eq!(
+        sh_rewritten,
+        "export function snap() { return { window: (()=>{throw new ReferenceError(\"Native code may not read `window`\");})(), ok: 1 }; }"
     );
 
     // Assignment/update/destructuring LHS targets are refused rather than emitting invalid JS.
@@ -538,6 +541,40 @@ fn seeded_residual_dynamic_regex_terminator_escape_probe_and_constructor_bypasse
 }
 
 #[test]
+fn unpaired_surrogate_escapes_are_admitted_in_strings_alone() {
+    for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        let admit = |src: &str| admit_source(src, origin, GrantedCapabilities::default());
+        for literal in [
+            r#""\uD800""#,
+            r#""\uDFFF""#,
+            r#""\u{D800}""#,
+            r#""\uD800\u0041""#,
+            r"`\uDC00${c}\uD800`",
+        ] {
+            let src = format!("export function f(c) {{ return c >= {literal}; }}");
+            let report = admit(&src);
+            assert!(report.passed(), "{literal} {origin:?}: {report:?}");
+            let report = admit(&format!("{src} eval(\"1\");"));
+            assert!(
+                !report.passed_after_trap_rewrite(),
+                "{literal} hides eval from {origin:?}"
+            );
+        }
+        for malformed in [
+            r#"const s = "\u{110000}";"#,
+            r#"const s = "\uD800\uZZZZ";"#,
+            r"const a\uD800 = 1;",
+        ] {
+            let report = admit(malformed);
+            assert!(
+                !report.passed_after_trap_rewrite(),
+                "{malformed} {origin:?}: {report:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn seeded_computed_and_aliased_capability_access_refused_in_app_authored() {
     let cases = [
         ("Date.now", "export function t() { return Date.now(); }"),
@@ -656,7 +693,7 @@ fn digest_requires_a_direct_call_and_crypto_grant() {
             .unwrap();
     assert!(report.passed_after_trap_rewrite(), "{report:?}");
     assert!(
-        rewritten.contains("ExactForbiddenGlobalError(\"crypto.subtle.digest\")"),
+        rewritten.contains("may not read `crypto.subtle.digest`"),
         "{rewritten}"
     );
 }
@@ -700,6 +737,13 @@ fn seeded_numeric_indices() {
         "function f(a, flag) { return a[flag ? a.length - 1 : 0]; }",
         "function f(a, flag) { if (flag) for (var i = 1; i > 0; i--) a[i]; }",
         "function f(a) { let i = 0; { let i = 'word'; i = 'other'; } return a[i]; }",
+        "function f(a, i) { a[i++] = a[--i]; }",
+        "function f(a, i, n) { return a[i * 2] + a[i % n] + a[i / 2] + a[i ** 2]; }",
+        "function f(a, i, n) { return a[i << n] + a[i >> n] + a[i >>> n]; }",
+        "function f(a, b, i) { return a[b[0] & 255] + a[i | b[0]] + a[~b[0]]; }",
+        "function f(a, b, i) { return a[i - b.length] + a[-b.at(0)] + a[+b[0]]; }",
+        "function f(a, b) { return a[++b.next + 1] + a[b.next--]; }",
+        "function f(a, b, i) { for (var c = b.next++; c < 3; c++) a[c] = b[i ^ c]; }",
     ];
     let unknown = [
         "function f(a, i) { return a[i]; }",
@@ -719,11 +763,17 @@ fn seeded_numeric_indices() {
         "function f(a, flag) { if (flag) for (var i = 0; i < 3; i++) {} return a[i]; }",
         "function f(a, i) { var i = 0; return a[i]; }",
         "function f(a, i) { return a[i + 1]; }",
-        "function f(a, i) { return a[i++]; }",
         "function f(a) { let i = 0; ({ i } = a); return a[i]; }",
         "function f(a) { let i = 0; for (i in a) a[i]; }",
         "function f(a) { const i = 0; return a[i + '0']; }",
         "function f(a, i) { return a[i ? 0 : 'word']; }",
+        "function f(a, i) { return a[1 + i]; }",
+        "function f(a, i) { return a[!i]; }",
+        "function f(a, i) { return a[typeof i]; }",
+        "function f(a, i) { return a[i && 1]; }",
+        "function f(a, i) { return a[i == 1]; }",
+        "function f(a, i) { return a[(i, 'word')]; }",
+        "function f(a, i) { return a[i in a]; }",
         "function f(a, i) { return a[a[i] - 1]; }",
         "let i = 0; function f(a) { return a[i]; }",
         "function f(a) { let i = 0; return a[i];",
@@ -744,4 +794,238 @@ fn seeded_numeric_indices() {
             assert_eq!(out, src);
         }
     }
+}
+
+#[test]
+fn standalone_refuses_unreplaced_settings_with_the_manifest_fix() {
+    let source = "export function base() { return import.meta.env.API_BASE; }";
+    let finding = check_standalone(source, GrantedCapabilities::default()).unwrap_err();
+    assert_eq!(finding.symbol, "import.meta");
+    assert!(finding.reason.contains("app.json env"), "{finding:?}");
+}
+
+/// A package reads `navigator.userAgent` only after checking that `navigator` exists.
+/// No native realm defines it, so the guard is false and the read never runs; refusing
+/// it kept common packages out of native builds. Any other use stays refused.
+#[test]
+fn a_foreign_global_read_behind_its_own_typeof_guard_is_admitted() {
+    for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        for src in [
+            r#"const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";"#,
+            r#"const rn = typeof navigator === "object" && navigator.product === "ReactNative";"#,
+            r#"export function f() { return typeof navigator != 'undefined' && navigator.userAgent; }"#,
+            r#"const ua = typeof navigator < "u" ? navigator.userAgent : "none";"#,
+        ] {
+            let report = admit_source(src, origin, GrantedCapabilities::default());
+            assert!(report.passed(), "{origin:?} {src}: {:?}", report.findings);
+        }
+        for src in [
+            r#"const ua = navigator.userAgent;"#,
+            r#"const ua = typeof navigator === "undefined" && navigator.userAgent;"#,
+            r#"const ua = typeof navigator > "u" && navigator.userAgent;"#,
+            r#"const ua = typeof navigator !== "undefined" && navigator.userAgent.slice(0);"#,
+            r#"const ua = typeof navigator !== "undefined" && navigator.constructor;"#,
+            r#"const ua = typeof navigator !== "undefined" && window.userAgent;"#,
+            r#"if (typeof navigator !== "undefined") navigator.sendBeacon = 1;"#,
+        ] {
+            let report = admit_source(src, origin, GrantedCapabilities::default());
+            assert!(
+                !report.passed() || !report.admitted_traps.is_empty(),
+                "{origin:?} {src}"
+            );
+            assert!(
+                report
+                    .guarded_probes
+                    .iter()
+                    .all(|p| p.symbol.starts_with("typeof")),
+                "{src}"
+            );
+        }
+    }
+}
+
+/// Each refused program reads `navigator` when it runs where `navigator` is absent:
+/// the comparison is not the whole test, the guard tests for absence or another name,
+/// or the read is outside the guarded operand. Admission must report that read.
+#[test]
+fn seeded_typeof_guard_admits_no_read_that_runs() {
+    let admit = |expr: &str, origin| {
+        let src = format!("const flag = 1;\nconst r = {expr};");
+        admit_source(&src, origin, GrantedCapabilities::default())
+    };
+    for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        for expr in [
+            r#"flag || typeof navigator !== "undefined" ? navigator.x : 0"#,
+            r#"flag ?? typeof navigator !== "undefined" ? navigator.x : 0"#,
+            r#"flag | typeof navigator !== "undefined" && navigator.x"#,
+            r#"!typeof navigator !== "undefined" && navigator.x"#,
+            r#"typeof typeof navigator !== "undefined" && navigator.x"#,
+            r#"void typeof navigator !== "undefined" && navigator.x"#,
+            r#""" + typeof navigator !== "undefined" && navigator.x"#,
+            r#"flag === typeof navigator !== "undefined" && navigator.x"#,
+            r#"flag == typeof navigator != "undefined" ? navigator.x : 0"#,
+            r#"flag || typeof navigator < "u" ? navigator.x : 0"#,
+            r#"typeof navigator == "undefined" ? navigator.x : 0"#,
+            r#"typeof navigator !== "object" && navigator.x"#,
+            r#"typeof navigator != "function" ? navigator.x : 0"#,
+            r#""undefined" === typeof navigator ? navigator.x : 0"#,
+            r#""undefined" == typeof navigator && navigator.x"#,
+            r#"typeof navigator !== "undefined" || navigator.x"#,
+            r#"typeof navigator !== "undefined" ? 0 : navigator.x"#,
+            r#"typeof window !== "undefined" ? navigator.x : 0"#,
+            r#"(typeof navigator !== "undefined" ? navigator.x : 0, navigator.y)"#,
+            r#"typeof navigator !== "undefined" && navigator.x && navigator.y"#,
+        ] {
+            let report = admit(expr, origin);
+            let reads = report.findings.iter().filter(|f| f.symbol == "navigator");
+            assert_eq!(reads.count(), 1, "{origin:?} {expr}: {report:?}");
+        }
+        // The comparison is the whole test here, so these stay admitted.
+        for expr in [
+            r#"flag && typeof navigator !== "undefined" && navigator.x"#,
+            r#"flag && typeof navigator !== "undefined" ? navigator.x : 0"#,
+            r#"flag ? typeof navigator !== "undefined" ? navigator.x : 1 : 2"#,
+            r#"flag ? 0 : typeof navigator < "u" ? navigator.x : 1"#,
+            r#"[typeof navigator === "object" && navigator.x]"#,
+            r#"(0, typeof navigator != "undefined" && navigator.x)"#,
+            r#"() => typeof navigator !== "undefined" && navigator.x"#,
+            r#"() => { if (typeof navigator < "u" && navigator.x) return 1; }"#,
+        ] {
+            let report = admit(expr, origin);
+            assert!(report.passed(), "{origin:?} {expr}: {report:?}");
+        }
+    }
+    // In a package function the read that can run keeps its trap.
+    let src = r#"function ua(flag) { return flag || typeof navigator < "u" ? navigator.x : 0; }"#;
+    let (out, report) =
+        admit_and_rewrite_traps(src, ModuleOrigin::NodeModules, Default::default()).unwrap();
+    assert_eq!(report.admitted_traps.len(), 1);
+    assert!(out.contains("may not read `navigator`"));
+}
+
+/// The guard exempts one plain read of the name it tests. Everything else in the
+/// guarded operand is checked as before, including on a local of the same name,
+/// and a name the native runtime defines gets no exemption.
+#[test]
+fn seeded_typeof_guard_exempts_only_a_plain_read_of_its_own_name() {
+    // The finding admission must report, then the expression.
+    let cases = r#"
+        document      typeof navigator < "u" ? navigator.x + document.title : 0
+        window        typeof navigator < "u" && navigator.x === window.name
+        Math.random   typeof navigator < "u" && navigator.x && Math.random()
+        .require      typeof navigator !== "undefined" && navigator.require
+        .require      typeof navigator !== "undefined" && navigator?.require
+        ["require"]   typeof window === "object" ? window["require"] : 0
+        .require      (navigator) => typeof navigator < "u" && navigator.require
+        navigator     typeof navigator !== "undefined" && navigator.sendBeacon()
+        navigator     typeof navigator !== "undefined" ? navigator.x = 1 : 0
+        navigator     typeof navigator !== "undefined" && navigator.x++
+        navigator     typeof navigator !== "undefined" && delete navigator.x
+        navigator     typeof navigator !== "undefined" && navigator[key]
+        Math.random   typeof Math !== "undefined" ? Math.random : 0
+        Date.now      typeof Date !== "undefined" && Date.now
+        globalThis.x  typeof globalThis === "object" && globalThis.x
+    "#;
+    for case in cases.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (symbol, expr) = case.split_once(' ').unwrap();
+        let src = format!("const r = {};", expr.trim());
+        for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+            let report = admit_source(&src, origin, GrantedCapabilities::default());
+            let found = report.findings.iter().any(|f| f.symbol == symbol);
+            assert!(found, "{origin:?} {src}: {report:?}");
+        }
+    }
+}
+
+/// Only `typeof` of a bare name evaluates nothing. `typeof navigator.userAgent` evaluates
+/// `navigator` and throws where it is absent, so admission must report that read: as a
+/// refusal in app code, and as a trap anywhere in a package, which may hold the probe
+/// behind a guard admission does not recognize. Every other read is checked as before.
+#[test]
+fn seeded_typeof_of_a_member_reads_the_absent_global() {
+    // The read admission must report, then the expression.
+    let probes = r#"
+        navigator       typeof navigator.userAgent
+        navigator       typeof navigator.userAgent === "string"
+        process         typeof process.env
+        setInterval     typeof setInterval.name
+        setTimeout      typeof setTimeout.name
+        XMLHttpRequest  typeof XMLHttpRequest.DONE
+        navigator       typeof navigator !== "undefined" && typeof typeof navigator.userAgent
+        navigator       typeof navigator !== "undefined" || typeof navigator.userAgent
+        navigator       typeof navigator === "undefined" && typeof navigator.userAgent
+        navigator       typeof window !== "undefined" && typeof navigator.userAgent
+        navigator       flag || typeof navigator !== "undefined" ? typeof navigator.userAgent : 0
+    "#;
+    // Not the probe `typeof X.p`: refused at the top level of a package too.
+    let reads = r#"
+        navigator       navigator.userAgent
+        navigator       typeof navigator?.userAgent
+        navigator       typeof navigator["userAgent"]
+        navigator       typeof navigator.userAgent.length
+        navigator       typeof navigator()
+        navigator       typeof (navigator.userAgent)
+        navigator       typeof navigator !== "undefined" && typeof navigator.userAgent.length
+    "#;
+    // The name is bare, behind its own guard, defined in every native realm, or a local.
+    let admitted = r#"
+        typeof navigator
+        typeof navigator === "undefined"
+        typeof navigator !== "undefined" && typeof navigator.userAgent === "string"
+        typeof navigator !== "undefined" ? typeof navigator.userAgent : "absent"
+        typeof process === "object" && typeof process.nextTick === "function"
+        typeof window < "u" && typeof window.document < "u"
+        typeof globalThis.navigator
+        typeof Math.random
+        typeof Date.now
+        typeof crypto.randomUUID
+        ((navigator) => typeof navigator.userAgent)({})
+    "#;
+    let cases = |text: &'static str| text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let admit = |expr: &str, origin| {
+        let src = format!("const flag = 1;\nconst r = {};", expr.trim());
+        admit_source(&src, origin, GrantedCapabilities::default())
+    };
+    let count =
+        |found: &[Finding], symbol: &str| found.iter().filter(|f| f.symbol == symbol).count();
+    for case in cases(probes) {
+        let (symbol, expr) = case.split_once(' ').unwrap();
+        let app = admit(expr, ModuleOrigin::AppAuthored);
+        assert_eq!(count(&app.findings, symbol), 1, "{expr}: {app:?}");
+        let package = admit(expr, ModuleOrigin::NodeModules);
+        assert!(package.findings.is_empty(), "{expr}: {package:?}");
+        assert_eq!(
+            count(&package.admitted_traps, symbol),
+            1,
+            "{expr}: {package:?}"
+        );
+    }
+    for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        for case in cases(reads) {
+            let (symbol, expr) = case.split_once(' ').unwrap();
+            let report = admit(expr, origin);
+            assert_eq!(
+                count(&report.findings, symbol),
+                1,
+                "{origin:?} {expr}: {report:?}"
+            );
+        }
+        for expr in cases(admitted) {
+            let report = admit(expr, origin);
+            assert!(report.passed(), "{origin:?} {expr}: {report:?}");
+        }
+    }
+    // A package that probes inside an `if` block builds, with the probe's read trapped.
+    let block = r#"let kind = "absent";
+if (typeof navigator !== "undefined") { kind = typeof navigator.userAgent; }"#;
+    let (out, _) =
+        admit_and_rewrite_traps(block, ModuleOrigin::NodeModules, Default::default()).unwrap();
+    assert_eq!(
+        out,
+        block.replace(
+            "typeof navigator.userAgent",
+            "typeof (()=>{throw new ReferenceError(\"Native code may not read `navigator`\");})().userAgent"
+        )
+    );
+    admit_and_rewrite_traps(block, ModuleOrigin::AppAuthored, Default::default()).unwrap_err();
 }

@@ -312,6 +312,34 @@ component Choice(id: string, choose: action):
 }
 
 #[test]
+#[cfg(not(exact_core_no_std))]
+fn a_bound_chord_only_action_skips_the_keyboard_record() {
+    let source = r#"component App:
+  state last = ""
+  action hear(prefix: string, k: string):
+    last = prefix + k
+  view:
+    column:
+      Pad(id="one", listen=hear("first "))
+      Pad(id="two", listen=hear("second "))
+      text last
+component Pad(id: string, listen: action(string)):
+  view:
+    button "Key" keydown=listen testId=id
+"#;
+    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    assert_eq!(plan.component_uses.len(), 2);
+    let mut live = boot_components(&plan);
+    let target = live.target("two").unwrap();
+    live.dispatch_terminal_key(target, "Control+c", || panic!("unused keyboard record"))
+        .unwrap();
+    assert_eq!(
+        live.slot_by_name("last"),
+        Some(&Value::str("second Control+c"))
+    );
+}
+
+#[test]
 fn an_unnamed_list_keeps_static_names_in_document_order() {
     let names = |s: &Session| {
         let mut names = Vec::new();
@@ -501,4 +529,67 @@ component Choice(id: string, choose: action()):
     live.dispatch(live.target("one").unwrap(), EventKind::Press, None)
         .unwrap();
     assert_eq!(live.slot_by_name("chosen"), Some(&Value::Number(73.)));
+}
+
+#[test]
+#[cfg(not(exact_core_no_std))]
+fn nested_action_props_preserve_each_writers_frame_and_source() {
+    let source = r#"component App:
+  state chosen = ""
+  action pick(id: string, value: number):
+    chosen = `${id}:${value}`
+  view:
+    column:
+      Panel(id="a", select=pick("one"))
+      Panel(id="b", select=pick("two"))
+      text chosen
+component Panel(id: string, select: action(number)):
+  state count = 0
+  action add(n: number):
+    count = n
+    select(n)
+  view:
+    column:
+      text count.toString() testId=`${id}-count`
+      Key(id=id, hit=add)
+component Key(id: string, hit: action(number)):
+  state taps = 0
+  state seen = ""
+  action tap:
+    let next = taps + 1
+    taps = next
+    hit(next)
+    seen = id
+  view:
+    button "Tap" press=tap testId=id
+"#;
+    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    assert_eq!(plan.component_defs.len(), 2);
+    let mut live = boot_components(&plan);
+    for expected in ["two:1", "two:2"] {
+        live.dispatch(live.target("b").unwrap(), EventKind::Press, None)
+            .unwrap();
+        assert_eq!(live.slot_by_name("chosen"), Some(&Value::str(expected)));
+    }
+    let text = |id| {
+        live.reader()
+            .get(live.target(id).unwrap())
+            .unwrap()
+            .text
+            .clone()
+    };
+    assert_eq!(text("a-count"), "0");
+    assert_eq!(text("b-count"), "2");
+    for (i, action) in plan.actions.iter().enumerate() {
+        for op in exact_plan::bytecode::instructions_of(plan.code_at(action.body)).flatten() {
+            if op.op == Opcode::StoreSlot {
+                assert_eq!(
+                    live.last_write_pc(SlotsId(op.args[0] as u32)),
+                    Some(((i as u64) << 32) | op.pc as u64),
+                    "write in {}",
+                    plan.str(action.name)
+                );
+            }
+        }
+    }
 }

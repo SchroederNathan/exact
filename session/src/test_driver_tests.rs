@@ -144,7 +144,8 @@ fn verification_replay_opens_the_origin_notes_collection() {
         .contains("differs from the mounted publication"));
     client.call(Op::Close).unwrap();
     handle.join();
-    assert!(app.join(".exact/data").is_dir());
+    assert!(replay.join("data").is_dir());
+    assert!(!app.join(".exact/data").exists());
 }
 
 #[test]
@@ -1216,7 +1217,7 @@ test "second"
             .bytes)
     }
     let build = crate::cli::AppBuilder {
-        typescript: build,
+        typescript: |input| build(input.app, input.declarations, input.sources),
         rust: |_, _| Ok(None),
     };
     let suite = crate::startup::SuitePlan::new(true, Some(build));

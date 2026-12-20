@@ -105,6 +105,139 @@ fn hello_passes_with_its_receipt() {
     assert_eq!(listed(&hello.0), before);
 }
 
+fn ios_app(name: &str) -> Copy {
+    let app = Copy::of("tests/apps/unnamed", name);
+    std::fs::write(
+        app.0.join("app.json"),
+        r#"{"app":{"id":"org.example.press","name":"Press"},"host":{"ios":{}}}"#,
+    )
+    .unwrap();
+    app
+}
+
+#[test]
+fn verification_walks_selection_styles_without_changing_the_portable_preview() {
+    let app = Copy::of("tests/apps/unnamed", "selection");
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"component App:
+  state picking = false
+  action flip:
+    picking = !picking
+  view:
+    column(padding=16, user-select="none"):
+      text("Copy me", user-select=(picking ? "text" : "none"))
+      button("Flip", press=flip)
+      column(user-select="all"):
+        text("Block")
+"#,
+    )
+    .unwrap();
+    let verified = run(&app.0, &["verify"]);
+    assert_eq!(verified["exit_code"], 0, "{verified}");
+    let runtime = fact(&verified, "no-runtime-error");
+    assert_eq!(runtime["evidence"]["walk"]["states"], 2);
+    let preview = run_any(&app.0, &["open", "/"]);
+    assert!(preview.to_string().contains("value.style.user_select"), "{preview}");
+}
+
+#[test]
+fn verification_reaches_the_diary_without_changing_preview_admission() {
+    let app = ios_app("native-press");
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"component Diary:
+  state opened = false
+  action visit:
+    opened = true
+  view:
+    column:
+      if opened:
+        text "Diary" testId="page"
+      else:
+        button "Open diary" press=visit testId="open" -exact-press-haptic="selection"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "open the diary":
+  tap "open"
+  expect text "page" == "Diary"
+"#,
+    )
+    .unwrap();
+    let envelope = run(&app.0, &["verify"]);
+    assert_eq!(envelope["verdict"], "pass", "{envelope:#}");
+    assert_eq!(envelope["result"]["properties"][0]["verdict"], "held");
+    let runtime = fact(&envelope, "no-runtime-error");
+    assert_eq!(runtime["verdict"], "held");
+    assert_eq!(runtime["evidence"]["walk"]["states"], 2);
+    let preview = run_any(&app.0, &["open", "/"]);
+    assert!(
+        preview["findings"][0]["message"].as_str().unwrap().contains("value.style.press_haptic"),
+        "{preview}"
+    );
+}
+
+#[test]
+fn a_uikit_counterexample_replays_without_offering_portable_preview_commands() {
+    let app = ios_app("native-replay");
+    let source = include_str!("apps/unnamed/app.contract")
+        .replace("button press", r#"button -exact-press-haptic="selection" press"#);
+    std::fs::write(app.0.join("app.contract"), source).unwrap();
+    let envelope = run(&app.0, &["verify"]);
+    let controls = fact(&envelope, "controls");
+    assert_eq!(controls["verdict"], "false", "{controls}");
+    assert_eq!(controls["counterexample"]["inputs"], serde_json::json!(["open /", "press clear"]));
+    let next = envelope["next"].as_array().unwrap();
+    assert_eq!(next.len(), 1, "{next:?}");
+    assert_eq!(next[0]["argv"], serde_json::json!(["exact", "explain", "verify.false"]));
+}
+
+#[test]
+fn verify_walks_past_clipboard_url_and_video_controls() {
+    let app = Copy::of("tests/apps/unnamed", "video-controls");
+    std::fs::write(
+        app.0.join("app.json"),
+        r#"{"app":{"id":"org.example.clip","name":"Clip"},"grants":["clipboard.write"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"component Clip:
+  state ready = true
+  action visit:
+    copyText("Clip")
+    openURL("https://example.org/clip")
+    ready = false
+  view:
+    column:
+      video src="https://example.org/clip.mp4" controls=ready width=240 height=120
+      if ready:
+        button "Visit" press=visit testId="visit"
+      else:
+        text "Done" testId="status"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "visit the clip":
+  tap "visit"
+  expect text "status" == "Done"
+"#,
+    )
+    .unwrap();
+    let receipt = run(&app.0, &["verify"]);
+    let walked = fact(&receipt, "no-runtime-error");
+    assert_eq!(walked["verdict"], "held", "{walked}");
+    assert_eq!(walked["evidence"]["walk"]["states"], 2, "{walked}");
+    assert_eq!(receipt["result"]["properties"][0]["verdict"], "held", "{receipt}");
+    let preview = run(&app.0, &["check", "--strict"]);
+    assert_eq!(preview["exit_code"], 0, "{preview}");
+}
+
 /// The routed fixture's press that pushes a URL the location table refuses is a refused turn:
 /// its receipt says no input panicked, and the session the walk ran in stands where it was.
 #[test]
@@ -667,7 +800,8 @@ fn termination_names_each_input_even_when_the_runtime_meter_trips() {
     let within_receipt = run(&within.0, &["verify", "--depth", "1"]);
     let over_receipt = run(&over.0, &["verify", "--depth", "1"]);
     let witness = fact(&over_receipt, "no-runtime-error")["detail"].as_str().unwrap();
-    assert!(witness.contains("IterationLimit"), "{witness}");
+    assert!(witness.contains("IterationLimit { pc: "), "{witness}");
+    assert!(witness.contains("65,536 list steps"), "{witness}");
     assert!(!fact(&within_receipt, "no-runtime-error")["detail"]
         .as_str()
         .unwrap()

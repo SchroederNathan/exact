@@ -326,6 +326,7 @@ fn plan_tables_require_a_decision_for_new_input_surfaces() {
         ("modules", "source extension package declared send live request sync substitute"),
         ("fetch_parts", "name value"),
         ("fetches", "source method url origin params headers body document pointer"),
+        ("refusals", "source field"),
         ("module_events", "extension package declared action raised hold budget"),
         ("tools", "name consequence additive idempotent closed description action returns fails available face"),
         ("source_params", "ty"),
@@ -345,6 +346,8 @@ fn plan_tables_require_a_decision_for_new_input_surfaces() {
         ("route_splits", "route width min_width min_pane max_pane"),
         ("route_windows", "route policy"),
         ("route_inspectors", "route"),
+        ("route_sheet_sizes", "route form"),
+        ("route_sheet_options", "route undimmed edge_attached scroll_expands width_follows"),
         ("query_params", "name"),
         // Hosts or authored state.
         ("header", "app_id router locale format snapshot_entry surface snapshot_refresh"),

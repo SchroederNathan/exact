@@ -1,5 +1,5 @@
 {
-  "version": 221,
+  "version": 222,
   "paint_styles": [
     "BackgroundColor",
     "BorderWidthTop",
@@ -1685,7 +1685,8 @@
       },
       "rows": "entries",
       "order_flags": {
-        "backGuarded": 31
+        "backGuarded": 31,
+        "presenterLive": 30
       },
       "native_fields": [
         [
@@ -2396,9 +2397,9 @@
           "u32",
           [
             0,
-            1
+            2
           ],
-          "LLP 1253.000 D5. Style the source of a Markdown text area."
+          "LLP 1253.000 D5. 0 for plain source, 1 for Markdown, 2 for Markdown with paragraph breaks on Return."
         ],
         [
           "selection_change",
@@ -2454,6 +2455,8 @@
           "dark",
           "u32"
         ],
+        ["scroll_margin_top", "f32"],
+        ["scroll_margin_bottom", "f32"],
         [
           "placeholder",
           "str"
@@ -2959,6 +2962,24 @@
           "LLP 1263.001 D1. The route (bit 0) and its named scroll (bit 1) use default backgrounds that can yield to an attached sidebar or inspector."
         ],
         [
+          "selected_detent",
+          "u32",
+          null,
+          "LLP 1212 D3. Requested stop in declaration order, one based. Zero leaves UIKit in control."
+        ],
+        [
+          "detent_request",
+          "u32",
+          null,
+          "LLP 1212 D3. Optional request number for repeating the same stop."
+        ],
+        [
+          "sheet_grabber",
+          "u32",
+          [0, 2],
+          "LLP 1212 D3. Sheet grabber visibility, 0 automatic, 1 visible, 2 hidden."
+        ],
+        [
           "title",
           "str"
         ]
@@ -3174,24 +3195,6 @@
         [
           "tint_dark",
           "u32"
-        ],
-        [
-          "button_style",
-          "u32",
-          [
-            0,
-            12
-          ],
-          "0 default, otherwise 1 + index in kernel BUTTON_STYLES"
-        ],
-        [
-          "control_size",
-          "u32",
-          [
-            0,
-            3
-          ],
-          "0 default, 1 small, 2 regular, 3 large"
         ]
       ],
       "raises": {
@@ -3310,7 +3313,7 @@
         ]
       ],
       "rules": {
-        "flags": "bit 0 selected, bit 1 disabled, bit 2 search role (UISearchTab); spec is NUL-delimited title\\0sfSymbol\\0badge"
+        "flags": "bit 0 selected, bit 1 disabled, bit 2 search role (UISearchTab), bit 3 untitled (aria-label supplies the name). The spec carries title, icon and badge in order, each prefixed by its UTF-8 byte count and a colon."
       }
     },
     {
@@ -4406,6 +4409,7 @@
     {
       "name": "BorderPattern",
       "rows": "border_patterns",
+      "accent_shift": 27,
       "presented": true,
       "key": [
         "node"
@@ -4422,7 +4426,7 @@
         ]
       ],
       "rules": {
-        "styles": "Low to high bytes carry the top, right, bottom and left kernel border style tags. Zero for a solid or absent side. Omit the row when all four are zero."
+        "styles": "Each byte starts with the pattern tag for one side in top, right, bottom, left order. Zero means solid or absent. Native layouts reserve bits 27 through 31 for the accent on the background and those four sides. Omit a zero word."
       }
     },
     {
@@ -4750,6 +4754,144 @@
       "raises": {
         "uikit": "View",
         "appkit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      }
+    },
+    {
+      "name": "ParagraphLinks",
+      "rows": "paragraph_links",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "links",
+          "str"
+        ]
+      ],
+      "rules": {
+        "links": "One line per visible HTTP or HTTPS link, with its UTF-16 start, length and destination separated by colons. Only the first two colons delimit fields."
+      }
+    },
+    {
+      "name": "ButtonFace",
+      "rows": "button_faces",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "style",
+          "u32",
+          [
+            0,
+            12
+          ],
+          "0 platform default (plain), otherwise 1 + index in kernel BUTTON_STYLES"
+        ],
+        [
+          "control_size",
+          "u32",
+          [
+            0,
+            4
+          ],
+          "0 platform default, 1 mini, 2 small, 3 medium/regular, 4 large (1 + index in kernel ControlSize)"
+        ],
+        [
+          "image_placement",
+          "u32",
+          [
+            0,
+            4
+          ],
+          "0 platform default (leading), 1 leading, 2 trailing, 3 top, 4 bottom"
+        ],
+        [
+          "flags",
+          "u32",
+          [
+            0,
+            127
+          ],
+          "authored presence bits: 0..3 top/right/bottom/left inset, 4 image_padding, 5 corner_radius, 6 tinted"
+        ],
+        [
+          "image_padding",
+          "f32"
+        ],
+        [
+          "inset_top",
+          "f32"
+        ],
+        [
+          "inset_right",
+          "f32"
+        ],
+        [
+          "inset_bottom",
+          "f32"
+        ],
+        [
+          "inset_left",
+          "f32"
+        ],
+        [
+          "corner_style",
+          "u32",
+          [
+            0,
+            6
+          ],
+          "0 omitted, 1 dynamic, 2 small, 3 medium, 4 large, 5 capsule, 6 fixed"
+        ],
+        [
+          "corner_radius",
+          "f32"
+        ],
+        [
+          "text_align",
+          "u32",
+          [
+            0,
+            5
+          ],
+          "0 omitted, 1 start, 2 end, 3 left, 4 right, 5 center"
+        ],
+        [
+          "line_break",
+          "u32",
+          [
+            0,
+            2
+          ],
+          "0 omitted, 1 nowrap (truncate tail), 2 wrap"
+        ],
+        [
+          "tint_light",
+          "u32"
+        ],
+        [
+          "tint_dark",
+          "u32"
+        ]
+      ],
+      "raises": {
+        "uikit": "Nothing",
+        "appkit": "Nothing",
         "painted": "Nothing",
         "android": "Nothing"
       }
@@ -5511,8 +5653,8 @@
   },
   "audio_version_bit": 65536,
   "hatches_version_bit": 131072,
-  "native_version": 275,
-  "admission_version": 276,
+  "native_version": 295,
+  "admission_version": 296,
   "field_traits": {
     "content": [
       [
@@ -6027,7 +6169,8 @@
     "color_scheme": "colour_scope",
     "placeholder_color": "fields",
     "field_sizing": "fields",
-    "control_size": "material",
+    "control_size": "buttons",
+    "control_corner_style": "buttons",
     "opacity": "effects",
     "pointer_events": "effects",
     "scrollbar_width": "indicators",
@@ -6169,8 +6312,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 277,
-  "admission_vector_version": 278,
+  "native_vector_version": 297,
+  "admission_vector_version": 298,
   "vector_kinds": [
     {
       "name": "Svg",

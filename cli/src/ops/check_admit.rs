@@ -161,10 +161,8 @@ pub(super) fn push_admission_missing(
     admission_sites: &Sites,
     guidance_for: impl Fn(&str) -> Option<String>,
     findings: &mut Vec<Diagnostic>,
-    error_count: &mut usize,
 ) {
     let sources: BTreeMap<&Path, &str> = ctx.map.compiled_sources().collect();
-    let first = findings.len();
     let mut module = admission_sites
         .get("modules.send")
         .filter(|_| ctx.host == "ios" && missing.contains_key("modules.send"))
@@ -180,21 +178,29 @@ pub(super) fn push_admission_missing(
             Some(ids) => mapped_ranges(ctx, &sources, ids),
             None => ranges_for_key(ctx, &sources, key),
         };
-        let hint = if key == "regions.container"
-            && !ranges.is_empty()
-            && !admission_sites.contains_key(key)
-        {
-            Some("Wrap the root `svg` in a `column`. The conditional selects whole drawings and needs a stable parent.".into())
-        } else {
-            guidance_for(key).or_else(|| binding_repair(key).map(String::from))
-        };
         let host = ctx.host;
         let plural = if count == 1 { "" } else { "s" };
-        let mut msg = format!("{host} host does not admit `{key}` ({count} occurrence{plural})");
-        if let Some(h) = &hint {
-            msg.push_str("; fix: ");
-            msg.push_str(h);
-        }
+        let uses = format_args!("{count} occurrence{plural}");
+        let (msg, hint) = if host == "ios" && key == "handlers.event.paste" {
+            let repair = r#"Use `input` or `change` to read the updated field value, including pasted text. For attachments from Files, use a separate image picker (`input type="file" accept="image/*" change=picked`)."#;
+            let message = format!("iOS does not support `paste=` handlers ({uses}). {repair}");
+            (message, Some(repair.into()))
+        } else {
+            let hint = if key == "regions.container"
+                && !ranges.is_empty()
+                && !admission_sites.contains_key(key)
+            {
+                Some("Wrap the root `svg` in a `column`. The conditional selects whole drawings and needs a stable parent.".into())
+            } else {
+                guidance_for(key).or_else(|| binding_repair(key).map(String::from))
+            };
+            let mut msg = format!("{host} host does not admit `{key}` ({uses})");
+            if let Some(h) = &hint {
+                msg.push_str("; fix: ");
+                msg.push_str(h);
+            }
+            (msg, hint)
+        };
         let finding = host_finding(msg, Some(key.clone()), hint, ranges);
         if let Some((ids, root)) = &mut module {
             if module_consequence(ctx.plan, key, admission_sites, ids) {
@@ -207,7 +213,6 @@ pub(super) fn push_admission_missing(
     if let Some((_, root)) = module {
         findings.push(root);
     }
-    *error_count += findings.len() - first;
 }
 
 pub(super) fn host_finding(
@@ -299,6 +304,13 @@ fn ranges_for_key(
     key: &str,
 ) -> Vec<Range> {
     let to_range = |(file, span)| span_to_range(ctx.cwd, sources, file, span);
+    if key == "host.macos.collection" {
+        let Some(mut range) = exact_apple_tool::build::collection_declaration_range(ctx.map) else {
+            return Vec::new();
+        };
+        range.file = rel_display(ctx.cwd, &range.file);
+        return vec![range];
+    }
     if key == "table.tools" {
         return ctx.map.tool_names().filter_map(to_range).collect();
     }
@@ -326,26 +338,28 @@ fn ranges_for_key(
     }
     if let Some(name) = key.strip_prefix("command.") {
         let command = |ins: Instruction, id| {
+            let called = ctx.plan.str(id);
             ins.op == Opcode::Command
-                && ctx.plan.str(id) == name
-                && (ctx.host != "android"
-                    || name != "scrollIntoView"
-                    || element_reveal(name, ins.args[1]))
+                && match name {
+                    "openURL.reply" => called == "openURL" && ins.args[1] == 2,
+                    "scrollIntoView" if ctx.host == "android" => {
+                        element_reveal(called, ins.args[1])
+                    }
+                    _ => called == name,
+                }
         };
-        let sites =
-            if name == "copyText" && ctx.host != "preview" && ctx.plan.module_named(name).is_none()
-            {
-                call_sites(
-                    ctx,
-                    exact_core_plan::native_action_entries(ctx.plan),
-                    |ins, id| {
-                        ins.op == Opcode::Command
-                            && exact_core_plan::clipboard_command(ctx.plan, ctx.plan.str(id))
-                    },
-                )
-            } else {
-                call_sites(ctx, all_actions(ctx.plan), command)
-            };
+        let sites = if name == "copyText" && ctx.plan.module_named(name).is_none() {
+            call_sites(
+                ctx,
+                exact_core_plan::native_action_entries(ctx.plan),
+                |ins, id| {
+                    ins.op == Opcode::Command
+                        && exact_core_plan::clipboard_command(ctx.plan, ctx.plan.str(id))
+                },
+            )
+        } else {
+            call_sites(ctx, all_actions(ctx.plan), command)
+        };
         return sites.into_iter().filter_map(to_range).collect();
     }
     let style = key

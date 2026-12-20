@@ -51,14 +51,6 @@ pub(super) fn prepare_style(
     design: Option<(&Path, &str)>,
     source_digest: Option<&str>,
 ) -> Result<Edit, Box<Diagnostic>> {
-    let Record::SetStyle {
-        test_id,
-        property,
-        value,
-    } = record
-    else {
-        unreachable!("this arm takes a typed style edit")
-    };
     let app = source.parent().expect("private app directory");
     let before = match held {
         Some(text) => text.to_owned(),
@@ -77,14 +69,13 @@ pub(super) fn prepare_style(
         }
     }
     let result = (|| {
-        let edit = exact_session::edit::locate_in_capture_with_design(
+        let edit = exact_session::edit::locate_record(
             app,
-            "iOS",
-            test_id,
-            property,
-            value,
+            record,
+            None,
             &[(source.to_owned(), before)],
             design,
+            Some("iOS"),
         )?;
         edit.entry_only()?;
         Ok(edit)
@@ -139,7 +130,7 @@ impl Ios {
         self.lease.with_file_name("source").join("app.contract")
     }
 
-    pub(super) fn relaunch(&mut self) -> Result<Answered, String> {
+    pub(super) fn captured_source(&self) -> Result<PathBuf, String> {
         let source = self.private_source();
         let app = source.parent().expect("private app directory");
         self.compiler_inputs.check(app)?;
@@ -148,6 +139,11 @@ impl Ios {
                 "captured app.json is missing; restore it or close and reopen the iOS host".into(),
             );
         }
+        Ok(source)
+    }
+
+    pub(super) fn relaunch(&mut self) -> Result<Answered, String> {
+        self.captured_source()?;
         match fs::symlink_metadata(&self.socket) {
             Ok(metadata) if metadata.is_dir() => {
                 return Err(format!(
@@ -429,12 +425,8 @@ impl Ios {
             let reached = candidate.reached()?;
             replay::compare(&before, &reached)?;
             let replayed = candidate.replay_drafts()?.fields;
-            if let Some(id) = drafts
-                .fields
-                .keys()
-                .chain(replayed.keys())
-                .find(|id| drafts.fields.get(id) != replayed.get(id))
-            {
+            let mut ids = drafts.fields.keys().chain(replayed.keys());
+            if let Some(id) = ids.find(|id| drafts.fields.get(id) != replayed.get(id)) {
                 return Err(Self::unrecorded_field(*id));
             }
             accept(candidate, answer, reached).map(|answer| (answer, pending))

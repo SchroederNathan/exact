@@ -1,5 +1,6 @@
 //! Pay-for-use HTML `<video>` / `<audio>` playback and gallery/route transition support.
 //! Emits zero bytes on plans with no `NodeType::Video` nodes (`P9`, `P12`).
+use crate::events::Template;
 use crate::{
     expr::{lower, Scope},
     plan::Plan,
@@ -72,7 +73,7 @@ pub(crate) fn row_field(plan: &Plan, node: &NodesRow, scope: &Scope) -> Result<S
                     props::media_url(&source)?;
                     crate::resource::quote(&crate::assets::url_for(plan, &source))
                 }
-                Err(_) => format!("$media({value})"),
+                Err(_) => plan.facts.live_rows.borrow_mut().media(&value),
             }
         } else {
             value
@@ -99,8 +100,7 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Result<String, String> {
     if !plan.facts.media.enabled() {
         return Ok(runtime);
     }
-    runtime = crate::active::events::replace_once(
-        &runtime,
+    runtime.patch(
         "addEventListener('pagehide',event=>{if(event.persisted)return;hidden=true;",
         "addEventListener('pagehide',event=>{if(event.persisted)return;hidden=true;mediaDestroyAll();",
     )?;
@@ -121,23 +121,27 @@ pub(crate) fn after_patch(head_nonempty: bool, split: bool, media: bool) -> &'st
 }
 
 fn push_surface_hooks(plan: &Plan, site: &mut String) {
-    if plan.facts.worlds.has_live_scale() {
-        site.push_str("if(row.worldScale!==undefined)gameScale(node,row.worldScale);");
-    }
-    if plan.facts.worlds.enabled() {
-        site.push_str("if(row.world)worldMount(node,row.world);");
-    }
-    if plan.facts.media.enabled() {
-        site.push_str("if(row.media)mediaSync(node,row.media);");
-    }
+    site.push_if(
+        plan.facts.worlds.has_live_scale(),
+        "if(row.worldScale!==undefined)gameScale(node,row.worldScale);",
+    );
+    site.push_if(
+        plan.facts.worlds.enabled(),
+        "if(row.world)worldMount(node,row.world);",
+    );
+    site.push_if(
+        plan.facts.media.enabled(),
+        "if(row.media)mediaSync(node,row.media);",
+    );
 }
 
 /// Append adoption hooks for worlds, media, and app-owned native views.
 pub(crate) fn push_adopt_hooks(plan: &Plan, adopt_site: &mut String) {
     push_surface_hooks(plan, adopt_site);
-    if plan.facts.modules.has_views() {
-        adopt_site.push_str("if(row.nativeView)$modMountView(node,row.nativeView);");
-    }
+    adopt_site.push_if(
+        plan.facts.modules.has_views(),
+        "if(row.nativeView)$modMountView(node,row.nativeView);",
+    );
 }
 
 /// Append per-row mount/update hooks for worlds, media, and app-owned native views.
@@ -149,35 +153,17 @@ pub(crate) fn push_row_hooks(plan: &Plan, row_hooks: &mut crate::control_emissio
 /// Collect surface retirement calls (`worldUnmount`, `mediaUnmount`, `$modUnmountView`) for removed rows.
 pub(crate) fn retire_surface_hooks(plan: &Plan) -> String {
     let mut out = String::new();
-    if plan.facts.worlds.enabled() {
-        out.push_str("worldUnmount(node);");
-    }
-    if plan.facts.media.enabled() {
-        out.push_str("mediaUnmount(node);");
-    }
-    if plan.facts.modules.has_views() {
-        out.push_str("$modUnmountView(node);");
-    }
+    out.push_if(plan.facts.worlds.enabled(), "worldUnmount(node);");
+    out.push_if(plan.facts.media.enabled(), "mediaUnmount(node);");
+    out.push_if(plan.facts.modules.has_views(), "$modUnmountView(node);");
     out
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     #[test]
     fn hello_emits_zero_media_runtime() {
-        let temp = tempfile::tempdir().unwrap();
-        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
-        let out = temp.path().join("hello");
-        let result = crate::build(&crate::Build {
-            app,
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let html = crate::tests::app_index("hello");
         assert!(!html.contains("mediaSync"));
         assert!(!html.contains("mediaDestroyAll"));
     }
@@ -216,14 +202,7 @@ mod tests {
         )
         .unwrap();
         let out = temp.path().join("site");
-        let result = crate::build(&crate::Build {
-            app,
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let html = crate::tests::publish(&app, &out);
         assert!(html.contains("<video"), "{html}");
         assert!(html.contains("mediaSync("), "{html}");
         assert!(html.contains("mediaDestroyAll()"), "{html}");
@@ -269,12 +248,6 @@ mod tests {
     fn export_site_for_browser_test() {
         let app = std::path::PathBuf::from(std::env::var("EXACT_BROWSER_APP").unwrap());
         let out = std::path::PathBuf::from(std::env::var("EXACT_BROWSER_OUT").unwrap());
-        let result = crate::build(&crate::Build {
-            app,
-            out,
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        crate::tests::publish(&app, &out);
     }
 }

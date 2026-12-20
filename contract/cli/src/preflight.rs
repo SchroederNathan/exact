@@ -1,11 +1,54 @@
 //! Package requirements evaluated over the compiler's admitted imports.
 
 use crate::{CompileError, Manifest, MODULE_TARGETS};
-use exact_module_schema::GrantSpec;
+use contract_syntax::Span;
+use exact_diag::{ids, Diagnostic, Range};
+use exact_module_schema::{local, GrantSpec};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+const MODULE_REQUIREMENT: &str = "contract-module-requirement-unsupported";
+
+impl CompileError {
+    /// A local requirement belongs to the module source, whose compiled declaration
+    /// contains JSON instead of the text the author wrote.
+    pub fn module_finding(&self) -> Option<Diagnostic> {
+        if self.id != MODULE_REQUIREMENT {
+            return None;
+        }
+        let code = format!("[{}]", self.id);
+        let mut finding =
+            Diagnostic::new(ids::CHECK_FINDING, format!("{code} {}", self.message)).actual(code);
+        let path = self.file.as_deref()?;
+        let root = path.ancestors().nth(3)?;
+        let file = path
+            .strip_prefix(root)
+            .ok()?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if let Ok(text) = crate::resolve::read_under(root, path) {
+            if let Some((start, end)) = crate::edits::span_byte_range(&text, self.span) {
+                finding.range = Some(Range::in_text(file, &text, start, end));
+            }
+        }
+        Some(finding)
+    }
+}
+
+/// Recover source findings for packagers that otherwise report only a string.
+pub fn module_findings(app: &Path, host: &str) -> Option<Vec<Diagnostic>> {
+    if !local::refuses_local_push(host) || !app.join("modules").is_dir() {
+        return None;
+    }
+    let errors = preflight(app, Some(host)).err()?;
+    let findings: Vec<_> = errors
+        .into_iter()
+        .filter_map(|error| error.compile_error().module_finding())
+        .collect();
+    (!findings.is_empty()).then_some(findings)
+}
 
 /// A refusal from the offline package preflight.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -20,9 +63,17 @@ pub struct PreflightDiagnostic {
     pub remedy: String,
     /// The missing or refused member when the pointer does not identify it.
     pub name: Option<String>,
+    // Keep the manifest pointer for preflight and the authored call for the compiler.
+    call: Option<Box<(PathBuf, Span)>>,
 }
 
 impl PreflightDiagnostic {
+    /// A refusal in authored source has a span in place of a manifest pointer.
+    pub fn source_span(&self) -> Option<Span> {
+        let (_, span) = self.call.as_deref()?;
+        self.pointer.is_empty().then_some(*span)
+    }
+
     /// Render this refusal with the build CLI's diagnostic fields.
     pub fn to_json(&self) -> Value {
         let mut row = json!({"code": self.code, "id": self.code, "file": self.file,
@@ -30,10 +81,21 @@ impl PreflightDiagnostic {
         if let Some(name) = &self.name {
             row["name"] = json!(name);
         }
+        if let Some(span) = self.source_span() {
+            row["line"] = span.line.into();
+            row["col"] = span.col.into();
+            row["end_col"] = span.end_col.into();
+        }
         row
     }
 
     pub(crate) fn compile_error(self) -> CompileError {
+        if let Some(call) = self.call {
+            let (file, span) = *call;
+            let mut error = crate::sources::name_error(&self.code, self.remedy, span);
+            error.file = Some(file.into_boxed_path());
+            return error;
+        }
         CompileError {
             pass: "app",
             id: self.code,
@@ -62,12 +124,15 @@ pub(crate) fn source_diagnostic(error: CompileError, path: &Path) -> PreflightDi
         pointer: String::new(),
         remedy: error.message,
         name: None,
+        call: None,
     }
 }
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ModuleRequirements {
+    #[serde(default)]
+    push_requirement_line: Option<u32>,
     pub(crate) operations: Vec<ModuleOperation>,
     #[serde(default)]
     config: LegacyConfig,
@@ -350,10 +415,11 @@ pub(crate) fn selected_targets<'a>(manifest: &Value, target: Option<&'a str>) ->
 pub(crate) struct PackageUse<'a> {
     pub(crate) name: &'a str,
     pub(crate) metadata: Option<&'a PackageRequirements>,
-    pub(crate) operations: BTreeSet<&'a str>,
+    pub(crate) operations: BTreeMap<&'a str, Option<(&'a Path, Span)>>,
 }
 
 pub(crate) fn check_packages<'a>(
+    app: &Path,
     issues: &mut Issues<'_>,
     manifest: &Manifest,
     target: Option<&str>,
@@ -426,7 +492,7 @@ pub(crate) fn check_packages<'a>(
             check_legacy_config(issues, metadata.config(), name, entry, &targets);
             for op in metadata
                 .operations()
-                .filter(|op| package.operations.contains(op.name.as_str()))
+                .filter(|op| package.operations.contains_key(op.name.as_str()))
             {
                 let refused_everywhere = match metadata {
                     PackageRequirements::Module(module) => {
@@ -460,7 +526,7 @@ pub(crate) fn check_packages<'a>(
             }
         }
         if let Some(PackageRequirements::Module(metadata)) = package.metadata {
-            metadata.check(issues, package, pointer, json, &targets);
+            metadata.check(app, issues, package, pointer, json, &targets);
         }
     }
     for (name, known) in known_settings {
@@ -598,6 +664,7 @@ impl ModuleRequirements {
 
     fn check(
         &self,
+        app: &Path,
         issues: &mut Issues<'_>,
         package: &PackageUse<'_>,
         pointer: &str,
@@ -606,8 +673,26 @@ impl ModuleRequirements {
     ) {
         let name = package.name;
         // A shared type's owner contributes its shape without a provider.
-        if name.starts_with("local/") && package.operations.is_empty() {
-            return;
+        if let Some(slug) = name.strip_prefix("local/") {
+            if package.operations.is_empty() {
+                return;
+            }
+            if let Some(line) = self
+                .push_requirement_line
+                .filter(|_| targets.iter().any(|t| local::refuses_local_push(t)))
+            {
+                let file = app.join("modules").join(slug).join("module.contract");
+                let span = Span::at(line, 3, 3 + local::PUSH_REQUIREMENT.len() as u32, 0);
+                issues.diagnostics.push(PreflightDiagnostic {
+                    code: MODULE_REQUIREMENT.into(),
+                    file: file.clone(),
+                    pointer: String::new(),
+                    name: Some(name.into()),
+                    remedy: local::PUSH_REFUSAL.into(),
+                    call: Some(Box::new((file, span))),
+                });
+                return;
+            }
         }
         for target in targets {
             if let Some(reason) = self.target_refusals.get(*target) {
@@ -623,11 +708,10 @@ impl ModuleRequirements {
         }
         let mut reached = BTreeSet::new();
         let mut refused_slices = BTreeSet::new();
-        for operation in self
-            .operations
-            .iter()
-            .filter(|op| package.operations.contains(op.operation.name.as_str()))
-        {
+        for operation in &self.operations {
+            let Some(&call) = package.operations.get(operation.operation.name.as_str()) else {
+                continue;
+            };
             let slice_name = operation.slice.as_str();
             let first_visit = reached.insert(slice_name);
             if let Some(slice) = self.slices.get(&operation.slice) {
@@ -636,14 +720,16 @@ impl ModuleRequirements {
                     for target in targets {
                         if let Some(reason) = slice.target_refusals.get(*target) {
                             refused_targets += 1;
-                            issues.named(
-                                "contract-module-target-unsupported",
-                                pointer,
-                                name,
-                                format!(
-                                    "Remove `{name}` slice `{slice_name}` for `{target}` or choose a supported target. {reason}"
+                            issues.diagnostics.push(PreflightDiagnostic {
+                                code: "contract-module-target-unsupported".into(),
+                                file: issues.path.into(),
+                                pointer: pointer.into(),
+                                remedy: format!(
+                                    "`{name}` does not support the `{slice_name}` slice on `{target}`. {reason}"
                                 ),
-                            );
+                                name: Some(name.into()),
+                                call: call.map(|(file, span)| Box::new((file.into(), span))),
+                            });
                         }
                     }
                     if !targets.is_empty() && refused_targets == targets.len() {
@@ -655,7 +741,7 @@ impl ModuleRequirements {
                         match grant {
                             GrantSpec::Capability { name: access }
                                 if name.starts_with("local/")
-                                    && targets == ["web"]
+                                    && matches!(targets, ["web"] | ["ios"])
                                     && matches!(access.as_str(), "fs.read" | "fs.write") =>
                             {
                                 check_temporary_files(issues, manifest, access);
@@ -742,20 +828,7 @@ impl ModuleRequirements {
 }
 
 fn check_temporary_files(issues: &mut Issues<'_>, manifest: &Value, name: &str) {
-    use exact_grants::{GrantSet, Operation};
-    let path = "app:/tmp".to_owned();
-    let access = match name {
-        "fs.read" => Operation::FsRead { path },
-        _ => Operation::FsWrite { path },
-    };
-    let mut lines = manifest["grants"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str);
-    if !lines
-        .any(|line| !line.contains('\n') && GrantSet::parse(line).is_ok_and(|g| g.permits(&access)))
-    {
+    if !exact_module_schema::local::permits_temporary_files(manifest, name) {
         issues.named(
             "manifest-grant-missing",
             "/grants/-",
@@ -837,6 +910,7 @@ impl<'a> Issues<'a> {
             pointer,
             remedy,
             name,
+            call: None,
         });
     }
 

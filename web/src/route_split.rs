@@ -1,7 +1,10 @@
+use crate::control_emission::pick;
+use crate::events::Template;
+pub(crate) use crate::plan::literal_string as literal_value;
 use crate::{census::Census, plan::Plan, projection::props};
 use exact_core_engine::{DevStyleSnapshot, SsrNode};
 use exact_kernel_style::PropId;
-use exact_plan::{Items, Opcode, StrId, Value};
+use exact_plan::{Items, Value};
 
 const SPLIT_MINIMUM_PX: u16 = 900;
 
@@ -13,14 +16,6 @@ pub(crate) fn pane(plan: &Plan, site: usize) -> bool {
 fn literal<'a>(plan: &'a Plan, site: usize, property: PropId) -> Option<&'a str> {
     let binding = props::binding(plan, site, property)?;
     literal_value(plan, binding.expr)
-}
-
-pub(crate) fn literal_value(plan: &exact_plan::Plan, value: exact_plan::Code) -> Option<&str> {
-    let mut code = exact_plan::bytecode::instructions(plan.code(value));
-    let value = code.next()?.ok()?;
-    let end = code.next()?.ok()?;
-    (value.op == Opcode::Str && end.op == Opcode::Return && code.next().is_none())
-        .then(|| plan.str(StrId(value.args[0] as u32)))
 }
 
 pub(crate) fn default_binding(
@@ -74,7 +69,7 @@ pub(crate) fn pane_row(row: String, key: Option<String>, width: Option<String>) 
     if let Some(value) = width {
         format!("((splitActive)=>({row}))(routeWidth({value}))")
     } else if let Some(key) = key {
-        format!("((splitActive)=>({row}))(routeSplitRoot({key}))")
+        format!("((splitActive)=>({row}))(String(nav.stack[0][0])===({key}))")
     } else {
         row
     }
@@ -122,9 +117,7 @@ pub(crate) fn has_resizable(plan: &Plan) -> bool {
 }
 
 fn has_declaration(plan: &Plan) -> bool {
-    plan.bindings
-        .iter()
-        .any(|b| b.kind == exact_plan::BindingKind::Prop && b.id == PropId::NavigationSplit as u16)
+    crate::plan::has_prop(plan.bindings.iter(), PropId::NavigationSplit)
 }
 
 pub(crate) fn unwitnessed(
@@ -181,9 +174,7 @@ pub(crate) fn has_route_modal(plan: &Plan) -> bool {
 
 pub(crate) fn sheet_style(plan: &Plan) -> &'static str {
     if plan.router.is_some()
-        && plan.view_bindings().any(|b| {
-            b.kind == exact_plan::BindingKind::Prop && b.id == PropId::NavigationDetent as u16
-        })
+        && crate::plan::has_prop(plan.view_bindings(), PropId::NavigationDetent)
     {
         include_str!("route-sheet.css")
     } else {
@@ -192,11 +183,7 @@ pub(crate) fn sheet_style(plan: &Plan) -> &'static str {
 }
 
 pub(crate) fn modal_attrs(value: &str, key: &str, role: bool) -> String {
-    let dialog = if role {
-        ""
-    } else {
-        ",role:m?'dialog':null,'aria-modal':m?'true':null"
-    };
+    let dialog = pick(!role, ",role:m?'dialog':null,'aria-modal':m?'true':null");
     format!("...((v,m=v==='modal'||v==='sheet'||v==='fullscreen')=>({{navigationpresentation:v,'data-route-modal':m?{key}:null{dialog}}}))({value})")
 }
 
@@ -217,9 +204,10 @@ pub(crate) fn append_cold_modal_attrs(
             .is_some_and(|v| matches!(v, "modal" | "sheet" | "fullscreen"))
     {
         attrs.push_str(" data-route-modal=\"\"");
-        if node.props.str(PropId::AccessibilityRole).is_none() {
-            attrs.push_str(" role=\"dialog\" aria-modal=\"true\"");
-        }
+        attrs.push_if(
+            node.props.str(PropId::AccessibilityRole).is_none(),
+            " role=\"dialog\" aria-modal=\"true\"",
+        );
     }
 }
 
@@ -262,11 +250,10 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
         return String::new();
     }
     // Only the split's inline axis is fixed. Leave content height intrinsic.
-    let container = if plan.facts.container_units.get() {
-        "container-type:inline-size;"
-    } else {
-        ""
-    };
+    let container = pick(
+        plan.facts.container_units.get(),
+        "container-type:inline-size;",
+    );
     if !plan.route_splits.is_empty() {
         let mut by_min: std::collections::BTreeMap<u32, Vec<u32>> =
             std::collections::BTreeMap::new();
@@ -299,11 +286,7 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
                 ));
             }
         }
-        if !embed {
-            style.push_str(
-                "@media (horizontal-viewport-segments:2){[data-route-col=\"0\"][data-route-split-fold-hide]{clip-path:polygon(0 0)!important;interactivity:inert!important}}",
-            );
-        }
+        style.push_if(!embed, "@media (horizontal-viewport-segments:2){[data-route-col=\"0\"][data-route-split-fold-hide]{clip-path:polygon(0 0)!important;interactivity:inert!important}}");
         style.push_str(
             "}[data-route-top=false]{visibility:hidden;pointer-events:none}\
 [data-route-split-empty]{display:none}\
@@ -380,11 +363,7 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
         }
         // Standalone builds only: dual-screen foldable viewport segments (`LLP 1212.002` D2).
         if !embed {
-            let hide_rail = if resizable {
-                "[data-route-split-rail]{display:none!important}"
-            } else {
-                ""
-            };
+            let hide_rail = pick(resizable, "[data-route-split-rail]{display:none!important}");
             style.push_str(&format!(
                 "@media (horizontal-viewport-segments:2){{\
 [data-route-list][data-route-top=false],[data-route-list][data-route-top=true]:has(~[data-route-split-empty]){{{container}position:absolute!important;box-sizing:border-box!important;visibility:visible;pointer-events:auto;inset-inline:auto!important;left:env(viewport-segment-left 0 0)!important;width:env(viewport-segment-width 0 0)!important}}\
@@ -552,9 +531,7 @@ pub(crate) fn append_cold_split_attrs(
             let _ = write!(attrs, " data-route-list=\"{w}\" data-route-min=\"{min_w}\"");
         }
         let _ = write!(attrs, " data-route-col=\"{col}\"");
-        if fold_hide {
-            attrs.push_str(" data-route-split-fold-hide=\"\"");
-        }
+        attrs.push_if(fold_hide, " data-route-split-fold-hide=\"\"");
     } else if let Some(width) = list {
         let _ = write!(attrs, " data-route-list=\"{width}\"");
     }
@@ -644,9 +621,10 @@ pub(crate) fn runtime_for(
             "const routeSplits={}",
             serde_json::Value::Object(splits)
         ));
-        if fold_enabled {
-            js.push_str(",routeFoldMedia=matchMedia('(horizontal-viewport-segments:2)')");
-        }
+        js.push_if(
+            fold_enabled,
+            ",routeFoldMedia=matchMedia('(horizontal-viewport-segments:2)')",
+        );
         if resizable {
             js.push_str(&format!(
                 ",routeSplitKeyPrefix='exact:pane:{}:'",

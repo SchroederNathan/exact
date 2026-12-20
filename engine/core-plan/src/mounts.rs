@@ -16,15 +16,6 @@ pub fn ancestor_nodes(p: &Plan, start: Option<NodesId>, start_arm: Option<ArmsId
     mounts.ancestors_until(start, start_arm, None, |_, _, _| false)
 }
 
-/// A region, call or outlet can add children even when its first mount is empty.
-pub fn mount_parents(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
-    p.regions
-        .iter()
-        .filter_map(|r| r.parent)
-        .chain(p.component_uses.iter().filter_map(|u| u.parent))
-        .chain(p.component_slots.iter().filter_map(|s| s.parent))
-}
-
 /// A component body can be entered by several definitions. A fill can also
 /// occupy the same arm, but runs in the scope of the call that supplied it.
 #[derive(Default)]

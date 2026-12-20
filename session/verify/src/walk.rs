@@ -9,53 +9,15 @@ use crate::scene_checks::{check_pointer_reachability, OccludedControl};
 use crate::symmetry::{canonicalize_orbit, OrbitState, OrbitValue, SymmetryReport};
 use crate::world::{CallReleases, Released, World};
 use crate::{requests, results, urls, Options};
-use exact_core_engine::{CanonicalCore, CanonicalCoreOptions, CoreEngine};
+use contract_syntax::PropertyKind;
+use exact_core_engine::CanonicalCoreOptions;
 use exact_engine_api::{Deadline, Deadlines, Engine, Event, ScrollMotion, Verdict};
-use exact_session::{Carries, Provenance, Resolved};
+use exact_session::{Carries, Provenance};
 use exact_session_verify_api::{Merge, Walked};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, VecDeque};
 use std::fmt::{self, Display, Formatter};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Instant;
-
-/// Facts this verifier reads from the engine, including inputs that a scene cannot offer.
-pub trait Inspect {
-    fn pending_more(&self, name: &str) -> bool;
-    fn scrollable(&self) -> Vec<u32>;
-    fn deadline(&self) -> Option<Deadline>;
-    fn scene(&mut self, schema: key::Schema) -> Result<key::Snapshot, String>;
-    fn failure_read(
-        &mut self,
-        target: requests::Target,
-        schema: key::Schema,
-    ) -> Result<bool, String>;
-    fn canonical(&self, options: CanonicalCoreOptions) -> CanonicalCore;
-}
-
-impl Inspect for CoreEngine {
-    fn pending_more(&self, name: &str) -> bool {
-        CoreEngine::pending_more(self, name)
-    }
-    fn scrollable(&self) -> Vec<u32> {
-        CoreEngine::scrollable(self)
-    }
-    fn deadline(&self) -> Option<Deadline> {
-        Deadlines::deadline(self)
-    }
-    fn scene(&mut self, schema: key::Schema) -> Result<key::Snapshot, String> {
-        schema.read(self)
-    }
-    fn failure_read(
-        &mut self,
-        target: requests::Target,
-        schema: key::Schema,
-    ) -> Result<bool, String> {
-        requests::failure_read(self, target, schema)
-    }
-    fn canonical(&self, options: CanonicalCoreOptions) -> CanonicalCore {
-        CoreEngine::canonical(self, options)
-    }
-}
 
 /// One input the walk issues, as the record names a target by node.
 #[derive(Clone, Debug, PartialEq)]
@@ -100,10 +62,28 @@ pub struct Seen {
     pub path: Vec<Input>,
     pub observed: Observed,
     pub writes: BTreeMap<String, String>,
-    pub parent: Option<usize>,
-    pub action: Option<String>,
     pub occluded: Vec<OccludedControl>,
     deadline: Option<Deadline>,
+}
+
+/// An accepted input that can trigger an `after` property. Rebuild its path from the
+/// parent only for a counterexample. The replay key belongs to this particular path.
+pub struct Arrival {
+    pub parent: usize,
+    pub to: usize,
+    pub input: Input,
+    pub key: u64,
+    action: Option<String>,
+}
+
+impl Arrival {
+    pub fn triggers(&self, kind: &PropertyKind) -> bool {
+        match kind {
+            PropertyKind::After(name) => self.action.as_ref() == Some(name),
+            PropertyKind::Clock => matches!(self.input, Input::Timer(_)),
+            _ => false,
+        }
+    }
 }
 
 /// Static symmetry context attached when an app declares opaque `Id<T>` slots (`LLP 1196` D2a).
@@ -116,6 +96,7 @@ pub struct SymmetryContext {
 
 pub struct Walk {
     pub states: Vec<Seen>,
+    pub arrivals: Vec<Arrival>,
     /// Each root URL whose open was refused, with why.
     pub refused: Vec<(String, String)>,
     /// Each input sequence on which the engine panicked, with its message.
@@ -136,11 +117,12 @@ pub struct Walk {
 #[derive(Default)]
 struct Found {
     states: Vec<Seen>,
+    arrivals: Vec<Arrival>,
     refused: Vec<(String, String)>,
     panicked: Vec<(Vec<Input>, String)>,
     declined: Vec<(Vec<Input>, String)>,
     queue: VecDeque<usize>,
-    seen: BTreeSet<(u64, Option<(u64, u64)>)>,
+    seen: BTreeMap<(u64, Option<(u64, u64)>), usize>,
     exact: ExactStateIndex,
     exact_degraded: BTreeSet<String>,
     orbit_max_k: BTreeMap<String, usize>,
@@ -186,6 +168,7 @@ pub struct Context<'a> {
     pub plan: &'a exact_plan::Plan,
     pub schema: key::Schema,
     pub symmetry: Option<SymmetryContext>,
+    pub after: Vec<&'a PropertyKind>,
 }
 
 impl<'a> Context<'a> {
@@ -195,22 +178,22 @@ impl<'a> Context<'a> {
         urls: &'a urls::Projection<'a>,
         plan: &'a exact_plan::Plan,
     ) -> Self {
-        Self { router, journal, urls, plan, schema: key::Schema::of(plan), symmetry: None }
+        let schema = key::Schema::of(plan);
+        Self { router, journal, urls, plan, schema, symmetry: None, after: vec![] }
     }
 
-    pub fn with_symmetry(mut self, sym: SymmetryContext) -> Self {
-        self.symmetry = Some(sym);
-        self
-    }
-
-    pub fn probe<T>(&self, name: &str, run: impl FnOnce() -> T) -> Result<T, String> {
+    pub fn probe<T, E: From<String>>(
+        &self,
+        name: &str,
+        run: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
         if let Some(why) = self.journal.panicked(name) {
-            return Err(format!("the engine panicked ({why})"));
+            return Err(format!("the engine panicked ({why})").into());
         }
         self.journal.fork(name);
         let result = catch_unwind(AssertUnwindSafe(run));
         self.journal.done();
-        result.map_err(|_| "the engine panicked".into())
+        result.unwrap_or_else(|_| Err("the engine panicked".to_owned().into()))
     }
 }
 
@@ -225,7 +208,7 @@ impl Found {
         allow_refused: bool,
     ) -> Result<Ran<E>, String>
     where
-        E: Engine + Carries + Resolved + Provenance + Inspect,
+        E: Carries + Provenance,
         M: Fn() -> Result<E, String>,
     {
         // A fork that ended an earlier process (a release build's child) is not run again.
@@ -259,7 +242,7 @@ impl Found {
         (make, world, ctx): (&M, &mut World, &Context<'_>),
         options: &Options,
     ) where
-        E: Engine + Carries + Resolved + Provenance + Inspect,
+        E: Carries + Provenance,
         M: Fn() -> Result<E, String>,
     {
         let existing = &self.states[existing_idx];
@@ -280,7 +263,7 @@ impl Found {
             match run(make, w, p, ctx, true)? {
                 Ok(fork) => {
                     let c = CanonicalState::from_core(
-                        fork.engine.canonical(canonical_options(options.seed)),
+                        fork.engine.read_engine().canonical(canonical_options(options.seed)),
                         w.state_key().as_deref(),
                         false,
                     );
@@ -313,21 +296,29 @@ impl Found {
         (make, world, ctx): (&M, &mut World, &Context<'_>),
         options: &Options,
     ) where
-        E: Engine + Carries + Resolved + Provenance + Inspect,
+        E: Carries + Provenance,
         M: Fn() -> Result<E, String>,
     {
+        let accepted = declined_last.is_none();
         if let Some(why) = declined_last {
             self.declined.push((path.clone(), why));
         }
-        let deadline = if ctx.plan.timers.is_empty() { None } else { engine.deadline() };
+        let deadline =
+            if ctx.plan.timers.is_empty() { None } else { engine.read_engine().deadline() };
         let time = deadline.map(|d| (d.at_ms.to_bits(), d.now_ms.to_bits()));
-        if options.merge == Merge::Key && !self.seen.insert((observed.key, time)) {
-            return;
+        let mut merged = None;
+        if options.merge == Merge::Key {
+            match self.seen.entry((observed.key, time)) {
+                Entry::Vacant(new) => {
+                    new.insert(self.states.len());
+                }
+                Entry::Occupied(had) => merged = Some(*had.get()),
+            }
         }
         if options.merge == Merge::ExactState {
             let force_collision = options.seed == Some(crate::Seed::ExactForceHashCollision);
             let mut canon = CanonicalState::from_core(
-                engine.canonical(canonical_options(options.seed)),
+                engine.read_engine().canonical(canonical_options(options.seed)),
                 world.state_key().as_deref(),
                 force_collision,
             );
@@ -355,7 +346,8 @@ impl Found {
                     Some(crate::Seed::ExactForceFalsificationSample | crate::Seed::ExactLossySlot)
                 ) || self.exact.merges() <= 8
                     || self.exact.merges() % 16 == 0;
-                if sample {
+                // A state the budget cut is indexed and not kept, so it has no path to replay.
+                if sample && existing_idx < self.states.len() {
                     self.check_merge_falsification(
                         existing_idx,
                         &path,
@@ -363,18 +355,30 @@ impl Found {
                         options,
                     );
                 }
-                return;
+                merged = Some(existing_idx);
             }
         }
-        if self.states.len() as u64 >= options.budget {
-            self.cut += 1;
+        // Both indexes remember cut states so each counts once.
+        let to = merged.unwrap_or(self.states.len());
+        if to as u64 >= options.budget {
+            self.cut += u64::from(merged.is_none());
             return;
         }
-        self.queue.push_back(self.states.len());
+        if let Some(parent) = parent.filter(|_| accepted && !ctx.after.is_empty()) {
+            let input = path.last().expect("an input after launch").clone();
+            let arrival = Arrival { parent, to, input, key: observed.key, action };
+            if ctx.after.iter().any(|kind| arrival.triggers(kind)) {
+                self.arrivals.push(arrival);
+            }
+        }
+        if merged.is_some() {
+            return;
+        }
+        self.queue.push_back(to);
         if options.seed == Some(crate::Seed::SceneSkipsUnread) {
             observed.unread = None;
         }
-        let state = Seen { path, observed, writes, parent, action, occluded, deadline };
+        let state = Seen { path, observed, writes, occluded, deadline };
         self.urls.check(&engine, &state, make, world, ctx, options.seed);
         self.requests.check::<E, M>(&state, &released, make, world, ctx, options.seed);
         self.results.check::<E, M>(&state, &released, make, world, ctx, options);
@@ -409,7 +413,7 @@ pub fn walk<E, M>(
     options: &Options,
 ) -> Result<Walk, String>
 where
-    E: Engine + Carries + Resolved + Provenance + Inspect,
+    E: Carries + Provenance,
     M: Fn() -> Result<E, String>,
 {
     let start = Instant::now();
@@ -458,37 +462,20 @@ where
             }
         }
     }
-    #[cfg(test)]
-    let timer_steps = found.timer_steps;
-    let Found {
-        states,
-        refused,
-        panicked,
-        declined,
-        exact_degraded,
-        orbit_max_k,
-        orbit_max_stored,
-        events,
-        mut cut,
-        urls,
-        requests,
-        results,
-        ..
-    } = found;
     if options.seed == Some(crate::Seed::CutClaimsWhole) {
-        cut = 0;
+        found.cut = 0;
     }
-    let deepest = states.iter().map(|s| depth(&s.path)).max().unwrap_or(0);
+    let deepest = found.states.iter().map(|s| depth(&s.path)).max().unwrap_or(0);
     let mut walked = Walked {
         roots: roots.to_vec(),
         depth: options.depth,
         budget: options.budget,
-        states: states.len() as u64,
+        states: found.states.len() as u64,
         deepest,
-        events,
-        cut,
+        events: found.events,
+        cut: found.cut,
         merge: options.merge,
-        exact_degraded: exact_degraded.into_iter().collect(),
+        exact_degraded: found.exact_degraded.into_iter().collect(),
         varied: vec![
             "a press on each control that takes one".into(),
             "a scroll to the end of each list and scroll view".into(),
@@ -505,7 +492,7 @@ where
                 .into(),
         );
         if let Some(sym) = ctx.symmetry.as_ref().filter(|s| s.report.eligible()) {
-            let k = orbit_max_k.values().copied().max().unwrap_or(0);
+            let k = found.orbit_max_k.values().copied().max().unwrap_or(0);
             let entities = sym
                 .report
                 .entities
@@ -514,7 +501,7 @@ where
                 .collect::<Vec<_>>()
                 .join(", ");
             let scope = format!(
-                "bounded; symmetric in {entities} up to k={k}, <= {orbit_max_stored} stored ids; assumes runner equivariance under Id<T> renaming"
+                "bounded; symmetric in {entities} up to k={k}, <= {} stored ids; assumes runner equivariance under Id<T> renaming", found.orbit_max_stored
             );
             walked.fixed.push(scope.clone());
             orbit_scope = Some(scope);
@@ -525,7 +512,8 @@ where
         walked.fixed.push("the clock moves only to the next deadline".into());
         walked.varied.push("advance to the next engine deadline for declared timers".into());
     }
-    let scene_limits = states
+    let scene_limits = found
+        .states
         .iter()
         .filter_map(|s| s.observed.unread.as_deref())
         .collect::<BTreeSet<_>>()
@@ -533,18 +521,19 @@ where
         .map(|why| format!("unread scene part: {why}"))
         .collect();
     Ok(Walk {
-        states,
-        refused,
-        panicked,
-        declined,
+        states: found.states,
+        arrivals: found.arrivals,
+        refused: found.refused,
+        panicked: found.panicked,
+        declined: found.declined,
         walked,
         scene_limits,
         orbit_scope,
-        urls,
-        requests,
-        results,
+        urls: found.urls,
+        requests: found.requests,
+        results: found.results,
         #[cfg(test)]
-        timer_steps,
+        timer_steps: found.timer_steps,
     })
 }
 
@@ -559,7 +548,7 @@ fn run<E, M>(
     allow_refused: bool,
 ) -> Result<Result<Fork<E>, String>, String>
 where
-    E: Engine + Carries + Resolved + Provenance + Inspect,
+    E: Carries + Provenance,
     M: Fn() -> Result<E, String>,
 {
     let mut engine = make()?;
@@ -581,7 +570,7 @@ where
 
 pub fn observe<E>(engine: &mut E, work: key::Work, ctx: &Context<'_>) -> Result<Observed, String>
 where
-    E: Engine + Resolved + Provenance + Inspect,
+    E: Engine + Provenance,
 {
     observe_full(engine, work, None, ctx).map(|(obs, ..)| obs)
 }
@@ -593,9 +582,9 @@ fn observe_full<E>(
     ctx: &Context<'_>,
 ) -> Result<(Observed, BTreeMap<String, String>, Option<String>, Vec<OccludedControl>), String>
 where
-    E: Engine + Resolved + Provenance + Inspect,
+    E: Engine + Provenance,
 {
-    let shown = engine.scene(ctx.schema);
+    let shown = ctx.schema.read(engine.read_engine());
     let occluded = match &shown {
         Ok(key::Snapshot::Core(snap)) => check_pointer_reachability(snap, &|_| (0.0, 0.0))
             .occluded
@@ -622,7 +611,7 @@ where
         work,
         provider,
         ctx.router,
-        engine.scrollable(),
+        engine.read_engine().scrollable(),
     )?;
     Ok((observed, writes, action, occluded))
 }
@@ -633,7 +622,7 @@ pub fn drive<E>(
     path: &[Input],
 ) -> Result<Result<Released<E::Capability>, String>, String>
 where
-    E: Engine + Carries + Provenance,
+    E: Carries + Provenance,
 {
     drive_calls(engine, world, path, CallReleases::default())
 }
@@ -645,7 +634,7 @@ pub fn drive_calls<E>(
     calls: CallReleases<E::Capability>,
 ) -> Result<Result<Released<E::Capability>, String>, String>
 where
-    E: Engine + Carries + Provenance,
+    E: Carries + Provenance,
 {
     Ok(drive_calls_inner(engine, world, path, calls, false)?.map(|(work, _)| work))
 }
@@ -658,7 +647,7 @@ fn drive_calls_inner<E>(
     allow_refused: bool,
 ) -> Result<Result<(Released<E::Capability>, Option<String>), String>, String>
 where
-    E: Engine + Carries + Provenance,
+    E: Carries + Provenance,
 {
     world.reset();
     let mut work = Released::default();

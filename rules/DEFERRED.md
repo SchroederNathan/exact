@@ -99,6 +99,11 @@ Without one of the two, a reviewer refuses the change.
 
 ## Authoring and verification
 
+- **Compile-time selection of `page.platform` branches** ([LLP 1258.003 D4](../llp/1258.003-button-sizing-layered-shadows-and-admission-parity.rfc.md)).
+  Both arms remain subject to target admission in the beta. Reopen selection
+  after beta once every reader shares one resolved tree, both arms pass the
+  language checks now in lowering, and the migration preserves plan bytes,
+  web output and diagnostics across the app corpus.
 - **Verification-only syntax in ordinary app source** (`Id<T, carrier>`, `parseId`, `formatId`;
   LLP 1196). It stays opt-in until real apps show it earns its place (D6).
 - **A second primary authoring surface.** Contract is the primary surface (LLP 1207 D6).
@@ -109,6 +114,7 @@ Without one of the two, a reviewer refuses the change.
 
 ## Packages
 
+- **Push registration events for app-owned modules** are deferred to 1.0. Until then, iOS, macOS and Android refuse `requires notifications.push` on selected app-owned modules (LLP 1209.003 D2).
 - **More than the beta's packages.** The beta ships the locked 13 consumer-derived packages
   ([LLP 1209.003](../llp/1209.003-beta-packages-lifecycle-and-external-distribution.rfc.md) D1,
   amending LLP 1207 D5), each qualified on the web, iOS and Android on a device (or an explicit
@@ -116,7 +122,61 @@ Without one of the two, a reviewer refuses the change.
   waiver. A package directory that is a schema and a reducer double with no native code is not a
   package. Last commit holding the 49 retired schema-only stub package directories: `700ac3ab9`.
 
-## Recorded beta waivers (2026-12-04, amended 2026-12-19)
+## Recorded beta waivers (2026-12-04, amended 2026-12-20)
+
+- **Web workspace routes** (LLP 1172.011 §1, LLP 1212.002 D3). The panel
+  granted a narrow beta waiver on 2026-12-19 pending owner ratification.
+  With `web_routes.reserved_literals`, two capture patterns may overlap in a
+  table of plain literals and untyped captures. The earlier row must hold
+  the literal at the first literal versus capture position. It owns the
+  shared URLs. Redirects and static pages remain excluded.
+
+- **Web session admission** (LLP 1172.025 A2a). Granted on 2026-12-19
+  under the owner's delegation, pending ratification. The CLI and session
+  implementers may start a web session from the development publication
+  and defer engine admission until an operation needs it. This covers
+  interactive sessions only.
+
+- **Declared HTTP refusal codes** (LLP 1172.000 E16). The panel granted
+  this beta waiver and renewed it on 2026-12-20, pending owner ratification.
+  A source can name one fallback field after `reason`. An `api` can set the
+  default. Nested paths and automatic field selection remain deferred.
+
+- **Local iPhone development signing** (LLP 1242 D3, LLP 1246 §3).
+  The panel granted this beta waiver on 2026-12-19, pending owner
+  ratification. It authorizes the Apple toolchain to sign a separate
+  development build on macOS with an explicitly supplied identity and
+  profile. Shop’s native modules are the beta consumer. Physical iPhone
+  verification is pending. Account access, automatic provisioning, device
+  registration and installation remain outside this waiver.
+
+- **One TypeScript data actor per session between navigation resets** (LLP 1192 D1,
+  LLP 1209.001 D1). The panel granted this beta waiver on 2026-12-19,
+  pending owner ratification, for the session client port. It covers one
+  declared source in ordinary standalone iOS and macOS development apps.
+  The Apple worker retains its realm from first use until navigation
+  resets, the session ends or code changes. Standalone apps must reset
+  navigation on every account change. Changing only the user in state
+  or following a guard redirect to login leaves the client intact.
+  Neither `exact check` nor `exact build` can detect a missing reset.
+  Release stays closed until the owner decides whether this contract
+  protects users and the client passes qualification on a physical iPhone.
+  New globals, durable state, streaming and heap migration remain deferred.
+
+- **Foreground-started iOS location recording** (LLP 1207 D8, LLP 1172.008.003 D2,
+  LLP 1266.003 D2). Granted on 2026-12-19 under the owner's delegation,
+  pending ratification before shipment. The modules and Apple builders
+  admit the paired grants for the port of a shipped track recorder under
+  When In Use authorization. Always access, background starts and relaunch
+  remain deferred. Recording on a locked physical iPhone is unverified.
+  Withhold the support announcement until D7 passes and revert the waiver
+  at beta exit if that evidence is missing.
+
+- **Web sign-out continuation** (LLP 1172.009 E5). The panel granted a
+  beta waiver under the owner's delegation on 2026-12-20, pending
+  ratification. After confirming local sign-out, only the initiating tab
+  may follow a destination on the account origin. The account server
+  controls any onward redirect to the provider.
 
 - **Routed cookie sessions and persisted drafts** (LLP 1172.009 E5, E15).
   Granted on 2026-12-18 under the owner's delegation for this backlog run,
@@ -139,6 +199,16 @@ Without one of the two, a reviewer refuses the change.
   the owner's ratification. A changing value may use `formatNumber(n, "decimal")`
   in the default `en-US` locale. Explicit fraction digits, other styles and
   other format locales remain deferred for live calls.
+
+- **Live number styles on the web** (LLP 1172.011 E1 and E10). On
+  2026-12-20 the panel extended the live decimal waiver, pending owner
+  ratification. Live `formatNumber` calls may use currency, percent, compact
+  and decimal with explicit fraction digits in the default `en-US` locale.
+  Other format locales remain deferred. The contributor reports a shipping
+  app that displays changing prices, percentages and compact counts. The
+  app is unnamed and unverified. The Contract reference uses currency and percent
+  in its [dashboard pattern](../contract/reference/docs/patterns/dashboard/app.contract)
+  and [money recipe](../contract/reference/docs/recipes/money.md).
 
 - **Manual iOS update checks** (LLP 1207 D8, LLP 1172.014 E8), granted 2026-12-18 under the owner's delegation, pending ratification.
   The food log settings screen can call `deliveryCheck()` when the app
@@ -175,9 +245,9 @@ Without one of the two, a reviewer refuses the change.
   `press`. Refuse reads on UIKit and Android until they can distinguish
   pointer clicks from keyboard and assistive activation.
 
-- **Beta Notes voice notes on the web** (LLP 1209.003 D1, LLP 1172.008.000 §3.5).
+- **Beta Notes voice notes on iOS and the web** (LLP 1209.003 D1, LLP 1172.008.000 §3.5).
   Granted on 2026-12-18 under the owner's delegation for the backlog run,
-  pending the owner's ratification. An app-owned web provider may read,
+  pending the owner's ratification. An app-owned provider on iOS or the web may read,
   retry and discard a finished `@exact/media` recording through the
   session's temporary app files. Speech recognition and persistent storage
   remain outside this waiver.
@@ -196,6 +266,16 @@ Without one of the two, a reviewer refuses the change.
 
 - **Optional layout pan cancellation** (owner waiver, LLP 1215.003 D1). A sheet can restore its
   last settled position when a recognized layout drag is interrupted.
+
+- **Web dialog backdrop colors** (LLP 1207 D8, LLP 1172.011 E6). The panel
+  granted this waiver on 2026-12-19, pending owner ratification. A dialog
+  editor can use the panel’s typed colors in `::backdrop`, inline or in a
+  reusable style, so a scheme change preserves the open draft. Native
+  backdrop painting remains deferred.
+
+- **Sites sharing a web origin** (LLP 1172.011 E6). The panel granted a beta
+  waiver on 2026-12-19 pending owner ratification. It covers only root-relative
+  links under `web_routes.external_paths`. Local query rules stay unchanged.
 
 - **Web editor controls** (owner waiver, LLP 1172.011). The web host may draw authored keyboard
   outlines on native checkboxes, ranges and selects, position opt-in tooltips on resize and

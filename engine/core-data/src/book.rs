@@ -1,7 +1,4 @@
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use core::any::Any;
 use exact_plan::SlotsId;
 
@@ -10,6 +7,18 @@ pub struct MutationEffects {
     pub value: Option<(SlotsId, Value)>,
     pub refresh: Vec<usize>,
     prepared: Box<dyn Any>,
+}
+
+impl<const F: usize> From<MutationChanges<F>> for MutationEffects {
+    fn from(mut changes: MutationChanges<F>) -> Self {
+        Self {
+            flags: changes.flags().collect(),
+            value: changes.value.take(),
+            // Preparation needs every occurrence after demand combines equal targets.
+            refresh: changes.refresh.clone(),
+            prepared: Box::new(changes),
+        }
+    }
 }
 
 type Project =
@@ -340,21 +349,21 @@ impl<
         &mut self,
         page: Option<exact_plan::page::Page>,
     ) -> Option<exact_plan::page::Page> {
-        let facts = &mut self.host_facts.as_mut()?.facts;
+        let facts = &mut self.host_facts.as_mut()?.sample;
         core::mem::replace(&mut facts.window_page, page)
     }
     fn host_fact_rows(&self) -> &[usize] {
         self.host_facts.as_ref().map_or(&[], |h| &h.rows)
     }
     fn host_facts(&self) -> Option<&host_facts::HostFacts> {
-        self.host_facts.as_ref().map(|h| &h.facts)
+        self.host_facts.as_ref().map(|h| &h.sample)
     }
     fn replace_host_facts(
         &mut self,
         facts: host_facts::HostFacts,
     ) -> Option<host_facts::HostFacts> {
         let host = self.host_facts.as_mut()?;
-        (host.facts != facts).then(|| core::mem::replace(&mut host.facts, facts))
+        (host.sample != facts).then(|| core::mem::replace(&mut host.sample, facts))
     }
     #[cfg(not(exact_core_no_std))]
     fn enable_accounts(&mut self) -> String {
@@ -467,7 +476,7 @@ impl<
             SampleKind::HostFact => self
                 .host_facts
                 .as_ref()
-                .and_then(|h| (h.project)(plan, &plan.resources[index], &h.facts)),
+                .and_then(|h| (h.project)(plan, &plan.resources[index], &h.sample)),
             SampleKind::Poll(entry) => self.polls.as_ref().map(|p| p.entries[entry].value.clone()),
             #[cfg(not(exact_core_no_std))]
             SampleKind::Account => self.account.as_deref().and_then(|a| a.cached.clone()),
@@ -681,12 +690,7 @@ impl<
             }
             Target::Mutation { index, .. } => {
                 if let Some(cause) = refused {
-                    let active = &mut self.mutations[index].active;
-                    let seq = active
-                        .iter()
-                        .find(|(live, _)| *live == cap)
-                        .map_or(0, |a| a.1);
-                    active.retain(|(live, _)| *live != cap);
+                    let seq = self.mutations[index].take_sequence(cap).unwrap_or(0);
                     self.pending_failures.push((target, seq, cause));
                 }
             }
@@ -704,14 +708,16 @@ impl<
         if !SENDS {
             return Ok(None);
         }
-        let assigned: BTreeSet<_> = (!self.mutation_by_slot.is_empty())
-            .then(|| {
+        let mut assigned = Vec::new();
+        if !self.mutation_by_slot.is_empty() {
+            assigned.extend(
                 writes
                     .iter()
-                    .filter_map(|(id, _)| self.mutation_by_slot.get(id).copied())
-                    .collect()
-            })
-            .unwrap_or_default();
+                    .filter_map(|(id, _)| self.mutation_by_slot.get(id).copied()),
+            );
+            assigned.sort_unstable();
+            assigned.dedup();
+        }
         if assigned.is_empty()
             && head.is_none()
             && sends.is_empty()
@@ -723,13 +729,8 @@ impl<
         {
             return Ok(None);
         }
-        let mut changes = Data::mutations(self, plan, sends, assigned, writes, head, landed)?;
-        Ok(Some(MutationEffects {
-            flags: changes.flags().collect(),
-            value: changes.value.take(),
-            refresh: changes.refresh.clone(),
-            prepared: Box::new(changes),
-        }))
+        let changes = Data::mutations(self, plan, sends, assigned, writes, head, landed)?;
+        Ok(Some(changes.into()))
     }
 
     fn prepare<'a>(
@@ -779,11 +780,9 @@ impl<
             if let Some(pages) = PAGINATED.then(|| row.pages()).flatten() {
                 out.push(2);
                 pages.canonical_encode(omit_cached, out);
-            } else if let Some(family) = row.family() {
+            } else if let Some(set) = MEMBERS.then(|| row.family()).flatten() {
                 out.push(1);
-                family
-                    .live
-                    .canonical_encode(omit_cached, &mut ticket_map, out);
+                set.live.canonical_encode(omit_cached, &mut ticket_map, out);
             } else {
                 out.push(0);
             }

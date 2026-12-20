@@ -5,11 +5,14 @@ import java.nio.ByteBuffer
 
 internal const val LIST_PLACEMENT = false
 typealias PlacementOwner = ScrollSnapHost
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun SceneState.shownScrollY(node: SceneNode) = node.scrollY
 internal val SceneState.placements get() = PlacementStub
 internal object PlacementStub {
     fun read(scene: SceneState, buf: ByteBuffer, renewed: IntArray) {}
     fun resetOnDecodeFailure() {}
     fun owns(node: SceneNode) = false
+    fun gestureMaxY(node: SceneNode) = node.maxScrollY
     fun commit(scene: SceneState) {}
     fun begin(scene: SceneState, id: Int, gesture: Any) {}
     fun rest(scene: SceneState, id: Int, gesture: Any?) {}

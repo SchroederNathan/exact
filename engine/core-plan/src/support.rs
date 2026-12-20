@@ -1,8 +1,5 @@
 //! A positive row means this format-6 construct has a lowering at boot.
 //! Value, shape and ownership restrictions are checked per occurrence.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use exact_core::{layout_seam::LayoutKind, style_ir::StylePropId as P};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,8 +121,8 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
     SUPPORT.iter().find(own)?.0.strip_prefix("prop.")
 }
 
-/// Android shares linear fills, layout motion, planar rotation and growing textareas
-/// with the Apple hosts. Only the Apple hosts read property transitions.
+/// Android shares growing textareas with the Apple hosts.
+/// Only the Apple hosts read property transitions.
 pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> Option<Lower> {
     let appkit = host == crate::AdmissionHost::AppKit;
     let apple = uikit || appkit;
@@ -140,16 +137,14 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         "style.transition" if !apple => Some(Metadata),
         #[cfg(any(not(exact_core_product), exact_geometry_observers))]
         "handlers.event.resize" | "handlers.event.intersect" if !appkit => None,
-        "handlers.event.toggle" | "command.showPopover" | "command.hidePopover" if !appkit => None,
+        "handlers.event.toggle" if !appkit => None,
+        "command.showPopover" | "command.hidePopover" if !apple => None,
         "style.resize" if !appkit => None,
         #[cfg(any(not(exact_core_product), exact_vectors))]
         "style.transform" if !canvas => None,
-        "style.background_image" | "style.field_sizing" if !apple_canvas => None,
-        "style.layout_transition" | "style.rotate" | "style.rotate_axis" if !apple_canvas => None,
+        "style.field_sizing" if !apple_canvas => None,
         "style.scroll_snap_stop" if !uikit => None,
         "style.press_haptic" if host != crate::AdmissionHost::UIKit => Some(Metadata),
-        #[cfg(any(not(exact_core_product), exact_button_metrics))]
-        "style.control_size" if !uikit => None,
         _ => lookup(key),
     }
 }

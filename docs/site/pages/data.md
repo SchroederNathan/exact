@@ -35,7 +35,7 @@ component Settings:
 - A persisted state holds a number, a string, a bool, or an option or list of those. A string can have a fixed set of values, as in `state level: enum<"low", "high"> = "low" persist`. A declared type such as `enum Level = Low | High` or a record gets `type-persist-type`. Save the selected case as a string or each field as a separate state.
 - Only the root component's state can be persisted. A child component's state is refused with `type-persist-child`.
 - The web keeps each value in the browser's `localStorage`. [Offline data on the web](../../@main/web/DATA.md#offline-data-on-the-web) covers its size limit and how to keep a value across publications.
-- iOS and macOS keep each value in the app's preferences, named after `app.id` in `app.json`; without an `app.id`, values are not saved or loaded. Android keeps each value in the app's private `SharedPreferences` (`exact.state`). On iOS, macOS and Android, a value longer than 16 KiB once encoded is not saved.
+- iOS and macOS keep each value in the app's preferences, named after `app.id` in `app.json`; without an `app.id`, values are not saved or loaded. Android keeps each value in the app's private `SharedPreferences` (`exact.state`). On iOS, macOS and Android, a value longer than 256 KiB once encoded is not saved.
 
 ### Isolate a packaged macOS probe
 
@@ -152,7 +152,7 @@ That loop is the only way to read a collection. Reading it anywhere else, such a
 
 - **macOS** runs the app above when `app.json` has an `app.id`, and the app has no `app.ts`, no `store.rs`, no app-owned Swift calls and no `copyText` command.
 - **Linux** requires an `app.id` in `app.json`. A device-local collection can use local routes and `exactTime()`. It cannot use other sources, network requests, `app.ts`, `command` or `href`. It accepts `press`, `input`, `change` and `scroll`, plus `focus` and `blur` on text fields and `submit` on single-line fields. [Sign-in and secrets](sign-in.md) covers the Linux account provider.
-- **iOS** opens a collection only when it keeps separate records for each signed-in account, with `partition account keep-sealed`. See [Keep records per account](sign-in.md#keep-records-per-account). For any other collection, it reports "Ordinary Apple builds do not yet carry origin collections".
+- **iOS** requires an account partition for origin collections. Keep the same id, fields and order. Add `partition account keep-sealed` after `order` and [configure sign-in](sign-in.md#keep-records-per-account).
 - **The web** refuses a collection with `web.input-invalid` and publishes no site. To keep many records in a browser, store them in IndexedDB from an app-owned view, as [Offline data on the web](../../@main/web/DATA.md#offline-data-on-the-web) describes.
 - **Android** refuses a collection with `lower-collection-port`.
 

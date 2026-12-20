@@ -3,6 +3,64 @@
 use super::*;
 use std::borrow::Cow;
 
+/// Only substitution can trigger another expansion. A constant written in
+/// the view keeps both arms, and an empty excluded arm saves no work.
+pub(super) fn decided_arm(
+    written: &Expr,
+    cond: &Expr,
+    then: &[Node],
+    otherwise: &[Node],
+) -> Option<bool> {
+    let selected = constant(cond)?;
+    let excluded = if selected { otherwise } else { then };
+    (!excluded.is_empty() && constant(written).is_none()).then_some(selected)
+}
+
+fn constant(cond: &Expr) -> Option<bool> {
+    use crate::ast::BinOp::{Eq, Ne};
+    match cond {
+        Expr::Bool(b, _) => Some(*b),
+        Expr::Typed(e, _, _) => constant(e),
+        Expr::Binary(op @ (Eq | Ne), l, r, _) => {
+            let same = match (l.as_ref(), r.as_ref()) {
+                (Expr::Str(a, _), Expr::Str(b, _)) => a == b,
+                (Expr::Bool(a, _), Expr::Bool(b, _)) => a == b,
+                _ => return None,
+            };
+            Some(same == (*op == Eq))
+        }
+        _ => None,
+    }
+}
+
+/// Inline uses substitute these values. Shared uses pass them as arguments.
+pub(super) fn bind_injects<'a>(
+    c: &'a Component,
+    span: crate::Span,
+    ctx: &mut Ctx<'a>,
+    typed: bool,
+    mut bind: impl FnMut(String, Expr),
+) {
+    let mut missing = Vec::new();
+    for (index, p) in c.injects.iter().enumerate() {
+        let Some((_, e)) = ctx.provides.iter().rev().find(|(n, _)| n == &p.name) else {
+            missing.push(index);
+            bind(p.name.clone(), absent(span));
+            continue;
+        };
+        let e = match &p.ty {
+            Some(ty) if typed && !is_action(ty) => {
+                Expr::Typed(Box::new(e.clone()), ty.clone(), e.span())
+            }
+            _ => e.clone(),
+        };
+        bind(p.name.clone(), e);
+    }
+    if !missing.is_empty() {
+        refuse_missing_injects(c, span, ctx, missing);
+    }
+}
+
 #[cold]
 fn refuse_missing_injects<'a>(
     c: &'a Component,
@@ -215,11 +273,25 @@ fn split_slot_children(children: &[Node]) -> (Vec<Node>, BTreeMap<String, Vec<No
     let mut default_nodes = Vec::new();
     let mut named: BTreeMap<String, Vec<Node>> = BTreeMap::new();
     for ch in children {
-        if let Node::Section { name, body, .. } = ch {
-            named
-                .entry(name.clone())
-                .or_default()
-                .extend_from_slice(body);
+        if let Node::Section {
+            name,
+            when,
+            body,
+            span,
+            ..
+        } = ch
+        {
+            let fill = named.entry(name.clone()).or_default();
+            match when {
+                Some(cond) => fill.push(Node::When {
+                    tag: 0,
+                    cond: cond.clone(),
+                    then: body.clone(),
+                    otherwise: Vec::new(),
+                    span: *span,
+                }),
+                None => fill.extend_from_slice(body),
+            }
         } else {
             default_nodes.push(ch.clone());
         }
@@ -289,6 +361,7 @@ fn prepare_use<'a>(
     }) {
         refuse_missing_props(c, args, *span, ctx);
     }
+    let typed_props = matches!(ctx.mode, Expansion::Typed);
     for p in &c.props {
         let value = if let Some(a) = args.iter().find(|a| a.name == p.name) {
             // The argument is an expression in the parent's scope: substitute the parent's own substitutions first.
@@ -305,7 +378,7 @@ fn prepare_use<'a>(
             Some(ty)
                 if untyped_leaf(&value)
                     || ty.contains_enum()
-                    || (ctx.typed_props && !is_action(ty)) =>
+                    || (typed_props && !is_action(ty)) =>
             {
                 let span = value.span();
                 Expr::Typed(Box::new(value), ty.clone(), span)
@@ -314,24 +387,9 @@ fn prepare_use<'a>(
         };
         child_subst.insert(p.name.clone(), value);
     }
-    let mut missing = Vec::new();
-    for (index, p) in c.injects.iter().enumerate() {
-        let Some((_, e)) = ctx.provides.iter().rev().find(|(n, _)| n == &p.name) else {
-            missing.push(index);
-            child_subst.insert(p.name.clone(), absent(*span));
-            continue;
-        };
-        let e = match &p.ty {
-            Some(ty) if ctx.typed_props && !is_action(ty) => {
-                Expr::Typed(Box::new(e.clone()), ty.clone(), e.span())
-            }
-            _ => e.clone(),
-        };
-        child_subst.insert(p.name.clone(), e);
-    }
-    if !missing.is_empty() {
-        refuse_missing_injects(c, *span, ctx, missing);
-    }
+    bind_injects(c, *span, ctx, typed_props, |name, value| {
+        child_subst.insert(name, value);
+    });
     // The child's own `state`, `derive`, and `action` (LLP 1017 P4c):
     // renamed apart with this use's number and lifted into the
     // root — a derive as an expression substituted at each read.
@@ -782,9 +840,25 @@ fn prepare_use<'a>(
         });
         child_subst.insert(derive.name.clone(), expr);
     }
+    // A timer runs outside every arm's frame. Resource arguments and
+    // state initializers must agree on which slots it can reach.
+    let state_owner = if c.tasks.is_empty() {
+        owner
+    } else {
+        Owner::Instance
+    };
     if !owned.is_empty() {
-        let thens =
-            super::owned::lift(c, n, &owned, &child_subst, &value_names, *span, routed, ctx)?;
+        let thens = super::owned::lift(
+            c,
+            n,
+            &owned,
+            &child_subst,
+            &value_names,
+            *span,
+            routed,
+            state_owner,
+            ctx,
+        )?;
         ctx.requests
             .extend(owned.values().map(|r| (r.clone(), (owner, instance))));
         ctx.extra_actions
@@ -793,14 +867,23 @@ fn prepare_use<'a>(
     let mut child = Subst::new(&child_subst, records)
         .with_value_only(&value_names)
         .with_resources(&lifted_resources);
+    if !c.tasks.is_empty() {
+        let wrappers = super::owned::lift_tasks(c, n, &mut child, *span, routed, ctx)?;
+        ctx.extra_actions
+            .extend(wrappers.into_iter().map(|a| (a, instance)));
+    }
     for st in &c.states {
+        let expr = subst_expr(&st.expr, &mut child);
+        if state_owner != owner {
+            super::owned::refuse_framed_state(c, &expr, st, ctx);
+        }
         ctx.extra_states.push((
             Binding {
                 name: names[&st.name].clone(),
-                expr: subst_expr(&st.expr, &mut child),
+                expr,
                 span: st.span,
             },
-            owner,
+            state_owner,
             instance,
         ));
     }

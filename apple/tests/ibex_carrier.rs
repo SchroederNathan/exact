@@ -220,13 +220,21 @@ void *exact_ibex_carrier_create(const uint8_t *plan, size_t plan_len, const uint
 bool exact_ibex_carrier_call(void *handle, const uint8_t *source, size_t source_len, const uint8_t *args, size_t args_len, const uint8_t **out_ptr, size_t *out_len);\n\
 const uint8_t *exact_ibex_carrier_error(void *handle, size_t *out_len);\n\
 void exact_ibex_carrier_free(void *handle);\n\
-bool exact_ibex_carrier_pump_session(void *session, void *carrier);\n",
+void *exact_mac_calls_start(const uint8_t *, size_t, const uint8_t *, size_t, const char *, void *, void (*)(void *, bool), void (*)(void *));\n\
+bool exact_mac_calls_pump(void *, void *);\n\
+void exact_mac_calls_close(void *);\n",
     )
     .unwrap();
     let harness = dir.join("Harness.swift");
     fs::write(
         &harness,
         "import Foundation\n\
+final class SessionView: NSObject {\n\
+  func transferIbexImports(_: UnsafeMutableRawPointer?) -> Bool { false }\n\
+  func dispatchIbexImports() {}\n\
+  func refuse(_: String) {}\n\
+  func take() {}\n\
+}\n\
 @_cdecl(\"exact_swift_verify_ibex_carrier\")\n\
 public func exactSwiftVerifyIbexCarrier(\n\
   _ planPtr: UnsafePointer<UInt8>, _ planLen: Int,\n\
@@ -234,9 +242,9 @@ public func exactSwiftVerifyIbexCarrier(\n\
   _ argsPtr: UnsafePointer<UInt8>, _ argsLen: Int,\n\
   _ outPtr: UnsafeMutablePointer<UInt8>, _ outCap: Int\n\
 ) -> Int {\n\
-  let host = IbexCarrierHost(\n\
-    plan: Data(bytes: planPtr, count: planLen),\n\
-    ibc: Data(bytes: ibcPtr, count: ibcLen))\n\
+  let plan = Data(bytes: planPtr, count: planLen)\n\
+  let ibc = Data(bytes: ibcPtr, count: ibcLen)\n\
+  let host = IbexCarrierHost(plan: plan, ibc: ibc)\n\
   let args = Data(bytes: argsPtr, count: argsLen)\n\
   guard let first = try? host.callSync(\"formatNote\", args: args),\n\
         let second = try? host.callSync(\"formatNote\", args: args),\n\
@@ -245,6 +253,14 @@ public func exactSwiftVerifyIbexCarrier(\n\
   do { _ = try host.callSync(\"missingExport\", args: args); host.close(); return -2 } catch {}\n\
   host.close()\n\
   do { _ = try host.callSync(\"formatNote\", args: args); return -3 } catch {}\n\
+  let owner = NSObject()\n\
+  IbexCarrierHost.attach(host, to: owner)\n\
+  guard IbexCarrierHost.attached(to: owner) === host else { return -4 }\n\
+  host.reload(plan: plan, ibc: ibc)\n\
+  guard (try? host.callSync(\"formatNote\", args: args)) == first else { return -5 }\n\
+  IbexCarrierHost.detach(from: owner)\n\
+  guard IbexCarrierHost.attached(to: owner) == nil else { return -6 }\n\
+  guard (try? host.callSync(\"formatNote\", args: args)) == nil else { return -7 }\n\
   first.copyBytes(to: outPtr, count: first.count)\n\
   return first.count\n\
 }\n",
@@ -693,6 +709,11 @@ export async function write() {
     assert!(!worker.is_null());
     let wait = || assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(false));
     assert!(take(&mut session).is_empty());
+    assert!(!unsafe {
+        exact_apple_session::mac_calls::take_worker_modules(worker, |_| {
+            panic!("an idle worker locked the module inbox")
+        })
+    });
     assert!(!unsafe { exact_mac_calls_transfer(worker, raw(&mut session)) });
     assert!(unsafe { exact_mac_calls_pump(worker, raw(&mut session)) });
     let revision = session.take().unwrap();

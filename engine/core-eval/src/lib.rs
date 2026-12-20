@@ -2,21 +2,12 @@
 #![cfg_attr(exact_core_no_std, no_std)]
 #![forbid(unsafe_code)]
 extern crate alloc;
+#[cfg(not(exact_core_no_std))]
+use core::primitive::f64 as float;
 #[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-pub(crate) mod no_std_prelude {
-    pub use alloc::{
-        borrow::ToOwned,
-        boxed::Box,
-        format,
-        string::{String, ToString},
-        vec,
-        vec::Vec,
-    };
-}
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use no_std_prelude::*;
+use libm as float;
+
+use alloc::{borrow::ToOwned, boxed::Box, format, string::String, vec::Vec};
 mod bounds;
 pub use bounds::Size as ValueSize;
 mod callback;
@@ -25,8 +16,10 @@ pub use row_number::{row_number, RowNumber};
 pub mod calls;
 mod expressions;
 pub mod native_props;
-mod record;
-pub use record::untyped;
+/// Write records positionally, integers below 10^15 in magnitude as integers
+/// and other finite numbers as their shortest decimal. Escape only quotes,
+/// backslashes and control bytes in strings.
+pub use exact_plan::value::untyped_json as untyped;
 /// The `en-US` and localized formatters, owned by `exact-core-eval`.
 #[allow(dead_code)]
 pub mod format;
@@ -41,7 +34,7 @@ pub fn format_number(n: f64) -> String {
     exact_num::push_js(n, &mut s);
     s
 }
-use exact_plan::{bytes::Reader, Opcode, Operand, Plan, SlotsId, Stdlib, Value};
+use exact_plan::{bytes::Reader, ActionsId, Opcode, Operand, Plan, SlotsId, Stdlib, StrId, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuestionSite {
@@ -273,6 +266,7 @@ impl Trap {
                     None => detail,
                 }
             }
+            Self::IterationLimit { .. } => format!("{self:?}{}", self.bound()),
             Self::RangeCount { pc, .. } => {
                 format!("range requires a finite, nonnegative whole count at byte {pc}")
             }
@@ -412,15 +406,19 @@ pub trait Scope {
     fn send(
         &mut self,
         _index: usize,
-        _source: exact_plan::StrId,
+        _source: StrId,
         _args: Vec<Value>,
         pc: usize,
     ) -> Result<(), Trap> {
         Err(Trap::Malformed { pc })
     }
-    fn command(
+    fn command(&mut self, _name: StrId, _args: Vec<Value>, pc: usize) -> Result<(), Trap> {
+        Err(Trap::Malformed { pc })
+    }
+    /// Only an action scope can call a component binding (LLP 1243.002 D1).
+    fn call_action_prop(
         &mut self,
-        _name: exact_plan::StrId,
+        _prop: ActionsId,
         _args: Vec<Value>,
         pc: usize,
     ) -> Result<(), Trap> {
@@ -577,6 +575,16 @@ impl<'a> Frame<'a> {
             .len()
             .checked_sub(count)
             .filter(|&at| at >= self.stack_base)
+    }
+    /// Send, command and action prop instructions store the arity in the low 16 bits.
+    fn intent_args(&mut self, s: &Step) -> Result<Vec<Value>, Trap> {
+        if self.depth != 0 {
+            return Err(Trap::Malformed { pc: s.pc });
+        }
+        let start = self
+            .arguments(s.operand as u16 as usize)
+            .ok_or(Trap::StackUnderflow { pc: s.pc })?;
+        Ok(self.stack.split_off(start))
     }
     #[inline]
     fn pop(&mut self, pc: usize) -> Result<Value, Trap> {
@@ -826,16 +834,37 @@ pub mod op {
             f.scope.derive(derive, pc)
         }
     }
+    // Keep one independently linkable step for each part a product reads or requests.
+    macro_rules! data_steps {
+        ($($name:ident => $operation:ident($arg:expr)),+ $(,)?) => {
+            $(
+                pub fn $name(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+                    $operation(f, s, $arg)
+                }
+            )+
+        };
+    }
+    data_steps! {
+        load_resource => resource(ResourcePart::Value),
+        pending_resource => resource(ResourcePart::Pending),
+        failed_resource => resource(ResourcePart::Failed),
+        current_resource => resource(ResourcePart::Current),
+        has_more_resource => resource(ResourcePart::HasMore),
+        capped_resource => resource(ResourcePart::Capped),
+        pending_more_resource => resource(ResourcePart::PendingMore),
+        failed_more_resource => resource(ResourcePart::FailedMore),
+        failure_more_resource => resource(ResourcePart::FailureMore),
+        refresh => demand(Demand::Refresh),
+        more => demand(Demand::More),
+        retry => demand(Demand::Retry),
+        pending_mutation => mutation(false),
+        failed_mutation => mutation(true),
+    }
+
     fn resource(f: &mut Frame<'_>, s: &Step, part: ResourcePart) -> Result<(), Trap> {
         let index = f.index(s, f.plan.resources.len())?;
         f.stack.push(f.scope.resource(index, part, s.pc)?);
         Ok(())
-    }
-    pub fn load_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::Value)
-    }
-    pub fn pending_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::Pending)
     }
     pub fn failure_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         let index = f.index(s, f.plan.resources.len())?;
@@ -843,48 +872,12 @@ pub mod op {
             .push(f.scope.resource_failure(index as usize, s.pc)?);
         Ok(())
     }
-    pub fn failed_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::Failed)
-    }
-    pub fn current_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::Current)
-    }
-    pub fn has_more_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::HasMore)
-    }
-    pub fn capped_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::Capped)
-    }
-    pub fn pending_more_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::PendingMore)
-    }
-    pub fn failed_more_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::FailedMore)
-    }
-    pub fn failure_more_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::FailureMore)
-    }
-    pub fn refresh(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        demand(f, s, Demand::Refresh)
-    }
-    pub fn more(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        demand(f, s, Demand::More)
-    }
-    pub fn retry(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        demand(f, s, Demand::Retry)
-    }
     fn demand(f: &mut Frame<'_>, s: &Step, demand: Demand) -> Result<(), Trap> {
         let index = f.index(s, f.plan.resources.len())?;
         if f.depth != 0 {
             return Err(Trap::Malformed { pc: s.pc });
         }
         f.scope.demand(index as usize, demand, s.pc)
-    }
-    pub fn pending_mutation(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        mutation(f, s, false)
-    }
-    pub fn failed_mutation(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        mutation(f, s, true)
     }
     pub fn failure_mutation(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         let index = f.index(s, f.plan.mutations.len())?;
@@ -900,31 +893,28 @@ pub mod op {
     }
     pub fn send(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         let index = (s.operand >> 40) as usize;
-        let source = exact_plan::StrId(((s.operand >> 16) & 0xff_ffff) as u32);
-        let arity = (s.operand as u16) as usize;
-        if f.depth != 0
-            || index >= f.plan.mutations.len()
-            || source.0 as usize >= f.plan.strings.len()
-        {
+        let source = StrId(((s.operand >> 16) & 0xff_ffff) as u32);
+        if index >= f.plan.mutations.len() || source.0 as usize >= f.plan.strings.len() {
             return Err(Trap::Malformed { pc: s.pc });
         }
-        let start = f
-            .arguments(arity)
-            .ok_or(Trap::StackUnderflow { pc: s.pc })?;
-        let args = f.stack.split_off(start);
+        let args = f.intent_args(s)?;
         f.scope.send(index, source, args, s.pc)
     }
     pub fn command(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        let name = exact_plan::StrId((s.operand >> 16) as u32);
-        let arity = (s.operand & 0xffff) as usize;
-        if f.depth != 0 || name.0 as usize >= f.plan.strings.len() {
+        let name = StrId((s.operand >> 16) as u32);
+        if name.0 as usize >= f.plan.strings.len() {
             return Err(Trap::Malformed { pc: s.pc });
         }
-        let start = f
-            .arguments(arity)
-            .ok_or(Trap::StackUnderflow { pc: s.pc })?;
-        let args = f.stack.split_off(start);
+        let args = f.intent_args(s)?;
         f.scope.command(name, args, s.pc)
+    }
+    pub fn call_action_prop(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+        let prop = ActionsId((s.operand >> 16) as u32);
+        if f.plan.component_action_prop(prop).is_none() {
+            return Err(Trap::Malformed { pc: s.pc });
+        }
+        let args = f.intent_args(s)?;
+        f.scope.call_action_prop(prop, args, s.pc)
     }
     pub fn store_slot(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         let slot = f.index(s, f.plan.slots.len())?;
@@ -996,6 +986,7 @@ handlers! {
     Jump => jump, JumpIfFalse => conditional, LoadItem => item, LoadBound => bound, LoadIndex => index, LoadParam => param,
     BindLocal => bind, LoadLocal => local, DropLocal => drop_local, Map => map, Filter => filter,
     Record => record, List => list, NativeProps => native_props, Some => some, None => none,
+    CallActionProp => call_action_prop,
 }
 
 /// Decode one validated wire instruction using the format's operand table.
@@ -1043,7 +1034,7 @@ fn resolve(
                 (args[0] << 40) | (args[1] << 16) | args[2]
             }
             Opcode::Send => return Err("send.operand-range".into()),
-            Opcode::Command => (args[0] << 16) | (args[1] & 0xffff),
+            Opcode::Command | Opcode::CallActionProp => (args[0] << 16) | (args[1] & 0xffff),
             _ => call.map_or(args[0], |f| f.arity() as u64),
         };
         steps.push(Step { run, pc, operand });

@@ -476,6 +476,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "DeleteDismissal.swift",
         "LinkOffer.swift",
         "FieldKeys.swift",
+        "TextMeasureTypography.swift",
         "MarkdownMenu.swift",
         "SessionChain.swift",
         "NativeChain.swift",
@@ -494,6 +495,9 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "Href.swift",
         "DragLinks.swift",
         "TextArea.swift",
+        "Typography.swift",
+        "InlineParagraph.swift",
+        "TextMeasurement.swift",
         "Field.swift",
         "HeaderSearch.swift",
         "SearchResults.swift",
@@ -754,6 +758,7 @@ fn apple_off_main_lookup_scroll_priority_backoff_and_transport_invariants_hold_1
         // and ImageDecodeScheduler (above extension ImageLoader.Flight) so it compiles cleanly on macOS.
         let disk_core = disk
             .replace("import UIKit\n", "")
+            .replace("private static func encodeExic", "static func encodeExic")
             .split("  static func decodeImage(")
             .next()
             .unwrap()
@@ -864,6 +869,29 @@ for i in 0..<20 {
 precondition(group.wait(timeout: .now() + 5) == .success, "lookupAsync timed out")
 precondition(!sawMain, "lookupAsync callback ran on main thread!")
 precondition(hits == 10, "expected 10 cache hits, got \(hits)")
+// Decode a slice with a nonzero start index. Its payload must still share the file's storage.
+let headers = [("cAcHe-CoNtRoL", " \tMAX-age = \"60\", stale-while-revalidate=30"), ("Age", "70")]
+func policy(_ extra: [(String, String)]) -> ImageDiskCache.EntryMeta? {
+  ImageDiskCache.parseMeta(url: url.absoluteString, headers: headers + extra, byteLen: 1024, nowWallMs: 17)
+}
+let meta = policy([])!
+precondition(meta.maxAgeMs == 0 && meta.swrMs == 20_000 && meta.policyMaxAgeMs == 60_000)
+precondition(policy([("VARY", "Accept, \tCookie")]) == nil && policy([("Cache-Control", "no-store")]) == nil)
+let huge = String(repeating: "9", count: 40)
+precondition(policy([("Cache-Control", "max-age=\(huge)")])!.policyMaxAgeMs == .max)
+precondition(policy([("Cache-Control", "max-age=\(huge)x")])!.policyMaxAgeMs == 60_000)
+let body = Data(repeating: 0xa5, count: meta.byteLen)
+var file = Data([0, 0]) + ImageDiskCache.encodeExic(meta: meta, body: body)
+let slice = file.dropFirst(2)
+let entry = ImageDiskCache.decodeExic(slice)!
+precondition(entry.meta.staleRemainingMs == 20_000 && entry.data == body)
+slice.withUnsafeBytes { source in
+  entry.data.withUnsafeBytes { payload in
+    precondition(payload.baseAddress == source.baseAddress! + source.count - body.count, "copied EXIC body")
+  }
+}
+file[file.endIndex - body.count - 1] = 0xff
+precondition(ImageDiskCache.decodeExic(file.dropFirst(2)) == nil, "accepted invalid UTF-8 in EXIC metadata")
 let replacement = Data("new-bytes".utf8)
 let unrelated = DispatchGroup()
 cache.withPausedWrites {
@@ -1145,15 +1173,20 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(painter.contains("case 4: dx = 0"));
     assert!(painter.contains("case 4: ctAlign = .left"));
 
-    // 2. GlassHost: solidDirect corners, recycle reparenting, button configuration clear before buttonFace.
+    // 2. GlassHost & Button: solidDirect corners, recycle reparenting, unified ButtonFace config.
     let style = include_str!("../swift/Style.swift");
     let glass = include_str!("../glass/GlassHost.swift");
     let apply = include_str!("../swift/ApplierApply.swift");
+    let button = include_str!("../swift/Button.swift");
+    let button_cfg = include_str!("../glass/ButtonConfiguration.swift");
     assert!(style.contains("clipMaterialCornersHook(self, id, r > 0 ? view.layer : nil)"));
     assert!(glass.contains("func resetRecycledMaterialView(_ id: UInt32, _ view: UIView)"));
     assert!(glass.contains("retire(id, restoringTo: view, on: self, removingNode: false)"));
-    assert!(glass.contains("func prepareButtonMaterial(_ id: UInt32)"));
-    assert!(apply.contains("prepareButtonMaterialHook(self, id)\n    controlFace(id)"));
+    assert!(!glass.contains("SceneButton"));
+    assert!(
+        button.contains("applyButtonFaceOverrides(&config, on: button, face: face, isRtl: isRtl)")
+    );
+    assert!(button_cfg.contains("func applyButtonFaceOverrides("));
 
     // 3. TabBarHost: detach nav on rebuild, selectedTabIndex fallback, iOS 18.0-18.3 disabled,
     // unique UISearchTab guard, releaseAccessory cleanup, and multi-column contentSafeRect.

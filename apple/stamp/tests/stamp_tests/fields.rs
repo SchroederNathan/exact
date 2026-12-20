@@ -53,6 +53,17 @@ fn seeded_unpresented_kinds_block_both_uikit_templates() {
         for (view, name) in [
             (r#"iframe "data:text/html,Hello" sandbox="""#, "iframe"),
             (r#"input type="checkbox" aria-label="Agree""#, "checkbox"),
+            (
+                r#"column
+      Panel(shown=false)
+component Panel(shown: bool)
+  view
+    if shown:
+      input type="checkbox" aria-label="Agree"
+    else:
+      text "Ready""#,
+                "checkbox",
+            ),
         ] {
             fs::write(
                 app.path().join("app.contract"),

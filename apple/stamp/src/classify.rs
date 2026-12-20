@@ -5,12 +5,14 @@ use crate::fs_confined::sorted_entries;
 use crate::host_manifest::{sha256_hex, HostPackManifest, HostPartPin, HostTemplate};
 use crate::manifest_impact::{self, ManifestImpact};
 use crate::plist::{
-    derive_plan_grants, options_from_manifest, render_entitlements_plist, render_privacy_manifest,
-    BundleOverrides, PlistOptions,
+    derive_plan_grants, options_from_manifest, render_privacy_manifest, BundleOverrides,
+    Entitlements, PlistOptions,
 };
 use crate::{Flavor, SdkTarget, StampError};
 use contract::PortCompiled;
-use exact_core_plan::{node_bindings, AdmissionHost, ComponentCache, Mounts, StyleOptOuts};
+use exact_core_plan::{
+    node_bindings, AdmissionHost, BindingKey, ComponentCache, Mounts, StyleOptOuts,
+};
 use exact_module_schema::closure::{
     check_ota_containment, ArtifactKind, ArtifactSurfaceSet, SurfaceEntry,
 };
@@ -30,6 +32,49 @@ pub struct NativeReason {
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+}
+
+pub fn standalone_sdk(sdk: Option<&str>, unsigned: bool) -> Result<SdkTarget, String> {
+    let sdk = SdkTarget::parse(sdk.unwrap_or("simulator")).map_err(|e| e.message)?;
+    if (sdk == SdkTarget::Device) != unsigned {
+        return Err("For dataActor use `exact build ios --sdk simulator` or `exact build ios --sdk device --unsigned` and sign the device bundle separately. Release awaits verification on a physical iPhone.".into());
+    }
+    Ok(sdk)
+}
+
+/// The standalone linker uses the manifest's identity and leaves device signing to the caller.
+pub fn standalone_plan(
+    request: &exact_op::Request,
+) -> Result<(SdkTarget, exact_op::Outcome), String> {
+    let sdk = standalone_sdk(request.string("sdk"), request.flag("unsigned"))?;
+    if [
+        "bundle-id",
+        "version",
+        "build-number",
+        "sign-identity",
+        "store-input",
+        "expect",
+        "notary-profile",
+    ]
+    .iter()
+    .any(|key| request.arg(key).is_some())
+        || request.flag("dmg")
+    {
+        return Err("dataActor uses the app.json identity. Run `exact build ios --sdk simulator` or `exact build ios --sdk device --unsigned` and sign the device bundle separately. Release awaits verification on a physical iPhone.".into());
+    }
+    let mut result = serde_json::json!({
+        "target":"ios","release":false,"profile":"direct","flavor":"development","sdk":sdk.as_str(),
+        "build_mode":"local-xcode","stampable":false,"distributable":false,
+        "permits_native_code_ota":false,"privacy_manifest":null,"symbol_archive":null
+    });
+    if request.flag("plan") {
+        result["state"] = serde_json::json!("prepared");
+    }
+    let text = format!(
+        "Link a standalone {} development bundle locally with Xcode.",
+        sdk.as_str()
+    );
+    Ok((sdk, exact_op::Outcome::new(result, text)))
 }
 
 fn push(
@@ -102,11 +147,20 @@ pub(crate) struct ClassifiedCompiled {
     pub plan: Plan,
     pub plan_bytes: Vec<u8>,
     pub plist: PlistOptions,
+    pub entitlements: Entitlements,
     pub map: contract::SourceMap,
 }
 
 pub fn classify(req: &ClassifyRequest<'_>) -> Result<PlanClassification, StampError> {
-    Ok(classify_and_compile(req)?.classification)
+    classify_with_manifest(req).map(|(classification, _)| classification)
+}
+
+/// Let the source builder check native inputs against the same manifest as the stamp plan.
+pub fn classify_with_manifest(
+    req: &ClassifyRequest<'_>,
+) -> Result<(PlanClassification, contract::Manifest), StampError> {
+    let compiled = classify_and_compile(req)?;
+    Ok((compiled.classification, compiled.manifest))
 }
 
 pub(crate) fn classify_and_compile(
@@ -121,21 +175,20 @@ pub(crate) fn classify_and_compile(
     }
     let manifest = contract::Manifest::read(req.app_dir)
         .map_err(|e| StampError::new("stamp.manifest-invalid", format!("invalid app.json: {e}")))?;
+    manifest
+        .admit_data_actor(false, true)
+        .map_err(|why| StampError::new("stamp.manifest-invalid", why))?;
     let mut reasons = Vec::new();
     let compiled =
         contract::compile_path_ported_for_target(&contract_path, "ios").map_err(|errors| {
-            let messages = errors
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("\n");
+            let messages = contract::format_compile_errors(&errors);
             StampError::new(
                 "stamp.compile-failed",
                 format!("Contract compile failed: {messages}"),
             )
         })?;
-    let (plan, map, is_collection) = match compiled {
-        PortCompiled::Ordinary(p, m) => (p, m, false),
+    let (plan, map, is_collection, account) = match compiled {
+        PortCompiled::Ordinary(p, m) => (p, m, false, false),
         PortCompiled::Collection(c) => {
             if req.development_host.is_some() {
                 contract_reason(
@@ -147,7 +200,8 @@ pub(crate) fn classify_and_compile(
                     ),
                 );
             }
-            (c.plan.plan().clone(), c.map, true)
+            let account = c.plan.account_partition().is_some();
+            (c.plan.plan().clone(), c.map, true, account)
         }
     };
     if let Err(errors) = contract::check_plan_target(&plan, "ios", Some(&map), &contract_path) {
@@ -155,7 +209,8 @@ pub(crate) fn classify_and_compile(
             contract_reason(&mut reasons, "target_unsupported", err.to_string());
         }
     }
-    match crate::clipboard_writer(&plan, &manifest.json) {
+    let writer = crate::clipboard_writer(&plan, &manifest.json);
+    match &writer {
         Ok(true) if req.development_host.is_some() => contract_reason(
             &mut reasons,
             "clipboard_writer_unlinked",
@@ -166,10 +221,11 @@ pub(crate) fn classify_and_compile(
     }
     let plan_bytes = plan.encode();
     let plan_digest = sha256_hex(&plan_bytes);
+    let packages = plan.package_extensions();
     let (host, template) = if let Some(dev) = req.development_host {
         let template = dev.manifest.select_template(req.sdk)?;
-        let unused = plan.package_extensions().is_empty()
-            && unused_local_packages(req.app_dir, &manifest.json["packages"]);
+        let unused =
+            packages.is_empty() && unused_local_packages(req.app_dir, &manifest.json["packages"]);
         classify_manifest(
             &manifest,
             template,
@@ -188,7 +244,13 @@ pub(crate) fn classify_and_compile(
         }
         scan_dir(req.app_dir, req.app_dir, template, unused, &mut reasons)?;
         if !is_collection {
-            classify_plan(&plan, &map, req.app_dir, template, &mut reasons)?;
+            let prior = reasons.len();
+            if let Some((full, sites)) = map.unpruned() {
+                classify_plan(full, sites, req.app_dir, template, &mut reasons)?;
+            }
+            if reasons.len() == prior {
+                classify_plan(&plan, &map, req.app_dir, template, &mut reasons)?;
+            }
         }
         let host = ClassifiedHost {
             part: req.sdk.part_name().into(),
@@ -225,16 +287,21 @@ pub(crate) fn classify_and_compile(
     } else {
         Flavor::Release
     };
-    let (plist, mut entitlements) = options_from_manifest(
+    let plist = options_from_manifest(
         &manifest,
-        flavor,
         req.overrides,
         template.map_or(&manifest.name, |t| &t.executable_name),
         req.development_host.map(|dev| dev.manifest.sdk.clone()),
     )?;
-    // The iOS simulator kills an ad hoc signed app at launch when its
-    // signature carries `get-task-allow`.
-    entitlements.get_task_allow &= req.sdk == SdkTarget::Device;
+    let local = packages.values().any(|id| id.starts_with("local/"));
+    let entitlements = Entitlements::new(
+        &manifest,
+        &plist.bundle_id,
+        req.sdk,
+        flavor == Flavor::Development,
+        local || exact_core_link::plan_uses_native_views(&plan),
+        account,
+    );
     let stampable = flavor == Flavor::Development && reasons.is_empty();
     let build_mode = plan_ios_build_mode(
         req.host_target,
@@ -248,17 +315,18 @@ pub(crate) fn classify_and_compile(
             flavor,
             sdk: req.sdk,
             stampable,
-            module_link: module_link(&plan, &reasons),
+            module_link: module_link(&plan, &reasons, writer == Ok(true), local, &packages),
             build_mode,
             plan_digest,
             host,
             native_reasons: reasons,
             grants,
-            entitlements: render_entitlements_plist(&entitlements),
+            entitlements: entitlements.plist(false),
             privacy_manifest,
             symbol_archive: template.and_then(|t| t.symbols_id.clone()),
         },
         manifest,
+        entitlements,
         plist,
         plan,
         plan_bytes,
@@ -472,29 +540,23 @@ fn scan_dir(
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
+        let mut refuse = |kind: &str, detail: String| {
+            push(reasons, kind, detail, Some(&rel), None);
+        };
         if meta.is_dir() {
             if dir == root && s == "modules" && unused_local_packages {
                 continue;
             }
             if dir == root && matches!(s, "modules" | "worlds") {
-                push(
-                    reasons,
-                    "native_module_dir",
-                    format!("native directory `{rel}/`"),
-                    Some(&rel),
-                    None,
-                );
+                refuse("native_module_dir", format!("native directory `{rel}/`"));
             } else {
                 scan_dir(root, &path, template, unused_local_packages, reasons)?;
             }
         } else if meta.is_file() {
             if dir == root && s == "app.ts" && !template.has_ibex_runtime() {
-                push(
-                    reasons,
+                refuse(
                     "ibex_runtime_unlinked",
-                    "app.ts requires runtime/ibex3 in host surface_set",
-                    Some("app.ts"),
-                    None,
+                    "app.ts requires runtime/ibex3 in host surface_set".into(),
                 );
             }
             if path
@@ -502,13 +564,7 @@ fn scan_dir(
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| matches!(e, "swift" | "m" | "mm" | "c" | "cpp"))
             {
-                push(
-                    reasons,
-                    "native_source_file",
-                    format!("native source file `{rel}`"),
-                    Some(&rel),
-                    None,
-                );
+                refuse("native_source_file", format!("native source file `{rel}`"));
             }
         }
     }
@@ -517,9 +573,14 @@ fn scan_dir(
 
 // A local link can satisfy only the named gaps in the stamp template. In particular
 // the simulator template has a different engine from the module host.
-fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
-    let packages = plan.package_extensions();
-    if !packages.values().any(|id| id.starts_with("local/"))
+fn module_link(
+    plan: &Plan,
+    reasons: &[NativeReason],
+    writer: bool,
+    local: bool,
+    packages: &BTreeMap<&str, &str>,
+) -> bool {
+    if !(local || writer)
         || packages.values().any(|id| {
             !id.starts_with("local/") && *id != exact_core_plan::clipboard_identity::PACKAGE_ID
         })
@@ -534,15 +595,14 @@ fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
         return false;
     }
     reasons.iter().all(|r| match r.kind.as_str() {
-        "native_module_dir" => r.path.as_deref() == Some("modules"),
-        "manifest_native_binary" => {
-            matches!(
-                r.key.as_deref(),
-                Some("/apple" | "/grants" | "/packages" | "/protocol_handlers")
-            )
-        }
+        "native_module_dir" => local && r.path.as_deref() == Some("modules"),
+        "manifest_native_binary" => match r.key.as_deref() {
+            Some("/grants" | "/protocol_handlers") => true,
+            Some("/apple" | "/packages") => local,
+            _ => false,
+        },
+        "native_views_unsupported" => local,
         "surface_not_linked"
-        | "native_views_unsupported"
         | "svg_vectors_unsupported"
         | "clipboard_writer_unlinked"
         | "core_engine_unsupported" => true,
@@ -587,6 +647,7 @@ pub fn unlinked_orientationlock(plan: &Plan) -> Option<(&'static str, &'static s
     ))
 }
 
+/// Whether the plan binds any of these native properties.
 pub fn uses_any_prop(plan: &Plan, props: &[exact_schema::PropId]) -> bool {
     plan.bindings
         .iter()
@@ -964,10 +1025,16 @@ fn vector_descendants(plan: &Plan, mut sites: BTreeSet<u32>) -> BTreeSet<u32> {
         .collect()
 }
 
-pub fn has_heading(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
-    node_bindings(plan, node).any(|b| {
-        b.kind == BindingKind::Prop && u32::from(b.id) == exact_scene::UIKIT_HEADING_PROPERTY
-    })
+pub fn node_props<'p>(plan: &'p Plan, node: &NodesRow) -> impl Iterator<Item = BindingsRow> + 'p {
+    node_bindings(plan, node).filter(|b| b.kind == BindingKind::Prop)
+}
+
+pub fn node_styles<'p>(plan: &'p Plan, node: &NodesRow) -> impl Iterator<Item = BindingsRow> + 'p {
+    node_bindings(plan, node).filter(|b| b.kind == BindingKind::Style)
+}
+
+pub fn has_heading(plan: &Plan, node: &NodesRow) -> bool {
+    node_props(plan, node).any(|b| u32::from(b.id) == exact_scene::UIKIT_HEADING_PROPERTY)
 }
 
 pub fn container_nodes(plan: &Plan) -> impl Iterator<Item = NodesId> + '_ {
@@ -1009,12 +1076,11 @@ pub fn uikit_style_nodes(
         if vector && n.node_type != exact_schema::NodeType::Svg as u8 {
             return None;
         }
-        let styles = node_bindings(plan, &n).filter(move |b| {
-            b.kind == BindingKind::Style
-                && (!vector
-                    || exact_core_plan::presentation::rotates(b)
-                    || b.id == StyleId::TransformOrigin as u16
-                    || b.id == StyleId::LayoutTransition as u16)
+        let styles = node_styles(plan, &n).filter(move |b| {
+            !vector
+                || exact_core_plan::presentation::rotates(b)
+                || b.id == StyleId::TransformOrigin as u16
+                || b.id == StyleId::LayoutTransition as u16
         });
         Some((i, n, styles))
     })
@@ -1025,6 +1091,7 @@ pub fn uikit_node_style<'p, 'plan>(
     site: NodesId,
     opt_outs: &'p StyleOptOuts<'plan, { u32::MAX }>,
     leaf: &'p dyn Fn(NodesId) -> bool,
+    anchored: &'p dyn Fn(NodesId) -> bool,
 ) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + use<'p, 'plan> {
     use exact_core_plan::presentation;
     let mounts = &opt_outs.mounts;
@@ -1043,6 +1110,8 @@ pub fn uikit_node_style<'p, 'plan>(
                 || !presentation::may_have_gesture(plan, &node)
         };
         let carried = carried
+            // UIKit chooses the side for menus and panels anchored to their invoker.
+            || (id == StyleId::PositionArea as u32 && anchored(site))
             || (eligible && presentation::carries(plan, binding))
             || presentation::scale_origin(plan, &node, binding)
             || exact_scene::uikit_style(id).is_some_and(|r| r.1)
@@ -1069,9 +1138,10 @@ pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
     let mut index = ComponentCache::default();
     let opt_outs = StyleOptOuts::new(Mounts::new(plan, &mut index), AdmissionHost::UIKit);
     let leaf = leaf_test(plan);
+    let anchored = crate::popovers::anchored(plan, |_, _| false);
     uikit_style_nodes(plan, authored_vector_sites(plan))
         .flat_map(|(i, _, styles)| {
-            let mut style = uikit_node_style(NodesId(i as u32), &opt_outs, &leaf);
+            let mut style = uikit_node_style(NodesId(i as u32), &opt_outs, &leaf, &anchored);
             styles.filter_map(move |b| {
                 let (name, carried) = style(&b, false);
                 (!carried).then_some((i as u32, name))
@@ -1088,10 +1158,9 @@ fn row_default(mounts: &Mounts, node: &NodesRow, b: &BindingsRow, glyph_conflict
     if b.kind != BindingKind::Style {
         return false;
     }
-    let Some(id) = exact_core_plan::direct(&plan.code_at(b.expr), exact_plan::Opcode::Str) else {
+    let Some(value) = b.direct_text(plan) else {
         return false;
     };
-    let value = plan.str(exact_plan::StrId(id));
     let label = || {
         node.node_type == NodeType::Text as u8
             && exact_core_plan::theme_fixed_literal(plan, value).is_none()

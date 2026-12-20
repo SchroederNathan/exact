@@ -1,6 +1,7 @@
 //! The cold activation and its handoff to the continuation.
 use super::{codes, handlers, top};
 use super::{literal, Document};
+use crate::events::Template;
 use crate::routes::codec::{emit_codec, CodecSpec, RouteSpec};
 use crate::{active, census::Census, plan::Plan, projection, resource};
 use exact_core_engine::DevStyleSnapshot;
@@ -58,7 +59,7 @@ pub(super) fn module(
 
 pub(super) struct Map {
     pub(super) markup: String,
-    digest: String,
+    pub(super) digest: String,
 }
 
 impl Map {
@@ -179,18 +180,14 @@ pub(super) fn attach_stack(
         }
         let visits = crate::sanitize::escape_inline_script(&visits);
         code.push_str(&format!("regionState.stack=[{visits}];"));
-        if literal {
-            code.push_str("regionState.stack.at(-1)[2]=coldAddress.url;");
-        }
+        code.push_if(literal, "regionState.stack.at(-1)[2]=coldAddress.url;");
         return Ok(());
     }
 
     code.push_str("regionState.stack=[routeTop()];");
     let parents = ancestors(plan, index);
     let contexts = tab_contexts(plan);
-    if contexts {
-        code.push_str("if(d.ctx)regionState.stack.unshift([0,d.ctx.row.name,d.ctx.url,'',regionState.stack[0][4].map(()=>''),'']);else{");
-    }
+    code.push_if(contexts, "if(d.ctx)regionState.stack.unshift([0,d.ctx.row.name,d.ctx.url,'',regionState.stack[0][4].map(()=>''),'']);else{");
     if !parents.is_empty() {
         let bound = parents.iter().any(|&i| captured(plan, i));
         code.push_str("{const stack=regionState.stack,leaf=stack[0];");
@@ -428,12 +425,8 @@ pub(super) fn dynamic(
     let local_url = local_url.filter(|_| !plan.facts.publication_work.inline_timer_tables);
     let mut prelude = if reads_url {
         let split = crate::routes::split::active(plan, census);
-        let cover = || {
-            crate::output::covering_script_if(
-                crate::routes::joined(plan) && !split,
-                crate::output::plan_has_tabpanel(plan),
-            )
-        };
+        let cover =
+            || crate::output::covering_script_if(plan, crate::routes::joined(plan) && !split);
         if let Some(index) = local_url {
             cover() + &shared_prelude.timer_route(plan, index)
         } else {
@@ -485,6 +478,7 @@ pub(super) fn dynamic(
     local.length_stops = census.length_stops.clone();
     local.title.clone_from(&census.title);
     local.literal_regions = census.literal_regions;
+    local.sdui_document = census.sdui_document;
     // Both openings share the continuation, so empty route guards have no cold work.
     local.shared_region_url = shared_route.is_some() && reads_url;
     local.row_markup.clone_from(&census.row_markup);
@@ -494,7 +488,6 @@ pub(super) fn dynamic(
     page.deferred_href = document.deferred_href;
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
     crate::control::activate(&cold_plan, &mut page)?;
-    projection::nodes::runtime(&cold_plan, &mut page.activation)?;
     crate::markup::row::finish(&mut local, &mut page);
     if census.literal_regions && !local.refusals.is_empty() {
         return Err("A literal cold region did not emit".into());

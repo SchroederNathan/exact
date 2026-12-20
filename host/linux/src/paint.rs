@@ -159,6 +159,7 @@ impl Painted {
 pub(crate) fn paint_static<const HARDWARE: bool>(
     view: &View<'_>,
     navigation: &Navigation,
+    palette: Palette,
     pixels: Vec<u32>,
     quads: &mut Vec<Quad>,
     previous: Option<&Painted>,
@@ -179,7 +180,7 @@ pub(crate) fn paint_static<const HARDWARE: bool>(
     let mut painted = paint_with::<HARDWARE>(
         view,
         navigation,
-        Palette::default(),
+        palette,
         None,
         pixels,
         &mut |_, _, _| false,
@@ -279,6 +280,11 @@ impl Label<'_> {
 }
 
 pub trait Native {
+    /// Mark focus on an authored face after its contents have reached the frame.
+    fn focus(&self, frame: &mut Frame, rect: Rect, radii: Radii, clip: Clip, _palette: Palette) {
+        frame.invert(rect, radii, clip);
+    }
+
     /// A scaled surface supplies all its own text. Controls and scroll
     /// ports keep their layout coordinates for input.
     fn grid(&self) -> Grid {
@@ -620,16 +626,34 @@ fn node<'scene, const HARDWARE: bool>(
     let source = meta.and_then(|m| m.image_source.as_deref());
     if let Some(picture) = source.and_then(|key| view.pictures.get(key).filter(|_| alpha != 0)) {
         finish::<HARDWARE>(&mut out.frame, batch, native);
+        // Fit in layout units. Clip to the same physical edges that the border uses.
+        let outer = (grid.rect(rect), grid.radii(radii));
+        let mask: &[_] = if widths == [0; 4] {
+            &[outer]
+        } else {
+            &[outer, inner(outer.0, outer.1, grid.widths(rect, widths))]
+        };
+        let rect = rect.inset(widths);
         let fit = meta.map_or(0, |m| m.object_fit);
         let (iw, ih) = (picture.width.into(), picture.height.into());
         let [x, y, w, h] = crate::frame::image_box(fit, rect.w, rect.h, iw, ih).map(|n| n as f32);
         let dest = grid.rect(Rect::snap(rect.x as f32 + x, rect.y as f32 + y, w, h));
-        let clip = grid.clip(from.clip.within(rect));
-        out.frame.paint_picture(picture, dest, clip, alpha);
+        let clip = grid.clip(from.clip);
+        out.frame.blit(picture, dest, mask, clip, alpha);
     }
     if !HARDWARE && (kind.drawn_by_role() || kind == Kind::Text) {
         finish::<HARDWARE>(&mut out.frame, batch, native);
     }
+    let content_clip = |radii| {
+        let (clip, _) = snapshot.row::<ClipRect>(id)?;
+        let port = Rect::snap(x + clip.x, y + clip.y, clip.width, clip.height);
+        let mut clip = from.clip.within(port);
+        let padding = inner(rect, radii, widths);
+        if padding.1 != SQUARE {
+            clip.round = Some(padding);
+        }
+        Some(clip)
+    };
     if kind.drawn_by_role() && !delegated {
         let idle = kind == Kind::Field && view.focus != Some(id) && view.caret != Some(id);
         let field = (idle && from.surface.is_some()).then(|| (palette, label_ink()));
@@ -643,7 +667,7 @@ fn node<'scene, const HARDWARE: bool>(
                 id,
                 text,
                 rect: view.companion.insets.get(&id).map_or(rect, content),
-                clip: from.clip,
+                clip: content_clip(radii).unwrap_or(from.clip),
                 ink: faded(label_ink(), alpha),
                 button: false,
                 white_space: white_space(meta),
@@ -670,15 +694,7 @@ fn node<'scene, const HARDWARE: bool>(
             alpha,
             ..from
         };
-        if let Some((clip, _)) = snapshot.row::<ClipRect>(id) {
-            let port = Rect::snap(x + clip.x, y + clip.y, clip.width, clip.height);
-            below.clip = from.clip.within(port);
-            // Rounded corners clip at the padding edge they round.
-            let padding = inner(rect, radii, widths);
-            if padding.1 != SQUARE {
-                below.clip.round = Some(padding);
-            }
-        }
+        below.clip = content_clip(radii).unwrap_or(from.clip);
         if flags & flag::SCROLLS != 0 {
             let most = scroll_limit(snapshot, &record);
             let offset = view
@@ -738,8 +754,12 @@ fn node<'scene, const HARDWARE: bool>(
     }
     if view.focus == Some(id) {
         finish::<HARDWARE>(&mut out.frame, batch, native);
-        out.frame
-            .invert(grid.rect(rect), grid.radii(radii), grid.clip(from.clip));
+        let (rect, radii, clip) = (grid.rect(rect), grid.radii(radii), grid.clip(from.clip));
+        if kind.drawn_by_role() {
+            out.frame.invert(rect, radii, clip);
+        } else {
+            native.focus(&mut out.frame, rect, radii, clip, palette);
+        }
     }
 }
 
@@ -958,7 +978,7 @@ fn control_inset(quads: &mut Vec<Quad>, rect: Rect, radii: Radii, clip: Clip, rg
     true
 }
 
-/// Return border widths so only clipping parents have to fit their padding edge.
+/// Return border widths for clipping descendants and fitting pictures.
 fn boxed<const HARDWARE: bool>(
     frame: &mut Frame,
     paint: &Paint,
@@ -1064,14 +1084,26 @@ fn face<const HARDWARE: bool>(
             if !bare {
                 draw_face(frame, SQUARE);
             }
-            let value = field_value(view.snapshot, view.companion, view.typed, id);
-            let placeholder = meta.and_then(|m| m.placeholder.as_deref()).unwrap_or("");
-            let (shown, colour) = match (value.is_empty(), meta.is_some_and(|m| m.secure)) {
-                (true, _) => (placeholder.to_string(), faded(DISABLED_INK, alpha)),
-                (false, true) => ("*".repeat(value.chars().count()), ink),
-                (false, false) => (value.to_string(), ink),
-            };
             let padding = [1, 1 + FIELD_PAD, 1, 1 + FIELD_PAD];
+            let within = rect.inset(padding);
+            let value = field_value(view.snapshot, view.companion, view.typed, id);
+            let secure = meta.is_some_and(|m| m.secure);
+            let caret = view.caret == Some(id);
+            let (value, end) = if caret {
+                field_tail(value, within.w, secure)
+            } else {
+                (value, 0)
+            };
+            let placeholder = meta.and_then(|m| m.placeholder.as_deref()).unwrap_or("");
+            let mask;
+            let (shown, colour) = match (value.is_empty(), secure) {
+                (true, _) => (placeholder, faded(DISABLED_INK, alpha)),
+                (false, true) => {
+                    mask = "*".repeat(value.chars().count());
+                    (mask.as_str(), ink)
+                }
+                (false, false) => (value, ink),
+            };
             if let Some((palette, text)) = native_field {
                 let hint = meta.and_then(|m| m.preferences.as_ref()?.placeholder_colour);
                 let tone = match (value.is_empty(), hint) {
@@ -1079,7 +1111,7 @@ fn face<const HARDWARE: bool>(
                     (false, _) if !disabled => faded(text, alpha),
                     _ => colour,
                 };
-                let label = title(&shown, bounds.inset(padding), tone, Pre);
+                let label = title(shown, bounds.inset(padding), tone, Pre);
                 if native.label(view, frame, label, batch) {
                     return SQUARE;
                 }
@@ -1087,17 +1119,9 @@ fn face<const HARDWARE: bool>(
             if bare {
                 draw_face(frame, SQUARE);
             }
-            let within = rect.inset(padding);
             let inside = clip.within(within);
-            // The caret is at the text's end, which a text too long for the field is
-            // moved left to show.
-            let end = match value.is_empty() {
-                true => 0,
-                false => font::width(&shown) as i32 + 1,
-            };
-            let caret = view.caret == Some(id);
-            let left = within.x - (end + 1 - within.w).max(0) * i32::from(caret);
-            frame.text(&shown, left, middle, 1, inside, colour);
+            let left = within.x - (end + 1 - within.w).max(0);
+            frame.text(shown, left, middle, 1, inside, colour);
             if caret {
                 let bar = Rect::new(left + end, middle + 1, 1, font::LINE as i32 - 2);
                 frame.fill(bar, SQUARE, inside, ink);
@@ -1127,6 +1151,18 @@ fn face<const HARDWARE: bool>(
             CONTROL_RADII
         }
     }
+}
+
+// Keep one bitmap cell beyond the left edge because ink can extend past a glyph's advance.
+fn field_tail(value: &str, width: i32, secure: bool) -> (&str, i32) {
+    let mut end = 0;
+    for (i, ch) in value.char_indices().rev() {
+        end += font::glyph(if secure { '*' } else { ch }).0 as i32;
+        if end - width >= u16::BITS as i32 {
+            return (&value[i..], end);
+        }
+    }
+    (value, end)
 }
 
 /// A field's text: what was last typed into it, until the engine publishes its value.

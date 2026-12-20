@@ -24,6 +24,7 @@ macro_rules! selection_flags {
         #[derive(Clone, Debug, Default)]
         pub struct SelectedPlan {
             pub archive_plan: CoreArchivePlan,
+            pub(crate) account: Option<exact_apple_tool::build::account_origin::Account>,
             pub worker_font_weights: Vec<u32>,
             pub image_events: exact_apple_tool::build::ImageEvents,
             pub route_heights: Vec<(u32, String)>,
@@ -41,7 +42,6 @@ macro_rules! selection_flags {
         pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
             SelectedPlan {
                 $($flag: $enabled,)*
-                no_std: false,
                 archive_plan: CoreArchivePlan {
                     $($core: $linked,)*
                     target: macos_target_triple().to_owned(),
@@ -49,24 +49,19 @@ macro_rules! selection_flags {
                     catalogue: "rust-vectors-admission-images".to_owned(),
                     piece: "inputs".to_owned(),
                     mac_store: None,
+                    data_actor: None,
                     mac_store_package: None,
                     mac_store_sources: Vec::new(),
                 },
-                worker_font_weights: Vec::new(),
                 image_events: exact_apple_tool::build::ImageEvents {
                     load: true,
                     error: true,
                 },
-                route_heights: Vec::new(),
-                reader_loads: Vec::new(),
-                reader_messages: Vec::new(),
-                reader_closes: Vec::new(),
-                launch: Vec::new(),
-                world_selector: String::new(),
                 captured: Some(CapturedInputs {
                     clock: true,
                     shown: true,
                 }),
+                ..Default::default()
             }
         }
 
@@ -81,12 +76,13 @@ macro_rules! selection_flags {
             pub(crate) fn capabilities(&self) -> std::collections::BTreeSet<&'static str> {
                 let CoreArchivePlan {
                     target: _, deployment_target: _, catalogue: _, piece: _,
-                    mac_store, mac_store_package, mac_store_sources, $($core,)*
+                    mac_store, mac_store_package, mac_store_sources, data_actor, $($core,)*
                 } = &self.archive_plan;
                 let mut flags = std::collections::BTreeSet::new();
                 let mut add = |name, enabled: bool| flags.extend(enabled.then_some(name));
                 $(add(stringify!($flag), self.$flag);)*
                 $(add(concat!("core.", stringify!($core)), *$core);)*
+                add("data_actor", data_actor.is_some());
                 add("image_load", self.image_events.load);
                 add("image_error", self.image_events.error);
                 add("captured_clock", self.captured.is_some_and(|c| c.clock));
@@ -115,7 +111,7 @@ selection_flags! {
         mac_reader: false,
         selection_events: true,
         mac_replacements: false,
-        mac_markdown: true,
+        markdown_runs: true,
         geometry_observers: true,
         host_requires_std: true,
         ibex_carrier: false,
@@ -138,8 +134,10 @@ selection_flags! {
         switch_control: false,
         grouped_rows: false,
         wall_clock: true,
+        bundle_version: false,
         button_metrics: false,
         root_settings: false,
+        shared_settings: false,
         timer_delays: true,
     }
     swift {
@@ -148,6 +146,7 @@ selection_flags! {
         custom_fonts: true,
         font_families: true,
         native_hints: true,
+        native_events: true,
         scene_admission: true => "macosHasSceneAdmission",
         caret_color: true,
         appearance: true,
@@ -155,6 +154,7 @@ selection_flags! {
         snap: true => "macosHasSnap",
         scroll_indicators: true => "macosHasScrollIndicators",
         scroll_policy: true,
+        refresh: true,
         scroll_positions: true,
         scroll_geometry: true,
         scroll: true => "macosHasScroll",
@@ -229,9 +229,11 @@ selection_flags! {
         local_drops: true,
         spring_links: true,
         material: true => "macosHasMaterial",
+        button_face: true,
         box_shadow: true,
         gradient: true,
         text_selection: true,
+        paragraph_links: true,
         inline_paragraphs: true,
         transform: true,
         fades: true,
@@ -260,12 +262,24 @@ selection_flags! {
 }
 
 impl SelectedPlan {
+    pub(crate) fn mac_prefix(&self) -> &'static str {
+        if self.worker_engine {
+            "exact_worker_"
+        } else {
+            "exact_mac_"
+        }
+    }
+
     pub(crate) fn session_prefix(&self) -> &'static str {
         if self.worker_engine {
             "exact_worker_"
         } else {
             self.captured.map_or("exact_session_", |c| c.prefix())
         }
+    }
+
+    pub(crate) fn has_window_registry(&self) -> bool {
+        self.nav_chrome || self.material || self.router || self.multi_window || self.workspace
     }
 
     pub(crate) fn has_menu_host(&self) -> bool {
@@ -371,7 +385,9 @@ pub(crate) fn select_with_modules(
     s.form_controls = plan_uses_form_controls(plan);
     s.nav_chrome = selection::navigation_chrome(plan);
     s.hrefs = selection::hrefs(plan);
-    s.material = exact_core_link::plan_uses_material(plan);
+    s.button_face = exact_core_link::plan_uses_button_face(plan);
+    s.material =
+        exact_core_link::plan_uses_material(plan) || exact_core_link::plan_uses_glass_button(plan);
     s.box_shadow = exact_core_link::plan_uses_box_shadow(plan);
     s.fades = exact_core_link::plan_uses_animations(plan);
     (s.layout_transitions, s.transitions, s.transform) = selection::appkit::motion(plan);
@@ -404,7 +420,7 @@ pub(crate) fn select_with_modules(
     s.key_capture = handles(&[Keycapture]);
     s.field_keys = s.key_capture || handles(&[Key, Focus, Blur, Focusin, Focusout]);
     let text_input_has = |prop| node_has(plan, NodeType::TextInput, prop);
-    let markdown_reader = node_has(plan, NodeType::Text, PropId::Markup);
+    let markdown_reader = selection::markdown_labels(plan);
     s.markdown_editor = selection::markdown_editor(plan);
     s.focus_ring_override = config.store || exact_core_plan::uses_focus_ring_override(plan);
     s.growing_textarea = selection::growing_textarea(plan);
@@ -427,7 +443,9 @@ pub(crate) fn select_with_modules(
         && (s.range_frame || command("removeAllRanges") || listens(NodeType::Text));
     let selection_input = s.field_selection || s.document_selection;
     let geometry_observers = handles(&[Resize, Intersect]);
-    let native_input = s.hover || s.pointer || s.mouse_press || s.field_keys || geometry_observers;
+    s.refresh = exact_core_link::plan_uses_refresh(plan);
+    let native_input =
+        s.refresh || s.hover || s.pointer || s.mouse_press || s.field_keys || geometry_observers;
     s.scroll_policy = has_props(&exact_schema::safe_area::SCROLL_PROPERTIES);
     s.scroll_geometry = selection::geometry_scroll(plan);
     let shown = selection_input
@@ -437,6 +455,7 @@ pub(crate) fn select_with_modules(
         || s.context_menus
         || native_input
         || s.hrefs;
+    s.native_events = shown;
     s.native_hints = shown
         || has_prop(PropId::NavigationHistory)
         || !plan.route_inspectors.is_empty()
@@ -445,9 +464,8 @@ pub(crate) fn select_with_modules(
         || s.image_events.any()
         || s.growing_textarea
         || s.focus_ring_override
-        || markdown_reader
         || s.markdown_editor
-        || selection::native_hints(plan)
+        || selection::shared_native_hints(plan)
         || text_input_has(PropId::Type)
         || s.menus
         || s.tooltips
@@ -460,6 +478,7 @@ pub(crate) fn select_with_modules(
         || s.snap
         || s.nav_chrome
         || s.material
+        || s.button_face
         || s.box_shadow
         || s.fades
         || s.transform
@@ -506,7 +525,7 @@ pub(crate) fn select_with_modules(
         literal_colours: true,
         debug_info: release,
         appkit_host: true,
-        mac_markdown: markdown_reader,
+        markdown_runs: markdown_reader,
         selection_events: selection_input,
         geometry_observers,
         host_requires_std: selection_input
@@ -525,7 +544,9 @@ pub(crate) fn select_with_modules(
         bound_path,
         date_picker: selection::date_picker(plan, false, false),
         wall_clock: selection::reads_wall_clock(plan),
+        bundle_version: exact_core_plan::host_facts::reads_bundle_version(plan),
         root_settings: plan.root_settings_required(),
+        shared_settings: s.multi_window && plan.root_settings_required(),
         timer_delays: plan.has_timer_delays(),
         mac_store: config.store.then(|| "store.rs".into()),
         mac_store_sources: if config.store && config.store_sources.is_empty() {
@@ -629,6 +650,8 @@ pub(crate) fn select_with_modules(
     s.local_drops = selection::local_drops(plan);
     s.spring_links = has_prop(PropId::Springload);
     s.gradient = exact_core_link::plan_uses_gradient(plan);
+    s.paragraph_links =
+        markdown_reader && exact_core_plan::presentation::uses_paragraph_links(plan);
     s.inline_paragraphs = markdown_reader || selection::inline_paragraphs(plan);
     s.prewarm_reader = s.webview && config.prewarm_reader;
     s.reader_messages = crate::reader::listeners(plan, exact_plan::EventKind::Message);

@@ -74,7 +74,7 @@ The web check also reads the folder's `app.json` manifest (see [Files, indentati
 
 - The web build refuses some expressions that read state, including the [record update](#records) and the call to `floor` in the [price function](#functions) (`web.static-required`).
 - iOS refuses a plain checkbox (`input(type="checkbox", ...)`), while accepting a switch (`input(type="checkbox", switch, ...)`) or `button(role="checkbox", aria-checked=...)`.
-- No host runs translated text yet (see [Translated text](#translated-text)).
+- `exact check` accepts [translated text](#translated-text) with `t` on all five hosts. All five hosts reject `setLocale`.
 
 ## Files, indentation and literals
 
@@ -727,6 +727,7 @@ component App:
 ```
 
 - A source's lines are `url` (with `{param}` for an argument), `method`, `header "Name" "value"`, `body json` (the parameters as one JSON object), `graphql "..."`, and `pointer "/data"` (a JSON Pointer to the part of the answer to read). The answer is read field by field, and the fields that the type does not name are ignored.
+- For an HTTP error like `{"error":"not_available"}`, add `refusal "error"` to the source. The first nonempty top-level string in `reason` or the named field supplies both `code` and `reason`. Exact checks `reason` first. An `api` can set a default for its sources. A source can replace it or clear it with `refusal none`.
 - The origin of an absolute URL is the source's grant. A source declared in Contract needs no `app.ts`.
 - `contract vocab source` lists every line a source takes.
 
@@ -819,7 +820,11 @@ Both forms pass `exact check` without a host. The host checks differ.
 
 ### Timers
 
-A `task` is the only timer, and only the root component (the first component in `app.contract`) may declare one (`type-child-resource`). `every(ms, action)` calls the action again and again, and `after(ms, action)` calls it once. A task that says `mount` starts when the app launches. `when cond` runs the task only while the condition is true, so you start and stop it with a state.
+Declare a timer with `task`. Each use of a child component gets its own timer. In an `if` or view `match` arm, hiding the child stops the timer and preserves the child's state. The task and state initializers can only use values available at the root.
+
+For a child in a `for` row, an optional `match` arm, a tab panel or a route screen, declare the task in the root and pass values and actions as props.
+
+`every(ms, action)` calls the action again and again, and `after(ms, action)` calls it once. A `mount` task starts at launch or when its arm appears. `when cond` runs the task only while the condition is true, so you start and stop it with a state.
 
 ```contract
 component App:
@@ -876,14 +881,13 @@ The middle line shows “Today” because `formatDay` compares `shown` with itse
 
 ### Translated text
 
-The compiler checks translated text, but no host runs it yet: `exact check` refuses `t` and `setLocale` for every host.
+On iOS, Android, macOS and Linux, Exact uses the host's locale at launch to choose a table of strings for `t`. Web pages update live labels when the browser language changes. All five `exact check` targets reject `setLocale`.
 
-Put a table of strings for each language in `strings/<locale>.json` next to `app.contract`. Each table is a flat object of keys and texts, and `{name}` in a text is a placeholder. `t("key", name=value)` shows the text for the app's locale.
+Put one flat JSON object per locale in `strings/<locale>.json` next to `app.contract`. The first argument to `t` is the key. Named arguments fill placeholders such as `{name}`.
 
 ```json strings/en.json
 {
-  "greeting": "Hello, {name}",
-  "switch": "Deutsch"
+  "greeting": "Hello, {name}"
 }
 ```
 
@@ -895,15 +899,14 @@ Put a table of strings for each language in `strings/<locale>.json` next to `app
 
 ```contract
 component App:
-  state name = "Guest"
-  action german:
-    setLocale("de")
   view:
-    column(gap=8):
-      text(t("greeting", name=name))
-      button(t("switch"), press=german)
+    text(t("greeting", name="Exact"))
 ```
 
-- The base table is `en`, unless `app.json` names another with `"strings": { "base": "de" }`. A key missing from another table shows the base text.
-- The compiler checks every `t` call against the base table, and refuses a key or a placeholder in another table that the base table does not have (`strings-unknown-key`, `strings-placeholder`).
-- `setLocale("de")` switches the language, and `setLocale("")` goes back to the host's language.
+When the host reports `de-AT`, Exact tries `de-AT` and then `de`, so the app shows “Hallo, Exact”. For `en-US` it shows “Hello, Exact”. On macOS, a bundle that lists only English can report an English locale even when the user prefers German.
+
+If no table matches or the chosen table lacks a key, Exact uses the base text. The base is `en` unless `app.json` names another with `"strings": { "base": "de" }`. The compiler checks each `t` call against the base table. It rejects translations that add an unknown key (`strings-unknown-key`) or placeholder (`strings-placeholder`).
+
+A web page carries the base table and shows its text first. If `navigator.language` selects another table, the page fetches `exact-texts/<locale>.json` and updates the labels. Use `t` in the view. A root state initializer cannot read the browser locale at startup.
+
+If `strings/en.json` is the only table and the message has no placeholders, the compiler replaces a call such as `t("title")` with the text at build time.

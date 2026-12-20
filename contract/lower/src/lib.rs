@@ -48,7 +48,7 @@ mod containment;
 mod control_roles;
 pub mod controls;
 pub mod cx;
-pub use cx::{LowerCapture, LowerOptions, StopMode};
+pub use cx::{LowerCapture, LowerOptions, LowerReads, StopMode};
 pub mod dataset;
 mod decorations;
 mod disabled_look;
@@ -152,7 +152,7 @@ pub use selection::{AttributeArms, Selection};
 pub use sites::{ButtonSite, CaptureSites, Declared, NodeSite, Origin, Sites, Written};
 pub use states::PRESS_OPACITY_TO;
 pub use swipe_rows::expand_row_deletes;
-pub use theme::{lint_folding, vocab as forma_vocab};
+pub use theme::{lint_folding, native_palette, vocab as forma_vocab};
 
 /// The base scale's names.
 pub const BASE_SCALE: [&str; 9] = theme::packages::BASE;
@@ -764,7 +764,7 @@ fn lower_body<'a>(
         );
     }
     l.tools(file)?;
-    l.timers(&root.tasks, &scope)?;
+    l.timers(file, &scope)?;
     l.sequences(&root.sequences, &scope)?;
     // The view, inlined (by `expand`, above).
     let view = &root.view;

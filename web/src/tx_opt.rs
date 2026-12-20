@@ -1,8 +1,7 @@
 //! Specialize initial documents and sibling modules for a shared route session.
-use crate::{
-    active::{self, events},
-    plan::Plan,
-};
+use crate::control_emission::pick;
+use crate::events::Template;
+use crate::{active, plan::Plan};
 use exact_plan::{bytecode::Instruction, Opcode, Operand, Stdlib};
 use std::collections::BTreeSet;
 
@@ -78,10 +77,9 @@ pub(crate) fn no_delivery_routed(plan: &Plan, development: bool, cold: bool) -> 
 pub(crate) fn has_cold_interactive_handlers(plan: &Plan) -> bool {
     plan.view_nodes().any(|(_, node)| {
         crate::regions::included(plan, node.parent, node.arm)
-            && node
-                .handlers
-                .iter()
-                .any(|hid| plan.handler(hid).event != exact_plan::EventKind::Navigate)
+            && plan
+                .events(&node)
+                .any(|event| event != exact_plan::EventKind::Navigate)
     })
 }
 
@@ -91,11 +89,10 @@ pub(crate) fn prune_dead_mutation_runtime(
     plan: &Plan,
     development: bool,
     delivery: bool,
-    drop_adopt: bool,
+    cold_patch: bool,
     mut runtime: String,
 ) -> String {
-    if drop_adopt {
-        strip_adopt_fn(&mut runtime);
+    if cold_patch {
         // Skip expensive `snapshot()` (structuredClone of large state tables) during settled
         // cold boot (`coldPatch === true`) where `body` is a no-op and rollback is unreachable.
         runtime = runtime.replace(
@@ -115,56 +112,45 @@ pub(crate) fn prune_dead_mutation_runtime(
     }
     let newest_only = newest_only_no_resources(plan, development);
 
-    // 1. Whole-function dead empty-resource & queue/parallel removals FIRST (before token cuts).
-    for (from, to) in [
-        (
-            "function reconcile(index){for(const r of mutations[index].refresh)if(!mutations.some(m=>(m.active.length||m.waiting.length)&&m.refresh.includes(r)))forced.add(r);}",
-            "",
-        ),
-        (
-            "function gates(){const before=resources.map(r=>r.enabled);let changed;do{changed=false;for(const r of resources){const enabled=r.gate();if(enabled!==r.enabled){r.enabled=enabled;r.pending=enabled;r.failed=false;r.failure=null;changed=true;}}}while(changed);resources.forEach((r,index)=>{if(!r.enabled){r.pending=false;r.failed=false;r.failure=null;r.active=null;}else if(r.enabled!==before[index]||forced.has(index)){r.pending=true;r.failed=false;r.failure=null;r.active={resource:index,request:r.request(),forced:forced.has(index)||before[index]===false};}});forced.clear();}",
-            "",
-        ),
-        ("function routeGates(){forced.clear();}", ""),
+    // Remove whole functions before their call sites. Use the complete alternative
+    // from the template so a specialized definition in the runtime stays intact.
+    let definition = |signature: &str| {
+        let source = include_str!("mutation.js");
+        let start = source.find(signature).expect("mutation helper");
+        source[start..]
+            .split_once("/*}else{*/")
+            .expect("end of mutation helper")
+            .0
+    };
+    for dead in [
+        definition("function reconcile("),
+        "function gates(){const before=resources.map(r=>r.enabled);let changed;do{changed=false;for(const r of resources){const enabled=r.gate();if(enabled!==r.enabled){r.enabled=enabled;r.pending=enabled;r.failed=false;r.failure=null;changed=true;}}}while(changed);resources.forEach((r,index)=>{if(!r.enabled){r.pending=false;r.failed=false;r.failure=null;r.active=null;}else if(r.enabled!==before[index]||forced.has(index)){r.pending=true;r.failed=false;r.failure=null;r.active={resource:index,request:r.request(),forced:forced.has(index)||before[index]===false};}});forced.clear();}",
+        "function routeGates(){forced.clear();}",
     ] {
-        runtime = runtime.replace(from, to);
+        runtime = runtime.replace(dead, "");
     }
     if newest_only {
-        for (from, to) in [
-            (
-                "function basis(){return JSON.stringify([read(),resources.map(r=>r.value)]);}",
-                "",
-            ),
-            (
-                "function idle(m){return !m.active.length&&!Number.isFinite(m.due)&&!Number.isFinite(m.next)&&m.stalled===null;}",
-                "",
-            ),
-            (
-                "function scan(stood){const now=sample();for(const m of mutations){if(stood&&m.stalled!==null&&m.stalled!==basis())m.stalled=null;if(m.waiting.length&&idle(m))m.next=now;}}",
-                "",
-            ),
-            (
-                "function conclude(m,number){if(m.mode==='parallel'&&m.concluded>number)return false;m.concluded=number;return true;}",
-                "",
-            ),
-            (
-                "function send(index,source,args){args.forEach(finite);const mutation=mutations[index],head={mutation:index,source,args,number:++sequence};if(mutation.mode==='queue'&&(!idle(mutation)||mutation.waiting.length)){if(mutation.waiting.length>=64)throw Error('queue full');mutation.waiting.push(head);}else{if(mutation.mode==='parallel'&&mutation.active.length>=64)throw Error('parallel full');head.request=requestFor(source,args);if(mutation.mode==='newest'){if(mutation.active.length)ended.add(index);mutation.active=[];}mutation.active.push(head);}}",
-                "function send(index,source,args){args.forEach(finite);const mutation=mutations[index],head={mutation:index,source,args,number:++sequence};head.request=requestFor(source,args);mutation.active=[head];}",
-            ),
-            (
-                "function send(index,source,args){const mutation=mutations[index],head={mutation:index,source,args,number:++sequence};if(mutation.mode==='queue'&&(!idle(mutation)||mutation.waiting.length)){if(mutation.waiting.length>=64)throw Error('queue full');mutation.waiting.push(head);}else{if(mutation.mode==='parallel'&&mutation.active.length>=64)throw Error('parallel full');head.request=requestFor(source,args);if(mutation.mode==='newest'){if(mutation.active.length)ended.add(index);mutation.active=[];}mutation.active.push(head);}}",
-                "function send(index,source,args){const mutation=mutations[index],head={mutation:index,source,args,number:++sequence};head.request=requestFor(source,args);mutation.active=[head];}",
-            ),
-            (
-                "function land(){if(hidden)return verdict='Accepted';pumping=true;let result='Accepted';while(true){const due=mutations.flatMap((m,i)=>[{m,i,at:m.due,kind:0},{m,i,at:m.next,kind:1}]).filter(t=>Number.isFinite(t.at)&&t.at<=sample()).sort((a,b)=>a.at-b.at||a.kind-b.kind||a.i-b.i)[0];if(!due)break;const {m,i,kind}=due;if(kind===0){m.due=Infinity;result=turn(m.then);}else{m.next=Infinity;result=turn(()=>{const head=m.waiting.shift();m.failure=null;head.request=requestFor(head.source,head.args);m.active.push(head);});if(result==='CommitRefused'){m.next=Infinity;m.stalled=basis();}}if(result==='CommitRefused')break;}pumping=false;schedule();return verdict=result;}",
-                "function land(){if(hidden)return verdict='Accepted';pumping=true;let result='Accepted';while(true){const due=mutations.map((m,i)=>({m,i,at:m.due})).filter(t=>Number.isFinite(t.at)&&t.at<=sample()).sort((a,b)=>a.at-b.at||a.i-b.i)[0];if(!due)break;due.m.due=Infinity;result=turn(due.m.then);if(result==='CommitRefused')break;}pumping=false;schedule();return verdict=result;}",
-            ),
+        for dead in [
+            "function basis(",
+            "function idle(",
+            "function scan(",
+            "function conclude(",
         ] {
-            runtime = runtime.replace(from, to);
+            runtime = runtime.replace(definition(dead), "");
         }
+        // The finite argument check is optional in both versions of send.
+        let send = definition("function send(");
+        let newest = "function send(index,source,args){args.forEach(finite);const mutation=mutations[index],head={mutation:index,source,args,number:++sequence};head.request=requestFor(source,args);mutation.active=[head];}";
+        runtime = runtime.replace(send, newest);
+        let without_check = |s: &str| s.replace("args.forEach(finite);", "");
+        runtime = runtime.replace(&without_check(send), &without_check(newest));
+        runtime = runtime.replace(
+            "function land(){if(hidden)return verdict='Accepted';pumping=true;let result='Accepted';while(true){const due=mutations.flatMap((m,i)=>[{m,i,at:m.due,kind:0},{m,i,at:m.next,kind:1}]).filter(t=>Number.isFinite(t.at)&&t.at<=sample()).sort((a,b)=>a.at-b.at||a.kind-b.kind||a.i-b.i)[0];if(!due)break;const {m,i,kind}=due;if(kind===0){m.due=Infinity;result=turn(m.then);}else{m.next=Infinity;result=turn(()=>{const head=m.waiting.shift();m.failure=null;head.request=requestFor(head.source,head.args);m.active.push(head);});if(result==='CommitRefused'){m.next=Infinity;m.stalled=basis();}}if(result==='CommitRefused')break;}pumping=false;schedule();return verdict=result;}",
+            "function land(){if(hidden)return verdict='Accepted';pumping=true;let result='Accepted';while(true){const due=mutations.map((m,i)=>({m,i,at:m.due})).filter(t=>Number.isFinite(t.at)&&t.at<=sample()).sort((a,b)=>a.at-b.at||a.i-b.i)[0];if(!due)break;due.m.due=Infinity;result=turn(due.m.then);if(result==='CommitRefused')break;}pumping=false;schedule();return verdict=result;}",
+        );
     }
 
-    // 2. Remaining empty-resource call sites and fields.
+    // Remaining empty-resource call sites and fields.
     for (from, to) in [
         ("forced=new Set(),", ""),
         ("forced=new Set();", ""),
@@ -204,7 +190,7 @@ pub(crate) fn prune_dead_mutation_runtime(
         runtime = runtime.replace(from, to);
     }
 
-    // 3. Remaining queue/parallel call sites when all mutations use `mode: "newest"`.
+    // Remaining queue/parallel call sites when all mutations use `mode: "newest"`.
     if newest_only {
         for (from, to) in [
             ("scan(true);", ""),
@@ -231,60 +217,16 @@ pub(crate) fn prune_dead_mutation_runtime(
         }
     }
 
-    // 3. Drop unused scalar and array decoders.
-    if !runtime.contains("scalar(") || runtime.matches("scalar(").count() == 1 {
-        runtime = runtime.replace(
-            "function scalar(value,type){if(typeof value!==type||(type==='number'&&!Number.isFinite(value)))throw Error('expected '+type+', got '+(value===null?'null':typeof value));return value;}",
-            "",
-        );
-    }
-    if !runtime.contains("array(") || runtime.matches("array(").count() == 1 {
-        runtime = runtime.replace(
-            "function array(value){if(!Array.isArray(value))throw Error('expected list, got '+typeof value);return value;}",
-            "",
-        );
+    // Drop decoders with no calls outside their own declaration.
+    for (call, signature) in [
+        ("scalar(", "function scalar("),
+        ("array(", "function array("),
+    ] {
+        if runtime.matches(call).nth(1).is_none() {
+            runtime = runtime.replace(definition(signature), "");
+        }
     }
     runtime
-}
-
-/// Remove the unused `function adopt(parent,rows){...}` declaration when `coldPatch`
-/// handles cold boot without an early-press fallback path.
-fn strip_adopt_fn(runtime: &mut String) {
-    const HEAD: &str = "function adopt(parent,rows){";
-    let Some(start) = runtime.find(HEAD) else {
-        return;
-    };
-    let bytes = runtime.as_bytes();
-    let mut depth = 0i32;
-    let mut in_str: Option<u8> = None;
-    let mut escape = false;
-    let mut i = start + HEAD.len() - 1;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = in_str {
-            if escape {
-                escape = false;
-            } else if b == b'\\' {
-                escape = true;
-            } else if b == q {
-                in_str = None;
-            }
-        } else {
-            match b {
-                b'\'' | b'"' | b'`' => in_str = Some(b),
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        runtime.replace_range(start..=i, "");
-                        return;
-                    }
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
 }
 
 /// Slot writes invalidate pending work only when the plan declares mutations.
@@ -354,29 +296,28 @@ pub(crate) fn emit_cold_boot(
 pub(crate) fn has_virtualized_list(plan: &Plan) -> bool {
     plan.nodes.iter().any(|n| {
         n.node_type == exact_kernel_style::NodeType::List as u8
-            && n.bindings.iter().any(|id| {
-                let b = plan.binding(id);
+            && crate::plan::bindings(plan, &n).any(|b| {
                 b.kind == exact_plan::BindingKind::Prop
                     && b.id == exact_kernel_style::PropId::Virtualized as u16
             })
     })
 }
 
-/// True when single-pass `coldPatch` activation applies to this cold transactional document.
-/// Covers release `tx_split` documents as well as non-tabbed single-session release
-/// documents large enough to amortize the positional adoption preamble.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn cold_patch_eligible(
-    plan: &Plan,
-    development: bool,
-    restore_readers: bool,
-    census: &crate::census::Census,
-    focus: bool,
-    retire: bool,
-    split: bool,
-    mode_sheet: bool,
-    viewport_lists: bool,
-) -> bool {
+/// Both cold paths require a complete document with the ordinary row lifecycle.
+pub(crate) fn cold_rows(plan: &Plan, census: &crate::census::Census) -> bool {
+    !plan.facts.route_options.client_shell
+        && !census.list_windows.enabled()
+        && !has_virtualized_list(plan)
+        && !census.mode_children
+        && !plan.facts.drawings.enabled()
+        && !plan.facts.worlds.enabled()
+        && !plan.facts.modules.enabled()
+        && !plan.facts.motion.enabled()
+        && !plan.facts.media.enabled()
+}
+
+/// The transactional cold patch skips binding the original readers and references.
+pub(crate) fn cold_patch_eligible(plan: &Plan, census: &crate::census::Census) -> bool {
     let scope_ok = plan.facts.tx_split || !census.split_regions && fast_scopes(plan);
     // A parameter shell or a path shared by several queries can open
     // with different row values from the ones in its static markup.
@@ -387,28 +328,8 @@ pub(crate) fn cold_patch_eligible(
             .as_ref()
             .is_some_and(|cold| cold.has_url);
     scope_ok
-        && !plan.facts.route_options.client_shell
-        && !development
         && !reads_url
-        // Restored readers and queued gestures bind to the original nodes during adoption.
-        && !restore_readers
-        && !crate::resource::sources::platforms(plan)
-        && !focus
-        // Repeated controls need the runtime instance IDs and references before
-        // a dialog command can address them. Cold adoption skips those writes.
         && !crate::projection::nodes::scoped_ids(plan)
-        && !retire
-        && !census.list_windows.enabled()
-        && !has_virtualized_list(plan)
-        && !census.mode_children
-        && !split
-        && !plan.facts.drawings.enabled()
-        && !plan.facts.worlds.enabled()
-        && !plan.facts.modules.enabled()
-        && !plan.facts.motion.enabled()
-        && !plan.facts.media.enabled()
-        && !mode_sheet
-        && !viewport_lists
         && !crate::web_persist::has_persisted_slots(plan)
         && !crate::leaf_updates::enabled(plan)
 }
@@ -438,24 +359,11 @@ pub(crate) fn is_unconditional_static_keep(
     }
     // 1. Verify entire ancestry from cold route root is unconditionally mounted
     // (only baked route arms allowed; never inside dynamic When/Match/Each).
-    let mut cur_parent = node.parent;
-    let mut cur_arm = node.arm;
-    loop {
-        if let Some(arm_id) = cur_arm {
-            let region_id = plan.arm(arm_id).region;
-            if plan.route_arm(region_id.0).is_none() {
-                return false;
-            }
-            let region = plan.region(region_id);
-            cur_parent = region.parent;
-            cur_arm = region.arm;
-        } else if let Some(p_id) = cur_parent {
-            let p = plan.node(p_id);
-            cur_parent = p.parent;
-            cur_arm = p.arm;
-        } else {
-            break;
-        }
+    if plan
+        .arm_path(node.arm)
+        .any(|(_, id)| plan.route_arm(id.0).is_none())
+    {
+        return false;
     }
     // 2. Verify entire subtree below `id` is static-pure (no state/resource/mutation reads,
     // no handlers, no controls, no <head> metadata, no dynamic regions).
@@ -465,13 +373,9 @@ pub(crate) fn is_unconditional_static_keep(
 // Both route folding and cold subtree selection require stable inputs.
 // The caller decides which local bindings and router reads are fixed.
 pub(crate) fn needs_live_input(ins: &Instruction) -> bool {
-    matches!(
-        ins.op,
-        Opcode::LoadSlot
-            | Opcode::PendingMutation
-            | Opcode::FailedMutation
-            | Opcode::FailureMutation
-    ) || ins.op.operands().contains(&Operand::Idx("resources"))
+    ins.op == Opcode::LoadSlot
+        || active::reads_mutation(ins.op)
+        || ins.op.operands().contains(&Operand::Idx("resources"))
         || (ins.op == Opcode::Call
             && Stdlib::from_wire(ins.args[0] as u8).is_some_and(active::reads_host_or_url))
 }
@@ -511,51 +415,37 @@ fn expr_pure_static(plan: &Plan, code: exact_plan::Code, allow_local_item: bool)
 
 fn region_static_pure(plan: &Plan, reg_idx: usize, allow_local_item: bool) -> bool {
     let region = &plan.regions[reg_idx];
-    if let Some(selected_arm_idx) = plan.route_arm(reg_idx as u32) {
-        let Some(arm) = region.arms.iter().nth(selected_arm_idx) else {
-            return true;
-        };
-        return arm_static_pure(plan, arm, allow_local_item);
+    if let Some(selected) = plan.route_arm(reg_idx as u32) {
+        return region
+            .arms
+            .iter()
+            .nth(selected)
+            .is_none_or(|arm| children_static_pure(plan, None, Some(arm), allow_local_item));
     }
-    match region.kind {
-        exact_plan::RegionKind::Each => {
-            if !expr_pure_static(plan, region.subject, allow_local_item)
-                || !expr_pure_static(plan, region.key, true)
-            {
-                return false;
-            }
-            region
-                .arms
-                .iter()
-                .all(|arm| arm_static_pure(plan, arm, true))
-        }
-        exact_plan::RegionKind::When | exact_plan::RegionKind::Match => {
-            if !expr_pure_static(plan, region.subject, allow_local_item) {
-                return false;
-            }
-            region
-                .arms
-                .iter()
-                .all(|arm| arm_static_pure(plan, arm, allow_local_item))
-        }
-    }
+    let each = region.kind == exact_plan::RegionKind::Each;
+    expr_pure_static(plan, region.subject, allow_local_item)
+        && (!each || expr_pure_static(plan, region.key, true))
+        && region
+            .arms
+            .iter()
+            .all(|arm| children_static_pure(plan, None, Some(arm), each || allow_local_item))
 }
 
-fn arm_static_pure(plan: &Plan, arm: exact_plan::ArmsId, allow_local_item: bool) -> bool {
-    for (child_id, _) in plan.nodes_at(None, Some(arm)) {
-        if !subtree_static_pure(plan, child_id, allow_local_item) {
-            return false;
-        }
-    }
-    for (sub_idx, sub) in plan.regions.iter().enumerate() {
-        if sub.parent.is_none()
-            && sub.arm == Some(arm)
-            && !region_static_pure(plan, sub_idx, allow_local_item)
-        {
-            return false;
-        }
-    }
-    true
+fn children_static_pure(
+    plan: &Plan,
+    parent: Option<exact_plan::NodesId>,
+    arm: Option<exact_plan::ArmsId>,
+    allow_local_item: bool,
+) -> bool {
+    // The proof also covers synthetic component regions omitted by regions_at.
+    plan.nodes_at(parent, arm)
+        .all(|(id, _)| subtree_static_pure(plan, id, allow_local_item))
+        && plan
+            .regions
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.parent == parent && row.arm == arm)
+            .all(|(id, _)| region_static_pure(plan, id, allow_local_item))
 }
 
 fn subtree_static_pure(plan: &Plan, id: usize, allow_local_item: bool) -> bool {
@@ -584,34 +474,11 @@ fn subtree_static_pure(plan: &Plan, id: usize, allow_local_item: bool) -> bool {
     {
         return false;
     }
-    if let Ok((tag, _)) = crate::projection::nodes::plan_element(plan, &node) {
-        if matches!(tag.as_str(), "input" | "select" | "textarea" | "dialog") {
-            return false;
-        }
-    } else {
-        return false;
-    }
-    for b in node.bindings.iter() {
-        if !expr_pure_static(plan, plan.binding(b).expr, allow_local_item) {
-            return false;
-        }
-    }
-    // Check all direct child nodes.
-    for (child_id, _) in plan.nodes_at(Some(node_id), node.arm) {
-        if !subtree_static_pure(plan, child_id, allow_local_item) {
-            return false;
-        }
-    }
-    // Check all direct child regions.
-    for (reg_idx, region) in plan.regions.iter().enumerate() {
-        if region.parent != Some(node_id) || region.arm != node.arm {
-            continue;
-        }
-        if !region_static_pure(plan, reg_idx, allow_local_item) {
-            return false;
-        }
-    }
-    true
+    crate::projection::nodes::plan_element(plan, &node)
+        .is_ok_and(|(tag, _)| !matches!(tag.as_str(), "input" | "select" | "textarea" | "dialog"))
+        && crate::plan::bindings(plan, &node)
+            .all(|b| expr_pure_static(plan, b.expr, allow_local_item))
+        && children_static_pure(plan, Some(node_id), node.arm, allow_local_item)
 }
 
 pub(crate) const TX_COLD_NAV_MARK: &str = "/*tx.cold.nav*/";
@@ -677,30 +544,23 @@ fn extract_scope_key(full_session: &str) -> Result<&str, String> {
 /// deferring `routeURL`, `routeMove`, `route-scroll`, and `route-focus` to `regions/nav-<hash>.js`.
 pub(crate) fn cold_nav_core(plan: &Plan, full_session: &str) -> Result<String, String> {
     let scope_key = extract_scope_key(full_session)?;
+    let external = crate::routes::external_return(plan).unwrap_or_default();
     // Timers read this binding before navigation loads. The module increments it
     // through the same session context as the router.
-    let revision = full_session
-        .matches(",routeRevision=0")
-        .next()
-        .unwrap_or_default();
-    let paint = if plan.facts.route_blur.get() {
-        "routePaint();"
-    } else {
-        ""
-    };
+    let revision = pick(
+        full_session.contains(",routeRevision=0"),
+        ",routeRevision=0",
+    );
+    let paint = pick(plan.facts.route_blur.get(), "routePaint();");
     let expanded = crate::routes::expanded(plan);
     let tabs_helpers = if expanded {
-        let mut idx_entries = Vec::new();
-        let mut n = 0usize;
-        for row in &plan.routes {
-            if !row.notfound && row.parent.is_none() {
-                idx_entries.push(format!(
-                    "{}:{n}",
-                    crate::resource::quote(plan.str(row.name))
-                ));
-                n += 1;
-            }
-        }
+        let idx_entries: Vec<_> = plan
+            .routes
+            .iter()
+            .filter(|r| !r.notfound && r.parent.is_none())
+            .enumerate()
+            .map(|(i, r)| format!("{}:{i}", crate::resource::quote(plan.str(r.name))))
+            .collect();
         format!(
             "const routeTabIndex={{{}}};\
 const routeTab=(t,k)=>{{const i=routeTabIndex[k];return i!==undefined&&t[i]?.[0]===k?t[i]:t.find(x=>x[0]===k);}};\
@@ -729,7 +589,7 @@ function routeShape(v){{return Object.defineProperties(v,{{stack:{{get(){{return
 const navigation=globalThis.navigation||{{currentEntry:{{key:'0',index:0,getState:()=>history.state}},entries(){{return[this.currentEntry]}},updateCurrentEntry(o){{history.replaceState(o.state,'')}},addEventListener(t,f){{t=='currententrychange'&&addEventListener('popstate',()=>f({{navigationType:'traverse'}}))}},removeEventListener(){{}},traverseTo(){{}}}};\
 const historyEntry=()=>navigation.currentEntry;\
 let record,writing,published,traversing,publishing=0{revision},navMod,navLoad,routeMove,routeCommitFn,routeScrollRestore;\
-let routeHref=r=>{{if(typeof r!='string'||/\\p{{Cc}}/u.test(r)||(r=r.replace(/^ +| +$/g,''),/^[/\\\\]{{2}}|^(?!(?:https?|mailto|tel):)[^/?#\\\\:]*:/i.test(r)))throw Error('Unsafe href');return /^[/\\\\]/.test(r)?r.replace(/^[^?]*/,p=>p.replace(/\\\\/g,'/')):r;}};\
+let routeHref=r=>{{{external}if(typeof r!='string'||/\\p{{Cc}}/u.test(r)||(r=r.replace(/^ +| +$/g,''),/^[/\\\\]{{2}}|^(?!(?:https?|mailto|tel):)[^/?#\\\\:]*:/i.test(r)))throw Error('Unsafe href');return /^[/\\\\]/.test(r)?r.replace(/^[^?]*/,p=>p.replace(/\\\\/g,'/')):r;}};\
 const current=()=>record??=readRecord();\
 function readRecord(){{const s=historyEntry().getState();if(!s)return {{}};if(typeof s.scope==='string'&&s.scope.startsWith(scopeKey))return s;const {{scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,...host}}=s;return host;}}\
 const routeAddress=()=>location.pathname+location.search;\
@@ -762,7 +622,12 @@ fn cold_visit_params(plan: &Plan, url: &str, param_names: &[String]) -> String {
 }
 
 /// Emit the compile-time-baked initial `nav` expression for a specific cold route document.
-pub(crate) fn cold_nav_init(plan: &Plan, route_name: &str, url: &str) -> Result<String, String> {
+pub(crate) fn cold_nav_init(
+    plan: &Plan,
+    route_name: &str,
+    url: &str,
+    boot: &mut crate::tx_lazy::Boot,
+) -> Result<String, String> {
     let target_idx = plan
         .routes
         .iter()
@@ -792,75 +657,80 @@ pub(crate) fn cold_nav_init(plan: &Plan, route_name: &str, url: &str) -> Result<
     let root_idx = chain[0];
     let root_name = plan.str(plan.routes[root_idx].name);
 
-    let mut next_id = 0usize;
-    let mut visit = |index: usize, root: &str| {
+    use std::fmt::Write;
+    boot.wrapped_shape = crate::routes::expanded(plan);
+    let mut visit = |js: &mut String, id: usize, index: usize, root: &str| {
         let row = &plan.routes[index];
-        let (url, params) = if index == target_idx {
-            ("routeAddress()".to_owned(), &target_params)
+        write!(js, "[{id},{},", q(plan.str(row.name))).unwrap();
+        let params = if index == target_idx {
+            boot.address = js.len();
+            js.push_str("routeAddress()");
+            &target_params
         } else {
-            (q(plan.str(row.pattern)), &empty_params)
+            js.push_str(&q(plan.str(row.pattern)));
+            &empty_params
         };
-        let name = q(plan.str(row.name));
-        let js = format!("[{next_id},{name},{url},{},{params},'']", q(root));
-        next_id += 1;
-        js
+        write!(js, ",{},{params},'']", q(root)).unwrap();
     };
-
-    if crate::routes::expanded(plan) {
+    let mut js = String::new();
+    if boot.wrapped_shape {
         // Root visits own the first IDs, before the selected tab's descendants.
-        let mut tabs = Vec::new();
-        for (idx, row) in plan.routes.iter().enumerate() {
-            if !row.notfound && row.parent.is_none() {
-                let name = plan.str(row.name);
-                tabs.push((idx, name, vec![visit(idx, name)]));
+        let tabs = plan
+            .routes
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !r.notfound && r.parent.is_none());
+        let mut next = tabs.clone().count();
+        js.push_str("routeShape({tabs:[");
+        for (id, (idx, row)) in tabs.enumerate() {
+            if id > 0 {
+                js.push(',');
             }
+            let name = plan.str(row.name);
+            write!(js, "[{},[", q(name)).unwrap();
+            visit(&mut js, id, idx, name);
+            if idx == root_idx {
+                for &child in &chain[1..] {
+                    js.push(',');
+                    visit(&mut js, next, child, name);
+                    next += 1;
+                }
+            }
+            js.push_str("]]");
         }
-        if let Some((_, _, stack)) = tabs.iter_mut().find(|(idx, _, _)| *idx == root_idx) {
-            stack.extend(chain[1..].iter().map(|&idx| visit(idx, root_name)));
-        }
-        let tabs_js = tabs
-            .into_iter()
-            .map(|(_, name, stack)| format!("[{},[{}]]", q(name), stack.join(",")))
-            .collect::<Vec<_>>();
-        Ok(format!(
-            "routeShape({{tabs:[{}],tab:{},next:{next_id}}})",
-            tabs_js.join(","),
-            q(root_name)
-        ))
+        write!(js, "],tab:{},next:{next}}})", q(root_name)).unwrap();
     } else {
-        let stack = chain
-            .into_iter()
-            .map(|idx| visit(idx, root_name))
-            .collect::<Vec<_>>();
-        Ok(format!("{{stack:[{}],next:{next_id}}}", stack.join(",")))
+        js.push_str("{stack:[");
+        for (id, &idx) in chain.iter().enumerate() {
+            if id > 0 {
+                js.push(',');
+            }
+            visit(&mut js, id, idx, root_name);
+        }
+        write!(js, "],next:{}}}", chain.len()).unwrap();
     }
+    Ok(js)
 }
 
 /// Emit the tiny inline synchronous `intercept()` + `currententrychange` shim for deferred
 /// parallel loading of `regions/nav-<hash>.js` and destination/cold route chunks.
 pub(crate) fn cold_nav_intercept(plan: &Plan) -> Result<String, String> {
-    let authored = plan
-        .handlers
-        .iter()
-        .any(|h| h.event == exact_plan::EventKind::Navigate);
-    let action = if authored {
-        "if(owner){owner._navigateRun({location:raw,stopPropagation(){}});return;}"
-    } else {
-        ""
-    };
-    let owner_expr = if authored {
-        "let owner=anchor;while(owner&&!owner._navigateRun)owner=owner.parentElement;owner??=r.querySelector('[data-route-navigate]');"
-    } else {
-        "const owner=null;"
-    };
+    let authored = crate::routes::has_navigate_handler(plan);
+    let action = pick(
+        authored,
+        "if(owner){owner._navigateRun({location:raw,stopPropagation(){}});return;}",
+    );
+    let owner_expr = crate::routes::link_owner(authored);
+    let native = crate::routes::NATIVE_LINK;
+    let external = crate::routes::external_guard(plan, "a");
     Ok(format!(
         "function routeInput(raw,owner){{{action}turn(()=>{{nav=routeMove('go',nav,raw)}});}}\
-function regionRunLink(event,url,anchor){{{owner_expr}const guess=regionUrlMap[url.pathname];return (async()=>{{const seq=++regionNavSeq;traversing='link';try{{const [nm]=await Promise.all([loadNav(),guess?regionLoad(guess):null]);event.signal.throwIfAborted();if(seq!==regionNavSeq)return;await nm.handleLink(event,url,owner,seq);}}catch(error){{if(!event.signal.aborted)location.assign(event.destination.url);}}finally{{traversing=false;routeScrollRestore?.(false);}}}})();}}\
+function regionRunLink(event,url,a){{{owner_expr}const guess=regionUrlMap[url.pathname];return (async()=>{{const seq=++regionNavSeq;traversing='link';try{{const [nm]=await Promise.all([loadNav(),guess?regionLoad(guess):null]);event.signal.throwIfAborted();if(seq!==regionNavSeq)return;await nm.handleLink(event,url,owner,seq);}}catch(error){{if(!event.signal.aborted)location.assign(event.destination.url);}}finally{{traversing=false;routeScrollRestore?.(false);}}}})();}}\
 function regionEntryChange(e){{if(navMod)return navMod.onEntryChange(e);if(writing){{writing=false;return;}}record=null;if(e.navigationType!=='traverse')return;const seq=++regionNavSeq,guess=regionUrlMap[location.pathname];Promise.all([loadNav(),guess?regionLoad(guess):null]).then(([nm])=>{{if(seq===regionNavSeq&&!hidden)nm.onEntryChange(e);}},()=>{{if(seq===regionNavSeq&&!hidden)location.reload();}});}}\
 navigation.addEventListener('navigate',event=>{{if(publishing||!r.isConnected||!event.canIntercept||event.hashChange||event.downloadRequest!==null||!['push','replace'].includes(event.navigationType))return;\
-const anchor=event.sourceElement?.closest('a');if(anchor&&(anchor.hasAttribute('target')||anchor.hasAttribute('download')))return;\
-const url=new URL(event.destination.url);if(url.origin!==location.origin)return;\
-event.intercept({{focusReset:'manual',scroll:'manual',handler:()=>regionRunLink(event,url,anchor)}});\
+const a=event.sourceElement?.closest('a');if(a?.matches('{native}'))return;\
+const url=new URL(event.destination.url);if(url.origin!==location.origin)return;{external}\
+event.intercept({{focusReset:'manual',scroll:'manual',handler:()=>regionRunLink(event,url,a)}});\
 }});\
 navigation.addEventListener('currententrychange',regionEntryChange);"
     ))
@@ -878,92 +748,70 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
             ..Default::default()
         },
     )?;
-    // 1. Slice [0 .. const scopeKey=) from `full` (usually empty when prelude is separate)
-    // and prepend the full URL codec prelude (`routeURL`, `routeRows`, `urlDecode`, `urlEncode`).
-    let sk_pos = full
-        .find("const scopeKey=")
-        .ok_or("nav_module: missing scopeKey")?;
-    let codec_part = format!("{prelude}{}", &full[..sk_pos]);
+    // Each section ends at the next declaration, which belongs to the next section.
+    // Some templates have an alternate spelling. Prefer the first anchor if both exist.
+    let mut rest = full.as_str();
+    let mut take = |anchors: &[&str], name: &str| {
+        let offset = anchors
+            .iter()
+            .find_map(|a| rest.find(a))
+            .ok_or_else(|| format!("nav_module: missing {name}"))?;
+        let (part, tail) = rest.split_at(offset);
+        rest = tail;
+        Ok::<_, String>(part)
+    };
+    // The codec prelude supplies routeURL, routeRows, urlDecode and urlEncode.
+    // Preserve any prefix before scopeKey and keep routeAncestor with routeMove.
+    let prefix = take(&["const scopeKey="], "scopeKey")?;
+    let codec_part = format!("{prelude}{prefix}");
+    take(&["function routeMove("], "routeMove")?;
+    let move_part =
+        take(&["let nav="], "let nav")?.replacen("function routeMove(", "function _routeMove(", 1);
 
-    // 2. Slice [function routeMove( .. let nav=) -> routeMove (+ routeAncestor if any).
-    let rm_pos = full[sk_pos..]
-        .find("function routeMove(")
-        .map(|o| sk_pos + o)
-        .ok_or("nav_module: missing routeMove")?;
-    let ln_pos = full[rm_pos..]
-        .find("let nav=")
-        .map(|o| rm_pos + o)
-        .ok_or("nav_module: missing let nav")?;
-    let move_part = full[rm_pos..ln_pos].replacen("function routeMove(", "function _routeMove(", 1);
-
-    // 3. Preserve native-pop locals (`entry,pending;const requests=new Map();`) and
-    // scroll locals (`foreign,fresh={};`) without redeclaring shared cold_nav_core variables.
-    let wr_pos = full[ln_pos..]
-        .find("function writeRecord(")
-        .map(|o| ln_pos + o)
-        .ok_or("nav_module: missing writeRecord")?;
-    let mid_decls = &full[ln_pos..wr_pos];
+    // Keep native-pop and scroll locals without redeclaring the cold session's bindings.
+    let mid_decls = take(&["function writeRecord("], "writeRecord")?;
     let mut local_decls = String::new();
-    if mid_decls.contains("const requests=new Map();") {
-        local_decls.push_str("let entry,pending;const requests=new Map();");
-    }
-    if mid_decls.contains("foreign,fresh={}") {
-        local_decls.push_str("let foreign,fresh={};");
-    }
+    local_decls.push_if(
+        mid_decls.contains("const requests=new Map();"),
+        "let entry,pending;const requests=new Map();",
+    );
+    local_decls.push_if(
+        mid_decls.contains("foreign,fresh={}"),
+        "let foreign,fresh={};",
+    );
 
-    // 4. Slice [function writeRecord( .. const start=current(), / const routeAddress=) -> writeRecord.
-    let ra_pos = full[wr_pos..]
-        .find("const start=current(),")
-        .or_else(|| full[wr_pos..].find("const routeAddress="))
-        .map(|o| wr_pos + o)
-        .ok_or("nav_module: missing routeAddress")?;
-    let write_record_part = &full[wr_pos..ra_pos];
-
-    // 5. Slice [function stamp( .. try{...const d=routeURL() -> stamp.
-    let st_pos = full[ra_pos..]
-        .find("function stamp(")
-        .map(|o| ra_pos + o)
-        .ok_or("nav_module: missing stamp")?;
-    let try_pos = full[st_pos..]
-        .find("try{const d=routeURL(")
-        .or_else(|| full[st_pos..].find("try{\n  const d=routeURL("))
-        .map(|o| st_pos + o)
-        .ok_or("nav_module: missing boot try")?;
-    let stamp_part = &full[st_pos..try_pos];
-
-    // 6. Slice [function routeFocus( .. end) -> focus, scroll, commit, pop, entrychange, pageshow.
-    let rf_pos = full[try_pos..]
-        .find("function routeFocus(")
-        .map(|o| try_pos + o)
-        .ok_or("nav_module: missing routeFocus")?;
-    let mut tail_part = full[rf_pos..].to_owned();
-    tail_part = events::replace_once(
-        &tail_part,
-        "function routeCommit(){",
-        "function _routeCommit(){",
+    let write_record_part = take(
+        &["const start=current(),", "const routeAddress="],
+        "routeAddress",
     )?;
+    take(&["function stamp("], "stamp")?;
+    let stamp_part = take(
+        &["try{const d=routeURL(", "try{\n  const d=routeURL("],
+        "boot try",
+    )?;
+    take(&["function routeFocus("], "routeFocus")?;
+    // The tail owns focus, scroll, commit, pop, entrychange and pageshow.
+    let mut tail_part = rest.to_owned();
+    tail_part.patch("function routeCommit(){", "function _routeCommit(){")?;
     // Remove dead `function routeGates(){forced.clear();}` (no resources on defer_nav).
     tail_part = tail_part.replace("function routeGates(){forced.clear();}", "");
     // Convert `navigation.addEventListener('currententrychange',(...)=>{...});addEventListener('pageshow'`
     // into `const onEntryChange=(...)=>{...};addEventListener('pageshow'`.
-    tail_part = events::replace_once(
-        &tail_part,
+    tail_part.patch(
         "navigation.addEventListener('currententrychange',(",
         "const onEntryChange=(",
     )?;
-    tail_part = events::replace_once(
-        &tail_part,
+    tail_part.patch(
         "});addEventListener('pageshow'",
         "};addEventListener('pageshow'",
     )?;
     // Use local `_routeMove` inside `onEntryChange` and elsewhere in nav module.
     tail_part = tail_part.replace("routeMove(", "_routeMove(");
 
-    let scroll_assign = if tail_part.contains("function routeScrollRestore(") {
-        "routeScrollRestore=_routeScrollRestore;"
-    } else {
-        ""
-    };
+    let scroll_assign = pick(
+        tail_part.contains("function routeScrollRestore("),
+        "routeScrollRestore=_routeScrollRestore;",
+    );
     if !scroll_assign.is_empty() {
         tail_part = tail_part.replace("routeScrollRestore(", "_routeScrollRestore(");
     }
@@ -1044,9 +892,7 @@ pub(crate) fn prune_constant_record_fields(
     while cursor < queue.len() {
         let code = queue[cursor];
         cursor += 1;
-        let Ok(ops) =
-            exact_plan::bytecode::instructions(plan.code(code)).collect::<Result<Vec<_>, _>>()
-        else {
+        let Ok(ops) = crate::plan::decode(plan, code) else {
             return;
         };
         for (idx, ins) in ops.iter().enumerate() {
@@ -1207,41 +1053,34 @@ pub(crate) fn emit_source_tables(
     }
     js.push_str("],resources=[");
     for (i, row) in plan.resources.iter().enumerate() {
-        let special = if let Some(page) = plan.pagination(exact_plan::ResourcesId(i as u32)) {
+        use crate::resource::sources;
+        let mut scalar = false;
+        let emitted = if let Some(page) = plan.pagination(exact_plan::ResourcesId(i as u32)) {
             reply_source |= !crate::app_data::esm::resource(plan, row);
-            Some(crate::resource::sources::paginated_row(plan, page)?)
-        } else if crate::resource::sources::platform(plan, row) {
-            Some(crate::resource::sources::platform_row(plan, row)?)
+            sources::paginated_row(plan, page)?
+        } else if sources::platform(plan, row) {
+            sources::platform_row(plan, row)?
         } else if crate::world::resource(plan, row) {
-            Some(crate::world::resource_row(plan, row)?)
+            crate::world::resource_row(plan, row)?
         } else if crate::modules::resource(plan, row) {
             reply_source = true;
-            Some(crate::modules::local::resource_row(plan, row)?)
+            crate::modules::local::resource_row(plan, row)?
         } else if crate::app_data::esm::resource(plan, row) {
-            Some(crate::app_data::esm::resource_row(plan, row)?)
+            crate::app_data::esm::resource_row(plan, row)?
         } else {
-            None
+            reply_source = true;
+            // Issue scalar and page requests in declaration order before item members.
+            if sources::keyed(plan) && (plan.resource_pages.is_empty() || !row.each.is_empty()) {
+                sources::keyed_row(plan, row)?
+            } else {
+                scalar = true;
+                sources::scalar_row(plan, row, direct)?
+            }
         };
-        if let Some(special) = special {
-            js.push_str(&special);
-            js.push(',');
-            census.record(format!("resource {i}"), "script");
-            continue;
-        }
-        reply_source = true;
-        // Issue scalar and page requests in declaration order before item members.
-        if crate::resource::sources::keyed(plan)
-            && (plan.resource_pages.is_empty() || !row.each.is_empty())
-        {
-            js.push_str(&crate::resource::sources::keyed_row(plan, row)?);
-            js.push(',');
-            census.record(format!("resource {i}"), "script");
-            continue;
-        }
-        js.push_str(&crate::resource::sources::scalar_row(plan, row, direct)?);
+        js.push_str(&emitted);
         js.push(',');
         let key = format!("resource {i}");
-        if !census.drops(&key) {
+        if !scalar || !census.drops(&key) {
             census.record(key, "script");
         }
     }

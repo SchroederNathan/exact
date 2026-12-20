@@ -44,6 +44,24 @@ impl Collecting {
         closed
     }
 
+    pub fn set_modal_bounds(&mut self, group: u32, width: f32, height: f32) -> Verdict {
+        self.dispatch(|engine| engine.set_modal_container_bounds(group, width, height))
+    }
+
+    pub fn take_clipboard_writes(&mut self, emit: impl FnMut(&str)) {
+        self.engine.take_clipboard_writes(emit);
+    }
+
+    pub fn take_host_commands(
+        &mut self,
+        shown: Option<exact_scene::Acknowledgement>,
+    ) -> Vec<exact_core_engine::HostCommand> {
+        match shown {
+            Some(ack) => self.engine.take_acknowledged_host_commands(ack),
+            None => self.engine.take_host_commands(),
+        }
+    }
+
     pub fn take_delivery_check(&mut self) -> bool {
         self.engine.take_delivery_check()
     }
@@ -166,17 +184,18 @@ impl Collecting {
         place
     }
 
+    /// Install the compiler's site table for the plan with its collection window.
+    pub fn development_sites(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.engine.development_sites(bytes)
+    }
+
     /// The plan an engine opened on `envelope` runs: the envelope's plan with the root slot
     /// that holds the presented window.
     pub fn running_plan(envelope: &[u8]) -> Result<Plan, String> {
-        let opened = CollectionPlan::decode_with_account(
-            envelope,
-            Admission::Open,
-            CollectionPlan::decode_extended,
-        )
-        .map_err(|e| e.to_string())?;
-        let mut plan = Plan::decode(&opened.plan().encode()).map_err(|e| e.to_string())?;
-        feed_window(&mut plan, opened.declaration())?;
+        let opened = development_plan(envelope, Admission::Open).map_err(|e| e.to_string())?;
+        let declaration = opened.declaration().clone();
+        let mut plan = opened.into_plan();
+        feed_window(&mut plan, &declaration)?;
         Ok(plan)
     }
 }

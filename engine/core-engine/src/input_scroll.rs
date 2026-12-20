@@ -1,9 +1,6 @@
 //! Scroll and observation handling for `CoreEngine` (split from `input.rs` to stay under the
 //! 1,500-line source cap).
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use exact_core_plan::lists::WindowTarget;
 use exact_plan::EventKind::{Reachend, Reachstart, Scroll, Scrollend};
 
@@ -19,6 +16,52 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    /// Resolve one freshly mounted button in a keyed list. A recycled
+    /// position alone cannot identify the row the user pressed.
+    #[cfg(not(exact_core_no_std))]
+    pub fn list_press_target(
+        &self,
+        owner: u32,
+        generation: u32,
+        index: usize,
+        key: &str,
+    ) -> Option<(u32, u32)> {
+        let session = self.session.as_ref()?;
+        let reader = session.reader();
+        let list = reader.resolve(owner)?;
+        if self.slot_generation(list)? != generation || self.covers(list, owner) {
+            return None;
+        }
+        let rows = reader.child_order(list);
+        for n in 0..rows.len() {
+            let row = rows.get(n)?;
+            let children = reader.child_order(row);
+            if children.len() != 1 {
+                continue;
+            }
+            let button = children.get(0)?;
+            let Some((value, i)) = session.repeated_item(button) else {
+                continue;
+            };
+            if i != index {
+                continue;
+            }
+            let node = reader.number(button)?;
+            if value.as_str() != Some(key)
+                || self.view.slot_inert(&reader, button)
+                || self.view.slot_disabled(&reader, button)
+                || self.covers(button, node)
+                || session
+                    .handler(button, exact_plan::EventKind::Press)
+                    .is_none()
+            {
+                return None;
+            }
+            return Some((node, self.slot_generation(button)?));
+        }
+        None
+    }
+
     /// Settle an initial or resized virtualized viewport on its engine owner,
     /// before freezing the revision. No additional host input or action fires.
     pub fn prepare_list_viewports(&mut self) -> Result<(), Verdict> {
@@ -67,14 +110,32 @@ where
         Ok(())
     }
 
+    /// Leave keyed reveals in the committed command stream. The display
+    /// applies them after replacing the rows and owns the scroll offset.
+    #[cfg(feature = "display-list-seek")]
+    pub fn deliver_list_seeks(&mut self) {
+        self.window.display_list_seek = true;
+    }
+
+    /// Resolve a keyed row in the current scene, including an enclosing row
+    /// when the same list occurs more than once.
+    pub fn display_row(
+        &self,
+        list: &str,
+        key: &exact_plan::Value,
+        outer: Option<&exact_plan::Value>,
+    ) -> Option<(u32, f64, f64)> {
+        let (slot, top, height) = self.session.as_ref()?.window_row(list, key, outer)?;
+        Some((self.view.numbers.held(slot)?, top, height))
+    }
+
     /// A list's logical row count and end tolerance, for a host's native inset rules.
     /// Its placement reaches the host as scene requests (LLP 1172.002.001).
     pub fn list_rows(&self, node: u32) -> Option<exact_core_plan::ListRows> {
         if const { SELECT & exact_core_plan::WINDOWS == 0 } {
             return None;
         }
-        let session = self.session.as_ref()?;
-        let id = self.view.numbers.resolve(&session.reader(), node)?;
+        let (session, id) = self.mounted_node(node)?;
         session.list_rows(id)
     }
 
@@ -195,8 +256,7 @@ where
     /// list reports its vertical window even when a row overflows sideways.
     pub fn reports_scroll_x(&self, node: u32) -> bool {
         let listener = || {
-            let session = self.session.as_ref()?;
-            let id = self.view.numbers.resolve(&session.reader(), node)?;
+            let (session, id) = self.mounted_node(node)?;
             session.handler(id, Scroll)?;
             if SELECT & exact_core_plan::WINDOWS != 0 && session.window_position(id).is_some() {
                 return None;

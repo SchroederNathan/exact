@@ -2,12 +2,10 @@
 //!
 //! Single source of truth consumed by Apple (`apple/tool`), Android (`exact-core-link --has-tier2`),
 //! and Tier-2 product link emitters (`P11`, `P18`).
-use crate::sites::{literal_string, styles};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
+use crate::sites::{styles, BindingKey};
 use alloc::collections::BTreeSet;
-use exact_plan::{bytecode::instructions_of, Code, NodesRow, Operand, Plan, StrId};
+use alloc::{format, string::String, vec::Vec};
+use exact_plan::{bytecode::instructions_of, BindingKind, Code, NodesRow, Operand, Plan, StrId};
 use exact_schema::StyleId as S;
 
 /// One authored plan site that promotes a build from Tier 1 (`0 B` `exact-text`)
@@ -17,6 +15,16 @@ pub struct Tier2Promotion {
     pub node: u32,
     pub property: &'static str,
     pub reason: &'static str,
+}
+
+fn is_inline_box_edge_style(id: u16) -> bool {
+    crate::support::binding(BindingKind::Style, id)
+        .and_then(|rule| rule.style())
+        .is_some_and(|p| {
+            p.padding_side().is_some()
+                || p.margin_side().is_some()
+                || p.border_width_side().is_some()
+        })
 }
 
 fn pushes_str(plan: &Plan, code: Code, target: &str) -> bool {
@@ -39,21 +47,15 @@ pub(super) fn promotions<'p>(
     let inline = styles(p, node).any(|(id, b)| id == Display && pushes_str(p, b.expr, "inline"));
     styles(p, node).filter_map(move |(id, b)| {
         let reason = match id {
-            OverflowWrap if !input && literal_string(p, b.expr) == Some("anywhere") => {
+            OverflowWrap if !input && b.direct_text(p) == Some("anywhere") => {
                 "CSS overflow-wrap: anywhere (min-content and line breaks)"
             }
-            TextWrapStyle if literal_string(p, b.expr) != Some("auto") => "CSS text-wrap: balance",
+            TextWrapStyle if b.direct_text(p) != Some("auto") => "CSS text-wrap: balance",
             WrapFlow => "CSS exclusions wrap-flow",
             ShapeOutside => "CSS shapes shape-outside",
             ShapeMargin => "CSS shapes shape-margin",
             TextAlign if pushes_str(p, b.expr, "justify") => "CSS text-align: justify",
-            PaddingTop | PaddingRight | PaddingBottom | PaddingLeft | MarginTop | MarginRight
-            | MarginBottom | MarginLeft | BorderWidthTop | BorderWidthRight | BorderWidthBottom
-            | BorderWidthLeft
-                if inline =>
-            {
-                "non-atomic inline box edges"
-            }
+            _ if inline && is_inline_box_edge_style(b.id) => "non-atomic inline box edges",
             _ => return None,
         };
         Some((id, reason))

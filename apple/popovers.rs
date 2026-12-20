@@ -1,21 +1,23 @@
 //! UIKit popover admission for source checks, per-app builds and prebuilt hosts.
 //! Only the per-app compiler can exclude sites using fixed data answers.
 
-use crate::classify::uses_any_prop;
+use crate::classify::{node_props, node_styles, uses_any_prop};
 use exact_core_plan::native_tables::{
-    is_alertdialog_role, is_popover_command, is_popover_hide_action, uikit_admits_popover_close,
-    uikit_refuses_popover_root,
+    is_alertdialog_role, is_popover_command, is_popover_hide_action, panel_commands,
+    uikit_admits_popover_close, uikit_refuses_popover_root,
 };
-use exact_plan::{ArmsId, BindingKind, BindingsRow, NodesId, NodesRow, Plan};
+use exact_core_plan::{closed_string_words, BindingKey};
+use exact_plan::{ArmsId, BindingsRow, NodesId, NodesRow, Plan};
 use exact_schema::{NodeType, PropId};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-pub const MESSAGE: &str =
-    "UIKit presents popovers only as alert dialogs or supported navigation bar and link menus";
-pub const GUIDANCE: &str = "Use a dialog or a native select, or open the menu from a navigation bar button or a routed link.";
+pub const MESSAGE: &str = "UIKit needs an unambiguous popover target and a supported opener";
+pub const GUIDANCE: &str = "Open a panel with a button or showPopover. Give the panel and any named source unique constant ids outside loops and conditions. Open a menu from a navigation bar button, a button beside it or a routed link.";
 
 pub fn last_prop(plan: &Plan, node: &NodesRow, prop: PropId) -> Option<BindingsRow> {
-    exact_core_plan::node_props(plan, node, prop).last()
+    node_props(plan, node)
+        .filter(|b| b.id == prop as u16)
+        .last()
 }
 
 pub fn all_closed_words(
@@ -25,7 +27,7 @@ pub fn all_closed_words(
 ) -> bool {
     let mut saw = false;
     let mut ok = true;
-    let closed = exact_core_plan::closed_string_words(plan, binding, |word| {
+    let closed = closed_string_words(plan, binding, |word| {
         saw = true;
         ok &= pred(word);
     });
@@ -81,7 +83,7 @@ fn collect_alertdialog_popover_targets(plan: &Plan) -> Vec<(String, TargetScope)
                 continue;
             }
         }
-        if !exact_core_plan::closed_string_words(plan, &id, |name| {
+        if !closed_string_words(plan, &id, |name| {
             shadowed.insert(name.to_owned());
         }) {
             // An open id can shadow any alert target.
@@ -122,40 +124,45 @@ fn menu_children(mounts: &exact_core_plan::Mounts<'_>) -> (Vec<Vec<NodesId>>, BT
     (children, shared)
 }
 
-/// A native bar presents flat actions. A link can open a submenu. A repeated route
-/// can have several live instances, each with the same local menu id.
+fn standalone(plan: &Plan, node: &NodesRow) -> bool {
+    use PropId::*;
+    let actions = [Commandfor, Command, ContextPopover, Popover, Href];
+    node_props(plan, node).all(|b| actions.iter().all(|&key| key as u16 != b.id))
+}
+
+fn standalone_button(plan: &Plan, node: &NodesRow) -> bool {
+    node.node_type == NodeType::Control as u8
+        && last_prop(plan, node, PropId::Type)
+            .is_some_and(|b| all_closed_words(plan, &b, |s| s == "button"))
+        && standalone(plan, node)
+}
+
+/// A page button presents flat actions. Bars and links can also open submenus.
+/// A repeated route can have several live instances, each with the same local menu id.
 pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTreeSet<NodesId> {
     use exact_plan::{EventKind, Opcode};
     use exact_schema::StyleId;
     use PropId::*;
     let mut accepted = BTreeSet::new();
-    if plan.router.is_none() || !uses_any_prop(plan, &[Popover]) {
+    if !uses_any_prop(plan, &[Popover]) {
         return accepted;
     }
-    let word =
-        |n, prop| last_prop(plan, &plan.node(n), prop).and_then(|b| single_constant_word(plan, &b));
-    let has = |n, prop| last_prop(plan, &plan.node(n), prop).is_some();
+    let prop = |n, key| last_prop(plan, &plan.node(n), key);
+    let word = |n, key| prop(n, key).and_then(|b| single_constant_word(plan, &b));
+    let has = |n, key| prop(n, key).is_some();
+    let button = |id| standalone_button(plan, &plan.node(id));
+    let ids = || (0..plan.nodes.len()).map(|i| NodesId(i as u32));
     let mut index = exact_core_plan::ComponentCache::default();
     let mounts = exact_core_plan::Mounts::new(plan, &mut index);
     let (by_parent, shared) = menu_children(&mounts);
     let child_ids = |id: NodesId| by_parent[id.0 as usize].as_slice();
     let children = |id| child_ids(id).iter().copied();
-    let standalone = |id| {
-        ![Commandfor, Command, ContextPopover, Popover, Href]
-            .into_iter()
-            .any(|prop| has(id, prop))
-    };
-    let button = |id| {
-        plan.node(id).node_type == NodeType::Control as u8
-            && word(id, Type).as_deref() == Some("button")
-            && standalone(id)
-    };
     let visible = |id, check_appearance: bool| {
         let n = plan.node(id);
-        exact_core_plan::node_bindings(plan, &n).all(|b| {
+        node_styles(plan, &n).all(|b| {
             let hides = b.id == StyleId::Display as u16
                 || (check_appearance && b.id == StyleId::Appearance as u16);
-            b.kind != BindingKind::Style || !hides || all_closed_words(plan, &b, |s| s != "none")
+            !hides || all_closed_words(plan, &b, |s| s != "none")
         })
     };
     let handles = |n: &NodesRow, event| n.handlers.iter().any(|h| plan.handler(h).event == event);
@@ -165,10 +172,10 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     };
     // Each link uses the menu in its nearest navigation entry. A loop can
     // have no links, or several links sharing one data-dependent menu.
-    let route_of = |id: NodesId| {
-        let n = plan.node(id);
+    let route_of = |id| {
+        plan.router.as_ref()?;
         mounts
-            .ancestors(&n)
+            .ancestors(&plan.node(id))
             .into_iter()
             .find(|&id| has(id, NavigationKey))
     };
@@ -181,11 +188,9 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             && word(id, AccessibilityRole).as_deref() == Some("link")
             && handles(&n, EventKind::Contextmenu)
     };
-    let contexts: Vec<_> = (0..plan.nodes.len())
-        .map(|i| NodesId(i as u32))
+    let contexts: Vec<_> = ids()
         .filter(|&id| {
-            last_prop(plan, &plan.node(id), ContextPopover)
-                .is_some_and(|b| !all_closed_words(plan, &b, str::is_empty))
+            prop(id, ContextPopover).is_some_and(|b| !all_closed_words(plan, &b, str::is_empty))
                 && !inactive_site(plan, id)
         })
         .map(|id| (id, route_of(id)))
@@ -196,8 +201,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             && word(id, Popover).as_deref() == Some("auto")
             && word(id, AccessibilityRole).as_deref() == Some("menu")
     };
-    let expr =
-        |id, prop| last_prop(plan, &plan.node(id), prop).map(|p| plan.read_code_at(p.expr).0);
+    let expr = |id, key| prop(id, key).map(|p| plan.read_code_at(p.expr).0);
     // A forwarded binding can retain the outer expression. A reference
     // written inside a repeat reads the same item through extra scopes.
     // In either case, check the evaluated target again at publication.
@@ -265,11 +269,41 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             && handles(&plan.node(id), EventKind::Press)
             && text_label(id, label)
     };
+    let opener = |id, root| {
+        button(id)
+            && names(id, root)
+            && !has(id, Popovertargetaction)
+            && plan.node(id).handlers.len == 0
+    };
+    let page_opener = |root| {
+        let node = plan.node(root);
+        let parent = node
+            .parent
+            .or_else(|| mounts.ancestors(&node).first().copied())?;
+        let name = word(root, Id)?;
+        let mut openers = children(parent).filter(|&id| opener(id, root));
+        let opener = openers.next()?;
+        // A repeat may mount several actions, but only one menu per visit.
+        let visit = route_of(root).and_then(|id| plan.node(id).arm);
+        let repeated = node_scope(plan, root)?
+            .1
+            .into_iter()
+            .take_while(|&a| Some(a) != visit)
+            .any(|a| plan.region(plan.arm(a).region).kind == exact_plan::RegionKind::Each);
+        (openers.next().is_none()
+            && !repeated
+            && children(parent).all(|id| {
+                id == root || prop(id, Id).is_none_or(|b| all_closed_words(plan, &b, |s| s != name))
+            })
+            && children(root).next().is_some()
+            && children(root).all(|id| choice(id, root)))
+        .then_some(opener)
+    };
     let group_opener = |id| {
         let n = plan.node(id);
         let mut labels = children(id);
         // A pressable has no native button appearance. UIKit supplies its menu row.
-        (button(id) || (n.node_type == NodeType::Pressable as u8 && standalone(id)))
+        (button(id) || (n.node_type == NodeType::Pressable as u8 && standalone(plan, &n)))
             && visible(id, false)
             && word(id, AccessibilityRole).as_deref() == Some("menuitem")
             && n.handlers.len == 0
@@ -282,8 +316,8 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                         == Some(hidden.as_slice())
             })
     };
-    let mut context_routes = std::collections::BTreeMap::new();
-    for node in (0..plan.nodes.len()).map(|i| NodesId(i as u32)) {
+    let mut context_routes = BTreeMap::new();
+    for node in ids() {
         if menu(node) && children(node).any(menu) {
             *context_routes.entry(route_of(node)).or_insert(0usize) += 1;
         }
@@ -395,6 +429,12 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         if !menu(root) || inactive_site(plan, root) {
             continue;
         }
+        if let Some(opener) = page_opener(root) {
+            accepted.insert(opener);
+            accepted.extend(children(root));
+            accepted.insert(root);
+            continue;
+        }
         let (Some(route), Some(id_code)) = (route_of(root), expr(root, Id)) else {
             continue;
         };
@@ -402,15 +442,12 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         if let Some(inner) = nested.next() {
             let local = contexts
                 .iter()
-                .filter(|(_, r)| *r == Some(route))
-                .map(|&(id, _)| id)
-                .collect::<Vec<_>>();
+                .filter_map(|&(id, r)| (r == Some(route)).then_some(id));
+            let linked = |id| contextual(id) && points_to(id, ContextPopover, root) == Some(true);
             if nested.next().is_none()
                 && plan.node(inner).parent == Some(root)
-                && !local.is_empty()
-                && local
-                    .iter()
-                    .all(|&id| contextual(id) && points_to(id, ContextPopover, root) == Some(true))
+                && local.clone().next().is_some()
+                && local.clone().all(linked)
                 && context_routes.get(&Some(route)) == Some(&1)
                 && Some(id_code) != expr(inner, Id)
             {
@@ -423,7 +460,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         }
         if !child_ids(route).contains(&root)
             || last_prop(plan, &node, Id).is_some_and(|b| all_closed_words(plan, &b, str::is_empty))
-            || last_prop(plan, &plan.node(route), NavigationBar)
+            || prop(route, NavigationBar)
                 .is_some_and(|b| !all_closed_words(plan, &b, |s| s != "none"))
             || children(route)
                 .filter(|&child| expr(child, Id).as_ref() == Some(&id_code))
@@ -518,7 +555,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                 || (variable && !optional_search && !guarded_button);
             if (spacer
                 && (facts != fact::BOX
-                    || !standalone(id)
+                    || !standalone(plan, &node)
                     || node.handlers.len != 0
                     || exact_core_plan::binds_focus_or_link(plan, &node)))
                 || !visible(id, true)
@@ -568,30 +605,29 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         {
             continue;
         }
+        let is_back = |id| {
+            has(id, Id)
+                && plan.bindings.iter().any(|b| {
+                    b.is_prop(NavigationBack)
+                        && !all_closed_words(plan, &b, |name| {
+                            word(id, Id).is_some_and(|s| s != name)
+                        })
+                })
+        };
         let openers = shape
             .leading
             .into_iter()
             .chain(shape.trailing)
             .flatten()
             .filter(|&id| {
-                button(id)
+                opener(id, root)
                     && word(id, AccessibilityRole).as_deref() == Some("button")
-                    && names(id, root)
                     && (link_groups.is_empty()
                         || !mounts
                             .ancestors(&plan.node(id))
                             .iter()
                             .any(|p| link_groups.contains(p)))
-                    && !has(id, Popovertargetaction)
-                    && (!has(id, Id)
-                        || !plan.bindings.iter().any(|b| {
-                            b.kind == BindingKind::Prop
-                                && b.id == NavigationBack as u16
-                                && !all_closed_words(plan, &b, |name| {
-                                    word(id, Id).is_some_and(|s| s != name)
-                                })
-                        }))
-                    && plan.node(id).handlers.len == 0
+                    && !is_back(id)
             })
             .collect::<Vec<_>>();
         if !openers.is_empty() {
@@ -603,24 +639,136 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     accepted
 }
 
+/// Resolve targets only for views that declare a placement. The sets also include invokers.
+pub fn anchored(
+    plan: &Plan,
+    inactive_site: fn(&Plan, NodesId) -> bool,
+) -> impl Fn(NodesId) -> bool + '_ {
+    let menus = std::cell::LazyCell::new(move || menu_nodes(plan, inactive_site));
+    let panels = std::cell::LazyCell::new(move || panel_nodes(plan));
+    move |site| {
+        plan.node(site).node_type == NodeType::View as u8
+            && (menus.contains(&site) || panels.as_ref().is_some_and(|ids| ids.contains(&site)))
+    }
+}
+
+/// The engine resolves ordinary invocations by id. A repeated route or a
+/// second matching name needs the visit-aware menu resolver instead.
+fn panel_nodes(plan: &Plan) -> Option<BTreeSet<NodesId>> {
+    use exact_core_plan::native_tables::{uikit_panel_mode, uikit_panel_role};
+    use PropId::*;
+    let commands = panel_commands(plan)?;
+    let mut names = BTreeMap::new();
+    let mut panels = BTreeMap::new();
+    let mut buttons = Vec::new();
+    for (index, node) in plan.nodes.iter().enumerate() {
+        let id = NodesId(index as u32);
+        let prop = |key| last_prop(plan, &node, key);
+        if let Some(binding) = prop(Id) {
+            if !closed_string_words(plan, &binding, |word| {
+                names
+                    .entry(word.to_owned())
+                    .or_insert_with(BTreeSet::new)
+                    .insert(id);
+            }) {
+                return commands.is_empty().then(BTreeSet::new);
+            }
+            if prop(Popover).is_some_and(|mode| all_closed_words(plan, &mode, uikit_panel_mode))
+                && prop(AccessibilityRole)
+                    .is_none_or(|role| all_closed_words(plan, &role, uikit_panel_role))
+                && prop(Popovertarget).is_none()
+            {
+                if let Some((name, (root, _))) = single_constant_word(plan, &binding)
+                    .zip(node_scope(plan, id))
+                    .filter(|(_, (_, arms))| arms.is_empty())
+                {
+                    panels.insert(name, (id, root));
+                }
+            }
+        }
+        if !standalone_button(plan, &node) {
+            continue;
+        }
+        if let Some(target) = prop(Popovertarget).and_then(|b| single_constant_word(plan, &b)) {
+            let action = prop(Popovertargetaction);
+            if action.is_none_or(|a| {
+                all_closed_words(plan, &a, |v| matches!(v, "hide" | "show" | "toggle"))
+            }) {
+                buttons.push((
+                    id,
+                    target,
+                    action.is_none_or(|a| all_closed_words(plan, &a, |v| v != "hide")),
+                ));
+            }
+        }
+    }
+    let mut accepted = BTreeSet::new();
+    let unique_panel = |name: &str| panels.get(name).filter(|_| names[name].len() == 1);
+    for command in commands {
+        let &(panel, owner) = unique_panel(command.target)?;
+        if let Some(source) = command.source {
+            let sites = names.get(source)?;
+            let id = *sites.first()?;
+            let binding = last_prop(plan, &plan.node(id), Id)?;
+            let (root, arms) = node_scope(plan, id)?;
+            if sites.len() != 1
+                || panel == id
+                || root != owner
+                || !arms.is_empty()
+                || single_constant_word(plan, &binding).as_deref() != Some(source)
+            {
+                return None;
+            }
+        }
+        if command.opens {
+            accepted.insert(panel);
+        }
+    }
+    let mut controls = Vec::new();
+    for (id, target, opens) in buttons {
+        let Some(&(panel, owner)) = unique_panel(&target) else {
+            continue;
+        };
+        if node_scope(plan, id).is_some_and(|(root, _)| root == owner) {
+            if opens {
+                accepted.insert(panel);
+            }
+            controls.push((id, panel));
+        }
+    }
+    for (button, panel) in controls {
+        if accepted.contains(&panel) {
+            accepted.insert(button);
+        }
+    }
+    Some(accepted)
+}
+
 #[derive(Default)]
 pub struct Admission {
     pub menus: BTreeSet<NodesId>,
     pub refused: Vec<NodesId>,
+    pub invalid_command: bool,
 }
 
 impl Admission {
     pub fn message(&self) -> Option<String> {
-        (!self.refused.is_empty()).then(|| format!("{MESSAGE}. {GUIDANCE}"))
+        (!self.refused.is_empty() || self.invalid_command).then(|| format!("{MESSAGE}. {GUIDANCE}"))
     }
 }
 
 pub fn inspect(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> Admission {
     use PropId::*;
     if !uses_any_prop(plan, &[Popover, Popovertarget, ContextPopover, Command]) {
-        return Admission::default();
+        return Admission {
+            invalid_command: panel_commands(plan).is_none_or(|c| !c.is_empty()),
+            ..Admission::default()
+        };
     }
     let menus = menu_nodes(plan, inactive_site);
+    let panels = panel_nodes(plan);
+    let invalid_command = panels.is_none();
+    let panels = panels.unwrap_or_default();
     let mut refused = Vec::new();
     let mut alert_popover_targets = None;
     for (idx, node) in plan.nodes.iter().enumerate() {
@@ -628,12 +776,13 @@ pub fn inspect(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> Admiss
         let prop = |p| last_prop(plan, &node, p);
         let unsupported_command = prop(Command).is_some_and(|b| {
             let mut popover = false;
-            !exact_core_plan::closed_string_words(plan, &b, |cmd| {
-                popover |= is_popover_command(cmd)
-            }) || popover
+            !closed_string_words(plan, &b, |cmd| popover |= is_popover_command(cmd)) || popover
         });
         let context =
             prop(ContextPopover).is_some_and(|b| !all_closed_words(plan, &b, str::is_empty));
+        if !unsupported_command && !context && panels.contains(&id) {
+            continue;
+        }
         if !unsupported_command && menus.contains(&id) && (!context || prop(Href).is_some()) {
             continue;
         }
@@ -660,5 +809,9 @@ pub fn inspect(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> Admiss
             refused.push(id);
         }
     }
-    Admission { menus, refused }
+    Admission {
+        menus,
+        refused,
+        invalid_command,
+    }
 }

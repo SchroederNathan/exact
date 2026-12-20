@@ -12,6 +12,17 @@ pub(crate) const SNAP: bool = matches!(LINKS.native, Some(tables) if tables.snap
 #[cfg(all(exact_native, not(exact_core_product)))]
 pub(crate) const SNAP: bool = true;
 
+// A role requires a property word. A projected tab bar also needs tab routes.
+#[cfg(all(exact_native, exact_core_product))]
+pub(crate) const TABS: bool = LINKS.property_mask & exact_core_plan::TABS != 0;
+#[cfg(all(exact_native, not(exact_core_product)))]
+pub(crate) const TABS: bool = true;
+
+#[cfg(all(exact_native, exact_core_product))]
+pub(crate) const CHOICES: bool = LINKS.property_mask & exact_core_plan::PROPERTY_WORDS != 0;
+#[cfg(all(exact_native, not(exact_core_product)))]
+pub(crate) const CHOICES: bool = true;
+
 #[cfg(exact_core_product)]
 pub(crate) type CoreEngine = exact_core_engine::CoreEngine<
     { LINKS.data.is_some() },
@@ -146,12 +157,19 @@ fn from_plan(
         let mut links = exact_core_link::dynamic(host.column)
             .with_clipboard_writer(cfg!(feature = "clipboard-writer"))
             .with_wakelock(cfg!(exact_wakelock));
+        #[cfg(exact_local_calls)]
+        {
+            links = exact_core_link::android_accounts(links, plan);
+        }
         links.property_mask =
             links.property_mask & !exact_core_plan::TABS | exact_core_plan::tabs(plan);
         CoreEngine::selected(plan.clone(), session_id, host, links)?
     };
     #[cfg(all(exact_native, exact_android_placement))]
     engine.set_list_placement(true, 0.);
+    // Launch tasks run before the activity receives window focus.
+    #[cfg(any(exact_page, not(exact_core_product)))]
+    engine.set_window_focus(false);
     engine.set_native_button_sizing(true);
     engine.set_portable_symbols(true);
     engine.set_drawn_bars(true);

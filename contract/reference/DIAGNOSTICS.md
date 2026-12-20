@@ -794,6 +794,21 @@ component A:
 5:32 [type-persist-type] `items` is a list of records (`Item`), which is app data: keep app data in a source (a resource your data module answers and a mutation that saves it). `persist` keeps a small setting: a number, string or bool, or an option or list of those
 ```
 
+### `type-initializer-scope`
+
+```contract
+component App:
+  state total = price + tax
+  state tax = total * 0.1
+  state price = 10
+  view:
+    text total.toString()
+```
+
+```text
+2:25 [type-initializer-scope] The initializers for `total` and `tax` depend on each other, directly or through other states. Start one from a value and write it in an action
+```
+
 ### `type-derive-cycle`
 
 ```contract
@@ -876,6 +891,21 @@ component A:
 4:8 [type-condition] `if` needs a bool
 ```
 
+### `type-class-limit`
+
+```contract
+style A:
+  opacity=0.5
+component App:
+  state on = false
+  view:
+    text "x" class=(on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : none)
+```
+
+```text
+6:21 [type-class-limit] `class=` has 17 arms. Use at most 16, including `none`
+```
+
 ### `type-class-name`
 
 ```contract
@@ -886,7 +916,7 @@ component A:
 ```
 
 ```text
-3:12 [type-class-name] `class=` names a style declared with `style Name`, or chooses between two: `class=(cond ? A : B)`
+3:18 [type-class-name] Write a style name, `none`, or a choice such as `class=(cond ? A : other ? B : none)`
 ```
 
 ### `type-fn-return`
@@ -1778,7 +1808,7 @@ component App:
 ```
 
 ```text
-4:3 [route-shadowed] an earlier pattern fully shadows newPerson
+4:3 [route-shadowed] person and newPerson both match /people/new. Choose disjoint patterns.
 ```
 
 ### `route-parent-param`
@@ -2102,7 +2132,7 @@ component A:
 ```
 
 ```text
-3:12 [lower-unknown-class] `class=Card`: no `style Card` in this file
+3:18 [lower-unknown-class] `class=Card`: no `style Card` in this file
 ```
 
 ### `lower-style-attr`

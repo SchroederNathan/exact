@@ -33,6 +33,38 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    /// A secondary press never activates the control's primary action.
+    /// Keyboard requests require a visible part of the focused control.
+    pub fn context_menu(&mut self, at: Option<(f32, f32)>) -> Result<(), String> {
+        self.pressed = None;
+        let target = match at {
+            Some((x, y)) => self.hit(x, y),
+            None => self.focus.filter(|&id| {
+                self.presented
+                    .iter()
+                    .flat_map(|frame| &frame.controls)
+                    .any(|c| c.node == id && !c.rect.intersect(c.clip).is_empty())
+            }),
+        };
+        #[cfg(feature = "shortcut-menu")]
+        let opener = {
+            self.shortcut = None;
+            self.prevented = false;
+            target.and_then(|n| self.shortcut_owner(n))
+        };
+        if let Some(node) = target.filter(|&n| self.enabled(n) && !self.inert(n)) {
+            self.engine.terminal_context_menu(node)?;
+            self.settle()?;
+            #[cfg(feature = "shortcut-menu")]
+            if !self.prevented {
+                self.shortcut = opener
+                    .and_then(|owner| self.read_shortcut(owner))
+                    .map(std::sync::Arc::new);
+            }
+        }
+        Ok(())
+    }
+
     /// The pointer's button went down at a point of the frame presented. The focus moves
     /// to the control there, and is shown only on a field; a press on no control takes the
     /// focus from where it was.
@@ -40,6 +72,11 @@ where
         self.pressed = self.hit(x, y);
         self.aim(self.pressed);
         self.settle()
+    }
+
+    /// A passive repaint can wait until the current press resolves.
+    pub fn pointer_pressed(&self) -> bool {
+        self.pressed.is_some()
     }
 
     /// The pointer's button came up at a point: the control it went down on is pressed if

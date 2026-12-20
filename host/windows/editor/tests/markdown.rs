@@ -9,6 +9,52 @@ const FIELD: Field = Field {
 };
 
 #[test]
+fn seeded_enter_continues_only_the_current_complete_item() {
+    let at_end = |text: &str| {
+        let mut doc = Document::new(FIELD, 1, text).unwrap().with_markdown();
+        doc.select(doc.units()..doc.units()).unwrap();
+        doc
+    };
+    let src = "星\n- [X] 茶🦊\r\n- [x] Leave this alone";
+    let mut doc = at_end(src);
+    let end = src.split('\r').next().unwrap().encode_utf16().count();
+    doc.select(end..end).unwrap();
+    let (at, text) = doc.list_break().unwrap();
+    assert_eq!(at, end..end);
+    assert_eq!(text, "\n- [ ] ");
+    doc.replace(at, &text).unwrap();
+    assert_eq!(doc.list_break(), Some((end + 1..end + 7, String::new())));
+    doc.select(end - 2..end + 7).unwrap();
+    assert_eq!(doc.list_break(), None);
+    let mut ordered = at_end("9. tea\n10. next");
+    ordered.select(6..6).unwrap();
+    assert_eq!(ordered.list_break(), Some((6..6, "\n10. ".into())));
+    ordered.select(5..5).unwrap();
+    assert_eq!(ordered.list_break(), None);
+    let mut task = at_end("- [ ] tea");
+    task.set_limit(task.units() + 6);
+    assert_eq!(task.list_break(), None);
+    task.set_limit(task.units() + 7);
+    assert!(task.list_break().is_some());
+    task.mark(Some(6..9)).unwrap();
+    assert_eq!(task.list_break(), None);
+    for text in [
+        "name",
+        "---",
+        "```\n- list",
+        "title | price\n--- | ---\n- tea | 4",
+    ] {
+        assert_eq!(at_end(text).list_break(), None, "{text}");
+    }
+    let line = format!("* {}", "a".repeat(4094));
+    assert_eq!(
+        at_end(&line).list_break(),
+        Some((4096..4096, "\n* ".into()))
+    );
+    assert_eq!(at_end(&format!("{line}b")).list_break(), None);
+}
+
+#[test]
 fn seeded_fence_edit_restores_multiline_emphasis_and_utf16_positions() {
     let src = "````\r\n\r\n🦊 *one\r\ntwo*\r\n\r\n```\n\n*three*\n";
     let mut doc = Document::new(FIELD, 1, src).unwrap().with_markdown();
@@ -140,6 +186,13 @@ fn seeded_typing_in_independent_lines_keeps_the_parse_local() {
 #[test]
 fn seeded_literal_punctuation_keeps_identifier_edits_local() {
     for text in [
+        r"C:\Reports\May\sales.csv",
+        r"\\archive\études\東京",
+        r"C:\drafts\",
+        "count < limit",
+        "total >= 10",
+        "<https://example.org/a> and <mail@example.org>",
+        r"*Report* at C:\reports\order_id if 0 < count && price > 2",
         "order_id",
         "café_東京",
         "part_2_id",
@@ -171,6 +224,8 @@ fn seeded_literal_punctuation_keeps_identifier_edits_local() {
 #[test]
 fn seeded_literal_markers_can_start_and_end_a_distant_span() {
     for (literal, open, close) in [
+        (r"C:\", " *b", "a* "),
+        (" > ", " *b", "a* "),
         ("a_b", " _b", "a_ "),
         ("a_b", "(_b", "a_)"),
         ("a_b", " _b", "a_!"),
@@ -253,6 +308,13 @@ fn seeded_groups_match_whole_source_styles_during_typing() {
         ("` unfinished", false),
         ("```rust\n", true),
         ("~~~rust\r\n**raw**\r\n  ~~~\r\n", true),
+        (r"C:\today\ready ", true),
+        (r"<mailto:x@example.org> ", true),
+        ("count > 2 ", true),
+        (r"ok \! ", true),
+        (r"\*open ", false),
+        (r"\\*open ", false),
+        ("  > first\nplain\n> next\n", false),
         ("[unfinished", false),
         ("[one [two](b)](a)", true),
         ("[text](url", false),

@@ -35,6 +35,7 @@ const val FLAG_FIELD_FOCUS = 1 shl 12
 const val FLAG_FIELD_BLUR = 1 shl 13
 const val FLAG_FIELD_SUBMIT = 1 shl 16
 const val FLAG_FIELD_BARE = 1 shl 17
+const val FLAG_LAYOUT_RTL = 1 shl 18
 const val FLAG_FIELD_MULTILINE = 1 shl 19
 const val FLAG_AX_SELECTED = 1 shl 20
 const val FLAG_AX_CHECKED = 1 shl 21
@@ -56,8 +57,7 @@ const val AX_VALUE_MAX = 1_000_000
 const val PRESENTATION_SHEET = 1
 
 // Flags that affect HWUI canvas drawing so pure ARIA state flips do not dirty RenderNodes (P1).
-private const val VISUAL_FLAGS_MASK = FLAG_SCROLLS or FLAG_COVERED or FLAG_DIALOG_ROOT
-
+private const val VISUAL_FLAGS_MASK = FLAG_SCROLLS or FLAG_COVERED or FLAG_DIALOG_ROOT or FLAG_LAYOUT_RTL
 // Bitmask flags recorded in `SceneState.axStateChanged` for targeted virtual accessibility
 // state-change events when accessibility services are active.
 const val AX_CHANGE_EXPANDED = 1 shl 0
@@ -162,6 +162,7 @@ class SceneNode(var id: Int) {
         if (singleLine) source.replace('\n', ' ').replace('\r', ' ') else source
 
     var lineHeight: Float = 0f
+    var letterSpacing: Float = 0f
     var textAlign: Int = 0
     val tabularNums: Boolean get() = (textFlags and 1) != 0
     var opacity: Float = 1f
@@ -265,6 +266,7 @@ class SceneNode(var id: Int) {
         bgColor = 0; borderTop = 0f; borderRight = 0f; borderBottom = 0f; borderLeft = 0f
         borderColorTop = 0; borderColorRight = 0; borderColorBottom = 0; borderColorLeft = 0
         radiusTL = 0f; radiusTR = 0f; radiusBR = 0f; radiusBL = 0f
+        letterSpacing = 0f
         textColor = 0; fontSize = 0f; fontWeight = 400; fontFamily = 0; textFlags = 0; maxLines = 0; lineHeight = 0f
         textAlign = 0; opacity = 1f; objectFit = FIT_FILL
         clipEnabled = false; clipX = 0f; clipY = 0f; clipW = 0f; clipH = 0f
@@ -614,6 +616,7 @@ class SceneState : PlacementOwner() {
             val oldFontFamily = node.fontFamily
             val oldTextFlags = node.textFlags
             val oldMaxLines = node.maxLines
+            val oldLetterSpacing = node.letterSpacing
             val oldLineHeight = node.lineHeight
             val oldTextAlign = node.textAlign
             val oldOpacity = node.opacity
@@ -719,22 +722,7 @@ class SceneState : PlacementOwner() {
                 node.radiusBL = buf.float
             }
 
-            if ((mask and MASK_TEXT_STYLE) != 0) {
-                node.textColor = buf.int
-                node.fontSize = buf.float
-                node.fontWeight = buf.short.toInt() and 0xFFFF
-                node.lineHeight = buf.float
-                node.textAlign = buf.get().toInt() and 0xFF
-                node.textFlags = buf.get().toInt() and 0xFF
-                node.opacity = buf.float
-                node.objectFit = buf.get().toInt() and 0xFF
-                node.fontFamily = buf.short.toInt() and 0xFFFF
-                node.maxLines = when {
-                    node.singleLine -> 1
-                    node.ellipsize -> buf.int.also { require(it > 1) }
-                    else -> 0
-                }
-            }
+            if (mask and MASK_TEXT_STYLE != 0) node.readTextStyle(buf)
 
             if ((mask and MASK_CLIP) != 0) {
                 node.clipEnabled = buf.get().toInt() != 0
@@ -779,13 +767,12 @@ class SceneState : PlacementOwner() {
                 if (DATE_PICKERS) removePicker(id)
                 node.fieldHints = when (val tag = buf.get().toInt() and 0xFF) {
                     0 -> null
-                    1 -> FieldHints(buf.int, buf.int)
+                    1, 3, 5, 6, 7 -> buf.readFieldHints(tag)
                     2 -> {
                         check(DATE_PICKERS && mask and MASK_TEXT_STR != 0)
                         readPicker(node, buf)
                         null
                     }
-                    3 -> FieldHints(buf.int, buf.int, buf.float, buf.float, buf.float, buf.float)
                     4 -> FieldHints(0, 0, buf.float, buf.float, buf.float, buf.float)
                     else -> error("unexpected field_hints tag $tag")
                 }
@@ -904,13 +891,14 @@ class SceneState : PlacementOwner() {
 
             val textChanged =
                 oldText != node.text ||
-                (node.kind == KIND_TEXT && oldHints != node.fieldHints) ||
+                ((node.kind == KIND_TEXT || node.kind == KIND_BUTTON) && oldHints != node.fieldHints) ||
                 oldTextColor != node.textColor ||
                 oldFontSize != node.fontSize ||
                 oldFontWeight != node.fontWeight ||
                 oldFontFamily != node.fontFamily ||
                 oldTextFlags != node.textFlags ||
                 oldMaxLines != node.maxLines ||
+                oldLetterSpacing != node.letterSpacing ||
                 oldLineHeight != node.lineHeight ||
                 oldTextAlign != node.textAlign
             if (isNew ||

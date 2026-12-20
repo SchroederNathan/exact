@@ -1,4 +1,17 @@
+use crate::events::Template;
 use std::borrow::Cow;
+
+pub(crate) fn pick(enabled: bool, fragment: &str) -> &str {
+    if enabled {
+        fragment
+    } else {
+        ""
+    }
+}
+
+pub(crate) fn when(enabled: bool) -> impl Fn(&str) -> &str {
+    move |body| pick(enabled, body)
+}
 
 const AUDIT: bool = option_env!("EXACT_CONTROL_AUDIT").is_some();
 pub(crate) const ROW_PLACEMENT: &str =
@@ -35,9 +48,10 @@ pub(crate) fn owned(template: &str) -> Cow<'_, str> {
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .next();
         out.push('.');
-        if matches!(property, Some("value" | "checked" | "selectedIndex")) {
-            out.push_str("/*control*/");
-        }
+        out.push_if(
+            matches!(property, Some("value" | "checked" | "selectedIndex")),
+            "/*control*/",
+        );
         out.push_str(chunk);
     }
     out.into()
@@ -49,12 +63,15 @@ pub(crate) fn routed_payload(index: u32, body: &str) -> String {
 
 pub(crate) struct RowHooks {
     pub attrs: String,
+    pub artwork: &'static str,
     pub record: String,
     pub binding: String,
     pub rebind: Option<String>,
     pub listeners: String,
     pub retire: String,
     pub retired_events: bool,
+    pub root_capture: bool,
+    pub client_shell: bool,
     pub menu_pointer: bool,
     pub layout_pan: bool,
     pub retain_events: bool,
@@ -89,12 +106,15 @@ impl Default for RowHooks {
     fn default() -> Self {
         Self {
             attrs: String::new(),
+            artwork: "",
             record: String::new(),
             binding: String::new(),
             rebind: None,
             listeners: String::new(),
             retire: String::new(),
             retired_events: false,
+            root_capture: false,
+            client_shell: false,
             menu_pointer: false,
             layout_pan: false,
             retain_events: false,
@@ -134,11 +154,7 @@ impl RowHooks {
 
     /// What hover retirement runs on each element child it replaces with row text.
     pub(crate) fn drop_child(&self) -> &'static str {
-        if self.control_drop {
-            "controlDrop(child);"
-        } else {
-            ""
-        }
+        pick(self.control_drop, "controlDrop(child);")
     }
 
     pub(crate) fn remove(&self) -> String {
@@ -160,24 +176,25 @@ impl RowHooks {
                 ("input", input),
                 ("mount", self.mount),
                 ("attrs", &self.attrs),
+                ("artwork", self.artwork),
                 ("record", &self.record),
                 (
                     "native-view",
-                    if self.native_views {
-                        "else if(row.nativeView)$modMountView(node,row.nativeView);"
-                    } else {
-                        ""
-                    },
+                    pick(
+                        self.native_views,
+                        "else if(row.nativeView)$modMountView(node,row.nativeView);",
+                    ),
                 ),
                 (
                     "window-children",
                     if self.window_items {
                         // A band can place existing slots without replaying their accepted contents.
                         "else if(row.windowPitch!==undefined)windowRows(node,row);else if(row.windowItem)windowPatchItem(node,row.windowItem);"
-                    } else if self.window_rows {
-                        "else if(row.windowPitch!==undefined)windowRows(node,row);"
                     } else {
-                        ""
+                        pick(
+                            self.window_rows,
+                            "else if(row.windowPitch!==undefined)windowRows(node,row);",
+                        )
                     },
                 ),
                 ("inert", inert),
@@ -186,11 +203,10 @@ impl RowHooks {
                 ("placement", self.placement()),
                 (
                     "selection",
-                    if self.row_input {
-                        "if(fresh&&row.tag==='input'&&node.selectionEnd)node.selectionEnd=0;"
-                    } else {
-                        ""
-                    },
+                    pick(
+                        self.row_input,
+                        "if(fresh&&row.tag==='input'&&node.selectionEnd)node.selectionEnd=0;",
+                    ),
                 ),
                 ("remove", &self.remove()),
                 ("after-patch", self.after_patch),
@@ -213,7 +229,7 @@ pub(crate) fn row_runtime() -> String {
 pub(crate) fn parts(template: &str, values: &[(&str, &str)]) -> Result<String, String> {
     let mut text = template.to_owned();
     for (name, body) in values {
-        text = crate::events::replace_once(&text, &format!("/*control.{name}*/"), body)?;
+        text.patch(&format!("/*control.{name}*/"), body)?;
     }
     Ok(text)
 }

@@ -1,9 +1,7 @@
 //! The graph selects one of two typed value locations per root slot. New
 //! payloads travel with the turn until its graph and scene have committed.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::{support, translate};
+use alloc::{borrow::ToOwned, boxed::Box, format, string::String, vec, vec::Vec};
 use exact_core::demand::bindings::{Binding, Bindings, Candidate, Source};
 use exact_core::keyed::instances::{Context, Instances, LocalWrites};
 use exact_core::keyed::text::named_except;
@@ -19,7 +17,7 @@ use exact_core::{
 };
 use exact_core_eval::{check_value, Demand, ReadSite, Scope, Step, Trap};
 use exact_core_regions::mounted::{Bodies, EventError, Sites};
-use exact_plan::{ActionsId, DerivesId, EventKind, Opcode, Plan, SlotsId, Value};
+use exact_plan::{ActionsId, DerivesId, EventKind, Opcode, Plan, SlotsId, StrId, Value};
 use support::Field;
 
 mod append;
@@ -104,12 +102,7 @@ struct State {
     schedule: bool,
     mutation_start: usize,
     region: Option<MountedRegion>,
-    /// Opt-in multi-region anchor map (`parent SlotId -> SubArenaId`) for inline `<widget>`
-    /// and `<remote>` regions (`LLP 1210.000` D2.1). Empty when unused (`P9`).
-    anchored_sub_arenas: BTreeMap<SlotId, u32>,
-    routes: Option<exact_core_eval::routes::Routes>,
-    /// The route link, for its checks of a written router value; present with `routes`.
-    router: Option<crate::RouteLinks>,
+    routes: Option<(MountedRoutes, crate::RouteLinks)>,
     /// The evaluator the product linked; boot refuses a stateful plan without one.
     run: Option<crate::RunLink>,
     theme: Option<crate::ThemeLink>,
@@ -154,7 +147,14 @@ struct State {
     #[cfg(not(exact_core_no_std))]
     last_write_pcs: core::cell::RefCell<Vec<(SlotsId, u64)>>,
 }
+/// The route link installs the table and its destructor together.
+type MountedRoutes = Box<dyn core::borrow::Borrow<exact_core_eval::routes::Routes>>;
+
 impl State {
+    fn routing(&self) -> Option<(&exact_core_eval::routes::Routes, crate::RouteLinks)> {
+        let (routes, link) = self.routes.as_ref()?;
+        Some((routes.as_ref().borrow(), *link))
+    }
     fn columns<const SELECT: u32>(&self) -> Option<&'static crate::ColumnLink> {
         if SELECT & crate::CARRIED != 0 {
             self.columns
@@ -201,6 +201,7 @@ pub struct Session<const DATA: bool = true, const SELECT: u32 = { u32::MAX }> {
 pub type ActionError = exact_core::vm::action::ActionFault<ActionsId, EventError, Trap>;
 
 mod actions;
+use actions::resolve_action_prop;
 #[cfg(exact_host_appkit)]
 pub use actions::HistoryStep;
 mod columns;
@@ -215,7 +216,7 @@ pub(crate) mod scheduled;
 mod settlement;
 mod splits;
 pub use geometry::{
-    geometry_bar, geometry_chrome, geometry_keyboard, geometry_keyboard_guide,
+    geometry_bar, geometry_chrome, geometry_hierarchy, geometry_keyboard, geometry_keyboard_guide,
     geometry_keyboard_tracking, geometry_view, NativeBand,
 };
 pub use splits::OwnerBlock;
@@ -262,7 +263,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Read the admitted router through Contract's settled router slot.
     pub fn route(&self) -> Option<(&exact_core_eval::routes::Routes, &Value)> {
         Some((
-            self.state.as_ref()?.routes.as_ref()?,
+            self.state.as_ref()?.routing()?.0,
             self.slot(self.plan.router?)?,
         ))
     }
@@ -271,26 +272,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     #[doc(hidden)]
     pub fn keeps_rows(&self) -> Option<bool> {
         Some(self.state.as_ref()?.region.as_ref()?.rows.is_some())
-    }
-    /// Anchor a `SubArenaId` (for `<widget>` or `<remote>`) to a parent `SlotId` (`LLP 1210.000` D2.1).
-    pub fn anchor_sub_arena(&mut self, parent: SlotId, sub_arena_id: u32) -> bool {
-        let Some(state) = self.state.as_mut() else {
-            return false;
-        };
-        state.anchored_sub_arenas.insert(parent, sub_arena_id);
-        true
-    }
-    /// Look up the `SubArenaId` anchored at `parent`, if any.
-    pub fn anchored_sub_arena(&self, parent: SlotId) -> Option<u32> {
-        self.state
-            .as_ref()?
-            .anchored_sub_arenas
-            .get(&parent)
-            .copied()
-    }
-    /// Detach a `SubArenaId` anchored at `parent` (e.g. on chat-list eviction).
-    pub fn unanchor_sub_arena(&mut self, parent: SlotId) -> Option<u32> {
-        self.state.as_mut()?.anchored_sub_arenas.remove(&parent)
     }
     /// The fields the mounted region caches for a row, as its last render evaluated them.
     #[doc(hidden)]
@@ -439,10 +420,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             router,
         )
     }
-    /// Whether synchronous `route_guards` allow every retained visit on every tab.
-    pub fn guards_allow_all_tabs(&self, router: &exact_core_eval::routes::Router) -> bool {
-        self.check_guards_all_tabs(router) == TabGuardVerdict::Allow
-    }
     /// Update or clear a replaced image box's host-reported natural size in points.
     pub fn set_intrinsic_size(
         &mut self,
@@ -463,35 +440,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
             Ok(())
         })
-    }
-    /// Update adaptive split viewport/hinge geometry and re-apply per-column layout
-    /// constraints in a single layout turn (`LLP 1212.003` D1, `P1`). No-op when the plan
-    /// declares no `route_splits` or the geometry is unchanged.
-    pub fn set_split_geometry(
-        &mut self,
-        geom: exact_core_eval::routes::ViewportGeometry,
-    ) -> Result<(), exact_core::CoreVerdict> {
-        if self.plan.route_splits.is_empty() {
-            return Ok(());
-        }
-        let Some(state) = self.state.as_mut() else {
-            return Ok(());
-        };
-        if state.split_geometry == Some(geom) {
-            return Ok(());
-        }
-        let prev = state.split_geometry;
-        let saved_before = state.split_saved_styles.clone();
-        state.split_geometry = Some(geom);
-        let plan = &self.plan;
-        let result = self
-            .core
-            .turn(|turn| splits::apply_column_styles(plan, state, None, turn, geom));
-        if result.is_err() {
-            state.split_geometry = prev;
-            state.split_saved_styles = saved_before;
-        }
-        result
     }
     /// Cover or uncover native route headers in layout without mutating authored styles.
     pub fn set_covered_headers(
@@ -514,11 +462,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     fn position(&self) -> Option<RegionPosition> {
         Some(self.state.as_ref()?.region.as_ref()?.position)
     }
-    pub fn observed_views(
-        &self,
-    ) -> impl Iterator<Item = (&str, Option<exact_core::scene_delta::Text>)> {
-        self.mounted.names.views(&self.core, self.position())
-    }
     pub fn target(&self, name: &str) -> Option<SlotId> {
         self.mounted.names.target(&self.core, self.position(), name)
     }
@@ -528,7 +471,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         if let Some(region) = self.position() {
             let skip = self.unnamed_windows();
-            let omit = |id| skip.is_some_and(|w| w.total_count(id).is_some());
+            let omit = |id| {
+                SELECT & crate::WINDOWS != 0 && skip.is_some_and(|w| w.total_count(id).is_some())
+            };
             for (id, name, _) in named_except(&self.core, region.parent, omit) {
                 f(id, name);
             }
@@ -643,7 +588,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 exact_plan::NodesId(*id)
             })
             .or_else(|| self.core.declaration(target).map(exact_plan::NodesId));
-        let (mut action, mut args) = self
+        let (action, args) = self
             .mounted
             .invocation(
                 &self.plan,
@@ -655,47 +600,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 state.run,
             )
             .map_err(ActionError::Event)?;
-        // Resolve framed component action-prop placeholders (`LLP 1243.002` D1/D2):
-        // walk outward through enclosing `component_use_frames`, evaluating any curried
-        // arguments in the caller's lexical context and prepending them to `args`.
-        let mut depth = 0usize;
-        while let Some((def_id, prop_idx)) = self.plan.component_action_prop(action) {
-            if depth >= 16 {
-                return Err(ActionError::Event(EventError::Argument(Trap::CallDepth {
-                    pc: 0,
-                })));
-            }
-            depth += 1;
-            let Some((use_id, caller_context)) = snapshot.context.enclosing_component_use() else {
-                return Err(ActionError::UnknownAction(action));
-            };
-            let u = self.plan.component_use(exact_plan::ComponentUsesId(use_id));
-            if u.def != def_id {
-                snapshot.context = caller_context;
-                continue;
-            }
-            let Some(uf) = self.plan.use_frame(exact_plan::ComponentUsesId(use_id)) else {
-                return Err(ActionError::UnknownAction(action));
-            };
-            let Some(ua_id) = uf.action_args.iter().nth(prop_idx as usize) else {
-                return Err(ActionError::UnknownAction(action));
-            };
-            let ua = self.plan.component_use_action(ua_id);
-            snapshot.context = caller_context;
-            let mut combined = Vec::with_capacity(ua.curried.len as usize + args.len());
-            for arg_id in ua.curried.iter() {
-                let expr = self.plan.arg(arg_id).expr;
-                let steps = state.bodies.resolve(&self.plan, expr).map_err(|_| {
-                    ActionError::Event(EventError::Argument(Trap::Malformed { pc: 0 }))
-                })?;
-                let val = eval(state.run, &steps, &self.plan, &mut snapshot)
-                    .map_err(|t| ActionError::Event(EventError::Argument(t)))?;
-                combined.push(val);
-            }
-            combined.extend(args);
-            args = combined;
-            action = ua.target;
-        }
+        let (action, args) = resolve_action_prop(&self.plan, &mut snapshot, action, args)?;
         Ok((action, args, snapshot.context))
     }
 
@@ -1051,8 +956,8 @@ fn install<const DATA: bool, const SELECT: u32>(
     }
 }
 
-struct Image<'a, const DATA: bool> {
-    journal: Vec<String>,
+struct Image<'a, const DATA: bool, const SELECT: u32 = 0> {
+    turn: ActionIntents,
     context: Context<Value>,
     state: &'a State,
     siblings: Option<Box<Siblings<Value>>>,
@@ -1062,13 +967,10 @@ struct Image<'a, const DATA: bool> {
     reads: BTreeSet<usize>,
     params: &'a [Value],
     allowed: Option<(&'a Plan, exact_plan::WritesRange)>,
-    writes: Vec<(SlotsId, Value)>,
-    demands: BTreeMap<usize, Demand>,
-    sends: Vec<exact_core_data::Send>,
-    commands: Vec<(String, Vec<Value>)>,
-    did_reset: bool,
+    /// Number of nested calls through component bindings.
+    call_depth: u8,
 }
-impl<'a, const DATA: bool> Image<'a, DATA> {
+impl<'a, const DATA: bool, const SELECT: u32> Image<'a, DATA, SELECT> {
     fn new(state: &'a State, changes: &'a BTreeMap<usize, Value>) -> Self {
         Self {
             state,
@@ -1076,16 +978,12 @@ impl<'a, const DATA: bool> Image<'a, DATA> {
             siblings: None,
             deriving: u32::MAX,
             questions: None,
-            journal: Vec::new(),
+            turn: Default::default(),
             changes,
             reads: BTreeSet::new(),
             params: &[],
             allowed: None,
-            writes: Vec::new(),
-            demands: BTreeMap::new(),
-            sends: Vec::new(),
-            commands: Vec::new(),
-            did_reset: false,
+            call_depth: 0,
         }
     }
     fn read_cell(&mut self, cell: usize, pc: usize) -> Result<Value, Trap> {
@@ -1096,12 +994,12 @@ impl<'a, const DATA: bool> Image<'a, DATA> {
             .ok_or(Trap::Malformed { pc })
     }
 }
-impl<const DATA: bool> Scope for Image<'_, DATA> {
+impl<const DATA: bool, const SELECT: u32> Scope for Image<'_, DATA, SELECT> {
     fn siblings(&mut self) -> Option<(&mut Siblings<Value>, &mut BTreeSet<usize>)> {
         Some((self.siblings.as_deref_mut()?, &mut self.reads))
     }
     fn note_route_reset(&mut self) {
-        self.did_reset = true;
+        self.turn.did_reset = true;
     }
     #[cfg(not(exact_core_no_std))]
     fn geometry(
@@ -1163,7 +1061,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
     fn send(
         &mut self,
         index: usize,
-        source: exact_plan::StrId,
+        source: StrId,
         args: Vec<Value>,
         pc: usize,
     ) -> Result<(), Trap> {
@@ -1176,7 +1074,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         {
             return Err(Trap::Malformed { pc });
         }
-        self.sends.push(exact_core_data::Send {
+        self.turn.sends.push(exact_core_data::Send {
             pc,
             index,
             source,
@@ -1184,23 +1082,48 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         });
         Ok(())
     }
-    fn command(
+    fn call_action_prop(
         &mut self,
-        name: exact_plan::StrId,
+        prop: ActionsId,
         args: Vec<Value>,
         pc: usize,
     ) -> Result<(), Trap> {
+        if const { SELECT & crate::COMPONENTS == 0 } {
+            return Err(Trap::Malformed { pc });
+        }
+        let (plan, _) = self.allowed.ok_or(Trap::Malformed { pc })?;
+        if self.call_depth >= 16 {
+            return Err(Trap::CallDepth { pc });
+        }
+        let mut callee = Image::<DATA, SELECT>::new(self.state, self.changes);
+        callee.questions = self.questions;
+        callee.context = self.context.clone();
+        let trap = |error| match error {
+            ActionError::Trap(t) | ActionError::Event(EventError::Argument(t)) => t,
+            _ => Trap::Malformed { pc },
+        };
+        // Each resolved frame encloses this one. The same turn can settle
+        // every local through the original caller’s frame chain.
+        callee.turn = core::mem::take(&mut self.turn);
+        callee.call_depth = self.call_depth + 1;
+        let (action, args) = resolve_action_prop(plan, &mut callee, prop, args).map_err(trap)?;
+        callee.evaluate(plan, action, &args).map_err(trap)?;
+        self.turn = callee.turn;
+        Ok(())
+    }
+    fn command(&mut self, name: StrId, args: Vec<Value>, pc: usize) -> Result<(), Trap> {
         let Some((plan, _)) = self.allowed else {
             return Err(Trap::Malformed { pc });
         };
-        self.commands.push((plan.str(name).to_owned(), args));
+        self.turn.commands.push((plan.str(name).to_owned(), args));
         Ok(())
     }
     fn demand(&mut self, index: usize, demand: Demand, pc: usize) -> Result<(), Trap> {
         if !DATA || self.allowed.is_none() {
             return Err(Trap::Malformed { pc });
         }
-        self.demands
+        self.turn
+            .demands
             .entry(index)
             .and_modify(|d| *d = d.merge(demand))
             .or_insert(demand);
@@ -1210,7 +1133,8 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         if let Some(parts) = &mut self.siblings {
             parts.invalidate();
         }
-        self.journal
+        self.turn
+            .journal
             .push(format!("router {intent} refused: {message}"));
     }
     fn param(&self, index: u16, pc: usize) -> Result<Value, Trap> {
@@ -1238,7 +1162,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
                 .borrow_mut()
                 .push((slot, (u64::from(action) << 32) | pc as u64));
         }
-        self.writes.push((slot, value));
+        self.turn.writes.push((slot, value));
         Ok(())
     }
     fn clock(&mut self) -> Option<f64> {
@@ -1246,7 +1170,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         Some(self.state.now_ms)
     }
     fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
-        self.state.routes.as_ref()
+        Some(self.state.routing()?.0)
     }
     fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
         let graph = &self.state.graph;

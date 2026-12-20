@@ -63,23 +63,11 @@ pub const fn pack_traits(
         | ((keyboard & KEYBOARD_MASK) << KEYBOARD_SHIFT)
         | ((returnkey & RETURNKEY_MASK) << RETURNKEY_SHIFT)
         | ((content & CONTENT_MASK) << CONTENT_SHIFT)
-        | if correction_off {
-            CORRECTION_OFF_BIT
-        } else {
-            0
-        }
-        | if spelling_off { SPELLING_OFF_BIT } else { 0 }
-        | if secure { SECURE_BIT } else { 0 }
-        | if placeholder_coloured {
-            PLACEHOLDER_COLOURED_BIT
-        } else {
-            0
-        }
-        | if content_sizing {
-            CONTENT_SIZING_BIT
-        } else {
-            0
-        }
+        | (correction_off as u32 * CORRECTION_OFF_BIT)
+        | (spelling_off as u32 * SPELLING_OFF_BIT)
+        | (secure as u32 * SECURE_BIT)
+        | (placeholder_coloured as u32 * PLACEHOLDER_COLOURED_BIT)
+        | (content_sizing as u32 * CONTENT_SIZING_BIT)
 }
 
 /// Unpack a `packed_traits` word and resolved ARGB placeholder colour.
@@ -123,6 +111,7 @@ pub(crate) fn uses_insets(snapshot: &Snapshot, id: u32) -> bool {
 /// - `1u8` + `packed_traits: u32` + `placeholder_color_argb: u32` when present.
 /// - Tag 3 adds the textarea's nonzero `FieldInsets` row after the two words.
 /// - Tag 4 carries just the insets for a text label.
+/// - Tags 5 and 6 add top and bottom scroll margins after the words of tags 1 and 3.
 /// When `h.coloured == 0`, `placeholder_color_argb` carries `dynamic_placeholder_argb` (when
 /// provided) or the node's effective-scheme fallback hint colour so `ExactFieldHost` honours
 /// local `color-scheme` scopes even when the host OS theme differs.
@@ -152,6 +141,31 @@ pub fn encode_field_hints(
             return;
         }
         if !seed_drop {
+            if snapshot
+                .item(node)
+                .is_some_and(|i| i.node.kind == exact_scene::Kind::Button as u32)
+            {
+                if let Some((face, _)) = snapshot.row::<exact_scene::ButtonFace>(node) {
+                    let packed = (face.image_placement & 7)
+                        | ((face.flags & 0x7F) << 3)
+                        | ((face.text_align & 7) << 10)
+                        | ((face.line_break & 3) << 13)
+                        | ((face.control_size & 7) << 15)
+                        | ((face.style & 0xF) << 18);
+                    buf.push(7);
+                    buf.extend_from_slice(&packed.to_le_bytes());
+                    for value in [
+                        face.image_padding,
+                        face.inset_top,
+                        face.inset_right,
+                        face.inset_bottom,
+                        face.inset_left,
+                    ] {
+                        buf.extend_from_slice(&value.to_le_bytes());
+                    }
+                    return;
+                }
+            }
             let edges = snapshot
                 .row::<exact_scene::FieldInsets>(node)
                 .filter(|_| uses_insets(snapshot, node));
@@ -173,9 +187,19 @@ pub fn encode_field_hints(
                 } else {
                     dynamic_placeholder_argb.unwrap_or(if dark { 0xFF94_A3B8 } else { 0xFF64_748B })
                 };
-                buf.push(if edges.is_some() { 3 } else { 1 });
+                let margins = h.scroll_margin_top != 0. || h.scroll_margin_bottom != 0.;
+                buf.push(match (margins, edges.is_some()) {
+                    (false, false) => 1,
+                    (false, true) => 3,
+                    (true, false) => 5,
+                    (true, true) => 6,
+                });
                 buf.extend_from_slice(&packed.to_le_bytes());
                 buf.extend_from_slice(&argb.to_le_bytes());
+                if margins {
+                    buf.extend_from_slice(&h.scroll_margin_top.to_le_bytes());
+                    buf.extend_from_slice(&h.scroll_margin_bottom.to_le_bytes());
+                }
             } else {
                 buf.push(if edges.is_some() { 4 } else { 0 });
             }

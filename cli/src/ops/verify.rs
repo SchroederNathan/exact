@@ -8,6 +8,11 @@ pub fn test(request: &Request) -> Outcome {
 }
 
 pub fn verify(request: &Request) -> Outcome {
+    if let Some(out) = super::check::configured(request, "app.contract", false) {
+        if out.result["ok"] != true {
+            return Outcome::refused(out.findings);
+        }
+    }
     with_replays(exact_session::cli::verify(request))
 }
 
@@ -53,6 +58,13 @@ fn replay_argv(input: &str) -> Option<Vec<String>> {
 
 /// A counterexample gets replay commands only when every input can be repeated by name.
 fn replays(result: &Value) -> Vec<exact_op::Next> {
+    let uikit = |model: &Value| model == exact_session_verify::UIKIT_MODEL;
+    if result["world"]
+        .as_array()
+        .is_some_and(|world| world.iter().any(uikit))
+    {
+        return vec![];
+    }
     let claims = ["claims", "properties"]
         .into_iter()
         .flat_map(|k| result[k].as_array().into_iter().flatten());

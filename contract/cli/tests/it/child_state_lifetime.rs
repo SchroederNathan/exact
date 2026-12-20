@@ -1,7 +1,5 @@
-//! A child component's state lives exactly as long as its instance (LLP
-//! 1017 P4c): created when the instance is — a `for` row, an `if` or
-//! `match` arm, or the root at the boot render — its initializer evaluated
-//! then, after settlement, in the use site's scope; dropped with it.
+//! Child state lives with its row, arm or root instance. A child with a
+//! task keeps its state at the root so its timer can update it (LLP 1191 S4b).
 
 use crate::exact_runner::Kernel;
 use crate::exact_runner::{
@@ -485,5 +483,333 @@ component Label(value: string):
     ] {
         let runner = boot(&source.replace("SIBLINGS", siblings));
         assert_eq!(text(&runner, "label"), "visible");
+    }
+}
+
+/// An arm a use's argument decides never shows keeps its child's state in
+/// the checker's slots and in the Lean program; only the plan leaves it out.
+#[test]
+fn a_decided_arm_keeps_its_childs_state_until_the_plan() {
+    let src = r#"component App
+  view
+    column
+      Button(loading=false)
+component Button(loading: bool)
+  view
+    if loading:
+      Spinner()
+    else:
+      text "go"
+component Spinner
+  state n = 0
+  view
+    text n
+"#;
+    let lean = contract::lean::lean(src, "App").unwrap();
+    assert!(lean.contains("\"n#"), "{lean}");
+    let plan = contract::compile(src).unwrap();
+    assert!(plan.slots.is_empty(), "the spinner's state is not lowered");
+}
+
+/// A child's task is its instance's own: two uses run two timers, each
+/// writing its own state.
+#[test]
+fn a_childs_task_runs_once_per_instance() {
+    let src = "component App
+  view
+    column
+      Clock(id=\"a\", step=1)
+      Clock(id=\"b\", step=10)
+component Clock
+  props
+    id: string
+    step: number
+  state n = 0
+  action tick
+    n = n + step
+  task refresh mount
+    every(1000, tick)
+  view
+    text `${n}` testId=id
+";
+    let mut r = boot(src);
+    r.advance_timed(2_000.0);
+    assert_eq!((text(&r, "a"), text(&r, "b")), ("2".into(), "20".into()));
+    r.advance_timed(3_000.0);
+    assert_eq!((text(&r, "a"), text(&r, "b")), ("3".into(), "30".into()));
+}
+
+#[test]
+fn a_childs_task_under_an_arm_runs_while_the_arm_shows() {
+    let lifted = r#"component App:
+  state on = true
+  action flip:
+    on = !on
+  view:
+    column:
+      button("Flip", press=flip, testId="flip")
+      if on:
+        Clock(step=10)
+component Clock(step: number):
+  state n = 0
+  action tick:
+    n = n + step
+  task refresh mount:
+    every(1000, tick)
+  view:
+    text(n.toString(), testId="n")
+"#;
+    let root = r#"component App:
+  state on = true
+  state n = 0
+  action flip:
+    on = !on
+  action tick:
+    n = n + 10
+  task refresh when on:
+    every(1000, tick)
+  view:
+    column:
+      button("Flip", press=flip, testId="flip")
+      if on:
+        text(n.toString(), testId="n")
+"#;
+    for src in [root, lifted] {
+        let mut r = boot(src);
+        r.advance_timed(2_500.0);
+        assert_eq!(text(&r, "n"), "20");
+        press(&mut r, "flip").unwrap();
+        assert_eq!(r.timer_due_ms(), None);
+        r.advance_timed(4_500.0);
+        assert!(texts(&r, "n").is_empty());
+        press(&mut r, "flip").unwrap();
+        assert_eq!(text(&r, "n"), "20");
+        r.advance_timed(6_500.0);
+        assert_eq!(text(&r, "n"), "40");
+    }
+}
+
+#[test]
+fn a_childs_task_needs_the_outer_arm_the_match_and_its_own_gate() {
+    let src = r#"enum Mode =
+  | Run(step: number)
+  | Stop
+component App:
+  state mode: Mode = Mode.Stop
+  state hide = false
+  state enabled = true
+  action start:
+    mode = Mode.Run(4)
+  action toggle:
+    hide = !hide
+  action pause:
+    enabled = false
+  view:
+    column:
+      if hide:
+        text("hidden")
+      else:
+        match mode:
+          Run(step):
+            Clock(active=enabled, step=10)
+          Stop:
+            text("off")
+component Clock(active: bool, step: number):
+  state n = 0
+  action tick:
+    n = n + step
+  task refresh when active:
+    every(1000, tick)
+  view:
+    text(n.toString(), testId="n")
+"#;
+    let mut r = boot(src);
+    assert_eq!(r.timer_due_ms(), None);
+    r.act("start", vec![]).unwrap();
+    r.advance_timed(1_000.0);
+    assert_eq!(text(&r, "n"), "10");
+    r.act("toggle", vec![]).unwrap();
+    assert_eq!(r.timer_due_ms(), None);
+    r.act("toggle", vec![]).unwrap();
+    assert_eq!(r.timer_due_ms(), Some(2_000.0));
+    r.act("pause", vec![]).unwrap();
+    assert_eq!(r.timer_due_ms(), None);
+    assert_eq!(text(&r, "n"), "10");
+
+    let err = contract::compile(&src.replace("step=10", "step=step")).unwrap_err();
+    assert_eq!(err.id, "syntax-child-request-state", "{err}");
+    assert!(err.message.contains("reads `step`"), "{err}");
+}
+
+#[test]
+fn a_childs_task_and_resource_share_its_root_state() {
+    let src = r#"type P = {
+  n: number,
+}
+component App:
+  view:
+    column:
+      if true:
+        Clock()
+component Clock:
+  state n = 0
+  resource rows = items() when n > 0 as shape P[]
+  action tick:
+    n = n + 1
+  task refresh mount:
+    every(1000, tick)
+  view:
+    text(rows.length.toString(), testId="size")
+"#;
+    let mut r = boot(src);
+    assert_eq!(text(&r, "size"), "0");
+    r.advance_timed(1_000.0);
+    assert_eq!(text(&r, "size"), "2");
+
+    let ordinary = src.replace("  task refresh mount:\n    every(1000, tick)\n", "");
+    let err = contract::compile(&ordinary).unwrap_err();
+    assert_eq!(err.id, "syntax-child-request-state", "{err}");
+}
+
+#[test]
+fn a_childs_task_cannot_use_an_enclosing_arms_state() {
+    let src = r#"component App:
+  view:
+    column:
+      if true:
+        Outer()
+component Outer:
+  state s = 10
+  view:
+    Clock(step=s)
+component Clock(step: number):
+  state n = 0
+  action tick:
+    n = n + 1
+  task refresh mount:
+    every(1000, tick)
+  view:
+    text(n.toString())
+"#;
+    for (from, to) in [
+        ("n + 1", "n + step"),
+        ("mount", "when step > 0"),
+        ("mount", "key=step"),
+        ("mount:\n    every(1000", "when true:\n    after(step"),
+        ("state n = 0", "state n = step"),
+    ] {
+        let err = contract::compile(&src.replace(from, to)).err().expect(to);
+        assert_eq!(err.id, "syntax-child-request-state", "{to}: {err}");
+        assert!(err.message.contains("`s`"), "{to}: {err}");
+    }
+}
+
+#[test]
+fn a_childs_task_checks_reads_and_writes_through_action_props() {
+    let src = r#"component App:
+  view:
+    column:
+      if true:
+        Outer()
+component Outer:
+  state count = 0
+  action bump:
+    count = 1
+  view:
+    column:
+      text(count.toString(), testId="count")
+      Clock(onTick=bump)
+component Clock(onTick: action):
+  action tick:
+    onTick()
+  task refresh mount:
+    every(1000, tick)
+  view:
+    text("clock")
+"#;
+    for body in ["count = 1", "let old = count"] {
+        let err = contract::compile(&src.replace("count = 1", body))
+            .err()
+            .expect("the timer cannot reach count in the outer arm");
+        assert_eq!(err.id, "syntax-child-request-state", "{err}");
+        assert!(err.message.contains("`count`"), "{err}");
+    }
+    let valid = src
+        .replace("if true:\n        Outer()", "Outer()")
+        .replace("Clock(onTick=bump)", "if true:\n        Clock(onTick=bump)");
+    let mut r = boot(&valid);
+    r.advance_timed(1_000.0);
+    assert_eq!(text(&r, "count"), "1");
+}
+
+#[test]
+fn a_childs_task_keeps_its_schedule_literals() {
+    let source = r#"component App:
+  view:
+    Clock(idle=5)
+component Clock(idle: number):
+  state n = 0
+  action tick:
+    n = n + 1
+  task refresh mount:
+    after(500, tick, wait=idle)
+  view:
+    text(n.toString())
+"#;
+    contract::compile(source).unwrap();
+    for (schedule, id) in [
+        ("after(500, tick, tolerance=idle)", "lower-timer-wait"),
+        ("every(idle, tick)", "lower-timer-literal"),
+        ("after(idle, tick)", "lower-timer-computed"),
+    ] {
+        let invalid = source.replace("after(500, tick, wait=idle)", schedule);
+        let error = contract::compile(&invalid).expect_err(schedule);
+        assert_eq!(error.id, id, "{error}");
+    }
+}
+
+#[test]
+fn a_childs_task_reads_the_gate_key_delay_and_live_props_of_its_use() {
+    let mut r = boot(
+        r#"component App:
+  state amount = 3
+  action tick:
+    amount = 9
+  view:
+    Clock(step=amount)
+component Clock(step: number):
+  state delay = 100
+  state n = 0
+  action tick:
+    n = n + step
+  action restart:
+    delay = delay + 100
+  task refresh when n == 0 key=delay:
+    after(delay, tick)
+  view:
+    text(n.toString(), testId="clock", press=restart, role="button")
+"#,
+    );
+    r.advance_timed(50.0);
+    press(&mut r, "clock").unwrap();
+    r.act("tick", vec![]).unwrap();
+    assert_eq!(r.timer_due_ms(), Some(250.0));
+    r.advance_timed(250.0);
+    assert_eq!(text(&r, "clock"), "9");
+    press(&mut r, "clock").unwrap();
+    assert_eq!(r.timer_due_ms(), None);
+}
+
+#[test]
+fn a_childs_task_cannot_run_outside_its_owner() {
+    for site in [
+        "component App\n  view\n    for row in [1, 2] key=row\n      Clock()",
+        "component App\n  view\n    match some(1)\n      case some(n)\n        Clock()\n      case none\n        text \"none\"",
+        "component App\n  view\n    main navigationKey=\"tabs\"\n      column role=\"tabpanel\"\n        Clock()",
+        "routes nav\n  home \"/\" Clock\ncomponent App\n  view\n    main\n      outlet",
+    ] {
+        let src = format!("{site}\ncomponent Clock\n  state n = 0\n  action tick\n    n = n + 1\n  task refresh mount\n    every(1000, tick)\n  view\n    text n.toString()\n");
+        let err = contract::compile(&src).unwrap_err();
+        assert_eq!(err.id, "syntax-child-request-place", "{site}: {err}");
     }
 }

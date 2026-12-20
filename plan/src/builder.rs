@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
 mod runs;
+mod sheets;
 use runs::Runs;
 
 /// One face of a declared family, as [`PlanBuilder::font_family`] takes it:
@@ -683,13 +684,6 @@ impl PlanBuilder {
         RouteSplitsId(self.plan.route_splits.len() as u32 - 1)
     }
 
-    /// Allow a child sheet to join the selected detail on a supporting host.
-    pub fn route_inspector(&mut self, route: RoutesId) {
-        self.plan
-            .route_inspectors
-            .push(RouteInspectorsRow { route });
-    }
-
     /// Declare a non-default inbound window targeting policy on a route (`LLP 1212.000` D3).
     pub fn route_window(&mut self, route: RoutesId, policy: u32) -> RouteWindowsId {
         self.plan
@@ -925,6 +919,12 @@ impl PlanBuilder {
             substitute: self.str(substitute),
         };
         self.plan.modules.push(row);
+    }
+
+    /// Select a fallback JSON member for this HTTP source's status failures.
+    pub fn refusal(&mut self, source: SourcesId, field: &str) {
+        let field = self.str(field);
+        self.plan.refusals.push(RefusalsRow { source, field });
     }
 
     /// A source declared in Contract (LLP 1162.001): the runner answers

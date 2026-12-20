@@ -26,15 +26,16 @@ use layout::driver;
 pub use layout::layout_link;
 mod native;
 pub use native::{
-    admit_ios, admit_ios_account, android_style_refusals, app_clipboard_writer, clipboard_writer,
-    emit_appkit, emit_appkit_development, emit_module_development, emit_native,
+    admit_ios, admit_ios_account, android_presenter_refusals, app_clipboard_writer,
+    clipboard_writer, emit_appkit, emit_appkit_development, emit_module_development, emit_native,
     emit_native_with_colours, emit_uikit, emit_uikit_development, emit_uikit_with_sites,
-    enable_plan_updates, AndroidStyleRefusal, UIKIT_PAINT_REPAIR,
+    enable_plan_updates, AndroidPresenterRefusal, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod predicates;
 pub mod reader;
 mod style;
+pub use style::app_accent;
 pub mod tier2;
 
 pub use development::development;
@@ -43,14 +44,15 @@ pub use fonts::{
     plan_uses_select, serialize_custom_font_stacks,
 };
 pub use predicates::{
-    literal_gesture, plan_uses_accent_color, plan_uses_android_transforms,
-    plan_uses_border_patterns, plan_uses_color_scheme, plan_uses_colour_roles, plan_uses_dialogs,
-    plan_uses_element_scroll, plan_uses_field_commands, plan_uses_growing_textarea,
-    plan_uses_host_commands, plan_uses_hrefs, plan_uses_image_events, plan_uses_images,
-    plan_uses_material, plan_uses_native_tab_bar, plan_uses_native_views, plan_uses_open_window,
-    plan_uses_paragraphs, plan_uses_refresh, plan_uses_scroll_edge, plan_uses_set_scheme,
-    plan_uses_standalone_translate, plan_uses_vectors, plan_uses_video, plan_uses_video_controls,
-    plan_uses_window_commands, refresh_sites, video_control_sites,
+    literal_gesture, plan_paints_accent, plan_uses_accent_color, plan_uses_android_transforms,
+    plan_uses_border_patterns, plan_uses_button_face, plan_uses_color_scheme,
+    plan_uses_colour_roles, plan_uses_dialogs, plan_uses_element_scroll, plan_uses_field_commands,
+    plan_uses_glass_button, plan_uses_growing_textarea, plan_uses_host_commands, plan_uses_hrefs,
+    plan_uses_image_events, plan_uses_images, plan_uses_material, plan_uses_native_tab_bar,
+    plan_uses_native_views, plan_uses_open_window, plan_uses_paragraphs, plan_uses_refresh,
+    plan_uses_scroll_edge, plan_uses_set_scheme, plan_uses_standalone_translate, plan_uses_vectors,
+    plan_uses_video, plan_uses_video_controls, plan_uses_window_commands, refresh_sites,
+    video_control_sites,
 };
 pub use style::paint_values::{
     animation_bindings, plan_uses_animations, plan_uses_box_shadow, plan_uses_foreground_blur,
@@ -134,7 +136,8 @@ pub const DYNAMIC: Links = Links {
         u32::MAX,
         exact_plan::code_pool::PAGING_AVAILABLE,
         true,
-    ),
+    )
+    .with_refusals(),
     product: None,
     clipboard: Some(exact_core_plan::admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -180,7 +183,7 @@ pub const DYNAMIC: Links = Links {
     clips: Some(exact_core_plan::bound_clips::<true>()),
     data: Some(&development::DATA),
     fetches: Some(exact_core_fetch::listing(
-        exact_core_fetch::with_pages(exact_core_fetch::FAILURE_RECORDS),
+        exact_core_fetch::with_pages(exact_core_fetch::REFUSAL_FIELDS),
         |p, row, ty, body, held| {
             exact_core_fetch::listed(p, row, ty, body, held, |p, resource| {
                 delivered(p).any(|fed| fed.1 == resource)
@@ -263,6 +266,14 @@ pub const fn dynamic(column: StyleColumn) -> Links {
 /// `--cfg exact_canvas_images` (such as Apple companion image archives).
 pub const fn dynamic_images(column: StyleColumn) -> Links {
     dynamic_for::<IMAGE_ROWS>(column)
+}
+
+/// Android can answer account calls in an Auth Tab without opening a partition.
+pub fn android_accounts(mut links: Links, plan: &Plan) -> Links {
+    if plan.account_call().is_some() {
+        links.data = Some(&const { development::DATA.with_public_account() });
+    }
+    links
 }
 
 const fn dynamic_for<const ROWS: u32>(column: StyleColumn) -> Links {
@@ -481,6 +492,8 @@ fn emit_for_with_sites(
     // Admission and product emission must ask the same metric reader.
     let (style_links, column) = match (terminal_surface, literal_colours, host) {
         (true, _, _) => (terminal(), StyleColumn::Terminal),
+        // Computed choices use the parser directly. Give it the same column as the Android session.
+        (_, false, AdmissionHost::AndroidCanvas) => (dynamic(StyleColumn::Web), StyleColumn::Web),
         (_, false, _) => (DYNAMIC, exact_kernel_style::style::metrics::column()),
         (_, true, AdmissionHost::AppKit) => (APPKIT_LITERAL_COLOURS, StyleColumn::Web),
         _ => (DYNAMIC_LITERAL_COLOURS, StyleColumn::Web),
@@ -488,6 +501,10 @@ fn emit_for_with_sites(
     let mut base_links = style_links.in_column(column);
     if with_images {
         base_links.property_mask |= exact_core_plan::IMAGES;
+    }
+    let public_account = host == AdmissionHost::AndroidCanvas && p.account_call().is_some();
+    if public_account {
+        base_links = android_accounts(base_links, p);
     }
     let providers = native::provider_mask(host, p);
     base_links.property_mask |= providers;
@@ -629,7 +646,7 @@ fn emit_for_with_sites(
             .any(|pkg| pkg.starts_with("local/"));
         let activity =
             has("send.startActivity") || has("send.updateActivity") || has("send.endActivity");
-        let link = if local {
+        let link = if local || public_account {
             "SOURCES"
         } else if !has("opcode.Send") {
             "READS"
@@ -643,6 +660,9 @@ fn emit_for_with_sites(
             }
         };
         let mut selectors = String::new();
+        if public_account {
+            selectors.push_str(".with_public_account()");
+        }
         if p.resources.iter().any(|r| r.each.len != 0) {
             selectors.push_str(".with_members()");
         }
@@ -675,6 +695,7 @@ fn emit_for_with_sites(
     }
     let failures = exact_core_plan::needs_failure_records(used);
     let link = match failures {
+        true if !p.refusals.is_empty() => "exact_core_fetch::REFUSAL_FIELDS",
         true => "exact_core_fetch::FAILURE_RECORDS",
         false => "exact_core_fetch::FETCHES",
     };
@@ -697,9 +718,16 @@ fn emit_for_with_sites(
         }
     };
     let theme = selected(!p.theme.is_empty(), "Some(exact_core_plan::THEME)");
-    let native_mask = match native_target.and_then(|target| target.scene_admission) {
-        Some(admission) => exact_core_plan::native_tables::selection_for_native(p, admission),
-        None => exact_core_plan::native_tables::selection(p),
+    use exact_core_plan as plan;
+    let (native_mask, property_words) = match native_target.and_then(|t| t.scene_admission) {
+        Some(admission) => (
+            plan::native_tables::selection_for_native(p, admission),
+            plan::needs_property_words_for(p, true),
+        ),
+        None => (
+            plan::native_tables::selection(p),
+            plan::needs_property_words(p),
+        ),
     };
     let selection = has("style.user_select");
     let paragraphs = selection && exact_core_plan::uses_selectable_paragraph(p);
@@ -728,7 +756,6 @@ fn emit_for_with_sites(
     );
     let edges: Vec<_> = edges.into_iter().collect();
     let clipboard = native::clipboard_admission_link(p);
-    use exact_core_plan as plan;
     use exact_plan::EventKind::{Scroll, Scrolldragstart, Scrollend};
     let mut property_mask = layout_mask
         | (choices & DISPLAY_CHOICES)
@@ -741,7 +768,7 @@ fn emit_for_with_sites(
             property_mask |= bit;
         }
     };
-    select(plan::PROPERTY_WORDS, plan::needs_property_words(p));
+    select(plan::PROPERTY_WORDS, property_words);
     select(plan::LISTS, has("node.List"));
     select(plan::CENTERED_CAPTION, has("layout.button-text-direction"));
     select(plan::WINDOWS, windows);
@@ -771,12 +798,15 @@ fn emit_for_with_sites(
     );
     select(plan::ROOT_FONT, plan::sets_root_font(used));
     let failures = !p.mutation_failures.is_empty();
-    let decoder = if !p.has_timer_delays() {
+    let mut decoder = if !p.has_timer_delays() {
         let name = if failures { "with_failures" } else { "new" };
         format!("{name}({property_mask}, PAGED_CODE)")
     } else {
         format!("with_timer_delays({property_mask}, PAGED_CODE, {failures})")
     };
+    if !p.refusals.is_empty() {
+        decoder.push_str(".with_refusals()");
+    }
     writeln!(
         out,
         "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::{decoder},\n    style_column: {style_column},\n    uikit_row_inset: None,\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
@@ -881,7 +911,9 @@ fn style_entries(
         }
         if b.id == StyleId::GridTemplateColumns as u16 {
             for (_, word) in exact_core_plan::grid_templates::<true>(p, &b) {
-                let tracks = grid::tracks(word)?;
+                let template = exact_kernel_style::style::GridTracks::parse(word)?;
+                body |= template.reads_rem();
+                let tracks = grid::recipe(&template)?;
                 templates.insert(format!("{word:?} => Some(&{tracks:?}),"));
                 arms.insert((false, format!("{} if b.written == {} && v.as_str() == Some({word:?}) => exact_core_plan::grid_template_id::<{grid_choices}>(p, b, {word:?}).map(|id| Set(GridColumns(id))),", b.id, b.written)));
             }
@@ -946,8 +978,10 @@ fn style_entries(
                         (F::Border(i), V::Role(role)) => {
                             format!("role(exact_core_plan::paint::PaintField::Border({i}), {role})")
                         }
-                        (F::Background, V::Pair(c)) => format!("background({c:?})"),
-                        (F::Border(i), V::Pair(c)) => format!("border({i}, {c:?})"),
+                        (F::Background, V::Accent(c)) if host == AdmissionHost::UIKit => format!("accent_background({c:?})"),
+                        (F::Border(i), V::Accent(c)) if host == AdmissionHost::UIKit => format!("accent_border({i}, {c:?})"),
+                        (F::Background, V::Pair(c) | V::Accent(c)) => format!("background({c:?})"),
+                        (F::Border(i), V::Pair(c) | V::Accent(c)) => format!("border({i}, {c:?})"),
                         (F::Border(i), V::Current) => format!("border_current({i})"),
                         (F::Fill, c @ (V::None | V::Current | V::Pair(_) | V::Role(_))) => {
                             format!("fill(exact_core_plan::paint::VectorColor::{c:?})")
@@ -1027,6 +1061,9 @@ fn style_entries(
                     "{{ use exact_core_plan::presentation::{{CssList, TransitionTiming}}; Transition(CssList(std::borrow::Cow::Borrowed(&{:?}))) }}", list.0
                 ),
                 Declaration::EmptyShadow => "EmptyShadow".into(),
+                Declaration::KeyframeAnims(a) if host == AdmissionHost::AndroidCanvas => {
+                    format!("EmptyAnim({})", a.is_exit())
+                }
                 Declaration::KeyframeAnims(a) => style::paint_values::render_anim_list(&a),
                 Declaration::EmptyAnim(is_exit) => format!("EmptyAnim({is_exit})"),
                 Declaration::PlaceholderColour(pair) => format!("PlaceholderColour({pair:?})"),
@@ -1115,6 +1152,10 @@ fn style_entries(
             if !paint {
                 continue;
             }
+        }
+        if exact_core_plan::native_tables::rectangle_dimension(p, &b) {
+            painted_edges.insert(b.id);
+            open_edge = true;
         }
         let edge = style_operand(id)
             .is_some_and(|p| p.border_width_side().is_some() || p.border_style_side().is_some());
@@ -1378,7 +1419,7 @@ fn style_entries(
         } else {
             "exact_core_layout::templates::install"
         };
-        out.push_str("Some({ const TRACKS: fn(&str) -> Option<&'static [exact_core_layout::templates::Track]> = |word| { use exact_core_layout::templates::{Breadth::*, Track::*}; match word {");
+        out.push_str("Some({ const TRACKS: fn(&str) -> Option<&'static [exact_core_layout::templates::Track]> = |word| { #[allow(unused_imports)] use exact_core_layout::templates::{Breadth::*, Length::*, Track::*}; match word {");
         for template in templates {
             out.push_str(&template);
         }

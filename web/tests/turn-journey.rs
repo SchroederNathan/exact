@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
 
+#[path = "support/activation.rs"]
+mod activation;
+
 #[test]
 fn journey_publications() {
     publish("turn-journey", "EXACT_JOURNEY_OUTPUT");
@@ -20,6 +23,44 @@ fn delivery_startup_publications() {
     let shell = "      text `${range(marks).length}` testId=\"marked\"";
     let loaded = "resource loaded = inventory() when atCatalogue";
     let other = "      link href=\"/other\" testId=\"away\":";
+    let icon = "symbol:icon|data-exact-route-requests|0 0 24 24|M0 0H1V1Z|";
+    let caption = r#"text "Mark""#;
+    let row = edit(source, &[(caption, r#"text "$symbolRow(""#)]);
+    let state = edit(
+        &row,
+        &[(
+            component,
+            &format!("{component}  state sample = \"{icon}\"\n"),
+        )],
+    );
+    let failure = edit(
+        source,
+        &[
+            (
+                component,
+                &format!("{component}  state sample = \"{icon}\"\n"),
+            ),
+            (
+                shell,
+                &format!(
+                    r#"{shell}
+      text(match failure(loaded) {{ case some(f) => `${{f.code}}|${{f.reason}}`, case none => "$symbolRow(" }}, testId="why")"#
+                ),
+            ),
+        ],
+    );
+    let test_id = edit(
+        &row,
+        &[(r#"testId="marker-0""#, &format!(r#"testId="{icon}""#))],
+    );
+    let comparison = edit(
+        &row,
+        &[(
+            r#"text "Other pane""#,
+            &format!(r#"text (route.name == "{icon}" ? "Matched" : "Other pane")"#),
+        )],
+    );
+    let visible = edit(source, &[(caption, r#"text "data-exact-route-requests""#)]);
     let keyed = edit(source, &[
         (component, concat!(
             "source supplement(id: string) -> Catalogue:\n",
@@ -245,6 +286,11 @@ fn delivery_startup_publications() {
         ), count))])
     };
     for (name, source) in [
+        ("marker-state", state),
+        ("marker-id", test_id),
+        ("marker-failure", failure),
+        ("marker-comparison", comparison),
+        ("marker-caption", visible),
         ("keyed", keyed),
         ("pending", pending),
         ("gate", gate),
@@ -300,7 +346,7 @@ fn read_at_start(out: &Path, startup: [bool; 3]) -> Result<(), String> {
         .zip(startup);
     for mode in ["release", "development"] {
         for (page, startup) in pages.clone() {
-            let html = std::fs::read_to_string(out.join(mode).join(page)).unwrap();
+            let html = activation::document(&out.join(mode), page);
             if html.contains("function routeOpen(") != startup {
                 return Err(format!("{mode}/{page}: startup boundary {}", !startup));
             }
@@ -553,7 +599,7 @@ fn publish_to(app: &Path, output: Option<PathBuf>) {
             fragment: None,
         });
         assert_eq!(result.exit_code, 0, "{mode}: {:?}", result.findings);
-        let html = std::fs::read_to_string(dest.join("index.html")).unwrap();
+        let html = activation::document(&dest, "index.html");
         assert_eq!(html.contains("r.turnWork=$work;"), development);
     }
 }
