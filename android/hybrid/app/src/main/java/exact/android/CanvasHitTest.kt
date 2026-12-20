@@ -82,10 +82,11 @@ internal data class CanvasHitResult(
         candidates.add(Candidate(node, 3))
     }
 
+    fun owns(node: SceneNode?) = node != null && candidates.any { it.id == node.id && it.live(node) }
+
     fun live(scene: SceneState, id: Int, root: Int, captured: Boolean = false): Boolean {
         val node = scene.nodes[id] ?: return false
-        return root == rootOverride && candidates.any { it.id == id && it.live(node) } &&
-            scene.canReplayScroll(node, root, captured)
+        return root == rootOverride && owns(node) && scene.canReplayScroll(node, root, captured)
     }
 
     // Losing only scrollability keeps taps and pans eligible. Pan and refresh indices stay fixed.

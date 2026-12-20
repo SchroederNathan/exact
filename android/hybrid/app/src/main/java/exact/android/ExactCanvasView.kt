@@ -206,7 +206,7 @@ class ExactCanvasView(
                 downHit?.live(scene, activeScrollId, renderRootOverride, captured = draggingScroll) == false ||
                 (edgeOwner != null && scene.nodes[activeScrollId]?.inputToken !== edgeOwner))
         if (lostHit || lostOwner) {
-            reports.discard(activeScrollId)
+            if (downHit?.owns(scene.nodes[activeScrollId]) == true) reports.discard(activeScrollId)
             finishPlacementDrag()
             if (dragging) {
                 releaseEdges()

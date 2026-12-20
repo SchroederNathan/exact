@@ -65,7 +65,8 @@ internal class CanvasFling(
 
     fun stop(report: Boolean = true) {
         if (!running) return
-        if (LIST_REVEALS && landing != null) {
+        // A replacement can already have queued an offset under the same numeric ID.
+        if (LIST_REVEALS && landing != null && gesture?.owns(scene.nodes[owner]) == true) {
             val node = scene.glideOwner(gesture, owner, root)
             if (!report || node == null || node.placed()) reports.discard(owner)
             else if (glideChanged(node)) reports.offer(node, force = true)

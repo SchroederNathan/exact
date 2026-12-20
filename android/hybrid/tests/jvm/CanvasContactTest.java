@@ -181,6 +181,33 @@ final class CanvasContactTest {
         check(reports.size() == (pending ? 2 : 1), "replayed the same offset after fade");
     }
 
+    private void replacementWrite(boolean pending, boolean glide) {
+        if (pending) list.setQuietHi(30);
+        if (glide) {
+            glide(row(list));
+            check(canvas.frameForTest != null && reports.isEmpty(), "missing glide");
+        } else {
+            check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && list.getScrollY() == 40, "missing drag");
+            check(reports.equals(pending ? List.of(40f) : List.of()), "wrong first offset");
+        }
+        scene.setRevision(scene.getRevision() + 1);
+        list.setInputToken$main(null);
+        var write = SceneMetadataKt.readScrollRequest(scene, list, 8, ByteBuffer.allocate(4).putFloat(120).flip());
+        check(SceneMetadataKt.applyScrollBounds(list, null, write, false), "missing replacement write");
+        canvas.syncGesturesFromScene$main();
+        canvas.applyAuthoredScroll$main();
+        canvas.onSceneUpdated();
+        if (pending) {
+            canvas.onScrollReportComplete(3, false, 0, 300);
+            check(list.getQuietHi() == 30, "old reply silenced replacement write");
+        }
+        if (!glide) check(send(ACTION_UP, 260), "lost release");
+        check(reports.equals(pending ? List.of(40f, 120f) : List.of(120f)),
+                "retired motion erased replacement write " + reports);
+        canvas.onScrollReportComplete(3, false, 0, 200);
+        check(list.getQuietHi() == 200 && canvas.frameForTest == null, "replacement still in motion or missing reply");
+    }
+
     private void flingDetach() {
         VelocityTracker.yForTest.put(0, -400f);
         check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_UP, 260), "missing drag");
@@ -219,6 +246,8 @@ final class CanvasContactTest {
             CanvasHandoffTest.contact().fadeDuringDrag(false, action);
             CanvasHandoffTest.contact().fadeDuringDrag(true, action);
         }
+        CanvasHandoffTest.contact().replacementWrite(false, false);
+        CanvasHandoffTest.contact().replacementWrite(true, false);
         CanvasHandoffTest.contact().flingDetach();
         CanvasHandoffTest.contact().fieldDetach();
     }
@@ -226,6 +255,7 @@ final class CanvasContactTest {
     static void full() {
         CanvasHandoffTest.contact().retiredGlide(false, ACTION_UP);
         CanvasHandoffTest.contact().retiredGlide(true, ACTION_CANCEL);
+        CanvasHandoffTest.contact().replacementWrite(false, true);
         CanvasHandoffTest.contact().nativeCancel();
         element();
         plain();
