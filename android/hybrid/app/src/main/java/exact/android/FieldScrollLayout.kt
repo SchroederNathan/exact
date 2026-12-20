@@ -106,8 +106,8 @@ internal open class FieldScrollLayout(context: Context) : FrameLayout(context) {
                 val hit = CanvasHitResult(rootOverride = canvas.renderRootOverride)
                 var node = field
                 for (depth in 0 until scene.nodes.size) {
-                    hit.include(node)
-                    if (node.id == canvas.renderRootOverride) break
+                    if (!node.inert) hit.include(node)
+                    if (node.id == canvas.renderRootOverride || node.isDialogRoot) break
                     node = scene.nodes[node.parentId] ?: break
                 }
                 if (hit.scrollId != 0 || (LAYOUT_PANS && hit.hasPan)) {

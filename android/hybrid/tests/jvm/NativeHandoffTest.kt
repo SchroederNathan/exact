@@ -395,11 +395,13 @@ internal object NativeHandoffTest {
         }
     }
 
-    private enum class FieldChange { BOTH, INNER, COVER, INERT, FADE, PAN, VISIBLE }
+    private enum class FieldChange { BOTH, INNER, COVER, INERT, FADE, PAN, VISIBLE, MODAL }
 
     private fun pendingFieldContact() {
         for (change in FieldChange.entries) with(Fixture(Context())) {
             child.kind = KIND_FIELD
+            // Effective inertness ends at a modal boundary. The editor and inner list stay live.
+            pane.inert = change == FieldChange.MODAL
             val pan = change == FieldChange.PAN
             pane.motion = if (pan) CanvasMotion(0, 0, 12, 0f, 0f, 1f, null) else null
             if (pan) pane.flags = 0
@@ -431,6 +433,7 @@ internal object NativeHandoffTest {
                 if (hit != null) {
                     val expected = if (change == FieldChange.INNER) pane.id else inner.id
                     check(hit.choose(scene, 0f, 40f).nodeId == expected) { "revived owner after $change" }
+                    check(hit.live(scene, expected, 0, captured = true)) { "lost captured modal scroll after $change" }
                 }
                 true
             }
@@ -453,7 +456,7 @@ internal object NativeHandoffTest {
                 FieldChange.INERT -> child.inert = true
                 FieldChange.FADE -> pane.opacity = 0f
                 FieldChange.PAN -> pane.motion = null
-                FieldChange.VISIBLE -> pane.opacity = 0.5f
+                FieldChange.VISIBLE, FieldChange.MODAL -> pane.opacity = 0.5f
             }
             host.refreshPendingContact()
             pane.flags = if (pan) 0 else FLAG_SCROLLS
@@ -464,7 +467,7 @@ internal object NativeHandoffTest {
             host.refreshPendingContact()
 
             send(MotionEvent.ACTION_MOVE, 20f, 21)
-            val transferred = change == FieldChange.INNER || change == FieldChange.VISIBLE
+            val transferred = change in listOf(FieldChange.INNER, FieldChange.VISIBLE, FieldChange.MODAL)
             if (transferred) {
                 host.removeView(edit)
                 host.refreshPendingContact()
