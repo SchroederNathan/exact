@@ -664,6 +664,13 @@ final class CanvasHandoffTest {
         expect(reports.equals(visible ? List.of(40f, 160f) : List.of(40f)) &&
                 list.getScrollY() == (visible ? 160 : 60) && canvas.frameForTest == null,
                 "wrong offset after " + change);
+        if (change == FlingChange.RENEWED) {
+            expect(list.getQuietHi() == 30, "old reply silenced a renewed list");
+            owner(ACTION_DOWN, 316);
+            owner(ACTION_MOVE, 260);
+            expect(reports.equals(List.of(40f, 100f)), "renewed drag did not report its first move");
+            owner(ACTION_CANCEL, 260);
+        }
         freshTap();
     }
 

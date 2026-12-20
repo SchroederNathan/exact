@@ -469,29 +469,25 @@ internal fun shouldWakeForScroll(y: Float, quietLo: Float, quietHi: Float, force
     !isUnboundedQuiet(quietLo, quietHi) && (force || y < quietLo || y > quietHi)
 
 internal class CanvasScrollReports(private val scene: SceneState, private val onScrollReport: (Int, Float) -> Unit) {
-    private var deferredScrollNodeId: Int = 0
-    private var deferredGeneration = 0
-    private var deferredAcross = false
-    private var pendingScrolls = if (LIST_REVEALS) LinkedHashMap<Int, Pair<Int, Boolean>>() else null
-    private var lastReportedScrollNodeId: Int = 0
+    private var deferred: ScrollOwner? = null
+    private var pendingScrolls = if (LIST_REVEALS) LinkedHashMap<Int, ScrollOwner>() else null
+    private var lastReported: ScrollOwner? = null
     private var lastReportedOffset = -1f
-    private var lastReportedGeneration = 0
-    private var lastReportedAcross = false
     private var scrollReportInFlight = false
 
     fun discardAuthored(root: Int = 0) {
-        fun lostScroll(id: Int) = id != 0 && scene.nodes[id]?.let { scene.canReplayScroll(it, root) } != true
+        fun lost(owner: ScrollOwner) = scene.nodes[owner.id]?.let {
+            owner.matches(it) && scene.canReplayScroll(it, root)
+        } != true
 
         // The reply still releases the queue, but cannot silence an owner that reappears.
-        if (lostScroll(lastReportedScrollNodeId)) lastReportedScrollNodeId = 0
-        pendingScrolls?.let { if (it.isNotEmpty()) it.keys.removeAll(::lostScroll) }
-        if (lostScroll(deferredScrollNodeId) ||
-            scene.replaceDeferredScroll(deferredScrollNodeId, deferredGeneration, deferredAcross)
-        ) deferredScrollNodeId = 0
+        lastReported = lastReported?.takeUnless(::lost)
+        pendingScrolls?.let { if (it.isNotEmpty()) it.values.removeAll(::lost) }
+        deferred = deferred?.takeUnless { lost(it) || scene.replaceDeferredScroll(it.id, it.generation, it.across) }
     }
 
     fun resetAuthored() {
-        if (scene.wroteScroll(lastReportedScrollNodeId, lastReportedAcross)) lastReportedScrollNodeId = 0
+        lastReported = lastReported?.takeUnless { scene.wroteScroll(it.id, it.across) }
     }
 
     fun queueWrites(root: Int) {
@@ -499,29 +495,28 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
     }
 
     fun discardDeferred(id: Int) {
-        if (deferredScrollNodeId == id) deferredScrollNodeId = 0
+        if (deferred?.id == id) deferred = null
     }
 
     fun discard(id: Int) {
+        if (lastReported?.id == id) lastReported = null
         discardDeferred(id)
         pendingScrolls?.remove(id)
     }
 
     fun sendPending(renderRootOverride: Int) {
         val pending = pendingScrolls ?: return
-        if (!scrollReportInFlight) scene.takePendingScroll(pending, renderRootOverride)?.let(::sendScrollReport)
+        if (!scrollReportInFlight) scene.takePendingScroll(pending, renderRootOverride)?.let { sendScrollReport(it) }
     }
 
     fun complete(nodeId: Int, hasDelta: Boolean, quietLo: Float, quietHi: Float) {
         scrollReportInFlight = false
-        if (!hasDelta && nodeId == lastReportedScrollNodeId) {
-            val node = scene.nodes[nodeId]
-            if (node != null && node.generation == lastReportedGeneration &&
-                node.reportsScrollX == lastReportedAcross && quietLo <= quietHi
-            ) {
-                node.quietLo = quietLo
-                node.quietHi = quietHi
-            }
+        val owner = lastReported ?: return
+        if (hasDelta || nodeId != owner.id) return
+        val node = scene.nodes[nodeId] ?: return
+        if (owner.matches(node) && quietLo <= quietHi) {
+            node.quietLo = quietLo
+            node.quietHi = quietHi
         }
     }
 
@@ -533,39 +528,33 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
             return
         }
         val defer = scrollReportInFlight || !shouldWakeForScroll(offset, node.quietLo, node.quietHi, force)
+        val owner = ownerOf(node)
         val pending = pendingScrolls
         if (pending != null) {
-            deferredScrollNodeId = pending.nextDeferred(
-                deferredScrollNodeId, deferredGeneration, deferredAcross, node.id, defer,
-            )
-        } else if (defer || deferredScrollNodeId == node.id) {
-            deferredScrollNodeId = if (defer) node.id else 0
+            deferred = pending.nextDeferred(deferred, owner, defer)
+        } else if (defer || deferred?.id == node.id) {
+            deferred = if (defer) owner else null
         }
-        if (defer) {
-            deferredGeneration = node.generation
-            deferredAcross = node.reportsScrollX
-            return
-        }
-        if (!force && lastReportedScrollNodeId == node.id && lastReportedGeneration == node.generation &&
-            lastReportedAcross == node.reportsScrollX && offset == lastReportedOffset
-        ) return
-        sendScrollReport(node)
+        if (defer) return
+        if (!force && lastReported === owner && offset == lastReportedOffset) return
+        sendScrollReport(node, owner)
     }
 
-    private fun sendScrollReport(node: SceneNode) {
-        lastReportedScrollNodeId = node.id
-        lastReportedGeneration = node.generation
-        lastReportedAcross = node.reportsScrollX
+    private fun ownerOf(node: SceneNode): ScrollOwner =
+        lastReported?.takeIf { it.matches(node) } ?: deferred?.takeIf { it.matches(node) } ?: ScrollOwner(node)
+
+    private fun sendScrollReport(node: SceneNode, owner: ScrollOwner = ownerOf(node)) {
+        lastReported = owner
         lastReportedOffset = node.reportOffset
         scrollReportInFlight = true
         onScrollReport(node.id, lastReportedOffset)
     }
 
     fun flush(renderRootOverride: Int, settled: Boolean = true) {
-        if (deferredScrollNodeId == 0 || scrollReportInFlight) return
-        val node = scene.nodes[deferredScrollNodeId]
-        deferredScrollNodeId = 0
-        if (node == null || node.generation != deferredGeneration || node.reportsScrollX != deferredAcross) return
-        if (scene.canReplayScroll(node, renderRootOverride)) offer(node, force = settled)
+        if (scrollReportInFlight) return
+        val owner = deferred ?: return
+        deferred = null
+        val node = scene.nodes[owner.id] ?: return
+        if (owner.matches(node) && scene.canReplayScroll(node, renderRootOverride)) offer(node, force = settled)
     }
 }
