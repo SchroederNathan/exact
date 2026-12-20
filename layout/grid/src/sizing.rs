@@ -447,6 +447,10 @@ impl AxisSizing {
 
     pub fn positioned_edge(&self, line: i64, start: bool) -> Option<LayoutUnit> {
         let index = usize::try_from(line - self.first).ok()?;
+        // An empty axis still has one aligned line (CSS Grid 2 §7.1).
+        if self.tracks.is_empty() {
+            return (index == 0).then(|| unit(self.fit.alignment_offset()));
+        }
         let end = |track: &Track| track.start + i64::from(track.base.raw());
         let offset = if start {
             self.tracks
@@ -928,28 +932,34 @@ impl TrackFit {
         self.phase = FitPhase::Align;
     }
 
-    fn position(&mut self, tracks: &mut [Track]) {
+    fn alignment_offset(&self) -> i64 {
         let index = self.active_index as i64;
         let count = self.active_count as i64;
-        let active = !tracks[self.index].collapsed;
-        if active && self.active_index > 0 {
-            self.offset += i64::from(self.gap.raw());
-        }
         let positive = self.free.max(0);
         // Grid gutters have one used length. Quantize distributed alignment's
         // shared gap before adding it to each inter-track gutter.
-        let spacing = match self.align {
+        match self.align {
             ContentAlign::End => self.free,
             ContentAlign::Center => self.free / 2,
             ContentAlign::Between if count > 1 => index * (positive / (count - 1)),
             ContentAlign::Around if count > 0 => {
                 positive / (2 * count) + index * (positive / count)
             }
+            ContentAlign::Around => positive / 2,
             ContentAlign::Evenly => (index + 1) * (positive / (count + 1)),
             _ => 0,
-        };
+        }
+    }
+
+    fn position(&mut self, tracks: &mut [Track]) {
+        let count = self.active_count as i64;
+        let active = !tracks[self.index].collapsed;
+        if active && self.active_index > 0 {
+            self.offset += i64::from(self.gap.raw());
+        }
+        let positive = self.free.max(0);
         let track = &mut tracks[self.index];
-        track.start = self.offset + spacing;
+        track.start = self.offset + self.alignment_offset();
         if self.align == ContentAlign::Stretch && track.max == Breadth::Auto && positive > 0 {
             let remaining = (self.auto_count as i128 - self.prefix) as i64;
             let increase = match self.table_max {

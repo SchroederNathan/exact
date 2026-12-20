@@ -17,6 +17,47 @@ fn coincident_absolute_lines_span_one_track_before_clipping_to_the_grid() {
         ([Line(-4), Line(-4)], 0, 13),
         ([Line(3), Line(1)], 13, 100),
     ];
+    check_absolute_columns(grid, cases);
+}
+
+#[test]
+fn the_only_line_of_an_empty_grid_aligns_inside_its_padding() {
+    use GridLine::{Auto, Line};
+    use JustifyContent::*;
+    for (alignment, line) in [
+        (Normal, 13),
+        (Start, 13),
+        (Center, 63),
+        (End, 113),
+        (SpaceBetween, 13),
+        (SpaceAround, 63),
+        (SpaceEvenly, 113),
+    ] {
+        let mut grid = source(vec![], vec![]);
+        grid.position = Position::Relative;
+        grid.justify_content = alignment;
+        grid.size[0] = LengthValue::Px(100.);
+        grid.padding[3] = LengthValue::Px(13.);
+        grid.padding[1] = LengthValue::Px(9.);
+        let cases = |first_width| {
+            [
+                ([Line(1), Line(1)], line, first_width),
+                ([Line(1), Auto], line, 122 - line),
+                ([Auto, Line(-1)], 0, line),
+                ([Auto, Auto], 0, 122),
+            ]
+        };
+        check_absolute_columns(grid.clone(), cases(122 - line));
+        grid.grid_container.auto_repeat[0] = Some(GridAutoRepeat {
+            at: 0,
+            tracks: vec![length(20.)],
+            fit: true,
+        });
+        check_absolute_columns(grid, cases(0));
+    }
+}
+
+fn check_absolute_columns<const N: usize>(grid: BoxStyle, cases: [([GridLine; 2], i32, i32); N]) {
     for budget in [1, u32::MAX] {
         let (mut tree, root, children) = fixture(grid.clone(), cases.len());
         for (node, (lines, _, _)) in children.into_iter().zip(cases) {
