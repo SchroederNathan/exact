@@ -58,6 +58,10 @@ final class CanvasContactTest {
     }
 
     private void queueFadedDrag() {
+        queueFadedDrag(false);
+    }
+
+    private void queueFadedDrag(boolean writeFirst) {
         list.setQuietHi(30);
         check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_MOVE, 240), "missing drag");
         check(list.getScrollY() == 60 && reports.equals(List.of(40f)), "missing deferred offset");
@@ -72,12 +76,28 @@ final class CanvasContactTest {
         sibling.setQuietHi(300);
         scene.getNodes().put(6, sibling);
         scene.setRoots(new int[]{1, 6});
+        if (writeFirst) {
+            var request = SceneMetadataKt.readScrollRequest(scene, sibling, 8, ByteBuffer.allocate(4).putFloat(120).flip());
+            check(SceneMetadataKt.applyScrollBounds(sibling, null, request, false), "missing authored offset");
+        }
         list.setOpacity(0);
         canvas.syncGesturesFromScene$main();
         canvas.applyAuthoredScroll$main();
         glide(row(sibling));
         canvas.onSceneUpdated();
         check(sibling.getScrollY() == 240 && reports.equals(List.of(40f)), "missing deferred reveal");
+    }
+
+    private void revealAfterWrite() {
+        queueFadedDrag(true);
+        check(send(ACTION_UP, 240), "missing release after write");
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(reports.equals(List.of(40f, 60f, 240f)), "write cancelled a later reveal " + reports);
+        canvas.onScrollReportComplete(6, false, 0, 300);
+        canvas.applyAuthoredScroll$main();
+        canvas.onSceneUpdated();
+        check(reports.size() == 3, "repeated a superseded write");
     }
 
     private void replaceFadedDrag(int end) {
@@ -424,6 +444,7 @@ final class CanvasContactTest {
     }
 
     static void full() {
+        CanvasHandoffTest.contact().revealAfterWrite();
         for (int end : new int[]{ACTION_UP, ACTION_CANCEL}) {
             CanvasHandoffTest.contact().dragAfterReveal(true, end);
             CanvasHandoffTest.contact().dragAfterReveal(false, end);

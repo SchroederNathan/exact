@@ -533,6 +533,7 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
     private var lastReported: ScrollOwner? = null
     private var lastReportedOffset = -1f
     private var scrollReportInFlight = false
+    private var writesQueuedAt = -1L
 
     fun discardAuthored(root: Int = this.root, captured: Int = 0) {
         this.root = root
@@ -543,7 +544,10 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
         // The reply still releases the queue, but cannot silence an owner that reappears.
         lastReported = lastReported?.takeUnless(::lost)
         pendingScrolls?.let { if (it.isNotEmpty()) it.values.removeAll(::lost) }
-        deferred = deferred?.takeUnless { lost(it) || scene.replaceDeferredScroll(it.id, it.generation, it.across) }
+        // A reveal can replace the queued write before the final gesture sync.
+        deferred = deferred?.takeUnless {
+            lost(it) || (writesQueuedAt != scene.applyStamp && scene.replaceDeferredScroll(it.id, it.generation, it.across))
+        }
     }
 
     fun resetAuthored() {
@@ -554,6 +558,7 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
     fun queueWrites(root: Int) {
         this.root = root
         pendingScrolls = scene.queueScrollWrites(pendingScrolls, root)
+        writesQueuedAt = scene.applyStamp
     }
 
     fun pendingFor(node: SceneNode): Boolean =
