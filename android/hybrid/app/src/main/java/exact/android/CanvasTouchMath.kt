@@ -548,6 +548,7 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
 
     fun resetAuthored() {
         lastReported = lastReported?.takeUnless { scene.wroteScroll(it.id, it.across) }
+        pendingScrolls?.values?.removeAll { scene.replaceDeferredScroll(it.id, it.generation, it.across) }
     }
 
     fun queueWrites(root: Int) {
