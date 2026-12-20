@@ -65,7 +65,25 @@ final class CanvasContactTest {
         list.setQuietHi(30);
         check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_MOVE, 240), "missing drag");
         check(list.getScrollY() == 60 && reports.equals(List.of(40f)), "missing deferred offset");
+        list.setOpacity(0);
+        revealSibling(writeFirst);
+    }
 
+    private void revealWhileQuiet(int end) {
+        list.setQuietHi(30);
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_MOVE, 280), "missing drag");
+        check(list.getScrollY() == 20 && reports.equals(List.of(40f)), "missing quiet sample");
+        revealSibling(false);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(reports.equals(List.of(40f, 240f)), "sibling woke a quiet drag " + reports);
+        canvas.onScrollReportComplete(6, false, 0, 300);
+        check(reports.size() == 2, "sibling reply woke a quiet drag");
+        check(send(end, 280) && reports.equals(List.of(40f, 240f, 20f)), "quiet drag lost its settlement");
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(reports.size() == 3, "quiet drag settled twice");
+    }
+
+    private void revealSibling(boolean writeFirst) {
         var sibling = new SceneNode(6);
         sibling.setKind(KIND_SCROLL);
         sibling.setFlags(FLAG_SCROLLS);
@@ -80,7 +98,6 @@ final class CanvasContactTest {
             var request = SceneMetadataKt.readScrollRequest(scene, sibling, 8, ByteBuffer.allocate(4).putFloat(120).flip());
             check(SceneMetadataKt.applyScrollBounds(sibling, null, request, false), "missing authored offset");
         }
-        list.setOpacity(0);
         canvas.syncGesturesFromScene$main();
         canvas.applyAuthoredScroll$main();
         glide(row(sibling));
@@ -356,6 +373,7 @@ final class CanvasContactTest {
             CanvasHandoffTest.contact().replaceFadedDrag(end);
             CanvasHandoffTest.contact().revealBesideFadedDrag(false, end);
             CanvasHandoffTest.contact().revealBesideFadedDrag(true, end);
+            CanvasHandoffTest.contact().revealWhileQuiet(end);
         }
         CanvasHandoffTest.contact().retiredGlide(false, ACTION_UP);
         CanvasHandoffTest.contact().retiredGlide(true, ACTION_CANCEL);

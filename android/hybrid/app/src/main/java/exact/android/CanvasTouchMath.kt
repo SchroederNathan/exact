@@ -540,7 +540,11 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
         }
         val pending = pendingScrolls
         if (pending != null) {
-            deferred = pending.nextDeferred(deferred, owner, defer)
+            // A forced reveal must not promote another owner's quiet drag to a ready report.
+            val held = deferred
+            if (defer && force && held != null && held.id != node.id && !held.settled &&
+                scene.nodes[held.id]?.let { held.matches(it) && it.reportOffset in it.quietLo..it.quietHi } == true
+            ) pending[node.id] = owner else deferred = pending.nextDeferred(held, owner, defer)
         } else if (defer || deferred?.id == node.id) {
             deferred = if (defer) owner else null
         }
