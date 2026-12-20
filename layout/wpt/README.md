@@ -497,9 +497,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   so a later call cannot select the new log. Reserve the class prefix
   `exact-before-` in markup, class replacements and checker selectors.
   The browser reading uses those classes to apply each element's `::before` style.
-  Refuse computed arguments and edits that replace an important declaration
-  or change the calculation table. Auto-placement also requires that the
-  page has no existing harness log.
+  Resolve logical declarations and script writes in the target's writing
+  mode before checking which physical property a write would replace.
+  Refuse computed arguments, edits that replace an important winner or
+  change the calculation table, and writes through different properties
+  that set the same physical longhand. Auto-placement also requires that
+  the page has no existing harness log.
   [CSS Grid 2 §8.5](https://www.w3.org/TR/css-grid-2/#auto-placement-algo) ·
   [CSSOM §6.6](https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty)
 

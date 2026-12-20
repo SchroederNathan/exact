@@ -393,3 +393,68 @@ fn a_grid_edit_binds_the_new_child_and_the_checked_parent_before_layout() {
     assert!(doc.select_indices(selectors).contains(grid));
     admit(&renamed, "");
 }
+
+const RESIZE: &str = r#"<script>
+    document.body.offsetTop;
+    document.getElementById("t").style.height = "240px";
+    checkLayout('#t');
+</script>"#;
+
+fn resized_grid(style: &str) -> String {
+    format!(
+        r#"<style>#t {{ {style} }}</style>
+        <div id="t" data-expected-height="240">
+            <div style="display:grid;position:relative;writing-mode:horizontal-tb;
+                width:200px;grid-template-columns:calc(50% + 10px) 50px">
+                <div style="position:absolute;left:0;top:0;grid-column:1/2;padding-left:50%"
+                    data-expected-padding-left="55"></div>
+            </div>
+        </div>"#
+    )
+}
+
+#[test]
+fn a_resize_cannot_shift_the_calculation_used_by_an_absolute_grid_area() {
+    let calc = "block-size:calc(10% + 40px)";
+    admit(&resized_grid(&format!("{calc};height:90px")), RESIZE);
+    refuse(
+        &resized_grid(&format!("height:90px;{calc}")),
+        RESIZE,
+        "script dynamic calc",
+    );
+    refuse(
+        &resized_grid("height:calc(10% + 40px)"),
+        &RESIZE.replace("style.height", "style.blockSize"),
+        "script dynamic calc",
+    );
+}
+
+#[test]
+fn a_resize_checks_priority_on_the_edited_axis_in_the_targets_writing_mode() {
+    let important = "inline-size:140px!important";
+    admit(&resized_grid(important), RESIZE);
+    let vertical = resized_grid(&format!("writing-mode:vertical-rl;{important}"))
+        .replace("height=\"240\"", "height=\"140\"");
+    refuse(&vertical, RESIZE, "script priority");
+}
+
+#[test]
+fn a_resize_requires_unambiguous_writes_to_each_physical_dimension() {
+    let grid = resized_grid("height:90px");
+    let script = |first: &str, second: &str| {
+        format!(
+            r#"<script>document.body.offsetTop;
+            t.style.{first} = "140px";
+            t.style.{second} = "240px";
+            checkLayout('#t');</script>"#
+        )
+    };
+    admit(&grid, &script("inlineSize", "height"));
+    refuse(&grid, &script("height", "blockSize"), "script");
+    refuse(&grid, &script("blockSize", "height"), "script");
+    refuse(
+        &grid,
+        &script("blockSize", "height").replace("140px", "calc(10% + 40px)"),
+        "script dynamic calc",
+    );
+}

@@ -534,11 +534,12 @@ impl Cascade {
         Ok(matched.then_some(cascade))
     }
 
-    pub fn apply_inline_overrides(
-        &mut self,
-        overrides: &BTreeMap<String, String>,
-    ) -> Result<(), String> {
-        for (prop, value) in overrides {
+    pub fn inline_overrides(
+        &self,
+        overrides: Option<&BTreeMap<String, String>>,
+    ) -> Result<Vec<(String, String)>, String> {
+        let mut edits = Vec::new();
+        for (prop, value) in overrides.into_iter().flatten() {
             // An empty CSSOM assignment removes the inline declaration. With no
             // original declaration the fresh cascade already has the right value.
             if matches!(prop.as_str(), "grid-template-areas" | "grid-auto-flow")
@@ -550,26 +551,9 @@ impl Cascade {
             if prop == "box-sizing" && self.winners.get(prop).is_some_and(|(p, _)| p.important) {
                 return Err("script".into());
             }
-            let expanded = values::expand(prop, value)?;
-            for (name, new) in &expanded {
-                // The browser reading stores the winning declaration inline,
-                // losing whether an important rule came from a sheet.
-                let old = self.winners.get(name);
-                if old.is_some_and(|(priority, _)| priority.important) {
-                    return Err("script priority".into());
-                }
-                // Revalidation reuses the initial tree's calculation table.
-                if new.contains("calc(") || old.is_some_and(|(_, value)| value.contains("calc(")) {
-                    return Err("script dynamic calc".into());
-                }
-            }
-            let decl = RawDeclaration {
-                important: false,
-                expanded,
-            };
-            self.add(&[decl], true, (0, 0, 0));
+            edits.extend(values::expand(prop, value)?);
         }
-        Ok(())
+        Ok(edits)
     }
 
     fn add(&mut self, declarations: &[RawDeclaration], inline: bool, specificity: Specificity) {
@@ -602,15 +586,54 @@ impl Cascade {
         self.winners.get(name).map(|(_, s)| s.as_str())
     }
 
-    pub fn physical(self, writing: exact_layout::Writing) -> BTreeMap<String, String> {
+    fn physical_winners(
+        self,
+        writing: exact_layout::Writing,
+    ) -> BTreeMap<String, (Priority, String)> {
         let mut physical = BTreeMap::new();
         for (name, (priority, value)) in self.winners {
             let name = values::physical(&name, writing).unwrap_or(name);
             Self::insert(&mut physical, name, value, priority);
         }
         physical
+    }
+
+    pub fn physical(self, writing: exact_layout::Writing) -> BTreeMap<String, String> {
+        self.physical_winners(writing)
             .into_iter()
             .map(|(name, (_, value))| (name, value))
             .collect()
+    }
+
+    pub fn edited(
+        self,
+        writing: exact_layout::Writing,
+        edits: Vec<(String, String)>,
+    ) -> Result<BTreeMap<String, String>, String> {
+        if edits.is_empty() {
+            return Ok(self.physical(writing));
+        }
+        let mut winners = self.physical_winners(writing);
+        let mut rules = BTreeMap::new();
+        for (name, new) in edits {
+            // The browser reading stores the physical winner inline, losing
+            // whether an important rule came from a sheet.
+            let name = values::physical(&name, writing).unwrap_or(name);
+            let old = winners.remove(&name);
+            if old.as_ref().is_some_and(|(priority, _)| priority.important) {
+                return Err("script priority".into());
+            }
+            // Revalidation reuses the initial tree's calculation table.
+            if new.contains("calc(") || old.is_some_and(|(_, value)| value.contains("calc(")) {
+                return Err("script dynamic calc".into());
+            }
+            // The override map loses the order between writes to different
+            // properties that set the same physical longhand.
+            if rules.insert(name, new).is_some() {
+                return Err("script".into());
+            }
+        }
+        rules.extend(winners.into_iter().map(|(name, (_, value))| (name, value)));
+        Ok(rules)
     }
 }
