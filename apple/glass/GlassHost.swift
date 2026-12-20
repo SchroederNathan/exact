@@ -16,10 +16,6 @@ func barHasGlass(_ host: SessionView, _ id: UInt32) -> Bool {
   return isGlassMaterial(row.material)
 }
 
-private final class GlassHostAssocKey {
-  static let token = GlassHostAssocKey()
-}
-
 // The mask path still limits hits. Each press extends the visible area near its own edges.
 private final class GlassRoom: CALayer {}
 
@@ -147,18 +143,17 @@ final class GlassHost {
   private var entries: [UInt32: Entry] = [:]
   private var styledButtons: Set<UInt32> = []
 
-  private static func assocKey() -> UnsafeRawPointer {
-    UnsafeRawPointer(Unmanaged.passUnretained(GlassHostAssocKey.token).toOpaque())
-  }
+  private static let token = NSObject()
+  private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
 
   static func attached(to view: SessionView) -> GlassHost? {
-    objc_getAssociatedObject(view, assocKey()) as? GlassHost
+    objc_getAssociatedObject(view, key) as? GlassHost
   }
 
   static func ensure(on view: SessionView) -> GlassHost {
     if let existing = attached(to: view) { return existing }
     let host = GlassHost()
-    objc_setAssociatedObject(view, assocKey(), host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(view, key, host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return host
   }
 
@@ -170,7 +165,7 @@ final class GlassHost {
     }
     host.entries.removeAll()
     host.styledButtons.removeAll()
-    objc_setAssociatedObject(view, assocKey(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(view, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
   func mountTarget(for view: UIView) -> UIView {
@@ -183,13 +178,9 @@ final class GlassHost {
   func sync(_ id: UInt32, on session: SessionView) {
     guard let snapshot = session.snapshot, let node = snapshot.node(id),
       let hostView = session.views[id]
-    else {
-      retire(id, on: session)
-      return
-    }
+    else { return retire(id, on: session) }
     guard var row: ExactSceneMaterial = snapshot.row(id, .material) else {
-      retire(id, restoringTo: hostView, on: session)
-      return
+      return retire(id, restoringTo: hostView, on: session)
     }
 
     if let button = hostView as? UIButton, row.button_style != 0 {
@@ -201,11 +192,9 @@ final class GlassHost {
     }
     let isGroup = row.group != 0
     guard isGroup || row.material != 0 else {
-      retire(id, restoringTo: hostView, on: session)
-      return
+      return retire(id, restoringTo: hostView, on: session)
     }
 
-    clearButtonStyle(id, view: hostView)
     if row.interactive == 0 {
       let enabled = node.flags & (SceneFlag.pressable | SceneFlag.disabled) == SceneFlag.pressable
       row.interactive = enabled ? 2 : 1
@@ -221,11 +210,8 @@ final class GlassHost {
       if effect.contentView.tag != Int(id) { effect.contentView.tag = Int(id) }
       if !effect.isUserInteractionEnabled { effect.isUserInteractionEnabled = true }
     } else {
-      if let old = entries.removeValue(forKey: id) {
-        old.removePress()
-        reparentChildren(from: old.effectView.contentView, to: hostView)
-        old.effectView.removeFromSuperview()
-      }
+      // Remount once, after the replacement effect is in place.
+      retire(id, restoringTo: hostView)
       let ev = GlassEffectView(effect: nil)
       ev.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       ev.frame = hostView.bounds
@@ -300,12 +286,10 @@ final class GlassHost {
     }
     guard !keepingDisplay, let entry = removed else { return }
     if !removingNode, let parent = parent ?? entry.effectView.superview {
-      reparentChildren(from: entry.effectView.contentView, to: parent)
+      for child in entry.effectView.contentView.subviews { parent.addSubview(child) }
     }
     entry.effectView.removeFromSuperview()
-    if !removingNode, let session {
-      session.remountMaterialChildren(of: id)
-    }
+    if !removingNode { session?.remountMaterialChildren(of: id) }
   }
 
   func refreshAppearance(on session: SessionView) {
@@ -317,12 +301,6 @@ final class GlassHost {
     guard styledButtons.remove(id) != nil, let button = view as? UIButton else { return }
     button.configurationUpdateHandler = nil
     button.configuration = nil
-  }
-
-  private func reparentChildren(from source: UIView, to target: UIView) {
-    for child in source.subviews {
-      target.addSubview(child)
-    }
   }
 
   private func applyEffect(to ev: UIVisualEffectView, _ row: ExactSceneMaterial) {
