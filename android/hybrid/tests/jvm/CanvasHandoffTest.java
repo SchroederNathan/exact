@@ -369,6 +369,12 @@ final class CanvasHandoffTest {
         finishFrame(100);
     }
 
+    static CanvasContactTest contact() {
+        var f = new CanvasHandoffTest();
+        f.registerSheet(false);
+        return new CanvasContactTest(f.canvas, f.scene, f.list);
+    }
+
     private void registerSheet(boolean present) {
         if (present) scene.getGestureNodeIds().add(1);
         else scene.getGestureNodeIds().clear();
@@ -1361,6 +1367,7 @@ final class CanvasHandoffTest {
 
     // This entry point also runs in a host with just the RVL1 presenter.
     public static void main(String[] args) {
+        CanvasContactTest.element();
         new CanvasHandoffTest().nestedReports();
     }
 

@@ -1,0 +1,184 @@
+package exact.android;
+
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
+import java.nio.ByteBuffer;
+import static android.view.MotionEvent.*;
+import static exact.android.SceneKt.*;
+
+// Reuse the real canvas and recording Android framework from GestureHandoffTest.
+final class CanvasContactTest {
+    private final ExactCanvasView canvas;
+    private final SceneState scene;
+    private final SceneNode list;
+    private long time;
+
+    CanvasContactTest(ExactCanvasView canvas, SceneState scene, SceneNode list) {
+        this.canvas = canvas;
+        this.scene = scene;
+        this.list = list;
+    }
+
+    private static void check(boolean ok, String why) {
+        if (!ok) throw new AssertionError(why);
+    }
+
+    private boolean send(int action, int y) {
+        var event = MotionEvent.obtain(1, time += 20, action, 80, y, 0);
+        try {
+            return canvas.onTouchEvent(event);
+        } finally {
+            event.recycle();
+        }
+    }
+
+    private void retire() {
+        check(send(ACTION_DOWN, 316), "missing contact");
+        list.setInputToken$main(null);
+        canvas.onSceneUpdated();
+    }
+
+    private int row(SceneNode port) {
+        var row = new SceneNode(5);
+        row.setParentId(port.getId());
+        row.setWidth(100);
+        row.setHeight(32);
+        row.setY(240);
+        port.setChildren(new int[]{5});
+        scene.getNodes().put(5, row);
+        return row.getId();
+    }
+
+    private void glide(int target) {
+        var request = ByteBuffer.allocate(24).putInt(target).putInt(1).putInt(0).putInt(0).putInt(1).putInt(0);
+        canvas.revealRows$main(request.flip(), true);
+    }
+
+    private void retiredGlide(boolean other, int end) {
+        retire();
+        var port = list;
+        if (other) {
+            port = new SceneNode(6);
+            port.setKind(KIND_SCROLL);
+            port.setFlags(FLAG_SCROLLS);
+            port.setWidth(400);
+            port.setHeight(700);
+            port.setContentHeight(1000);
+            scene.getNodes().put(6, port);
+            scene.setRoots(new int[]{1, 6});
+            canvas.onSceneUpdated();
+        }
+        int target = row(port);
+        glide(target);
+        float at = port.getScrollY();
+        check(send(ACTION_MOVE, 260), "lost physical stream");
+        check(port.getScrollY() == at, "retired MOVE dragged reveal owner " + port.getId());
+        check(at == 240 && canvas.frameForTest == null, "glide started under retired finger");
+        check(send(end, 260), "lost terminal sample");
+        scene.getNodes().get(target).setY(180);
+        glide(target);
+        var frame = canvas.frameForTest;
+        check(frame != null && port.getScrollY() == 240, "release did not re-enable animation");
+        canvas.frameForTest = null;
+        frame.run();
+        check(port.getScrollY() == 180 && canvas.frameForTest == null, "post-release glide never landed");
+    }
+
+    private void nativeCancel() {
+        scene.setTrackNativeViews(true);
+        var child = new SceneNode(4);
+        child.setParentId(3);
+        child.setKind(KIND_NATIVE_VIEW);
+        child.setWidth(400);
+        child.setHeight(700);
+        scene.getNodes().put(4, child);
+        int target = row(list);
+        list.setChildren(new int[]{4, 5});
+        var down = MotionEvent.obtain(1, time += 20, ACTION_DOWN, 80, 316, 0);
+        var cancel = MotionEvent.obtain(1, time += 20, ACTION_CANCEL, 80, 316, 0);
+        try {
+            check(canvas.dispatchNativeViewHandoffTouch$main(4, down), "native contact rejected");
+            list.setInputToken$main(null);
+            canvas.onSceneUpdated();
+            check(!send(ACTION_UP, 316), "canvas UP released the native contact");
+            glide(target);
+            check(list.getScrollY() == 240 && canvas.frameForTest == null, "native contact lost before cancel");
+            check(canvas.dispatchNativeViewHandoffTouch$main(4, cancel), "native cancel rejected");
+            scene.getNodes().get(target).setY(180);
+            glide(target);
+            check(canvas.frameForTest != null, "native cancel left animation blocked");
+            canvas.detachForTest();
+        } finally {
+            down.recycle();
+            cancel.recycle();
+        }
+    }
+
+    private void fieldDetach() {
+        // The editor replays its saved hit, even if the canvas has moved since DOWN.
+        var hit = new CanvasHitResult();
+        hit.include(list);
+        var down = MotionEvent.obtain(1, time += 20, ACTION_DOWN, 450, 316, 0);
+        try {
+            check(canvas.handleTouch$main(down, hit, 0), "field DOWN rejected");
+        } finally {
+            down.recycle();
+        }
+        var move = MotionEvent.obtain(1, time += 20, ACTION_MOVE, 450, 260, 0);
+        try {
+            check(canvas.onTouchEvent(move) && list.getScrollY() == 40, "field handoff lost saved hit");
+        } finally {
+            move.recycle();
+        }
+        canvas.detachForTest();
+        check(!send(ACTION_MOVE, 220) && !send(ACTION_UP, 220), "detached field stream still routed");
+        check(list.getScrollY() == 40, "detached contact moved list");
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_UP, 260)
+                && list.getScrollY() == 80, "new contact after detach");
+    }
+
+    private void flingDetach() {
+        VelocityTracker.yForTest.put(0, -400f);
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_UP, 260), "missing drag");
+        var frame = canvas.frameForTest;
+        check(frame != null && list.getScrollY() == 40, "expected fling");
+        canvas.detachForTest();
+        check(canvas.frameForTest == null, "detached canvas kept the fling callback");
+        frame.run();
+        check(list.getScrollY() == 40, "late frame moved a detached list");
+    }
+
+    static void element() {
+        var f = CanvasHandoffTest.contact();
+        f.retire();
+        int target = f.row(f.list);
+        var request = ByteBuffer.allocate(28).putInt(0x314c5652).putInt(1)
+                .putInt(target).putInt(f.scene.getNodes().get(target).getGeneration()).putInt(16).putLong(0);
+        f.scene.readReveals$main(request.flip());
+        CanvasRevealKt.applyReveals(f.scene, f.canvas);
+        check(f.list.getScrollY() == 240 && android.animation.ValueAnimator.count() == 0,
+                "element reveal animated under retired finger");
+        check(f.send(ACTION_UP, 316) && f.canvas.getCanAnimateReveal$main(), "release left element reveal blocked");
+    }
+
+    public static void main(String[] args) {
+        var f = CanvasHandoffTest.contact();
+        f.retire();
+        check(!f.canvas.getCanAnimateReveal$main(), "retirement lost the physical contact");
+        check(f.send(ACTION_CANCEL, 316) && f.canvas.getCanAnimateReveal$main(), "cancel retained the contact");
+        plain();
+    }
+
+    static void plain() {
+        CanvasHandoffTest.contact().flingDetach();
+        CanvasHandoffTest.contact().fieldDetach();
+    }
+
+    static void full() {
+        CanvasHandoffTest.contact().retiredGlide(false, ACTION_UP);
+        CanvasHandoffTest.contact().retiredGlide(true, ACTION_CANCEL);
+        CanvasHandoffTest.contact().nativeCancel();
+        element();
+        plain();
+    }
+}

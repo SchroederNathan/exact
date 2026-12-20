@@ -381,6 +381,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     );
     gestures.push(root.join("android/hybrid/tests/jvm/stubs/android/graphics/Matrix.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/stubs/android/widget/OverScroller.java"));
+    gestures.push(root.join("android/hybrid/tests/jvm/image_stubs/android/util/LruCache.java"));
     collect_files(
         &root.join("android/hybrid/tests/jvm/gesture_stubs"),
         "java",
@@ -388,6 +389,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         &mut gestures,
     );
     gestures.push(root.join("android/hybrid/tests/jvm/CanvasHandoffTest.java"));
+    gestures.push(root.join("android/hybrid/tests/jvm/CanvasContactTest.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/PhotoTimingTest.java"));
     let gesture_cp =
         std::env::join_paths([&full_classes, &stdlib, &android_jar, &shell_classes]).unwrap();
@@ -747,6 +749,21 @@ object PlainStubParityTest {
             }
         }
     }
+    let plain_gesture_cp = std::env::join_paths([
+        &gesture_classes,
+        &stub_classes,
+        &stdlib,
+        &android_jar,
+        &shell_classes,
+    ])
+    .unwrap();
+    run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(plain_gesture_cp)
+            .arg("exact.android.CanvasContactTest"),
+        "java CanvasContactTest without native views or list placement",
+    );
     let plain_run_cp = std::env::join_paths([
         &stub_android_classes,
         &plain_test_classes,

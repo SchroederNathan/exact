@@ -71,19 +71,19 @@ class ExactCanvasView(
     internal var hasVisibleNativeViewAt: ((Float, Float) -> Boolean)? = null
     internal inline val nativeViewsEnabled: Boolean
         get() = EXACT_NATIVE_VIEWS_ENABLED && (nativeViewAncestorCheck != null || scene.trackNativeViews)
+    // Scene retirement can recycle the velocity tracker before the last finger lifts.
     private var touchOwner = -1
 
     internal fun dispatchNativeViewHandoffTouch(origin: Int, event: MotionEvent): Boolean =
         handleTouch(event, null, origin)
 
     internal fun handleTouch(event: MotionEvent, fieldHit: CanvasHitResult?, origin: Int = 0): Boolean =
-        if (!EXACT_NATIVE_VIEWS_ENABLED) processTouch(event, fieldHit)
-        else routeCanvasTouch(touchOwner, origin, event.actionMasked, { touchOwner = it }) {
+        routeCanvasTouch(touchOwner, origin, event.actionMasked, { touchOwner = it }) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN && touchOwner == origin) {
                 event.dispatchCancel { processTouch(it, null) }
             }
             // A moving pane can put an unrelated control at the original screen position.
-            val hit = if (origin != 0 && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val hit = if (EXACT_NATIVE_VIEWS_ENABLED && origin != 0 && event.actionMasked == MotionEvent.ACTION_DOWN) {
                 hitTest(event.x / density, event.y / density).also {
                     if (it.nativeViewId != origin) return@routeCanvasTouch false
                 }
@@ -245,7 +245,7 @@ class ExactCanvasView(
 
     private val revealBusy get() = dragging || gestures.isReorderAutoScrolling()
     private val revealDrag get() = if (revealBusy) activeScrollId else 0
-    internal val canAnimateReveal get() = velocityTracker == null && !revealBusy
+    internal val canAnimateReveal get() = touchOwner == -1 && !revealBusy
 
     internal fun admitReveal(node: SceneNode, moving: Boolean): Boolean {
         if (fling.owns(node.id)) {
@@ -1447,7 +1447,7 @@ class ExactCanvasView(
     }
 
     override fun onDetachedFromWindow() {
-        if (EXACT_NATIVE_VIEWS_ENABLED) touchOwner = -1
+        touchOwner = -1
         if (ExactPredictiveBack.ENABLED) cancelPageMotion(false)
         if (CANVAS_KEYFRAMES) scene.keyframes.detach(this)
         cancelInteraction()

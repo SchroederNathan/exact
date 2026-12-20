@@ -76,6 +76,7 @@ public final class GestureHandoffTest {
         send(c, ACTION_UP, 11, 122, -1, 0);
         expect("7:0:20", "7:3:0");
         PhotoTimingTest.run();
+        CanvasContactTest.full();
         CanvasHandoffTest.run();
         System.out.println("GestureHandoffTest passed");
     }
