@@ -894,6 +894,17 @@ refuse lost matches by name, and the ordinary replay names new matches.
   documents retain the labels and must fit the viewport.
   [CSS Grid 2 §8.5](https://www.w3.org/TR/css-grid-2/#auto-placement-algo) ·
   [CSS Grid 2 §11](https://www.w3.org/TR/css-grid-2/#alignment)
+- **Absolute grid alignment.** A relatively positioned inline grid at
+  the start of an unstyled body can align absolute children independently
+  of later static blocks. Require an unstyled root, fixed tracks on both
+  axes, verified Ahem in the grid and no in-flow grid items. Check only
+  direct children's border-box sizes and offsets from the grid.
+  Leave only serif labels unmeasured in later static `div` blocks. Require
+  visible overflow, normal white space and plain breaks. Measure verified
+  Ahem text for viewport overflow. Exclude floats, generated boxes, edits,
+  an existing harness log and selectors that depend on later siblings.
+  Keep the blocks, text and breaks in both browser documents.
+  [CSS Grid 2 §10](https://www.w3.org/TR/css-grid-2/#abspos)
 - **Anonymous blocks in the body.** Text and plain `br` elements can move a
   block-level flex or grid container without changing its internal layout.
   Require an unstyled root and body. Every other visible child element of

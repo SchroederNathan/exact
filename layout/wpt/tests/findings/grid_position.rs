@@ -122,3 +122,68 @@ fn a_paragraph_can_move_the_grid_and_its_absolute_descendant_together() {
         "font",
     );
 }
+
+pub(crate) const ALIGNED: &str = r#"<div id="t" style="display:inline-grid;position:relative;
+    grid-template:60px / 50px 80px;column-gap:10px;font:10px/1 Ahem">
+    <div style="position:absolute;grid-column:2/3;grid-row:1/2;align-self:end;
+        justify-self:center;margin:2px;border:1px solid;padding:3px"
+        data-offset-x="86" data-offset-y="30" data-expected-width="28" data-expected-height="28">XX<br>Y</div>
+</div>
+<div style="direction:rtl"><div>Text after the grid</div></div>
+<br>
+<div id="next" style="writing-mode:vertical-lr">
+    <div style="width:36px" data-expected-width="36">Other<br>lines</div>
+</div>"#;
+
+#[test]
+fn a_later_block_cannot_change_alignment_inside_a_positioned_grid() {
+    let page = format!("{AHEM}{ALIGNED}");
+    let run = fixture(&page, READY, HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.elements, run.reading.expectations), (1, 4));
+    assert!(run.html.unwrap().contains("Other<br"));
+    for (axis, x, y) in [
+        ("direction:rtl", 26, 30),
+        ("writing-mode:vertical-rl", 2, 86),
+        ("writing-mode:vertical-lr", 30, 86),
+    ] {
+        let oriented = page
+            .replace("inline-grid;", &format!("inline-grid;{axis};"))
+            .replace("x=\"86\"", &format!("x=\"{x}\""))
+            .replace("y=\"30\"", &format!("y=\"{y}\""));
+        admit(&oriented, READY);
+    }
+    let end = page.replace("justify-self:center", "justify-self:end");
+    assert!(matches!(fixture(&end, READY, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-x" && d.got == "110"));
+    refuse(&page, &READY.replace("#t", "#t, #next"), "font");
+    refuse(&page.replace("direction:rtl", "float:left"), READY, "font");
+    refuse(
+        &page.replace("position:relative", "position:static"),
+        READY,
+        "font",
+    );
+    refuse(
+        &page.replace("id=\"t\"", "id=\"t\" data-offset-y=\"0\""),
+        READY,
+        "font",
+    );
+    refuse(&page, CHECK, "font");
+}
+
+#[test]
+fn later_text_must_preserve_scrollport_and_viewport_checks() {
+    let page = format!("{AHEM}{ALIGNED}");
+    let scroll = page.replace("direction:rtl", "overflow:auto;width:10px;height:10px");
+    refuse(&scroll, READY, "font");
+    let measured = |word: &str| {
+        format!(
+            r#"{AHEM}<div id="t" style="display:inline-grid;position:relative;
+            grid-template:40px / 80px;font:20px/1 Ahem">
+            <div style="position:absolute" data-expected-width="20">X</div>
+        </div><div>Label</div><div style="width:10px;font:20px/1 Ahem">{word}</div>"#
+        )
+    };
+    admit(&measured("AAAA"), READY);
+    refuse(&measured(&"A".repeat(60)), READY, "scrollbar geometry");
+}

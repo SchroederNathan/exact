@@ -79,7 +79,12 @@ impl Build<'_, '_, '_> {
         let has_break = children
             .iter()
             .any(|child| matches!(child, Child::Element(id) if is_break(*id)));
-        if !has_break {
+        if !has_break
+            || (self.independent_text.contains(&index)
+                && children.iter().all(|child| {
+                    matches!(child, Child::Element(id) if is_break(*id) && self.styles[*id].clear == ClearSide::None)
+                }))
+        {
             return Ok(());
         }
         let all_clearing_between_blocks = children.iter().all(|child| match child {

@@ -150,6 +150,7 @@ mod seeds {
             </div>"#
         );
         let area = simple("", crate::findings::grid_position::AREA);
+        let aligned = page("", AHEM, crate::findings::grid_position::ALIGNED, READY);
         let clamped = page(
             "",
             AHEM,
@@ -263,6 +264,11 @@ mod seeds {
             },
             same("subgrid-at-load", subgrid, "pass"),
             same("absolute-grid-area", area.clone(), "pass"),
+            same("absolute-grid-alignment", aligned.clone(), "pass"),
+            Seed {
+                edit: Some(("justify-self:center;", "justify-self:end;")),
+                ..same("wrong-grid-alignment", aligned, "reading-differs")
+            },
             same("absolute-grid-height", clamped.clone(), "pass"),
             Seed {
                 edit: Some(("max-height:52px;", "max-height:none;")),

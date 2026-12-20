@@ -389,6 +389,9 @@ fn independent_text(
     if let Some(grids) = grid_labels::scroll_widths(doc, computed, body) {
         return Some(grids);
     }
+    if let Some(labels) = grid_labels::following_text(doc, styles, computed, body) {
+        return Some(labels);
+    }
     if let [ScriptAction::SetViewportSize {
         target: ElementRef::Id(target),
         deduction: Some((probe, _)),

@@ -56,6 +56,73 @@ pub(super) fn scroll_widths(
     Some(grids)
 }
 
+// In normal block flow, later blocks cannot affect a preceding inline
+// grid's tracks. Check only its absolute children, relative to that grid.
+pub(super) fn following_text(
+    doc: &Document<'_>,
+    styles: &[super::Resolved],
+    computed: &[parity::Computed],
+    body: usize,
+) -> Option<BTreeSet<usize>> {
+    let elements = &doc.elements;
+    let Child::Element(grid) = *elements[body].children.iter().find(|child| match child {
+        Child::Text(text) => !css_whitespace(text),
+        Child::Element(i) => !styles[*i].hidden,
+    })?
+    else {
+        return None;
+    };
+    let s = &computed[grid].style;
+    let item = |i: usize| {
+        elements[i].parent == Some(grid) && computed[i].style.position == Position::Absolute
+    };
+    if s.display != Display::InlineGrid
+        || s.position != Position::Relative
+        || !styles[grid].font.ready(doc)
+        || !fixed(&s.grid.columns)
+        || !fixed(&s.grid.rows)
+        || !styles[0].unstyled
+        || !styles[body].unstyled
+        || !doc.actions.is_empty()
+        || !doc.stable_when_logging()
+        || !elements[grid].children.iter().all(|child| match child {
+            Child::Text(t) => css_whitespace(t),
+            Child::Element(i) => item(*i),
+        })
+        || !crate::compare::only_local_geometry(doc, item, |i| i == grid)
+    {
+        return None;
+    }
+    let mut labels = BTreeSet::new();
+    for (i, node) in elements.iter().enumerate().skip(grid + 1) {
+        if styles[i].hidden || doc.ancestors(i).any(|p| p == grid) {
+            continue;
+        }
+        if node.name == "br" && styles[i].unstyled && node.attrs.is_empty() {
+            continue;
+        }
+        let block = &computed[i];
+        if node.name != "div"
+            || block.style.display != Display::Block
+            || block.style.position != Position::Static
+            || block.style.float != FloatSide::None
+            || block.style.overflow != [Overflow::Visible; 2]
+            || block.text.white_space != WhiteSpace::Normal
+        {
+            return None;
+        }
+        if styles[i].font.family == super::Family::Serif
+            && node
+                .children
+                .iter()
+                .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
+        {
+            labels.insert(i);
+        }
+    }
+    (!labels.is_empty()).then_some(labels)
+}
+
 // With no items or variable tracks the min-content and max-content sizes
 // coincide. Moving the static position cannot change the fit between them.
 pub(super) fn fixed_empty_grid(doc: &Document<'_>, i: usize, computed: &parity::Computed) -> bool {
