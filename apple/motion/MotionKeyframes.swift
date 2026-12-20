@@ -281,25 +281,44 @@ extension MotionHost: AppleKeyframeTracks {
     CATransaction.commit()
   }
 
-  func animatePressProp(
-    on layer: CALayer,
-    keyPath: String,
-    key: String,
-    from: Any,
-    to: Any,
-    duration: CFTimeInterval,
-    timing: CAMediaTimingFunction
-  ) {
-    if duration <= 0 {
-      layer.removeAnimation(forKey: key)
-      return
+  // A scroll view can deliver down and up together. Hold the pressed model
+  // for one frame on a quick tap without delaying activation or queuing work.
+  @MainActor struct PressAnimation {
+    let animated: Bool
+    let release: CFTimeInterval?
+
+    init(animated: Bool, tapStart: CFTimeInterval?) {
+      self.animated = animated
+      let frame = 1.0 / 60
+      if animated, let tapStart {
+        let now = CACurrentMediaTime()
+        release = now - tapStart < frame ? now + frame : nil
+      } else {
+        release = nil
+      }
     }
-    let anim = CABasicAnimation(keyPath: keyPath)
-    anim.fromValue = from
-    anim.toValue = to
-    anim.duration = duration
-    anim.timingFunction = timing
-    layer.add(anim, forKey: key)
+
+    func source(_ layer: CALayer) -> CALayer {
+      release == nil ? (layer.presentation() ?? layer) : layer
+    }
+
+    func add(_ layer: CALayer, _ path: String, from: Any, to: Any) {
+      let key = "exact.press." + path
+      guard animated else {
+        layer.removeAnimation(forKey: key)
+        return
+      }
+      let anim = CABasicAnimation(keyPath: path)
+      anim.fromValue = from
+      anim.toValue = to
+      anim.duration = 0.12
+      anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+      if let release {
+        anim.beginTime = layer.convertTime(release, from: nil)
+        anim.fillMode = .backwards
+      }
+      layer.add(anim, forKey: key)
+    }
   }
 
   // Siblings added after touch-up share the control's animation clock.
@@ -314,6 +333,15 @@ extension MotionHost: AppleKeyframeTracks {
       copy("exact.press.opacity", to: paint)
     }
     for shadow in shadows { copy("exact.press.transform", to: shadow) }
+
+    // Selection may have replaced the old resting fill in the tap's own update.
+    let fill = paint ?? source
+    let key = "exact.press.backgroundColor"
+    if let end = (fill.animation(forKey: key) as? CABasicAnimation)?.toValue,
+      !CFEqual(end as CFTypeRef, fill.backgroundColor ?? UIColor.clear.cgColor)
+    {
+      fill.removeAnimation(forKey: key)
+    }
   }
 
   // The box presenter may already have written the new model transform. The

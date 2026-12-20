@@ -43,6 +43,10 @@ pub(super) fn checks() -> String {
       "the new sibling missed the release curve for \(key)")
   }}
   let newShadow = gesture.hostSession.shadow
+  // The outer shadow shares the control's layer clock in BoxShadowHost.
+  suppressLayerActions(newShadow)
+  newShadow.bounds = control.bounds
+  session.layer.insertSublayer(newShadow, below: paintLayer)
   session.pressShadows[btnId] = newShadow
   session.syncMotionApply([btnId])
   checkRelease(newShadow, "exact.press.transform")
@@ -58,6 +62,67 @@ pub(super) fn checks() -> String {
   checkRelease(border, "exact.press.opacity")
   border.removeFromSuperlayer()
   session.layers[btnId] = paintLayer
+
+  // A quick tap in a scroll view can arrive in a single transaction.
+  let pressScaleKey = "exact.press.transform"
+  let pressFillKey = "exact.press.backgroundColor"
+  let pressOpacityKey = "exact.press.opacity"
+  let oldFill = paintLayer.backgroundColor
+  let activations = session.activateCount
+  for event: UIControl.Event in [.touchCancel, .touchDragExit, .touchUpOutside] {{
+    triggerEvent(control, .touchDown)
+    triggerEvent(control, event)
+    check(control.layer.animation(forKey: pressScaleKey)?.fillMode != .backwards,
+      "cancelled press landed as a tap")
+  }}
+  CATransaction.flush()
+  triggerEvent(control, .touchDown)
+  let pressedFill = paintLayer.backgroundColor
+  let tapUp = CACurrentMediaTime()
+  triggerEvent(control, .touchUpInside)
+  check(session.activateCount == activations + 1 && abs(control.layer.transform.m12 - 2) < 0.001,
+    "tap should dispatch once and restore the model immediately")
+  let tap = control.layer.animation(forKey: pressScaleKey) as! CABasicAnimation
+  check(tap.fillMode == .backwards &&
+    tap.beginTime >= control.layer.convertTime(tapUp, from: nil) + 1.0 / 60 - 0.0001 &&
+    abs(tap.duration - 0.12) < 0.0001, "quick tap lost its pressed frame")
+  check(abs((tap.fromValue as! NSValue).caTransform3DValue.m12 - 1.9) < 0.001 &&
+    abs((tap.toValue as! NSValue).caTransform3DValue.m12 - 2) < 0.001,
+    "release must start pressed on the rotated control")
+  var point = [Float](repeating: 0, count: 2)
+  for (i, x) in [(1, Float(0.16)), (2, Float(0.3))] {{
+    tap.timingFunction?.getControlPoint(at: i, values: &point)
+    check(abs(point[0] - x) < 0.0001 && point[1] == 1, "wrong press easing")
+  }}
+  checkRelease(newShadow, pressScaleKey)
+  checkRelease(paintLayer, pressScaleKey)
+  checkRelease(paintLayer, pressOpacityKey)
+  let fade = control.layer.animation(forKey: pressOpacityKey) as! CABasicAnimation
+  let fill = paintLayer.animation(forKey: pressFillKey) as! CABasicAnimation
+  check(fade.beginTime == tap.beginTime && fill.beginTime == tap.beginTime &&
+    abs((fade.fromValue as! NSNumber).floatValue - 0.4) < 0.001 &&
+    (fill.fromValue as! CGColor) == pressedFill, "quick tap split its paint channels")
+  paintLayer.backgroundColor = pressedFill
+  session.syncMotionApply([btnId])
+  check(paintLayer.animation(forKey: pressFillKey) == nil, "release hid the new selection")
+  checkPressCurve(true)
+  paintLayer.backgroundColor = oldFill
+  control.isEnabled = false
+  session.syncMotionApply([btnId])
+  triggerEvent(control, .touchDown)
+  checkPressCurve(false)
+  check(abs(control.alpha - 0.8) < 0.001, "disabled press changed opacity")
+  control.isEnabled = true
+  motion.reduceMotionOverride = true
+  session.syncMotionApply([btnId])
+  triggerEvent(control, .touchDown)
+  checkPressCurve(false)
+  check(abs(control.alpha - 0.4) < 0.001, "reduced press did not land instantly")
+  triggerEvent(control, .touchUpInside)
+  checkPressCurve(false)
+  check(control.layer.animation(forKey: pressOpacityKey) == nil &&
+    paintLayer.animation(forKey: pressFillKey) == nil, "reduced tap animated")
+  motion.reduceMotionOverride = false
 
   // The box presenter writes all three model layers before motion sees the delta.
   let nextBox = ExactSceneTransform(
@@ -159,7 +224,11 @@ pub(super) fn checks() -> String {
   sampleHeld(90, 2, 0.55)
   triggerEvent(control, .touchDown)
   sampleHeld(-90, -1.9, 0.275)
-  triggerEvent(control, .touchUpOutside)
+  triggerEvent(control, .touchUpInside)
+  let heldTap = control.layer.animation(forKey: pressScaleKey) as! CABasicAnimation
+  check(abs((heldTap.fromValue as! NSValue).caTransform3DValue.m12 + 1.9) < 0.001 &&
+    abs((heldTap.toValue as! NSValue).caTransform3DValue.m12 + 2) < 0.001,
+    "tap lost the committed keyframe or the live gesture")
   sampleHeld(90, 2, 0.55)
   gesture.values[2] = 1.25
   session.syncMotionApply([btnId])
@@ -219,6 +288,7 @@ pub(super) fn checks() -> String {
   snap.gestures.removeValue(forKey: btnId)
   session.gesture = nil
   session.pressShadows.removeValue(forKey: btnId)
+  newShadow.removeFromSuperlayer()
   motion.reduceMotionOverride = nil
   snap.keyframeAnims.removeValue(forKey: btnId)
   snap.keyframeWires.removeValue(forKey: btnId)

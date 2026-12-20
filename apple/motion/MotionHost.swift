@@ -5,8 +5,6 @@ import UIKit
   static let token = MotionHostAssocKey()
 }
 
-private let pressDuration: CFTimeInterval = 0.12
-
 @inline(__always)
 private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
 
@@ -24,7 +22,8 @@ final class MotionHost: NSObject {
   private struct PressState {
     var row: ExactScenePressFeedback
     weak var control: UIControl?
-    var isPressed: Bool = false
+    var pressedAt: CFTimeInterval?
+    var isPressed: Bool { pressedAt != nil }
   }
 
   private struct AnimState {
@@ -559,7 +558,7 @@ final class MotionHost: NSObject {
     }
     let control = session.views[id] as? UIControl
     let previousRow = pressStates[id]?.row
-    var state = pressStates[id] ?? PressState(row: row, control: nil, isPressed: false)
+    var state = pressStates[id] ?? PressState(row: row)
     state.row = row
     if state.control !== control {
       state.control?.removeTarget(self, action: nil, for: .allEvents)
@@ -568,17 +567,19 @@ final class MotionHost: NSObject {
         control.addTarget(
           self, action: #selector(handlePressDown(_:)), for: [.touchDown, .touchDragEnter]
         )
+        control.addTarget(self, action: #selector(handlePressTap(_:)), for: .touchUpInside)
         control.addTarget(
           self, action: #selector(handlePressUp(_:)),
-          for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
+          for: [.touchUpOutside, .touchCancel, .touchDragExit]
         )
       }
-      state.isPressed = false
+      state.pressedAt = nil
     }
     guard let control, control.isEnabled, control.isUserInteractionEnabled else {
       let wasPressed = state.isPressed
-      state.isPressed = false
+      state.pressedAt = nil
       pressStates[id] = state
+      clearPressAnimations(id, on: session)
       if wasPressed {
         applyPressVisual(id, row: previousRow ?? row, pressed: false, animated: false, on: session)
       }
@@ -597,6 +598,8 @@ final class MotionHost: NSObject {
         }
       }
       applyPressVisual(id, row: row, pressed: true, animated: false, on: session)
+    } else if isReduceMotionEnabled {
+      clearPressAnimations(id, on: session)
     } else {
       inheritPressRelease(
         from: control.layer, to: paintLayerFor(id, on: session),
@@ -610,19 +613,26 @@ final class MotionHost: NSObject {
     let id = UInt32(bitPattern: Int32(truncatingIfNeeded: control.tag))
     guard var state = pressStates[id], state.control === control else { return }
     if state.isPressed { return }
-    state.isPressed = true
+    state.pressedAt = CACurrentMediaTime()
     pressStates[id] = state
     applyPressVisual(id, row: state.row, pressed: true, animated: true, on: session)
   }
 
-  @objc private func handlePressUp(_ control: UIControl) {
+  @objc private func handlePressTap(_ control: UIControl) { finishPress(control, tap: true) }
+  @objc private func handlePressUp(_ control: UIControl) { finishPress(control, tap: false) }
+
+  private func finishPress(_ control: UIControl, tap: Bool) {
     guard let session else { return }
     let id = UInt32(bitPattern: Int32(truncatingIfNeeded: control.tag))
-    guard var state = pressStates[id], state.control === control else { return }
-    if !state.isPressed { return }
-    state.isPressed = false
+    guard var state = pressStates[id], state.control === control, let start = state.pressedAt else {
+      return
+    }
+    state.pressedAt = nil
     pressStates[id] = state
-    applyPressVisual(id, row: state.row, pressed: false, animated: true, on: session)
+    applyPressVisual(
+      id, row: state.row, pressed: false,
+      animated: control.isEnabled && control.isUserInteractionEnabled,
+      tapStart: tap ? start : nil, on: session)
   }
 
   private func flushElapsedEnterSpecs(
@@ -652,13 +662,13 @@ final class MotionHost: NSObject {
     row: ExactScenePressFeedback,
     pressed: Bool,
     animated: Bool,
+    tapStart: CFTimeInterval? = nil,
     on session: SessionView
   ) {
     guard let view = session.views[id] else { return }
     flushElapsedEnterSpecs(for: id, on: session, reapplyPress: false)
     let paintLayer = paintLayerFor(id, on: session)
-    let dur: CFTimeInterval = (animated && !isReduceMotionEnabled) ? pressDuration : 0
-    let timing = CAMediaTimingFunction(name: .easeOut)
+    let edge = PressAnimation(animated: animated && !isReduceMotionEnabled, tapStart: tapStart)
     let committed = animStates[id]?.committedPose
     let gesture =
       row.flags & MotionPressFlag.hasOpacity != 0 && committed?.opacity == nil
@@ -673,19 +683,13 @@ final class MotionHost: NSObject {
         ?? gesture?.alpha ?? restingAlpha(for: id, on: session)
       let targetAlpha = pressedAlpha(restAlpha, pressed ? row : nil)
       let targetFloat = Float(targetAlpha)
-      let oldViewOp = view.layer.presentation()?.opacity ?? view.layer.opacity
+      let oldViewOp = edge.source(view.layer).opacity
       view.alpha = targetAlpha
-      animatePressProp(
-        on: view.layer, keyPath: "opacity", key: "exact.press.opacity",
-        from: oldViewOp, to: targetFloat, duration: dur, timing: timing
-      )
+      edge.add(view.layer, "opacity", from: oldViewOp, to: targetFloat)
       if let paintLayer {
-        let oldPaintOp = paintLayer.presentation()?.opacity ?? paintLayer.opacity
+        let oldPaintOp = edge.source(paintLayer).opacity
         paintLayer.opacity = targetFloat
-        animatePressProp(
-          on: paintLayer, keyPath: "opacity", key: "exact.press.opacity",
-          from: oldPaintOp, to: targetFloat, duration: dur, timing: timing
-        )
+        edge.add(paintLayer, "opacity", from: oldPaintOp, to: targetFloat)
       }
     }
 
@@ -694,16 +698,14 @@ final class MotionHost: NSObject {
       let restTransform = gesture?.transform ?? restingTransform(for: id, size: size, on: session)
       let target = makeTransform(
         for: committed ?? MotionPose(), restTransform: restTransform, press: pressed ? row : nil)
-      let start = view.layer.presentation()?.transform ?? view.layer.transform
+      let start = edge.source(view.layer).transform
       view.layer.transform = target
       paintLayer?.transform = target
       syncBoxShadowTransformHook(session, id, target)
       func animate(_ layer: CALayer) {
-        animatePressProp(
-          on: layer, keyPath: "transform", key: "exact.press.transform",
-          from: NSValue(caTransform3D: start), to: NSValue(caTransform3D: target),
-          duration: dur, timing: timing
-        )
+        edge.add(
+          layer, "transform", from: NSValue(caTransform3D: start),
+          to: NSValue(caTransform3D: target))
       }
       animate(view.layer)
       if let paintLayer { animate(paintLayer) }
@@ -712,7 +714,7 @@ final class MotionHost: NSObject {
 
     if row.flags & MotionPressFlag.hasBg != 0 {
       let bgLayer = paintLayer ?? view.layer
-      let oldBg = bgLayer.presentation()?.backgroundColor ?? bgLayer.backgroundColor
+      let oldBg = edge.source(bgLayer).backgroundColor ?? bgLayer.backgroundColor
       let targetBg: CGColor?
       if pressed {
         targetBg = resolvePackedColor(row.bg_light, row.bg_dark, for: view, on: session).cgColor
@@ -722,32 +724,25 @@ final class MotionHost: NSObject {
         targetBg = restingBackgroundColor(for: id, view: view, on: session)
       }
       bgLayer.backgroundColor = targetBg
-      if dur > 0, let fromColor = oldBg ?? UIColor.clear.cgColor as CGColor?,
-        let toColor = targetBg ?? UIColor.clear.cgColor as CGColor?
-      {
-        animatePressProp(
-          on: bgLayer, keyPath: "backgroundColor", key: "exact.press.backgroundColor",
-          from: fromColor, to: toColor, duration: dur, timing: timing
-        )
-      } else {
-        bgLayer.removeAnimation(forKey: "exact.press.backgroundColor")
-      }
+      edge.add(
+        bgLayer, "backgroundColor", from: oldBg ?? UIColor.clear.cgColor,
+        to: targetBg ?? UIColor.clear.cgColor)
     }
 
     CATransaction.commit()
+  }
+
+  private func clearPressAnimations(_ id: UInt32, on session: SessionView) {
+    clearShadowPress(id, on: session)
+    if let view = session.views[id] { removePressAnimations(from: view.layer) }
+    if let paint = paintLayerFor(id, on: session) { removePressAnimations(from: paint) }
   }
 
   private func retirePress(_ id: UInt32, departing: Bool, on session: SessionView) {
     guard let old = pressStates.removeValue(forKey: id) else { return }
     old.control?.removeTarget(self, action: nil, for: .allEvents)
     if departing { return }
-    clearShadowPress(id, on: session)
-    if let view = session.views[id] {
-      removePressAnimations(from: view.layer)
-    }
-    if let paintLayer = paintLayerFor(id, on: session) {
-      removePressAnimations(from: paintLayer)
-    }
+    clearPressAnimations(id, on: session)
     if old.isPressed {
       applyPressVisual(id, row: old.row, pressed: false, animated: false, on: session)
     }
