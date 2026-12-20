@@ -183,6 +183,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .enumerate()
             .filter(|(_, slot)| slot.armed && slot.next_ms.is_finite())
             .map(|(i, slot)| (i, slot.next_ms))
+            .chain((state.instance_timers.iter()).filter_map(|((i, _), t)| {
+                (t.slot.armed && t.slot.next_ms.is_finite()).then_some((*i, t.slot.next_ms))
+            }))
             .collect()
     }
 
@@ -962,6 +965,18 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     out.push(u8::from(t.armed));
                     if t.armed {
                         out.extend_from_slice(&t.next_ms.to_bits().to_le_bytes());
+                    }
+                }
+                if !state.instance_timers.is_empty() {
+                    out.extend_from_slice(&(state.instance_timers.len() as u64).to_le_bytes());
+                    for ((i, address), t) in &state.instance_timers {
+                        out.extend_from_slice(&(*i as u64).to_le_bytes());
+                        out.extend_from_slice(&(address.len() as u64).to_le_bytes());
+                        out.extend_from_slice(address.as_bytes());
+                        out.push(u8::from(t.slot.armed));
+                        if t.slot.armed {
+                            out.extend_from_slice(&t.slot.next_ms.to_bits().to_le_bytes());
+                        }
                     }
                 }
             }

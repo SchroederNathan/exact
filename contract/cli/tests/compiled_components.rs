@@ -744,7 +744,7 @@ component Pair
 }
 
 #[test]
-fn child_requests_and_tasks_expand_inline() {
+fn child_requests_expand_inline() {
     let cases = [
         (
             "resource",
@@ -754,13 +754,9 @@ fn child_requests_and_tasks_expand_inline() {
             "mutation",
             "component App\n  view\n    column\n      Child()\n      Child()\ncomponent Child\n  mutation m as shape string\n  view\n    text \"x\"\n",
         ),
-        (
-            "task",
-            "component App\n  view\n    column\n      Child()\n      Child()\ncomponent Child\n  state n = 0\n  action tick\n    n = n + 1\n  task t mount\n    every(1000, tick)\n  view\n    text \"x\"\n",
-        ),
     ];
-    // A child's own requests and tasks lift a row per use, so it expands
-    // inline (LLP 1172.013 E9).
+    // A child's own requests lift a row per use, so it expands inline
+    // (LLP 1172.013 E9). Its tasks run per instance (`component_def_timers`).
     for (kind, src) in cases {
         let plan = contract::compile(src).unwrap_or_else(|e| panic!("{kind}: {e}"));
         assert!(plan.component_defs.is_empty(), "{kind} expands inline");

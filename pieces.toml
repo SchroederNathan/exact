@@ -3283,7 +3283,7 @@ grow = [
 [[piece]]
 path = "engine/core"
 check = "cargo test -p exact-core"
-seeded = "cargo test -p exact-core --test slot_identity seeded_refused_turn"
+seeded = "cargo test -p exact-core --test all slot_identity::seeded_refused_turn"
 interface = "engine/api"
 ceiling = 28000
 grow = [

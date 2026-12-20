@@ -1153,6 +1153,10 @@ impl Running {
                 .get(name)?
                 .styled(app.as_deref(), record, None, None, None);
         }
+        host_said(self.drive(name, record)?)
+    }
+
+    pub(crate) fn drive(&mut self, name: &str, record: Record) -> Result<Answer, Refused> {
         let held = self.get(name)?;
         let mut read = None;
         let answer = match record {
@@ -1183,7 +1187,7 @@ impl Running {
             Ok(answer)
         });
         self.sent += 1;
-        host_said(answer.map_err(malformed)?)
+        answer.map_err(|message| Refused::new(Code::Malformed, message))
     }
 
     /// Relaunch the named host and replay its journal to checkpoint `id`; refused when the
@@ -1379,6 +1383,12 @@ impl Running {
 
     /// Close the named host, if it runs, and forget it: its name and its answer, as JSON.
     fn end(&mut self, name: &str) -> Option<(String, serde_json::Value)> {
+        let answer = self.end_host(name)?;
+        let answer = serde_json::to_value(answer).unwrap_or_else(|e| e.to_string().into());
+        Some((name.into(), answer))
+    }
+
+    pub(crate) fn end_host(&mut self, name: &str) -> Option<Answer> {
         let mut held = self.held.remove(name)?;
         held.detach_wake();
         let mut answer = held.host.send(Record::Close);
@@ -1392,8 +1402,7 @@ impl Running {
             let d = Diagnostic::new(ids::CLI_INTERNAL, message).fix(fix);
             answer.result = Err(Box::new(d.host_fact(name, "its close left its directory")));
         }
-        let answer = serde_json::to_value(answer).unwrap_or_else(|e| e.to_string().into());
-        Some((name.into(), answer))
+        Some(answer)
     }
 
     /// Close every host the session holds, in name order: each one's answer.

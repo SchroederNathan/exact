@@ -127,6 +127,8 @@ struct State {
     #[cfg(any(exact_host_appkit, exact_key_routes))]
     stopped_key: bool,
     timers: Vec<timers::TimerSlot>,
+    /// Each mounted framed instance's own timers (`component_def_timers`).
+    instance_timers: timers::Instances,
     split_geometry: Option<exact_core_eval::routes::ViewportGeometry>,
     split_saved_styles: splits::PaneStyleState,
     live_times: Option<Box<crate::live_time::LiveTimes>>,
@@ -627,8 +629,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 }
             }
             crate::Due::Timer(index) => {
-                if let Some(slot) = state.timers.get_mut(index) {
-                    timers::reschedule_live(&self.plan.timers[index], slot, nominal, done, cutoff);
+                let row = &self.plan.timers[index];
+                if index >= state.timers.len() {
+                    // Every instance of the row that fired live at `nominal` takes this sample.
+                    for (_, t) in (state.instance_timers.iter_mut())
+                        .filter(|((i, _), t)| *i == index && t.fired == Some(nominal))
+                    {
+                        t.fired = None;
+                        timers::reschedule_live(row, &mut t.slot, nominal, done, cutoff);
+                    }
+                } else if let Some(slot) = state.timers.get_mut(index) {
+                    timers::reschedule_live(row, slot, nominal, done, cutoff);
                 }
             }
             _ => {}
@@ -849,6 +860,7 @@ impl MountedRegion {
 struct PreparedEffects {
     commands: Vec<(String, Vec<Value>)>,
     timer_updates: Vec<timers::TimerUpdate>,
+    instance_timers: Option<timers::Instances>,
     live_times: Option<Box<crate::live_time::LiveTimes>>,
 }
 struct Prepared {
@@ -885,9 +897,14 @@ fn install<const DATA: bool, const SELECT: u32>(
     }
     sites.names = prepared.names;
     journal.extend(prepared.lines);
-    let (commands, timer_updates, live_times) = match prepared.effects {
-        Some(effects) => (effects.commands, effects.timer_updates, effects.live_times),
-        None => (Vec::new(), Vec::new(), None),
+    let (commands, timer_updates, instance_timers, live_times) = match prepared.effects {
+        Some(effects) => (
+            effects.commands,
+            effects.timer_updates,
+            effects.instance_timers,
+            effects.live_times,
+        ),
+        None => (Vec::new(), Vec::new(), None, None),
     };
     #[cfg(any(exact_host_appkit, exact_key_routes))]
     {
@@ -916,6 +933,9 @@ fn install<const DATA: bool, const SELECT: u32>(
     prepared.candidate.install(&mut state.graph);
     if const { SELECT & crate::TIMERS != 0 } && !timer_updates.is_empty() {
         timers::apply(&mut state.timers, timer_updates);
+    }
+    if let Some(instance_timers) = instance_timers {
+        state.instance_timers = instance_timers;
     }
     if let (true, Some(work)) = (DATA, prepared.work) {
         state
@@ -954,6 +974,58 @@ fn install<const DATA: bool, const SELECT: u32>(
     if let Some(live_times) = live_times {
         state.live_times = Some(live_times);
     }
+}
+
+/// The instances of the mounted region and of each of its windows, as `change` leaves
+/// them, or as they stand.
+fn instance_lives<'a, const SELECT: u32>(
+    state: &'a State,
+    change: Option<&'a RegionChange>,
+) -> Vec<&'a Instances<Value>> {
+    let Some(region) = state.region.as_ref() else {
+        return Vec::new();
+    };
+    let (outer, windows) = match change {
+        Some(RegionChange::WithWindows(change)) if const { SELECT & crate::WINDOWS != 0 } => {
+            let (outer, windows) = change
+                .downcast_ref::<(Option<RegionChange>, list::forest::Changes)>()
+                .expect("window changes");
+            (outer.as_ref(), Some(windows))
+        }
+        other => (other, None),
+    };
+    let mut live = vec![match outer {
+        Some(RegionChange::Whole { live, .. }) => live,
+        Some(RegionChange::Rows(patch)) => (region.rows.as_ref())
+            .and_then(|(kept, _)| (kept.fns.staged)(patch.as_ref()))
+            .unwrap_or(&region.live),
+        _ => &region.live,
+    }];
+    if const { SELECT & crate::WINDOWS != 0 } {
+        if let Some(lists) = region.windows() {
+            live.extend(lists.lives(windows));
+        }
+    }
+    live
+}
+
+/// Arm each mounted framed instance's timers at boot, as [`timers::init`] arms the root's.
+fn boot_instance_timers<const DATA: bool, const SELECT: u32>(
+    plan: &Plan,
+    state: &mut State,
+    questions: &BTreeMap<usize, exact_core_data::Question>,
+) -> Result<(), ActionError> {
+    if const { SELECT & crate::TIMERS == 0 } || plan.component_def_timers.is_empty() {
+        return Ok(());
+    }
+    let lives = instance_lives::<SELECT>(state, None);
+    let changes = BTreeMap::new();
+    let none = LocalWrites::new();
+    let now = state.now_ms;
+    let armed =
+        timers::reconcile::<DATA>(plan, state, &lives, &changes, &none, Some(questions), now)?;
+    state.instance_timers = armed;
+    Ok(())
 }
 
 struct Image<'a, const DATA: bool, const SELECT: u32 = 0> {

@@ -177,6 +177,8 @@ pub enum Refusal {
     NoApp(String),
     /// An operation reached by the walk needs a provider outside its world.
     Unanswered(String),
+    /// Neither hostless model admits the plan.
+    Unsupported(String),
     /// The walk or the receipt failed.
     Failed(String),
 }
@@ -337,6 +339,7 @@ fn walked(
     }
     .map_err(|error| match world.unanswered {
         Some(source) => Refusal::Unanswered(source),
+        None if compiled.verification_refused() => Refusal::Unsupported(error),
         None => Refusal::Failed(error),
     })?;
     let sessions =

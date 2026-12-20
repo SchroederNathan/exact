@@ -429,6 +429,15 @@ pub(crate) fn extra_framed_reads<'a>(c: &'a Component, names: &mut BTreeSet<&'a 
     for a in &c.actions {
         collect_stmt_idents(&a.body, names);
     }
+    // A task's gate, key and delay run in the instance's frame (`component_def_timers`).
+    for t in &c.tasks {
+        for e in [t.gate.as_ref(), t.key.as_ref(), Some(&t.timer.0)]
+            .into_iter()
+            .flatten()
+        {
+            collect_expr_idents(e, names);
+        }
+    }
     // Handler attributes on elements (e.g. `press=open(card.handle)`) and `Node::Use` args.
     // Use `attribute_values` so style-name references like `class=unused` are never misread
     // as value-prop reads (`a_class_name_is_not_a_read_of_the_same_named_prop`).

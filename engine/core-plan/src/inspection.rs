@@ -814,7 +814,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         plan: p,
         components: index.as_ref(),
     };
-    let opt_outs = StyleOptOuts::new(mounts, if uikit { UIKit } else { host });
+    let mut opt_outs = StyleOptOuts::new(mounts, if uikit { UIKit } else { host });
+    opt_outs.preview = preview;
     let filters = host == UIKit && has_style(StyleId::Filter);
     let has_semantic_tag = words && has_prop(PropId::SemanticTag);
     let has_refreshing = has_prop(PropId::Refreshing);

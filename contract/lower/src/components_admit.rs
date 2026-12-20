@@ -728,7 +728,6 @@ pub(crate) fn prepare_with_expanded_tier(
             .iter()
             .all(contract_syntax::inline::reads_device)
             && c.mutations.is_empty()
-            && c.tasks.is_empty()
             && c.sequences.is_empty()
             && c.tools.is_empty()
             && c.provides.is_empty()
@@ -742,6 +741,12 @@ pub(crate) fn prepare_with_expanded_tier(
             Err("has-state-action-or-host-decls")
         } else if !shareable {
             Err("has-host-or-ambient-decls")
+        } else if c.tasks.iter().any(|t| {
+            c.states.is_empty()
+                || t.kind == contract_syntax::TaskKind::Change
+                || !t.options.is_empty()
+        }) {
+            Err("task-needs-inline-owner")
         } else if stateless && typed && display_only(c, classes) {
             Ok((false, BTreeSet::new()))
         } else if allow_frames {
