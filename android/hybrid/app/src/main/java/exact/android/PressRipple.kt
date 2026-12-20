@@ -39,17 +39,22 @@ internal class PressRipple(
     val isActive: Boolean
         get() = waiting || wave != null
 
-    fun live(): Boolean {
+    fun live(): Boolean = valid(releasedRipple = false)
+
+    // Opening a drawer can make the moving page inert while the tap wave fades.
+    private fun canPaint() = valid(wave?.released == true && (!CANVAS_PRESS || !feedbackActive))
+
+    private fun valid(releasedRipple: Boolean): Boolean {
         val node = scene.nodes[nodeId] ?: return false
         if (CANVAS_PRESS && !ownsMount(node)) return false
         return view.isAnnouncementSurfaceActive() && session == scene.generation && root == view.renderRootOverride && mount == node.mountedAt &&
             node.isPressable && !node.isDisabled && !node.isPointerNone &&
-            isCanvasTargetLive(scene, nodeId, generation, root)
+            isCanvasTargetLive(scene, nodeId, generation, root, releasedRipple = releasedRipple)
     }
 
     fun reconcile() {
         if (!isActive) return
-        if (!live()) return view.cancelActivePress()
+        if (!canPaint()) return view.cancelActivePress()
         trackBranch()
         if (CANVAS_PRESS) syncFeedback(view, scene, scene.nodes.getValue(nodeId), wave?.released == false)
     }
@@ -87,7 +92,7 @@ internal class PressRipple(
 
     fun beginFrame() {
         painted = false
-        if (isActive && !live()) view.cancelActivePress()
+        if (isActive && !canPaint()) view.cancelActivePress()
     }
 
     // A culled or fully transparent branch must still finish its release.

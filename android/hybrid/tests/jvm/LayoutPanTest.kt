@@ -17,6 +17,69 @@ private fun touchStream(canvas: ExactCanvasView): (Int, Int) -> Unit {
     }
 }
 
+internal enum class RippleEnd {
+    HELD, FINISHED, MOUNT, GENERATION, SESSION, ROOT, EPOCH, COVERED, TRANSPARENT, DISABLED, POINTER_NONE
+}
+
+internal fun testReleasedRipple(
+    canvas: ExactCanvasView, scene: SceneState, end: RippleEnd, clock: java.util.function.LongConsumer,
+) {
+    val touch = touchStream(canvas)
+    val page = scene.nodes.getValue(1)
+    val button = scene.nodes.getValue(3)
+    button.kind = KIND_PRESSABLE
+    button.flags = FLAG_PRESSABLE
+    val ripple = canvas.ripple
+    fun accessible() = CanvasAccessibility.hitVirtualAt(scene, 80f, 300f, 400f, 700f) == button.id
+    fun movePage(inert: Boolean) {
+        page.inert = inert
+        page.textFlags = if (inert) 32 else 0
+        button.inert = inert
+        canvas.onSceneUpdated()
+    }
+    check(accessible())
+    touch(MotionEvent.ACTION_DOWN, 300)
+    check(ripple.live() && ripple.isActive)
+    if (end != RippleEnd.HELD) touch(MotionEvent.ACTION_UP, 300)
+    movePage(true)
+    check(!ripple.live() && !accessible())
+    check(hitTestScene(scene, 0, { null }, 80f, 300f).pressableId == 0)
+    if (end == RippleEnd.HELD) {
+        check(!ripple.isActive)
+        movePage(false)
+        touch(MotionEvent.ACTION_UP, 300)
+        return
+    }
+
+    val start = android.os.SystemClock.uptimeMillis()
+    fun frame() {
+        ripple.beginFrame()
+        ripple.endFrame()
+    }
+    try {
+        clock.accept(start + 150L)
+        frame()
+        check(ripple.isActive && ripple.bypassCache(page.id)) { "a released wave vanished on inertness" }
+        when (end) {
+            RippleEnd.HELD -> error("held press already ended")
+            RippleEnd.FINISHED -> clock.accept(start + 825L)
+            RippleEnd.MOUNT -> button.mountedAt++
+            RippleEnd.GENERATION -> button.generation++
+            RippleEnd.SESSION -> scene.generation++
+            RippleEnd.ROOT -> canvas.renderRootOverride = page.id
+            RippleEnd.EPOCH -> button.retirePress()
+            RippleEnd.COVERED -> page.flags = FLAG_COVERED
+            RippleEnd.TRANSPARENT -> page.opacity = 0f
+            RippleEnd.DISABLED -> button.flags = FLAG_PRESSABLE or FLAG_DISABLED
+            RippleEnd.POINTER_NONE -> button.textFlags = 32
+        }
+        frame()
+        check(!ripple.isActive && !ripple.bypassCache(page.id)) { "wave survived $end" }
+    } finally {
+        clock.accept(start)
+    }
+}
+
 internal fun testScrollReportRetirement(
     canvas: ExactCanvasView, list: SceneNode, reports: List<Float>, lifted: Boolean,
 ) {

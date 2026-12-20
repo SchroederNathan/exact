@@ -1391,6 +1391,12 @@ final class CanvasHandoffTest {
             new CanvasHandoffTest().hiddenBeforeSlop(change, false);
             if (change != BeforeSlop.VISIBLE) new CanvasHandoffTest().hiddenBeforeSlop(change, true);
         }
+        for (var end : RippleEnd.values()) {
+            var trial = new CanvasHandoffTest();
+            trial.registerSheet(false);
+            LayoutPanTestKt.testReleasedRipple(trial.canvas, trial.scene, end, android.os.SystemClock::setUptimeMillisForTest);
+            trial.expect(trial.presses == (end == RippleEnd.HELD ? 0 : 1), "press count after " + end);
+        }
         var pending = new CanvasHandoffTest();
         pending.registerSheet(false);
         LayoutPanTestKt.testScrollFlagBeforeSlop(pending.canvas, pending.scene);
