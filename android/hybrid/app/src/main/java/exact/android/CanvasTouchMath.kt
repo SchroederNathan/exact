@@ -570,6 +570,6 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
         deferred = null
         if (node != null && owner.matches(node) &&
             scene.canReplayScroll(node, renderRootOverride, held || owner.throughFade)
-        ) offer(node, force = settled)
+        ) offer(node, force = settled || owner.throughFade)
     }
 }
