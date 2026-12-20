@@ -17,7 +17,7 @@ fn coincident_absolute_lines_span_one_track_before_clipping_to_the_grid() {
         ([Line(-4), Line(-4)], 0, 13),
         ([Line(3), Line(1)], 13, 100),
     ];
-    check_absolute_columns(grid, cases);
+    check_absolute_columns(grid, &[], cases);
 }
 
 #[test]
@@ -47,30 +47,80 @@ fn the_only_line_of_an_empty_grid_aligns_inside_its_padding() {
                 ([Auto, Auto], 0, 122),
             ]
         };
-        check_absolute_columns(grid.clone(), cases(122 - line));
+        check_absolute_columns(grid.clone(), &[], cases(122 - line));
         grid.grid_container.auto_repeat[0] = Some(GridAutoRepeat {
             at: 0,
             tracks: vec![length(20.)],
             fit: true,
         });
-        check_absolute_columns(grid, cases(0));
+        check_absolute_columns(grid, &[], cases(0));
     }
 }
 
-fn check_absolute_columns<const N: usize>(grid: BoxStyle, cases: [([GridLine; 2], i32, i32); N]) {
+#[test]
+fn absolute_lines_on_either_side_of_a_collapsed_track_share_one_gutter() {
+    use GridLine::{Auto, Line};
+    let mut grid = source(vec![], vec![length(40.)]);
+    grid.position = Position::Relative;
+    grid.size[0] = LengthValue::Px(134.);
+    grid.padding[3] = LengthValue::Px(13.);
+    grid.padding[1] = LengthValue::Px(7.);
+    grid.gap[0] = LengthValue::Px(6.);
+    grid.grid_container.auto_repeat[0] = Some(GridAutoRepeat {
+        at: 0,
+        tracks: vec![length(20.)],
+        fit: true,
+    });
+    check_absolute_columns(
+        grid.clone(),
+        &[1, 3],
+        [
+            ([Line(2), Line(2)], 39, 0),
+            ([Line(2), Line(4)], 39, 20),
+            ([Auto, Line(3)], 0, 33),
+            ([Line(5), Auto], 65, 89),
+            ([Line(6), Auto], 59, 95),
+        ],
+    );
+    grid.justify_content = JustifyContent::SpaceAround;
+    check_absolute_columns(
+        grid,
+        &[2, 4],
+        [
+            ([Line(1), Line(1)], 35, 0),
+            ([Line(3), Line(3)], 105, 0),
+            ([Auto, Line(4)], 0, 55),
+            ([Line(3), Line(5)], 105, 20),
+            ([Line(5), Auto], 175, 0),
+            ([Line(6), Auto], 125, 29),
+        ],
+    );
+}
+
+fn check_absolute_columns<const N: usize>(
+    grid: BoxStyle,
+    occupied: &[i32],
+    cases: [([GridLine; 2], i32, i32); N],
+) {
     for budget in [1, u32::MAX] {
-        let (mut tree, root, children) = fixture(grid.clone(), cases.len());
-        for (node, (lines, _, _)) in children.into_iter().zip(cases) {
+        let (mut tree, root, children) = fixture(grid.clone(), occupied.len());
+        for (node, &column) in children.into_iter().zip(occupied) {
+            let mut item = BoxStyle::default();
+            item.grid_item.placement[0] = [GridLine::Line(column), GridLine::Auto];
+            tree.set_style(node, item);
+        }
+        for (lines, _, _) in cases {
             let mut child = absolute_leaf();
             child.inset[3] = LengthValue::Px(0.);
             child.size[0] = LengthValue::Percent(1.);
             child.grid_item.placement[0] = lines;
-            tree.set_style(node, child);
+            tree.insert(Some(root), child);
         }
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let (id, _, _) = run(&mut job, root, budget);
         let actual = geometry(&job, id)
             .into_iter()
+            .skip(occupied.len())
             .map(|(offset, size)| (offset.x, size.width))
             .collect::<Vec<_>>();
         assert_eq!(actual, cases.map(|(_, x, w)| (px(x), px(w))));

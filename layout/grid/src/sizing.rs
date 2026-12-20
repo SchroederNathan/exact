@@ -255,7 +255,7 @@ pub(crate) struct TrackFit {
     pub ratio_minimum: bool,
     pub intrinsic_bounds: [bool; 2],
     active_count: usize,
-    active_index: usize,
+    leading_collapsed: usize,
     pub inner: LayoutUnit,
 }
 
@@ -448,22 +448,17 @@ impl AxisSizing {
     pub fn positioned_edge(&self, line: i64, start: bool) -> Option<LayoutUnit> {
         let index = usize::try_from(line - self.first).ok()?;
         // An empty axis still has one aligned line (CSS Grid 2 §7.1).
-        if self.tracks.is_empty() {
-            return (index == 0).then(|| unit(self.fit.alignment_offset()));
+        if index == 0 {
+            return Some(unit(self.fit.alignment().0));
         }
-        let end = |track: &Track| track.start + i64::from(track.base.raw());
-        let offset = if start {
-            self.tracks
-                .get(index)
-                .map(|track| track.start)
-                .or_else(|| self.tracks.last().map(end))
-        } else {
-            match index.checked_sub(1) {
-                Some(track) => self.tracks.get(track).map(end),
-                None => self.tracks.first().map(|track| track.start),
-            }
-        };
-        offset.map(unit)
+        let previous = self.tracks.get(index - 1)?;
+        let mut edge = previous.start + i64::from(previous.base.raw());
+        // Across collapsed tracks, end lines stay at the previous track.
+        // Interior start lines include one gutter, even after the last item.
+        if start && index < self.tracks.len() && index > self.fit.leading_collapsed {
+            edge += self.fit.alignment().1;
+        }
+        Some(unit(edge))
     }
 
     pub fn step(
@@ -786,6 +781,7 @@ impl TrackFit {
                 t.base = t.limit();
             }
             self.active_count += usize::from(!t.collapsed);
+            self.leading_collapsed += usize::from(self.active_count == 0);
             self.base_sum = self.base_sum.add_unit(t.base);
             if let Some(total) = self.table_max {
                 self.table_max = (t.min == Breadth::Auto && t.max == Breadth::Auto)
@@ -932,35 +928,32 @@ impl TrackFit {
         self.phase = FitPhase::Align;
     }
 
-    fn alignment_offset(&self) -> i64 {
-        let index = self.active_index as i64;
+    // Quantize the alignment share once per gutter (CSS Grid 2 §11.1).
+    fn alignment(&self) -> (i64, i64) {
         let count = self.active_count as i64;
         let positive = self.free.max(0);
-        // Grid gutters have one used length. Quantize distributed alignment's
-        // shared gap before adding it to each inter-track gutter.
-        match self.align {
-            ContentAlign::End => self.free,
-            ContentAlign::Center => self.free / 2,
-            ContentAlign::Between if count > 1 => index * (positive / (count - 1)),
-            ContentAlign::Around if count > 0 => {
-                positive / (2 * count) + index * (positive / count)
-            }
-            ContentAlign::Around => positive / 2,
-            ContentAlign::Evenly => (index + 1) * (positive / (count + 1)),
-            _ => 0,
-        }
+        let (start, extra) = match self.align {
+            ContentAlign::End => (self.free, 0),
+            ContentAlign::Center => (self.free / 2, 0),
+            ContentAlign::Between if count > 1 => (0, positive / (count - 1)),
+            ContentAlign::Around if count > 0 => (positive / (2 * count), positive / count),
+            ContentAlign::Around => (positive / 2, 0),
+            ContentAlign::Evenly => (positive / (count + 1), positive / (count + 1)),
+            _ => (0, 0),
+        };
+        (start, i64::from(self.gap.raw()) + extra)
     }
 
     fn position(&mut self, tracks: &mut [Track]) {
-        let count = self.active_count as i64;
-        let active = !tracks[self.index].collapsed;
-        if active && self.active_index > 0 {
-            self.offset += i64::from(self.gap.raw());
-        }
-        let positive = self.free.max(0);
+        let (start, gutter) = self.alignment();
         let track = &mut tracks[self.index];
-        track.start = self.offset + self.alignment_offset();
+        if !track.collapsed && self.index > self.leading_collapsed {
+            self.offset += gutter;
+        }
+        track.start = self.offset + start;
+        let positive = self.free.max(0);
         if self.align == ContentAlign::Stretch && track.max == Breadth::Auto && positive > 0 {
+            let count = self.active_count as i64;
             let remaining = (self.auto_count as i128 - self.prefix) as i64;
             let increase = match self.table_max {
                 Some(max) if remaining > 1 => {
@@ -974,7 +967,6 @@ impl TrackFit {
             self.prefix += 1;
         }
         self.offset += i64::from(track.base.raw());
-        self.active_index += usize::from(active);
         self.index += 1;
     }
 }
