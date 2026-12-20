@@ -607,7 +607,7 @@ fn independent_positions(
     };
     // A body-level grid moves with its absolute descendants. The harness
     // log may move it too, provided the log cannot supply a checked box.
-    let stable_log = doc.actions.is_empty()
+    let stable_log = grid_labels::static_checks(doc)
         && !doc.rules.iter().any(|rule| rule.reads_later_siblings())
         && doc.elements.iter().enumerate().all(|(i, node)| {
             node.attrs.get("id").is_none_or(|id| id != "log")

@@ -762,7 +762,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   the body can move together with its absolute descendants. The same
   restrictions on local sizes and offsets apply. Exclude selectors that
   depend on later siblings. An existing harness log must be a unique,
-  empty, unstyled `div` directly under the body with only its ID.
+  empty, unstyled `div` directly under the body with only its ID. When
+  an author sheet supplies rules, require a single checker call. A later
+  call can see a new log styled by rules absent from the reading.
 
   On a static page, text blocks can move a sibling flex container without
   changing its items' client sizes. Require every check to read a client
@@ -916,6 +918,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
   visible overflow, normal white space and plain breaks. Measure verified
   Ahem text for viewport overflow. Exclude floats, generated boxes, edits,
   an existing harness log and selectors that depend on later siblings.
+  Require a single checker call when an author sheet supplies rules.
   Keep the blocks, text and breaks in both browser documents.
   [CSS Grid 2 §10](https://www.w3.org/TR/css-grid-2/#abspos)
 - **Anonymous blocks in the body.** Text and plain `br` elements can move a

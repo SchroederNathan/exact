@@ -218,6 +218,20 @@ fn a_later_block_cannot_change_alignment_inside_a_positioned_grid() {
 }
 
 #[test]
+fn a_second_grid_check_can_observe_styles_on_the_new_harness_log() {
+    let load = r#"<body onload="document.fonts.ready.then(() => {
+        checkLayout('#t > div', false);
+        checkLayout('#t');
+    })">"#;
+    for grid in [format!("<p>Caption</p>{LINES}"), ALIGNED.to_owned()] {
+        let page = format!("{AHEM}{load}{grid}");
+        admit(&page, "");
+        let styled = format!("<style>#log{{height:80px}}</style>{page}");
+        refuse(&styled, "", "font");
+    }
+}
+
+#[test]
 fn later_text_must_preserve_scrollport_and_viewport_checks() {
     let page = format!("{AHEM}{ALIGNED}");
     let scroll = page.replace("direction:rtl", "overflow:auto;width:10px;height:10px");

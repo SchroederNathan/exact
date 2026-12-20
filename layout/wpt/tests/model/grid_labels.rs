@@ -56,6 +56,12 @@ pub(super) fn scroll_widths(
     Some(grids)
 }
 
+// The reading inlines author rules on existing elements. Only the original
+// can apply those rules to a harness log created between checker calls.
+pub(super) fn static_checks(doc: &Document<'_>) -> bool {
+    doc.actions.is_empty() && (doc.calls == 1 || doc.rules.is_empty())
+}
+
 // In normal block flow, later blocks cannot affect a preceding inline
 // grid's tracks. Check only its absolute children, relative to that grid.
 pub(super) fn following_text(
@@ -83,7 +89,7 @@ pub(super) fn following_text(
         || !fixed(&s.grid.rows)
         || !styles[0].unstyled
         || !styles[body].unstyled
-        || !doc.actions.is_empty()
+        || !static_checks(doc)
         || !doc.stable_when_logging()
         || !elements[grid].children.iter().all(|child| match child {
             Child::Text(t) => css_whitespace(t),
