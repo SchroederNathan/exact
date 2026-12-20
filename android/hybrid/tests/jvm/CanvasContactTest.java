@@ -240,6 +240,35 @@ final class CanvasContactTest {
         check(list.getQuietHi() == 200 && canvas.frameForTest == null, "replacement still in motion or missing reply");
     }
 
+    private void nextDragBeforeReply(int end) {
+        list.setQuietHi(30);
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260), "missing drag");
+        list.setOpacity(0);
+        canvas.onSceneUpdated();
+        check(send(ACTION_MOVE, 280) && send(end, 280) && list.getScrollY() == 20, "missing final move");
+        check(reports.equals(List.of(40f)), "expected outstanding report");
+
+        // The next drag does not report its own unbounded quiet range.
+        var next = new SceneNode(6);
+        next.setKind(KIND_SCROLL);
+        next.setFlags(FLAG_SCROLLS);
+        next.setWidth(400);
+        next.setHeight(700);
+        next.setContentHeight(1000);
+        next.setQuietLo(Float.NEGATIVE_INFINITY);
+        next.setQuietHi(Float.POSITIVE_INFINITY);
+        scene.getNodes().put(6, next);
+        scene.setRoots(new int[]{1, 6});
+        canvas.onSceneUpdated();
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && next.getScrollY() == 40, "no second drag");
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        canvas.onSceneUpdated();
+        check(send(ACTION_UP, 260), "lost second release");
+        check(reports.equals(List.of(40f, 20f)), "later drag silenced previous settlement " + reports);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(reports.size() == 2, "repeated the previous settlement");
+    }
+
     private void flingDetach() {
         VelocityTracker.yForTest.put(0, -400f);
         check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_UP, 260), "missing drag");
@@ -280,6 +309,8 @@ final class CanvasContactTest {
         }
         CanvasHandoffTest.contact().replacementWrite(false, false);
         CanvasHandoffTest.contact().replacementWrite(true, false);
+        CanvasHandoffTest.contact().nextDragBeforeReply(ACTION_UP);
+        CanvasHandoffTest.contact().nextDragBeforeReply(ACTION_CANCEL);
         CanvasHandoffTest.contact().flingDetach();
         CanvasHandoffTest.contact().fieldDetach();
     }
