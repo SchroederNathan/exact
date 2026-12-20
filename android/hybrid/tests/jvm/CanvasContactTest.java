@@ -299,6 +299,36 @@ final class CanvasContactTest {
         check(reports.size() == (reporting ? 3 : 2), "repeated the previous settlement");
     }
 
+    private void sidewaysBeforeReply(boolean reveal, int end) {
+        if (reveal) {
+            queueFadedDrag();
+            check(send(end, 240), "missing release before reveal reply");
+            canvas.onScrollReportComplete(3, false, 0, 300);
+            check(reports.equals(List.of(40f, 60f)), "missing first settlement");
+        } else {
+            list.setQuietHi(30);
+            check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_MOVE, 280), "missing drag");
+            check(send(end, 280) && list.getScrollY() == 20 && reports.equals(List.of(40f)), "missing lift");
+        }
+        // Swipe the non-scrolling footer below both lists.
+        list.setHeight(300);
+        if (reveal) scene.getNodes().get(6).setHeight(300);
+        canvas.onSceneUpdated();
+        check(send(ACTION_DOWN, 316), "no second contact");
+        var move = MotionEvent.obtain(1, time += 20, ACTION_MOVE, 180, 316, 0);
+        try {
+            check(canvas.onTouchEvent(move), "no sideways drag");
+        } finally {
+            move.recycle();
+        }
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(send(ACTION_UP, 316), "no second lift");
+        var expected = reveal ? List.of(40f, 60f, 240f) : List.of(40f, 20f);
+        check(reports.equals(expected), "sideways drag hid settled offset " + expected + " got " + reports);
+        canvas.onScrollReportComplete(reveal ? 6 : 3, false, 0, 300);
+        check(reports.equals(expected), "settled twice");
+    }
+
     private void replaceOuterBeforeSlop() {
         var outer = scene.getNodes().get(1);
         outer.setFlags(FLAG_SCROLLS);
@@ -358,6 +388,7 @@ final class CanvasContactTest {
         CanvasHandoffTest.contact().replacementWrite(false, false);
         CanvasHandoffTest.contact().replacementWrite(true, false);
         for (int end : new int[]{ACTION_UP, ACTION_CANCEL}) {
+            CanvasHandoffTest.contact().sidewaysBeforeReply(false, end);
             CanvasHandoffTest.contact().nextDragBeforeReply(end, false);
             CanvasHandoffTest.contact().nextDragBeforeReply(end, true);
         }
@@ -368,6 +399,7 @@ final class CanvasContactTest {
 
     static void full() {
         for (int end : new int[]{ACTION_UP, ACTION_CANCEL}) {
+            CanvasHandoffTest.contact().sidewaysBeforeReply(true, end);
             CanvasHandoffTest.contact().replaceFadedDrag(end);
             CanvasHandoffTest.contact().revealBesideFadedDrag(false, end);
             CanvasHandoffTest.contact().revealBesideFadedDrag(true, end);
