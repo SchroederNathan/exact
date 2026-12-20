@@ -417,6 +417,12 @@ final class CanvasHandoffTest {
                 "a covered sheet kept scrolling");
     }
 
+    static CanvasContactTest contact() {
+        var f = new CanvasHandoffTest();
+        f.registerSheet(false);
+        return new CanvasContactTest(f.canvas, f.scene, f.list);
+    }
+
     private void registerSheet(boolean present) {
         if (present) scene.getGestureNodeIds().add(1);
         else scene.getGestureNodeIds().clear();
@@ -740,6 +746,7 @@ final class CanvasHandoffTest {
     // Run this subset against the canvas built without list placement.
     static final class PlainFling {
         public static void main(String[] args) {
+            CanvasContactTest.plain();
             for (var change : FlingChange.values()) new CanvasHandoffTest().flingWithReportInFlight(change);
         }
     }

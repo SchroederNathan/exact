@@ -247,6 +247,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         root.join("android/hybrid/tests/jvm/gesture_stubs/android/animation/ValueAnimator.java"),
     );
     gestures.push(root.join("android/hybrid/tests/jvm/CanvasHandoffTest.java"));
+    gestures.push(root.join("android/hybrid/tests/jvm/CanvasContactTest.java"));
     let gesture_cp =
         std::env::join_paths([&full_classes, &android_jar, &shell_classes, &stdlib]).unwrap();
     run_checked(

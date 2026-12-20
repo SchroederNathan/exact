@@ -87,19 +87,19 @@ class ExactCanvasView(
     internal var hasVisibleNativeViewAt: ((Float, Float) -> Boolean)? = null
     private inline val nativeViewsEnabled: Boolean
         get() = EXACT_NATIVE_VIEWS_ENABLED && (nativeViewAncestorCheck != null || scene.trackNativeViews)
+    // Scene retirement can recycle the velocity tracker before the last finger lifts.
     private var touchOwner = -1
 
     internal fun dispatchNativeViewHandoffTouch(origin: Int, event: MotionEvent): Boolean =
         handleTouch(event, null, origin)
 
     internal fun handleTouch(event: MotionEvent, fieldHit: CanvasHitResult?, origin: Int = 0): Boolean =
-        if (!EXACT_NATIVE_VIEWS_ENABLED) processTouch(event, fieldHit)
-        else routeCanvasTouch(touchOwner, origin, event.actionMasked, { touchOwner = it }) {
+        routeCanvasTouch(touchOwner, origin, event.actionMasked, { touchOwner = it }) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN && touchOwner == origin) {
                 event.dispatchCancel { processTouch(it, null) }
             }
             // A moving pane can put an unrelated control at the original screen position.
-            val hit = if (origin != 0 && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val hit = if (EXACT_NATIVE_VIEWS_ENABLED && origin != 0 && event.actionMasked == MotionEvent.ACTION_DOWN) {
                 hitTest(event.x / density, event.y / density).also {
                     if (it.nativeViewId != origin) return@routeCanvasTouch false
                 }
@@ -235,6 +235,7 @@ class ExactCanvasView(
         if (LAYOUT_PANS) gestures.cancelLayoutPan(downHit)
         cancelActivePress()
         releaseVelocityTracker()
+        if (dragging) reportVelocity(0f)
         stopScroll()
         dragging = false
         activeScrollAxis = SCROLL_AXIS_NONE
@@ -529,7 +530,7 @@ class ExactCanvasView(
             val drag = if (busy) activeScrollId else 0
             val glide = if (flinging) activeScrollId else 0
             scene.revealRows(
-                buf, velocityTracker != null || busy, drag, { reports.offer(it, true) }, glide, { stopFling() }, renderRootOverride,
+                buf, touchOwner != -1 || busy, drag, { reports.offer(it, true) }, glide, { stopFling() }, renderRootOverride,
             ) { node, x, y, landing ->
                 // Stopping a swipe flushes its last offset. A reveal has already replaced it.
                 reports.discardDeferred(node.id)
@@ -1435,9 +1436,8 @@ class ExactCanvasView(
     }
 
     override fun onDetachedFromWindow() {
-        if (LIST_PLACEMENT) cancelActiveInteractionForPredictiveBack()
-        if (EXACT_NATIVE_VIEWS_ENABLED) touchOwner = -1
-        if (LAYOUT_PANS) gestures.cancelLayoutPan(downHit)
+        touchOwner = -1
+        cancelActiveInteractionForPredictiveBack()
         if (ExactPredictiveBack.ENABLED) cancelPredictiveBackImmediate(clearGestureFence = true)
         clearPressRipple()
         ax.detach()
