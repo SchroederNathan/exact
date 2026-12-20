@@ -1,6 +1,7 @@
 package exact.android
 
 import android.content.Context
+import android.graphics.Matrix
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -47,6 +48,9 @@ internal class FieldFocus(private val id: Int, private val generation: Int) {
     }
 }
 
+internal fun EditText.acceptsFieldDown(x: Float, y: Float) =
+    alpha > 0f && clipBounds?.contains(x.toInt(), y.toInt()) != false
+
 // Keep the stream on the common parent once the canvas takes it. Scrolling can
 // move the original editor under a footer and remove it before the finger lifts.
 internal open class FieldScrollLayout(context: Context) : FrameLayout(context) {
@@ -77,6 +81,27 @@ internal open class FieldScrollLayout(context: Context) : FrameLayout(context) {
             (node.motion?.kind ?: 0) == kind && (node.motion?.depth ?: 0) == depth &&
             node.isReorderHandle == reorder && node.reorderHandleDisabled == handleDisabled &&
             node.reorderRowNode == row && node.reorderListNode == list
+    }
+
+    fun hitsEditor(x: Float, y: Float): Boolean {
+        for (i in 0 until childCount) {
+            val editor = getChildAt(i) as? EditText ?: continue
+            if (editor.visibility != VISIBLE) continue
+            var localX = x - editor.left
+            var localY = y - editor.top
+            if (!editor.matrix.isIdentity) {
+                val inverse = Matrix()
+                if (!editor.matrix.invert(inverse)) continue
+                val point = floatArrayOf(localX, localY)
+                inverse.mapPoints(point)
+                localX = point[0]
+                localY = point[1]
+            }
+            if (localX >= 0f && localY >= 0f && localX < editor.width && localY < editor.height &&
+                editor.acceptsFieldDown(localX, localY)
+            ) return true
+        }
+        return false
     }
 
     private class Contact(

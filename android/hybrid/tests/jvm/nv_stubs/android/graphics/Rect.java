@@ -29,6 +29,7 @@ public final class Rect {
         right = r;
         bottom = b;
     }
+    public boolean contains(int x, int y) { return left <= x && x < right && top <= y && y < bottom; }
     public int width() { return right - left; }
     public int height() { return bottom - top; }
     public boolean isEmpty() { return left >= right || top >= bottom; }

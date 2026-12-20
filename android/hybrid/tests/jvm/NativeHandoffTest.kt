@@ -183,6 +183,7 @@ internal object NativeHandoffTest {
         fieldInPanOnlySheet()
         nativeInMovingSheet()
         nativeContactEnds()
+        sheetEditorHit()
         detachedField()
         pendingFieldContact()
     }
@@ -514,6 +515,33 @@ internal object NativeHandoffTest {
                 else listOf("field:0", "field:2", "field:1")
             check(calls == expected && down.liveCopies == 0) { "field after $change got $calls" }
         }
+    }
+
+    private fun sheetEditorHit() {
+        val context = Context()
+        val sheet = FieldScrollLayout(context)
+        val field = EditText(context)
+        field.setPositionForTest(7, 13)
+        field.setSizeForTest(100, 60)
+        sheet.addView(field)
+        check(sheet.hitsEditor(7f, 13f))
+        field.clipBounds = android.graphics.Rect(0, 30, 100, 60)
+        check(!sheet.hitsEditor(8f, 42f)) { "clipped editor blocked a sheet drag" }
+        check(sheet.hitsEditor(8f, 43f))
+        field.matrix.setScale(2f, 0.5f)
+        field.matrix.postTranslate(4f, -3f)
+        check(!sheet.hitsEditor(12f, 24f) && sheet.hitsEditor(12f, 25f))
+        check(sheet.hitsEditor(210f, 39f) && !sheet.hitsEditor(211f, 39f))
+        check(!sheet.hitsEditor(12f, 40f))
+        field.alpha = 0f
+        check(!sheet.hitsEditor(12f, 25f)) { "transparent editor blocked a sheet drag" }
+        field.alpha = 0.1f
+        check(sheet.hitsEditor(12f, 25f))
+        field.visibility = View.INVISIBLE
+        check(!sheet.hitsEditor(12f, 25f))
+        field.visibility = View.VISIBLE
+        field.matrix.setScale(0f, 1f)
+        check(!sheet.hitsEditor(7f, 44f))
     }
 
     private fun detachedField() = with(Fixture(Context())) {

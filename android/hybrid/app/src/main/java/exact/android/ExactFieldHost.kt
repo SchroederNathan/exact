@@ -95,11 +95,7 @@ internal class ExactFieldHost(
         internal val inImeBatchEdit: Boolean get() = imeBatchDepth > 0
 
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                if ((CANVAS_LAYOUT_MOTION || CANVAS_KEYFRAMES) && alpha <= 0f) return false
-                val clip = clipBounds
-                if (clip != null && !clip.contains(event.x.toInt(), event.y.toInt())) return false
-            }
+            if (event.actionMasked == MotionEvent.ACTION_DOWN && !acceptsFieldDown(event.x, event.y)) return false
             return super.dispatchTouchEvent(event)
         }
 

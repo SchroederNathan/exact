@@ -21,7 +21,6 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
-import android.widget.EditText
 import android.widget.FrameLayout
 import exact.android.ExactDialogHost.DialogSpec
 import kotlin.math.abs
@@ -533,11 +532,7 @@ private class RouteCard(
         if (entering != null) return
         cancelPull()
         if (!canPull() || stops.isEmpty() || ime > 0 || disposed) return
-        for (i in 0 until childCount) {
-            val editor = getChildAt(i) as? EditText ?: continue
-            if (editor.visibility == VISIBLE && e.x >= editor.x && e.x <= editor.x + editor.width &&
-                e.y >= editor.y && e.y <= editor.y + editor.height) return
-        }
+        if (hitsEditor(e.x, e.y)) return
         val canvas = (0 until childCount).firstNotNullOfOrNull { getChildAt(it) as? ExactCanvasView } ?: return
         val hit = canvas.hitTest(e.x / density, e.y / density)
         if (hit.nativeViewId != 0 || hit.gestures.isNotEmpty() || (LAYOUT_PANS && hit.hasPan) ||
