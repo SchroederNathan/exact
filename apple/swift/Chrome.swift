@@ -77,8 +77,9 @@ private func replacingProjectedButtons(
 // The visible Back item owns both the guard and the native pop gesture.
 @MainActor @discardableResult
 private func moveBackFirst(_ back: BoundBackItem, in items: inout [UIBarButtonItem]) -> Bool {
-  guard let index = items.firstIndex(of: back), index > 0 else { return false }
-  items.insert(items.remove(at: index), at: 0)
+  guard items.first !== back else { return false }
+  items.removeAll { $0 === back }
+  items.insert(back, at: 0)
   return true
 }
 
@@ -657,7 +658,9 @@ extension SessionView {
       }
       applyChromeBarItems(destination, routeNode: entry.node, chrome: row, in: snapshot)
       if row?.bar != 2 {
-        prepareNativeNavigationItems(self, entry.node, destination)
+        preservingBackItem(on: destination) {
+          prepareNativeNavigationItems(self, entry.node, destination)
+        }
       }
       reveal = navigation[entry.outlet] === nav && nav.isNavigationBarHidden && row?.bar != 2
     }
@@ -687,12 +690,19 @@ extension SessionView {
   }
 
   private func notifyNavigationObservers(_ controller: UIViewController) {
+    preservingBackItem(on: controller) {
+      projectNativeNavigationItem(self, controller)
+    }
+  }
+
+  private func preservingBackItem(on controller: UIViewController, _ project: () -> Void) {
     let item = controller.navigationItem
     let back = item.leftBarButtonItem as? BoundBackItem
-    projectNativeNavigationItem(self, controller)
+    project()
     // A module menu must supplement system Back or follow the host's bound Back.
-    if let back, var items = item.leftBarButtonItems, moveBackFirst(back, in: &items) {
-      item.leftBarButtonItems = items
+    if let back {
+      var items = item.leftBarButtonItems ?? []
+      if moveBackFirst(back, in: &items) { item.leftBarButtonItems = items }
     }
     item.leftItemsSupplementBackButton = !item.hidesBackButton && item.leftBarButtonItem != nil
   }

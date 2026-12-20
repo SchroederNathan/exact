@@ -46,7 +46,7 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
     ];
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let bin = tmp.path().join("native_root_scroll");
-    let defines = ["NAVIGATION", "NAV_CHROME"];
+    let defines = ["NAVIGATION", "NAV_CHROME", "TEST_IDENTIFIERS"];
     let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     compile_sim_swift(&sdk, &refs, &defines, &bin)?;
 

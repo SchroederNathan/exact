@@ -51,8 +51,10 @@ struct ExactSceneCovered {
   var whole: UInt32
 }
 struct ExactSceneClipRect { var node: UInt32 }
+enum SceneFlag { static let disabled: UInt32 = 1 }
 struct ExactSceneNode {
   var kind = SceneKind.box.rawValue
+  var flags: UInt32 = 0
   var node: UInt32
   var generation: UInt32 = 1
   var frame: CGRect = .zero
@@ -121,7 +123,7 @@ final class SessionView: UIView {
   func dispatchPress(_ node: UInt32, generation: UInt32, snapshot: Snapshot) {}
   func symbolImage(_ key: String, points: CGFloat = 17) -> UIImage? { nil }
   func projectBackTestIdentifier(_ id: UInt32, native: Bool) {}
-  func testIdentifier(_ id: UInt32) -> String? { nil }
+  func testIdentifier(_ id: UInt32) -> String? { id == 72 ? "detail-back" : nil }
   @discardableResult
   func nativeInput(
     _ target: NativeTarget, _ kind: SceneNativeEvent, value: String, reportError: Bool = true
@@ -147,16 +149,26 @@ private final class PlainBoxInstance: ExactNativeInstance {
 private final class MenuInstance: ExactNativeInstance, ExactNavigationItemObserver {
   let anchor = UIView()
   let item = UIBarButtonItem(title: "Actions", menu: UIMenu(children: []))
+  let leading = UIBarButtonItem(title: "Filter", menu: UIMenu(children: []))
+  var originalBack: UIBarButtonItem?
   override var view: ExactNativeView { anchor }
   func updateNavigationItem(for controller: UIViewController) {
-    controller.navigationItem.rightBarButtonItem = item
+    let bar = controller.navigationItem
+    bar.rightBarButtonItem = item
+    originalBack = bar.leftBarButtonItem
+    let prior = controller.restorationIdentifier == "replace" ? [] : bar.leftBarButtonItems ?? []
+    bar.leftBarButtonItems = [leading] + prior.filter { $0 !== leading }
   }
 }
 
 private final class PushProbe: UINavigationController {
   var itemAtPush: UIBarButtonItem?
+  var leadingAtPush: [UIBarButtonItem] = []
+  var supplementsBack = false
   override func pushViewController(_ controller: UIViewController, animated: Bool) {
     itemAtPush = controller.navigationItem.rightBarButtonItem
+    leadingAtPush = controller.navigationItem.leftBarButtonItems ?? []
+    supplementsBack = controller.navigationItem.leftItemsSupplementBackButton
     super.pushViewController(controller, animated: animated)
   }
 }
@@ -413,11 +425,45 @@ struct NativeRootScrollProbeMain {
       let box = host.views[61] as? SceneNativeViewContainer
       let menu = box?.instance as? MenuInstance
       check(menu != nil && stack.itemAtPush === menu?.item, "native menu missed the push")
-      check(box?.superview == nil && host.views[62] == nil && host.views[63] == nil
-        && host.views[65] == nil, "unrelated native views mounted during push")
+      check(
+        stack.supplementsBack && stack.leadingAtPush.first === menu?.leading,
+        "leading menu displaced system Back on push")
+      check(
+        box?.superview == nil && host.views[62] == nil && host.views[63] == nil
+          && host.views[65] == nil, "unrelated native views mounted during push")
       host.update(61)
       check(menu != nil && box?.instance === menu, "ordinary update replaced the menu")
     }
+
+    #if TEST_IDENTIFIERS
+      for style in ["prepend", "replace"] {
+        let detail = UIViewController()
+        detail.restorationIdentifier = style
+        let navigation = PushProbe(rootViewController: UIViewController())
+        let destination = ExactSceneEntry(visit: 7, node: 70, outlet: 7)
+        snap.chromes[70] = ExactSceneChrome(node: 70, back: 72)
+        snap.childrenByNode[70] = [71, 72]
+        snap.nodes[71] = ExactSceneNode(kind: SceneKind.nativeview.rawValue, node: 71)
+        snap.nodes[72] = ExactSceneNode(kind: SceneKind.button.rawValue, node: 72)
+        host.disposeAllNativeViews()
+        host.views[71] = nil
+        host.controllers[7] = detail
+        host.navigation[7] = navigation
+        host.pushWithChrome(detail, destination, on: navigation)
+        let anchor = host.views[71] as? SceneNativeViewContainer
+        let observer = anchor?.instance as? MenuInstance
+        let items = navigation.leadingAtPush
+        check(
+          items.count == 2 && items.first === observer?.originalBack
+            && items.first?.accessibilityIdentifier == "detail-back"
+            && items.last === observer?.leading && !navigation.supplementsBack,
+          "leading menu displaced bound Back on push")
+        var guards = 0
+        detail.navigationItem.routeBackAction = UIAction { _ in guards += 1 }
+        items.first?.primaryAction?.performWithSender(nil, target: nil)
+        check(guards == 1 && navigation.topViewController === detail, "bound Back lost its guard")
+      }
+    #endif
 
     if failures.isEmpty {
       print("NATIVE_ROOT_SCROLL_PASSED")
