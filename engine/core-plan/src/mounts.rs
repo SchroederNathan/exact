@@ -145,8 +145,16 @@ impl<'p> Mounts<'p, { u32::MAX }> {
 impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
     /// The exclusive borrow keeps two plans from sharing a populated index.
     pub fn new(plan: &'p Plan, index: &'p mut ComponentCache<'p>) -> Self {
-        let components = (SELECT & crate::COMPONENTS != 0).then_some(&*index);
-        Self { plan, components }
+        Self {
+            plan,
+            components: Some(index),
+        }
+    }
+
+    // Checking the mask only at construction leaves the parent walk in
+    // products that hide text without mounting components.
+    fn selected_cache(&self) -> Option<&'p ComponentCache<'p>> {
+        self.components.filter(|_| SELECT & crate::COMPONENTS != 0)
     }
 
     pub(super) fn independent(&self, n: &NodesRow) -> bool {
@@ -169,7 +177,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         if p.component_defs.is_empty() || site.arm.is_none() {
             return true;
         }
-        let Some(cache) = self.components else {
+        let Some(cache) = self.selected_cache() else {
             return false;
         };
         let root = core::iter::successors(site.arm, |&a| p.region(p.arm(a).region).arm)
@@ -242,8 +250,8 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
                 continue;
             }
             let Some(cache) = self
-                .components
-                .filter(|_| SELECT & crate::COMPONENTS != 0 && !p.component_uses.is_empty())
+                .selected_cache()
+                .filter(|_| !p.component_uses.is_empty())
             else {
                 continue;
             };

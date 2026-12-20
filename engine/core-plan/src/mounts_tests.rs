@@ -8,6 +8,36 @@ fn text_selection_alone_needs_no_component_cleanup() {
 }
 
 #[test]
+fn hidden_text_without_components_skips_even_a_populated_parent_cache() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      Label()
+      Label()
+component Label:
+  view:
+    text "Reserved" visibility="hidden"
+"#,
+    )
+    .unwrap();
+    let label = plan
+        .nodes
+        .iter()
+        .find(|n| visibility::passive_hidden_text(&plan, n))
+        .unwrap();
+    assert_eq!(plan.component_uses.len(), 2);
+    let mut cache = ComponentCache::default();
+    let shared = Mounts::<{ HIDDEN_TEXT | COMPONENTS }>::new(&plan, &mut cache);
+    assert!(shared.independent(&label));
+    let local = Mounts::<HIDDEN_TEXT> {
+        plan: &plan,
+        components: shared.components,
+    };
+    assert!(!local.independent(&label));
+}
+
+#[test]
 fn a_single_parent_query_allocates_nothing_for_unrelated_calls_without_fills() {
     let measure = |count, slot: &str| {
         let calls = "      Other()\n".repeat(count);
