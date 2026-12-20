@@ -193,8 +193,9 @@ class ExactCanvasView(
         // A removed destination can leave a live owner with a final offset to report.
         if (flinging && LIST_REVEALS && downHit?.landing?.let { it() == null } == true) stopFling()
         val lostHit = !flinging && activeScrollAxis == SCROLL_AXIS_NONE && downHit?.refreshScrollers(scene) == false
-        if (lostHit || activeScrollId != 0 && (downHit?.live(scene, activeScrollId, flinging) == false ||
-                scene.isHiddenByCoverOrInert(activeScrollId, renderRootOverride))) {
+        val lostOwner = activeScrollId != 0 &&
+            downHit?.live(scene, activeScrollId, renderRootOverride, captured = draggingScroll) == false
+        if (lostHit || lostOwner) {
             reports.discard(activeScrollId)
             // Stop before clearing the owner. Placement needs the hit that began the drag.
             stopFling(report = false)
@@ -1350,7 +1351,9 @@ class ExactCanvasView(
                 else -> -it.getYVelocity(owner)
             }
         } ?: 0f
-        if (node != null && scroller.releaseScroll(scene, node, across, velocity, minFlingVel, density)) {
+        if (node != null && scene.canReplayScroll(node, renderRootOverride) &&
+            scroller.releaseScroll(scene, node, across, velocity, minFlingVel, density)
+        ) {
             flinging = true
             reportVelocity(velocity)
             postOnAnimation(flingRunnable)

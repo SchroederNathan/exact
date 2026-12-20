@@ -42,7 +42,7 @@ internal data class CanvasHitResult(
         private fun mounted(node: SceneNode) = node.generation == generation && node.inputToken === token
         fun live(node: SceneNode) = mounted(node) && node.isScrollable && !node.inert
         fun target(scene: SceneState, root: Int) = scene.nodes[id]?.takeIf {
-            mounted(it) && isCanvasTargetLive(scene, id, generation, root)
+            mounted(it) && it.width > 0f && it.height > 0f && isCanvasTargetLive(scene, id, generation, root)
         }
     }
     private val candidates = ArrayList<Candidate>(2)
@@ -82,10 +82,10 @@ internal data class CanvasHitResult(
         candidates.add(Candidate(node, 3))
     }
 
-    fun live(scene: SceneState, id: Int, flinging: Boolean = false): Boolean {
+    fun live(scene: SceneState, id: Int, root: Int, captured: Boolean = false): Boolean {
         val node = scene.nodes[id] ?: return false
-        return candidates.any { it.id == id && it.live(node) } &&
-            (!flinging || scene.canReplayScroll(node, rootOverride))
+        return root == rootOverride && candidates.any { it.id == id && it.live(node) } &&
+            scene.canReplayScroll(node, root, captured)
     }
 
     // Losing only scrollability keeps taps and pans eligible. Pan and refresh indices stay fixed.

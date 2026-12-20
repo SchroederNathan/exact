@@ -187,6 +187,35 @@ final class CanvasHandoffTest {
         expect(context.edgeReleases == 4 && reports.isEmpty(), "skip obsolete offset");
     }
 
+    private enum DragChange { FADE, NO_HEIGHT, NO_WIDTH, OTHER_DIALOG, DETACHED }
+
+    private void changedDuringDrag(DragChange change) {
+        registerSheet(false);
+        VelocityTracker.yForTest.put(7, -400f);
+        drag();
+        var parent = scene.getNodes().get(1);
+        switch (change) {
+            case FADE -> parent.setOpacity(0);
+            case NO_HEIGHT -> list.setHeight(0);
+            case NO_WIDTH -> list.setWidth(0);
+            case OTHER_DIALOG -> parent.setFlags(FLAG_DIALOG_ROOT);
+            case DETACHED -> scene.setRoots(new int[0]);
+        }
+        canvas.onSceneUpdated();
+        owner(ACTION_MOVE, 240);
+        expect(moves.equals(change == DragChange.FADE ? List.of(40f, 60f) : List.of(40f)),
+                "wrong capture after " + change);
+        owner(ACTION_UP, 240);
+        expect(canvas.frameForTest == null && reports.isEmpty(), "invisible list coasted after " + change);
+        parent.setFlags(0);
+        parent.setOpacity(1);
+        list.setWidth(400);
+        list.setHeight(700);
+        scene.setRoots(new int[]{1});
+        canvas.onSceneUpdated();
+        freshTap();
+    }
+
     private void hiddenBeforeSlop(BeforeSlop change, boolean sheet) {
         if (sheet) canvas.gestureTransform$main(1).setTy(50);
         else registerSheet(false);
@@ -716,6 +745,7 @@ final class CanvasHandoffTest {
     }
 
     static void run() {
+        for (var change : DragChange.values()) new CanvasHandoffTest().changedDuringDrag(change);
         for (var change : BeforeSlop.values()) {
             new CanvasHandoffTest().hiddenBeforeSlop(change, false);
             if (change != BeforeSlop.VISIBLE) new CanvasHandoffTest().hiddenBeforeSlop(change, true);

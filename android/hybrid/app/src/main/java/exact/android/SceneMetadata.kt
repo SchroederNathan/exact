@@ -245,11 +245,13 @@ internal fun SceneState.queueScrollWrites(
 }
 
 // Only the canvas that presents the entire chain can settle a scroll.
-internal inline fun SceneState.walkScrollChain(start: SceneNode, root: Int, visit: (SceneNode) -> Unit): Boolean {
+internal inline fun SceneState.walkScrollChain(
+    start: SceneNode, root: Int, captured: Boolean = false, visit: (SceneNode) -> Unit,
+): Boolean {
     var node = start
     var depth = 0
     while (true) {
-        if (node.isCovered || node.inert || node.opacity <= 0f || ++depth > nodes.size) return false
+        if (node.isCovered || node.inert || (!captured && node.opacity <= 0f) || ++depth > nodes.size) return false
         if (node.isDialogRoot && node.id != root) return false
         visit(node)
         if (root != 0 && node.id == root) return true
@@ -268,8 +270,9 @@ internal fun MutableMap<Int, ScrollOwner>.nextDeferred(
     return incoming
 }
 
-internal fun SceneState.canReplayScroll(node: SceneNode, root: Int): Boolean =
-    node.isScrollable && node.width > 0f && node.height > 0f && walkScrollChain(node, root) {}
+// A captured drag may finish through a fade. Its fling requires a visible owner.
+internal fun SceneState.canReplayScroll(node: SceneNode, root: Int, captured: Boolean = false): Boolean =
+    node.isScrollable && node.width > 0f && node.height > 0f && walkScrollChain(node, root, captured) {}
 
 internal fun SceneState.takePendingScroll(pending: MutableMap<Int, ScrollOwner>, root: Int): SceneNode? {
     val entries = pending.entries.iterator()
