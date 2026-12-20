@@ -529,7 +529,7 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
             return
         }
         val defer = scrollReportInFlight || !shouldWakeForScroll(offset, node.quietLo, node.quietHi, force)
-        val owner = ownerOf(node)
+        val owner = if (defer && force) ScrollOwner(node, settled = true) else ownerOf(node)
         if (defer && pendingScrolls == null && deferred?.let { it.id != node.id } == true) {
             pendingScrolls = LinkedHashMap()
         }
@@ -556,14 +556,15 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
 
     fun flush(renderRootOverride: Int, settled: Boolean = true, captured: Int = 0) {
         if (scrollReportInFlight) {
-            if (!settled || captured == 0) return
+            if (!settled) return
             // A sibling reveal can move the last drag sample into the pending queue.
-            val last = deferred?.takeIf { it.id == captured } ?: pendingScrolls?.get(captured) ?: return
-            val node = scene.nodes[captured] ?: return
-            if (last.matches(node) && !scene.canReplayScroll(node, renderRootOverride) &&
+            val last = deferred?.takeIf { captured == 0 || it.id == captured } ?: pendingScrolls?.get(captured) ?: return
+            val node = scene.nodes[last.id] ?: return
+            if (!last.matches(node)) return
+            val faded = captured != 0 && !scene.canReplayScroll(node, renderRootOverride) &&
                 scene.canReplayScroll(node, renderRootOverride, captured = true)
-            ) {
-                val report = ScrollOwner(node, throughFade = true)
+            if (faded || (last === deferred && !last.settled)) {
+                val report = ScrollOwner(node, throughFade = faded, settled = true)
                 if (last === deferred) deferred = report else pendingScrolls?.put(captured, report)
             }
             return
@@ -574,6 +575,6 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
         deferred = null
         if (node != null && owner.matches(node) &&
             scene.canReplayScroll(node, renderRootOverride, held || owner.throughFade)
-        ) offer(node, force = settled || owner.throughFade)
+        ) offer(node, force = settled || owner.settled)
     }
 }

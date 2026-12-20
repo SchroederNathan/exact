@@ -215,7 +215,7 @@ internal fun SceneNode.applyScrollBounds(saved: SavedScroll?, request: ScrollReq
 }
 
 // A document change can reuse both the numeric ID and the generation.
-internal class ScrollOwner(node: SceneNode, val throughFade: Boolean = false) {
+internal class ScrollOwner(node: SceneNode, val throughFade: Boolean = false, val settled: Boolean = false) {
     val id = node.id
     val generation = node.generation
     val across = node.reportsScrollX
