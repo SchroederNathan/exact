@@ -197,7 +197,7 @@ class ExactCanvasView(
             downHit?.live(scene, activeScrollId, renderRootOverride, captured = draggingScroll) == false
         if (lostHit || lostOwner) {
             // Sync already pruned stale mounts. A replacement may have queued its own write.
-            if (downHit?.owns(scene.nodes[activeScrollId]) == true) reports.discard(activeScrollId)
+            if (lostOwner && downHit?.owns(scene.nodes[activeScrollId]) == true) reports.discard(activeScrollId)
             // Stop before clearing the owner. Placement needs the hit that began the drag.
             stopFling(report = false)
             if (draggingScroll) cancelScroll()

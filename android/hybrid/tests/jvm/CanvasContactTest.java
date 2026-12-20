@@ -201,6 +201,24 @@ final class CanvasContactTest {
         check(reports.size() == 2, "repeated the previous settlement");
     }
 
+    private void replaceOuterBeforeSlop() {
+        var outer = scene.getNodes().get(1);
+        outer.setFlags(FLAG_SCROLLS);
+        outer.setContentHeight(1200);
+        check(send(ACTION_DOWN, 316), "missing nested press");
+        scene.setRevision(scene.getRevision() + 1);
+        outer.setInputToken$main(null);
+        var write = SceneMetadataKt.readScrollRequest(scene, list, 8, ByteBuffer.allocate(4).putFloat(120).flip());
+        check(SceneMetadataKt.applyScrollBounds(list, null, write, false), "missing inner write");
+        canvas.syncGesturesFromScene$main();
+        canvas.applyAuthoredScroll$main();
+        canvas.onSceneUpdated();
+        check(reports.equals(List.of(120f)), "outer renewal erased live inner write " + reports);
+        check(send(ACTION_MOVE, 260) && send(ACTION_UP, 260) && list.getScrollY() == 120, "stale drag");
+        canvas.onScrollReportComplete(3, false, 0, 200);
+        check(reports.size() == 1 && list.getQuietHi() == 200, "lost new reply");
+    }
+
     private void flingDetach() {
         VelocityTracker.yForTest.put(0, -400f);
         check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_UP, 260), "missing drag");
@@ -215,6 +233,7 @@ final class CanvasContactTest {
     static void plain() {
         CanvasHandoffTest.contact().nextDragBeforeReply(ACTION_UP);
         CanvasHandoffTest.contact().nextDragBeforeReply(ACTION_CANCEL);
+        CanvasHandoffTest.contact().replaceOuterBeforeSlop();
         CanvasHandoffTest.contact().flingDetach();
         CanvasHandoffTest.contact().fieldDetach();
     }
