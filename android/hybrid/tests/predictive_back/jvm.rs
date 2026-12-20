@@ -356,7 +356,7 @@ fn check_parity(jdk: &tools::Jdk, classpath: &std::ffi::OsStr, dir: &Path, cases
         &format!("parity[push-detail] singleIncomingVisit: expected <{successor}>, got <{wrong}>"),
     );
 
-    // Layout, row order and wire padding do not change which pages a push connects.
+    // Layout, row order and reserved bits do not change which pages a push connects.
     let last = repeated.last_mut().unwrap();
     change_entries(last, |rows| {
         rows[0].column += 1;
@@ -366,7 +366,13 @@ fn check_parity(jdk: &tools::Jdk, classpath: &std::ffi::OsStr, dir: &Path, cases
     });
     let delta = last.deltas.last_mut().unwrap();
     let entries = decode_entr_from_delta(delta);
-    *delta.last_mut().unwrap() = 1;
+    let last = *delta.last().unwrap();
+    *delta.last_mut().unwrap() = last ^ 1;
+    let mut changed = entries.clone();
+    let row = changed.last_mut().unwrap();
+    row.display_none = !row.display_none;
+    assert_eq!(decode_entr_from_delta(delta), changed);
+    *delta.last_mut().unwrap() = last ^ 0x80;
     assert_eq!(decode_entr_from_delta(delta), entries);
     reject(&parity_fixture(&repeated), duplicate);
 
