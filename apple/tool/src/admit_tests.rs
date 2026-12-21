@@ -20,6 +20,37 @@ fn compile_ios_plan(source: &str) -> (tempfile::TempDir, exact_plan::Plan) {
 }
 
 #[test]
+fn a_query_can_blur_the_image_and_label_in_a_uikit_product() {
+    let source = r#"component App:
+  state query = " "
+  view:
+    column:
+      image "assets/lake.png" alt="Lake" width=100 height=80 filter=(query.trim().isEmpty() ? "none" : "blur(6px)")
+      text "Lake" filter=(query.trim().isEmpty() ? "none" : "blur(2px)")
+"#;
+    let (app, plan) = compile_ios_plan(source);
+    for linked in [false, true] {
+        check_ios_plan(&plan, app.path(), false, linked).unwrap();
+    }
+    let invalid = source.replace("blur(6px)", "brightness(2)");
+    let (app, plan) = compile_ios_plan(&invalid);
+    let errors = check_ios_plan(&plan, app.path(), false, true).unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].key.as_deref(), Some("style-binding.computed"));
+    assert_eq!(errors[0].nodes, [exact_plan::NodesId(1)]);
+    assert!(errors[0].binding.is_some());
+
+    let (app, invalid) = compile_ios_plan(&invalid.replace("column:", "column display=query:"));
+    let errors = check_ios_plan(&invalid, app.path(), false, true).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|r| r.message.contains(r#""style-binding.computed": 2"#)),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn uikit_optional_gesture_keeps_the_translation_presenter() {
     let (app, plan) = compile_ios_plan(
         r#"component App:

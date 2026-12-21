@@ -511,7 +511,28 @@ fn emit_for_with_sites(
     }
     let providers = native::provider_mask(host, p);
     base_links.property_mask |= providers;
-    let admission = base_links.admit_on(target, p, |_, _| {})?;
+    let admission = base_links.admit_on(target, p, |site, key| {
+        use exact_core_plan::{
+            AdmissionSite::{Binding, NodeBinding},
+            BindingKey,
+        };
+        let (Binding(id) | NodeBinding(_, id)) = site else {
+            return;
+        };
+        if host == AdmissionHost::UIKit
+            && key == "style-binding.computed"
+            && p.binding(id).is_style(exact_kernel_style::StyleId::Filter)
+        {
+            paint_gaps.push(id);
+        }
+    })?;
+    // A partial set of paint sites would hide the other admission findings.
+    if !paint_gaps.is_empty()
+        && (admission.missing.len() != 1
+            || admission.missing.get("style-binding.computed") != Some(&paint_gaps.len()))
+    {
+        paint_gaps.clear();
+    }
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     let used = &admission.used;
     let has = |key: &str| used.contains_key(key);
