@@ -90,8 +90,8 @@ final class RasterRowHostView: UIView {
 extension RowRasterHost {
   func cancelWarmAssets(_ rowId: UInt32, view: SessionView) {
     guard let tickets = warmingAssets.removeValue(forKey: rowId) else { return }
-    for (key, ticket) in tickets {
-      rowRasterCancelAsset(view, key, ticket)
+    for held in tickets.values {
+      rowRasterCancelAsset(view, held.key, held.ticket)
     }
   }
 
@@ -106,8 +106,8 @@ extension RowRasterHost {
         continue
       }
       let onScreen = rowNode.frame.maxY >= visMin && rowNode.frame.minY <= visMax
-      for (key, ticket) in tickets {
-        rowRasterUpdateAssetPriority(view, key, ticket, onScreen: onScreen)
+      for held in tickets.values {
+        rowRasterUpdateAssetPriority(view, held.key, held.ticket, onScreen: onScreen)
       }
     }
   }
@@ -159,43 +159,31 @@ extension RowRasterHost {
       let fresh = captureRowIfEligible(
         rowId: rowId, rowNode: rowNode, view: view, snapshot: scene, scale: scale)
     else { return true }
-    if fresh.snapshot.key == activeTiles[rowId]?.key {
-      if !fresh.pendingAssets.isEmpty && warmingAssets[rowId] == nil {
-        scheduleAssetWarm(
-          rowId: rowId, nodeGeneration: nodeGeneration, pendingAssets: fresh.pendingAssets,
-          view: view)
+    if fresh.snapshot.key != activeTiles[rowId]?.key {
+      guard let cached = shelf.cachedImage(for: fresh.snapshot.key) else {
+        return enqueueRaster(rowId: rowId, nodeGeneration: nodeGeneration, captured: fresh)
       }
-      return true
-    }
-    if let cached = shelf.cachedImage(for: fresh.snapshot.key) {
       installTile(
         rowId: rowId, nodeGeneration: nodeGeneration, snapshotKey: fresh.snapshot.key,
         isOpaque: fresh.snapshot.isOpaque, image: cached, scale: scale,
         subtree: fresh.subtree, hitRects: fresh.hitRects, decodedImages: fresh.decodedImages,
         view: view, scene: scene)
-      if !fresh.pendingAssets.isEmpty && warmingAssets[rowId] == nil {
-        scheduleAssetWarm(
-          rowId: rowId, nodeGeneration: nodeGeneration, pendingAssets: fresh.pendingAssets,
-          view: view)
-      }
-      return true
     }
-    if enqueueRaster(rowId: rowId, nodeGeneration: nodeGeneration, captured: fresh) {
-      return true
-    }
-    // Shared-key `.alreadyInFlight` or budget refusal: stay pending so the next scroll/completion
-    // pass picks up the cached tile instead of stranding the placeholder.
-    return false
+    return scheduleAssetWarm(
+      rowId: rowId, nodeGeneration: nodeGeneration, pendingAssets: fresh.pendingAssets, view: view)
   }
 
+  @discardableResult
   func scheduleAssetWarm(
     rowId: UInt32,
     nodeGeneration: UInt32,
     pendingAssets: [RowRasterPendingAsset],
     view: SessionView
-  ) {
-    guard !pendingAssets.isEmpty else { return }
-    cancelWarmAssets(rowId, view: view)
+  ) -> Bool {
+    guard !pendingAssets.isEmpty else {
+      cancelWarmAssets(rowId, view: view)
+      return true
+    }
     let onScreen: Bool
     let skipRemoteLookahead: Bool
     let scrollVel: CGFloat
@@ -226,8 +214,16 @@ extension RowRasterHost {
       }
       : pendingAssets
     var deferredRemote = false
-    var tickets: [(NSString, UUID)] = []
+    // A row can have a local decode in flight while a remote image waits for visibility.
+    var previous = warmingAssets.removeValue(forKey: rowId) ?? [:]
+    var tickets: [UInt32: WarmTicket] = [:]
     for asset in orderedAssets {
+      if let held = previous[asset.nodeId], held.generation == nodeGeneration,
+        held.request == asset
+      {
+        tickets[asset.nodeId] = previous.removeValue(forKey: asset.nodeId)
+        continue
+      }
       if skipRemoteLookahead && asset.kind == 0 {
         deferredRemote = true
         continue
@@ -269,7 +265,13 @@ extension RowRasterHost {
           self.deferredAssetRepaints[rowId] = (UInt32(scrollId), nodeGeneration)
         }
       }
-      if let handle { tickets.append(handle) }
+      if let (key, ticket) = handle {
+        tickets[asset.nodeId] = WarmTicket(
+          generation: nodeGeneration, request: asset, key: key, ticket: ticket)
+      }
+    }
+    for held in previous.values {
+      rowRasterCancelAsset(view, held.key, held.ticket)
     }
     if !tickets.isEmpty { warmingAssets[rowId] = tickets }
     if deferredRemote, let scene = view.snapshot {
@@ -278,6 +280,7 @@ extension RowRasterHost {
         deferredAssetRepaints[rowId] = (UInt32(scrollId), nodeGeneration)
       }
     }
+    return !deferredRemote
   }
 
   func retryDeferredMatchingKey(

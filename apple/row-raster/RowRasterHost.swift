@@ -44,7 +44,13 @@ final class RowRasterHost {
   private var pendingOffscreenRows: [UInt32: PendingRow] = [:]
   var deferredAssetRepaints: [UInt32: (scrollId: UInt32, nodeGeneration: UInt32)] = [:]
   private var inFlightTokens: [UInt32: RasterCancelToken] = [:]
-  var warmingAssets: [UInt32: [(NSString, UUID)]] = [:]
+  struct WarmTicket {
+    let generation: UInt32
+    let request: RowRasterPendingAsset
+    let key: NSString
+    let ticket: UUID
+  }
+  var warmingAssets: [UInt32: [UInt32: WarmTicket]] = [:]
   var warmDecodedImages: [UInt32: [UInt32: RowRasterDecodedAsset]] = [:]
   var reportedNaturalSizes: [UInt32: RowRasterPendingAsset] = [:]
   private var activeScrollers: Set<UInt32> = []
@@ -152,11 +158,12 @@ final class RowRasterHost {
   }
 
   /// Use scroll velocity to materialize deferred rows as they approach the viewport.
-  static func materializeApproachingRows(_ view: SessionView, scroll: UIScrollView) {
+  static func materializeApproachingRows(
+    _ view: SessionView, scroll: UIScrollView, at now: CFTimeInterval = CACurrentMediaTime()
+  ) {
     guard let host = attached(to: view) else { return }
     let sid = UInt32(clamping: scroll.tag)
     let y = scroll.contentOffset.y
-    let now = CACurrentMediaTime()
     if let prev = host.lastScrollSample[sid] {
       let dt = now - prev.t
       if dt > 0.0005 && dt < 0.25 {

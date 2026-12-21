@@ -444,6 +444,23 @@ func collectRasterHostViews(in root: UIView) -> [RasterRowHostView] {
 // The list contains a pressable, so select the flat presenter's caption filter.
 func hasButtonCaptions(_: Snapshot) -> Bool { true }
 
+private var warmRequests: [UInt32] = []
+func rowRasterPendingAsset(
+  _ view: SessionView, _ scene: Snapshot, _ id: UInt32, _ generation: UInt32,
+  _ rect: CGRect, _ scale: CGFloat
+) -> RowRasterPendingAsset? {
+  guard id == 61 || id == 62 else { return nil }
+  return RowRasterPendingAsset(nodeId: id, nodeGeneration: generation, kind: id == 61 ? 0 : 1,
+    name: "image-\(id)", pixels: rect.size, fit: 3, scale: scale, style: 0)
+}
+
+func rowRasterWarmAsset(
+  _ view: SessionView, _ asset: RowRasterPendingAsset, onScreen: Bool, _ done: @escaping (CGImage?) -> Void
+) -> (NSString, UUID)? {
+  warmRequests.append(asset.nodeId)
+  return (asset.name as NSString, UUID())
+}
+
 @main
 struct RowRasterHostSimTests {
   @MainActor
@@ -655,6 +672,32 @@ struct RowRasterHostSimTests {
     check(apply([], moving: [60]) == [60, 61, 62, 57] && pending.activeTiles.isEmpty,
       "a pending row leaving the list lost its native descendants")
     view.views[56] = nil
+
+    test_scene_move(60, 2)
+    setNode(61, kind: .nativeview, frame: overlap, parent: 60)
+    setNode(55, kind: .text, frame: overlap, parent: 60, role: .text, text: "Photo")
+    for mixed in [false, true] {
+      if mixed { setNode(62, kind: .nativeview, frame: overlap, parent: 60) }
+      warmRequests.removeAll()
+      let images = deferRows([60])
+      let start = CACurrentMediaTime()
+      func sample(_ offset: CGFloat, _ elapsed: Double) {
+        scroll.contentOffset.y = offset
+        RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: start + elapsed)
+      }
+      // At 3000 pt/s the row is inside lookahead, still outside the visible margin.
+      sample(300, 0)
+      sample(396, 0.016)
+      check(images.activeTiles[60] != nil && images.deferredAssetRepaints[60] != nil,
+        "the approaching image did not defer")
+      sample(414, 0.022)
+      check(!warmRequests.contains(61) && images.deferredAssetRepaints[60] != nil,
+        "lookahead dropped the deferred remote request")
+      sample(465, 0.039)
+      sample(475, 0.045)
+      check(warmRequests == (mixed ? [62, 61] : [61]) && images.deferredAssetRepaints.isEmpty,
+        "a visible row did not request each image exactly once")
+    }
   }
 
   @MainActor
