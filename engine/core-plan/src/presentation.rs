@@ -53,7 +53,7 @@ const ROTATION_GUARDS: u32 = BOUND_STYLE | GUARD_CALLS;
 
 pub(crate) struct RotationChecks {
     pub binding: fn(&Plan, &BindingsRow, AdmissionHost) -> bool,
-    pub node: fn(&Plan, &NodesRow, AdmissionHost, StyleLink) -> bool,
+    pub node: fn(&Plan, &NodesRow, AdmissionHost, StyleLink, bool) -> bool,
     pub photo: Option<fn(&Plan, NodesId) -> Option<(NodesId, BindingsId)>>,
 }
 
@@ -80,17 +80,7 @@ impl crate::paint::PaintUnit {
                     binding: |p, b, host| {
                         rotation_choices::<SELECT>(p, b, host == AdmissionHost::AppKit).is_some()
                     },
-                    node: |p, node, host, parse| match host {
-                        AdmissionHost::AppKit => {
-                            paired_rotations::<SELECT>(p, node, true, |_| true)
-                        }
-                        AdmissionHost::AndroidCanvas => {
-                            paired_rotations::<SELECT>(p, node, false, |b| {
-                                rotation_choices::<SELECT>(p, b, true).is_some()
-                            })
-                        }
-                        _ => rotation_on_node_with::<SELECT>(p, node, parse),
-                    },
+                    node: rotation_on_node_with::<SELECT>,
                     photo: if PHOTO {
                         Some(photo_rotation::<SELECT>)
                     } else {
@@ -108,56 +98,65 @@ impl crate::paint::PaintUnit {
     }
 }
 
+/// UIKit gestures and rotation transitions need a planar pose.
+pub fn rotation_on_node<const CHOICES: bool>(p: &Plan, node: &NodesRow) -> bool {
+    if CHOICES {
+        rotation_on_node_with::<ROTATION_GUARDS>(
+            p,
+            node,
+            AdmissionHost::UIKit,
+            css_declaration,
+            true,
+        )
+    } else {
+        rotation_on_node_with::<0>(p, node, AdmissionHost::UIKit, css_declaration, false)
+    }
+}
+
 /// Literals pair in declaration order. A computed rotation needs the
 /// mount's sole choice index and a valid guard in that mount's scope.
-fn paired_rotations<const SELECT: u32>(
+fn rotation_on_node_with<const SELECT: u32>(
     p: &Plan,
     node: &NodesRow,
-    appkit: bool,
-    accepts: impl Fn(&BindingsRow) -> bool,
+    host: AdmissionHost,
+    parse: StyleLink,
+    calls: bool,
 ) -> bool {
+    let planar = match host {
+        // AppKit checks every angle at the binding, Android only on a painted leaf.
+        AdmissionHost::AppKit => false,
+        AdmissionHost::AndroidCanvas => true,
+        _ => {
+            let Some(gesture) = gesture_owner::<false>(p, node) else {
+                return false;
+            };
+            gesture != DatasetKey::Absent
+                || node_bindings(p, node).any(|b| {
+                    if !b.is_style(StyleId::Transition) {
+                        return false;
+                    }
+                    let mut policy = Presentation::default();
+                    policy.css(p, &b, parse, true).is_some() && policy.transitions & 128 != 0
+                })
+        }
+    };
     let fields = |style| node_bindings(p, node).filter(move |b| b.is_style(style));
     let mut axes = fields(StyleId::RotateAxis);
     let mut computed = false;
     fields(StyleId::Rotate).enumerate().all(|(index, angle)| {
-        computed |= if appkit {
-            SELECT & GUARD_CALLS != 0
-                && crate::literal_value(p, &angle).is_none()
-                && crate::computed::needs_guard_calls(p, &angle)
-        } else {
-            SELECT & BOUND_STYLE != 0 && crate::literal_value(p, &angle).is_none()
-        };
+        let choice = SELECT & BOUND_STYLE != 0 && crate::literal_value(p, &angle).is_none();
+        let appkit = host == AdmissionHost::AppKit;
+        let needs_calls = SELECT & GUARD_CALLS != 0
+            && choice
+            && (appkit || !calls)
+            && crate::computed::needs_guard_calls(p, &angle);
+        computed |= if appkit { needs_calls } else { choice };
         axes.next()
             .is_some_and(|axis| p.code_at(axis.expr) == p.code_at(angle.expr))
+            && (calls || !needs_calls)
             && (!computed || (index == 0 && crate::code::scalar_choice(p, node.arm, &angle)))
-            && accepts(&angle)
+            && (!planar || rotation_choices::<SELECT>(p, &angle, true).is_some())
     }) && axes.next().is_none()
-}
-
-/// UIKit gestures and rotation transitions need a planar pose.
-pub fn rotation_on_node<const CHOICES: bool>(p: &Plan, node: &NodesRow) -> bool {
-    if CHOICES {
-        rotation_on_node_with::<ROTATION_GUARDS>(p, node, css_declaration)
-    } else {
-        rotation_on_node_with::<0>(p, node, css_declaration)
-    }
-}
-
-fn rotation_on_node_with<const SELECT: u32>(p: &Plan, node: &NodesRow, parse: StyleLink) -> bool {
-    let Some(gesture) = gesture_owner::<false>(p, node) else {
-        return false;
-    };
-    let planar = gesture != DatasetKey::Absent
-        || node_bindings(p, node).any(|b| {
-            if !b.is_style(StyleId::Transition) {
-                return false;
-            }
-            let mut policy = Presentation::default();
-            policy.css(p, &b, parse, true).is_some() && policy.transitions & 128 != 0
-        });
-    paired_rotations::<SELECT>(p, node, false, |angle| {
-        !planar || rotation_choices::<SELECT>(p, angle, true).is_some()
-    })
 }
 
 /// These declarations need a plan-wide presentation policy. Each mounted

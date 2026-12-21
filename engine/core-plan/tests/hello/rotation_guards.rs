@@ -59,18 +59,18 @@ fn rotation_needs_its_selected_guard_reader() {
         ..exact_core_link::DYNAMIC
     };
     let plan = compile(ARROW);
+    let tilt = compile(&ARROW.replace("90deg", "y 90deg"));
     let simple = compile(&ARROW.replace("query.trim().isEmpty()", r#"query == """#));
-    for (plan, refused) in [(&simple, false), (&plan, true)] {
+    for (plan, refused) in [(&simple, false), (&plan, true), (&tilt, true)] {
         for admission in [
             MASKED.admit(plan),
             MASKED.admit_linked::<true, { MASKED.selection() }>(plan),
         ] {
             let gaps = admission.unwrap().missing;
-            assert_eq!(
-                gaps.contains_key("style-binding.computed"),
-                refused,
-                "{gaps:?}"
-            );
+            assert_eq!(gaps.is_empty(), !refused, "{gaps:?}");
+            for key in ["value.style.rotate", "value.style.rotate_axis"] {
+                assert_eq!(gaps.contains_key(key), refused, "{gaps:?}");
+            }
         }
     }
 }
