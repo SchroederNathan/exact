@@ -10,7 +10,8 @@ func syncRouteBarSettings(_ host: SessionView, _ revision: Revision, _ moved: Bo
       let item = host.controllers[visit]?.navigationItem
     else { continue }
     guard let _: ExactSceneNativeViewData = scene.row(node, .nativeviewdata) else {
-      if removed.contains(node) { NavigationBarSettings().apply(to: item) }
+      let reset = removed.contains(node) || revision.header.whole != 0
+      if reset { NavigationBarSettings().apply(to: item) }
       continue
     }
     let payload = stringBytes {

@@ -182,7 +182,7 @@ private final class Arrangements {
         controller.didMove(toParent: owner)
         for child in children { host.mount(child, ordering: false) }
       }
-      if pair.bar.settings?.title != nil, settings.title == nil || routes.contains(entry.node) {
+      if settings.title == nil || routes.contains(entry.node) || revision.header.whole != 0 {
         pair.bar.release(owner)
       }
       pair.ownerNode = entry.node

@@ -215,6 +215,22 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
             "removing the route hatch kept a stale bar setting",
         ),
         (
+            "arrangement-route-recovery",
+            "RouteBar.swift",
+            Reveal,
+            " || revision.header.whole != 0",
+            "",
+            "a whole revision kept the omitted route setting under a pane",
+        ),
+        (
+            "arrangement-recovery",
+            "ArrangementHost.swift",
+            Reveal,
+            " || revision.header.whole != 0",
+            "",
+            "pane release restored a route omitted by recovery",
+        ),
+        (
             "arrangement-inherit",
             "ArrangementBar.swift",
             Reveal,

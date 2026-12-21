@@ -461,4 +461,54 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   host.searchCover = [50]
   publish(false)
   expect(true, "a different search cover blocked the detail")
+
+  if #available(iOS 27.1, *) {
+    host.searchCover = nil
+    host.detail = nil
+    host.navigation[1] = nav
+    scene.entries = [home]
+    let pair = ExactSceneNativeViewData(
+      node: 70,
+      payload: "arranged-panes\0"
+        + #"{"pane-layout":"horizontal","title-display":"inline","content-scroll":"secondary","safe-area-adjustment":"enabled"}"#
+    )
+    let route = ExactSceneNativeViewData(
+      node: 20, payload: "navigation-bar\0" + #"{"bar-minimization":"never"}"#)
+    func recover(_ bindings: [ExactSceneNativeViewData]) {
+      let update = SceneRevision()
+      update.header = .init(revision: revision, whole: 1, roots: 1)
+      revision += 1
+      update.entries = [home]
+      update.children = [20, 70, 71, 72]
+      update.nodeChildren = [20: [70], 70: [71, 72]]
+      update.nodes = [
+        .init(node: 20, children_offset: 1, children_count: 1, width: 390, height: 844),
+        .init(node: 70, children_offset: 2, children_count: 2, width: 390, height: 844),
+        .init(node: 71, flags: SceneFlag.scrolls, width: 195, height: 844),
+        .init(node: 72, flags: SceneFlag.scrolls, width: 195, height: 844),
+      ]
+      update.native_views = bindings
+      update.chrome = [.init(node: 20)]
+      _ = try! host.apply(update)
+    }
+    recover([route, pair])
+    let reader = host.views[72]
+    check(
+      reader != nil && page.contentScrollView(for: .top) === reader
+        && page.navigationItem.navigationBarMinimization.minimizationBehavior == .never,
+      "the recovery fixture did not install the route and its pane")
+    recover([pair])
+    let inherited = page.navigationItem.navigationBarMinimization
+    check(
+      page.contentScrollView(for: .top) === reader && inherited.minimizationBehavior == .automatic
+        && inherited.safeAreaAdjustment == .enabled,
+      "a whole revision kept the omitted route setting under a pane")
+    publish(false, scroll: 0, removed: [70])
+    let released = page.navigationItem.navigationBarMinimization
+    check(
+      released.minimizationBehavior == .automatic && released.safeAreaAdjustment == .automatic
+        && released.restorationBehavior == .atScrollEdge,
+      "pane release restored a route omitted by recovery")
+    closeArrangements(host)
+  }
 }
