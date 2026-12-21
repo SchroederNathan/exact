@@ -385,6 +385,7 @@ struct Harness {
     seq: u64,
     next_tex: u32,
     renderer: Renderer,
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     mutate: Vec<(&'static str, &'static str)>,
 }
 

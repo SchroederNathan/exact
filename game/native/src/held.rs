@@ -595,7 +595,7 @@ fn resume(world: &mut World, lines: Vec<(usize, Held)>) -> Result<(), String> {
 
 const MAX_REPORT_SEEN: usize = 4096;
 
-fn json_escape(text: &str) -> String {
+pub(super) fn json_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for ch in text.chars() {
@@ -647,7 +647,7 @@ fn format_owner(owner: &Owner) -> String {
 /// `Reported::each` are omitted.
 pub fn json(drawn: &Drawn) -> String {
     let mut counts = BTreeMap::new();
-    for p in drawn.picture.iter().flat_map(|p| p.chunks_exact(4)) {
+    for p in drawn.picture.iter().flat_map(|p| p.as_chunks::<4>().0) {
         *counts.entry([p[0], p[1], p[2], p[3]]).or_insert(0u64) += 1;
     }
     let join = |items: Vec<String>| items.join(",");

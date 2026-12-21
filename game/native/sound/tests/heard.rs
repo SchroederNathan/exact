@@ -93,7 +93,7 @@ fn same(format: Format, seed: Option<Seed>) -> Check {
     let mut differ = 0;
     for (device, lr) in handed
         .chunks_exact(channels)
-        .zip(expected.samples.chunks_exact(2))
+        .zip(expected.samples.as_chunks::<2>().0)
     {
         let (l, r) = (lr[0], lr[1]);
         let same = match device {

@@ -14,7 +14,7 @@ paths = [
   "web/INTERACTIONS.md",
   "web/ELEMENTS-AND-STYLES.md",
   "web/GAME-INPUT.md",
-  "web/README.md",
+  "web/REFERENCE.md",
   "modules/AUTHORING.md",
   "modules/BUILTINS.md",
   "modules/PACKAGES.md",
@@ -32,7 +32,6 @@ paths = [
   "contract/reference/CARD.md",
   "contract/reference/DIAGNOSTICS.md",
   "security-philosophy.md",
-  "apps/notes/README.md",
   "apps/stocktake/README.md",
 ]
 

@@ -12,6 +12,7 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.OverScroller
 import kotlin.math.abs
@@ -35,7 +36,7 @@ class ExactCanvasView(
     private val onGestureCommit: (Long, Int, Int, Int, String) -> Unit,
     // A scroll the view applies itself, before the session hears of it: native fields move.
     private val onLocalScroll: () -> Unit,
-) : View(context) {
+) : ViewGroup(context) {
     private val density = resources.displayMetrics.density
     private val symbols = ExactSymbolRenderer()
     internal fun releaseSettlement(id: Int, wireKind: Int) = gestures.releaseSettlement(id, wireKind)
@@ -147,7 +148,19 @@ class ExactCanvasView(
     private var lastGesturesVersion: Int = -1
     private var scrollReportInFlight: Boolean = false
 
+    // Give the ripple its own display list so its frames can reuse the recorded scene.
+    private val rippleLayer = object : View(context) {
+        override fun onDraw(canvas: Canvas) = drawPressRipple(canvas)
+    }
+    private val ripple = PressRipple(rippleLayer, density)
+    private val rippleCorners = FloatArray(4)
+    private var rippleNodeId = 0
+    private var rippleNodeGen = 0
+
     init {
+        setWillNotDraw(false)
+        rippleLayer.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        addView(rippleLayer)
         isFocusable = true
         isFocusableInTouchMode = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -650,11 +663,6 @@ class ExactCanvasView(
         }
     }
 
-    private val ripple = PressRipple(this, density)
-    private val rippleCorners = FloatArray(4)
-    private var rippleNodeId = 0
-    private var rippleNodeGen = 0
-
     private var predictiveBack: PredictiveBackController? = null
     private var pbRender: ExactPredictiveBackRenderer? = null
     internal var onPredictiveBackTransformChanged: ((ExactPredictiveBack.StackFrame?, Int, Float, Float) -> Unit)? = null
@@ -724,7 +732,6 @@ class ExactCanvasView(
                     childCacheDepth = 1,
                 )
             }
-            drawPressRipple(canvas)
         } finally {
             drawPbFrame = null
         }
@@ -1400,7 +1407,7 @@ class ExactCanvasView(
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        super.onLayout(changed, left, top, right, bottom)
+        ripple.layout()
         if (changed) ax.markGeometryStale()
         if (right > left && bottom > top) {
             ax.onLaidOut()

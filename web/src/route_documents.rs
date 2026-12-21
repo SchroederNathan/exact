@@ -605,6 +605,15 @@ pub(crate) fn threads(
     available.min(8).min(shared.routes.len() / 4)
 }
 
+/// The stack of a projection thread: Rust's 2 MiB default, or more when `RUST_MIN_STACK`
+/// asks for more. A smaller request is not honoured, so the nesting a publication
+/// reaches does not depend on the environment (LLP 1223.001 D1).
+fn projection_stack() -> usize {
+    let asked = std::env::var("RUST_MIN_STACK").ok();
+    let asked = asked.and_then(|bytes| bytes.parse().ok());
+    asked.unwrap_or(0).max(2 << 20)
+}
+
 /// Projects the routes on `threads` threads, each over a contiguous run of routes.
 pub(crate) fn project_parallel(
     shared: &Shared<'_>,
@@ -624,6 +633,7 @@ pub(crate) fn project_parallel(
     #[cfg(all(test, debug_assertions))]
     let work = &census.publication_work.routing;
     let chunk = shared.routes.len().div_ceil(threads);
+    let stack = projection_stack();
     let results = std::thread::scope(|scope| {
         let handles = shared
             .routes
@@ -631,7 +641,8 @@ pub(crate) fn project_parallel(
             .enumerate()
             .map(|(thread, docs)| {
                 let (routing, checked_locations) = (&routing, &checked_locations);
-                scope.spawn(move || {
+                let worker = std::thread::Builder::new().stack_size(stack);
+                let run = move || {
                     let mut plan = plan::Plan::with_facts(raw, facts());
                     #[cfg(all(test, debug_assertions))]
                     if let Some(work) = work {
@@ -658,7 +669,9 @@ pub(crate) fn project_parallel(
                     let mut part = Out::default();
                     project(shared, &plan, &mut census, docs, alone, &mut part)?;
                     Ok((part, census.into_worker_delta()))
-                })
+                };
+                let handle = worker.spawn_scoped(scope, run);
+                handle.expect("a route projection thread starts")
             })
             .collect::<Vec<_>>();
         handles

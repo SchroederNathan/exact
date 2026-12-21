@@ -19,6 +19,26 @@ use windows_sys::{
 #[path = "../../src/win32/menu.rs"]
 mod menu;
 
+#[cfg(feature = "file-picker")]
+#[test]
+fn seeded_picker_teardown_keeps_the_startup_apartment_until_window_exit() {
+    use windows::Win32::System::Com::*;
+    std::thread::spawn(|| unsafe {
+        exact_windows::run_desktop("Open", || {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let picker = CoGetContextToken().unwrap();
+            CoUninitialize();
+            assert_eq!(CoGetContextToken().unwrap(), picker);
+            Ok(())
+        })
+        .unwrap();
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+        CoUninitialize();
+    })
+    .join()
+    .unwrap();
+}
+
 #[cfg(feature = "shortcut-menu")]
 #[test]
 fn seeded_native_menu_preserves_literal_names_and_disabled_commands() {

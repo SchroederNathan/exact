@@ -23,6 +23,13 @@ winit = "0.30.13"
 exact-gpu-manifest.workspace = true
 exact-gpu-metal = { path = "../../gpu/metal" }
 
+# A store is written when SIGTERM or SIGINT closes the world.
+[target.'cfg(unix)'.dependencies]
+signal-hook = { version = "0.4", optional = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+signal-hook = "0.4"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 exact-gpu-vulkan = { path = "../../gpu/vulkan" }
 
@@ -51,6 +58,7 @@ exact-gpu-bake = { path = "../../gpu/bake" }
 [features]
 default = ["wgpu"]
 wgpu = ["dep:exact-gpu-wgpu"]
+save-on-signals = ["dep:signal-hook"]
 
 [[example]]
 name = "drift"

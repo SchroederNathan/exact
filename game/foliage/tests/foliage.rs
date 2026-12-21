@@ -186,11 +186,13 @@ fn seeded_excess_foliage_cpu_work_is_refused() {
         solids.shape(exact_game_3d::Shape::cuboid(Vec3::splat(0.5)));
         solids.material(exact_game_3d::Material::new([0.8; 3]));
         solids.shadows(Shadows::new().cascades(1).size(128).distance(40.0));
+        #[allow(unused_mut)]
         let mut foliage = FoliageFieldProducer::new(1);
         #[cfg(debug_assertions)]
         if seeded {
             foliage = foliage.seeded_excess_work();
         }
+        let _ = seeded;
         let mut renderer = Renderer::new(Capabilities::default(), 1, 1);
         renderer.add(solids);
         renderer.add(foliage);

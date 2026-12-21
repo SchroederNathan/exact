@@ -239,7 +239,7 @@ pub(crate) struct Facts {
     pub(crate) wall_fields: OnceCell<BTreeSet<String>>,
     pub(crate) viewport_bake: BTreeMap<u32, (exact_plan::Value, bool)>,
     pub(crate) derive_cache: Cell<bool>,
-    pub(crate) derive_facts: OnceCell<crate::expr::DeriveFacts>,
+    pub(crate) styles: Rc<crate::expr::StyleFacts>,
     pub(crate) snapshot_index: OnceCell<Rc<PlanIndex>>,
     #[cfg(test)]
     pub(crate) inline_finite_conditions_seed: Cell<bool>,

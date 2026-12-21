@@ -6,7 +6,7 @@ pub(super) enum Aim {
     #[cfg(feature = "range-text")]
     Replace(String, Box<crate::TextReplacement>),
     #[cfg(feature = "list-seek")]
-    Row(Vec<Value>),
+    Row(Vec<Value>, Option<(u32, u32)>),
 }
 
 impl<
@@ -209,7 +209,7 @@ where
                 .push(Aim::Element(Aimed::Focus, target.to_string())),
             #[cfg(feature = "list-seek")]
             ("scrollIntoView", Some(_)) if arguments.len() == 7 && self.native_aim.is_none() => {
-                self.aimed.push(Aim::Row(arguments.to_vec()));
+                self.aimed.push(Aim::Row(arguments.to_vec(), None));
             }
             ("scrollIntoView", Some(target)) => {
                 self.aimed
@@ -246,8 +246,8 @@ where
                     continue;
                 }
                 #[cfg(feature = "list-seek")]
-                Aim::Row(args) => {
-                    self.seek_row(&args);
+                Aim::Row(args, measured) => {
+                    self.seek_row(args, measured);
                     continue;
                 }
             };
@@ -272,8 +272,8 @@ where
     }
 
     #[cfg(feature = "list-seek")]
-    fn seek_row(&mut self, args: &[Value]) {
-        let [list, key, block, _, _, outer, offset] = args else {
+    fn seek_row(&mut self, args: Vec<Value>, measured: Option<(u32, u32)>) {
+        let [list, key, block, _, _, outer, offset] = args.as_slice() else {
             return;
         };
         let Some(list) = list.as_str() else { return };
@@ -284,6 +284,13 @@ where
         let Some((clip, most)) = self.port(node) else {
             return;
         };
+        let Some(item) = self.snapshot.item(node) else {
+            return;
+        };
+        let generation = item.node.generation;
+        if measured.is_some_and(|target| target != (node, generation)) {
+            return;
+        }
         let end = top + height - f64::from(clip.height);
         let wanted = match block.as_str() {
             Some("end") => end,
@@ -292,7 +299,13 @@ where
             _ => top + offset.as_number().unwrap_or(0.),
         };
         if wanted.is_finite() {
+            let before = self.offset(node);
             self.scroll_to(node, wanted as f32, most);
+            // A distant row and the end of its list can both be estimates.
+            // Apply the same alignment once after measuring that window.
+            if measured.is_none() && before != self.offset(node) {
+                self.aimed.push(Aim::Row(args, Some((node, generation))));
+            }
         }
     }
 

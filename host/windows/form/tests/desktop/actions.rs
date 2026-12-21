@@ -264,6 +264,8 @@ pub(super) unsafe fn check_save(
         }
         assert!(input.next().is_none());
     }
+    let go = command(search, "\tCtrl+G");
+    assert_eq!(go, u32::from(VK_G.0));
     let next = command(search, "\tCtrl+Page Down");
     let previous = command(search, "\tCtrl+Page Up");
     store.insert("BC\n## D\n# E")?;
@@ -282,6 +284,7 @@ pub(super) unsafe fn check_save(
     assert_eq!(store.selection(), 7..7);
     reflow::press_key(window, note, VK_PRIOR, true, false, 1)?;
     assert_eq!(store.selection(), 11..11);
+    check_outline(window, note)?;
     reflow::press_key(window, note, VK_Z, true, false, 1)?;
     assert_eq!(store.value()?, "ABC");
     for _ in 0..2 {
@@ -317,6 +320,60 @@ pub(super) unsafe fn check_save(
     assert!(window.closing());
     window.finish_close()?;
     assert!(events.try_iter().any(|e| matches!(e, Event::Close)));
+    Ok(())
+}
+
+#[cfg(feature = "documents")]
+unsafe fn check_outline(window: &Window, note: &Control) -> Result<()> {
+    use windows::Win32::UI::Controls::{LVM_GETITEMCOUNT, LVM_GETNEXTITEM, LVNI_SELECTED};
+    let store = note.store();
+    let key = |key: VIRTUAL_KEY| MSG {
+        hwnd: GetFocus(),
+        message: WM_KEYDOWN,
+        wParam: WPARAM(key.0 as usize),
+        lParam: LPARAM(1),
+        ..Default::default()
+    };
+    let open = || -> Result<()> {
+        reflow::press_key(window, note, VK_G, true, false, 1)?;
+        let list = GetFocus();
+        assert_ne!(list, note.hwnd);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut msg = MSG::default();
+        while SendMessageW(list, LVM_GETITEMCOUNT, None, None).0 != 2 {
+            assert!(std::time::Instant::now() < end, "outline did not open");
+            if PeekMessageW(&mut msg, Some(window.hwnd), WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            } else {
+                MsgWaitForMultipleObjectsEx(None, 100, QS_TIMER, MWMO_INPUTAVAILABLE);
+            }
+        }
+        assert_eq!(
+            SendMessageW(
+                list,
+                LVM_GETNEXTITEM,
+                Some(WPARAM(usize::MAX)),
+                Some(LPARAM(LVNI_SELECTED as isize))
+            )
+            .0,
+            1
+        );
+        assert!(window.outline_key(&key(VK_HOME))?);
+        Ok(())
+    };
+    open()?;
+    assert!(window.outline_key(&key(VK_ESCAPE))?);
+    assert_eq!(GetFocus(), note.hwnd);
+    assert_eq!(store.selection(), 11..11);
+    open()?;
+    store.select_span(3..3)?;
+    assert!(window.outline_key(&key(VK_RETURN))?);
+    assert_eq!(store.selection(), 3..3);
+    store.select_span(11..11)?;
+    open()?;
+    assert!(window.outline_key(&key(VK_RETURN))?);
+    assert_eq!(GetFocus(), note.hwnd);
+    assert_eq!(store.selection(), 7..7);
     Ok(())
 }
 

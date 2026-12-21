@@ -46,6 +46,98 @@ fn exchange_replaces_nonempty_previous_app() {
     assert!(!new.exists());
 }
 
+#[cfg(target_os = "macos")]
+mod signing {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn replace(out: &Path, name: &str, external: bool) -> Result<(), String> {
+        let stage = tempfile::tempdir_in(out).unwrap();
+        let app = stage.path().join(format!("{name}.app"));
+        fs::create_dir(&app).unwrap();
+        let inputs = signing_input(&app);
+        let mut files = vec![(app.as_path(), out)];
+        if external {
+            let mut packages = exact_apple_tool::build::native_views::local::Packages::default();
+            packages.apple_sign_in = true;
+            fs::write(&inputs, crate::plist::module_entitlements(&packages))
+                .map_err(|e| e.to_string())?;
+            files.push((&inputs, out));
+        }
+        publish(stage, &files)
+    }
+
+    #[test]
+    fn seeded_unrelated_signing_inputs_do_not_block_an_ordinary_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path();
+        let sidecar = out.join("Hello.entitlements.plist");
+        fs::write(&sidecar, "unrelated").unwrap();
+        fs::set_permissions(&sidecar, fs::Permissions::from_mode(0)).unwrap();
+        replace(out, "Hello", false).unwrap();
+        fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(replace(out, "Hello", true).unwrap_err().contains("--out"));
+        assert_eq!(fs::read_to_string(sidecar).unwrap(), "unrelated");
+    }
+
+    #[test]
+    fn seeded_unused_provider_retires_only_its_previous_signing_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path();
+        fs::create_dir(out.join("work")).unwrap();
+        let sidecar = out.join("Sample.entitlements.plist");
+        replace(out, "Sample", true).unwrap();
+        let xml = fs::read_to_string(&sidecar).unwrap();
+        replace(out, "Sample", false).unwrap();
+        assert!(!sidecar.exists());
+        replace(out, "Sample", true).unwrap();
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), xml);
+
+        let receipt = out.join("work/Sample.entitlements.sha");
+        let backup = out.join("backup");
+        fs::rename(&receipt, &backup).unwrap();
+        std::os::unix::fs::symlink(&backup, &receipt).unwrap();
+        replace(out, "Sample", false).unwrap();
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), xml);
+        fs::rename(&backup, &receipt).unwrap();
+
+        let edited = xml.replace(
+            "<key>com.apple.developer.applesignin</key><array><string>Default</string></array>",
+            "<key>com.apple.security.app-sandbox</key><true/>",
+        );
+        assert_ne!(edited, xml);
+        fs::write(&sidecar, &edited).unwrap();
+        replace(out, "Sample", false).unwrap();
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), edited);
+        fs::write(out.join("Sample.app/version"), "previous").unwrap();
+        assert!(replace(out, "Sample", true).unwrap_err().contains("--out"));
+        assert_eq!(
+            fs::read(out.join("Sample.app/version")).unwrap(),
+            b"previous"
+        );
+        assert_eq!(fs::read_to_string(sidecar).unwrap(), edited);
+    }
+
+    #[test]
+    fn seeded_long_bundle_names_keep_distinct_signing_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path();
+        fs::create_dir(out.join("work")).unwrap();
+        let name = "X".repeat(240);
+        let other = format!("{name}Y");
+        replace(out, &name, false).unwrap();
+        replace(out, &name, true).unwrap();
+        replace(out, &other, true).unwrap();
+        let first = signing_input(&out.join(format!("{name}.app")));
+        let second = signing_input(&out.join(format!("{other}.app")));
+        assert!(first.is_file() && second.is_file());
+        replace(out, &name, false).unwrap();
+        assert!(!first.exists() && second.is_file());
+        replace(out, &other, false).unwrap();
+        assert!(!second.exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn native_layers_share_compilers_but_never_previous_imports() {

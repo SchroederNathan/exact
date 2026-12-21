@@ -1062,6 +1062,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
         )
     };
     let local = module.local_imports;
+    let handled = crate::resource::sources::handle_length(plan, "row.family??i", false);
     let member = pick(
         crate::resource::sources::keyed(plan),
         "familyRows(resources[row.family]);",
@@ -1181,7 +1182,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
                const row=resources[i];\
                if(verdict==='CommitRefused'&&{current}!hidden&&row?.seq===seq){{\
                  row.pending=false;row.failed=true;row.failure=['error',$appMessage(turn.error),''];\
-                 {member}turn(()=>{{}});\
+                 {handled}{member}turn(()=>{{}});\
                }}\
              }};\
              (prom||$appLoad(fnName{owner}).then(m=>{{\

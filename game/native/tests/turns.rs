@@ -10,6 +10,7 @@ use exact_game_core::PointerPhase;
 use exact_game_input::PointerButton;
 use exact_game_native::{shared, Display, Event, Gpu, Next, Note, Renewal, Seed, Side};
 use exact_game_native::{Summary, World, VIEW};
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -203,6 +204,104 @@ fn seeded_a_covered_window_that_draws_is_refused() {
         covered(Some(Seed::CoveredDraws)),
         "covered turn 0 gave Frame",
     );
+}
+
+/// Run a simulated window for a second at the game's tick rate.
+/// The display declines the first `missed` frames.
+fn timed(
+    args: DriftArgs,
+    script: Vec<(Duration, Event)>,
+    missed: u64,
+    timing: bool,
+) -> Result<Summary, String> {
+    let mut time = Simulated::new(Duration::from_secs(1), script);
+    let count = Count {
+        now: Some(time.now.clone()),
+        vsync: Some(TICK),
+        ..Count::default()
+    };
+    count.missed.store(missed, Ordering::SeqCst);
+    time.drawable = Some(count.drawable.clone());
+    let mut world = world(args, None, Box::new(count))?;
+    world.apply(Event::Period(TICK))?;
+    world.timing = timing;
+    world.session.advance(1)?;
+    let summary = simulate(world, time)?;
+    if timing {
+        accounted(&summary)?;
+    } else {
+        ensure!(
+            summary.skipped.is_empty(),
+            "ordinary play counted {:?}",
+            summary.skipped
+        );
+    }
+    Ok(summary)
+}
+
+#[test]
+fn a_timing_run_counts_each_turn_with_no_frame_once_by_its_reason() -> Check {
+    let moving = DriftArgs::default();
+    let plain = timed(moving, vec![], 0, false)?;
+    let control = timed(moving, vec![], 0, true)?;
+    let covered = (Duration::ZERO, Event::Visible(false));
+    timed(moving, vec![covered.clone()], 0, false)?;
+    ensure!(
+        (control.frames, control.ticks) == (plain.frames, plain.ticks) && control.frames >= 59,
+        "counting changed {} frames and {} ticks to {} and {}",
+        plain.frames,
+        plain.ticks,
+        control.frames,
+        control.ticks
+    );
+    ensure!(
+        control.skipped.is_empty(),
+        "an uncovered window counted {:?}",
+        control.skipped
+    );
+    // A minimised window is often reported covered too.
+    let minimised = (Duration::ZERO, zero());
+    let cases = [
+        (vec![covered.clone()], "covered"),
+        (vec![minimised.clone()], "minimised"),
+        (vec![covered, minimised], "minimised"),
+    ];
+    for (hide, why) in cases {
+        let summary = timed(moving, hide, 0, true)?;
+        let ran = summary.ticks - 1;
+        ensure!(
+            summary.frames == 0
+                && summary.skipped == BTreeMap::from([(why, summary.turns)])
+                && (59..=61).contains(&ran),
+            "a {why} window ran {ran} ticks and counted {:?} in {} turns",
+            summary.skipped,
+            summary.turns
+        );
+    }
+    let summary = timed(moving, vec![], 3, true)?;
+    ensure!(
+        skipped(&summary, "not shown") == 3,
+        "three frames the display did not show were counted as {:?}",
+        summary.skipped
+    );
+    let away = vec![(Duration::ZERO, Event::Suspend(true))];
+    let summary = timed(moving, away, 0, true)?;
+    ensure!(
+        summary.turns > 0 && summary.skipped == BTreeMap::from([("suspended", summary.turns)]),
+        "a world suspended for its {} turns counted {:?}",
+        summary.turns,
+        summary.skipped
+    );
+    // A redraw wakes a world at rest that has nothing to show.
+    let redraw = |i| (Duration::from_millis(500 + i), Event::Redraw);
+    let summary = timed(STILL, (0..15u64).map(redraw).collect(), 0, true)?;
+    let nothing = skipped(&summary, "nothing to draw");
+    ensure!(
+        nothing >= 15 && summary.skipped == BTreeMap::from([("nothing to draw", nothing)]),
+        "15 redraws at rest were counted as {:?}",
+        summary.skipped
+    );
+    Ok(())
 }
 
 // 11 (of the fixes). A window is paced by its display: in simulated time, a moving

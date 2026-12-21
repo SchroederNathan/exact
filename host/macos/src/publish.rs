@@ -95,11 +95,59 @@ pub(super) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn signing_input(app: &Path) -> PathBuf {
+    use super::{Digest, Sha256};
+    let path = app.with_extension("entitlements.plist");
+    let name = path.file_name().unwrap();
+    if name.len() <= 255 {
+        return path;
+    }
+    // Executable names cannot contain a dot, keeping the fallback distinct.
+    let hash = Sha256::digest(name.as_encoded_bytes());
+    app.with_file_name(format!("Exact.{hash:x}.entitlements.plist"))
+}
+
 pub(super) fn publish(
     stage: tempfile::TempDir,
     artifacts: &[(&Path, &Path)],
 ) -> Result<(), String> {
-    exact_native_cache::publish(stage, artifacts, |to| {
+    let mut artifacts = artifacts.to_vec();
+    let mut obsolete = None;
+    let (work, receipt);
+    if let Some(&(app, out)) = artifacts
+        .iter()
+        .find(|(p, _)| p.extension().is_some_and(|ext| ext == "app"))
+    {
+        let file = signing_input(app);
+        let external = artifacts.iter().any(|(path, _)| *path == file);
+        let prior = out.join(file.file_name().unwrap());
+        work = out.join("work");
+        // Publish the digest with the plist. An empty receipt retires ownership.
+        receipt = file.with_extension("sha");
+        if prior.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            let saved = work.join(receipt.file_name().unwrap());
+            let owned = saved
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() == 64)
+                && fs::read_to_string(saved)
+                    .is_ok_and(|hash| super::prebuilt::digest(&prior) == Ok(hash));
+            super::reject_if!(external && !owned =>
+                "Preserving {}. Choose another --out directory.", prior.display());
+            if owned && !external {
+                obsolete = Some(prior);
+            }
+        }
+        if external || obsolete.is_some() {
+            let hash = if external {
+                super::prebuilt::digest(&file)?
+            } else {
+                String::new()
+            };
+            fs::write(&receipt, hash).map_err(|e| e.to_string())?;
+            artifacts.push((&receipt, &work));
+        }
+    }
+    exact_native_cache::publish(stage, &artifacts, obsolete.as_deref(), |to| {
         if to
             .file_name()
             .is_some_and(|n| n == super::prebuilt::DIRECTORY)

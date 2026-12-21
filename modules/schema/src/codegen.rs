@@ -323,17 +323,17 @@ fn native_package(
     Ok(files.into_iter().map(|(file, _)| file).collect())
 }
 
-/// Quote Swift keywords only where the declared name appears as a Swift member.
+/// Quote Swift identifiers without changing schema names or wire keys.
 pub fn swift_member(name: &str) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| match name {
-        "Any" | "Self" | "Type" | "as" | "associatedtype" | "break" | "case" | "catch"
-        | "class" | "continue" | "default" | "defer" | "deinit" | "do" | "else" | "enum"
-        | "extension" | "fallthrough" | "false" | "fileprivate" | "for" | "func" | "guard"
-        | "if" | "import" | "in" | "init" | "inout" | "internal" | "is" | "let" | "nil"
-        | "open" | "operator" | "precedencegroup" | "private" | "protocol" | "public"
-        | "repeat" | "rethrows" | "return" | "self" | "static" | "struct" | "subscript"
-        | "super" | "switch" | "throw" | "throws" | "true" | "try" | "typealias" | "var"
-        | "where" | "while" => write!(f, "`{name}`"),
+        "Any" | "Protocol" | "Self" | "Type" | "as" | "associatedtype" | "await" | "break"
+        | "case" | "catch" | "class" | "continue" | "default" | "defer" | "deinit" | "do"
+        | "else" | "enum" | "extension" | "fallthrough" | "false" | "fileprivate" | "for"
+        | "func" | "guard" | "if" | "import" | "in" | "init" | "inout" | "internal" | "is"
+        | "let" | "nil" | "open" | "operator" | "precedencegroup" | "private" | "protocol"
+        | "public" | "repeat" | "rethrows" | "return" | "self" | "static" | "struct"
+        | "subscript" | "super" | "switch" | "throw" | "throws" | "true" | "try" | "typealias"
+        | "var" | "where" | "while" => write!(f, "`{name}`"),
         _ => f.write_str(name),
     })
 }
@@ -401,7 +401,9 @@ fn emit_swift_types(out: &mut String, types: &ReachableTypes) {
         emit_swift_enum(out, e);
     }
     for s in &types.shapes {
-        emit_swift_shape(out, s);
+        writeln!(out, "public struct {}: Sendable, Equatable {{", s.name).unwrap();
+        emit_swift_fields(out, &s.fields);
+        writeln!(out, "}}\n").unwrap();
     }
 }
 
@@ -412,27 +414,7 @@ fn emit_swift_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
     for op in &ops {
         let args = args_name(schema, op);
         writeln!(out, "public struct {args}: Sendable, Equatable {{").unwrap();
-        for f in &op.args {
-            writeln!(
-                out,
-                "    public let {}: {}",
-                f.name,
-                SwiftType(&f.ty, f.optional)
-            )
-            .unwrap();
-        }
-        write!(out, "    public init(").unwrap();
-        for (i, f) in op.args.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            write!(out, "{}: {}", f.name, SwiftType(&f.ty, f.optional)).unwrap();
-        }
-        writeln!(out, ") {{").unwrap();
-        for f in &op.args {
-            writeln!(out, "        self.{} = {}", f.name, f.name).unwrap();
-        }
-        writeln!(out, "    }}").unwrap();
+        emit_swift_fields(out, &op.args);
         writeln!(out, "    public func validate() throws {{").unwrap();
         for f in &op.args {
             emit_swift_validation(out, &f.name, &f.ty, f.optional);
@@ -493,30 +475,42 @@ fn emit_swift_enum(out: &mut String, e: &EnumDecl) {
     writeln!(out, "}}\n").unwrap();
 }
 
-fn emit_swift_shape(out: &mut String, s: &ShapeDecl) {
-    writeln!(out, "public struct {}: Sendable, Equatable {{", s.name).unwrap();
-    for f in &s.fields {
+fn emit_swift_fields(out: &mut String, fields: &[FieldDecl]) {
+    for f in fields {
         writeln!(
             out,
             "    public let {}: {}",
-            f.name,
+            swift_member(&f.name),
             SwiftType(&f.ty, f.optional)
         )
         .unwrap();
     }
     write!(out, "    public init(").unwrap();
-    for (i, f) in s.fields.iter().enumerate() {
+    let mut self_arg = Cow::Borrowed("_self");
+    for (i, f) in fields.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
         }
-        write!(out, "{}: {}", f.name, SwiftType(&f.ty, f.optional)).unwrap();
+        write!(out, "{}", swift_member(&f.name)).unwrap();
+        // Even in backticks a parameter named self hides the instance.
+        if f.name == "self" {
+            while fields.iter().any(|field| field.name == self_arg) {
+                self_arg.to_mut().push('_');
+            }
+            write!(out, " {self_arg}").unwrap();
+        }
+        write!(out, ": {}", SwiftType(&f.ty, f.optional)).unwrap();
     }
     writeln!(out, ") {{").unwrap();
-    for f in &s.fields {
-        writeln!(out, "        self.{} = {}", f.name, f.name).unwrap();
+    for f in fields {
+        let member = swift_member(&f.name);
+        let value = match f.name.as_str() {
+            "self" => self_arg.as_ref(),
+            name => name,
+        };
+        writeln!(out, "        self.{member} = {}", swift_member(value)).unwrap();
     }
     writeln!(out, "    }}").unwrap();
-    writeln!(out, "}}\n").unwrap();
 }
 
 fn has_swift_validation(ty: &TypeRef) -> bool {
@@ -533,9 +527,12 @@ fn emit_swift_validation(out: &mut String, name: &str, ty: &TypeRef, optional: b
         return;
     }
     let indent = if optional { "            " } else { "        " };
-    let val = if optional { "v" } else { name };
+    let member = swift_member(name);
+    let prefix = if name == "self" { "self." } else { "" };
+    let field = format_args!("{prefix}{member}");
+    let val = if optional { format_args!("v") } else { field };
     if optional {
-        writeln!(out, "        if let v = {name} {{").unwrap();
+        writeln!(out, "        if let v = {field} {{").unwrap();
     }
     match ty {
         TypeRef::Int { min, max } => {

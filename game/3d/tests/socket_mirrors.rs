@@ -180,7 +180,9 @@ fn agreement(pairs: impl IntoIterator<Item = (Vec3, Vec3)>) {
         let images = device::draw(&mut gpu, &[host, socket]);
         let mask = |image: &[u8]| {
             image
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|p| p[0] > 100 && p[1] < 10)
                 .collect::<Vec<_>>()
         };

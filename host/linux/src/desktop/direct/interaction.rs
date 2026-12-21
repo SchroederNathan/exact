@@ -106,16 +106,15 @@ impl Model {
                 .iter()
                 .find(|c| c.target == target && c.enabled && !c.hidden)
         };
-        if let Some(e) = &self.suspended {
-            let revision = self.frame.edit;
-            let current = available(e.target).is_some_and(|c| {
-                c.kind == Kind::Field
-                    && resumable(e.target, &e.value, e.sent, c.target, &c.title, revision)
-            });
-            if !current {
-                self.suspended = None;
-            }
-        }
+        self.drafts.retain(|t, e| {
+            let saved = (e.target, e.value.as_str());
+            let pending = self.frame.edit < e.sent;
+            keep_draft(e.sent, self.frame.edit, self.suspended == Some(*t))
+                && available(*t).is_some_and(|c| {
+                    c.kind == Kind::Field && resumable(saved, (c.target, &c.title), pending)
+                })
+        });
+        self.suspended = self.suspended.filter(|t| self.drafts.contains_key(t));
         if let Some(edit) = self.editor.as_mut() {
             if let Some(c) = available(edit.target) {
                 if self.frame.edit >= edit.sent && c.title != edit.value {
@@ -298,64 +297,62 @@ impl Model {
         }
         if !active {
             self.held = None;
-            self.suspended = self.change_focus(None).map(|mut e| {
-                e.mark = None;
-                Box::new(e)
-            });
-        } else if let Some(saved) = self.suspended.take() {
-            self.focus(Some(Hit::Control(saved.target)));
-            if let Some(editor) = &mut self.editor {
-                // Keep the new session. No provisional text or callbacks from
-                // the previous input method may reach it.
-                editor.value = saved.value;
-                editor.sent = saved.sent;
-                editor.cursor = saved.cursor;
-                editor.anchor = saved.anchor;
-                editor.scroll = saved.scroll;
-            }
+            self.suspended = self.editor.as_ref().map(|e| e.target);
+            self.change_focus(None);
+        } else if let Some(t) = self.suspended {
+            self.change_focus(Some(Hit::Control(t)));
+            self.suspended = None;
         }
+    }
+    pub fn field_value<'a>(&'a self, c: &'a Control) -> &'a str {
+        self.editor
+            .as_ref()
+            .filter(|e| e.target == c.target)
+            .or_else(|| self.drafts.get(&c.target))
+            .map_or(&c.title, |e| &e.value)
     }
     pub fn focus(&mut self, hit: Option<Hit>) {
         self.suspended = None;
         self.change_focus(hit);
     }
-    fn change_focus(&mut self, hit: Option<Hit>) -> Option<Editor> {
+    fn change_focus(&mut self, hit: Option<Hit>) {
         if self.focused == hit {
-            return None;
+            return;
         }
-        let old = self.editor.take();
-        if let Some(e) = &old {
+        if let Some(mut e) = self.editor.take() {
             let _ = self.input.send(Action::Editor(e.target, e.session, false));
+            // Tab can return before the worker has seen the preceding keystroke.
+            if keep_draft(e.sent, self.frame.edit, self.suspended == Some(e.target)) {
+                e.mark = None;
+                self.drafts.insert(e.target, e);
+            }
         }
         self.handoff = None;
         self.passive_scroll = false;
         self.focused = hit;
         self.dirty = self.frame.size != (0, 0);
-        if let Some(Hit::Control(t)) = hit {
-            if let Some(c) = self
-                .frame
-                .controls
-                .iter()
-                .find(|c| c.target == t && c.kind == Kind::Field)
-            {
-                self.serial += 1;
-                let _ = self.input.send(Action::Editor(t, self.serial, true));
-                let cursor = c.title.len();
-                self.editor = Some(Editor {
-                    target: t,
-                    session: self.serial,
-                    sent: 0,
-                    value: c.title.clone(),
-                    cursor,
-                    anchor: cursor,
-                    scroll: std::cell::Cell::new(0),
-                    mark: None,
-                    reset: false,
-                    caret: Default::default(),
-                });
-            }
-        }
-        old
+        let Some(Hit::Control(t)) = hit else { return };
+        let field = |c: &&Control| c.target == t && c.kind == Kind::Field;
+        let Some(c) = self.frame.controls.iter().find(field) else {
+            return;
+        };
+        self.serial += 1;
+        let _ = self.input.send(Action::Editor(t, self.serial, true));
+        let saved = self.drafts.remove(&t);
+        let (sent, value) = saved.as_ref().map_or((0, &c.title), |e| (e.sent, &e.value));
+        let resume = saved.as_ref().filter(|_| self.suspended == Some(t));
+        self.editor = Some(Editor {
+            target: t,
+            session: self.serial,
+            sent,
+            cursor: resume.map_or(value.len(), |e| e.cursor),
+            anchor: resume.map_or(value.len(), |e| e.anchor),
+            scroll: resume.map(|e| e.scroll.clone()).unwrap_or_default(),
+            value: saved.map_or_else(|| c.title.clone(), |e| e.value),
+            mark: None,
+            reset: false,
+            caret: Default::default(),
+        });
     }
     pub fn thumb_rect(&self, p: &Placed) -> Option<Rect> {
         let c = &self.frame.controls[p.index];
@@ -801,16 +798,13 @@ fn key_range(
     }
 }
 
+fn keep_draft(sent: u64, edit: u64, suspended: bool) -> bool {
+    suspended || edit < sent
+}
+
 // A frame that predates the last edit cannot invalidate its value.
-fn resumable(
-    saved: Target,
-    value: &str,
-    sent: u64,
-    current: Target,
-    title: &str,
-    edit: u64,
-) -> bool {
-    saved == current && (edit < sent || title == value)
+fn resumable(saved: (Target, &str), current: (Target, &str), pending: bool) -> bool {
+    saved.0 == current.0 && (pending || saved.1 == current.1)
 }
 
 #[cfg(test)]

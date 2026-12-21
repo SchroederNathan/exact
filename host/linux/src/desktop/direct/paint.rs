@@ -195,7 +195,7 @@ impl Model {
         let (cursor, anchor, visible) = match editor {
             Some(e) => e.layout_text(&label),
             None => {
-                label.set_text(&c.title);
+                label.set_text(self.field_value(c));
                 (0, 0, false)
             }
         };

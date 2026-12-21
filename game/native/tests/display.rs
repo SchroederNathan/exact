@@ -341,6 +341,20 @@ fn acquires(case: Acquire, seed: Option<Seed>) -> Check {
         "{case:?}: {asked} surfaces were asked for and {} renewed",
         board.renewals
     );
+    accounted(&summary)?;
+    let why = match case {
+        Acquire::Again => "no texture acquired",
+        Acquire::LostMoving | Acquire::LostAtRest => "surface unready",
+    };
+    ensure!(
+        skipped(&summary, why) >= 1
+            && summary
+                .skipped
+                .keys()
+                .all(|seen| [why, "nothing to draw"].contains(seen)),
+        "{case:?}: the turns with no frame were counted as {:?}",
+        summary.skipped
+    );
     if case == Acquire::LostAtRest {
         ensure!(
             summary.frames == 2,

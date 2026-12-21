@@ -12,14 +12,13 @@ use wayland_protocols::wp::{
 mod wire;
 use wire::*;
 
-// Wait for the worker or one frame callback, whichever comes first.
 // Only combine focus with activation when the entire click arrived together.
 fn defer_focus(click: bool, waiting: usize, immediate: bool, reply: bool) -> bool {
     click && waiting == 0 && !immediate && !reply
 }
 
-fn ready(waiting: usize, wheel: bool, feedback: bool, reply: bool) -> bool {
-    waiting == 0 || waiting == 1 && (wheel || feedback && reply)
+fn ready(waiting: usize, wheel: bool, holding_focus: bool, reply: bool) -> bool {
+    waiting == 0 && (!holding_focus || reply) || wheel && waiting < 2
 }
 
 /// What the seat reported, in the order it did, until the loop gives it to the session.
@@ -92,7 +91,6 @@ struct Output {
     /// A frame is with the compositor, which has not yet asked for the next.
     waiting: usize,
     urgent: bool,
-    feedback: bool,
 }
 
 pub(in crate::desktop) struct Display {
@@ -158,22 +156,24 @@ pub(super) fn run(
         viewport: units.map(|(view, _)| view),
         waiting: 0,
         urgent: false,
-        feedback: false,
     };
     let mut state = Surface::open(name, surface, shm, base, shapes, output, &handle);
 
+    let mut focus_until = None;
     loop {
         host.receive()?;
+        focus_until = focus_until.filter(|&at| at > Instant::now());
         if state.configured
             && (state.pending_configure
                 || ready(
                     state.output.waiting,
                     state.output.urgent,
-                    state.output.feedback,
+                    focus_until.is_some(),
                     host.ack.is_some(),
                 ))
         {
             if host.dirty {
+                focus_until = None;
                 state.show(host, &handle)?;
             } else if state.pending_configure {
                 state.pending_configure = false;
@@ -189,6 +189,7 @@ pub(super) fn run(
             .map(|(_, at)| at)
             .into_iter()
             .chain(host.access_deadline())
+            .chain(focus_until)
             .min();
         let wait = deadline.map(|at| {
             let left = at.saturating_duration_since(Instant::now());
@@ -208,6 +209,7 @@ pub(super) fn run(
         let mut pressed = false;
         let mut click = false;
         for event in state.input.drain(..) {
+            focus_until = None;
             if host.first.is_some() && !matches!(event, Input::Resize(..) | Input::Scale(_)) {
                 if host.delayed.len() >= 512 {
                     return Err("input overflow before startup".into());
@@ -285,12 +287,9 @@ pub(super) fn run(
                 host.ack.is_some(),
             )
         {
-            // Request a callback without attaching a second full-size buffer.
-            // Even a no-op action must leave focus visible.
-            state.surface.frame(&handle, ());
-            state.output.waiting = 1;
-            state.output.feedback = true;
-            state.surface.commit();
+            // An idle compositor can answer an empty commit before the worker.
+            // Let the reply wake us, with a deadline for slow or no-op actions.
+            focus_until = Some(Instant::now() + Duration::from_millis(4));
         }
         if let (Some((code, at)), Some((_, period))) = (state.held, state.repeat) {
             if Instant::now() >= at {
@@ -402,7 +401,6 @@ impl Surface {
         self.surface.commit();
         self.pending_configure = false;
         self.output.urgent = false;
-        self.output.feedback = false;
         host.present()
     }
 }

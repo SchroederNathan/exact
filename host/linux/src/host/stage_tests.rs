@@ -142,3 +142,38 @@ component Right:
     assert_eq!(host.frame().unwrap().pixel(100, 150), Some(0xff00aa00));
     assert!(host.snapshot().inert(left));
 }
+
+#[cfg(feature = "list-seek")]
+#[test]
+fn seeded_measured_seek_retires_when_the_reader_moves() {
+    let plan = contract::compile(
+        r#"component Feed:
+  view:
+    list id="feed" virtualized=true estimated-item-height=40 width=200 height=120:
+      for row in [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20] key=row:
+        text `Row ${row}` height=40
+"#,
+    )
+    .unwrap();
+    let mut host = Host::boot(plan, "/", (), (), (240, 240)).unwrap();
+    host.frame().unwrap();
+    let feed = host.find("feed").unwrap();
+    let args = [
+        Value::str("feed"),
+        Value::Number(18.),
+        Value::str("start"),
+        Value::Option(None),
+        Value::Option(None),
+        Value::Option(None),
+        Value::Number(0.),
+    ];
+    host.command("scrollIntoView", &args);
+    host.apply_aims();
+    assert_eq!(host.offset(feed), 680.);
+    assert_eq!(host.aimed.len(), 1);
+    host.user_scroll(feed, 120., 680.);
+    host.settle().unwrap();
+    host.frame().unwrap();
+    assert_eq!(host.offset(feed), 120.);
+    assert!(host.aimed.is_empty());
+}

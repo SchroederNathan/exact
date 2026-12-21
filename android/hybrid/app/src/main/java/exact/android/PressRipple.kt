@@ -3,6 +3,7 @@ package exact.android
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.View
@@ -29,6 +30,7 @@ internal class PressRipple(private val view: View, private val density: Float) {
     private val ease = PathInterpolator(0.4f, 0f, 0.2f, 1f)
     private val path = Path()
     private val rect = RectF()
+    private val bounds = Rect()
     private val radii = FloatArray(8)
     private var hasRadius = false
     private var touchX = 0f
@@ -102,11 +104,24 @@ internal class PressRipple(private val view: View, private val density: Float) {
         releaseMs = UNSET_MS
     }
 
+    fun layout() {
+        if (startMs == UNSET_MS) return
+        view.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
+    }
+
     private fun start() {
         view.removeCallbacks(begin)
         waiting = false
         startMs = SystemClock.uptimeMillis()
         releaseMs = UNSET_MS
+        // Keep the fractional centre when the layer rounds out to whole pixels.
+        rect.roundOut(bounds)
+        layout()
+        view.pivotX = rect.centerX() - bounds.left
+        view.pivotY = rect.centerY() - bounds.top
+        view.rotation = rotation
+        view.scaleX = scale
+        view.scaleY = scale
         view.postInvalidateOnAnimation()
     }
 
@@ -138,8 +153,7 @@ internal class PressRipple(private val view: View, private val density: Float) {
         val alpha = (255 * PRESSED_OPACITY * opacity).roundToInt().coerceIn(0, 255)
         paint.color = (alpha shl 24) or (colour and 0x00FFFFFF)
         val save = canvas.save()
-        if (rotation != 0f) canvas.rotate(rotation, rect.centerX(), rect.centerY())
-        if (scale != 1f) canvas.scale(scale, scale, rect.centerX(), rect.centerY())
+        canvas.translate(-view.left.toFloat(), -view.top.toFloat())
         if (hasRadius) {
             path.rewind()
             path.addRoundRect(rect, radii, Path.Direction.CW)

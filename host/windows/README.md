@@ -478,6 +478,32 @@ functions. Prepare the document with a conditional resource and offer
 the save button only when the result is ready. Only the new press can
 open the picker.
 
+## Choose a file at launch
+
+Enable `file-picker` on `exact-windows`. Wrap the dialog and the
+window in one call to `run_desktop`. It shows startup errors under
+the supplied title and keeps UI Automation working when the dialog
+gives way to the window.
+
+```rust
+fn main() -> Result<(), String> {
+    exact_windows::run_desktop("Sheet", || {
+        let file = exact_windows::choose_file("Open a table", ("Tables", "*.tsv;*.csv"))
+            .map_err(|error| error.to_string())?;
+        let Some(path) = file else { return Ok(()) };
+        open_table(&path)
+    })
+}
+```
+
+Cancel returns `Ok(None)`. In `open_table`, check the selected
+path and file contents just as you would a path argument.
+The filter helps people find a file. It cannot validate a file.
+
+Use `choose(title, Some(filter))` for multiple files and
+`choose(title, None)` for one folder. Both return an empty list
+on cancellation.
+
 ## Read a conversation offline
 
 Build [Chat history](../../apps/chat/app.contract) with the same TypeScript
@@ -522,6 +548,14 @@ it without moving the list. Selecting another message starts at the
 top. To give each message its own scroll position in Contract, key
 the reading pane by message number and focus its scroll box.
 
+Choose **Read thread** or press Ctrl+R outside the search field
+to read consecutive messages. Clear any search and turn off
+**Replies only** first. Page Up and Page Down move through the
+text, even within one long reply. Home and End go to the beginning
+and end. **Details** opens that message for images, copying or
+export. Escape returns to the message where you started reading.
+Ctrl+F starts a new search.
+
 Choose **Show in chat** or press Ctrl+Enter outside the search field
 to read the messages around a match. Use Up and Down to browse the
 conversation. **Back to results** or Ctrl+Enter takes you back to the
@@ -563,7 +597,8 @@ cargo build --release -p exact-windows --features sheet --bin exact-sheet
 .\target\release\exact-sheet.exe
 ```
 
-Open the [market sample](../../apps/sheet/Market.tsv) with no arguments.
+Choose one local TSV or CSV file, or pass its path at launch.
+For a guided example, choose [Market.tsv](../../apps/sheet/Market.tsv).
 Select B2 and enter `=20+20` in **New value or formula**. Press Tab
 and Enter or click **Apply to B2**. D2 becomes 140. Press End to see
 426.5 after fees. The input keeps the last replacement. Select its
@@ -695,6 +730,9 @@ Press Ctrl+C or choose
 **Copy cell** or **Copy range** to copy the displayed text. Sheet
 preserves empty cells and separates columns with tabs. If the text
 exceeds 64 KiB, select a smaller range.
+When copying several rows of one column, Sheet adds a final line
+break if the last cell is empty. Pasting the column then clears
+the corresponding cell at the destination.
 
 Give a virtualized list a positive literal row estimate such as
 `estimated-item-height=42`. A state value or a computed height can
@@ -722,7 +760,11 @@ Count every row at the width of the widest row. A table can span
 12 columns at 512 rows or all 26 columns at 236 rows. Press End to
 reach the last cell even when its column starts outside the view.
 Omit null characters. The original file stays unchanged.
-Sheet recalculates after each applied change.
+Each change recalculates every formula. For example, if you edit
+K512 and the first formula is in L512, the worker returns just row
+512. [Contract](../../apps/sheet/app.contract) keeps the first 511
+rows. [TypeScript](../../apps/sheet/app.ts) still reads the complete
+input and edit history so formulas and exports see the whole table.
 
 For a packaged app that needs to copy text, enable `copy-text` and
 embed [app.json](../../apps/sheet/app.json) in `Sources::MANIFEST`.
@@ -793,7 +835,7 @@ Changing order clears the selection and keeps your filter and search.
 For text searches, it reads the files on the new first page.
 Back restores the parent folder's page and order.
 
-Press Ctrl+F or click **Filter this page** and type part of a name. The
+Press Ctrl+F or click **Filter names** and type part of a name. The
 filter applies to the current page of up to 128 items. Changing the
 search term shows the first match, even after End. Paging and Refresh
 keep the filter active. Press Ctrl+A and Backspace in the
@@ -805,6 +847,19 @@ The search skips subfolders' contents. Files shows the applied term and
 total above the list. The count below the list is for this page.
 Next, Previous and Refresh keep the search. If the last page disappears,
 Files shows the last page still available.
+
+In a folder with 129 to 8,192 items, choose **All names** or press
+Ctrl+G. In a name search choose **All matches**. Filter the list
+with Ctrl+F. In the list, use Home, End or the up and down arrows.
+Click a name or choose **Show on page** to reveal it without opening
+it. Escape returns to the page. If you typed a filter it still applies.
+
+The [worker](files/main.rs) reads names without fetching file details
+or replacing the page's keys. [Contract](../../apps/files/app.contract)
+filters the names locally. Revealing an entry reads its current page
+and selects the exact name. A new file with that name can take the
+place of the old one. Use pages for larger folders or when the names
+exceed 1 MiB including four bytes per name.
 
 To find a passage in notes, type the words and choose **Find in .md
 and .txt**. Files checks up to 128 names with those extensions in
@@ -867,6 +922,15 @@ Changing focus cancels the second step. A fast reply to the first
 step waits until the display checks the next queued message.
 Modifiers and auto-repeat keep individual dispatch.
 
+For a grid, enable `paired-arrows` and set `Sources::ROOT_GRID` to
+the id of its focus target. [Sheet](../../apps/sheet/app.contract)
+uses `selection`. Its root updates the cursor synchronously, so
+End followed by Left selects the cell beside the last one even
+when both keys arrive on the same frame. Each handler must keep
+the same grid and focus target. The display checks the queue once.
+It can take two identical arrows or Home or End followed by an
+arrow. A field or a competing shortcut keeps ordinary dispatch.
+
 To support a single image preview in a packaged app, enable
 `picture-preview`. Give each window a [PicturePreview](src/picture.rs)
 through `Sources::preview`. Clone it for that window's serial worker.
@@ -903,6 +967,9 @@ the Menu key for the shortcut menu. Escape dismisses it.
 To return to a folder's results, choose **Back** or press Alt+Left
 or Browser Back in the list. Files remembers up to 32 parent pages
 and name searches. It keeps any new text you typed in the filter.
+Back highlights the folder you left if its name is still visible.
+Use Up or Down to continue from that row. Editing the filter while
+the parent loads cancels the highlight.
 Choose **Forward** or press Alt+Right or Browser Forward in the list
 to retrace those steps. The folder must still appear on the current
 page under the same name. After a text search, Forward opens page one
@@ -966,6 +1033,13 @@ replacements can still exhaust a limit and end the preview.
 The window keeps the editor mounted across frames. While the field has
 focus, Windows handles text and editing shortcuts. Tab and Shift+Tab
 use the display's reading order.
+
+To reveal a row after a resource loads, use a keyed change task
+like the one in [Files](../../apps/files/app.contract). With one
+native input, the task can run one `scrollIntoView` command. Use
+literal arguments or read state and derives directly. Put the
+condition in the task gate. This keeps the task from writing the
+draft, changing focus or triggering itself.
 
 Add `submit=searchFolder` to a single-line input to handle Enter.
 Use an action without parameters. Read the bound string there and
@@ -1059,6 +1133,12 @@ the heading. To format several lines, select them and choose
 **Bulleted list**, **Numbered list** or **Block quote** from Format.
 Headings and lists replace existing list markers, including checked
 boxes. Ctrl+Z restores them in one step.
+
+Press Ctrl+G or choose **Search → Go to heading** for the document
+outline. It opens at the current section. Compare duplicate titles
+by their parent and line number. Use Home, End, Page Up, Page Down
+and the arrows. Press Enter or double-click a row to jump. Press
+Escape to keep the selection. Long titles have a 160-character preview.
 
 Jump to the next heading with Ctrl+Page Down or the previous one with
 Ctrl+Page Up. Both commands are on the Search menu. They skip the

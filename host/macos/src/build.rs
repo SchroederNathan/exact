@@ -328,6 +328,7 @@ pub fn build_app(app_dir: &Path, options: &MacosBuildOptions) -> Result<MacosPro
 #[derive(Debug)]
 pub enum BuildError {
     Admission(String),
+    AppleSignIn,
     Presentation(Box<PresentationFailure>),
     Tool(String),
 }
@@ -362,6 +363,10 @@ impl std::fmt::Debug for PresentationFailure {
 impl std::fmt::Display for BuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::AppleSignIn => write!(
+                f,
+                "Sign in with Apple needs a provisioning profile that the Mac builder cannot embed. Run `exact build macos --unsigned` and sign externally. {APPLE_SIGN_IN_PROFILE}"
+            ),
             Self::Admission(message) | Self::Tool(message) => f.write_str(message),
             Self::Presentation(failure) => {
                 for (idx, refusal) in failure.refusals.iter().enumerate() {
@@ -380,6 +385,8 @@ impl std::fmt::Display for BuildError {
         }
     }
 }
+
+pub const APPLE_SIGN_IN_PROFILE: &str = r#"The external signer must embed a matching Mac development or Mac App Store provisioning profile with com.apple.developer.applesignin = ["Default"]. A Developer ID profile cannot authorize Sign in with Apple."#;
 
 struct PresentedApp {
     plan: Plan,
@@ -478,6 +485,33 @@ impl PresentedApp {
     }
 }
 
+pub fn record_signing_plan(
+    result: &mut serde_json::Value,
+    app_dir: &Path,
+    unsigned: bool,
+    blockers: &mut Vec<String>,
+) -> Result<Option<&'static str>, String> {
+    // A plan checks signing inputs without staging or validating bundle resources.
+    if !app_dir.join("modules").is_dir()
+        || !contract::Manifest::read(app_dir)?.json["grants"]
+            .as_array()
+            .is_some_and(|grants| grants.iter().any(|g| g == local::APPLE_SIGN_IN))
+    {
+        return Ok(None);
+    }
+    let (plan, ..) = compile_mapped_app(app_dir, None).map_err(|e| e.to_string())?;
+    let packages = local::macos(&plan, app_dir)?;
+    if packages.apple_sign_in {
+        result["entitlements"] = crate::plist::module_entitlements(&packages).into();
+        if unsigned {
+            result["steps"] = serde_json::json!([APPLE_SIGN_IN_PROFILE]);
+            return Ok(Some(APPLE_SIGN_IN_PROFILE));
+        }
+        blockers.push(BuildError::AppleSignIn.to_string());
+    }
+    Ok(None)
+}
+
 fn compile_presented_app(
     app_dir: &Path,
     inputs: Option<&mut Vec<PathBuf>>,
@@ -539,6 +573,10 @@ pub fn build_artifacts(
     config.validate()?;
 
     let compiled = compile_presented_app(&app_dir, None)?;
+    if compiled.packages.apple_sign_in && (!options.unsigned || options.signing_identity.is_some())
+    {
+        return Err(BuildError::AppleSignIn);
+    }
     if compiled.account.is_some() && options.signing_identity.is_some() {
         return Err(BuildError::Admission(format!(
             "{ACCOUNT_SIGNING_REMEDY} Use --unsigned instead of --sign-identity, then embed the profile and sign the bundle."
@@ -887,6 +925,8 @@ fn build_compiled(
     };
 
     compiled.stage(app_dir, &contents_dir, &config, selected.vectors)?;
+    let delivery_json =
+        crate::links::updates::record_host(delivery_json, &selected, (plan, &compiled.plan_bytes))?;
     delivery::record(
         &resources_dir,
         delivery_json.as_deref(),
@@ -902,6 +942,16 @@ fn build_compiled(
     let signed = !options.unsigned;
     let identity = package::identity(options.signing_identity.as_deref());
     let hardened_runtime = signed && identity.is_some();
+    let entitlements = if packages.apple_sign_in {
+        publish::signing_input(&stage_bundle)
+    } else {
+        local_work.join("ModuleEntitlements.plist")
+    };
+    let capture = hardened_runtime && !packages.purposes.is_empty();
+    if capture || packages.apple_sign_in {
+        fs::write(&entitlements, crate::plist::module_entitlements(packages))
+            .map_err(|e| e.to_string())?;
+    }
     if signed {
         let identity = identity.unwrap_or("-");
         sign_frameworks(&contents_dir, identity, hardened_runtime)?;
@@ -909,11 +959,8 @@ fn build_compiled(
         sign_cmd.args(["--force", "--sign", identity]);
         if hardened_runtime {
             sign_cmd.args(["--options", "runtime", "--timestamp"]);
-            if !packages.purposes.is_empty() {
-                let entitlements = local_work.join("ModuleEntitlements.plist");
-                let plist = crate::plist::capture_entitlements(&packages.purposes);
-                fs::write(&entitlements, plist).map_err(|e| e.to_string())?;
-                sign_cmd.arg("--entitlements").arg(entitlements);
+            if capture {
+                sign_cmd.arg("--entitlements").arg(&entitlements);
             }
         }
         package::checked(sign_cmd.arg(&stage_bundle), "codesign failed")?;
@@ -933,6 +980,9 @@ fn build_compiled(
         no_std: selected.no_std,
         signed,
         hardened_runtime,
+        entitlements_path: packages
+            .apple_sign_in
+            .then(|| out_dir.join(entitlements.file_name().unwrap())),
         dsym_archive,
         executable_bytes,
         bundle_bytes,
@@ -944,6 +994,9 @@ fn build_compiled(
         .transpose()?;
     let dest = out_dir.as_path();
     let mut artifacts = vec![(product.bundle.as_path(), dest)];
+    if product.entitlements_path.is_some() {
+        artifacts.push((&entitlements, dest));
+    }
     if let Some(zip) = &product.dsym_archive {
         artifacts.push((zip, dest));
     }
@@ -1061,6 +1114,9 @@ pub fn build_dev_generation_observing(
 
     let mut config = MacosAppConfig::load(&app_dir)?;
     let compiled = compile_presented_app(&app_dir, inputs).map_err(|e| e.to_string())?;
+    if compiled.packages.apple_sign_in {
+        return Err(BuildError::AppleSignIn.to_string());
+    }
     let plan = &compiled.plan;
     let origin_envelope = &compiled.origin_envelope;
     let (compatible, mut report) =
@@ -1228,6 +1284,7 @@ pub fn build_dev_generation_observing(
         no_std: false,
         signed: true,
         hardened_runtime: false,
+        entitlements_path: None,
         dsym_archive: None,
         executable_bytes,
         bundle_bytes,

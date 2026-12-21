@@ -6,12 +6,9 @@ import { sections } from '../constants/navigation.ts';
 import citations from './llp-citations.json';
 import {
   AUTO_GENERATED_MAIN_SOURCES,
-  LEGACY_LEAK_CEILING,
   PUBLISHED_BANNER,
-  exceededCeilingProblems,
   findHygieneProblems,
   hasPublishedBanner,
-  staleCeilingProblems,
   stripPublishedBanner,
   validatePublishedNavSource,
 } from '../tools/public-hygiene.ts';
@@ -61,7 +58,9 @@ describe('public-hygiene helpers', () => {
     expect(validatePublishedNavSource('@main/web/AUTHORING.md')).toBeNull();
     expect(validatePublishedNavSource('@main/modules/PACKAGES.md')).toBeNull();
     expect(validatePublishedNavSource('site/pages/start.md')).toBeNull();
-    expect(validatePublishedNavSource('@main/web/README.md')).toBeNull();
+    expect(validatePublishedNavSource('@main/apps/stocktake/README.md')).toBeNull();
+    expect(validatePublishedNavSource('@main/web/README.md')).toContain('do not publish a crate or app README.md');
+    expect(validatePublishedNavSource('@main/apps/notes/README.md')).toContain('do not publish a crate or app README.md');
     expect(validatePublishedNavSource('@main/apps/frame/README.md')).toContain('do not publish a crate or app README.md');
     expect(validatePublishedNavSource('@main/host/windows/README.md')).toContain('do not publish a crate or app README.md');
   });
@@ -109,17 +108,6 @@ describe('public-hygiene helpers', () => {
       const problems = findHygieneProblems(text, '@main/game/GUIDE.md');
       expect(problems.map(p => p.kind), text).toEqual(internal ? ['llp-citation'] : []);
     }
-  });
-
-  test('enforces legacy ceilings per problem kind and flags stale or zero ceilings', () => {
-    const swapped = '# Guide\n\n- [ ] New checkbox replacing an old LLP\n';
-    const problems = findHygieneProblems(swapped, '@main/game/GUIDE.md');
-    const exceeded = exceededCeilingProblems(problems, { 'llp-citation': 4 });
-    expect(exceeded.map(e => [e.kind, e.count, e.allowed])).toEqual([['todo-checkbox', 1, 0]]);
-    expect(staleCeilingProblems(problems, { 'llp-citation': 4, 'internal-harness': 0 })).toEqual([
-      { kind: 'llp-citation', count: 0, allowed: 4 },
-      { kind: 'internal-harness', count: 0, allowed: 0 },
-    ]);
   });
 
   test('CLI reference exempts only the governs section and cannot be bypassed from fenced code', () => {
@@ -227,39 +215,13 @@ describe('published Exact Docs hygiene', () => {
     for (const page of publishedPages) {
       const content = readFileSync(resolveNavFile(page.source), 'utf8');
       const problems = findHygieneProblems(content, page.source);
-      const exceeded = exceededCeilingProblems(problems, LEGACY_LEAK_CEILING[page.source] ?? {});
-      if (exceeded.length) {
-        const details = exceeded
-          .flatMap(group => [
-            `  ${group.kind}: ${group.count} (ceiling ${group.allowed})`,
-            ...group.items.map(p => `    L${p.line} ${p.snippet}`),
-          ])
-          .join('\n');
+      if (problems.length) {
+        const details = problems.map(p => `  L${p.line} ${p.kind}: ${p.snippet}`).join('\n');
         failures.push(
           `${page.source} (${page.path}): introduced internal engineering note(s). Move contributor notes, LLPs, and checklists to README.md or issues/.\n${details}`,
         );
       }
     }
     expect(failures).toEqual([]);
-  });
-
-  test('LEGACY_LEAK_CEILING has no stale, zero, or orphaned ceilings', () => {
-    const publishedBySource = new Map(publishedPages.map(page => [page.source, page]));
-    const stale: string[] = [];
-    for (const [source, ceilings] of Object.entries(LEGACY_LEAK_CEILING)) {
-      const page = publishedBySource.get(source);
-      if (!page) {
-        stale.push(`${source}: not a published page in navigation.ts; remove it from LEGACY_LEAK_CEILING`);
-        continue;
-      }
-      const content = readFileSync(resolveNavFile(source), 'utf8');
-      const problems = findHygieneProblems(content, source);
-      for (const item of staleCeilingProblems(problems, ceilings)) {
-        stale.push(
-          `${source} (${page.path}): ${item.kind} ceiling is ${item.allowed}, actual is ${item.count}; lower or remove it in LEGACY_LEAK_CEILING`,
-        );
-      }
-    }
-    expect(stale).toEqual([]);
   });
 });

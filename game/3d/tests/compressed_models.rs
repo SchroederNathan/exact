@@ -812,7 +812,11 @@ struct VsOut {
                 );
                 if *name == "white" {
                     assert!(
-                        got_mip0.chunks_exact(4).all(|p| p == [255, 255, 255, 255]),
+                        got_mip0
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .all(|p| *p == [255, 255, 255, 255]),
                         "{label} {enc:?} white mip0 deviated from solid opaque white"
                     );
                 } else {

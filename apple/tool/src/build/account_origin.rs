@@ -262,12 +262,10 @@ pub(super) fn link(
     Ok(())
 }
 
-/// Gives an account product's Simulator executable the entitlements its Keychain store needs:
-/// the Simulator's Keychain refuses a client with neither `application-identifier` nor
-/// `keychain-access-groups` (`errSecMissingEntitlement`), so without them every account reads
-/// `unavailable`. An ad-hoc signature cannot carry them, since the host refuses to run such an
-/// executable, so the link puts them in the sections the Simulator reads, as XML and as DER;
-/// the access group is the app's own identifier, which must be letters, digits, `.` and `-`.
+/// Simulator reads the app's entitlements from XML and DER linker sections.
+/// Putting restricted entitlements in the ad hoc signature can prevent launch.
+/// Keychain clients need their own identifier and access group here to avoid
+/// `errSecMissingEntitlement`.
 pub(super) fn entitle(
     args: &mut Vec<String>,
     bundle: &Path,

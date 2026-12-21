@@ -11,6 +11,32 @@ private final class ResizingStrip: MountedScroll {
     willSet { requestedX.append(newValue.x) }
   }
 
+  func scrollBy(_ dx: Float, _ dy: Float) {
+    host!.revealElement([(54, UInt32(tag)), (55, dx.bitPattern), (56, dy.bitPattern)])
+  }
+
+  func reveal(_ x: CGFloat, _ y: CGFloat) {
+    host!.snapshot!.target = CGPoint(x: x, y: y)
+    host!.revealElement([(16, 14)])
+    FoldHostProbeMain.check(contentOffset == CGPoint(x: x, y: y), "reveal missed its target")
+  }
+
+  @available(iOS 17.4, *)
+  func beginReveal(_ x: CGFloat, _ y: CGFloat) {
+    host!.snapshot!.target = CGPoint(x: x, y: y)
+    host!.revealElement([(32, 14)])
+    FoldHostProbeMain.check(isScrollAnimating, "UIKit did not start the reveal")
+  }
+
+  // This process has no display link. Supply the bounds change while UIKit
+  // owns the animation, then stop it before the next command.
+  @available(iOS 17.4, *)
+  func finishReveal(_ x: CGFloat, _ y: CGFloat) {
+    beginReveal(x, y)
+    bounds.origin = CGPoint(x: x, y: y)
+    stopScrollingAndZooming()
+  }
+
   func checkReturnToClamp(_ pixel: CGFloat, resize: (CGFloat, CGFloat, CGFloat) -> Void) {
     func roundTrip(_ action: () -> Void) -> CGFloat {
       resize(374, 565, 673)
@@ -20,6 +46,40 @@ private final class ResizingStrip: MountedScroll {
       motion = .idle
       resize(374, 565, 673)
       return contentOffset.y
+    }
+    let owner = host!
+    let window = UIWindow(frame: owner.bounds)
+    window.addSubview(owner)
+    defer { owner.removeFromSuperview() }
+    let limited = roundTrip {
+      contentOffset.y += pixel
+      scrollBy(0, 2)
+      FoldHostProbeMain.check(contentOffset.y == 33, "command left the inspector overscrolled")
+    }
+    FoldHostProbeMain.check(limited == 69, "settling a bounce replaced the inspector row")
+    let command = roundTrip {
+      scrollBy(0, -2)
+      FoldHostProbeMain.check(contentOffset.y == 31, "relative command missed the inspector")
+      scrollBy(0, 2)
+      FoldHostProbeMain.check(contentOffset.y == 33, "inspector did not return to the limit")
+    }
+    FoldHostProbeMain.check(command == 33, "relative command restored the old inspector row")
+    let revealed = roundTrip {
+      reveal(0, 31)
+      reveal(0, 33)
+    }
+    FoldHostProbeMain.check(revealed == 33, "reveal restored the old inspector row")
+    if #available(iOS 17.4, *), !UIAccessibility.isReduceMotionEnabled {
+      print("ANIMATED_SCROLL_EXECUTED")
+      let smooth = roundTrip {
+        finishReveal(0, 1)
+        finishReveal(0, 33)
+      }
+      FoldHostProbeMain.check(smooth == 33, "smooth reveal restored the old inspector row")
+      let active = roundTrip { beginReveal(0, 1) }
+      FoldHostProbeMain.check(
+        active == 33 && isScrollAnimating, "resize interrupted the row reveal")
+      stopScrollingAndZooming()
     }
     let sideways = roundTrip {
       motion = .dragging
@@ -194,6 +254,57 @@ extension FoldHostProbeMain {
     strip.contentOffset.x = 10
     strip.motion = .idle
     resize(375, 54)
+    let window = UIWindow(frame: host.bounds)
+    window.addSubview(host)
+    defer { host.removeFromSuperview() }
+    strip.contentOffset.x = 54
+    resize(648, 10)
+    strip.contentOffset.x += pixel
+    strip.scrollBy(2, 0)
+    check(strip.contentOffset.x == 10, "command left the strip overscrolled")
+    resize(375, 54)
+    resize(648, 10)
+    strip.scrollBy(-2, 0)
+    check(strip.contentOffset.x == 8, "relative command missed the strip")
+    strip.scrollBy(2, 0)
+    check(strip.contentOffset.x == 10, "strip did not return to the limit")
+    resize(375, 283)
+    if #available(iOS 17.4, *), !UIAccessibility.isReduceMotionEnabled {
+      strip.contentOffset.x = 190
+      resize(547, 111)
+      strip.beginReveal(20, 0)
+      strip.stopScrollingAndZooming()
+      resize(375, 190)
+      resize(547, 111)
+      strip.finishReveal(20, 0)
+      strip.finishReveal(111, 0)
+      resize(375, 283)
+      strip.contentOffset.x = 190
+      resize(547, 111)
+      strip.beginReveal(20, 0)
+      resize(375, 111)
+      check(strip.isScrollAnimating, "resize interrupted the card reveal")
+      strip.stopScrollingAndZooming()
+    }
+    strip.contentOffset.x = 54
+    resize(648, 10)
+    strip.contentOffset.x += pixel
+    host.snapshot!.target = CGPoint(x: 20, y: 4)
+    let settled = strip.originWrites
+    host.revealElement([(31, 14)])
+    check(strip.originWrites == settled, "nearest interrupted a bounce over a visible card")
+    strip.contentOffset.x = 10
+    resize(375, 54)
+    resize(648, 10)
+    strip.reveal(8, 0)
+    // Only ten of the requested hundred points fit in the inner strip.
+    parent.contentSize = strip.contentSize
+    host.snapshot!.parents[11] = 12
+    host.snapshot!.target = CGPoint(x: 100, y: 0)
+    host.revealElement([(16, 14)])
+    check(
+      strip.contentOffset.x == 10 && parent.contentOffset.x == 90, "nested reveal missed the card")
+    resize(375, 283)
     // End a swipe at the same offset UIKit chose during the resize.
     for motion in [ResizingStrip.Motion.dragging, .decelerating, .tracking, .idle] {
       strip.contentOffset.x = 54

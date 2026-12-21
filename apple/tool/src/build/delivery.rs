@@ -157,6 +157,30 @@ fn read(app_dir: &Path) -> Result<Option<exact_delivery::DeliveryBootstrap>> {
     Ok(Some(cfg))
 }
 
+/// Records the Mac host features a build linked in its bundled `delivery.json`, bound to the
+/// `plan.bin` it ships. The installed app and the signer refuse an update whose list names a
+/// feature the installed executable lacks (LLP 1172.014 E2).
+pub fn record_mac_host<'a>(
+    bootstrap: &[u8],
+    linked: impl IntoIterator<Item = &'a str>,
+    plan: &[u8],
+) -> Result<Vec<u8>> {
+    use exact_delivery::{DeliveryBootstrap, MAC_HOST, MAC_PLAN};
+    let mut cfg: DeliveryBootstrap =
+        serde_json::from_slice(bootstrap).map_err(|e| e.to_string())?;
+    let caps = &mut cfg.linked_capabilities;
+    if caps.iter().any(|cap| cap.starts_with("host.macos.")) {
+        return Err("delivery.json cannot declare host.macos capabilities; the Mac build records the features it links".into());
+    }
+    caps.insert(MAC_HOST.into());
+    caps.extend(linked.into_iter().map(|name| format!("{MAC_HOST}.{name}")));
+    caps.insert(format!("{MAC_PLAN}{:x}", Sha256::digest(plan)));
+    let bytes = serde_json::to_vec(&cfg).map_err(|e| format!("serialize delivery.json: {e}"))?;
+    DeliveryBootstrap::parse_and_validate(&bytes)
+        .map_err(|e| format!("generated delivery.json: {e}"))?;
+    Ok(bytes)
+}
+
 pub(crate) fn check_ios(
     plan: &exact_plan::Plan,
     linked: impl FnOnce() -> Result<bool>,

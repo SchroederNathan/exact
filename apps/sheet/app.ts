@@ -4,7 +4,10 @@ type Cell = {
 }
 type Row = { index: number, cells: Cell[] }
 type FillLimit = { row: number, column: number, lastRow: number, lastColumn: number }
-type Sheet = { columns: string[], rows: Row[], limits: FillLimit[], formulas: number, error: string, tsv: string }
+type Sheet = {
+  start: number, firstFormula: number, columns: string[], rows: Row[],
+  limits: FillLimit[], formulas: number, error: string, tsv: string,
+}
 
 const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 const decimal = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$/
@@ -220,8 +223,10 @@ function csvRow(line: string, row: number): string[] {
   }
 }
 
-export function calculate(input: string, edits: readonly Edit[], csv: boolean): Sheet {
-  const empty = (error: string): Sheet => ({ columns: [], rows: [], limits: [], formulas: 0, error, tsv: "" })
+export function calculate(input: string, edits: readonly Edit[], csv: boolean, boundary: readonly Row[]): Sheet {
+  const empty = (error: string): Sheet => ({
+    start: 0, firstFormula: 0, columns: [], rows: [], limits: [], formulas: 0, error, tsv: "",
+  })
   if (input.length > 65536) return empty("Open a smaller table (64 KiB maximum).")
   if (input.includes("\u0000")) return empty("Remove null characters before opening this table.")
   const lines = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n")
@@ -349,7 +354,14 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
       throw e
     }
   }
-  for (let r = 0; r < data.length; r++) {
+  // Only literal rows before the edit can be retained. The last one
+  // carries the cumulative byte counts for every column.
+  const prior = boundary.at(0)
+  const start = prior && prior.index >= 0 && prior.index + 1 < data.length && prior.cells.length === width
+    ? prior.index + 1 : 0
+  let firstFormula = data.length
+  for (let r = start; r < data.length; r++) {
+    const previous = r === start ? (start ? prior : undefined) : rows.at(r - start - 1)
     const cells: Cell[] = []
     let sources = 0
     let values = 0
@@ -361,6 +373,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
       const text = source.trim()
       const computed = text.startsWith("=")
       if (computed) {
+        if (!formulas) firstFormula = r
         formulas++
         try {
           const n = read(r, c, 0)
@@ -370,12 +383,12 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
           result = typeof e === "string" ? e : "#ERROR!"
         }
       }
-      // Prefix sums include one separator per cell. A rectangle needs four
-      // lookups and drops the final separator before checking the copy limit.
+      // Count one separator per cell. Copy and export decide whether
+      // the last row needs its terminator.
       const size = byteLength(source)
       sources += size + 1
       values += (computed ? byteLength(result) : size) + 1
-      const above = rows.at(r - 1)?.cells.at(c)
+      const above = previous?.cells.at(c)
       // A shift adds at most two characters per reference. Only send
       // bounds for formulas that could grow beyond the cell limit.
       if (computed && source.length > 128) {
@@ -399,6 +412,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
   const prefix = data[0][0].startsWith("\uFEFF") ? "\uFEFF" : ""
   const suffix = width === 1 && data.at(-1)?.[0] === "" ? "\n" : ""
   const bytes = rows[rows.length - 1].cells[width - 1].sourceBytes - 1 + byteLength(prefix) + suffix.length
-  const tsv = bytes > 65536 ? "" : prefix + rows.map(row => row.cells.map(cell => cell.source).join("\t")).join("\n") + suffix
-  return { columns, rows, limits, formulas, error: "", tsv }
+  const tsv = bytes > 65536 ? ""
+    : prefix + data.map(row => row.join("\t") + "\t".repeat(width - row.length)).join("\n") + suffix
+  return { start, firstFormula, columns, rows, limits, formulas, error: "", tsv }
 }

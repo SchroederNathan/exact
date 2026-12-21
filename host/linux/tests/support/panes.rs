@@ -36,15 +36,15 @@ fn unsplit_back_restores_the_keyboard_target() {
 
 #[test]
 fn unsplit_navigation_skips_pane_queries() {
-    exact_scene::Snapshot::take_pane_queries();
     let mut d = Driver::launch(ORDINARY, "/", 667);
     for key in ["Tab", "Enter", "BrowserBack", "Enter"] {
         d.key(key);
+        assert!(!d.host.snapshot().queried_panes());
     }
-    assert_eq!(exact_scene::Snapshot::take_pane_queries(), 0);
     let mut split = Driver::launch(include_str!("../split.contract"), "/", 667);
     split.width(599);
-    assert!(exact_scene::Snapshot::take_pane_queries() > 0);
+    assert!(split.host.snapshot().queried_panes());
+    assert!(!d.host.snapshot().queried_panes());
 }
 
 fn nested(source: &str) -> String {

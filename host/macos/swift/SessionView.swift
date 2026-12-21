@@ -964,7 +964,8 @@ final class SessionView: SessionViewBase {
           timer.activate()
           return
         case "bench-press":
-          guard let count = value.flatMap(Int.init), count > 0 else {
+          // A burst holds the report until it ends, so bound it like wait-for.
+          guard let count = value.flatMap(Int.init), (1...5000).contains(count) else {
             missedSteps.append(rawStep)
             continue
           }

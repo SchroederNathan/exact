@@ -39,6 +39,50 @@ mod dialog_tests {
 
     #[cfg(exact_android_canvas)]
     #[test]
+    fn menu_popover_opens_and_hides_without_a_press_handler() {
+        let bytes = compile_plan(
+            r#"component App:
+  view:
+    main padding=80:
+      button "More" popovertarget="more" testId="open"
+      column id="more" popover="auto" role="menu" aria-label="More":
+        button "One" popovertarget="more" popovertargetaction="hide" testId="hide"
+      column id="manual" popover="manual" aria-label="Manual"
+      column id="locked" popover="auto" closedby="none" aria-label="Locked"
+"#,
+        );
+        let mut session = Session::boot(
+            &bytes,
+            1,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap();
+        let mut scene = Mirror::default();
+        pump_all(&mut session, &mut scene);
+        assert!(session.last_error().is_empty(), "{}", session.last_error());
+        let open = scene.by_test_id("open").unwrap();
+        let hide = scene.any_by_test_id("hide")[0];
+        assert!(!scene.painted().contains(&hide));
+        assert!(session.press(scene.revision, open, scene.nodes[&open].generation, 1));
+        pump_all(&mut session, &mut scene);
+        let tail = scene.dialogs.as_ref().unwrap();
+        let panel = |name| tail.dialogs.iter().find(|row| row.title == name).unwrap();
+        let menu = panel("More");
+        assert_eq!(tail.open_stack, [menu.node]);
+        assert_eq!((menu.kind, menu.closedby), (3, 2));
+        assert_eq!(panel("Manual").closedby, 1);
+        assert_eq!(panel("Locked").closedby, 0);
+        assert_eq!(scene.texts_under(hide), ["One"]);
+        assert!(session.press(scene.revision, hide, scene.nodes[&hide].generation, 2));
+        pump_all(&mut session, &mut scene);
+        assert!(scene.dialogs.as_ref().unwrap().open_stack.is_empty());
+        assert!(scene.by_test_id("open").is_some());
+    }
+
+    #[cfg(exact_android_canvas)]
+    #[test]
     fn sheet_footer_follows_the_canvas_and_releases_its_height_on_close() {
         let bytes = compile_plan(
             r#"component App:

@@ -209,11 +209,15 @@ fn pixel_clear_check(_seed: Option<ClearSeed>) {
         let read = pixels(&mut gpu, &frame);
         assert_eq!(read.len(), 32 * 32 * 4);
         let red = read
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[0] > 0 && p[1] == 0 && p[2] == 0 && p[3] == 255)
             .count();
         let green = read
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[0] == 0 && p[1] > 0 && p[2] == 0 && p[3] == 255)
             .count();
         assert_eq!(

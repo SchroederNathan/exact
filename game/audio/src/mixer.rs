@@ -1021,7 +1021,8 @@ impl Mixer {
         let (meters, buses) = (&mut self.meters, &mut self.buses);
         for (i, bus) in buses.iter_mut().enumerate().skip(1) {
             let input = &rest[(i - 1) * stride..][..n * 2];
-            for (into, frame) in master.chunks_exact_mut(2).zip(input.chunks_exact(2)) {
+            let (frames, _) = master.as_chunks_mut::<2>();
+            for (into, frame) in frames.iter_mut().zip(input.as_chunks::<2>().0) {
                 let gain = if ignore { 1.0 } else { bus.next() };
                 for c in 0..2 {
                     let x = frame[c] * gain;
@@ -1030,7 +1031,7 @@ impl Mixer {
                 }
             }
         }
-        for frame in master[..n * 2].chunks_exact(2) {
+        for frame in master[..n * 2].as_chunks::<2>().0 {
             let gain = buses[0].next();
             for x in frame {
                 let x = x * gain;

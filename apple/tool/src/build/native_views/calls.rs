@@ -74,7 +74,7 @@ fn codable_record(name: &str, fields: &[FieldDecl], out: &mut String) {
 ",
     );
     for field in fields {
-        let key = &field.name;
+        let key = codegen::swift_member(&field.name);
         writeln!(out, "    try fields.encode(self.{key}, forKey: .{key})").unwrap();
     }
     out.push_str("  }\n}\n");

@@ -5,7 +5,7 @@ mod device;
 use super::*;
 use std::fs;
 
-const READING_TYPES: &str = "type Reading = { value: number? }
+const READING_TYPES: &str = "type Reading = { self: number? }
 type Report = {
   id: string,
   label: string?,
@@ -119,7 +119,7 @@ fn ios_encodes_every_field_of_records_with_options() {
         "{READING_TYPES}module:\n  async report() -> Report\n"
     ));
     for key in [
-        "value", "id", "label", "flag", "reading", "samples", "values",
+        "`self`", "id", "label", "flag", "reading", "samples", "values",
     ] {
         assert!(
             bindings.contains(&format!("encode(self.{key}, forKey: .{key})")),
@@ -423,15 +423,15 @@ let package = Package(name:"TwoReader", products:[.library(name:"TwoReader",targ
                 "{READING_TYPES}module:
   requires media.camera
   requires auth.redirect
-  async read(label: string) -> string
+  async read(default: string) -> string
   async echo(value: bytes) -> bytes
-  async reading(value: number?) -> Reading
+  async reading(self: number?) -> Reading
   async report(input: Report) -> Report
   stream progress: string latest-value
   view tap-view:
-    prop label: string
+    prop class: string
     event changed(value: string)
-    command focus() once
+    command focus(inout: string) once
 "
             ),
         )
@@ -446,9 +446,9 @@ final class NAMEImpl: LocalNAME_TapView {
     let box = NSView()
     override var view: NSView { box }
     override func destroy() { events.message("retired") }
-    override func update(_ props: Props) { precondition(props.label == "initial") }
+    override func update(_ props: Props) { precondition(props.class == "initial") }
     override func perform(_ command: Command) throws {
-      switch command { case .focus: try emitChanged("focus") }
+      switch command { case .focus(let target): try emitChanged(target) }
     }
 }
 final class NAMEModule: ExactModule {
@@ -463,15 +463,15 @@ final class NAMEModule: ExactModule {
       }
     }
     func reading(context: CallContext, args: LocalNAME_ReadingArgs) async throws -> Reading {
-      Reading(value: args.value)
+      Reading(self: args.`self`)
     }
     func report(context: CallContext, args: LocalNAME_ReportArgs) async throws -> Report {
       args.input
     }
     func echo(context: CallContext, args: LocalNAME_EchoArgs) async throws -> [UInt8] { args.value }
     func read(context: CallContext, args: LocalNAME_ReadArgs) async throws -> String {
-      precondition(args.label != "retired", "retired operation invoked")
-      return readLabel() + args.label
+      precondition(args.default != "retired", "retired operation invoked")
+      return readLabel() + args.default
     }
 }
 "#
@@ -517,7 +517,7 @@ func exact_app_modules_take(
     _ cancel: (UnsafeMutableRawPointer?, UInt64) -> Void
 ) {
     let name: StaticString = "local/one.read"
-    let args: StaticString = #"{"label":"retired"}"#
+    let args: StaticString = #"{"default":"retired"}"#
     issue(owner, 42, 1, 1, 1, false, name.utf8Start, name.utf8CodeUnitCount,
           args.utf8Start, args.utf8CodeUnitCount)
 }
@@ -532,21 +532,21 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     let manager = AppModuleHost.owned(by: host)
     let context = CallContext(sessionId: 1, generation: 1, owner: 1, requestId: 1, origin: .app, userActivation: false, foreground: true)
     let module = manager.module(LocalOneProvider())!
-    let bytes = try await LocalOneInvoke(module, "read", context, Data(#"{"label":"!"}"#.utf8))
-    precondition(String(decoding: bytes, as: UTF8.self) == #""One!""#)
+    let bytes = try await LocalOneInvoke(module, "read", context, Data(#"{"default":"fallback"}"#.utf8))
+    precondition(String(decoding: bytes, as: UTF8.self) == #""Onefallback""#)
     func checkRecord(_ reply: Data, _ expected: Data) throws {
       let actual = try JSONSerialization.jsonObject(with: reply) as! NSDictionary
       let record = try JSONSerialization.jsonObject(with: expected) as! NSDictionary
       precondition(actual == record)
     }
-    for reading in [#"{"value":42}"#, #"{"value":null}"#] {
+    for reading in [#"{"self":42}"#, #"{"self":null}"#] {
       let input = Data(reading.utf8)
       let reply = try await LocalOneInvoke(module, "reading", context, input)
       try checkRecord(reply, input)
     }
     for report in [
       #"{"id":"a","label":null,"flag":null,"reading":null,"samples":null,"values":[1,null]}"#,
-      #"{"id":"b","label":"","flag":false,"reading":{"value":null},"samples":[0],"values":[]}"#
+      #"{"id":"b","label":"","flag":false,"reading":{"self":null},"samples":[0],"values":[]}"#
     ] {
       let input = Data(#"{"input":\#(report)}"#.utf8)
       let reply = try await LocalOneInvoke(module, "report", context, input)
@@ -642,7 +642,7 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     let mount = NativeMount()
     var received = [String]()
     func show(_ name: String, _ generation: UInt32) {
-      try! mount.configure(owner: host, parent: host, node: 1, generation: generation, payload: "local-s3-\(name)-tap-view\0{\"@exact:id\":\"panel\",\"label\":\"initial\"}") {
+      try! mount.configure(owner: host, parent: host, node: 1, generation: generation, payload: "local-s3-\(name)-tap-view\0{\"@exact:id\":\"panel\",\"class\":\"initial\"}") {
         _, value in received.append(value)
       }
     }
@@ -654,7 +654,7 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     show("one", 1)
     manager.applied(true)
     let old = mount.instance!
-    let focus = manager.capture(tag: "local-s3-one-tap-view", id: "panel", command: "focus", args: [:])
+    let focus = manager.capture(tag: "local-s3-one-tap-view", id: "panel", command: "focus", args: ["inout": "focus"])
     precondition(focus())
     show("one", 1)
     precondition(old === mount.instance)
@@ -686,13 +686,13 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     var deliveries: [Int] = []
     func bind(_ mount: NativeMount, _ owner: NSView, _ id: String, _ node: UInt32) {
       try! mount.configure(owner: owner, parent: owner, node: node, generation: 1,
-          payload: tag + "\0{\"@exact:id\":\"\(id)\",\"label\":\"initial\"}") {
+          payload: tag + "\0{\"@exact:id\":\"\(id)\",\"class\":\"initial\"}") {
         _,_ in deliveries.append(Int(node))
       }
       AppModuleHost.owned(by: owner).applied(true)
     }
     func target(_ owner: NSView, _ id: String) -> () -> Bool {
-      AppModuleHost.owned(by: owner).capture(tag: tag, id: id, command: "focus", args: [:])
+      AppModuleHost.owned(by: owner).capture(tag: tag, id: id, command: "focus", args: ["inout": "focus"])
     }
     bind(a, first, "box", 1)
     bind(b, second, "box", 2)

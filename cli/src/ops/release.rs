@@ -1154,7 +1154,16 @@ fn build_macos(
         if let Some(findings) = contract::module_findings(&request.cwd, "macos") {
             return Outcome::refused(findings);
         }
-        let blockers = builder.err().into_iter().collect::<Vec<_>>();
+        let mut blockers = builder.err().into_iter().collect::<Vec<_>>();
+        let instruction = match exact_macos::build::record_signing_plan(
+            &mut result,
+            &request.cwd,
+            unsigned,
+            &mut blockers,
+        ) {
+            Ok(step) => step,
+            Err(reason) => return source_finding("macos", reason),
+        };
         let state = if blockers.is_empty() {
             "prepared"
         } else {
@@ -1162,12 +1171,12 @@ fn build_macos(
         };
         result["state"] = json!(state);
         result["blockers"] = json!(blockers);
-        let message = format!(
-            "build macos ({}, plan): {state} {}",
-            profile.as_str(),
-            blockers.join(" ")
-        );
-        return Outcome::new(result, message.trim_end().to_owned());
+        let mut message = format!("build macos ({}, plan): {state}", profile.as_str());
+        for detail in blockers.iter().map(String::as_str).chain(instruction) {
+            message.push(' ');
+            message.push_str(detail);
+        }
+        return Outcome::new(result, message);
     }
     if !unsigned && !cfg!(target_os = "macos") {
         return Outcome::refused(vec![signing_unavailable(host_target.tag())]);
@@ -1200,6 +1209,21 @@ fn build_macos(
     let (product, packaged) =
         match exact_macos::build::build_artifacts(&request.cwd, &options, &artifacts) {
             Ok(p) => p,
+            Err(e @ exact_macos::build::BuildError::AppleSignIn) => {
+                let args = ["exact", "build", "macos", "--unsigned"]
+                    .into_iter()
+                    .chain(release.then_some("--release"));
+                let fix = Fix::command(
+                    "Build for external signing",
+                    Applicability::PossiblyWrong,
+                    args,
+                );
+                return Outcome::refused(vec![Diagnostic::new(
+                    ids::BUILD_SIGNING_UNAVAILABLE,
+                    e.to_string(),
+                )
+                .fix(fix)]);
+            }
             Err(exact_macos::build::BuildError::Admission(reason)) => {
                 return contract::module_findings(&request.cwd, "macos")
                     .map_or_else(|| source_finding("macos", reason), Outcome::refused);

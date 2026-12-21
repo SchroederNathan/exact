@@ -19,7 +19,8 @@ use exact_module_schema::closure::{
 use exact_module_schema::{local, GrantSpec};
 use exact_plan::{BindingKind, BindingsRow, NodesId, NodesRow, Plan};
 use exact_schema::StyleId;
-use exact_toolchain_api::{plan_ios_build_mode, HostBuildMode, HostEnvironment, Target};
+pub use exact_toolchain_api::Target;
+use exact_toolchain_api::{plan_ios_build_mode, HostBuildMode, HostEnvironment};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -223,7 +224,7 @@ pub(crate) fn classify_and_compile(
     let plan_bytes = plan.encode();
     let plan_digest = sha256_hex(&plan_bytes);
     let packages = plan.package_extensions();
-    let (host, template) = if let Some(dev) = req.development_host {
+    let (host, template, flavor) = if let Some(dev) = req.development_host {
         let template = dev.manifest.select_template(req.sdk)?;
         let unused = unused_local_packages(req.app_dir, &manifest, &packages);
         classify_manifest(
@@ -264,7 +265,7 @@ pub(crate) fn classify_and_compile(
             commit: dev.manifest.commit.clone(),
             target: dev.manifest.target.clone(),
         };
-        (Some(host), Some(template))
+        (Some(host), Some(template), Flavor::Development)
     } else {
         push(
             &mut reasons,
@@ -273,7 +274,7 @@ pub(crate) fn classify_and_compile(
             None,
             None,
         );
-        (None, None)
+        (None, None, Flavor::Release)
     };
 
     let grants: Vec<String> = derive_plan_grants(&plan).into_iter().collect();
@@ -282,11 +283,7 @@ pub(crate) fn classify_and_compile(
         &grant_refs,
         template.map_or(&[], |t| t.required_privacy_apis.as_slice()),
     );
-    let flavor = if host.is_some() {
-        Flavor::Development
-    } else {
-        Flavor::Release
-    };
+    let development = flavor == Flavor::Development;
     let plist = options_from_manifest(
         &manifest,
         req.overrides,
@@ -298,7 +295,7 @@ pub(crate) fn classify_and_compile(
         &manifest,
         &plist.bundle_id,
         req.sdk,
-        flavor == Flavor::Development,
+        development,
         local || exact_core_link::plan_uses_native_views(&plan),
         account,
     );
@@ -315,20 +312,28 @@ pub(crate) fn classify_and_compile(
             }
         }
     }
-    let stampable = flavor == Flavor::Development && reasons.is_empty();
-    let build_mode = plan_ios_build_mode(
-        req.host_target,
-        flavor == Flavor::Release,
-        stampable,
-        req.host_env,
-    )
-    .ok();
+    let domains = development
+        && req.sdk == SdkTarget::Simulator
+        && !entitlements.associated_domains.is_empty();
+    if domains {
+        push(
+            &mut reasons,
+            "associated_domains_unlinked",
+            "Use a per-app Simulator link on macOS with Xcode for host.ios.associatedDomains.",
+            Some("app.json"),
+            Some("/host/ios/associatedDomains".into()),
+        );
+    }
+    let stampable = development && reasons.is_empty();
+    let build_mode =
+        plan_ios_build_mode(req.host_target, !development, stampable, req.host_env).ok();
+    let needs_link = writer == Ok(true) || domains;
     Ok(ClassifiedCompiled {
         classification: PlanClassification {
             flavor,
             sdk: req.sdk,
             stampable,
-            module_link: module_link(&plan, &reasons, writer == Ok(true), local, &packages),
+            module_link: module_link(&plan, &reasons, needs_link, local, &packages),
             build_mode,
             plan_digest,
             host,
@@ -587,11 +592,11 @@ fn scan_dir(
 fn module_link(
     plan: &Plan,
     reasons: &[NativeReason],
-    writer: bool,
+    needs_link: bool,
     local: bool,
     packages: &BTreeMap<&str, &str>,
 ) -> bool {
-    if !(local || writer)
+    if !(local || needs_link)
         || packages.values().any(|id| {
             !id.starts_with("local/") && *id != exact_core_plan::clipboard_identity::PACKAGE_ID
         })
@@ -615,6 +620,7 @@ fn module_link(
         "native_views_unsupported" => local,
         "surface_not_linked"
         | "svg_vectors_unsupported"
+        | "associated_domains_unlinked"
         | "clipboard_writer_unlinked"
         | "core_engine_unsupported" => true,
         _ => false,

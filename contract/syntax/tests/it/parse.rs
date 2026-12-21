@@ -1246,3 +1246,28 @@ fn paginated_resources_reject_conflicting_clauses_and_invalid_limits() {
         );
     }
 }
+
+#[test]
+fn nested_list_sections_normalize_to_the_view_limit_on_a_default_stack() {
+    let nested = |pairs: usize| {
+        let mut source = String::from("component App:\n  view:\n");
+        for depth in 0..pairs {
+            let pad = " ".repeat(4 + 4 * depth);
+            source += &format!("{pad}list(height=200):\n{pad}  @rows:\n");
+        }
+        source + &" ".repeat(4 + 4 * pairs) + "text \"Leaf\"\n"
+    };
+    // 127 pairs and the leaf are 255 of the 256 view sites. Parse them on Rust's
+    // default 2 MiB thread stack, whatever `RUST_MIN_STACK` the test inherits.
+    let worker = std::thread::Builder::new().stack_size(2 << 20);
+    let parsed = worker.spawn(move || (parse(&nested(127)), parse(&nested(128))));
+    let (deepest, over) = parsed.unwrap().join().unwrap();
+    assert_eq!(over.unwrap_err().id, "syntax-view-depth");
+    let file = deepest.unwrap();
+    let (mut nodes, mut scrolls) = (&file.components[0].view, 0);
+    while let [Node::Element { tag, children, .. }] = nodes.as_slice() {
+        scrolls += usize::from(tag == "scroll");
+        nodes = children;
+    }
+    assert_eq!(scrolls, 127);
+}
