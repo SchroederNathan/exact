@@ -265,6 +265,7 @@ pub struct DisplayScope<'p> {
     pub(super) inputs: Option<Inputs>,
 }
 
+#[derive(Default)]
 pub(super) struct Inputs {
     ready: Vec<Readiness>,
     calls: Vec<BodyCalls>,
@@ -302,40 +303,38 @@ fn prop_args(inputs: &[Argument], derive: usize) -> &[Argument] {
 
 // The ordinary derive order sees prop placeholders. Here the caller's
 // arguments and local initializers can also supply a display input.
-fn caller_inputs(
-    p: &Plan,
-    calls: &mut [BodyCalls],
-    fills: &mut FillCallers,
-) -> (Vec<Argument>, Vec<usize>) {
-    let mut inputs = Vec::new();
+fn caller_inputs(p: &Plan, inputs: &mut Inputs) -> Vec<usize> {
+    inputs.fills.regions = p.component_regions();
+    inputs.calls.resize(p.arms.len(), BodyCalls::default());
     for (caller, scope) in p.component_uses.iter().zip(component_scopes(p)) {
         if let Some(fill) = scope.slot_arm {
-            fills.add(p, fill, caller.arm);
+            inputs.fills.add(p, fill, caller.arm);
         }
         let def = p.component_def(caller.def);
-        let body = &mut calls[def.arm.0 as usize];
+        let body = &mut inputs.calls[def.arm.0 as usize];
         body.count += 1;
         body.unframed |= !scope.captured;
         for (prop, arg) in def.props.iter().zip(caller.args.iter()) {
-            inputs.push(Argument {
+            inputs.arguments.push(Argument {
                 prop: prop.0,
                 arm: caller.arm,
                 expr: p.arg(arg).expr,
             });
         }
     }
-    inputs.sort_by_key(|arg| arg.prop);
-    let mut order = input_order(p, &inputs);
+    inputs.blocked_arms = blocked_by_fill_cycle(p, &inputs.fills);
+    inputs.arguments.sort_by_key(|arg| arg.prop);
+    let mut order = input_order(p, &inputs.arguments);
     // A shared body can use a prop only when every caller supplies it.
     order.retain(|&i| {
         i >= p.derives.len()
             || p.derives[i].owner.is_none_or(|owner| {
-                let args = prop_args(&inputs, i);
-                (!args.is_empty() && args.len() == calls[owner.0 as usize].count)
+                let args = prop_args(&inputs.arguments, i);
+                (!args.is_empty() && args.len() == inputs.calls(owner).count)
                     || p.component_prop(i as u32).is_none()
             })
     });
-    (inputs, order)
+    order
 }
 
 fn input_order(p: &Plan, inputs: &[Argument]) -> Vec<usize> {
@@ -532,32 +531,16 @@ impl DisplayScope<'_> {
 
     fn input_readiness<const COMPONENTS: bool>(&self) -> Inputs {
         let p = self.plan;
-        let (mut calls, mut fills) = (Vec::new(), FillCallers::default());
-        let mut arguments = Vec::new();
+        let mut inputs = Inputs::default();
         let ordered = if COMPONENTS && !p.component_defs.is_empty() {
-            fills.regions = p.component_regions();
-            calls.resize(p.arms.len(), BodyCalls::default());
-            let (args, order) = caller_inputs(p, &mut calls, &mut fills);
-            arguments = args;
-            Some(order)
+            Some(caller_inputs(p, &mut inputs))
+        } else if p.slots.iter().any(|s| s.owner.is_some()) {
+            Some(input_order(p, &[]))
         } else {
-            p.slots
-                .iter()
-                .any(|s| s.owner.is_some())
-                .then(|| input_order(p, &[]))
+            None
         };
         let slots = if ordered.is_some() { p.slots.len() } else { 0 };
-        let mut inputs = Inputs {
-            ready: vec![UNAVAILABLE; p.derives.len() + slots],
-            calls,
-            arguments,
-            blocked_arms: if COMPONENTS {
-                blocked_by_fill_cycle(p, &fills)
-            } else {
-                Vec::new()
-            },
-            fills,
-        };
+        inputs.ready = vec![UNAVAILABLE; p.derives.len() + slots];
         let mut blocked = vec![false; if slots == 0 { 0 } else { p.arms.len() }];
         for &i in ordered.as_deref().unwrap_or(self.order) {
             let Some(row) = p.derives.get(i) else {
