@@ -474,6 +474,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             written: b.written,
             ..Default::default()
         };
+        let mut closed = false;
         let mut filter_guard = false;
         if let Some(reason) = unlinked {
             if bound_overflow(p, &b) {
@@ -599,7 +600,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                                 .and_then(|unit| (unit.grid?.columns)(p, &b))
                                 .is_none());
                     let (mut block, mut none, mut other_display) = (false, false, false);
-                    let closed = SELECT & BOUND_STYLE != 0
+                    closed = SELECT & BOUND_STYLE != 0
                         && code::guarded_values::<SELECT>(p, &b, |v| {
                             if style == Some(P::DISPLAY) {
                                 let word = v.as_str()?;
@@ -629,7 +630,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         emit(gap);
                     }
                     // A dynamic binder can know calls that the entry does not link.
-                    let filter = b.is_style(StyleId::Filter);
+                    let filter = matches!(rule, Lower::Paint(id) if id == StyleId::Filter as u16);
                     filter_guard = SELECT & GUARD_CALLS != 0
                         && filter
                         && closed
@@ -699,17 +700,17 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             if let Some((unit, paint::PaintField::Border(side))) = styles.zip(
                 vocab::StyleId::from_bit(u32::from(b.id)).and_then(|sid| paint::field(sid.name())),
             ) {
-                let explicit = code::guarded_values::<SELECT>(p, &b, |v| {
-                    matches!(
-                        (unit.parse)(p, &b, &v),
-                        Some(Declaration::Paint(op))
-                            if !matches!(op.value, paint::PaintValue::Current)
-                    )
-                    .then_some(())
-                })
-                .is_some()
-                    || (code::guarded_values::<SELECT>(p, &b, |_| Some(())).is_none()
-                        && unit.prepare(p, &b, true).is_some());
+                // An open binding has already passed the selected paint reader.
+                let explicit = !closed
+                    || code::guarded_values::<SELECT>(p, &b, |v| {
+                        matches!(
+                            (unit.parse)(p, &b, &v),
+                            Some(Declaration::Paint(op))
+                                if !matches!(op.value, paint::PaintValue::Current)
+                        )
+                        .then_some(())
+                    })
+                    .is_some();
                 c.border = u8::from(explicit) << side;
             }
         }
