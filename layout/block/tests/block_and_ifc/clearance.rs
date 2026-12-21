@@ -197,6 +197,38 @@ fn a_later_flow_root_preserves_the_empty_block_clearance_test() {
 }
 
 #[test]
+fn a_second_cleared_empty_block_starts_its_own_margin_chain() {
+    for (before, top, end, middle) in [(40., -20., 40., false), (23., 0., 38., true)] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            tree.insert(Some(root), float(20., 30., FloatSide::Left));
+            tree.insert(Some(root), float(20., 60., FloatSide::Right));
+            let mut first = block();
+            first.clear = ClearSide::Left;
+            first.margin[2] = LengthValue::Px(before);
+            tree.insert(Some(root), first);
+            if middle {
+                tree.insert(Some(root), block());
+            }
+            let mut second = block();
+            second.clear = ClearSide::Right;
+            second.margin[0] = LengthValue::Px(top);
+            second.margin[2] = LengthValue::Px(end);
+            tree.insert(Some(root), second);
+            tree.insert(Some(root), sized(100., 10.));
+            let mut job = session(tree);
+            let id = run(&mut job, root, 100, budget).root;
+            let second = 3 + usize::from(middle);
+            assert_eq!(child(&job, id, 2).0.y, px(30));
+            assert_eq!(child(&job, id, second).0.y, px(60));
+            assert_eq!(child(&job, id, second + 1).0.y, px(60 + end as i32));
+            assert_eq!(job.arena().get(id).size.height, px(70 + end as i32));
+        }
+    }
+}
+
+#[test]
 fn consecutive_clearances_keep_the_margin_through_the_empty_block() {
     for budget in [1, u32::MAX] {
         let mut tree = SimpleTree::default();

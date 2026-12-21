@@ -661,8 +661,12 @@ impl Child {
             self.y
         } else if let Some(at) = placed {
             at.y - origin.y
+        } else if let Some(edge) = self.clearance {
+            // The previous margin affects the hypothetical top but cannot
+            // collapse through the new clearance into the following sibling.
+            edge.max(self.base + sum(margin(f.pending, lead)))
         } else {
-            (self.base + lead).max(self.clearance.unwrap_or(U::MIN))
+            self.base + lead
         };
         if !self.bfc && !through {
             if let (Some(floor), Some(at)) = (f.space.clearance_floor, f.space.bfc_offset) {
@@ -967,7 +971,7 @@ impl Child {
                                 Some(point(origin.x + self.x, origin.y + self.y));
                         }
                     }
-                    self.space.margin_strut = if self.clearance.is_some() && !f.cleared_end_margin {
+                    self.space.margin_strut = if self.clearance.is_some() {
                         margin(MarginStrut::default(), lm.block_start)
                     } else {
                         self.strut
