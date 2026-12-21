@@ -61,9 +61,14 @@ struct SessionBands {
     _ host: SessionView, window: UIWindow?, insets: ExactSafeAreaInsets? = nil,
     rootInsets: ExactSafeAreaInsets? = nil
   ) {
-    session = nativeBand(host, relation: 2, insets: insets)
+    let captured = nativeBand(host, relation: 2, insets: insets)
+    session = captured
     root = window?.rootViewController.map {
-      nativeBand($0.viewIfLoaded, relation: 3, insets: rootInsets)
+      let view = $0.viewIfLoaded
+      guard view === host else { return nativeBand(view, relation: 3, insets: rootInsets) }
+      var shared = captured
+      shared.relation = 3
+      return shared
     }
     self.window = nativeBand(window, relation: 4)
   }

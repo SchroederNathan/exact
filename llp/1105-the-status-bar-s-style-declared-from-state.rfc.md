@@ -50,7 +50,10 @@ no extra layout pass in the engine.
 
 The Apple build selects the controller source for a plan with a style
 or visibility declaration and for a reloadable host with native hints.
-An animation alone does not select the source.
+An animation alone does not select the source. Both development templates
+advertise the linked controller preferences as `system_bars` (LLP 1242 D2).
+Check that withholding that capability still admits animation alone, scroll
+policies and view margins in `loaded_scroll_policies_require_a_capable_template`.
 
 The linked app uses controller-based status bar appearance. The manifest's
 fixed `host.ios.statusBarHidden` option opts out of controller control on
@@ -70,8 +73,19 @@ including the presenter's and the sheet's guides separately. Allow less than
 half a point per edge. After restoring the bars and again after popping the
 detail page, both controls must return to their initial frames.
 
-After each toggle sample the top control and guide in the same page
-coordinates after each main run loop commit until the next checkpoint.
+A label can meet the guide and still lose its first letters to a rounded
+sheet corner. Keep the label's frame against the guide. Use the sheet's
+local corner insets (LLP 1263.000 D2) as top, left and right padding on
+the text. The page already consumes the rectangular safe area.
+`status_bar_sheet_text_clears_the_local_corners` checks the remaining
+padding at each side and its removal when the corner report goes away.
+
+After each toggle and during sheet presentation, find the top control by
+its test identifier. Compare its top with its own controller’s guide in
+page coordinates at each commit from the first window attachment through
+the next checkpoint. Require at least one sample.
+Read configured buttons from their configuration and fall back to the
+current title for buttons without a configured title.
 UIKit can change its guide later than the visibility preference or leave
 it unchanged. The control must follow the sampled guide within half a point
 at every observation. The last sample must reach the settled guide. Run

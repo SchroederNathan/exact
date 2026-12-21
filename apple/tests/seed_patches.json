@@ -787,8 +787,8 @@
         "presents-dialog-before-apply"
       ],
       "infrastructure": false,
-      "find": "    #endif\n    seedCanvasRevision(&revision)\n    #if !CANVAS\n      let autofocus: [UInt32]\n    #endif\n    do {\n",
-      "replace": "    #endif\n    #if DEVELOPMENT\n      if revision.header.whole == 0\n        && [\"wrong-base\", \"drops-refusal\", \"accepts-wrong-base\", \"keeps-failure\"].contains(seed)\n      {\n        revision = Revision(exact_revision_wrong_base(revision.raw)!)\n      }\n    #endif\n    seedCanvasRevision(&revision)\n    #if DIALOG_COMMANDS && DEVELOPMENT\n      let earlyDialogAck =\n        seeded(\"presents-dialog-before-apply\") && revision.header.whole == 0\n        && {\n          let h = revision.header\n          var ack = ExactSceneAcknowledgement(\n            session: h.session, revision: h.revision, generation: h.generation)\n          return dialogues.acknowledge(session, &ack)\n        }()\n    #endif\n    #if !CANVAS\n      let autofocus: [UInt32]\n    #endif\n    do {\n"
+      "find": "    #endif\n    seedCanvasRevision(&revision)\n    let applyStops = pendingSheetStops(self, revision)\n    #if !CANVAS\n      let autofocus: [UInt32]\n    #endif\n    do {\n",
+      "replace": "    #endif\n    #if DEVELOPMENT\n      if revision.header.whole == 0\n        && [\"wrong-base\", \"drops-refusal\", \"accepts-wrong-base\", \"keeps-failure\"].contains(seed)\n      {\n        revision = Revision(exact_revision_wrong_base(revision.raw)!)\n      }\n    #endif\n    seedCanvasRevision(&revision)\n    let applyStops = pendingSheetStops(self, revision)\n    #if DIALOG_COMMANDS && DEVELOPMENT\n      let earlyDialogAck =\n        seeded(\"presents-dialog-before-apply\") && revision.header.whole == 0\n        && {\n          let h = revision.header\n          var ack = ExactSceneAcknowledgement(\n            session: h.session, revision: h.revision, generation: h.generation)\n          return dialogues.acknowledge(session, &ack)\n        }()\n    #endif\n    #if !CANVAS\n      let autofocus: [UInt32]\n    #endif\n    do {\n"
     },
     {
       "file": "ApplierTake.swift",
@@ -1787,8 +1787,8 @@
         "image-clear-unreported"
       ],
       "infrastructure": false,
-      "find": "      }\n      if source.isEmpty { onNatural?(nil) }\n    }\n    if kind == 2 && (changed || self.symbolFont != symbolFont) {\n",
-      "replace": "      }\n      if source.isEmpty && !seeded(\"image-clear-unreported\") { onNatural?(nil) }\n    }\n    if kind == 2 && (changed || self.symbolFont != symbolFont) {\n"
+      "find": "      if source.isEmpty { onNatural?(nil) }\n",
+      "replace": "      if source.isEmpty && !seeded(\"image-clear-unreported\") { onNatural?(nil) }\n"
     },
     {
       "file": "ImageView.swift",
@@ -2172,7 +2172,7 @@
       ],
       "infrastructure": false,
       "find": "    #if RESIDENT\n      return exact_host_scrolled(\n        session, identity, publicationGeneration, &target, offset, maximum, completed)\n    #elseif IMAGE_REPORTS\n      return exact_images_scrolled(session, identity, &target, offset, maximum, completed)\n    #else\n      return exact_session_scrolled(\n        session, identity, publicationGeneration, &target, offset, maximum, completed)\n    #endif\n  }\n",
-      "replace": "    #if RESIDENT\n      if argument(\"--host-seed\") != \"uses-core-scroll-target\" {\n        return exact_host_scrolled(\n        session, identity, publicationGeneration, &target, offset, maximum, completed)\n      }\n    #elseif IMAGE_REPORTS\n      if !seeded(\"uses-core-scroll-target\") {\n        return exact_images_scrolled(session, identity, &target, offset, maximum, completed)\n      }\n    #endif\n    return exact_session_scrolled(\n        session, identity, publicationGeneration, &target, offset, maximum, completed)\n  }\n"
+      "replace": "    #if RESIDENT\n      if argument(\"--host-seed\") != \"uses-core-scroll-target\" {\n        return exact_host_scrolled(\n        session, identity, publicationGeneration, &target, offset, maximum, completed)\n      }\n    #elseif IMAGE_REPORTS\n      if !seeded(\"uses-core-scroll-target\") {\n        #if DEVELOPMENT && FIELD\n          worked(\"image-scroll-post\", target.node)\n        #endif\n        return exact_images_scrolled(session, identity, &target, offset, maximum, completed)\n      }\n    #endif\n    #if DEVELOPMENT && FIELD\n      worked(\"core-scroll-post\", target.node)\n    #endif\n    return exact_session_scrolled(\n        session, identity, publicationGeneration, &target, offset, maximum, completed)\n  }\n"
     },
     {
       "file": "Snap.swift",
@@ -2265,6 +2265,17 @@
       "infrastructure": false,
       "find": "  func labelInk(_ ink: ExactSceneTextColour?) -> UIColor {\n    guard let ink else { return .label }\n",
       "replace": "  func labelInk(_ ink: ExactSceneTextColour?) -> UIColor {\n    guard let ink, !seeded(\"ignores-ink-row\") else { return .label }\n"
+    },
+    {
+      "file": "Style.swift",
+      "seeds": [
+        "always-masks-paint",
+        "flattens-corners",
+        "rejects-rounded-pill"
+      ],
+      "infrastructure": false,
+      "find": "    if solidDirect, let view = views[id], view is SceneBox || view is UILabel,\n",
+      "replace": "    if solidDirect, !seeded(\"always-masks-paint\"), !seeded(\"flattens-corners\"),\n      !seeded(\"rejects-rounded-pill\"), let view = views[id], view is SceneBox || view is UILabel,\n"
     },
     {
       "file": "Style.swift",

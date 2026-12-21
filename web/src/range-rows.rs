@@ -39,7 +39,7 @@ pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<Str
         emit = named;
     }
     if crate::projection::nodes::scoped_ids(plan) {
-        each.patch("function each(", "const $ids=[];function each(")?;
+        each.before("function each(", "const $ids=[];")?;
         each.patch(
             emit,
             &format!("$ids.push(id+':'+ordinal);try{{{emit}}}finally{{$ids.pop();}}"),

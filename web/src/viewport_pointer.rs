@@ -596,11 +596,10 @@ pub(crate) fn subscriber(plan: &Plan, reads: &Reads) -> Option<String> {
         .iter()
         .find(|keyword| !used.contains(keyword))
         .unwrap_or(&"fine");
-    let queries = used
-        .iter()
-        .map(|value| format!("['{value}',matchMedia('(pointer: {value})')]"))
-        .collect::<Vec<_>>()
-        .join(",");
+    let queries = crate::resource::comma(
+        used.iter()
+            .map(|value| format!("['{value}',matchMedia('(pointer: {value})')]")),
+    );
     Some(format!(
         "const platformPointer=[{queries}];function platformPointerValue(){{return platformPointer.find(([,list])=>list.matches)?.[0]??'{fallback}'}}for(const [,list]of platformPointer)list.addEventListener('change',platformChanged);"
     ))

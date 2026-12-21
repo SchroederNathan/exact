@@ -123,11 +123,11 @@ pub fn run(request: &Request) -> Outcome {
     }
     let launch = match host {
         Some("ios") => ios.launch(sim_arg, pick, &mut term),
-        Some("macos") => macos.launch(&mut inputs),
+        Some("macos") => macos.launch(&mut inputs).map_err(Into::into),
         _ => Ok(()),
     };
     if let Err(err) = launch {
-        return Outcome::refused(vec![refused(err, None)]);
+        return Outcome::refused(vec![launch_refusal(&app, err)]);
     }
 
     if interactive {
@@ -168,7 +168,7 @@ pub fn run(request: &Request) -> Outcome {
                     }
                     key @ (b'i' | b'I') => {
                         if let Err(err) = ios.launch(sim_arg, key == b'I', &mut term) {
-                            eprintln!("exact dev (iOS): {err}");
+                            report_ios_error(&app, err);
                         }
                     }
                     b'l' => {
@@ -195,7 +195,7 @@ pub fn run(request: &Request) -> Outcome {
                     report_build(inputs, s.rebuild());
                 }
                 if let Err(err) = ios.reload() {
-                    eprintln!("exact dev (iOS): {err}");
+                    report_ios_error(&app, err);
                 }
                 if let Err(err) = macos.reload(inputs) {
                     eprintln!("exact dev (macOS): {err}");
@@ -394,8 +394,8 @@ impl IosRunner {
         sim_arg: Option<&str>,
         force_pick: bool,
         term: &mut Option<TerminalGuard>,
-    ) -> Result<(), String> {
-        preflight_interactive_ios(&self.app)?;
+    ) -> exact_apple_tool::Result<()> {
+        Resident::preflight_interactive(DEV_SESSION, &self.app)?;
         let Some(chosen) = resolve_simulator(&self.app, sim_arg, force_pick, term)? else {
             eprintln!("exact dev: simulator selection cancelled");
             return Ok(());
@@ -404,15 +404,15 @@ impl IosRunner {
         self.stamp_and_launch()
     }
 
-    fn reload(&mut self) -> Result<(), String> {
+    fn reload(&mut self) -> exact_apple_tool::Result<()> {
         if self.active_sim.is_none() {
             return Ok(());
         }
-        preflight_interactive_ios(&self.app)?;
+        Resident::preflight_interactive(DEV_SESSION, &self.app)?;
         self.stamp_and_launch()
     }
 
-    fn stamp_and_launch(&mut self) -> Result<(), String> {
+    fn stamp_and_launch(&mut self) -> exact_apple_tool::Result<()> {
         let Some(sim) = self.active_sim.clone() else {
             return Err("no iOS Simulator selected".into());
         };
@@ -426,11 +426,9 @@ impl IosRunner {
             sim.name,
             sim.os_label()
         );
-        let publication = Resident::launch_with(DEV_SESSION, &gen_dir, &self.app, |_| Ok(()))
-            .map_err(|e| e.to_string())?;
-        interactive::boot_and_raise(&sim).map_err(|e| e.to_string())?;
-        let pid = interactive::launch_interactive(&sim, &publication, DEFAULT_IOS_URL)
-            .map_err(|e| e.to_string())?;
+        let publication = Resident::launch_with(DEV_SESSION, &gen_dir, &self.app, |_| Ok(()))?;
+        interactive::boot_and_raise(&sim)?;
+        let pid = interactive::launch_interactive(&sim, &publication, DEFAULT_IOS_URL)?;
 
         // Swap the live publication only after stamp, install, and launch succeed so the
         // previous generation stays locked until replaced and no directory deadlock occurs.
@@ -607,8 +605,95 @@ impl Drop for MacosRunner {
     }
 }
 
-fn preflight_interactive_ios(app: &Path) -> Result<(), String> {
-    Resident::preflight_interactive(DEV_SESSION, app).map_err(|err| err.to_string())
+fn report_ios_error(app: &Path, error: exact_apple_tool::Failure) {
+    if matches!(error, exact_apple_tool::Failure::ResidentSwift { .. }) {
+        eprint!("{}", exact_diag::render(&launch_refusal(app, error)));
+    } else {
+        eprintln!("exact dev (iOS): {error}");
+    }
+}
+
+fn launch_refusal(app: &Path, error: exact_apple_tool::Failure) -> Diagnostic {
+    use exact_diag::{Applicability, Fix};
+    let exact_apple_tool::Failure::ResidentSwift {
+        provider,
+        bundle,
+        identifier,
+    } = error
+    else {
+        return refused(error.to_string(), None);
+    };
+    let build = crate::operation("build").expect("build operation");
+    let option = |name| {
+        let arg = build
+            .args
+            .iter()
+            .find(|arg| arg.name == name)
+            .expect("build argument");
+        format!("--{}", arg.name)
+    };
+    let simulator = exact_apple_stamp::SdkTarget::Simulator.as_str();
+    let profile = exact_toolchain_api::DistributionProfile::Direct.as_str();
+    let build_argv = [
+        "exact",
+        build.verb,
+        "ios",
+        &option("sdk"),
+        simulator,
+        &option("profile"),
+        profile,
+    ];
+    let inspect: Vec<_> = build_argv
+        .into_iter()
+        .chain(["--plan", "--json"])
+        .map(String::from)
+        .collect();
+    // An app can select the same provider and lose its link by adding an image.
+    let can_link =
+        crate::parse::parse(&crate::grammar(), &inspect[1..], app).is_ok_and(|(op, request)| {
+            if !request.flag("plan") {
+                return false;
+            }
+            let plan = (op.handler)(&request).result;
+            plan["module_link"] == true || plan["state"] == "prepared"
+        });
+    let mut guidance =
+        String::from("The prebuilt iOS development host cannot load app-owned Swift.");
+    let diagnostic = |message| {
+        Diagnostic::new(ids::DEV_REFUSED, message)
+            .actual(provider)
+            .lost("The development launcher did not complete.")
+    };
+    if !can_link {
+        guidance.push_str(" The standalone build cannot link this app for the simulator. Check the plan for native requirements.");
+        return diagnostic(guidance).fix(Fix::command(
+            "Check the standalone simulator build",
+            Applicability::None,
+            inspect,
+        ));
+    }
+    let output = format!(".exact/build/ios/{simulator}/{bundle}");
+    guidance.push_str(
+        " With Xcode and one booted simulator, run these commands in order from the app directory.",
+    );
+    if std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none() {
+        guidance.push_str(&format!(
+            " For a source checkout, add `{} <simulator-pack-directory>` to the build command.",
+            option("host-pack")
+        ));
+    }
+    let command =
+        |title, argv: &[&str]| Fix::command(title, Applicability::None, argv.iter().copied());
+    diagnostic(guidance)
+        .fix(command("Build the standalone app", &build_argv))
+        .fix(command(
+            "Install the app",
+            &["xcrun", "simctl", "install", "booted", &output],
+        ))
+        .fix(command(
+            "Launch the app",
+            &["xcrun", "simctl", "launch", "booted", &identifier],
+        ))
 }
 
 fn installed_for_app(app: &Path, candidates: &[HumanSimulator]) -> BTreeSet<String> {

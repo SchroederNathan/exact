@@ -139,7 +139,13 @@ impl Shaper for Ahem {
                 };
                 Glyph {
                     id: glyph.id,
-                    advance: glyph.advance * size,
+                    // In the pinned browser, measureText(" ") on the default
+                    // 16 px serif face gives 4 px at the checker call.
+                    advance: if ch == ' ' && request.font == DEFAULT_SERIF {
+                        4.
+                    } else {
+                        glyph.advance * size
+                    },
                     x_offset: 0.,
                     y_offset: 0.,
                     cluster: (request.target.start + offset).try_into().unwrap(),

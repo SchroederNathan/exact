@@ -1,5 +1,5 @@
 //! Explicit sibling sites share their three node functions (LLP 1172.011 §1a).
-use crate::control_emission::pick;
+use crate::control_emission::{choose, pick};
 use crate::events::Template;
 use crate::{census::Census, plan::Plan};
 use exact_kernel_style::{NodeType, PropId, StyleId};
@@ -444,11 +444,7 @@ impl Shapes {
     }
     pub fn text(&self, site: Site, dev: bool) -> String {
         let slot = "shapeSlot(s[5])";
-        let value = if site.stringify {
-            "String(env[0])"
-        } else {
-            "env[0]"
-        };
+        let value = choose(site.stringify, "String(env[0])", "env[0]");
         let count = if dev { "$work.bindings++;" } else { "" };
         let read = self.row_function(&format!("{count}return {value}"));
         format!("kept('binding:'+s[3],k,[{slot}],{read},s)")

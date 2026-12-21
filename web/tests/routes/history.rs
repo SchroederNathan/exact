@@ -29,8 +29,7 @@ fn history_fixture(prices: bool) {
                 .find(|f| f["file"] == "index.html")
                 .unwrap();
             println!("HISTORY_FIXTURE_BYTES={page}");
-            let cost = serde_json::json!({"raw":page["raw"],"brotli":page["brotli"]});
-            super::check_cost("history", &limits["history_restoration"], &cost);
+            super::check_cost("history", &limits["history_restoration"], page);
         }
     }
     std::fs::write(
@@ -84,7 +83,7 @@ component Shop:
           column navigationKey=`${e.id}` testId="framed-pane":
             for row in range(128) key=row:
               text `${row}`
-      dialog:
+      dialog aria-label="Suggestions":
         text "Suggestions"
 "#,
     )

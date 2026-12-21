@@ -19,9 +19,9 @@
   wrapping row).
 - **A value is shown once:** a `SummaryCard`'s number with a second, larger copy beside it is a slip.
 
-A timer is one number and its buttons: a centred `max-width="22.5rem"` column keeps
-them together and grows with the root font. The column centres the readout, so the row says
-`align-self="stretch"`; else it shrinks to its content and bunches them.
+This timer uses `RoundButton` on iOS, macOS and Android. The centred column
+grows with the root font. A long [readout](numeric-readout.md) ends in an
+ellipsis. The row uses `align-self="stretch"` to spread the buttons apart.
 
 ```contract
 use RoundButton from "exact:content"
@@ -36,7 +36,8 @@ component Stopwatch
   view
     column align-items="center" gap=32 padding=24 max-width="22.5rem" margin-left="auto" margin-right="auto"
       text "00:12.40" font-size="4.5rem" font-variant-numeric="tabular-nums"
-        -exact-fit="shrink" white-space="nowrap" testId="readout"
+        max-width="100%" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+        testId="readout"
       row align-self="stretch" justify-content="space-between"
         RoundButton(label=(running ? "Lap" : "Reset"), tint=none, press=lapOrReset, disabled=(!running && laps == 0), testId="lap")
         RoundButton(label=(running ? "Stop" : "Start"), tint=some(running ? "-exact-system-red" : "-exact-system-green"), press=toggle, disabled=false, testId="start")

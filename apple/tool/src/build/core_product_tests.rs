@@ -4,6 +4,33 @@ use super::*;
 mod recipes;
 use recipes::{recipe, recipe_with_options};
 
+impl Selected {
+    pub(in crate::build) fn select_plan_providers(
+        &mut self,
+        plan: &exact_plan::Plan,
+        manifest: &serde_json::Value,
+        app_dir: &Path,
+        flags: (bool, bool, bool),
+    ) -> Result<()> {
+        self.packages = native_views::local::ios(plan, app_dir)?;
+        self.configure_plan_providers(plan, manifest, flags)
+    }
+}
+
+pub(in crate::build) fn command(
+    out: &Path,
+    options: Options,
+    selected: (&str, &str),
+    product: &Selected,
+) -> Result<(std::process::Command, Vec<String>)> {
+    let plan = product.ios_plan(
+        options.development,
+        (selected.0, catalogue::target(options.simulator), selected.1),
+        false,
+    );
+    archive_command(out, &plan, product.links.as_deref())
+}
+
 #[test]
 fn seeded_manifest_id_survives_directory_changes_and_rejects_invalid_names() {
     use publication::{identifier, manifest_id};
@@ -352,6 +379,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         &["exact_host_appkit"],
     );
     assert!(mac.iter().any(|arg| arg.contains("exact_wall_clock")));
+    assert!(mac.iter().any(|arg| arg.contains("exact_select_control")));
     assert!(
         mac.iter().any(|arg| arg.contains("exact_bound_path")),
         "{mac:?}"
@@ -822,6 +850,9 @@ fn register(
             &mut registry,
         )
         .unwrap();
+    if let Some(keys) = &product.bodies {
+        launch_link_tests::check_expression_record(product.links.as_ref().unwrap(), keys);
+    }
     (header, registry)
 }
 

@@ -70,19 +70,21 @@ func rect(_ r: CGRect) -> [Double] {
         reportLaunchMark()
       }
       ticks += 1
-      if let target = argument("--main-stall-probe"), let session = controller?.sessions.first,
-        proxy["pendingFrames"] == nil
-      {
-        let now = CACurrentMediaTime()
-        if let lastFrame { longestGap = max(longestGap, now - lastFrame) }
-        lastFrame = now
-        guard
-          session.failure != nil
-            || session.views.values.contains(where: { ($0 as? UILabel)?.text == target })
-        else { return }
-        proxy["pendingFrames"] = ticks - 1
-        proxy["mainStallMs"] = longestGap * 1000
-      }
+      #if !REFERENCE
+        if let target = argument("--main-stall-probe"), let session = controller?.sessions.first,
+          proxy["pendingFrames"] == nil
+        {
+          let now = CACurrentMediaTime()
+          if let lastFrame { longestGap = max(longestGap, now - lastFrame) }
+          lastFrame = now
+          guard
+            session.failure != nil
+              || session.views.values.contains(where: { ($0 as? UILabel)?.text == target })
+          else { return }
+          proxy["pendingFrames"] = ticks - 1
+          proxy["mainStallMs"] = longestGap * 1000
+        }
+      #endif
       if argument("--tree") == nil {
         link.invalidate()
         self.link = nil
@@ -123,6 +125,7 @@ func rect(_ r: CGRect) -> [Double] {
       } else if freeing {
         guard FileManager.default.fileExists(atPath: document(name + ".free").path) else { return }
         let first = controller.sessions.removeFirst()
+        controller.firstSlot += 1
         first.dispose()
         first.removeFromSuperview()
         ticks = 0

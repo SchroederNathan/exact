@@ -4,7 +4,7 @@
 use crate::control_emission::{pick, when};
 use crate::events::Template;
 use crate::plan::Plan;
-use crate::resource::quote;
+use crate::resource::{comma, quote};
 use serde_json::{json, Value as Json};
 
 #[derive(Clone)]
@@ -61,7 +61,7 @@ pub(crate) struct CodecSpec {
 
 #[derive(Clone, Default)]
 pub(crate) struct Options {
-    pub(crate) external_paths: Vec<String>,
+    pub(crate) external_paths: contract_syntax::ExternalPaths,
     pub(crate) client_shell: bool,
     preserve_query_order: bool,
     pub(crate) reserve_literals: bool,
@@ -278,11 +278,7 @@ pub(crate) fn emit_guards(plan: &Plan, reached: &[u32]) -> Result<String, String
         let pred_js = crate::expr::expr(plan, g.predicate)?;
         let res_ids = plan.route_guard_resources(g);
         has_settled |= !res_ids.is_empty();
-        let res_js = res_ids
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
+        let res_js = comma(res_ids.iter());
         by_route
             .entry(plan.str(route.name))
             .or_default()

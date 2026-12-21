@@ -57,9 +57,9 @@ fn run_presenter(provider: api::Provider, commands: bool) -> Result<(), String> 
     }
     let catalogue = vector::decode(&app)?;
     let mut options = Options::collection(commands, plan.plan(), dev);
-    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    #[cfg(feature = "wayland-desktop")]
     if !commands && provider == api::Provider::Origin {
-        options.direct = direct::supports(plan.plan());
+        options.prepare_direct(plan.plan());
     }
     options.entry = entry;
     window(app.name.clone(), options, move |font, channels| {

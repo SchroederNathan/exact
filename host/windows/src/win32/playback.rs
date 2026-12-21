@@ -5,7 +5,7 @@ mod audio;
 #[path = "video.rs"]
 mod video;
 
-use crate::{AudioEvent, AudioFiles, AudioTrack};
+use crate::{AudioEvent, AudioTrack, MediaFiles};
 pub(crate) use audio::Status;
 pub(super) use audio::{button, media_key};
 use audio::{Sample, State};
@@ -33,7 +33,7 @@ pub(super) struct Playback {
 impl Playback {
     pub(super) fn start<'scope>(
         scope: &'scope thread::Scope<'scope, '_>,
-        files: AudioFiles,
+        files: MediaFiles,
         timed: bool,
         seekable: bool,
         wake: impl Fn() + Send + Sync + 'static,
@@ -94,11 +94,9 @@ impl Playback {
                     Some(active) => active.update(&shared, track.paused),
                     None if track.paused => Ok(()),
                     None => runtime.clone().and_then(|_| {
-                        let file = files.get(&track.source).ok_or_else(Error::empty)?;
-                        if video != (file.mime == "video/mp4") {
-                            return Err(Error::empty());
-                        }
-                        let active = Player::open(load, file, finish.clone(), |player| {
+                        let source = files
+                            .source(&track.source, video, || shared.lock().unwrap().reader(load))?;
+                        let active = Player::open(load, source, finish.clone(), |player| {
                             if timed {
                                 listen(player, load, &shared, &wake, seekable)?;
                             }
@@ -232,6 +230,35 @@ fn listen(
     Ok(())
 }
 
+impl MediaFiles {
+    fn source(
+        &self,
+        id: &str,
+        video: bool,
+        reader: impl FnOnce() -> std::sync::Weak<()>,
+    ) -> Result<MediaSource> {
+        let (mime, bytes) = match self {
+            Self::Snapshots(files) => {
+                let file = files.get(id).ok_or_else(Error::empty)?;
+                (
+                    file.mime,
+                    unsafe { SHCreateMemStream(Some(&file.bytes)) }.ok_or_else(Error::empty)?,
+                )
+            }
+            Self::Selected(files) => {
+                let file = files.get(id).ok_or_else(Error::empty)?;
+                (file.mime, file.stream(reader()))
+            }
+        };
+        if video != (mime == "video/mp4") {
+            return Err(Error::empty());
+        }
+        let stream: IRandomAccessStream =
+            unsafe { CreateRandomAccessStreamOverStream(&bytes, BSOS_DEFAULT)? };
+        MediaSource::CreateFromStream(&stream, &HSTRING::from(mime))
+    }
+}
+
 struct Player {
     load: u64,
     player: MediaPlayer,
@@ -262,14 +289,10 @@ impl Player {
 
     fn open(
         load: u64,
-        file: &crate::AudioFile,
+        source: MediaSource,
         finish: Arc<dyn Fn(AudioEvent) + Send + Sync>,
         configure: impl FnOnce(&MediaPlayer) -> Result<()>,
     ) -> Result<Self> {
-        let bytes = unsafe { SHCreateMemStream(Some(&file.bytes)) }.ok_or_else(Error::empty)?;
-        let stream: IRandomAccessStream =
-            unsafe { CreateRandomAccessStreamOverStream(&bytes, BSOS_DEFAULT)? };
-        let source = MediaSource::CreateFromStream(&stream, &HSTRING::from(file.mime))?;
         let active = Self {
             load,
             player: MediaPlayer::new()?,

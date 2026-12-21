@@ -345,6 +345,8 @@ func bindLinkDestination(_: SessionView, _: UIView) {}
 typealias ViewportScrollBase = UIScrollView
 struct ReorderClearance: Equatable { let edges: UIEdgeInsets }
 final class SessionView: UIView {
+  var modals = ProbeSheets()
+  var installing = false
   weak var pendingPushOwner: UIViewController?
   func isPushing(_: UIViewController) -> Bool { false }
   var observed: CGRect?

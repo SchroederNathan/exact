@@ -223,11 +223,7 @@ pub(super) fn script(
             ));
         }
     } else {
-        let values = locals
-            .iter()
-            .map(|(i, _)| format!("s{i}"))
-            .collect::<Vec<_>>()
-            .join(",");
+        let values = crate::resource::comma(locals.iter().map(|(i, _)| format!("s{i}")));
         js.push_str(&format!(
             "const read=()=>[{values}],restore=v=>{{[{values}]=v}};"
         ));

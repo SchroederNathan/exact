@@ -28,11 +28,13 @@ mod native;
 pub use native::{
     admit_ios, admit_ios_account, android_presenter_refusals, app_clipboard_writer,
     check_android_commands, clipboard_writer, emit_appkit, emit_appkit_development,
-    emit_module_development, emit_native, emit_native_with_colours, emit_uikit,
-    emit_uikit_development, emit_uikit_with_sites, enable_plan_updates, AndroidPresenterRefusal,
+    emit_apple_with_sites, emit_module_development, emit_native, emit_native_with_colours,
+    emit_uikit, emit_uikit_development, enable_plan_updates, AndroidPresenterRefusal,
     UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
+mod post_stream;
+pub use post_stream::PostStream;
 mod predicates;
 pub mod reader;
 mod style;
@@ -487,7 +489,7 @@ fn emit_for_with_sites(
     literal_colours: bool,
     module_development: bool,
     paint_gaps: &mut Vec<exact_plan::BindingsId>,
-) -> Result<(String, bool), String> {
+) -> Result<(String, bool, u32), String> {
     let target = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
     let host = target.presenter();
     // Admission and product emission must ask the same metric reader.
@@ -811,7 +813,7 @@ fn emit_for_with_sites(
         "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::{decoder},\n    style_column: {style_column},\n    uikit_row_inset: None,\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
     )
     .unwrap();
-    Ok((out, uses_data))
+    Ok((out, uses_data, property_mask))
 }
 
 fn style_choices(p: &Plan) -> u32 {

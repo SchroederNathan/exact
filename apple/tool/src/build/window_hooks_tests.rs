@@ -783,12 +783,36 @@ fn a_clear_navigation_bar_tracks_the_scroll_even_without_inset_reads() {
         r#"padding-top="max(140px, env(safe-area-inset-top))" padding-bottom="max(90px, env(safe-area-inset-bottom))""#,
         "padding=0",
     );
-    let policy = |s: &str| owner_policy(&contract::compile(s).unwrap());
-    let clear = policy(&source);
-    assert!(!clear.inset_padding);
-    assert!(clear.enabled);
-    assert!(!policy(&source.replace("transparent", "auto")).enabled);
-    assert!(!policy(&source.replace("transparent", "none")).enabled);
+    let named = r#" navigationScroll="places""#;
+    for (text, expected) in [
+        (source.clone(), true),
+        (source.replace("transparent", "auto"), false),
+        (source.replace("transparent", "none"), false),
+        (source.replace(named, ""), false),
+        // The scroll and the clear bar must belong to the same route.
+        (
+            source
+                .replace("auto", "transparent")
+                .replacen("transparent", "auto", 1),
+            false,
+        ),
+        (
+            source.replace(
+                r#"navigationBar="transparent""#,
+                r#"navigationBar=(e.name == "home" ? "transparent" : "auto")"#,
+            ),
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&text).unwrap();
+        let fixed = owner_policy(&plan);
+        let loaded = exact_apple_session::inset_readers::inset_readers(&plan);
+        assert!(!fixed.inset_padding && !loaded.padding && !loaded.regions && !fixed.chain);
+        assert_eq!(fixed.enabled, expected, "{text}");
+        assert_eq!(fixed.scroll_credit, expected, "{text}");
+        assert_eq!(loaded.controller, expected, "{text}");
+        assert_eq!(loaded.scroll_credit, expected, "{text}");
+    }
 }
 
 #[test]
@@ -1249,7 +1273,7 @@ fn loaded_insets_follow_style_bindings_without_a_native_chain() {
             (local, regions, padding),
             "{value}"
         );
-        assert_eq!(readers.safe_padding, padding);
+        assert_eq!(readers.scroll_credit, padding);
         assert!(!readers.dynamic_padding);
     }
     let plan = contract::compile(

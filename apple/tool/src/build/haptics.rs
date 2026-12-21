@@ -57,12 +57,9 @@ impl Patterns {
             .as_object()
             .ok_or("apple.haptics must map cues to AHAP paths")?
         {
-            if !exact_plan::HAPTIC_KINDS.contains(&kind.as_str()) {
-                return Err(format!(
-                    "apple.haptics.{kind}: choose a cue from {}",
-                    exact_plan::HAPTIC_KINDS.join(", ")
-                ));
-            }
+            reject_if!(!exact_plan::HAPTIC_KINDS.contains(&kind.as_str()) =>
+                "apple.haptics.{kind}: choose a cue from {}",
+                exact_plan::HAPTIC_KINDS.join(", "));
             let file = path
                 .as_str()
                 .filter(|p| p.ends_with(".ahap"))
@@ -72,12 +69,8 @@ impl Patterns {
             } else {
                 kind
             };
-            if patterns.cues.insert(cue.into(), file.into()).is_some() {
-                return Err(
-                    "apple.haptics: impact and impact-medium name the same cue; bind it once"
-                        .into(),
-                );
-            }
+            reject_if!(patterns.cues.insert(cue.into(), file.into()).is_some() =>
+                "apple.haptics: impact and impact-medium name the same cue; bind it once");
             let bytes = resource(app, file).map_err(|e| format!("apple.haptics.{kind}: {e}"))?;
             let validated = super::ahap::validate(&bytes)
                 .map_err(|e| format!("apple.haptics.{kind} ({file}): {e}"))?;

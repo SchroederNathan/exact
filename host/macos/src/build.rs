@@ -84,7 +84,10 @@ fn compile_mapped_app(
     match result
         .map_err(|errors| BuildError::Admission(contract::format_compile_errors(&errors)))?
     {
-        contract::PortCompiled::Ordinary(plan, map) => Ok((plan, map, None, None)),
+        contract::PortCompiled::Ordinary(mut plan, map) => {
+            crate::admit::select_scroll_views(&mut plan, &map);
+            Ok((plan, map, None, None))
+        }
         contract::PortCompiled::Collection(coll) => {
             let account = crate::admit::collection_product(&coll);
             let plan = coll.plan.into_plan();
@@ -701,27 +704,17 @@ fn build_compiled(
         links_swift.push_str(&swift.replace("import AppKit\n", ""));
         Archive::Built(archive)
     } else {
-        let emit = if reuse_host || share {
-            exact_core_link::emit_appkit_development
-        } else {
-            exact_core_link::emit_appkit
-        };
-        let mut links_source = emit(
-            plan,
-            selected.archive_plan.images,
-            selected.archive_plan.tier2,
-            selected.native_hints,
-            selected.scene_admission,
-        )
-        .map_err(|e| {
-            let raw = e.to_string();
-            match format_refusal_guidance(&raw).1 {
-                Some(hint) => {
-                    format!("exact-core-link did not admit plan whole: {raw}; fix: {hint}")
+        let mut links_source = selected
+            .core_links(plan, reuse_host || share)
+            .map_err(|e| {
+                let raw = e.to_string();
+                match format_refusal_guidance(&raw).1 {
+                    Some(hint) => {
+                        format!("exact-core-link did not admit plan whole: {raw}; fix: {hint}")
+                    }
+                    None => format!("exact-core-link did not admit plan whole: {raw}"),
                 }
-                None => format!("exact-core-link did not admit plan whole: {raw}"),
-            }
-        })?;
+            })?;
         if delivery_json.is_some() {
             exact_core_link::enable_plan_updates(&mut links_source);
         }
@@ -820,11 +813,11 @@ fn build_compiled(
         has_exact_modules: selected.archive_plan.clipboard_writer,
     };
     let mut attach = || {
-        if reuse_host {
-            packages.attach_development(&ctx, &mut swift_sources)
-        } else {
-            packages.attach(&ctx, &mut swift_sources)
-        }
+        packages.attach_swift(
+            &ctx,
+            &mut swift_sources,
+            reuse_host.then_some(help.as_str()),
+        )
     };
     let (archive, package_links) = match archive {
         Archive::Built(path) => (path, attach()?),

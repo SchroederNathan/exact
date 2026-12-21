@@ -57,11 +57,54 @@ component App
 - **Exit:** an `if` arm or `for` row leaves layout at once, inert; siblings use their layout
   transitions. The exit must end. Unsupported in a screen being popped, and on Linux.
 - **Layout:** moves/resizes the surface; children jump, unscaled.
-  `sharedElement=` flies on iOS, macOS, Android and web, not Linux.
-  Android: in-page only; no native dialogs or presentation zooms.
+  Matching `sharedElement` names pass validation on iOS, macOS and Android, but the hosts do not animate the handoff.
 - **Expand/collapse:** keep content mounted in a clipped wrapper; toggle `height` between `"0px"` and `"auto"`. An `if` row appears at full size; siblings slide over it.
 - **JS target:** bound exit/layout values must be binding literals.
 - **Stagger:** use delays. After motion, use gated `after(ms, action)`.
 - **Reduced motion:** gate on `exactViewport()`; drive `prefer prefers-reduced-motion reduce`.
-  Apple and Android shared-element flights land at once.
 - **Check:** `clock settle` ends it; `screenshot .exact/m.png over 600 every 50` films it.
+
+## Resizing a preview on iOS
+
+With Reduce Motion off, run each example as `app.contract`. Tap **Toggle size**,
+wait for the preview to reach full size, then tap again.
+
+In the first example, both branches name the same preview and request an
+800 ms layout transition. The preview jumps to its new size in both
+directions because switching branches replaces the box.
+
+```contract
+style Resize
+  -exact-layout-transition="800ms ease"
+
+component App
+  state large = false
+  action toggle
+    large = !large
+  view
+    column padding=24 gap=16
+      button press=toggle
+        text "Toggle size"
+      if large
+        box class=Resize sharedElement="preview" width=260 height=160 background-color="AccentColor"
+      else
+        box class=Resize sharedElement="preview" width=80 height=60 background-color="AccentColor"
+```
+
+When both sizes belong to one screen, keep the box mounted. This version
+animates the same box in both directions.
+
+```contract
+style Resize
+  -exact-layout-transition="800ms ease"
+
+component App
+  state large = false
+  action toggle
+    large = !large
+  view
+    column padding=24 gap=16
+      button press=toggle
+        text "Toggle size"
+      box class=Resize width=(large ? 260 : 80) height=(large ? 160 : 60) background-color="AccentColor"
+```

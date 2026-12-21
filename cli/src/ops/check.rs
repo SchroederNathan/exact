@@ -419,7 +419,16 @@ pub(super) fn check_source(
         }
         findings.push(diagnostic);
     }
-    if let Some((host, plan, ref map, is_origin)) = admission_plan {
+    if let Some((host, mut plan, ref map, is_origin)) = admission_plan {
+        if !is_origin {
+            match host {
+                "ios" => exact_apple_tool::admit::select_scroll_views(&mut plan, map),
+                "macos" => exact_macos::admit::select_scroll_views(&mut plan, map),
+                "android" => map.select_native_scroll_views(&mut plan, host, |_, _| ()),
+                "linux" => super::linux::select_scroll_views(map, &mut plan),
+                _ => (),
+            }
+        }
         let app_dir = map.compiled_app_root();
         if let Err(why) = check_actor(request, host, &plan, map) {
             findings.push(Diagnostic::new(ids::CHECK_FINDING, why));
@@ -436,33 +445,20 @@ pub(super) fn check_source(
         let mut gaps = None;
         if host != "linux" && (preview || !is_origin) {
             let mut admission_sites = admit::Sites::new();
-            let column = if host == "ios" {
-                exact_core_plan::StyleColumn::Ios
-            } else {
-                exact_core_plan::StyleColumn::Web
-            };
-            let links = if preview {
+            let (links, admission_host) = if preview {
                 let accounts = is_origin && plan.needs_account_classification();
-                exact_core_plan::Links {
+                let links = exact_core_plan::Links {
                     native: Some(&exact_core_plan::native_tables::NativeTables::PREVIEW),
-                    ..exact_core_link::development(&plan, column, accounts)
+                    ..exact_core_link::development(
+                        &plan,
+                        exact_core_plan::StyleColumn::Web,
+                        accounts,
+                    )
                 }
+                .with_clipboard_writer(exact_core_plan::clipboard_writer_required(&plan));
+                (links, AdmissionHost::CURRENT)
             } else {
-                exact_core_link::dynamic_images(column)
-                    .with_wakelock(matches!(host, "ios" | "macos" | "android"))
-                    .with_orientationlock(host == "ios")
-            }
-            .with_clipboard_writer(exact_core_plan::clipboard_writer_required(&plan));
-            let links = if host == "android" {
-                exact_core_link::android_accounts(links, &plan)
-            } else {
-                links
-            };
-            let admission_host = match host {
-                "macos" => AdmissionHost::AppKit,
-                "ios" => AdmissionHost::UIKit,
-                "android" => AdmissionHost::AndroidHybrid,
-                _ => AdmissionHost::CURRENT,
+                contract::target_links(host, &plan)
             };
             let admission = links.admit_on(admission_host, &plan, |id, key| {
                 admission_sites

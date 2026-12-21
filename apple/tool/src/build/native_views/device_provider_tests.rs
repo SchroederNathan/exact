@@ -109,7 +109,7 @@ fn builds_device_providers_for_both_apple_hosts() {
             triple,
             has_exact_modules: false,
         };
-        pkg.attach_swift(&ctx, &mut Vec::new(), false).unwrap();
+        pkg.attach(&ctx, &mut Vec::new()).unwrap();
     });
 }
 

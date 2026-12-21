@@ -2,7 +2,8 @@
 //! records; decoding adds JSON shape validation and declared-field projection.
 use super::{quote, transactional, Checked};
 use crate::active::events::replace_once;
-use crate::control_emission::pick;
+use crate::control_emission::{choose, pick};
+use crate::diagnostic::reject_if;
 use crate::events::Template;
 use crate::expr::request_expr;
 use crate::plan::Plan;
@@ -117,20 +118,17 @@ fn decode_reply(
         strict: bool,
         page: bool,
     ) -> Checked<String> {
-        if depth > 64 {
-            return Err("a shape nests deeper than 64".into());
-        }
+        reject_if(depth > 64, "a shape nests deeper than 64")?;
         let row = plan.type_(ty);
         let child =
             |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict, page);
         let decoded = match form(row.kind) {
             Form::Scalar("string") if !row.fields.is_empty() => {
-                let words = row
-                    .fields
-                    .iter()
-                    .map(|id| quote(plan.str(plan.field(id).name)))
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let words = crate::resource::comma(
+                    row.fields
+                        .iter()
+                        .map(|id| quote(plan.str(plan.field(id).name))),
+                );
                 format!("(v=>{{if(![{words}].includes(v))throw Error('expected an enum member');return v}})({value})")
             }
             Form::Scalar(t) => format!(
@@ -257,11 +255,7 @@ fn spent(
         crate::admission::clock::enabled(plan) && reuse,
         "/*clock.release*/",
     );
-    let scan = if read_only(plan) {
-        ""
-    } else {
-        "scan(true);schedule();"
-    };
+    let scan = choose(read_only(plan), "", "scan(true);schedule();");
     // Only the turn restores the enclosing turn's jobs. The account fence
     // calls release() without a snapshot.
     let jobs = pick(
@@ -360,14 +354,13 @@ fn spent(
         } else {
             ("", "", "'CommitRefused'")
         };
-        let (frame, finish) = if instances.keeps() {
+        let (frame, finish) = pick(
+            instances.keeps(),
             (
                 ",frame=keptTurn",
                 "else if(keptTurn===frame)keptFinish(frame)",
-            )
-        } else {
-            ("", "")
-        };
+            ),
+        );
         let restore = match clears_refresh {
             true => "{putBack(saved);forced.clear()}",
             false if instances.keeps() => "{putBack(saved)}",
@@ -378,11 +371,10 @@ fn spent(
         ));
     } else {
         // This path prepares only the view. Its speculative writes are to the view caches.
-        let (before, accepted, refused) = if plan.facts.binding_graph.get() {
-            ("let p=1;", "p=0;", ";if(p)cacheRefuse()")
-        } else {
-            ("", "", "")
-        };
+        let (before, accepted, refused) = pick(
+            plan.facts.binding_graph.get(),
+            ("let p=1;", "p=0;", ";if(p)cacheRefuse()"),
+        );
         runtime.push_str(&format!(
             "{before}try{{prepared=view();{accepted}commitView()}}catch(e){{console.error(e){refused}}}return verdict='CommitRefused'"
         ));
@@ -572,7 +564,7 @@ pub(crate) fn wire(
                 "JSON.stringify(row.active.request)===JSON.stringify(f.request(args)))",
                 "{row.signature=signature;return index;}"
             );
-            gates.patch(update, &format!("{reuse}{update}"))?;
+            gates.before(update, reuse)?;
         }
         replace_section(&mut runtime, head, GATES_END, &gates)?;
     } else {
@@ -603,7 +595,7 @@ pub(crate) fn wire(
             "if([{}].includes(source)&&Array.isArray(parsed?.errors)&&parsed.errors.length){{const first=parsed.errors[0],code=first?.extensions?.code;return {{failure:['error',source+': '+(typeof first?.message==='string'?first.message:'the GraphQL operation failed'),typeof code==='string'?code:'']}};}}",
             operations.join(",")
         );
-        runtime.patch(decode, &format!("{envelope}{decode}"))?;
+        runtime.before(decode, &envelope)?;
     }
     if development {
         runtime = wire_unhandled_failure_log(plan, runtime)?;
@@ -642,12 +634,8 @@ fn has_pointers(plan: &Plan) -> bool {
 
 pub(crate) fn attach_pointers(plan: &Plan, runtime: &mut String) {
     if has_pointers(plan) {
-        let pointers = plan
-            .fetches
-            .iter()
-            .map(|f| quote(plan.str(f.pointer)))
-            .collect::<Vec<_>>()
-            .join(",");
+        let pointers =
+            crate::resource::comma(plan.fetches.iter().map(|f| quote(plan.str(f.pointer))));
         runtime.insert_str(0, &format!("const sourcePointers=[{pointers}];"));
     }
 }
@@ -708,16 +696,8 @@ fn wire_unhandled_failure_log(plan: &Plan, mut runtime: String) -> Checked<Strin
     if runtime.matches(anchor).count() != 1 {
         return Ok(runtime);
     }
-    let indices = silent
-        .iter()
-        .map(usize::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
-    let id_expr = if keyed(plan) {
-        "row.family??entry.resource"
-    } else {
-        "entry.resource"
-    };
+    let indices = crate::resource::comma(silent.iter());
+    let id_expr = choose(keyed(plan), "row.family??entry.resource", "entry.resource");
     let log = format!(
         "{anchor}if(!success&&[{indices}].includes({id_expr}))console.error('exact: unhandled resource failure ['+answer.failure[0]+'] '+answer.failure[1]);"
     );
@@ -832,9 +812,7 @@ fn encode_object<'a>(
 
 /// Numbers use the runner's JavaScript spelling.
 fn encode(plan: &Plan, ty: TypesId, v: &str, depth: usize) -> Checked<String> {
-    if depth > 64 {
-        return Err("source argument shape nests deeper than 64".into());
-    }
+    reject_if(depth > 64, "source argument shape nests deeper than 64")?;
     let row = plan.type_(ty);
     Ok(match form(row.kind) {
         Form::Scalar("number") => format!("$jsonNumber({v})"),
@@ -894,11 +872,8 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
             hs.push((header, quote("application/json")));
         }
     }
-    let headers = hs
-        .into_iter()
-        .map(|(n, v)| format!("[{},{}]", quote(n), v))
-        .collect::<Vec<_>>()
-        .join(",");
+    let headers =
+        crate::resource::comma(hs.into_iter().map(|(n, v)| format!("[{},{}]", quote(n), v)));
     let body = if !has_body {
         "''".into()
     } else {
@@ -1245,11 +1220,7 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
             return Err("resource source argument count".into());
         }
         let args = arguments(plan, row)?;
-        let request = if plan.resource_pages.is_empty() {
-            "requestFor"
-        } else {
-            "pageRequest"
-        };
+        let request = choose(plan.resource_pages.is_empty(), "requestFor", "pageRequest");
         (
             args,
             format!("request:args=>{request}({source},args)"),
@@ -1261,11 +1232,7 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
     Ok(format!(
         "{{each:{},entries:()=>{entries},members:[],initial:()=>{initial},value:{},pending:false,failed:false,failure:null,gate:{gate},args:p0=>[{args}],{carrier},decode:v=>{},source:{}{origin}}}",
         !row.each.is_empty(),
-        if row.each.is_empty() {
-            initial.as_str()
-        } else {
-            "[]"
-        },
+        choose(row.each.is_empty(), initial.as_str(), "[]"),
         decode(
             plan,
             member.ty,

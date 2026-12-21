@@ -197,7 +197,7 @@ fn engine(
                         Event::Save => saves.write(&mut form, false),
                         #[cfg(feature = "documents")]
                         Event::SaveAs(path) => {
-                            saves.recover(&mut form, &path);
+                            saves.save_as(&mut form, &path);
                             break;
                         }
                         Event::Close => {
@@ -290,6 +290,10 @@ struct Window {
     #[cfg(feature = "documents")]
     document: bool,
     #[cfg(feature = "documents")]
+    picker: save::Picker,
+    #[cfg(feature = "documents")]
+    format_target: Cell<Option<exact_windows_editor::tsf::EditTarget>>,
+    #[cfg(feature = "documents")]
     find: std::cell::OnceCell<Box<find::Find>>,
     settings: Option<TextSettings>,
     shown: Cell<Option<Viewport>>,
@@ -343,6 +347,8 @@ impl FieldHost for Window {
     }
 
     unsafe fn focused(&self, hwnd: HWND) -> Result<()> {
+        #[cfg(feature = "documents")]
+        self.format_target.set(None);
         self.last.set(hwnd);
         self.reveal()
     }
@@ -383,7 +389,7 @@ impl FieldHost for Window {
 
     #[cfg(feature = "documents")]
     unsafe fn save(&self, control: &Control, repeat: bool) -> Result<bool> {
-        if self.document && !repeat && control.prepare_command(self)? {
+        if self.document && !repeat && !self.picker.active() && control.prepare_command(self)? {
             self.post(Event::Save)?;
         }
         Ok(self.document)
@@ -392,9 +398,14 @@ impl FieldHost for Window {
     #[cfg(feature = "documents")]
     unsafe fn find(&self, control: &Control, open: bool, back: bool, repeat: bool) -> Result<bool> {
         if !repeat && control.prepare_command(self)? {
+            let action = if open {
+                find::Action::Find
+            } else {
+                find::Action::Repeat(back)
+            };
             self.find
                 .get_or_init(Default::default)
-                .start(self, control, open, back)?;
+                .start(self, control, action)?;
         }
         Ok(true)
     }
@@ -413,6 +424,10 @@ impl Window {
             routed,
             #[cfg(feature = "documents")]
             document,
+            #[cfg(feature = "documents")]
+            picker: Default::default(),
+            #[cfg(feature = "documents")]
+            format_target: Cell::default(),
             #[cfg(feature = "documents")]
             find: Default::default(),
             settings: TextSettings::watch(hwnd).ok(),
@@ -813,6 +828,10 @@ impl Window {
                 self.request_close();
             }
             #[cfg(feature = "documents")]
+            WM_INITMENUPOPUP if self.document && l.0 == 1 => {
+                self.prepare_format(HMENU(w.0 as _))?;
+            }
+            #[cfg(feature = "documents")]
             WM_COMMAND if self.document && l.0 == 0 && w.0 <= u16::MAX as usize => {
                 self.document_command(VIRTUAL_KEY(w.0 as u16))?;
             }
@@ -979,10 +998,10 @@ pub(super) unsafe extern "system" fn root(
     dispatch(HWND(hwnd), msg, WPARAM(w), LPARAM(l)).0
 }
 
-unsafe fn mount(window: &Window) -> Result<()> {
+unsafe fn mount(window: &Window, _plan: &FormPlan) -> Result<()> {
     #[cfg(feature = "documents")]
     if window.document {
-        save::menu(window.hwnd)?;
+        save::menu(window.hwnd, _plan.uses_markdown())?;
     }
     let instance = GetModuleHandleW(None)?;
     let class = WNDCLASSW {
@@ -1093,7 +1112,7 @@ pub(super) unsafe fn run(
         #[cfg(feature = "documents")]
         file.is_some(),
     ));
-    mount(&window).map_err(|e| e.to_string())?;
+    mount(&window, &plan).map_err(|e| e.to_string())?;
     let view = Viewport::read(hwnd).map_err(|e| e.to_string())?;
     let worker = thread::Builder::new()
         .stack_size(8 << 20)

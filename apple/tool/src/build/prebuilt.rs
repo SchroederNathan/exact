@@ -597,14 +597,11 @@ pub(super) fn stamp_with<'a>(
     };
     let app = source.parent().ok_or("app source needs a directory")?;
     if previous.is_none() {
-        resident::Resident::check(session, app)?;
+        resident::Resident::validate(session, app)?;
     }
     let manifest = contract::Manifest::read(app)?;
-    if previous.is_some_and(|publication| publication.manifest().declared) && !manifest.declared {
-        return Err(
-            "captured app.json is missing; restore it or close and reopen the iOS host".into(),
-        );
-    }
+    reject_if!(previous.is_some_and(|old| old.manifest().declared) && !manifest.declared =>
+        "captured app.json is missing; restore it or close and reopen the iOS host");
     let plan_started = Instant::now();
     let editing = compile_session.is_some();
     let failure = |mut errors: Vec<contract::CompileError>| {
@@ -620,8 +617,9 @@ pub(super) fn stamp_with<'a>(
     let (plan, map) =
         origin::compile_in(compile_session, source, origin::Target::Resident, failure)?;
     if previous.is_some() {
-        resident::Resident::check(session, app)?;
+        resident::Resident::validate(session, app)?;
     }
+    resident::check_swift(app, &manifest, &plan)?;
     let haptics = haptics::Patterns::for_plan(app, &manifest.json, &plan)?;
     let (surfaces, vector_data) = resident::admit(&plan, &map, app, data_app, None)?;
     let output = output()?;

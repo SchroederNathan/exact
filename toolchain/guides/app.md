@@ -60,6 +60,9 @@ Omit credentials, query strings and fragments from the URL.
   `app.json`. See [Linux signed updates](../../docs/site/pages/platforms/linux.md#signed-updates).
 - The Android hybrid builder (`exact build android` and
   `toolchain/mobile_worker.py`) does not bundle `delivery.json` yet.
+  If the file is present, `exact build android` warns that the app cannot
+  receive signed updates. The warning also appears with `--plan`. Add
+  `--strict` to stop before packaging.
 
 ### Create a trust root
 
@@ -149,6 +152,44 @@ Use a fresh directory under an existing parent. Check the release identities
 and the file receipts. The local result contains `stage/candidate.json` and
 verified blobs. Neither command changes a live origin, verifies that a device
 runs the named predecessor or tests recovery on hardware.
+
+### Check expressions for an iOS build
+
+Keep the unsigned `.app`, its sibling `linked-expressions.json` and a
+trusted copy of the release build receipt. Signing changes the executable
+digest. For a Mac worker build, extract the unsigned app from its archive
+or IPA and put the worker's top-level record beside the app.
+
+Set `record_sha256` to the 64 hex digits in the build receipt's artifact
+revision for `linked-expressions.json` (omit the `sha256:` prefix). For
+a worker build, use `files["linked-expressions.json"].sha256` from the
+verified `input.json`. Calculating the digest from the record you are
+checking would let edits to the body list pass undetected.
+
+Use the bundled bootstrap, which can differ from the source file.
+
+```sh
+exact push --check --ios-build "$record_sha256:App.app/App" \
+  --bootstrap App.app/delivery.json --recovery prior/update.json \
+  --candidate next/manifest.json --json
+```
+
+Require `result.ios_expressions.status` to be `checked` for each compatible
+installed build before signing. Each invocation checks one build. The signer
+runs independently. Pass the same option and bootstrap to `--stage`. For
+a local set, supply the option to both `--check` and `--publish`. Coverage
+must pass before any route stages. Changing or dropping the record invalidates
+approval. An unchanged publication retry acknowledges the earlier check.
+
+A missing or mismatched record stops the command with `not checked`.
+Dynamic world products and separate Canvas archives have no fixed record.
+Omitting the option skips the check and leaves the receipt unchanged.
+
+The check counts missing expression uses in `hello.plan`. If it reports
+`evaluator.body-unlinked`, ship a new binary or revert the edit. Coverage
+cannot establish update safety. It excludes styles and CSS keyframes,
+native providers, imported modules, `app.ibc` execution, origin collection
+writes, other builds and Android. Full `plan_decoding` stays `pending`.
 
 ## Show the release in the app
 

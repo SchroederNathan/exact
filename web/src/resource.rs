@@ -2,8 +2,10 @@
 use crate::events::Template;
 pub(crate) use crate::expr::expr;
 use crate::expr::{lower, Scope};
+use crate::grouped;
 use crate::mode;
 use crate::projection::props;
+use crate::tx_opt::is_unconditional_static_keep as keep_static;
 use crate::{active, census::Census, plan::Plan, projection::Page, routes::plain_link};
 use exact_kernel_style::{NodeType, PropId, StyleId};
 use exact_plan::{ArmsId, BindingKind, Code, NodesId, RegionKind};
@@ -12,6 +14,19 @@ type Checked<T> = Result<T, String>;
 pub(crate) mod range_rows;
 #[path = "view-arms.rs"]
 mod view_arms;
+/// Write a JavaScript argument or field list without staging the rendered items.
+pub(crate) fn comma(items: impl IntoIterator<Item = impl std::fmt::Display>) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for (index, item) in items.into_iter().enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        write!(out, "{item}").unwrap();
+    }
+    out
+}
+
 pub(crate) fn quote(s: &str) -> String {
     crate::sanitize::escape_inline_script(&serde_json::to_string(s).unwrap())
 }
@@ -68,6 +83,7 @@ fn independent_turns(plan: &Plan) -> bool {
                 .iter()
                 .any(|&id| crate::list_maximum::contains(plan, plan.slots[id as usize].ty))
         || active::changing_regions(plan)
+        || grouped::changing(plan)
 }
 pub(crate) fn ordinary_live(plan: &Plan) -> bool {
     independent_live(plan) || extended_events(plan)
@@ -200,14 +216,13 @@ fn nested(
     let outlet = outlet_code.map_or(Ok(String::new()), |code| expr(plan, code))?;
     let document_root = crate::mode::dom_parent(plan, parent, arm).is_none();
     for (id, node) in plan.nodes_at(parent, arm) {
-        if crate::tx_opt::is_unconditional_static_keep(
-            plan,
-            id,
-            census.development,
-            census.region_template,
-        ) {
+        let part = grouped::part(plan, id);
+        if keep_static(plan, id, census.development, census.region_template)
+            && !grouped::needs_rows(plan, id)
+        {
             plan.facts.live_rows.borrow_mut().kept = true;
-            rows.push((node.order, format!("{{key:'n{id}',keep:1}}")));
+            let prefix = if part.wrapper.is_some() { 'g' } else { 'n' };
+            rows.push((node.order, format!("{{key:'{prefix}{id}',keep:1}}")));
             continue;
         }
         let shape = plan
@@ -271,6 +286,7 @@ fn nested(
         let implicit_button = editable_button || shape.is_some() && tag == "button";
         let (mut attrs, mut text, mut press, mut inert) =
             (vec![], None, "null".to_string(), String::new());
+        part.live(plan, id, &mut attrs);
         crate::projection::nodes::input_attributes(plan, node_id, tag, |name, value| {
             attrs.push(format!("'{name}':'{value}'"));
         });
@@ -458,6 +474,7 @@ fn nested(
                                 || crate::routes::has_navigate_handler(plan))
                             || prop == PropId::Value && tag == "select" && !controlled()
                             || prop == PropId::SemanticTag
+                            || prop == PropId::AccessibilityRole && part.role.is_some()
                             || matches!(
                                 prop,
                                 PropId::NativeViewModuleName | PropId::NativeViewProps
@@ -706,10 +723,7 @@ fn nested(
             let (mut body, captures_row) =
                 if let Some((_def_id, action_idx)) = plan.component_action_prop(h.action) {
                     let count = plan.action(h.action).params.len;
-                    let pass = (0..count)
-                        .map(|i| format!("p{i}"))
-                        .collect::<Vec<_>>()
-                        .join(",");
+                    let pass = comma((0..count).map(|i| format!("p{i}")));
                     (format!("$f[{action_idx}]({pass});"), false)
                 } else {
                     crate::commands::handler_body(plan, census, &action_scope, &h, node_site, &site)
@@ -858,6 +872,7 @@ fn nested(
         let content = if let Some(row) = row_markup {
             row
         } else if let Some(markup) = crate::static_pages::live_node_markup(plan, id, census)? {
+            census.layout_defaults.markdown.include(&markup);
             format!("children:{}", markup.rows(id))
         } else if let Some(t) = text {
             crate::live_replies::content(plan, id, t)
@@ -1028,6 +1043,7 @@ fn nested(
         } else {
             row
         };
+        let row = part.wrap(plan, id, row);
         if let Some((shapes, site)) = shape {
             if let Some(row) = shapes.row(site, row) {
                 rows.push((node.order, row));
@@ -1068,7 +1084,7 @@ fn nested(
                     .arms
                     .iter()
                     .nth(index)
-                    .is_none_or(|arm| plan.children(None, Some(arm)) == (&[][..], &[][..]))
+                    .is_none_or(|arm| plan.empty_arm(arm))
             })
         {
             continue;
@@ -1090,7 +1106,7 @@ fn nested(
                     let Some(arm) = region.arms.iter().nth(branch) else {
                         continue;
                     };
-                    if plan.children(None, Some(arm)) == (&[][..], &[][..]) {
+                    if plan.empty_arm(arm) {
                         continue;
                     }
                     (branch == 0).to_string()
@@ -1145,7 +1161,7 @@ fn nested(
                     let empty = (!census.literal_regions).then(|| "[]".to_owned());
                     return Ok((empty, scope.clone()));
                 }
-                if census.literal_regions && plan.children(None, Some(a)) == (&[][..], &[][..]) {
+                if census.literal_regions && plan.empty_arm(a) {
                     return Ok((None, scope.clone()));
                 }
                 let inner = match region.kind {

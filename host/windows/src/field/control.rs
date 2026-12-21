@@ -315,6 +315,34 @@ impl Control {
         Ok(())
     }
 
+    #[cfg(feature = "range-text")]
+    pub(crate) unsafe fn replace_range(
+        &self,
+        window: &dyn FieldHost,
+        revision: u64,
+        edit: &display::TextReplacement,
+    ) -> Result<bool> {
+        use display::ReplacementSelection;
+        use exact_windows_editor::tsf::AfterReplacement;
+        self.resume(window, true)?;
+        let mode = match edit.selection {
+            ReplacementSelection::Start => AfterReplacement::Start,
+            ReplacementSelection::End => AfterReplacement::End,
+            ReplacementSelection::Select => AfterReplacement::Select,
+            ReplacementSelection::Preserve => AfterReplacement::Preserve,
+        };
+        if self.private.is_some()
+            || !self
+                .store()
+                .replace_range(revision, edit.range, &edit.text, mode)?
+        {
+            return Ok(false);
+        }
+        self.flush(window)?;
+        self.paint()?;
+        Ok(true)
+    }
+
     fn flush(&self, window: &dyn FieldHost) -> Result<()> {
         let store = self.store();
         let edits = store.take_edits();

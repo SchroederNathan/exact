@@ -1,5 +1,5 @@
 //! The request started by the document is handed to the first accepted turn.
-use crate::control_emission::pick;
+use crate::control_emission::{choose, optional, pick};
 use crate::events::Template;
 use crate::{mutation, plan::Plan, regions, resource::quote, resource::sources};
 use exact_core_engine::DevStyleSnapshot;
@@ -186,12 +186,11 @@ pub(crate) fn document(
         // it would without it.
         let selected = plan.resources[index].placeholder.is_none();
         let mut kinds = kinds();
-        let args = row
-            .args
-            .iter()
-            .map(|(_, arg)| js_for_kind(arg, kinds.next().unwrap_or(TypeKind::String)))
-            .collect::<Vec<_>>()
-            .join(",");
+        let args = crate::resource::comma(
+            row.args
+                .iter()
+                .map(|(_, arg)| js_for_kind(arg, kinds.next().unwrap_or(TypeKind::String))),
+        );
         let call = if selected {
             format!("start({index},{source},[{args}])")
         } else if plan.facts.development {
@@ -223,18 +222,16 @@ pub(crate) fn document(
         compares,
         eager,
     )?;
-    let (dev_cold, caught) = if plan.facts.development {
-        ("||globalThis.exactSessionCold", "work.caught++")
-    } else {
-        ("", "")
-    };
+    let (dev_cold, caught) = pick(
+        plan.facts.development,
+        ("||globalThis.exactSessionCold", "work.caught++"),
+    );
     // The launch script encodes arguments and shares its encoder, where the route table's URL
     // reading has none.
-    let encoder = if super::prelude_encodes(plan) {
-        ""
-    } else {
-        super::ROUTE_ENCODER.trim_end()
-    };
+    let encoder = pick(
+        !super::prelude_encodes(plan),
+        super::ROUTE_ENCODER.trim_end(),
+    );
     let definitions = super::url_prelude(plan) + encoder;
     let options = request_options(",referrer");
     let send = if eager {
@@ -248,13 +245,11 @@ pub(crate) fn document(
         format!("function fetchRequest(request,controller,forced,referrer){{{options}{send}}}");
     let formatters = formatters.join(",");
     let name = quote(name);
-    let top = if reads_route {
+    let top = optional(reads_route, || {
         format!(
             "const top=[,{name},entry.url,,paramNames.map(n=>entry.params[n])],routeTop=()=>top;"
         )
-    } else {
-        String::new()
-    };
+    });
     let helpers = if needs_request_helpers {
         format!("{}{}", helpers, sources::REQUEST_HELPERS)
     } else {
@@ -385,11 +380,7 @@ fn js(t: &Term) -> String {
         Term::If(c, a, b) => format!("({}?{}:{})", js(c), js(a), js(b)),
         Term::Record(fields) => format!(
             "[{}]",
-            fields
-                .iter()
-                .map(|(_, v)| js(v))
-                .collect::<Vec<_>>()
-                .join(",")
+            crate::resource::comma(fields.iter().map(|(_, v)| js(v)))
         ),
         Term::OptSome(inner) => js(inner),
     }
@@ -653,16 +644,8 @@ pub(crate) fn startup_activation(
 
 fn startup_carrier(sender: &str, launch: bool, transport: Transport) -> String {
     // A replacement keeps the entry's key: `take` adopts only at the URL the launch read.
-    let take = if transport.keyed {
-        LAUNCH_TAKE_KEYED
-    } else {
-        LAUNCH_TAKE
-    };
-    let claim = if launch {
-        format!("launch?.attach();{take}")
-    } else {
-        String::new()
-    };
+    let take = choose(transport.keyed, LAUNCH_TAKE_KEYED, LAUNCH_TAKE);
+    let claim = optional(launch, || format!("launch?.attach();{take}"));
     let held = if launch { ",held" } else { "" };
     let mutation = pick(transport.mutations, "||entry.mutation!==undefined");
     let accepts = if transport.development {

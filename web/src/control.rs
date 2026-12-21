@@ -18,7 +18,7 @@ mod ordinary;
 #[path = "control/text.rs"]
 mod text;
 
-use crate::control_emission::{owned, parts, pick, RowHooks};
+use crate::control_emission::{choose, optional, owned, parts, pick, RowHooks};
 use crate::plan::Plan;
 use crate::projection::{
     nodes::{bound_value, managed_text, needs_control, reads_control, textarea},
@@ -184,11 +184,7 @@ impl ColdControls {
                 .replace("/*control.declined*/", pick(self.routed, "if(refused)for(const n of readers.keys())n._declined=[n.value,n.model];"))
                 .replace("/*control.choice*/", pick(self.choice_reader, "if(e===0){jobs.set(entry,()=>{if(!refused)replayChoice(n,entry[2]);});continue;}"))
         } else {
-            let item = if self.choice_reader {
-                "[n,e,p]"
-            } else {
-                "[n,e]"
-            };
+            let item = choose(self.choice_reader, "[n,e,p]", "[n,e]");
             let choice = pick(self.choice_reader, "if(e===0){replayChoice(n,p);continue;}");
             format!("function drain(refused){{const log=r._log||[];{clear}if(!refused)for(const {item} of log){{{choice}if(e instanceof Event&&e.isTrusted){{const action=acts.get(n);action?.call(n,e);}}}}acts=null;}}")
         };
@@ -245,42 +241,37 @@ pub(crate) fn cold_doors(
                     "if(last)edit(last);",
                 )
             };
-            script.extend(
-                include_str!("control/early-values.js")
+            script.push_script(
+                &include_str!("control/early-values.js")
                     .replace("/*control.fields*/", &fields)
                     .replace("/*control.order*/", order)
                     .replace("/*control.visit*/", visit)
-                    .replace("/*control.last*/", last)
-                    .lines()
-                    .map(str::trim),
+                    .replace("/*control.last*/", last),
             );
         }
         let choices = cold.actions() && cold.choice_reader;
         if choices {
-            let mut targets = Vec::new();
-            if cold.checked_reader || !cold.routed {
-                targets.push("input[type=checkbox]");
-            }
-            if cold.select_reader || !cold.routed && cold.range_reader {
-                targets.push("select");
-            }
-            if cold.range_reader {
-                targets.push("input[type=range]");
-            }
-            if cold.calendar_reader {
-                targets.extend([
-                    "input[type=date]",
-                    "input[type=time]",
-                    "input[type=datetime-local]",
-                ]);
-            }
+            let targets = crate::resource::comma(
+                [
+                    (cold.checked_reader || !cold.routed, "input[type=checkbox]"),
+                    (
+                        cold.select_reader || !cold.routed && cold.range_reader,
+                        "select",
+                    ),
+                    (cold.range_reader, "input[type=range]"),
+                    (
+                        cold.calendar_reader,
+                        "input[type=date],input[type=time],input[type=datetime-local]",
+                    ),
+                ]
+                .into_iter()
+                .filter_map(|(read, target)| read.then_some(target)),
+            );
             let values = cold.choice_values();
-            script.extend(
-                include_str!("control/early-choices.js")
+            script.push_script(
+                &include_str!("control/early-choices.js")
                     .replace("/*control.choice-values*/", &values)
-                    .replace("/*control.targets*/", &targets.join(","))
-                    .lines()
-                    .map(str::trim),
+                    .replace("/*control.targets*/", &targets),
             );
             script.push_if(!cold.reader, "r.oninput=choiceInput;");
         }
@@ -293,74 +284,47 @@ pub(crate) fn cold_doors(
             } else {
                 edit
             };
-            script.extend(
-                include_str!("control/early-composition.js")
-                    .replace("/*control.edit*/", edit)
-                    .lines()
-                    .map(str::trim),
+            script.push_script(
+                &include_str!("control/early-composition.js").replace("/*control.edit*/", edit),
             );
         }
         if cold.routed && (cold.ordered() || choices) {
-            let text = pick(cold.ordered(), "sample();");
             let discrete = pick(choices, "sampleChoices();");
-            script.push_str(&format!("r._sample=()=>{{{text}{discrete}}};const watch=r._watch=new AbortController();for(const type of ['beforeinput','pointerdown','keydown','compositionstart'])r.addEventListener(type,r._sample,{{capture:true,signal:watch.signal}});"));
+            script.push_str(&format!("r._sample=()=>{{{sample}{discrete}}};const watch=r._watch=new AbortController();for(const type of ['beforeinput','pointerdown','keydown','compositionstart'])r.addEventListener(type,r._sample,{{capture:true,signal:watch.signal}});"));
             script.push_str("const input=r.oninput;r.oninput=null;addEventListener('input',e=>{if(e.target instanceof Node&&r.contains(e.target))input(e);},{capture:true,signal:watch.signal});");
         }
         if cold.actions() && !unread.is_empty() {
-            let sites = unread
-                .iter()
-                .map(|id| format!("'n{id}'"))
-                .collect::<Vec<_>>()
-                .join(",");
+            let sites = crate::resource::comma(unread.iter().map(|id| format!("'n{id}'")));
             script.push_str(&format!("const unread=new Set([{sites}]);"));
-            script.extend(
-                include_str!("control/early-unread.js")
-                    .lines()
-                    .map(str::trim),
-            );
+            script.push_script(include_str!("control/early-unread.js"));
         }
         let event = if cold.gesture_values {
-            script.extend(
-                include_str!("control/early-gesture.js")
-                    .lines()
-                    .map(str::trim),
-            );
+            script.push_script(include_str!("control/early-gesture.js"));
             "freeze(e)"
         } else {
             "e"
         };
         if cold.press {
-            let target = if cold.control_press {
-                "e.target.closest('button:enabled,[data-control-press]:enabled')"
-            } else {
-                "e.target.closest('button:enabled')"
-            };
-            let button = if choices {
-                format!("mark({target})")
-            } else {
-                target.into()
-            };
-            script.extend(
-                include_str!("control/early-press.js")
+            let extra = pick(cold.control_press, ",[data-control-press]:enabled");
+            let (open, close) = pick(choices, ("mark(", ")"));
+            let button = format!("{open}e.target.closest('button:enabled{extra}'){close}");
+            script.push_script(
+                &include_str!("control/early-press.js")
                     .replace("/*control.button*/", &button)
                     .replace("/*control.event*/", event)
-                    .replace("/*control.sample*/", pick(cold.ordered(), "sample(),"))
-                    .lines()
-                    .map(str::trim),
+                    .replace("/*control.sample*/", pick(cold.ordered(), "sample(),")),
             );
         }
         if cold.submit {
-            script.extend(
-                include_str!("control/early-submit.js")
+            script.push_script(
+                &include_str!("control/early-submit.js")
                     .replace("/*control.event*/", event)
                     .replace("/*control.target*/", if choices { "mark(n)" } else { "n" })
-                    .replace("/*control.sample*/", sample)
-                    .lines()
-                    .map(str::trim),
+                    .replace("/*control.sample*/", sample),
             );
         }
         if retain_focus {
-            script.extend(focus.lines().map(str::trim));
+            script.push_script(focus);
         }
         // Native history restoration counts this position, even if scripts were blocked.
         script.push_str("s.replaceWith('');}</script>");
@@ -536,18 +500,10 @@ impl Hooks {
         hooks.ordinary = admission::outside(plan);
         if hooks.routed {
             let shape = admission::for_plan(plan);
-            hooks.gesture_targets = shape
-                .fields
-                .keys()
-                .map(|site| format!("[data-k=n{site}]"))
-                .collect::<Vec<_>>()
-                .join(",");
-            hooks.gesture_keys = shape
-                .fields
-                .keys()
-                .map(|site| format!("'n{site}'"))
-                .collect::<Vec<_>>()
-                .join(",");
+            hooks.gesture_targets =
+                crate::resource::comma(shape.fields.keys().map(|site| format!("[data-k=n{site}]")));
+            hooks.gesture_keys =
+                crate::resource::comma(shape.fields.keys().map(|site| format!("'n{site}'")));
             hooks.freeze_gestures = !shape.frozen.is_empty();
         }
         let mut managed = 0;
@@ -651,11 +607,11 @@ impl Hooks {
                 "if(!globalThis.exactSessionCold)"
             });
         }
-        js.push_str(if platform {
-            "platformFirst();r._viewportReveal?.();"
-        } else {
-            "turn(()=>{});"
-        });
+        js.push_str(choose(
+            platform,
+            "platformFirst();r._viewportReveal?.();",
+            "turn(()=>{});",
+        ));
         self.finish_adoption(js, presses, "verdict!=='Accepted'");
         if (self.activates_early() || presses) && development {
             js.push_str("}else{");
@@ -809,12 +765,10 @@ impl Hooks {
             String::new()
         };
         let text_field = pick(mixed, "n._control===2&&");
-        let supersede = if text_offer && !input_writes {
+        let supersede = optional(text_offer && !input_writes, || {
             let held = pick(!self.ordinary || hold, "&&!n._hold");
             format!("if({text_field}n._offer&&n._reading===undefined&&!n.composing{held})controlRetire(n);")
-        } else {
-            String::new()
-        };
+        });
         let shape_arg = pick(mixed, ",shape");
         let same_shape = pick(mixed, "&&!shape");
         let replay = pick(!self.ordinary && self.presses, "if(n._replay)return;");
@@ -836,22 +790,18 @@ impl Hooks {
         );
         let offer = pick(self.change, "function controlOffer(n,p){n._offer=p;if(p)controlOffers.add(n);else controlOffers.delete(n);}function controlRetire(n){if(n._offer){n._ended=n._edit;controlOffer(n,null);}}");
         let retire = pick(self.change, "controlRetire(n);");
-        let end = if !text_only {
+        let end = optional(!text_only, || {
             format!("function controlEnd(n){{{retire}controlRepair(n);}}")
-        } else {
-            String::new()
-        };
+        });
         let send = hold && !self.ordinary;
-        let lone = if prior_offer {
+        let lone = optional(prior_offer, || {
             let run = if send {
                 "controlSend(n,'change',p)"
             } else {
                 "controlRun(n,{type:'change',stopPropagation(){}},n._change,p)"
             };
             format!("if(input&&{text_field}!n._input&&n._change&&document.activeElement!==n){{controlOffer(n,null);const edit=n._edit,out={run};n._ended=edit;queueMicrotask(()=>{{if(n._ended===edit)n._ended=undefined;}});return out;}}")
-        } else {
-            String::new()
-        };
+        });
         let hold_in_run = if hold && self.ordinary {
             format!("if(n._hold&&!e._early){{if(e.isComposing){{n.composing=true;n._hold=false;}}else{{n._hold=false;{}}}}}", pick(self.change, "if(e.type==='change')n._owed=false;"))
         } else if hold {
@@ -909,36 +859,26 @@ impl Hooks {
             prior_offer,
             "if(n._change&&!n._input&&value===n._before&&!n._retired&&r.contains(n))controlOffer(n,n._prior);n._prior=null;",
         );
-        let commit = if self.text {
+        let commit = optional(self.text, || {
             format!("const value=n.value;if(n._input&&n._heard!==value{change_payload})controlRun(n,e,n._input,{{value}});{restore_prior}")
-        } else {
-            String::new()
-        };
+        });
         let retire = pick(text_offer, "if(value!==n.model)controlRetire(n);");
         // With no offer to retire and no unread field to test, both arms repair.
         let plain_debt = self.ordinary && has_debt && self.text && !text_offer && !self.editable;
         let debt = if plain_debt {
             "n._owed=false;".to_owned()
         } else if has_debt {
-            if self.text {
-                format!("if(n._owed){{n._owed=false;{retire}controlRepair(n);}}else{{")
-            } else {
-                format!("if(n._owed){{n._owed=false;{retire}controlRepair(n);}}")
-            }
+            let otherwise = pick(self.text, "else{");
+            format!("if(n._owed){{n._owed=false;{retire}controlRepair(n);}}{otherwise}")
         } else {
             String::new()
         };
         let read = pick(self.editable, "if(n._input||n._change)");
         let awaited = pick(prior_offer, "if(!n._offer||n._input)");
-        let settle = if self.text {
-            if has_debt && !plain_debt {
-                format!("{read}{awaited}controlRepair(n);}}")
-            } else {
-                format!("{read}{awaited}controlRepair(n);")
-            }
-        } else {
-            String::new()
-        };
+        let settle = optional(self.text, || {
+            let end = pick(has_debt && !plain_debt, "}");
+            format!("{read}{awaited}controlRepair(n);{end}")
+        });
         let end_mark = pick(self.text, "n._ending=n.value;");
         let hold_clear = pick(hold, "n._hold=false;");
         let release_retire = pick(
@@ -948,19 +888,11 @@ impl Hooks {
         let share_settle = hold && text_offer && !input_writes && !mixed && !self.editable;
         // Only a field that can leave the page is asked whether it has.
         let live_helper = share_settle && self.removable;
-        let gone = if live_helper {
-            "!controlLive(n)"
-        } else {
-            "n._retired||!r.contains(n)"
-        };
-        let (start_live, end_live) = if self.removable {
-            (
-                format!("if({gone})return;"),
-                format!("if({gone}){{n.composing=false;{clear_prior}return;}}"),
-            )
-        } else {
-            (String::new(), String::new())
-        };
+        let gone = choose(live_helper, "!controlLive(n)", "n._retired||!r.contains(n)");
+        let start_live = optional(self.removable, || format!("if({gone})return;"));
+        let end_live = optional(self.removable, || {
+            format!("if({gone}){{n.composing=false;{clear_prior}return;}}")
+        });
         let settle = if share_settle {
             "controlSettle(n,value);".into()
         } else {
@@ -1049,11 +981,11 @@ impl Hooks {
     }
 
     fn stage(&self) -> &'static str {
-        if self.presses {
-            "staged.set(n,run)"
-        } else {
-            "(controlEarly??=[]).push([n,run])"
-        }
+        choose(
+            self.presses,
+            "staged.set(n,run)",
+            "(controlEarly??=[]).push([n,run])",
+        )
     }
 
     fn local_queue(&self) -> (&'static str, &'static str) {
@@ -1130,7 +1062,7 @@ impl Hooks {
         } else {
             format!("if(n._input||n._change){{{read}continue;}}")
         };
-        let deliver = if restore {
+        let deliver = optional(restore, || {
             let send = replay && !self.input_text();
             let input = if send {
                 pick(self.input, "if(n._input)controlSend(n,'input',p);")
@@ -1146,9 +1078,7 @@ impl Hooks {
             ) };
             let observed = pick(gestures && self.text && self.input, "if(n._control===2)n._observed=e?.type==='input'&&e.target===n?e:p.value;");
             format!("{last}for(const [n,p] of pending){{{observed}{input}{change}}}")
-        } else {
-            String::new()
-        };
+        });
         let targets = if self.textarea { "input,select,textarea" } else { "input,select" };
         let open = if early && self.ordinary {
             "let controlRestored;function controlSnapshot(e){".into()
@@ -1197,11 +1127,7 @@ impl Hooks {
         ])).transpose()?.unwrap_or_default();
         let freeze_work = pick(self.development, "$work.controlFreezeVisits=($work.controlFreezeVisits||0)+1;");
         let shared = pick(self.routed, "r._controlOffers??=");
-        let kept = if self.change {
-            format!("const controlOffers={shared}new Set();addEventListener('pagehide',e=>{{if(!hidden&&e.persisted)for(const n of controlOffers){{{freeze_work}controlEnd(n);}}}});")
-        } else {
-            String::new()
-        };
+        let kept = optional(self.change, || format!("const controlOffers={shared}new Set();addEventListener('pagehide',e=>{{if(!hidden&&e.persisted)for(const n of controlOffers){{{freeze_work}controlEnd(n);}}}});"));
         if !gestures {
             return Ok(owned(&format!("{unread}{restored}{kept}")).into_owned());
         }
@@ -1225,9 +1151,7 @@ impl Hooks {
         let observations = observations.lines().map(str::trim).collect::<String>();
         // The fields a gesture can read are found once and kept as their rows are recorded:
         // an event reads that list and queries nothing.
-        let fields = if !self.gesture_targets.is_empty() {
-            format!("r._fields=new Set([{}]);r._fieldNodes=new Set(r.querySelectorAll('{}'));function controlFields(){{for(const n of r._fieldNodes)if(!r.contains(n))r._fieldNodes.delete(n);return r._fieldNodes;}}", self.gesture_keys, self.gesture_targets)
-        } else { String::new() };
+        let fields = optional(!self.gesture_targets.is_empty(), || format!("r._fields=new Set([{}]);r._fieldNodes=new Set(r.querySelectorAll('{}'));function controlFields(){{for(const n of r._fieldNodes)if(!r.contains(n))r._fieldNodes.delete(n);return r._fieldNodes;}}", self.gesture_keys, self.gesture_targets));
         let observations = fields + &observations;
         let observations = if !self.text && !self.editable && !self.freeze_gestures {
             format!("if(performance.getEntriesByType('navigation')[0]?.type==='back_forward'){{{observations}}}")
@@ -1273,7 +1197,7 @@ impl Hooks {
             retired_events: self.retired_events,
             control_dispatch: self.event_dispatch(),
             ordered: !self.ordinary,
-            ..RowHooks::default()
+            ..RowHooks::plain()
         };
         let textarea = pick(self.textarea, "if(name==='value'&&row.tag==='textarea'){if(fresh)node.defaultValue=value;continue;}");
         if !self.selected {
@@ -1307,7 +1231,7 @@ impl Hooks {
         let clear_bounds = pick(self.range || self.select, "node._bounds=false;");
         let bound = if unbound_line { "value!==undefined&&" } else { pick(self.unbound_text, "(row.control===1||row.attrs.value!==undefined)&&") };
         let bind = format!("node._control=row.control;{listen}");
-        let early_read = if self.activates_early() {
+        let early_read = optional(self.activates_early(), || {
             let early_val = if self.unbound_text && !unbound_line {
                 "row.control===2&&row.attrs.value===undefined?undefined:value"
             } else {
@@ -1318,9 +1242,7 @@ impl Hooks {
             } else {
                 format!("if(adopting)controlAdopt(node,{early_val},{shape});else ")
             }
-        } else {
-            String::new()
-        };
+        });
         let (before, after) = if self.activates_early() { (bind.as_str(), "") } else { ("", bind.as_str()) };
         let (changed, argument) = if self.select || self.range { ("(node.model!==value||node._bounds)", ",node._bounds") } else { ("node.model!==value", "") };
         let draft = pick(self.single_line() && self.editable && !self.text,

@@ -121,6 +121,31 @@ fn exit_status_agrees_with_the_verdict_for_every_verb() {
 }
 
 #[test]
+fn explain_names_the_reference_for_compiler_and_web_ids() {
+    for (id, reference) in [
+        (
+            "type-unknown-name",
+            Some("contract/reference/DIAGNOSTICS.md"),
+        ),
+        ("web.static-required", Some("web/README.md#refusals")),
+        ("cli.unknown-verbb", None),
+    ] {
+        let (status, stdout, _) = exact(&["explain", id, "--json"]);
+        let envelope: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let finding = &envelope["findings"][0];
+        assert_eq!(
+            (status, finding["id"].as_str()),
+            (2, Some("explain.unknown-id"))
+        );
+        let expected = finding["expected"].as_str().unwrap();
+        match reference {
+            Some(reference) => assert!(expected.contains(reference), "{id}: {expected}"),
+            None => assert_eq!(expected, "an id from the diagnostic table"),
+        }
+    }
+}
+
+#[test]
 fn a_terminal_gets_results_on_stdout_and_refusals_on_stderr() {
     let (status, stdout, stderr) = exact(&["version"]);
     assert_eq!(status, 0);
@@ -785,6 +810,7 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
             .current_dir(scratch.path())
             .env_remove("EXACT_TOOLCHAIN_ROOT")
             .env("ANDROID_HOME", &sdk)
+            .env("KOTLIN_HOME", scratch.path().join("kotlinc"))
             .args(args);
         android::configure(&mut command, scratch.path());
         command
@@ -858,11 +884,7 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
     if cfg!(windows) {
         assert!(remedy.contains("--host-pack"), "{remedy}");
         assert_eq!(installed("bin"), empty_path);
-        assert_eq!(
-            run(&["setup", "--check"]).1["result"]["targets"]["android"],
-            empty_path
-        );
-        assert_android_blocked(&run, remedy);
+        android_host_pack::check_source_build(scratch.path(), &sdk, &run);
         let (status, plan) = run(&["build", "android", "--host-pack", "missing", "--plan"]);
         assert_eq!(status, 0, "{plan}");
         assert_eq!(plan["result"]["state"], "blocked");
@@ -1134,8 +1156,8 @@ fn web_check_uses_the_entire_unsaved_buffer_set() {
     )
     .unwrap();
     let root = "use Reader from \"./reader.contract\"\ncomponent Workspace:\n  state opened = false\n  action select:\n    opened = true\n  action display:\n    showModal(\"reader\")\n  task reveal when opened:\n    after(1, display)\n  view:\n    column:\n      button \"Open\" press=select\n      Reader()\n";
-    let child = "component Reader:\n  view:\n    dialog id=\"reader\":\n      text \"Hello\"\n";
-    let guarded = "\ncomponent Reader:\n  view:\n    column:\n      if true:\n        dialog id=\"reader\":\n          text \"A page\"\n";
+    let child = "component Reader:\n  view:\n    dialog id=\"reader\" aria-label=\"Reader\":\n      text \"Hello\"\n";
+    let guarded = "\ncomponent Reader:\n  view:\n    column:\n      if true:\n        dialog id=\"reader\" aria-label=\"Reader\":\n          text \"A page\"\n";
     fs::write(
         dir.path().join("app.contract"),
         "component App:\n  view:\n    text \"disk\"\n",

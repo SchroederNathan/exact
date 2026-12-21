@@ -65,7 +65,7 @@ export const sections: NavSection[] = [
     ],
   },
   {
-    title: 'Learn',
+    title: 'Core',
     tab: 'learn',
     pages: [
       {
@@ -159,37 +159,7 @@ export const sections: NavSection[] = [
         route: 'testing',
         path: '/docs/learn/testing',
         source: 'site/pages/testing.md',
-        description: 'Write Contract tests, run them without a device, and let exact verify walk every screen and request.',
-      },
-    ],
-  },
-  {
-    title: 'Games',
-    tab: 'learn',
-    pages: [
-      {
-        route: 'game',
-        path: '/docs/learn/games',
-        source: '@main/game/GUIDE.md',
-        description: 'Create a Rust game, simulate it one tick at a time and verify its behavior.',
-      },
-      {
-        route: 'gamesSpatial',
-        path: '/docs/learn/games-3d',
-        source: '@main/game/guide/SPATIAL.md',
-        description: 'Build 3D compound bodies, sealed meshes, calibrated lighting and per-view culling in Exact games.',
-      },
-      {
-        route: 'aseprite',
-        path: '/docs/learn/aseprite',
-        source: '@main/game/asset-bake/ASEPRITE.md',
-        description: 'Import Aseprite sprite sheets, layered outfits, animation timelines and pivot or hitbox channels into a game.',
-      },
-      {
-        route: 'twoFinger',
-        path: '/docs/learn/two-finger-input',
-        source: '@main/game/guide/TWO-FINGER.md',
-        description: 'Let a game world on iOS read two contacts in one view, so one thumb steers while the other jumps.',
+        description: 'Write Contract tests, run them without a device, and use exact verify to explore screens and requests.',
       },
     ],
   },
@@ -266,6 +236,36 @@ export const sections: NavSection[] = [
     ],
   },
   {
+    title: 'Games',
+    tab: 'learn',
+    pages: [
+      {
+        route: 'game',
+        path: '/docs/learn/games',
+        source: '@main/game/GUIDE.md',
+        description: 'Create a Rust game, simulate it one tick at a time and verify its behavior.',
+      },
+      {
+        route: 'gamesSpatial',
+        path: '/docs/learn/games-3d',
+        source: '@main/game/guide/SPATIAL.md',
+        description: 'Build 3D compound bodies, sealed meshes, calibrated lighting and per-view culling in Exact games.',
+      },
+      {
+        route: 'aseprite',
+        path: '/docs/learn/aseprite',
+        source: '@main/game/asset-bake/ASEPRITE.md',
+        description: 'Import Aseprite sprite sheets, layered outfits, animation timelines and pivot or hitbox channels into a game.',
+      },
+      {
+        route: 'twoFinger',
+        path: '/docs/learn/two-finger-input',
+        source: '@main/game/guide/TWO-FINGER.md',
+        description: 'Let a game world on iOS read two contacts in one view, so one thumb steers while the other jumps.',
+      },
+    ],
+  },
+  {
     title: 'Examples',
     tab: 'learn',
     pages: [
@@ -320,7 +320,7 @@ export const sections: NavSection[] = [
     ],
   },
   {
-    title: 'Reference',
+    title: 'CLI & config',
     tab: 'reference',
     pages: [
       {
@@ -357,6 +357,36 @@ export const sections: NavSection[] = [
         },
       },
       {
+        route: 'appManifest',
+        path: '/docs/reference/app-json',
+        source: '@main/contract/reference/APP-JSON.md',
+        description: 'Look up every top-level app.json key, the capabilities a module requires and the grant lines a data module declares.',
+        split: true,
+        sectionDescriptions: {
+          'identity-and-install': "Set the app's identity, name, icons, launch colors, appearance and store categories in app.json.",
+          'system-integration': 'Declare shortcuts, URL schemes, file types, share targets, widgets, Live Activities and in-app purchases.',
+          'packages-and-modules': 'Name the packages and native modules an app links, their settings, hatch words and data attributes.',
+          'module-capabilities': 'Grant a module capability such as the camera, the clipboard or push notifications in app.json.',
+          'grant-lines': 'Check which grants work in named TypeScript sources and look up the syntax for data module grants.',
+          'device-grants': 'Look up the purpose key, iOS usage descriptions and Android permissions for each device grant.',
+          'data-build-and-run': 'Configure build settings, string tables, TypeScript and Rust placement, app commands and sign-in.',
+          'hosts-and-release': 'Set per-platform host settings, install methods and the update channel, and leave toolchain keys alone.',
+          'static-web-build': 'Tune the static web build: route publication, pre-rendered entries, drawers, settings and shortcuts.',
+        },
+      },
+      {
+        route: 'security',
+        path: '/docs/reference/security',
+        source: '@main/security-philosophy.md',
+        description: 'Read the threat model, trust boundaries and the security controls that run today, and what is still planned.',
+      },
+    ],
+  },
+  {
+    title: 'Language & UI',
+    tab: 'reference',
+    pages: [
+      {
         route: 'compilerDiagnostics',
         path: '/docs/reference/compiler-diagnostics',
         source: '@main/contract/reference/DIAGNOSTICS.md',
@@ -379,40 +409,28 @@ export const sections: NavSection[] = [
         description: 'Look up each standard Contract function with its result and an example, and the forms that read and write a collection.',
       },
       {
+        route: 'controls',
+        path: '/docs/reference/controls',
+        source: 'site/pages/controls.md',
+        description: 'See which native control each host draws for a button, switch, select or slider, and how to name it.',
+      },
+    ],
+  },
+  {
+    title: 'Web & games',
+    tab: 'reference',
+    pages: [
+      {
         route: 'elements',
         path: '/docs/reference/elements',
         source: '@main/web/ELEMENTS-AND-STYLES.md',
         description: 'Check the elements, attributes and styles the web compiler accepts.',
       },
       {
-        route: 'controls',
-        path: '/docs/reference/controls',
-        source: 'site/pages/controls.md',
-        description: 'See which native control each host draws for a button, switch, select or slider, and how to name it.',
-      },
-      {
         route: 'webBuild',
         path: '/docs/reference/web',
         source: '@main/web/README.md',
         description: 'Inspect a static build, its output files and the checks the web compiler performs.',
-      },
-      {
-        route: 'appManifest',
-        path: '/docs/reference/app-json',
-        source: '@main/contract/reference/APP-JSON.md',
-        description: 'Look up every top-level app.json key, the capabilities a module requires and the grant lines a data module declares.',
-        split: true,
-        sectionDescriptions: {
-          'identity-and-install': "Set the app's identity, name, icons, launch colors, appearance and store categories in app.json.",
-          'system-integration': 'Declare shortcuts, URL schemes, file types, share targets, widgets, Live Activities and in-app purchases.',
-          'packages-and-modules': 'Name the packages and native modules an app links, their settings, hatch words and data attributes.',
-          'module-capabilities': 'Grant a module capability such as the camera, the clipboard or push notifications in app.json.',
-          'grant-lines': 'Check which grants work in named TypeScript sources and look up the syntax for data module grants.',
-          'device-grants': 'Look up the purpose key, iOS usage descriptions and Android permissions for each device grant.',
-          'data-build-and-run': 'Configure build settings, string tables, TypeScript and Rust placement, app commands and sign-in.',
-          'hosts-and-release': 'Set per-platform host settings, install methods and the update channel, and leave toolchain keys alone.',
-          'static-web-build': 'Tune the static web build: route publication, pre-rendered entries, drawers, settings and shortcuts.',
-        },
       },
       {
         route: 'gameInput',
@@ -425,12 +443,6 @@ export const sections: NavSection[] = [
         path: '/docs/reference/replay',
         source: '@main/game/replay/REPLAY.md',
         description: 'Look up how a game recording is kept, the capsule format and every replay and rollback refusal.',
-      },
-      {
-        route: 'security',
-        path: '/docs/reference/security',
-        source: '@main/security-philosophy.md',
-        description: 'Read the threat model, trust boundaries and the security controls that run today, and what is still planned.',
       },
     ],
   },
@@ -470,8 +482,9 @@ export const sections: NavSection[] = [
 
 export const searchSuggestions: { title: string; routes: string[] }[] = [
   { title: 'Get started', routes: ['startHere', 'startHereSite', 'migration'] },
-  { title: 'Learn', routes: ['contractForHumans', 'platforms', 'data', 'interactions', 'forma', 'motion', 'packages', 'modules'] },
+  { title: 'Learn', routes: ['contractForHumans', 'packages', 'testing', 'platforms', 'data', 'interactions', 'forma', 'motion', 'modules'] },
   { title: 'Reference', routes: ['commands', 'diagnostics', 'elements', 'controls'] },
+  { title: 'For AI agents', routes: ['agents'] },
 ];
 
 export const headTitles: Record<string, string> = {
@@ -508,25 +521,25 @@ export const homeCards: { route: string; path: string; title: string; descriptio
     icon: 'symbol:icon.book',
   },
   {
+    route: 'packages',
+    path: '/docs/packages',
+    title: 'Standard packages',
+    description: 'Add a standard @exact package to an app and call its operations from Contract.',
+    icon: 'symbol:icon.package',
+  },
+  {
+    route: 'testing',
+    path: '/docs/learn/testing',
+    title: 'Test an app',
+    description: 'Run Contract tests without a device and check how your app handles failed requests.',
+    icon: 'symbol:icon.check',
+  },
+  {
     route: 'game',
     path: '/docs/learn/games',
     title: 'Write a game',
     description: 'Create a Rust game, simulate it one tick at a time and verify its behavior.',
     icon: 'symbol:icon.layers',
-  },
-  {
-    route: 'modules',
-    path: '/docs/modules',
-    title: 'Build a module',
-    description: 'Define an interface in Contract and implement it on each host.',
-    icon: 'symbol:icon.package',
-  },
-  {
-    route: 'commands',
-    path: '/docs/reference/cli',
-    title: 'CLI reference',
-    description: 'Look up Exact commands, arguments, exit codes and JSON results.',
-    icon: 'symbol:icon.file',
   },
 ];
 

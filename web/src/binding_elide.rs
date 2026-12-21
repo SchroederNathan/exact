@@ -344,11 +344,7 @@ pub(crate) fn row_with(
         let body = if scope.flat { row } else { format!("({row})") };
         return Ok(crate::bindings::keep(plan, scope, &id, deps, &body, census));
     }
-    let slots = fast
-        .iter()
-        .map(usize::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
+    let slots = crate::resource::comma(fast.iter());
     let deps = crate::shapes::inputs(plan, scope, deps);
     Ok(if scope.flat {
         let version = census.view_functions.read(plan, scope, &deps);

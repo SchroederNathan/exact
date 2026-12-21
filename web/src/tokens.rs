@@ -1,3 +1,4 @@
+use crate::control_emission::pick;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -6,11 +7,7 @@ use std::{
 
 // Covered rows keep their accepted lexical values. Their fixed style is read at the DOM write.
 pub(crate) fn retained(flat: bool) -> String {
-    let (name, site) = if flat {
-        (" retainedRegion", ",site")
-    } else {
-        ("", "")
-    };
+    let (name, site) = pick(flat, (" retainedRegion", ",site"));
     format!(
         "function{name}(id,key,visible,version,compute,members{site}){{\nreturn region(id,key,visible||(typeof hostReading!=='undefined'&&hostReading&&regionCache.has(id+'|'+key)),version,compute,members{site});\n}}"
     )
@@ -569,14 +566,14 @@ impl Design {
         let original = self.baseline()?;
         let comparing = crate::edit_timing::start();
         let same = original.same_scripts(&shape);
-        if comparing.is_some() {
-            let (routes, bytes, stored) = shape.scripts.work();
-            crate::edit_timing::finish(
-                comparing,
-                "compare script parts and viewport policy",
-                serde_json::json!({"routes":routes,"bytes":bytes,"stored":stored}),
-            );
-        }
+        crate::finish_edit(
+            comparing,
+            "compare script parts and viewport policy",
+            || {
+                let (routes, bytes, stored) = shape.scripts.work();
+                serde_json::json!({"routes":routes,"bytes":bytes,"stored":stored})
+            },
+        );
         let scheme_changed = original.paired_documents != shape.paired_documents;
         let sheet = original.sheet_change(&shape)?;
         if scheme_changed && sheet.is_none() {

@@ -1,7 +1,7 @@
 use super::{
-    atomic, css_whitespace, inline, parity, BoxStyle, Build, Child, ClearSide, Display, Document,
-    FloatSide, FontStyle, LengthValue, LineHeight, Position, Resolved, VerticalAlign, WhiteSpace,
-    Writing,
+    atomic, css_whitespace, flow::only_child, inline, parity, BoxStyle, Build, Child, ClearSide,
+    Display, Document, FloatSide, FontStyle, LengthValue, LineHeight, Overflow, Position, Resolved,
+    VerticalAlign, WhiteSpace, Writing, DEFAULT_SERIF,
 };
 use crate::mutations::{ElementRef, ScriptAction};
 
@@ -314,6 +314,64 @@ impl Build<'_, '_, '_> {
                         && style.float == FloatSide::None
                         && !self.subtree_needs_text_metrics(*i)
                 }
+            })
+    }
+
+    fn serif_line(&self, i: usize) -> bool {
+        let text = &self.computed[i].text;
+        self.styles[i].writing == Writing::default()
+            && text.font.font.at_size(text.font.size) == DEFAULT_SERIF
+            && text.white_space == WhiteSpace::Normal
+            && text.line_height.is_none()
+            && self.before_boxes[i].is_none()
+    }
+
+    // A nested inline-block adds a line and its strut (CSS 2 §10.8.1).
+    // An empty block scroller can export a baseline even without a line.
+    fn baseline_atom(&self, i: usize) -> bool {
+        let baseline = |id: usize| {
+            let s = &self.styles[id];
+            let margins = self.computed[id].style.margin;
+            !s.positioned
+                && s.float == FloatSide::None
+                && s.writing == Writing::default()
+                && s.vertical_align == VerticalAlign::Baseline
+                && self.before_boxes[id].is_none()
+                && margins.into_iter().all(LengthValue::is_nonneg_finite_px)
+        };
+        let empty =
+            |id: usize| self.leaves[id].is_none() && self.doc.elements[id].children.is_empty();
+        if !baseline(i) {
+            return false;
+        }
+        match self.styles[i].display {
+            Display::Inline => self.styles[i].replaced.is_some(),
+            Display::InlineBlock if empty(i) => true,
+            Display::InlineBlock => {
+                self.serif_line(i)
+                    && self.computed[i].style.overflow == [Overflow::Visible; 2]
+                    && only_child(self.doc, i).is_some_and(|child| {
+                        baseline(child)
+                            && empty(child)
+                            && match self.styles[child].display {
+                                Display::InlineBlock => true,
+                                Display::Block => !self.computed[child].style.is_scroll_container(),
+                                _ => false,
+                            }
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn serif_spaces(&self, index: usize, children: &[Child]) -> bool {
+        !self.doc.quirks
+            && self.doc.actions.is_empty()
+            && self.styles[index].display == Display::Block
+            && self.serif_line(index)
+            && children.iter().all(|child| match child {
+                Child::Text(t) => css_whitespace(t),
+                Child::Element(id) => self.baseline_atom(*id),
             })
     }
 

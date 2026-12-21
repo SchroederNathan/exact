@@ -145,7 +145,7 @@ pub fn run(args: &[String], cwd: &Path) -> Envelope {
             let outcome = (op.handler)(&request);
             let strict = request.flag("strict");
             let host = request.host;
-            let input = request.input();
+            let input = op.receipt_input(&request);
             let receipt = receipt(request.argv, input, started);
             let env = Envelope::new(Some(op.verb), outcome, receipt, strict);
             ops::feedback::record_cli_exit(cwd, op.verb, host, &env);

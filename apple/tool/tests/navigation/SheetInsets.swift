@@ -7,6 +7,10 @@ private final class SheetPresenter: UIViewController {
 
 private final class SheetNavigation: UINavigationController {
   weak var presenter: UIViewController?
+  var sheet: UISheetPresentationController?
+  override var presentationController: UIPresentationController? {
+    sheet ?? super.presentationController
+  }
   override var presentingViewController: UIViewController? { presenter }
 }
 
@@ -62,10 +66,12 @@ extension FoldHostProbeMain {
     check(probe_owner_keyboard() == 0, "scaled sheet kept the dismissed keyboard")
 
     probe_cover()
-    defer { probe_contain() }
     let nav = SheetNavigation(rootViewController: controller)
     nav.modalPresentationStyle = .pageSheet
-    check(nav.sheetPresentationController != nil, "missing sheet configuration")
+    nav.sheet = nav.sheetPresentationController
+    nav.sheet?.detents = [.medium(), .large()]
+    defer { nav.sheet = nil }
+    check(nav.sheet?.detents.count == 2, "missing sheet configuration")
     sample()
     check(probe_owner().cover == 1, "unpresented navigation cleared the covering route")
     let presenter = SheetPresenter()
@@ -76,5 +82,24 @@ extension FoldHostProbeMain {
     presenter.presented = nav
     sample()
     check(probe_owner().cover == 0, "presented sheet lost its own clearance")
+
+    probe_contain()
+    host.entryByNode[7]?.modal_group = 1
+    sample()
+    let before = probe_owner_calls()
+    host.top = 12
+    page.safeAreaInsetsDidChange()
+    check(probe_owner_calls() == before, "sheet reported insets against the old bounds")
+    var immediate = false
+    host.nextTake = { immediate = flushOwnerLayout(host, Revision()) }
+    page.bounds.size.height += 60
+    page.setNeedsLayout()
+    page.layoutIfNeeded()
+    check(probe_owner_calls() == before + 1, "sheet resize waited for the next turn")
+    check(probe_owner().height == Float(page.bounds.height), "sheet resize kept its old height")
+    check(probe_owner().safe_area.top == 12, "sheet resize lost the new inset")
+    check(immediate, "sheet acknowledgement waited for the run loop")
+    check(!flushOwnerLayout(host, Revision()), "sheet resize escaped layout")
+    page.host = nil
   }
 }

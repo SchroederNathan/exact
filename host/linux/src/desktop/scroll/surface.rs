@@ -131,7 +131,7 @@ fn plain(c: &Control) -> bool {
         && !c.meta.role_log
 }
 
-#[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+#[cfg(feature = "wayland-desktop")]
 pub(in crate::desktop) fn matches_template(
     owner: Target,
     program: &Snapshot,

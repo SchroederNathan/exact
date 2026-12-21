@@ -15,6 +15,7 @@ Verbs:
   ops              Print the operation table and each operation's schemas.
   explain          Explain a diagnostic id, with a failing and a repaired example.
   fix              Apply the machine-applicable fixes in a file of records.
+  cache            Inspect and prune native development products.
   governs          Print the LLPs, properties, decisions and checks that govern a path.
   open             Open a URL in the app's session, starting the session if none runs.
   press            Press the node with a test id, as one turn.
@@ -113,7 +114,7 @@ Run `exact --static-web build APP --out DIRECTORY` to publish a site. See the [w
 - [Requests, records and checkpoints](#requests-records-and-checkpoints): [`requests`](#requests), [`answer`](#answer), [`record`](#record), [`why`](#why), [`checkpoint`](#checkpoint), [`reopen`](#reopen), [`leases`](#leases), [`handles`](#handles)
 - [Studio scenarios](#studio-scenarios): [`studio declare`](#studio-declare), [`studio select`](#studio-select), [`studio deselect`](#studio-deselect), [`studio input`](#studio-input), [`studio edit`](#studio-edit), [`studio tick`](#studio-tick), [`studio show`](#studio-show)
 - [Test and verify](#test-and-verify): [`test`](#test), [`verify`](#verify)
-- [Build and release](#build-and-release): [`build`](#build), [`release`](#release), [`keys`](#keys), [`sign`](#sign), [`push`](#push), [`symbolicate`](#symbolicate)
+- [Build and release](#build-and-release): [`build`](#build), [`cache`](#cache), [`release`](#release), [`keys`](#keys), [`sign`](#sign), [`push`](#push), [`symbolicate`](#symbolicate)
 
 ## Help and feedback
 
@@ -5054,6 +5055,60 @@ Its result, when it passes:
 }
 ```
 
+### `cache`
+
+```text
+exact cache: Inspect and prune native development products.
+
+Usage: exact cache [action]
+
+Stats reports stored products and bytes. Verify checks each digest. Prune
+removes all stored products. Compiler workspaces and app bundles remain.
+Set EXACT_CACHE_TRACE=1 when building. Why shows the most recent traced lookup.
+
+Hosts: none; it takes no host.
+Target: <action>, optional. stats (default), why, verify or prune.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: per-file.
+Refusals: the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "bytes": {
+      "type": "integer"
+    },
+    "invalid": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "last_trace": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "products": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "products",
+    "bytes",
+    "invalid"
+  ],
+  "type": "object"
+}
+```
+
 ### `release`
 
 ```text
@@ -5247,21 +5302,22 @@ Its result, when it passes:
 ```text
 exact push: Check, stage or publish local updates.
 
-Usage: exact push [--set <path>] [--fleet-sha256 <string>] [--profile <string>] [--bootstrap <path>] [--recovery <path>] [--candidate <path>] [--expect <string>] [--out <string>] [--check] [--publish] [--stage]
+Usage: exact push [--set <path>] [--ios-build <string>] [--fleet-sha256 <string>] [--profile <string>] [--bootstrap <path>] [--recovery <path>] [--candidate <path>] [--expect <string>] [--out <string>] [--check] [--publish] [--stage]
 
-Check before signing. Verify plan decoding separately for mobile pairs and release sets.
+Check before signing. Mobile decoding stays pending.
 
 Hosts: none; it takes no host.
 Target: none.
 Arguments:
-  --set <path>  optional. Release set JSON for --check or --publish.
-  --fleet-sha256 <string>  optional. Require this inventory digest and no exclusions.
-  --profile <string>  optional. Policy-only distribution profile.
+  --set <path>  optional. Release set JSON.
+  --ios-build <string>  optional. Check expressions for RECORD_SHA256:EXECUTABLE.
+  --fleet-sha256 <string>  optional. Pin this digest and require all routes.
+  --profile <string>  optional. Policy check only.
   --bootstrap <path>  optional. Binary delivery.json.
-  --recovery <path>  optional. Prior state, ExactModules.json or signed update.json.
-  --candidate <path>  optional. Next evolution, module receipt, manifest or signed update.json.
+  --recovery <path>  optional. Prior state, modules or signed update.json.
+  --candidate <path>  optional. Next state, modules, manifest or signed update.json.
   --expect <string>  optional. Comparison digest from --check.
-  --out <string>  optional. Staging directory or local origin.
+  --out <string>  optional. Stage or local origin.
 Flags:
   --check    Compare a pair or signed set.
   --publish  Switch to a checked set.
@@ -5336,6 +5392,20 @@ Its result, when it passes:
     },
     "fleet_sha256": {
       "type": "string"
+    },
+    "ios_expressions": {
+      "properties": {
+        "status": {
+          "enum": [
+            "checked",
+            "not checked"
+          ]
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
     },
     "manifest_bytes": {
       "type": "integer"

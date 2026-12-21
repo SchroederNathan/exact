@@ -201,6 +201,16 @@ pub enum ColdEntries {
     CompareDeferred,
 }
 
+fn finish_edit(
+    start: Option<std::time::Instant>,
+    stage: &str,
+    work: impl FnOnce() -> serde_json::Value,
+) {
+    if start.is_some() {
+        edit_timing::finish(start, stage, work());
+    }
+}
+
 fn prepare(options: &Build) -> Result<Prepared, Vec<Diagnostic>> {
     prepare_recorded(options, &mut census::Census::default())
 }
@@ -241,16 +251,19 @@ fn prepare_for(
     resolve: &mut ResolveInput,
 ) -> Result<Prepared, Vec<Diagnostic>> {
     let mut router_cache = plan::RouterCache::default();
-    let mut result = prepare_inner(
-        options,
-        census,
-        &mut router_cache,
-        recording,
-        cold_entries,
-        drawing_transport,
-        checked,
-        resolve,
-    );
+    let mut prepare = |census: &mut census::Census, entries| {
+        prepare_inner(
+            options,
+            census,
+            &mut router_cache,
+            recording,
+            entries,
+            drawing_transport,
+            checked,
+            resolve,
+        )
+    };
+    let mut result = prepare(census, cold_entries);
     if census.literal_regions
         && (result.is_err() || census.regions.is_none() || !census.refusals.is_empty())
     {
@@ -277,16 +290,7 @@ fn prepare_for(
             census.publication_work = previous.publication_work;
             census.scan_route_patterns = previous.scan_route_patterns;
         }
-        result = prepare_inner(
-            options,
-            census,
-            &mut router_cache,
-            recording,
-            ColdEntries::Full,
-            drawing_transport,
-            checked,
-            resolve,
-        );
+        result = prepare(census, ColdEntries::Full);
         if let Ok(prepared) = &mut result {
             prepared.warnings.push(Diagnostic::new(
                 diagnostic::REGION_FALLBACK,
@@ -340,7 +344,7 @@ fn prepare_inner(
 ) -> Result<Prepared, Box<Diagnostic>> {
     census.development = options.development;
     census.fragment.clone_from(&options.fragment);
-    use diagnostic::{refusal, INPUT, IO};
+    use diagnostic::{input_error, invalid, refusal, INPUT, IO};
     let edit_measure = census.edit_only;
     let timed = || edit_measure.then(edit_timing::start).flatten();
     let app = options.app.canonicalize().map_err(|e| {
@@ -382,13 +386,11 @@ fn prepare_inner(
         })?;
 
         layout_warnings = lw;
-        if compiling.is_some() {
-            edit_timing::finish(
-                compiling,
-                "compile source",
-                json!({"nodes":compiled.nodes.len(),"bindings":compiled.bindings.len()}),
-            );
-        }
+        finish_edit(
+            compiling,
+            "compile source",
+            || json!({"nodes":compiled.nodes.len(),"bindings":compiled.bindings.len()}),
+        );
         compiled_here = (compiled, map);
         &compiled_here
     };
@@ -425,12 +427,10 @@ fn prepare_inner(
     }
     let manifest = &admitted.json;
     if !compiled.mutation_failures.is_empty() {
-        return Err(refusal(
-            INPUT,
+        return Err(invalid(
             "Static web cannot run a mutation's `on failed(e)` handler",
             "For a web build, use `failed(m)` to display the latest failure and offer a retry button",
-        )
-        .into());
+        ));
     }
     admission::authored_account(manifest)?;
     census.edit_scheme = match manifest["userInterfaceStyle"].as_str() {
@@ -453,16 +453,14 @@ fn prepare_inner(
         })?,
     };
     census.title = title.into();
-    if reading.is_some() {
-        edit_timing::finish(
-            reading,
-            "select admitted manifest",
-            json!({"bytes":manifest_bytes.len()}),
-        );
-    }
+    finish_edit(
+        reading,
+        "select admitted manifest",
+        || json!({"bytes":manifest_bytes.len()}),
+    );
     admission::account_sources(compiled, map, &app, manifest)?;
     let mut addresses = address_check::diagnostics(compiled, map, &app)
-        .map_err(|why| refusal(INPUT, why, "Repair the plan expression or URL template"))?;
+        .map_err(input_error("Repair the plan expression or URL template"))?;
     if let Some(last) = addresses.pop() {
         census.additional_refusals = addresses;
         return Err(last.into());
@@ -480,12 +478,10 @@ fn prepare_inner(
     // re-lexing and re-parsing all `.contract` files via `source_graph_base` (`LLP 1243.001` D3).
     let graph = map.publication_graph();
     if !graph.errors.is_empty() {
-        return Err(refusal(
-            INPUT,
+        return Err(invalid(
             "The compiler source graph did not resolve",
             "Repair its unresolved source",
-        )
-        .into());
+        ));
     }
     let editable = census.paint.is_some();
     let selected_design = map.compiled_design();
@@ -538,13 +534,11 @@ fn prepare_inner(
             input.insert(bytes);
         }
     }
-    if reading.is_some() {
-        edit_timing::finish(
-            reading,
-            "read input graph",
-            json!({"bytes":inputs.values().map(Vec::len).sum::<usize>()}),
-        );
-    }
+    finish_edit(
+        reading,
+        "read input graph",
+        || json!({"bytes":inputs.values().map(Vec::len).sum::<usize>()}),
+    );
     let comparing = timed();
     let grouped_pointer = if options.fragment.is_none() {
         let grouped = grouped::pointer_checks(&compiled);
@@ -560,13 +554,9 @@ fn prepare_inner(
     resource::sources::omit_unread_viewport(&mut compiled);
     census.row_markup = None;
     let readers_plan = plan::Plan::new(&compiled);
-    let mut replies = live_replies::Replies::read(manifest, &readers_plan, map).map_err(|why| {
-        refusal(
-            INPUT,
-            why,
-            "Check the event_streams and web_live_markdown declarations in app.json",
-        )
-    })?;
+    let mut replies = live_replies::Replies::read(manifest, &readers_plan, map).map_err(
+        input_error("Check the event_streams and web_live_markdown declarations in app.json"),
+    )?;
     let mut readers = markup::row::Readers::inspect(&readers_plan, map, &app, &mut replies)?;
     let mut app_module = app_data::esm::AppModule::default();
     let mut type_warning = None;
@@ -606,7 +596,7 @@ fn prepare_inner(
     plan.facts.app_id = census.app_id.clone();
     output::check_declared_paths(&plan, manifest)?;
     routes::codec::read_options(&mut plan, manifest)
-        .map_err(|why| refusal(INPUT, why, "Check web route options in app.json"))?;
+        .map_err(input_error("Check web route options in app.json"))?;
     census.read_settings(manifest, &plan)?;
     plan.facts.mounted_refs = census.mounted_refs;
     census.web_auth = contract::web_auth(manifest).ok().flatten();
@@ -622,7 +612,7 @@ fn prepare_inner(
         census.scheme_cookie = Some(commands::SchemeCookie {
             name: format!("exact-scheme-{digest:x}"),
             path: commands::scheme_path(&plan)
-                .map_err(|why| refusal(INPUT, why, "Choose a cookie-safe app base path"))?,
+                .map_err(input_error("Choose a cookie-safe app base path"))?,
         });
     }
     let standalone = options.fragment.is_none() && census.embed.is_none();
@@ -634,13 +624,9 @@ fn prepare_inner(
         !census.edit_only,
         resolve,
     )
-    .map_err(|why| {
-        refusal(
-            INPUT,
-            why,
-            "Check the web settings in app.json and the referenced files under assets/",
-        )
-    })?;
+    .map_err(input_error(
+        "Check the web settings in app.json and the referenced files under assets/",
+    ))?;
     #[cfg(test)]
     {
         census.asset_work = (collected.reads, collected.hashed);
@@ -648,7 +634,7 @@ fn prepare_inner(
     plan.facts.asset_dims = std::sync::Arc::new(collected.dims());
     plan.facts.asset_urls = std::sync::Arc::new(collected.urls());
     let fonts = projection::styles::font_faces(&plan)
-        .map_err(|why| refusal(INPUT, why, "Use a local font file in the assets directory"))?;
+        .map_err(input_error("Use a local font file in the assets directory"))?;
     let mut assets = collected.files;
     let mut external_inputs = BTreeMap::new();
     for (name, value) in map.api_bases() {
@@ -662,12 +648,10 @@ fn prepare_inner(
             || (plan.router.is_some() || static_pages::has_static_pages(&plan))
                 && plan.facts.replies.has_streams())
     {
-        return Err(refusal(
-            INPUT,
+        return Err(invalid(
             "Live replies require a standalone web entry",
             "Remove snapshots, fragments and routes from the live entry",
-        )
-        .into());
+        ));
     }
     plan.facts.drawings = drawing::Drawings::read(
         manifest.get("web_drawers"),
@@ -679,13 +663,9 @@ fn prepare_inner(
         drawing_transport,
         resolve,
     )
-    .map_err(|why| {
-        refusal(
-            INPUT,
-            why,
-            "Rebuild the app-local drawer from the Contract call and declare its fixed memory size",
-        )
-    })?;
+    .map_err(input_error(
+        "Rebuild the app-local drawer from the Contract call and declare its fixed memory size",
+    ))?;
     census.drawings = plan.facts.drawings.clone();
     world::Worlds::init(
         manifest,
@@ -704,7 +684,7 @@ fn prepare_inner(
     }
     app_module.attach(&mut plan, &mut assets);
     motion::Motion::init(&app, &mut plan, census, &mut assets, &mut external_inputs)
-        .map_err(|why| refusal(INPUT, why, motion::WASM_FIX))?;
+        .map_err(input_error(motion::WASM_FIX))?;
     media::Media::init(&mut plan, census);
     texts::assets(&plan, &mut assets);
     editable_inputs.retain(|name| !external_inputs.contains_key(provenance::key(name).as_ref()));
@@ -764,13 +744,11 @@ fn prepare_inner(
     }
     digest.update(options.fragment.as_deref().unwrap_or("").as_bytes());
     let hash = format!("{:x}", digest.finalize());
-    if comparing.is_some() {
-        edit_timing::finish(
-            comparing,
-            "plan admission and input digest",
-            json!({"nodes":plan.nodes.len(),"asset_reads":collected.reads,"asset_bytes_hashed":collected.hashed}),
-        );
-    }
+    finish_edit(
+        comparing,
+        "plan admission and input digest",
+        || json!({"nodes":plan.nodes.len(),"asset_reads":collected.reads,"asset_bytes_hashed":collected.hashed}),
+    );
     if let Some(paint) = &mut census.paint {
         let mut environment = Sha256::new();
         for (name, bytes) in &inputs {
@@ -860,12 +838,10 @@ fn prepare_inner(
     if let Some(snapshot) = &snapshot {
         for url in &snapshot.url_states {
             if exact_route::canonical(url) != *url || !plan.boot(url)?.route_matches(url) {
-                return Err(refusal(
-                    INPUT,
+                return Err(invalid(
                     format!("Unreachable snapshot URL {url}"),
                     "Declare a canonical URL in the routes table",
-                )
-                .into());
+                ));
             }
             if !routes.iter().any(|(u, _)| u == url) {
                 routes.push((url.clone(), format!("snapshots/{}.html", routes.len())));
@@ -905,13 +881,11 @@ fn prepare_inner(
             serde_json::to_vec(&routes.iter().cloned().collect::<BTreeMap<_, _>>()).unwrap(),
         );
     }
-    if comparing.is_some() {
-        edit_timing::finish(
-            comparing,
-            "select routes",
-            json!({"nodes":plan.nodes.len(),"routes":routes.len()}),
-        );
-    }
+    finish_edit(
+        comparing,
+        "select routes",
+        || json!({"nodes":plan.nodes.len(),"routes":routes.len()}),
+    );
     let all_tabs = tab_keys::select(&plan);
     plan.facts.authored_tab_keys.clone_from(&all_tabs.authored);
     let client_shell = plan.facts.route_options.client_shell;
@@ -1066,7 +1040,7 @@ fn prepare_inner(
         output::cache_session(&mut files, &activations);
     }
     let document_statuses = head::apply_statuses(&mut files, statuses)
-        .map_err(|e| refusal(INPUT, e, "Restore the route table"))?;
+        .map_err(input_error("Restore the route table"))?;
     let mut import_map = chunk_api::ImportMap::default();
     let split = region_tx::TxDoc::run_splits(
         &plan,
@@ -1101,7 +1075,7 @@ fn prepare_inner(
         && census.web_auth.as_ref().is_some_and(|a| a.pkce.is_some())
     {
         admission::auth::publish_client(&mut files)
-            .map_err(|why| refusal(INPUT, why, "Move the colliding route or asset"))?;
+            .map_err(input_error("Move the colliding route or asset"))?;
     }
     let static_route_reasons = native_route::settle_reasons(
         &plan,
@@ -1145,6 +1119,7 @@ fn prepare_inner(
     if style_candidate && snapshot.is_none() && !base_live && !census.live_style {
         admission::admit_static(&plan, map, &app, census)?;
     }
+    admission::images(&plan, map, &app, census);
     if census.refusals.is_empty() {
         census.finish(&plan, base_live || census.live_style)?;
     }
@@ -1154,6 +1129,9 @@ fn prepare_inner(
         warnings.push(control::readonly_diagnostic(ranges.range(site, &app).ok()));
     }
     warnings.extend(type_warning);
+    if census.refusals.is_empty() {
+        warnings.extend(motion::check_ignored(&plan, map, census));
+    }
     if census.emitted_live && (options.development || routes::enabled(&plan)) {
         warnings.extend(routes::kept_values_note(&plan, map, &app));
     }
@@ -1161,18 +1139,12 @@ fn prepare_inner(
         delivery::attach_prepared(canonical, &mut files);
     }
     // Include generated sidecars and assets in the final overlap check.
-    for prefix in &plan.facts.route_options.external_paths {
-        let mut names = files
-            .keys()
-            .chain(collected.fingerprints.values().map(|fp| &fp.published_path));
-        if let Some(file) = names.find(|f| contract_types::routes::under_prefix(f, &prefix[1..])) {
-            return Err(refusal(
-                INPUT,
-                format!("web_routes.external_paths covers /{file}"),
-                "Remove the overlapping prefix from app.json",
-            )
-            .into());
-        }
+    let names = files
+        .keys()
+        .chain(collected.fingerprints.values().map(|fp| &fp.published_path));
+    let paths = &plan.facts.route_options.external_paths;
+    if let Some(refusal) = output::external_collision(paths, names) {
+        return Err(refusal);
     }
     OpenStage::Publish.report(options, census)?;
     let lowering_witness = Some(witness::build_witness_for_files(&compiled, &files, &hash));
@@ -1210,6 +1182,8 @@ pub(crate) mod census_tests;
 #[cfg(test)]
 pub(crate) mod expr_tests;
 #[cfg(test)]
+pub(crate) mod external_paths_tests;
+#[cfg(test)]
 pub(crate) mod regressions_tests;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -1221,3 +1195,5 @@ pub(crate) mod route_tests;
 mod agent_manifest_tests;
 #[cfg(test)]
 mod mode_census_tests;
+#[cfg(test)]
+mod motion_tests;

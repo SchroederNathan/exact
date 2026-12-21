@@ -387,7 +387,7 @@ admission! {
     // A passive box can suppress its outline or exclude its contents
     // from a UIKit selection group.
     plain_text_none {
-        UserSelect,
+        UserSelect => uikit(Pressable),
         OutlineStyle => uikit(TextInput),
     }
     // A call the guard of a style binding of two closed values may make: the style, and

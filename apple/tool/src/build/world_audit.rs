@@ -100,19 +100,19 @@ pub(super) fn asset_bundle_filename(index: usize) -> String {
 
 fn read_world_manifest(crate_dir: &Path, package: &str) -> Result<toml::Value> {
     let manifest_path = crate_dir.join("Cargo.toml");
-    let text = fs::read_to_string(&manifest_path).map_err(|e| {
-        format!(
-            "cannot read world manifest {} for {package}: {e}",
-            manifest_path.display()
-        )
-    })?;
-    toml::from_str(&text).map_err(|e| {
-        format!(
-            "cannot parse world manifest {} for {package}: {e}",
-            manifest_path.display()
-        )
-        .into()
-    })
+    let file = manifest_path.display();
+    let text = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("cannot read world manifest {file} for {package}: {e}"))?;
+    toml::from_str(&text)
+        .map_err(|e| format!("cannot parse world manifest {file} for {package}: {e}").into())
+}
+
+fn world_setting<'a>(doc: &'a toml::Value, key: &str) -> Option<&'a toml::Value> {
+    doc.get("package")?
+        .get("metadata")?
+        .get("exact")?
+        .get("world")?
+        .get(key)
 }
 
 /// Resolves whether a world package opts into build-owned multi-family asset
@@ -120,13 +120,7 @@ fn read_world_manifest(crate_dir: &Path, package: &str) -> Result<toml::Value> {
 /// Worlds without it add zero asset bytes.
 pub(super) fn world_requires_assets(crate_dir: &Path, package: &str) -> Result<bool> {
     let doc = read_world_manifest(crate_dir, package)?;
-    let flag = doc
-        .get("package")
-        .and_then(|p| p.get("metadata"))
-        .and_then(|m| m.get("exact"))
-        .and_then(|e| e.get("world"))
-        .and_then(|w| w.get("assets"));
-    match flag {
+    match world_setting(&doc, "assets") {
         None => Ok(false),
         Some(toml::Value::Boolean(b)) => Ok(*b),
         Some(other) => Err(format!(
@@ -138,13 +132,9 @@ pub(super) fn world_requires_assets(crate_dir: &Path, package: &str) -> Result<b
 
 /// Validates minimal `EXASBND1` asset bundle framing before `include_bytes!`.
 pub(super) fn verify_asset_bundle_magic(bytes: &[u8], package: &str, path: &Path) -> Result<()> {
-    if bytes.len() < 13 || !bytes.starts_with(b"EXASBND1") || bytes[8] == 0 {
-        return Err(format!(
-            "pre-embed asset bundle verification failed for {package} at {} (expected EXASBND1)",
-            path.display()
-        )
-        .into());
-    }
+    reject_if!(bytes.len() < 13 || !bytes.starts_with(b"EXASBND1") || bytes[8] == 0 =>
+        "pre-embed asset bundle verification failed for {package} at {} (expected EXASBND1)",
+        path.display());
     Ok(())
 }
 
@@ -190,49 +180,27 @@ pub(super) fn resolve_renderer_policy(
             deps.contains_key("exact-game-render-core") || deps.contains_key("exact-game-hosted")
         });
 
-    let explicit = doc
-        .get("package")
-        .and_then(|p| p.get("metadata"))
-        .and_then(|m| m.get("exact"))
-        .and_then(|e| e.get("world"))
-        .and_then(|w| w.get("renderer"))
-        .and_then(|r| r.as_str());
-
-    match explicit {
+    match world_setting(&doc, "renderer").and_then(toml::Value::as_str) {
         Some("baked") => {
-            if !has_bake_example {
-                return Err(format!(
-                    "world {package} declares renderer = \"baked\" but has no examples/bake_shaders.rs; fix: add a bake_shaders example using exact-game-bake"
-                )
-                .into());
-            }
+            reject_if!(!has_bake_example =>
+                "world {package} declares renderer = \"baked\" but has no examples/bake_shaders.rs; fix: add a bake_shaders example using exact-game-bake");
             Ok(WorldRendererPolicy::Baked)
         }
         Some("none") => {
-            if links_renderer {
-                return Err(format!(
-                    "world {package} declares renderer = \"none\" but links exact-game-render-core/exact-game-hosted; fix: declare renderer = \"baked\" and provide bake_shaders"
-                )
-                .into());
-            }
+            reject_if!(links_renderer =>
+                "world {package} declares renderer = \"none\" but links exact-game-render-core/exact-game-hosted; fix: declare renderer = \"baked\" and provide bake_shaders");
             Ok(WorldRendererPolicy::None)
         }
         Some(other) => Err(format!(
             "world {package} has unknown [package.metadata.exact.world].renderer = {other:?}; expected \"baked\" or \"none\""
         )
         .into()),
-        None => {
-            if has_bake_example {
-                Ok(WorldRendererPolicy::Baked)
-            } else if links_renderer {
-                Err(format!(
-                    "world {package} links rendered graphics crates without a shader bake specification; fix: add [package.metadata.exact.world] renderer = \"baked\" and examples/bake_shaders.rs"
-                )
-                .into())
-            } else {
-                Ok(WorldRendererPolicy::None)
-            }
-        }
+        None if has_bake_example => Ok(WorldRendererPolicy::Baked),
+        None if links_renderer => Err(format!(
+            "world {package} links rendered graphics crates without a shader bake specification; fix: add [package.metadata.exact.world] renderer = \"baked\" and examples/bake_shaders.rs"
+        )
+        .into()),
+        None => Ok(WorldRendererPolicy::None),
     }
 }
 
@@ -276,11 +244,8 @@ pub(super) fn expected_world_exports(header_source: &str) -> Result<BTreeSet<Str
             exports.insert(format!("_{name}"));
         }
     }
-    if !exports.contains("_exact_world_mount") || !exports.contains("_exact_world_close") {
-        return Err(
-            "failed to derive exact_world_* exports from apple/world/include/exact_world.h".into(),
-        );
-    }
+    reject_if!(!exports.contains("_exact_world_mount") || !exports.contains("_exact_world_close") =>
+        "failed to derive exact_world_* exports from apple/world/include/exact_world.h");
     Ok(exports)
 }
 
@@ -289,28 +254,16 @@ pub(super) fn verify_isolated_exports(
     found: &BTreeSet<String>,
     expected: &BTreeSet<String>,
 ) -> Result<()> {
-    if found.is_empty() {
-        return Err(
-            "isolated world object exported zero global symbols; refusing empty symbol table"
-                .into(),
-        );
-    }
+    reject_if!(found.is_empty() =>
+        "isolated world object exported zero global symbols; refusing empty symbol table");
     let missing: Vec<&str> = expected.difference(found).map(String::as_str).collect();
-    if !missing.is_empty() {
-        return Err(format!(
-            "isolated world object is missing required exact_world.h exports: {}",
-            missing.join(", ")
-        )
-        .into());
-    }
+    reject_if!(!missing.is_empty() =>
+        "isolated world object is missing required exact_world.h exports: {}",
+        missing.join(", "));
     let leaked: Vec<&str> = found.difference(expected).map(String::as_str).collect();
-    if !leaked.is_empty() {
-        return Err(format!(
-            "isolated world object exported unexpected global symbols: {}. Check world isolation and the selected headers.",
-            leaked.join(", ")
-        )
-        .into());
-    }
+    reject_if!(!leaked.is_empty() =>
+        "isolated world object exported unexpected global symbols: {}. Check world isolation and the selected headers.",
+        leaked.join(", "));
     Ok(())
 }
 
@@ -356,19 +309,11 @@ pub(super) fn audit_archive_symbols(nm_output: &str) -> Result<usize> {
             }
         }
     }
-    if parsed_count == 0 {
-        return Err(
-            "pre-link world archive symbol audit parsed zero defined symbols; refusing empty or heading-only nm output"
-                .into(),
-        );
-    }
-    if !forbidden.is_empty() {
-        return Err(format!(
-            "pre-link world archive contains forbidden symbols (LLP 1225.002 D2): {}",
-            forbidden.join("; ")
-        )
-        .into());
-    }
+    reject_if!(parsed_count == 0 =>
+        "pre-link world archive symbol audit parsed zero defined symbols; refusing empty or heading-only nm output");
+    reject_if!(!forbidden.is_empty() =>
+        "pre-link world archive contains forbidden symbols (LLP 1225.002 D2): {}",
+        forbidden.join("; "));
     Ok(parsed_count)
 }
 

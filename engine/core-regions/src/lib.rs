@@ -248,8 +248,8 @@ impl Scope for Item<'_> {
         }
     }
 }
-// A cached argument or a kept row records its own reads and contributes them to its caller.
-fn finish_reads(scope: &mut dyn Scope, prior: Option<BTreeSet<usize>>) -> BTreeSet<usize> {
+/// A cached argument or a kept row records its own reads and contributes them to its caller.
+pub fn finish_reads(scope: &mut dyn Scope, prior: Option<BTreeSet<usize>>) -> BTreeSet<usize> {
     let (Some(cells), Some(prior)) = (scope.reads(), prior) else {
         return BTreeSet::new();
     };

@@ -6,6 +6,8 @@
 //! `layout.flush()`—so split columns, modal sheet routes, and active `empty=` placeholders
 //! lay out at exact container bounds with zero second layout turn. Returns immediately in
 //! O(1) with no splits, presentation requests, modal bounds or mounted owners.
+use super::State;
+
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use exact_core::style_ir::{Display, StyleOperand, StylePropId, StyleValue};
@@ -25,19 +27,16 @@ struct PaneBounds {
     height: Option<i32>,
 }
 
-fn projected_bounds(column: &ColumnRect) -> Option<PaneBounds> {
-    let units = |px: u32| i32::try_from(px.saturating_mul(64)).unwrap_or(i32::MAX);
-    // AppKit mounts the entry directly in the outlet. Hosts with a native
-    // column container place that container and lay out its child locally.
-    (column.visible && column.width_px > 0).then(|| PaneBounds {
-        left: if cfg!(exact_host_appkit) {
-            units(column.x_px)
-        } else {
-            0
-        },
-        width: units(column.width_px),
-        height: None,
-    })
+fn route_uses_fit_content_detent(plan: &Plan, route_one_based: u32) -> bool {
+    let Some(idx) = route_one_based.checked_sub(1) else {
+        return false;
+    };
+    let Some(route) = plan.routes.get(idx as usize) else {
+        return false;
+    };
+    plan.str(route.detents)
+        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+        .any(|w| w == "fit-content")
 }
 
 #[derive(Clone, Default)]
@@ -192,6 +191,7 @@ pub(super) struct PaneStyleState {
 }
 
 impl PaneStyleState {
+    // A route write can replace authored styles without changing the viewport.
     pub(super) fn any_saved_pane_overwritten(&self, turn: &Turn<'_>) -> bool {
         self.saved.iter().any(|(&slot, entry)| {
             turn.layout_parent(slot).is_none()
@@ -475,6 +475,7 @@ fn retain_edges(depths: &mut [i32; 4], mask: u8) {
     }
 }
 
+// A nested split uses the nearest outlet, which need not be the primary one.
 fn enclosing_outlet(turn: &Turn<'_>, mut id: SlotId, outlets: &[SlotId]) -> Option<SlotId> {
     while let Some(parent) = turn.layout_parent(id) {
         if outlets.contains(&parent) {
@@ -496,16 +497,27 @@ const PANE_PROPS: [StylePropId; 8] = [
     StylePropId::HEIGHT,
 ];
 
-fn route_uses_fit_content_detent(plan: &Plan, route_one_based: u32) -> bool {
-    let Some(idx) = route_one_based.checked_sub(1) else {
-        return false;
-    };
-    let Some(route) = plan.routes.get(idx as usize) else {
-        return false;
-    };
-    plan.str(route.detents)
-        .split(|c: char| c == ',' || c.is_ascii_whitespace())
-        .any(|w| w == "fit-content")
+// A folded desktop column retains its zero width. A compact visit has no
+// projected bounds and must regain its authored layout.
+fn hidden(bounds: Option<PaneBounds>) -> bool {
+    bounds.is_some_and(|b| b.width == 0)
+}
+
+column_layout! {
+
+fn projected_bounds(column: &ColumnRect) -> Option<PaneBounds> {
+    let units = |px: u32| i32::try_from(px.saturating_mul(64)).unwrap_or(i32::MAX);
+    // AppKit and the desktop painter mount the entry directly in the outlet.
+    // UIKit and Android place a column container and lay out its child locally.
+    (column.visible && column.width_px > 0 || DESKTOP).then(|| PaneBounds {
+        left: if cfg!(exact_host_appkit) || DESKTOP {
+            units(column.x_px)
+        } else {
+            0
+        },
+        width: units(column.width_px),
+        height: None,
+    })
 }
 
 fn set_pane_bounds(
@@ -521,6 +533,9 @@ fn set_pane_bounds(
     let pane = saved.entry(slot).or_default();
     let previous = pane.overrides();
     let previous_size = pane.container();
+    if DESKTOP && hidden(pane.bounds) != hidden(bounds) {
+        turn.set_covered(slot, hidden(bounds))?;
+    }
     pane.bounds = bounds;
     pane.compact_width = compact_width;
     if pane.container() != previous_size {
@@ -554,7 +569,7 @@ fn set_placeholder_bounds(
 
 pub(super) fn stage_columns(
     plan: &Plan,
-    state: &mut super::State,
+    state: &mut State,
     changes: &BTreeMap<usize, Value>,
     has_demands: bool,
     turn: &mut Turn<'_>,
@@ -578,24 +593,9 @@ pub(super) fn stage_columns(
     Ok(())
 }
 
-/// Apply pre-flush column and modal container bounds to mounted/staged
-/// route panes and activate or hide native `empty=` placeholder boxes in the current `turn`.
-pub(super) fn apply_column_styles(
-    plan: &Plan,
-    state: &mut super::State,
-    router_override: Option<&Value>,
-    turn: &mut Turn<'_>,
-    geom: ViewportGeometry,
-) -> Result<(), CoreFault> {
-    let Some((_, link)) = state.routing() else {
-        return Ok(());
-    };
-    (link.operations.columns)(plan, state, router_override, turn, geom)
-}
-
 pub(super) fn route_columns(
     plan: &Plan,
-    state: &mut super::State,
+    state: &mut State,
     router_override: Option<&Value>,
     turn: &mut Turn<'_>,
     geom: ViewportGeometry,
@@ -807,3 +807,56 @@ pub(super) fn route_columns(
     }
     Ok(())
 }
+}
+
+/// Apply pre-flush column and modal container bounds to mounted/staged
+/// route panes and activate or hide native `empty=` placeholder boxes in the current `turn`.
+pub(super) fn apply_column_styles(
+    plan: &Plan,
+    state: &mut State,
+    router_override: Option<&Value>,
+    turn: &mut Turn<'_>,
+    geom: ViewportGeometry,
+) -> Result<(), CoreFault> {
+    let Some((_, link)) = state.routing() else {
+        return Ok(());
+    };
+    (link.operations.columns)(plan, state, router_override, turn, geom)
+}
+
+// Keep the native callbacks local to the plan crate. Only the Linux and Windows
+// painter links the outlet callbacks, including in hostless tests on macOS.
+macro_rules! column_layout {
+    ($($callback:item)*) => {
+        const DESKTOP: bool = false;
+        $($callback)*
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "windows",
+            all(target_os = "macos", not(exact_host_appkit))
+        ))]
+        mod outlet {
+            use super::super::RouteOps;
+            use super::*;
+            const DESKTOP: bool = true;
+            $($callback)*
+
+            impl crate::Links {
+                /// The Linux and Windows painter mounts entries directly in the outlet.
+                pub fn in_outlet<const DATA: bool>(mut self) -> Self {
+                    if let Some(routes) = &mut self.routes {
+                        routes.operations = const {
+                            &RouteOps {
+                                columns: route_columns,
+                                stage_columns: stage_columns,
+                                ..*RouteOps::selected::<DATA>()
+                            }
+                        };
+                    }
+                    self
+                }
+            }
+        }
+    };
+}
+use column_layout;

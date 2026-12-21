@@ -14,7 +14,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     }
     const cards = page.getByTestId('explore-grid').getByRole('link');
     expect(await cards.evaluateAll(links => links.map(a => a.pathname))).toEqual([
-      '/docs/start', '/docs/start-site', '/docs/learn/contract-for-humans', '/docs/learn/games', '/docs/modules', '/docs/reference/cli',
+      '/docs/start', '/docs/start-site', '/docs/learn/contract-for-humans', '/docs/packages', '/docs/learn/testing', '/docs/learn/games',
     ]);
     expect(await page.getByTestId('for-agents').locator('a[href="/docs/agents#markdown-pages"]').isVisible()).toBe(true);
     await page.getByTestId('all-agent-resources').click();

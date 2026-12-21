@@ -1,3 +1,5 @@
+#[path = "local_cache_tests.rs"]
+mod cache;
 #[path = "device_provider_tests.rs"]
 mod device;
 use super::*;
@@ -73,22 +75,49 @@ component App:
     crate::admit_ios_plan(&plan, root, false).unwrap();
 }
 
-#[test]
-fn ios_encodes_every_field_of_records_with_options() {
+fn meter_bindings(contract: &str) -> String {
     let app = tempfile::tempdir().unwrap();
     let root = app.path();
     let dir = root.join("modules/meter");
     fs::create_dir_all(dir.join("ios")).unwrap();
     fs::write(dir.join("ios/Provider.swift"), "").unwrap();
     fs::write(root.join("app.json"), r#"{"packages":["local/meter"]}"#).unwrap();
-    fs::write(
-        dir.join("module.contract"),
-        format!("{READING_TYPES}module:\n  async report() -> Report\n"),
-    )
-    .unwrap();
+    fs::write(dir.join("module.contract"), contract).unwrap();
     let schema = local::load(root, "local/meter", Target::Ios).unwrap();
-    let mut bindings = String::new();
+    let mut bindings = codegen::generate_swift6(&schema, "core", "ExactModules")
+        .unwrap()
+        .content;
     super::super::calls::adapter(&schema, "LocalMeter", "Meter", &mut bindings);
+    bindings
+}
+
+#[test]
+fn swift_dispatch_preserves_underscores_in_argument_types() {
+    let bindings = meter_bindings(
+        "module:\n  async load_items(label: string) -> string\n  async loadItems(label: string) -> string\n",
+    );
+    for (op, args) in [
+        ("load_items", "LocalMeter_Load_itemsArgs"),
+        ("loadItems", "LocalMeter_LoadItemsArgs"),
+    ] {
+        for pattern in [
+            format!("struct {args}:"),
+            format!("func {op}(context: CallContext, args: {args})"),
+            format!("extension {args}: Decodable"),
+            format!("decode({args}.self,"),
+            format!("(CallContext, {args}) async throws -> String = provider.{op}("),
+        ] {
+            let count = bindings.matches(&pattern).count();
+            assert_eq!(count, 1, "expected one {pattern} in {bindings}");
+        }
+    }
+}
+
+#[test]
+fn ios_encodes_every_field_of_records_with_options() {
+    let bindings = meter_bindings(&format!(
+        "{READING_TYPES}module:\n  async report() -> Report\n"
+    ));
     for key in [
         "value", "id", "label", "flag", "reading", "samples", "values",
     ] {
@@ -824,9 +853,7 @@ fn ios_hatches_discover_legacy_module_without_selecting_arranged_panes_or_other_
         triple: "arm64-apple-macos14.0",
         has_exact_modules: false,
     };
-    let _ = mac_views
-        .attach_swift(&mac_ctx, &mut mac_sources, false)
-        .unwrap();
+    let _ = mac_views.attach(&mac_ctx, &mut mac_sources).unwrap();
     assert!(
         !mac_sources
             .iter()
@@ -959,7 +986,7 @@ fn mixed_local_view_and_legacy_hatch_emits_and_typechecks_sdk_imports() {
         triple: "arm64-apple-ios16.0-simulator",
         has_exact_modules: false,
     };
-    let _ = resolved.attach_swift(&ctx, &mut sources, false).unwrap();
+    let _ = resolved.attach(&ctx, &mut sources).unwrap();
     assert!(sources
         .iter()
         .any(|s| s.ends_with("ExactHatchProvider.swift")));
@@ -1406,7 +1433,7 @@ fn standalone_reminders_compile_for_both_apple_hosts() {
             triple,
             has_exact_modules: false,
         };
-        pkg.attach_swift(&ctx, &mut Vec::new(), false).unwrap();
+        pkg.attach(&ctx, &mut Vec::new()).unwrap();
     });
 }
 

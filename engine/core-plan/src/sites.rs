@@ -67,160 +67,56 @@ pub(super) fn enclosing(p: &Plan, n: NodesId) -> Option<NodesId> {
     enclosing_row(p, &p.node(n))
 }
 
-pub fn enclosing_row(p: &Plan, node: &exact_plan::NodesRow) -> Option<NodesId> {
-    if node.parent.is_some() {
-        return node.parent;
+pub fn enclosing_row(p: &Plan, node: &NodesRow) -> Option<NodesId> {
+    let (mut parent, mut arm) = (node.parent, node.arm);
+    while parent.is_none() {
+        let region = p.region(p.arm(arm?).region);
+        (parent, arm) = (region.parent, region.arm);
     }
-    let mut arm = node.arm;
-    while let Some(a) = arm {
-        let region = p.region(p.arm(a).region);
-        if region.parent.is_some() {
-            return region.parent;
-        }
-        arm = region.arm;
-    }
-    None
+    parent
 }
 
-/// Nodes above a mounted site, including the starting node. A definition can
-/// mount at every use. A fill mounts only at the outlets of its own caller.
-pub fn ancestor_nodes(
-    p: &Plan,
-    start: Option<NodesId>,
-    start_arm: Option<exact_plan::ArmsId>,
-) -> Vec<NodesId> {
-    ancestors_until(p, start, start_arm, None, |_| false)
-}
-
-/// Only follow paths whose first mounted node has the requested kind.
-/// Include the first boundary on each such path.
-pub(super) fn ancestors_until(
-    p: &Plan,
-    start: Option<NodesId>,
-    start_arm: Option<exact_plan::ArmsId>,
-    first: Option<NodeType>,
-    boundary: impl Fn(&exact_plan::NodesRow) -> bool,
-) -> Vec<NodesId> {
-    use alloc::collections::{BTreeMap, BTreeSet};
-    #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
-    enum Path {
-        Caller,
-        Outlet,
-        OutletBeforeParent,
-    }
-    let mut nodes = BTreeMap::<u32, [bool; 3]>::new();
-    let mut arms = BTreeSet::new();
-    let mut waiting = BTreeMap::new();
-    let mut out = Vec::new();
-    let mut stack = Vec::new();
-    let mut initial = Some((start, start_arm, Path::Caller, first.is_some()));
-    let mut fills = None;
-    while let Some((node, arm, path, pending)) = initial.take().or_else(|| stack.pop()) {
-        if let Some(id) = node {
-            let n = p.node(id);
-            if pending && NodeType::from_wire(n.node_type) != first {
-                continue;
-            }
-            let seen = nodes.entry(id.0).or_default();
-            if !seen.contains(&true) {
-                out.push(id);
-            }
-            if !core::mem::replace(&mut seen[path as usize], true) && !boundary(&n) {
-                stack.push((n.parent, n.arm, path, false));
-            }
-            continue;
-        }
-        let Some(arm) = arm else { continue };
-        if !arms.insert((arm.0, path, pending)) {
-            continue;
-        }
-        let r = p.region(p.arm(arm).region);
-        if r.parent.is_some() || r.arm.is_some() {
-            stack.push((r.parent, r.arm, path, pending));
-            continue;
-        }
-        // A slot can forward another fill before the first mounted node.
-        // Resume only the callers that entered with the same requirement.
-        if path == Path::Caller {
-            for u in &p.component_uses {
-                if p.component_def(u.def).arm == arm {
-                    stack.push((u.parent, u.arm, path, pending));
-                }
-            }
-        } else if let Some(callers) = waiting.get(&(arm.0, path)) {
-            for &(parent, arm, outer) in callers {
-                stack.push((parent, arm, outer, pending));
-            }
-        }
-        let callers = fills.get_or_insert_with(|| {
-            exact_core_regions::template::component_fills(p).collect::<Vec<_>>()
-        });
-        for &(u, fill) in callers.iter() {
-            if fill != arm {
-                continue;
-            }
-            let definition = p.component_def(u.def).arm.0;
-            let outlet = if pending {
-                Path::OutletBeforeParent
-            } else {
-                Path::Outlet
-            };
-            let uses = waiting.entry((definition, outlet)).or_insert_with(Vec::new);
-            if uses.is_empty() {
-                let slots = p.component_slots.iter().filter(|s| s.def == u.def);
-                stack.extend(slots.map(|s| (s.parent, s.arm, outlet, pending)));
-            }
-            uses.push((u.parent, u.arm, path));
-            for remaining in [false, true] {
-                if arms.contains(&(definition, outlet, remaining)) {
-                    stack.push((u.parent, u.arm, path, remaining));
-                }
-            }
-        }
-    }
-    out
+pub(super) fn styles<'p>(
+    p: &'p Plan,
+    node: &NodesRow,
+) -> impl Iterator<Item = (StyleId, BindingsRow)> + 'p {
+    node_bindings(p, node).filter_map(|b| Some((b.style_id()?, b)))
 }
 
 /// The text view must own a single paragraph and be the one drawing its lines.
-pub(super) fn native_paragraph(
-    p: &Plan,
+pub(super) fn native_paragraph<const SELECT: u32>(
+    mounts: &crate::Mounts<'_, SELECT>,
     id: NodesId,
     glyph_sites: &mut Option<alloc::collections::BTreeSet<u32>>,
 ) -> bool {
+    use NodeType::{Control, Pressable, Text, TextInput};
+    let p = mounts.plan;
     let promoted = glyph_sites.get_or_insert_with(|| {
-        crate::tier2_text_promotions(p, &Default::default())
-            .into_iter()
-            .map(|r| r.node)
+        p.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| crate::tier2::promotions(p, n).next().is_some())
+            .map(|(i, _)| i as u32)
             .collect()
     });
-    for at in ancestor_nodes(p, Some(id), None) {
+    for at in mounts.ancestors_until(Some(id), None, None, |_, _, _| false) {
         let node = p.node(at);
         if promoted.contains(&at.0)
             || (at != id
                 && matches!(
                     NodeType::from_wire(node.node_type),
-                    Some(
-                        NodeType::Control
-                            | NodeType::Pressable
-                            | NodeType::Text
-                            | NodeType::TextInput
-                    )
+                    Some(Control | Pressable | Text | TextInput)
                 ))
         {
             return false;
         }
-        for binding in node_bindings(p, &node) {
-            use crate::vocab::StyleId as S;
-            if binding.kind == BindingKind::Style
-                && matches!(
-                    S::from_bit(binding.id.into()),
-                    Some(S::OverflowWrap | S::TextAlign)
-                )
-                && !promoted.is_empty()
-                && crate::direct(&p.code_at(binding.expr), Opcode::Str).is_none()
-            {
-                return false;
-            }
+        if !promoted.is_empty()
+            && styles(p, &node).any(|(id, b)| {
+                matches!(id, StyleId::OverflowWrap | StyleId::TextAlign)
+                    && b.direct_text(p).is_none()
+            })
+        {
+            return false;
         }
     }
     true
@@ -493,15 +389,21 @@ fn measurable_style(p: &Plan, b: &BindingsRow) -> bool {
             .is_some()
 }
 
-fn measurable_symbol(source: &str) -> Option<()> {
+/// The symbol role and platform name must both fit the generated measurement table.
+pub fn button_symbol(source: &str) -> Option<(&str, &str)> {
     let role = source.strip_prefix("symbol:")?;
     let key = exact_schema::apple_symbol_name(role);
-    (!key.is_empty() && !role.chars().chain(key.chars()).any(char::is_control)).then_some(())
+    (!key.is_empty() && !role.chars().chain(key.chars()).any(char::is_control))
+        .then_some((role, key))
 }
 
 // A component child can mount under several owners. Track caption order separately
 // for each, so both pre-capture and face selection agree on trailing images.
-fn any_button_child(p: &Plan, mut check: impl FnMut(usize, &NodesRow, bool) -> bool) -> bool {
+fn any_button_child(
+    mounts: &crate::Mounts,
+    mut check: impl FnMut(usize, &NodesRow, bool) -> bool,
+) -> bool {
+    let p = mounts.plan;
     let mut seen_text = alloc::vec![false; p.nodes.len()];
     p.nodes.iter().enumerate().any(|(idx, child)| {
         let text = child.node_type == NodeType::Text as u8;
@@ -517,7 +419,8 @@ fn any_button_child(p: &Plan, mut check: impl FnMut(usize, &NodesRow, bool) -> b
             return visit(parent);
         }
         let id = NodesId(idx as u32);
-        ancestor_nodes(p, Some(id), None)
+        mounts
+            .ancestors(&child)
             .into_iter()
             .any(|owner| owner != id && visit(owner))
     })
@@ -544,57 +447,69 @@ pub fn needs_button_face(p: &Plan, active_style: impl Fn(&BindingsRow) -> bool) 
             }
         }
     }
-    buttons.contains(&true)
-        && any_button_child(p, |owner, child, trailing| {
+    if !buttons.contains(&true) {
+        return false;
+    }
+    let mut cache = Default::default();
+    any_button_child(
+        &crate::Mounts::new(p, &mut cache),
+        |owner, child, trailing| {
             buttons[owner]
                 && (trailing
                     || child.node_type == NodeType::Text as u8
                         && node_bindings(p, child)
                             .any(|b| written_style(&b).is_some_and(caption_style)))
-        })
+        },
+    )
 }
 
-/// For every node in `p`, whether it is a native button qualifying for pre-captured
-/// `ButtonMetrics` (`LLP 1258.004`), computed in one linear pass over `p.nodes`.
+/// Which native buttons qualify for pre-captured `ButtonMetrics` (LLP 1258.004).
 pub fn button_metrics_eligible_nodes(p: &Plan) -> Vec<bool> {
-    let mut eligible: Vec<_> = p
-        .nodes
-        .iter()
-        .map(|node| {
-            let mut sized = false;
-            button(p, &node)
-                && node_bindings(p, &node).all(|b| {
-                    if button_size_binding(&b) {
-                        sized = true;
-                        return button_sizes(p, &b, |_| {});
-                    }
-                    !button_custom_face_binding(p, &b) && measurable_style(p, &b)
-                })
-                && sized
-        })
-        .collect();
-    if eligible.contains(&true) {
-        any_button_child(p, |owner, child, trailing| {
-            if eligible[owner] {
-                let text = child.node_type == NodeType::Text as u8;
-                eligible[owner] = !trailing
-                    && node_bindings(p, child).all(|b| {
-                        if text && b.is_prop(PropId::Text) {
-                            return crate::closed_string_words(p, &b, |_| {});
+    crate::Mounts::new(p, &mut Default::default()).button_metrics_eligible_nodes()
+}
+
+impl crate::Mounts<'_> {
+    pub fn button_metrics_eligible_nodes(&self) -> Vec<bool> {
+        let p = self.plan;
+        let mut eligible: Vec<_> = p
+            .nodes
+            .iter()
+            .map(|node| {
+                let mut sized = false;
+                button(p, &node)
+                    && node_bindings(p, &node).all(|b| {
+                        if button_size_binding(&b) {
+                            sized = true;
+                            return button_sizes(p, &b, |_| {});
                         }
-                        if !text && b.is_prop(PropId::ImageSource) {
-                            return crate::binding_closed_values(p, &b, |v| {
-                                measurable_symbol(v.as_str()?)
-                            })
-                            .is_some();
-                        }
-                        !button_custom_face_binding(p, &b)
-                    });
-            }
-            false
-        });
+                        !button_custom_face_binding(p, &b) && measurable_style(p, &b)
+                    })
+                    && sized
+            })
+            .collect();
+        if eligible.contains(&true) {
+            any_button_child(self, |owner, child, trailing| {
+                if eligible[owner] {
+                    let text = child.node_type == NodeType::Text as u8;
+                    eligible[owner] = !trailing
+                        && node_bindings(p, child).all(|b| {
+                            if text && b.is_prop(PropId::Text) {
+                                return crate::closed_string_words(p, &b, |_| {});
+                            }
+                            if !text && b.is_prop(PropId::ImageSource) {
+                                return crate::binding_closed_values(p, &b, |v| {
+                                    button_symbol(v.as_str()?).map(|_| ())
+                                })
+                                .is_some();
+                            }
+                            !button_custom_face_binding(p, &b)
+                        });
+                }
+                false
+            });
+        }
+        eligible
     }
-    eligible
 }
 
 pub fn needs_button_metrics(p: &Plan) -> bool {

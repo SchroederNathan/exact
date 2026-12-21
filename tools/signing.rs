@@ -45,6 +45,25 @@ fn envelope(key: &Ed25519KeyPair, payload: &str) -> String {
     )
 }
 
+fn parse_bootstrap(bytes: &[u8], now: u64) -> Result<(DeliveryBootstrap, RootMetadata)> {
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    {
+        Ok(DeliveryBootstrap::parse_and_validate_at(bytes, now)?)
+    }
+    #[cfg(all(test, not(any(target_os = "macos", target_os = "linux", windows))))]
+    {
+        // The app library exposes only the launch parser. Check the signing clock separately.
+        let (app, _) = DeliveryBootstrap::parse_for_launch(bytes)?;
+        let root = verify_root_self_signature(
+            app.root_text.as_bytes(),
+            (now > 0).then_some(now),
+            &RingEd25519Verifier,
+            Default::default(),
+        )?;
+        Ok((app, root))
+    }
+}
+
 pub(crate) fn keys(dir: &Path, config: &Path, now: u64) -> Result<()> {
     let mut config: serde_json::Value = serde_json::from_slice(&fs::read(config)?)?;
     if !config.is_object()
@@ -79,7 +98,7 @@ pub(crate) fn keys(dir: &Path, config: &Path, now: u64) -> Result<()> {
     };
     app.root_text = envelope(&key, &serialize_root(&root));
     let bytes = serde_json::to_vec_pretty(&app)?;
-    DeliveryBootstrap::parse_and_validate_at(&bytes, now)?;
+    parse_bootstrap(&bytes, now)?;
     let mut directory = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut directory, 0o700);
@@ -105,7 +124,7 @@ pub(crate) fn sign(
     commit: &str,
     now: u64,
 ) -> Result<()> {
-    let (app, root) = DeliveryBootstrap::parse_and_validate_at(&fs::read(bootstrap)?, now)?;
+    let (app, root) = parse_bootstrap(&fs::read(bootstrap)?, now)?;
     let mut manifest = String::new();
     let limit = exact_delivery::host::METADATA_JSON_LIMIT;
     fs::File::open(path)?
@@ -239,7 +258,7 @@ mod tests {
         fs::remove_file(dir.join("root.pk8"))?;
         issue(&digest)?;
         let update = fs::read(path.with_file_name("update.json"))?;
-        let (app, _) = DeliveryBootstrap::parse_and_validate_at(&fs::read(&bootstrap)?, now)?;
+        let (app, _) = parse_bootstrap(&fs::read(&bootstrap)?, now)?;
         let config = app.into_host_config(
             temp.path().join("store"),
             temp.path().to_owned(),

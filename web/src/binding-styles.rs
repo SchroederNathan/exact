@@ -232,6 +232,9 @@ impl Site<'_> {
                     return Ok(());
                 }
             }
+            if matches!(disposition(style), Disposition::IgnoredMotion) {
+                return Ok(());
+            }
             return Err(crate::projection::styles::unsupported(style));
         }
         if census.pointer.binding(id.0) {

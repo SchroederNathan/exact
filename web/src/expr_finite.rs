@@ -424,6 +424,14 @@ pub(super) fn finite_lower(
                 u
             };
             visit(&unfolded, dimension, path, cx, map)
+        } else if let Some(slot) = value.slot.filter(|_| cx.scope.validate_only) {
+            // No CSS is emitted, so a mutable slot needs only a check of its possible strings.
+            let names = crate::option_color::literals(cx.plan, slot)
+                .ok_or("choose between literal strings for this style")?;
+            for &name in names.iter() {
+                map(&Value::str(cx.plan.str(name)))?;
+            }
+            Ok(String::new())
         } else if let Some(id) = cx.scope.svg_length {
             use exact_kernel_style::StyleId::{X, Y};
             *cx.traps = true;

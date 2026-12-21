@@ -136,11 +136,11 @@ use session_archive::SessionArchive;
 pub(crate) mod sharing;
 mod swift_hooks;
 mod swift_link;
+#[cfg(test)]
+use launch_link_tests::plist;
 pub use paths::{build_scroll_only_automation_seed, catalogue_archive, fold_sdk_source};
 pub use publication::{build_app_with_launch_audit, outcome};
 use publication::{launch_link, worlds};
-#[cfg(test)]
-use publication::{plist, plist_for_world};
 pub use scene_headers::scene_headers;
 pub(crate) use swift_hooks::is_gesture_commit;
 pub use swift_hooks::window_hooks::{emit_fold_hooks, SCROLL_EDGE_HOOKS};
@@ -241,6 +241,11 @@ impl SwiftFiles for Vec<PathBuf> {
     }
 }
 
+fn build_fix(platform: &str) -> [&str; 7] {
+    let tool = "exact-apple-tool";
+    ["cargo", "run", "-p", tool, "--", "build", platform]
+}
+
 fn build_at(
     options: Options,
     (app, source): (&str, &Path),
@@ -295,8 +300,7 @@ fn build_at(
     let compiled = if reference {
         None
     } else {
-        let tool = "exact-apple-tool";
-        let fix = ["cargo", "run", "-p", tool, "--", "build", platform];
+        let fix = build_fix(platform);
         let target = match action {
             _ if resident.is_some() => origin::Target::Resident,
             BuildAction::ModuleHost(_)
@@ -454,10 +458,21 @@ fn build_at(
         BuildAction::OriginLinkSeed { out, .. } => out.to_path_buf(),
         _ => out,
     };
-    let swift_cache_root = matrix.as_deref().unwrap_or(&out);
+    let simulator_dev = simulator && development && !compile_only && resident.is_none();
+    // A resident already owns its directory. Keep the generated include,
+    // archive and bundle together until the release record is published.
+    let output = resident
+        .is_none()
+        .then(|| publication::Output::claim(&out))
+        .transpose()?;
+    let (mut cache, mut jobs) = (matrix, None);
     let shared_host = resident.is_some() || reference || own.is_shared_host();
-    let (names, bundle, executable) =
-        publication::ProductNames::prepare(&out, &manifest, shared_host)?;
+    let (names, bundle, executable, stage) = publication::ProductNames::prepare(
+        &out,
+        &manifest,
+        shared_host,
+        output.as_ref().filter(|_| simulator_dev),
+    )?;
     let app_target = (resident.is_none() && !reference).then_some(&manifest);
     let (triple, minimum_os) = swift_link::deployment_target(simulator, app_target)?;
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
@@ -665,7 +680,7 @@ fn build_at(
             reloadable || flags.field_change || selection::field_handles(&plan, EventKind::Input);
         let gestures = swift_hooks::needs_gesture_bridge(&plan);
         own.config.gestures = gestures;
-        let layout_pan = exact_core_plan::presentation::hears_pan(&plan);
+        let layout_pan = swift_hooks::LayoutPan::for_plan(&plan);
         let gesture_commits = swift_hooks::plan_uses_gesture_commits(&plan);
         let separator_keys = resident_submit || selection::separator_keys(&plan);
         sources.swift(separator_keys, "swift/Separator");
@@ -946,6 +961,7 @@ fn build_at(
                     companion,
                     accessible: hooks.accessibility,
                     navigation,
+                    live_routes: hooks.live_routes(),
                     dialog_sheet,
                     core_in_app: navigation && own.is_core(),
                     styled: text_styles,
@@ -1148,7 +1164,7 @@ fn build_at(
             "tool/tests/images/MixedChecks",
         );
         sources.swift(
-            gestures || layout_pan || flags.back_guards,
+            gestures || layout_pan != swift_hooks::LayoutPan::None || flags.back_guards,
             "swift/GestureScroll",
         );
         hooks.attach_optional_bridges(app_dir, simulator, &mut header, &mut sources);
@@ -1321,6 +1337,11 @@ fn build_at(
             &["Applier", "ApplierTake", "ApplierApply", "Snapshot"],
         );
         sources.push(root().join("apple/scene/SceneReads.swift"));
+        if simulator_dev && own.packages.selected() && !own.packages.can_reuse_host() && !hooks.sdui
+        {
+            cache = out.parent().map(Path::to_owned);
+            jobs = own.packages.simulator_jobs(&out, &manifest.id)?;
+        }
         if transport {
             let carrier_prefix = if worker_engine {
                 Some("exact_worker_")
@@ -1329,7 +1350,8 @@ fn build_at(
             };
             transport::select(
                 &plan,
-                &out,
+                cache.as_deref().unwrap_or(&out),
+                jobs.as_ref().map_or(&out, |j| &j.transport),
                 &sdk,
                 &triple,
                 development,
@@ -1356,7 +1378,7 @@ fn build_at(
         }
     };
     publication::add_launch_sources(&mut sources, &out, options, launch_marks, audit_launch)?;
-    swift_link::compile_and_link(
+    let result = swift_link::compile_and_link(
         &swift_link::SwiftLinkInputs {
             flags,
             shared_host,
@@ -1373,7 +1395,9 @@ fn build_at(
             sdk: &sdk,
             triple: &triple,
             minimum_os: &minimum_os,
-            swift_cache_root,
+            swift_cache_root: cache.as_deref().unwrap_or(&out),
+            combined_simulator: simulator_dev && cache.is_some(),
+            jobs: jobs.as_ref(),
             archive_root: &archive_root,
             options,
             platform,
@@ -1402,7 +1426,12 @@ fn build_at(
         },
         sources,
         action,
-    )
+    )?;
+    if let (Some(stage), Some(_)) = (stage, &result) {
+        let record = stage.path().join("product.json");
+        exact_native_cache::publish(stage, &[(&bundle, &out), (&record, &out)], |_| Ok(()))?;
+    }
+    Ok(result)
 }
 
 #[path = "../../transport/build.rs"]

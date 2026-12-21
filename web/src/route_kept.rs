@@ -1,3 +1,4 @@
+use crate::control_emission::optional;
 use crate::events::Template;
 use crate::{expr::Scope, plan::Plan, route_scroll::entry_tabs, visit_writes};
 use exact_plan::{ArmsId, Opcode, RegionKind, RegionsId, SlotsId, StrId, TypesId};
@@ -371,11 +372,9 @@ pub(super) fn instances(
     let runtime = super::select_template(&runtime, "kept-bindings", plan.facts.binding_graph.get());
     let bounds = restore_bounds(plan, &slots.kept);
     let runtime = super::select_template(&runtime, "kept-bounds", !bounds.is_empty());
-    let bounds = if bounds.is_empty() {
-        String::new()
-    } else {
+    let bounds = optional(!bounds.is_empty(), || {
         format!("function keptBounds(row){{{bounds}return row;}}")
-    };
+    });
     format!(
         "{}const routeOwn={},keptWidth={};{bounds}{}",
         source.lines().map(str::trim).collect::<String>(),

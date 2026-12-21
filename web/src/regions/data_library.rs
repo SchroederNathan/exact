@@ -79,20 +79,16 @@ impl Activation {
         declarations: &BTreeMap<&str, usize>,
         context: &BTreeMap<String, bool>,
     ) -> String {
-        context
-            .iter()
-            .map(|(name, written)| {
-                let hoisted = declarations
-                    .get(name.as_str())
-                    .is_some_and(|&i| self.statements[i].hoisted);
-                if hoisted && !self.bound[name].iter().any(|u| u.write) {
-                    name.clone()
-                } else {
-                    accessor((name, written))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(",")
+        crate::resource::comma(context.iter().map(|(name, written)| {
+            let hoisted = declarations
+                .get(name.as_str())
+                .is_some_and(|&i| self.statements[i].hoisted);
+            if hoisted && !self.bound[name].iter().any(|u| u.write) {
+                name.clone()
+            } else {
+                accessor((name, written))
+            }
+        }))
     }
 
     fn within(&self, at: usize) -> Option<usize> {
@@ -434,7 +430,7 @@ pub(super) fn share<'a>(
         for (name, w) in &written {
             *accessors.entry(name.clone()).or_insert(false) |= w;
         }
-        let names = stable.into_iter().collect::<Vec<_>>().join(",");
+        let names = crate::resource::comma(stable);
         let head = match (names.is_empty(), written.is_empty()) {
             (true, true) => String::new(),
             (false, true) => format!("const{{{names}}}={binding};"),

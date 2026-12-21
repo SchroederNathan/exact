@@ -36,6 +36,9 @@ During a noninteractive push, if the destination reports a changed allocation
 as the page and bar are installed, run the acknowledgement immediately and
 apply the measured layout to that frame. The destination can show new data
 and run field commands while its bar moves.
+For a noninteractive sheet presentation UIKit targets the navigation
+controller. Apply its top page’s measured layout on the same path. The
+presenting bar can move with that sheet during the update.
 
 The observer acknowledges Back once the outgoing bar items disappear, which
 can happen after UIKit calls `didShow`. Other visible bars must also settle.

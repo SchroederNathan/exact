@@ -214,7 +214,7 @@ fn editor_and_key_attachment_are_selected_together() {
     for (input, controlled) in [(false, None), (true, None), (true, Some(true))] {
         let hooks = control_emission::RowHooks {
             control_dispatch: controlled,
-            ..Default::default()
+            ..control_emission::RowHooks::plain()
         };
         let (helper, rows) =
             events::row_wire(&[E::Keyup], true, false, input, &hooks, "", false).unwrap();
@@ -908,7 +908,7 @@ fn check_mechanism_costs(html: &str, plan: &exact_plan::Plan) {
         &control_emission::RowHooks {
             control_dispatch: Some(true),
             retired_events: events::hover(plan),
-            ..Default::default()
+            ..control_emission::RowHooks::plain()
         },
         "",
         false,

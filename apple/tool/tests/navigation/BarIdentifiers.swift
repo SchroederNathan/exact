@@ -396,6 +396,66 @@ final class BarScene: UIResponder, UIWindowSceneDelegate {
 @main
 @MainActor
 enum Main {
+  static func checkPendingPress() {
+    let session = SessionView()
+    let snap = Snapshot()
+    session.snapshot = snap
+    let sheet = UIViewController()
+    let bar = sheet.navigationItem
+    let chrome = ExactSceneChrome(
+      node: 20, bar: 0, mode: 0, large: 0, scroll: 0, header: 21, back: 0)
+    snap.kids[21] = [22, 23]
+    let text = UInt64(SceneTable.chromeitem.rawValue) << 32
+    for id: UInt32 in [22, 23] {
+      snap.nodes[id] = ExactSceneNode(node: id, generation: 7)
+      snap.chromeItems[id] = ExactSceneChromeItem(
+        node: id, route: 20, header: 21, ordinal: 0, flags: id == 23 ? 1 : 0)
+    }
+    func project() {
+      session.applyChromeBarItems(sheet, routeNode: 20, chrome: chrome, in: snap)
+    }
+    snap.store.texts[text | 22] = "6:Cancel0:6:Cancel"
+    snap.store.texts[text | 23] = "4:Done0:4:Done"
+    project()
+    guard let done = bar.rightBarButtonItem, let pending = done.primaryAction else {
+      fail("missing Done action")
+    }
+    check(done.accessibilityIdentifier == nil, "Done received an identifier before publication")
+    session.testIdentifiers.names[23] = (1, "done")
+    session.updateTestIdentifier(23)
+    check(done.accessibilityIdentifier == "done", "Done missed its late identifier")
+
+    snap.store.texts[text | 22] = "6:Cancel0:7:Dismiss"
+    project()
+    check(bar.leftBarButtonItem?.accessibilityLabel == "Dismiss", "Cancel kept its old name")
+    pending.performWithSender(nil, target: nil)
+    check(
+      bar.rightBarButtonItem === done && done.primaryAction === pending
+        && done.accessibilityIdentifier == "done" && session.pressed.count == 1
+        && session.pressed[0] == (23, 7),
+      "the first edit after identifier delivery interrupted the pending Done press")
+
+    snap.nodes[23]?.generation = 8
+    project()
+    pending.performWithSender(nil, target: nil)
+    check(session.pressed.count == 1, "a pending press crossed generations")
+    let replacement = bar.rightBarButtonItem
+    replacement?.primaryAction?.performWithSender(nil, target: nil)
+    check(
+      replacement?.accessibilityIdentifier == "done" && session.pressed.count == 2
+        && session.pressed[1] == (23, 8),
+      "the new Done target lost its identifier or press")
+
+    for name: String? in ["save", nil] {
+      session.testIdentifiers.names[23] = name.map { (1, $0) }
+      session.updateTestIdentifier(23)
+      project()
+      check(
+        bar.rightBarButtonItem === replacement && replacement?.accessibilityIdentifier == name,
+        "renaming or clearing the identifier replaced Done or kept its old identifier")
+    }
+  }
+
   static func main() async {
     if CommandLine.arguments.last?.hasPrefix("hosted") == true {
       exit(
@@ -406,6 +466,7 @@ enum Main {
   }
 
   static func run(in window: UIWindow, hosted: Bool) async {
+    checkPendingPress()
     let rootVC = UIViewController()
     let session = SessionView(frame: window.bounds)
     session.ownerVC = rootVC

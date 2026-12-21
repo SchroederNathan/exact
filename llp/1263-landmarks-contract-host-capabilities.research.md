@@ -844,6 +844,12 @@ Search for Fuji in Landmarks and select Map. In a stripped release with conditio
 
 With LLP 1258.002 D3, the signed release opened both the main map and the map in Mount Fuji's Info pane. At 900 by 700, scroll the gallery by 435 points, resize to 390 by 550 and return. The gallery captures before and after matched byte for byte. Repeat the resize with Activities selected in Info. Those captures matched too. These checks cover settled content. They do not measure the animation between sizes.
 
+### R111. Does a scroll change the card’s lift or its return?
+
+On a 440 by 956 point iOS 27.2 simulator, hold Mount Fuji for 1.1 seconds at the initial position, then repeat after two upward drags. At rest the three top edges were at pixel rows 1470, 1012 and 497. Each photo was 553 pixels tall. During each lift, with the left edge at pixel 63, the photo reached 583 pixels. Both ends cleared the strip by 15 pixels. The menu opened above the photo at the first position and below it at the other two.
+
+Dismiss by tapping outside the menu. Each time, both the card and the stationary badge button returned to their original frames. Open the card from the third position and go back. The card returned to y = 165⅔ points and the badge button to y = 860. These measurements cover geometry. The automation waited for an animation notification while the menu was open, so its elapsed time does not measure interaction latency.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

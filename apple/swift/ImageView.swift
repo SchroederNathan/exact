@@ -240,7 +240,7 @@ final class SceneImageView: UIImageView {
       }
       if source.isEmpty { onNatural?(nil) }
     }
-    if kind == 2 && (changed || self.symbolFont != symbolFont) {
+    if kind == 2, !source.isEmpty, changed || self.symbolFont != symbolFont {
       self.symbolFont = symbolFont
       let configuration = symbolFont.map { UIImage.SymbolConfiguration(font: $0) }
       func symbol() -> UIImage? { UIImage(systemName: source, withConfiguration: configuration) }
@@ -255,7 +255,7 @@ final class SceneImageView: UIImageView {
           source)
       }
       let size = displayedImage?.size ?? .zero
-      if !source.isEmpty && (changed || size != natural) {
+      if changed || size != natural {
         natural = size
         onNatural?(displayedImage == nil ? nil : natural)
       }
@@ -272,8 +272,8 @@ final class SceneImageView: UIImageView {
     if backdrop != nil && edgeBinding?.isActive != true { remountEdges() }
     super.layoutSubviews()
     #if VECTORS
-      if kind == 2, let resized = template(bounds.size), displayedImage !== resized {
-        displayedImage = resized
+      if kind == 2, !source.isEmpty, let icon = template(bounds.size), displayedImage !== icon {
+        displayedImage = icon
       }
     #endif
     if kind != 2 { requestIfSized(false, in: bounds.size) }

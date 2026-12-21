@@ -658,7 +658,7 @@ async function commandWork(siblings, selection, seed = html => html) {
   }
   if (selection === 'dialog') {
     source = source.replace(column, '  action open\n    showModal("confirm")\n' + column)
-      + '      button "Open" press=open\n      dialog id="confirm"\n        text "Confirm"\n';
+      + '      button "Open" press=open\n      dialog id="confirm" aria-label="Confirm"\n        text "Confirm"\n';
   }
   const fragment = selection === 'embedded' ? 'mount' : undefined;
   const product = await publish('development', source, undefined, {fragment});
@@ -1043,7 +1043,7 @@ for (const mode of modes) {
         (blurFirst ? '    blur()\n    showModal("confirm")\n' : '    showModal("confirm")\n    blur()\n') +
         column + `      input id="origin" aria-label="Origin"
       button "Open" testId="open" press=open retainFocus=true
-      dialog id="confirm"
+      dialog id="confirm" aria-label="Confirm"
         input id="answer" aria-label="Answer" autofocus=true
 `;
       await page(mode, source, async p => {
@@ -1065,7 +1065,7 @@ for (const mode of modes) {
 ` + column + `      input id="origin" aria-label="Origin"
       button "Open" testId="open" press=open retainFocus=true
       text \`\${count}\` testId="count"
-      dialog id="confirm"
+      dialog id="confirm" aria-label="Confirm"
         text "Confirm"
 `;
     await page(mode, source, async p => {
@@ -1248,7 +1248,7 @@ const refusalCases = [
 ];
 
 function dialogRefusalSource(argument, layout, left) {
-  const dialog = 'dialog id=`${prefix}-confirmation`';
+  const dialog = 'dialog id=`${prefix}-confirmation` aria-label="Confirmation"';
   const button = layout === 'rowArgument' ? 'button "Open" press=confirm(item)' : 'button "Open" press=confirm';
   const view = {
     dialog: [button, dialog],
@@ -1278,7 +1278,7 @@ ${view.map(line => '      ' + line).join('\n')}
 
 component Other:
   view:
-    dialog id="right-confirmation"
+    dialog id="right-confirmation" aria-label="Right confirmation"
 `;
 }
 

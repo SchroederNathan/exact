@@ -128,6 +128,22 @@ fn option(b: &BindingsRow, id: PropId) -> bool {
     b.is_prop(id)
 }
 
+/// An ordinary vertical scroll can follow its measured end on the desktop display.
+pub fn plain_follow_end(p: &Plan, node: &exact_plan::NodesRow) -> Result<bool, &'static str> {
+    if node.node_type == NodeType::ScrollView as u8 {
+        for id in node.bindings.iter() {
+            let binding = p.binding(id);
+            if option(&binding, PropId::ScrollFollowEnd) {
+                return match crate::literal_value(p, &binding) {
+                    Some(Value::Bool(value)) => Ok(value),
+                    _ => Err("Use a literal boolean for scrollFollowEnd on a desktop scroll."),
+                };
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Only a host with a placement consumer can open a list at its end (LLP 1172.002.001).
 /// UIKit and AppKit also check that the selected product links the consumer.
 pub(crate) fn places_end(host: AdmissionHost) -> bool {
@@ -970,9 +986,10 @@ fn row_geometry<const COMPONENTS: bool>(
         }
         let root = crate::sites::enclosing(p, id) == Some(port);
         for (site, key, b) in written_styles(p, id) {
-            let inset = |v: &Value| {
-                if v.as_str() != Some("0%") {
-                    return absolute(v);
+            // A shorthand can vary horizontally and leave both vertical arms equal.
+            let inset = |text: &str| {
+                if text != "0%" {
+                    return !text.contains('%');
                 }
                 !window
                     || matches!(key, StyleId::PaddingTop | StyleId::PaddingBottom)
@@ -982,7 +999,7 @@ fn row_geometry<const COMPONENTS: bool>(
             use StyleId::*;
             let reason = match key {
                 PaddingTop | PaddingBottom | MarginTop | MarginBottom
-                    if !every_value(p, &b, inset) =>
+                    if !crate::code::word_domain::<false>(p, &b, inset) =>
                 {
                     "list.row-percentage-inset"
                 }

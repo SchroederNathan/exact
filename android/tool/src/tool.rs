@@ -1,9 +1,18 @@
 include!("preflight.rs");
 
+macro_rules! bail {
+    ($($message:tt)+) => {
+        return Err(format!($($message)+))
+    };
+}
+
 mod activity;
 mod build;
 mod delivery;
 mod game;
+#[cfg(test)]
+#[path = "../tests/fixtures/hybrid.rs"]
+mod hybrid_fixture;
 mod hybrid_verify;
 mod ledger;
 mod native_views;

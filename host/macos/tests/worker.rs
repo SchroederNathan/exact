@@ -935,6 +935,10 @@ fn routed_lists_post_navigation_and_read_only_the_shown_viewport() {
         assert!(selected.router && selected.nav_chrome && selected.hrefs && selected.viewport);
         assert_eq!(selected.worker_engine, worker);
         let (header, swift) = emit_links(&selected);
+        for reader in ["inset_readers", "sheet_preferences", "route_stops"] {
+            assert!(!header.contains(reader), "AppKit declared {reader}");
+            assert!(!swift.contains(reader), "AppKit linked {reader}");
+        }
         for entry in [
             "back",
             "native",

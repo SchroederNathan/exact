@@ -6,6 +6,16 @@ use std::{fs, path::Path};
 
 const NOTE: &str = include_str!("../../../../apps/notes/document/app.contract");
 
+#[test]
+fn seeded_document_menu_requires_markdown_markup() {
+    let markdown = |source| {
+        let plan = contract::compile(source).unwrap();
+        FormPlan::decode(&plan.encode()).unwrap().uses_markdown()
+    };
+    assert!(markdown(NOTE));
+    assert!(!markdown(&NOTE.replace(r#"markup="markdown""#, "")));
+}
+
 fn form(source: &str) -> Form {
     let plan = contract::compile(source).unwrap();
     FormPlan::decode(&plan.encode())

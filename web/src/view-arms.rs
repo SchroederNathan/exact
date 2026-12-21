@@ -1,4 +1,5 @@
 //! Route, conditional and keyed arms share the lexical layout used by the view.
+use crate::control_emission::{choose, optional};
 use crate::{
     census::Census,
     expr::Scope,
@@ -148,12 +149,7 @@ pub(super) fn emit(
             let key_expr = key(&item_scope)?;
             let parent =
                 if joined && scope.instances && unused_tab(plan, scope, RegionsId(id as u32)) {
-                    if index.is_some() {
-                        ",[[],indices]"
-                    } else {
-                        ",[],"
-                    }
-                    .into()
+                    choose(index.is_some(), ",[[],indices]", ",[],").into()
                 } else {
                     capture(plan, scope)
                 };
@@ -165,12 +161,10 @@ pub(super) fn emit(
                 (false, [one]) => format!(",{one}"),
                 (false, many) => format!(",[{}]", many.join(",")),
             };
-            let frames = if joined {
+            let frames = optional(joined, || {
                 let indices = index.map_or_else(String::new, |i| format!(",indices=[{i},...b]"));
                 format!("const items=[{item},...a]{indices};")
-            } else {
-                String::new()
-            };
+            });
             let key = census.view_functions.declare(
                 &format!("{pattern},[k{layout}]"),
                 &format!("{frames}return {key_expr}"),
@@ -221,11 +215,7 @@ pub(super) fn emit(
                 subject.to_owned()
             };
             if let Some(slots) = compared.get(&id) {
-                let selectors = slots
-                    .iter()
-                    .map(|s| format!("s{s}"))
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let selectors = crate::resource::comma(slots.iter().map(|s| format!("s{s}")));
                 let source = super::range_rows::filter_source(plan, id)
                     .filter(|id| plan.facts.derive_functions.borrow().contains_key(id))
                     .map(|id| {

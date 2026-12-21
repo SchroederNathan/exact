@@ -8,6 +8,9 @@ impl Resident {
         crate::selection::app_sources(bytes)
     }
     pub fn check(session: &str, app: &Path) -> Result<()> {
+        Self::source_plan(session, app).map(drop)
+    }
+    pub(super) fn validate(session: &str, app: &Path) -> Result<()> {
         let valid = session
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-');
@@ -15,7 +18,7 @@ impl Resident {
             return Err("session id needs 1..40 ASCII letters, digits or hyphens".into());
         }
         fs::metadata(app.join("app.contract")).map_err(|e| e.to_string())?;
-        reject_swift(app, app)
+        Ok(())
     }
     pub fn preflight(session: &str, app: &Path) -> Result<Option<PathBuf>> {
         Self::preflight_plan(session, app).map(|(_, worker)| worker)
@@ -37,10 +40,13 @@ impl Resident {
         }
         Ok(())
     }
-    fn preflight_plan(session: &str, app: &Path) -> Result<(exact_plan::Plan, Option<PathBuf>)> {
-        Self::check(session, app)?;
+    fn source_plan(
+        session: &str,
+        app: &Path,
+    ) -> Result<(contract::Manifest, exact_plan::Plan, contract::SourceMap)> {
+        Self::validate(session, app)?;
         let manifest = contract::Manifest::read(app)?;
-        let id = manifest.id;
+        let id = &manifest.id;
         if !id.split('.').all(|label| {
             !label.is_empty()
                 && label
@@ -54,6 +60,12 @@ impl Resident {
             origin::Target::Resident,
             |errors| contract::format_compile_errors(&errors).into(),
         )?;
+        check_swift(app, &manifest, &plan)?;
+        Ok((manifest, plan, map))
+    }
+    fn preflight_plan(session: &str, app: &Path) -> Result<(exact_plan::Plan, Option<PathBuf>)> {
+        let (manifest, plan, map) = Self::source_plan(session, app)?;
+        let id = manifest.id;
         haptics::Patterns::for_plan(app, &manifest.json, &plan)?;
         let mut admission = Admission::default();
         let canvas = crate::selection::resident_canvas(&plan, app, None)?;
@@ -87,7 +99,7 @@ impl Resident {
         app: &Path,
         stage: impl FnMut(&str) -> Result<()>,
     ) -> Result<Publication> {
-        Self::check(session, app)?;
+        Self::validate(session, app)?;
         let output = Output::claim(out)?;
         let source = out.join("source/app.contract");
         if source.parent().unwrap().exists() {
@@ -110,12 +122,8 @@ pub(super) fn copy_dir(from: &Path, to: &Path, skip_exact: bool) -> Result<()> {
                 .components()
                 .next()
                 .is_some_and(|component| component.as_os_str() == ".exact");
-        if !under_exact {
-            return Err(
-                "cannot copy a directory into itself; choose an output directory outside the source"
-                    .into(),
-            );
-        }
+        reject_if!(!under_exact =>
+            "cannot copy a directory into itself; choose an output directory outside the source");
     }
     copy_entries(from, to, skip_exact)
 }
@@ -173,7 +181,32 @@ fn copy_entries(from: &Path, to: &Path, skip_exact: bool) -> Result<()> {
     }
     Ok(())
 }
-fn reject_swift(app: &Path, directory: &Path) -> Result<()> {
+
+pub(super) fn check_swift(
+    app: &Path,
+    manifest: &contract::Manifest,
+    plan: &exact_plan::Plan,
+) -> Result<()> {
+    use exact_apple_stamp::plist::{bundle_id_override, sanitize_bundle_stem};
+    let packages = plan.package_extensions();
+    if packages.values().any(|id| id.starts_with("local/")) {
+        let selected = native_views::local::ios(plan, app)?;
+        if let Some(path) = selected.first_ios_source(app) {
+            return Err(Failure::ResidentSwift {
+                provider: path.to_string_lossy().replace('\\', "/"),
+                bundle: format!("{}.app", sanitize_bundle_stem(&manifest.name)),
+                identifier: bundle_id_override(manifest)
+                    .unwrap_or(&manifest.id)
+                    .to_owned(),
+            });
+        }
+    }
+    let unused = exact_apple_stamp::classify::unused_local_packages(app, manifest, &packages);
+    reject_loose_swift(app, app, unused)
+}
+
+// Swift outside a declared package still requires a native extension.
+fn reject_loose_swift(app: &Path, directory: &Path, unused: bool) -> Result<()> {
     for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         let name = path
@@ -183,11 +216,11 @@ fn reject_swift(app: &Path, directory: &Path) -> Result<()> {
         if name.starts_with('.') || ["target", "node_modules"].contains(&name) {
             continue;
         }
-        if path.is_symlink() {
+        if path.is_symlink() || (unused && directory == app && name == "modules") {
             continue;
         }
         if path.is_dir() {
-            reject_swift(app, &path)?;
+            reject_loose_swift(app, &path, unused)?;
         } else if path.extension().and_then(|s| s.to_str()) == Some("swift") {
             return Err(format!("prebuilt iOS development host cannot load app-owned Swift `{}`; supply a native development extension or remove that input", path.strip_prefix(app).map_err(|e| e.to_string())?.display()).into());
         }
