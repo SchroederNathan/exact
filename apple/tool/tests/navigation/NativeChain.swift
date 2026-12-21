@@ -10,7 +10,19 @@ struct Revision {
   var removals: [ExactSceneRemoval] = []
 }
 enum ScenePresentation: UInt32 { case sheet = 1 }
-struct ProbeSnapshot {
+enum SceneFlag { static let scrolls: UInt32 = 1 << 3 }
+extension ExactSceneNode {
+  var frame: CGRect {
+    CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(width), height: CGFloat(height))
+  }
+}
+func reorderCredit(_ host: SessionView, _ id: UInt32) -> UIEdgeInsets { .zero }
+
+final class ProbeSnapshot {
+  func inert(_ id: UInt32) -> Bool { false }
+  var target = CGPoint.zero
+  var parents: [UInt32: Int64] = [14: 11]
+  func parent(_ id: UInt32) -> Int64 { parents[id] ?? -1 }
   var entries: [ExactSceneEntry] { [] }
   var header = ExactSceneHeader()
   var generation: UInt32 = 2
@@ -25,6 +37,14 @@ struct ProbeSnapshot {
   func node(_ id: UInt32) -> ExactSceneNode? {
     var node = ExactSceneNode()
     node.generation = generation
+    if id == 14 {
+      node.x = Float(target.x)
+      node.y = Float(target.y)
+      node.width = 8
+      node.height = 8
+    } else {
+      node.flags = SceneFlag.scrolls
+    }
     return node
   }
 }
@@ -544,11 +564,17 @@ extension FoldHostProbeMain {
   private static func windowPadding() {
     func update(
       _ mode: UIScrollView.ContentInsetAdjustmentBehavior,
-      motion: ResizingStrip.Motion = .idle, left: Float = 172, top: Float = 278
+      motion: ResizingStrip.Motion = .idle, left: Float = 172, top: Float = 278,
+      delta: (Float, Float)? = nil
     ) -> CGPoint {
       let host = SessionView(frame: CGRect(x: 0, y: 0, width: 375, height: 667))
       host.snapshot?.header.revision = 9
       let list = ResizingStrip(frame: host.bounds)
+      let window = UIWindow(frame: host.bounds)
+      window.addSubview(host)
+      defer { host.removeFromSuperview() }
+      list.host = host
+      list.tag = 11
       list.contentSize = CGSize(width: 900, height: 1600)
       host.addSubview(list)
       host.views[11] = list
@@ -572,7 +598,11 @@ extension FoldHostProbeMain {
       host.scheduleViewportUpdate()
       list.contentOffset = CGPoint(x: 124, y: 224)
       list.motion = .idle
-      requests.publish(host, left: left, top: top)
+      if let (x, y) = delta {
+        list.scrollBy(x, y)
+      } else {
+        requests.publish(host, left: left, top: top)
+      }
       host.terms.overlap.top = 82
       host.terms.overlap.left = 80
       host.padding.top = 0
@@ -596,6 +626,12 @@ extension FoldHostProbeMain {
     check(
       update(.always, left: 0) == CGPoint(x: -80, y: 220), "window padding lost the first column")
     check(update(.always, top: 0) == CGPoint(x: 120, y: -82), "window padding lost the first row")
+    check(
+      update(.always, delta: (16, 0)) == CGPoint(x: 140, y: 220),
+      "horizontal scrollBy lost the pending window position")
+    check(
+      update(.always, delta: (0, -16)) == CGPoint(x: 120, y: 208),
+      "vertical scrollBy lost the pending window position")
   }
 
   static func unchangedPlacement() {

@@ -333,8 +333,24 @@ internal fun insetRadii(radii: FloatArray, wPx: Float, hPx: Float, bt: Float, br
 }
 
 // Android shrinks corners that exceed the padding box. The resulting curve can cross the outer edge.
-internal fun radiiFit(radii: FloatArray, width: Float, height: Float): Boolean =
-    radii.indices.all { radii[it] <= if (it % 2 == 0) width else height }
+internal fun radiiFit(radii: FloatArray, width: Float, height: Float): Boolean {
+    for (i in radii.indices step 2) {
+        val fits = radii[i] <= width && radii[i + 1] <= height
+        if (!fits) return false
+    }
+    return true
+}
+
+internal class BoxPath : Path() {
+    private var inner: Path? = null
+
+    fun subtractRoundRect(left: Float, top: Float, right: Float, bottom: Float, radii: FloatArray) {
+        val edge = inner ?: Path().also { inner = it }
+        edge.reset()
+        edge.addRoundRect(left, top, right, bottom, radii, Direction.CW)
+        op(edge, Op.DIFFERENCE)
+    }
+}
 
 /** [path] and the outer [radii] are scratch space. Pass null for square corners. */
 internal fun drawBoxBorders(
@@ -350,7 +366,7 @@ internal fun drawBoxBorders(
     cBottom: Int,
     cLeft: Int,
     radii: FloatArray?,
-    path: Path,
+    path: BoxPath,
     strokePaint: Paint,
     fillPaint: Paint,
 ) {
@@ -384,8 +400,7 @@ internal fun drawBoxBorders(
             if (radiiFit(radii, innerW, innerH)) {
                 path.addRoundRect(bl, bt, wPx - br, hPx - bb, radii, Path.Direction.CCW)
             } else {
-                val edge = Path().apply { addRoundRect(bl, bt, wPx - br, hPx - bb, radii, Path.Direction.CW) }
-                path.op(edge, Path.Op.DIFFERENCE)
+                path.subtractRoundRect(bl, bt, wPx - br, hPx - bb, radii)
             }
         }
         fillPaint.color = ink

@@ -40,11 +40,8 @@ pub(super) fn manifest_id(
     };
     exact_apple_stamp::plist::validate_bundle_id(id)
         .map_err(|error| Failure::check(error.message))?;
-    if id.contains('_') {
-        return Err(Failure::check(
-            "use only letters, digits, periods and hyphens in the iOS bundle identifier",
-        ));
-    }
+    reject_if!(id.contains('_') =>
+        Failure::check("use only letters, digits, periods and hyphens in the iOS bundle identifier"));
     Ok(Some(id.to_owned()))
 }
 
@@ -392,6 +389,7 @@ pub fn outcome(product: &Product) -> Result<Outcome> {
     }
     for path in [
         product.bundle.join("hello.plan"),
+        product.bundle.with_file_name("entitlements.plist"),
         product.bundle.with_file_name(delivery::EXPRESSION_RECORD),
     ] {
         if path.exists() {

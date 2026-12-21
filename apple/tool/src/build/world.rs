@@ -79,12 +79,10 @@ fn contact_surfaces(
                 format!("Declare {name} in worlds or remove it from apple.twoFingerWorlds."),
             ));
         };
-        if !surfaces.insert(surface.to_owned()) {
-            return Err((
-                index,
-                format!("Declare {name} only once in apple.twoFingerWorlds."),
-            ));
-        }
+        reject_if!(!surfaces.insert(surface.to_owned()) => (
+            index,
+            format!("Declare {name} only once in apple.twoFingerWorlds."),
+        ));
     }
     Ok(surfaces.into_iter().collect())
 }

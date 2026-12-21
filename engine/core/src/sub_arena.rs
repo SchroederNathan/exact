@@ -863,40 +863,40 @@ mod tests {
     use super::*;
     use crate::{CoreSession, RefusalCause};
 
+    use SubArenaProfile::{FirstParty, Sandboxed};
+
+    fn register(table: &mut SubArenaTable, id: u32, profile: SubArenaProfile) -> SubArenaId {
+        let id = SubArenaId(id);
+        let quota = match profile {
+            FirstParty => SubArenaQuota::FIRST_PARTY_DEFAULT,
+            Sandboxed => SubArenaQuota::SANDBOXED_DEFAULT,
+        };
+        table.register(id, profile, quota).unwrap();
+        id
+    }
+
+    fn acknowledge(session: &mut CoreSession, table: &mut SubArenaTable) {
+        let epoch = session.take_revision().unwrap().epoch;
+        session.acknowledge(epoch).unwrap();
+        table.advance_ack(epoch);
+    }
+
     #[test]
     fn bulk_eviction_and_refused_turn_preserve_slot_positions() {
         let mut session = CoreSession::new(900);
         let mut table = SubArenaTable::default();
-        let fp = SubArenaId(1);
-        let sb = SubArenaId(2);
-        table
-            .register(
-                fp,
-                SubArenaProfile::FirstParty,
-                SubArenaQuota::FIRST_PARTY_DEFAULT,
-            )
-            .unwrap();
-        table
-            .register(
-                sb,
-                SubArenaProfile::Sandboxed,
-                SubArenaQuota::SANDBOXED_DEFAULT,
-            )
-            .unwrap();
+        let fp = register(&mut table, 1, FirstParty);
+        let sb = register(&mut table, 2, Sandboxed);
 
         let mut fp_slots = Vec::new();
         for i in 0..32usize {
             let s1 = table
-                .run_turn(&mut session, fp, SubArenaProfile::FirstParty, |t| {
-                    t.create_text("fp")
-                })
+                .run_turn(&mut session, fp, FirstParty, |t| t.create_text("fp"))
                 .unwrap();
             fp_slots.push(s1);
             if i % 2 == 0 {
                 table
-                    .run_turn(&mut session, sb, SubArenaProfile::Sandboxed, |t| {
-                        t.create_text("sb")
-                    })
+                    .run_turn(&mut session, sb, Sandboxed, |t| t.create_text("sb"))
                     .unwrap();
             }
         }
@@ -905,7 +905,7 @@ mod tests {
 
         // Remove interior slots then fail the turn -> rollback must restore every slot_pos.
         let err = table
-            .run_turn(&mut session, fp, SubArenaProfile::FirstParty, |t| {
+            .run_turn(&mut session, fp, FirstParty, |t| {
                 t.remove(fp_slots[0])?;
                 t.remove(fp_slots[5])?;
                 t.remove(fp_slots[17])?;
@@ -929,9 +929,7 @@ mod tests {
         }
 
         table.slot_vec_probes = 0;
-        table
-            .evict_checked(&mut session, fp, SubArenaProfile::FirstParty)
-            .unwrap();
+        table.evict_checked(&mut session, fp, FirstParty).unwrap();
         assert_eq!(
             table.slot_vec_probes, 32,
             "bulk eviction must perform exactly one O(1) indexed removal per slot"
@@ -942,7 +940,7 @@ mod tests {
         assert_eq!(table.live_slots(sb), 16);
         assert_eq!(table.arenas[&fp].slots.capacity(), 0);
         table
-            .run_turn(&mut session, fp, SubArenaProfile::FirstParty, |t| {
+            .run_turn(&mut session, fp, FirstParty, |t| {
                 for _ in 0..128 {
                     t.create_text("burst")?;
                 }
@@ -954,7 +952,7 @@ mod tests {
         let old = table.arenas[&fp].slots.clone();
         let page = old[64].slot as usize / crate::slot::PAGE_SIZE;
         table
-            .run_turn(&mut session, fp, SubArenaProfile::FirstParty, |t| {
+            .run_turn(&mut session, fp, FirstParty, |t| {
                 for slot in old {
                     t.remove(slot)?;
                     t.create_text("replacement")?;
@@ -979,40 +977,20 @@ mod tests {
         let measure_probes = |n: usize| -> usize {
             let mut session = CoreSession::new(901);
             let mut table = SubArenaTable::default();
-            let fp = SubArenaId(1);
-            let other = SubArenaId(2);
-            table
-                .register(
-                    fp,
-                    SubArenaProfile::FirstParty,
-                    SubArenaQuota::FIRST_PARTY_DEFAULT,
-                )
-                .unwrap();
-            table
-                .register(
-                    other,
-                    SubArenaProfile::FirstParty,
-                    SubArenaQuota::FIRST_PARTY_DEFAULT,
-                )
-                .unwrap();
+            let fp = register(&mut table, 1, FirstParty);
+            let other = register(&mut table, 2, FirstParty);
             for i in 0..n {
                 table
-                    .run_turn(&mut session, fp, SubArenaProfile::FirstParty, |t| {
-                        t.create_text("a")
-                    })
+                    .run_turn(&mut session, fp, FirstParty, |t| t.create_text("a"))
                     .unwrap();
                 if i % 8 == 0 {
                     table
-                        .run_turn(&mut session, other, SubArenaProfile::FirstParty, |t| {
-                            t.create_text("b")
-                        })
+                        .run_turn(&mut session, other, FirstParty, |t| t.create_text("b"))
                         .unwrap();
                 }
             }
             table.slot_vec_probes = 0;
-            table
-                .evict_checked(&mut session, fp, SubArenaProfile::FirstParty)
-                .unwrap();
+            table.evict_checked(&mut session, fp, FirstParty).unwrap();
             assert_eq!(table.live_slots(fp), 0);
             assert!(table.slot_index_consistent(fp));
             assert!(table.slot_index_consistent(other));
@@ -1030,29 +1008,18 @@ mod tests {
     fn coalesced_quarantine_and_paged_usage_rollback_cleanly() {
         let mut session = CoreSession::new(902);
         let mut table = SubArenaTable::default();
-        let sb = SubArenaId(1);
-        table
-            .register(
-                sb,
-                SubArenaProfile::Sandboxed,
-                SubArenaQuota::SANDBOXED_DEFAULT,
-            )
-            .unwrap();
+        let sb = register(&mut table, 1, Sandboxed);
         let slots = table
-            .run_turn(&mut session, sb, SubArenaProfile::Sandboxed, |t| {
+            .run_turn(&mut session, sb, Sandboxed, |t| {
                 (0..16)
                     .map(|_| t.create_text("abcd"))
                     .collect::<Result<Vec<_>, _>>()
             })
             .unwrap();
-        let rev = session.take_revision().unwrap();
-        let ep = rev.epoch;
-        drop(rev);
-        session.acknowledge(ep).unwrap();
-        table.advance_ack(ep);
+        acknowledge(&mut session, &mut table);
 
         // Same-length edits keep bytes_used exact and roll back cleanly.
-        let refused = table.run_turn(&mut session, sb, SubArenaProfile::Sandboxed, |t| {
+        let refused = table.run_turn(&mut session, sb, Sandboxed, |t| {
             t.set_text(slots[0], "wxyz")?;
             assert!(t.undo.is_empty());
             t.remove(slots[1])?;
@@ -1074,18 +1041,12 @@ mod tests {
         assert!(table.slot_index_consistent(sb));
 
         // Evicting 16 visible slots coalesces into a single QuarantinedBatch.
-        table
-            .evict_checked(&mut session, sb, SubArenaProfile::Sandboxed)
-            .unwrap();
+        table.evict_checked(&mut session, sb, Sandboxed).unwrap();
         assert_eq!(table.quarantined.len(), 1);
         assert_eq!(table.quarantined[0].count, 16);
         assert_eq!(table.aggregate_sandboxed_slots(), 16);
 
-        let rev2 = session.take_revision().unwrap();
-        let ep2 = rev2.epoch;
-        drop(rev2);
-        session.acknowledge(ep2).unwrap();
-        table.advance_ack(ep2);
+        acknowledge(&mut session, &mut table);
         assert!(table.quarantined.is_empty());
         assert_eq!(table.aggregate_sandboxed_slots(), 0);
     }
@@ -1094,13 +1055,9 @@ mod tests {
     fn a_refused_usage_page_cannot_publish_an_unowned_slot() {
         let mut session = CoreSession::new(903);
         let mut table = SubArenaTable::default();
-        let arena = SubArenaId(2);
-        let profile = SubArenaProfile::Sandboxed;
-        table
-            .register(arena, profile, SubArenaQuota::SANDBOXED_DEFAULT)
-            .unwrap();
+        let arena = register(&mut table, 2, Sandboxed);
         table.slot_usage.rows.refuse_page = true;
-        let result = table.run_turn(&mut session, arena, profile, |t| {
+        let result = table.run_turn(&mut session, arena, Sandboxed, |t| {
             assert_eq!(t.create_text("row"), Err(CoreFault::AllocationRefused));
             Ok(())
         });

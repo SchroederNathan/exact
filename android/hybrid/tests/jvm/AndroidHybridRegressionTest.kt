@@ -58,6 +58,7 @@ object AndroidHybridRegressionTest {
         testOwnerResultsBeforeDraw()
         testOwnerSettleWaiters()
         testVectorIconReuse()
+        testRoundedBoxClips()
         val raw = "demo://open/a?token=+&next=%2F#é"
         val template = "/inbox?received=%s"
         requireHybridEquals(

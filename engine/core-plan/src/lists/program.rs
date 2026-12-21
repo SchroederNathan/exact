@@ -490,31 +490,57 @@ fn expand<'a>(
 ) -> Option<Arc<[Row]>> {
     let mut rows = Vec::with_capacity(items.len());
     let mut bytes = 4usize << 20;
+    let mut name = String::new();
     for item in items {
         let item = item?;
-        let mut name = String::new();
+        name.clear();
         for part in template {
-            let text: &str = match part {
-                Part::Text(s) => s,
+            let text = match part {
+                Part::Text(s) => s.as_ref(),
                 Part::Item => item,
-                Part::Index => &rows.len().to_string(),
+                Part::Index => {
+                    use std::fmt::Write;
+                    let start = name.len();
+                    write!(name, "{}", rows.len()).ok()?;
+                    bytes = bytes.checked_sub(name.len() - start)?;
+                    continue;
+                }
             };
             bytes = bytes.checked_sub(text.len())?;
             name.push_str(text);
         }
-        let mut caption = String::with_capacity(name.len());
-        crate::presentation::append_caption(&mut caption, &name, 0);
-        caption.truncate(caption.trim_end_matches(' ').len());
-        if caption.is_empty() || caption.contains(['\0', '\n', '\r', '\u{2028}', '\u{2029}']) {
-            return None;
-        }
+        let basic = |s: &str| {
+            s.len() <= 256
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ')
+                && s.bytes().any(|b| b.is_ascii_alphabetic())
+        };
+        // A plain caption with single interior spaces is already normalized.
+        let (caption, original, basic_latin) = if !name.starts_with(' ')
+            && !name.ends_with(' ')
+            && basic(&name)
+            && !name.contains("  ")
+        {
+            (name.clone(), None, true)
+        } else {
+            let mut text = String::with_capacity(name.len());
+            crate::presentation::append_caption(&mut text, &name, 0);
+            text.truncate(text.trim_end_matches(' ').len());
+            if text.is_empty() || text.contains(['\0', '\n', '\r', '\u{2028}', '\u{2029}']) {
+                return None;
+            }
+            // Reuse only a short buffer. A long accessible name can take its storage.
+            let original = if name.capacity() > 256 {
+                let raw = std::mem::take(&mut name);
+                (raw != text).then(|| raw.into_boxed_str())
+            } else {
+                (name != text).then(|| Box::from(name.as_str()))
+            };
+            let latin = basic(&text);
+            (text, original, latin)
+        };
         rows.push(Row {
-            basic_latin: caption.len() <= 256
-                && caption
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b' ')
-                && caption.bytes().any(|b| b.is_ascii_alphabetic()),
-            original: (name != caption).then(|| name.into_boxed_str()),
+            basic_latin,
+            original,
             caption,
             fill: fixed.or_else(|| color(item))?,
         });

@@ -1085,6 +1085,8 @@ fn build_macos(
     dmg: bool,
     sign_identity: Option<&str>,
 ) -> Outcome {
+    use exact_macos::build::{self, BuildError};
+
     let plan_only = request.flag("plan");
     let unsigned = request.flag("unsigned");
     let notary_profile = request.string("notary-profile").map(str::trim);
@@ -1113,13 +1115,10 @@ fn build_macos(
             "notarization requires --profile direct, --sign-identity and a named Keychain profile",
         );
     }
-    let host_target = current_target();
     let mode = match plan_host(ReleasePlatform::Macos, None) {
         Ok(m) => Some(m),
         Err(_) if plan_only => None,
-        Err(e) => {
-            return host_unavailable(e);
-        }
+        Err(e) => return host_unavailable(e),
     };
     let flavor = if release { "release" } else { "development" };
     let builder = if export_host_pack && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some() {
@@ -1154,7 +1153,12 @@ fn build_macos(
         if let Some(findings) = contract::module_findings(&request.cwd, "macos") {
             return Outcome::refused(findings);
         }
-        let blockers = builder.err().into_iter().collect::<Vec<_>>();
+        let mut blockers = builder.err().into_iter().collect::<Vec<_>>();
+        let plan = build::record_signing_plan(&mut result, &request.cwd, unsigned, &mut blockers);
+        let instruction = match plan {
+            Ok(step) => step,
+            Err(reason) => return source_finding("macos", reason),
+        };
         let state = if blockers.is_empty() {
             "prepared"
         } else {
@@ -1162,21 +1166,20 @@ fn build_macos(
         };
         result["state"] = json!(state);
         result["blockers"] = json!(blockers);
-        let message = format!(
-            "build macos ({}, plan): {state} {}",
-            profile.as_str(),
-            blockers.join(" ")
-        );
-        return Outcome::new(result, message.trim_end().to_owned());
+        let mut message = format!("build macos ({}, plan): {state}", profile.as_str());
+        for detail in blockers.iter().map(String::as_str).chain(instruction) {
+            message.push(' ');
+            message.push_str(detail);
+        }
+        return Outcome::new(result, message);
     }
     if !unsigned && !cfg!(target_os = "macos") {
-        return Outcome::refused(vec![signing_unavailable(host_target.tag())]);
+        return Outcome::refused(vec![signing_unavailable(current_target().tag())]);
     }
-    let out_dir = request.string("out").map(|p| request.cwd.join(p));
     let options = exact_macos::MacosBuildOptions {
         release,
         unsigned,
-        out_dir: out_dir.clone(),
+        out_dir: request.string("out").map(|p| request.cwd.join(p)),
         bundle_id_override: request.string("bundle-id").map(str::to_owned),
         version_override: request.string("version").map(str::to_owned),
         build_number_override: request.string("build-number").map(str::to_owned),
@@ -1197,27 +1200,50 @@ fn build_macos(
         host_pack: host_pack.as_deref(),
         export_host_pack,
     };
-    let (product, packaged) =
-        match exact_macos::build::build_artifacts(&request.cwd, &options, &artifacts) {
-            Ok(p) => p,
-            Err(exact_macos::build::BuildError::Admission(reason)) => {
-                return contract::module_findings(&request.cwd, "macos")
-                    .map_or_else(|| source_finding("macos", reason), Outcome::refused);
-            }
-            Err(exact_macos::build::BuildError::Presentation(failure)) => {
-                return macos_build_refusal(&request.cwd, *failure);
-            }
-            Err(exact_macos::build::BuildError::Tool(e)) => {
-                let id = if e.starts_with(exact_macos::build::HOST_PACK_ERROR) {
-                    ids::BUILD_PRODUCER_UNAVAILABLE
-                } else {
-                    ids::CLI_INTERNAL
-                };
-                return Outcome::refused(vec![
-                    Diagnostic::new(id, e).lost("The macOS build did not complete.")
-                ]);
-            }
-        };
+    let refuse = |id, error: BuildError, fix| {
+        Outcome::refused(vec![Diagnostic::new(id, error.to_string()).fix(fix)])
+    };
+    let (product, packaged) = match build::build_artifacts(&request.cwd, &options, &artifacts) {
+        Ok(p) => p,
+        Err(e @ BuildError::AppleSignIn) => {
+            let args = ["exact", "build", "macos", "--unsigned"]
+                .into_iter()
+                .chain(release.then_some("--release"));
+            let fix = Fix::command(
+                "Build for external signing",
+                Applicability::PossiblyWrong,
+                args,
+            );
+            return refuse(ids::BUILD_SIGNING_UNAVAILABLE, e, fix);
+        }
+        Err(BuildError::EntitlementsConflict(path, reason)) => {
+            let path = path.strip_prefix(&request.cwd).unwrap_or(&path);
+            let error = BuildError::EntitlementsConflict(path.to_owned(), reason);
+            let fix = Fix::command(
+                "Rebuild after moving the conflicting entries",
+                Applicability::None,
+                &request.argv,
+            );
+            return refuse(ids::BUILD_ENTITLEMENTS_CONFLICT, error, fix);
+        }
+        Err(BuildError::Admission(reason)) => {
+            return contract::module_findings(&request.cwd, "macos")
+                .map_or_else(|| source_finding("macos", reason), Outcome::refused);
+        }
+        Err(BuildError::Presentation(failure)) => {
+            return macos_build_refusal(&request.cwd, *failure);
+        }
+        Err(BuildError::Tool(e)) => {
+            let id = if e.starts_with(build::HOST_PACK_ERROR) {
+                ids::BUILD_PRODUCER_UNAVAILABLE
+            } else {
+                ids::CLI_INTERNAL
+            };
+            return Outcome::refused(vec![
+                Diagnostic::new(id, e).lost("The macOS build did not complete.")
+            ]);
+        }
+    };
     let summary = artifacts.record(&mut result, &product, packaged.as_ref(), flavor);
     Outcome::new(result, summary)
 }

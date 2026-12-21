@@ -812,12 +812,12 @@ fn dialogs_update_disabled_in_place_and_retry_show_mid_transition() {
         "W1 disabled seed anchor must exist in Dialogs.swift"
     );
     let seeded_disabled_bin = compile(tmp.path(), &seeded_disabled, "dialogs_seeded_disabled");
-    // W1 seed 2: removing ownerReady retry guard must fail mid-transition presentation check.
-    let seeded_retry = dialogs_src.replacen(
-        "let ownerReady =\n      owner.viewIfLoaded?.window != nil && !owner.isBeingPresented && !owner.isBeingDismissed\n      && owner.presentedViewController == nil",
-        "let ownerReady = true",
-        1,
-    );
+    // Bypass the owner's checks while keeping the dialog's own presentation check.
+    let owner_ready =
+        "owner.viewIfLoaded?.window != nil && !owner.isBeingPresented && !owner.isBeingDismissed
+      && owner.presentedViewController == nil";
+    assert_eq!(dialogs_src.matches(owner_ready).count(), 1, "{owner_ready}");
+    let seeded_retry = dialogs_src.replacen(owner_ready, "true", 1);
     assert_ne!(
         seeded_retry, dialogs_src,
         "W1 retry seed anchor must exist in Dialogs.swift"
@@ -849,7 +849,7 @@ fn dialogs_update_disabled_in_place_and_retry_show_mid_transition() {
     let res_retry = run_on_sim(&sim, &seeded_retry_bin);
     assert!(
         !res_retry.status.success(),
-        "W1 seeded Dialogs.swift skipping ownerReady guard MUST fail"
+        "the probe accepted a dialog presented during its owner's transition"
     );
     assert!(
         String::from_utf8_lossy(&res_retry.stderr)

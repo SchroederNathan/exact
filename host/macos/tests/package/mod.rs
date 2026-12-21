@@ -95,6 +95,7 @@ fn check_damaged_bundle(build_image: bool) {
         identifier: "test.sample".into(),
         signed: true,
         hardened_runtime: false,
+        entitlements_path: None,
         catalogue: String::new(),
         piece: String::new(),
         no_std: false,
@@ -104,6 +105,16 @@ fn check_damaged_bundle(build_image: bool) {
         plan_digest: String::new(),
     };
     let dmg = dir.path().join("Sample.dmg");
+    let external = MacosProduct {
+        signed: false,
+        entitlements_path: Some(dir.path().join("Sample.entitlements.plist")),
+        ..product.clone()
+    };
+    let why = package_dmg(&external, &plist, Some("Example")).unwrap_err();
+    assert!(
+        why.contains("Developer ID") && why.contains("--unsigned"),
+        "{why}"
+    );
     if build_image {
         let package = package_dmg(&product, dir.path(), None).unwrap();
         assert_eq!(package.dmg, dmg);
@@ -533,15 +544,24 @@ final class Typist: ExactNativeInstance {
     assert!(probe_texts(&late).contains(&"Resume"), "{late}");
 
     // A burst counts and times only accepted presses, then the script continues.
-    check_refusals(run, &["bench-press:locked:3", "bench-press:absent:2"]);
+    check_refusals(
+        run,
+        &[
+            "bench-press:locked:3",
+            "bench-press:absent:2",
+            "bench-press:absent:9223372036854775807",
+        ],
+    );
     let bursts = [
         "bench-press:once:3",
         "bench-press:playtest",
         "bench-press:playtest:0",
         "bench-press:playtest:-1",
+        "bench-press:playtest:1.5",
+        "bench-press:playtest:5001",
     ];
     let burst = run(&format!(
-        "{};bench-press:playtest:2;press:playtest",
+        "{};bench-press:playtest:5000;press:playtest",
         bursts.join(";")
     ));
     assert_eq!(
@@ -549,7 +569,7 @@ final class Typist: ExactNativeInstance {
         serde_json::json!(bursts),
         "{burst}"
     );
-    assert_eq!(burst["script"]["steps"], 4, "{burst}");
+    assert_eq!(burst["script"]["steps"], 5002, "{burst}");
 }
 
 #[test]

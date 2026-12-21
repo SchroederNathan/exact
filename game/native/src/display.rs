@@ -621,7 +621,7 @@ impl<D: Screen> Display for Gpu<D> {
 fn same(target: &[u8], window: &[u8], format: exact_gpu_device::Format) -> Result<(), String> {
     let bgra = format == exact_gpu_device::Format::Bgra8Unorm;
     let order = [[0, 1, 2, 3], [2, 1, 0, 3]][usize::from(bgra)];
-    let mut pairs = target.chunks_exact(4).zip(window.chunks_exact(4));
+    let mut pairs = std::iter::zip(target.as_chunks::<4>().0, window.as_chunks::<4>().0);
     let at = pairs.position(|(t, w)| *t != order.map(|i| w[i]));
     match (at, target.len() == window.len()) {
         (None, true) => Ok(()),

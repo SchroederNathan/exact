@@ -17,6 +17,10 @@ fn exact_bin() -> &'static str {
 }
 
 fn make_app(dir: &Path) {
+    make_app_with_domains(dir, &["applinks:example.org"]);
+}
+
+fn make_app_with_domains(dir: &Path, domains: &[&str]) {
     fs::write(
         dir.join("app.contract"),
         "component Hello\n  view\n    text \"Hello world\"\n",
@@ -28,7 +32,7 @@ fn make_app(dir: &Path) {
             "name": "Hello",
             "short_name": "Hello",
             "app": { "id": "com.exact.hello", "name": "Hello", "version": "1.2.0" },
-            "host": { "ios": { "minimumOS": "17.0", "deviceFamily": ["iphone", "ipad"], "associatedDomains": ["applinks:example.org"] } },
+            "host": { "ios": { "minimumOS": "17.0", "deviceFamily": ["iphone", "ipad"], "associatedDomains": domains } },
             "deploy": { "store": { "ios": "0" } }
         }))
         .unwrap(),
@@ -757,7 +761,7 @@ fn a_linux_host_refuses_a_missing_signer_or_an_unsigned_result() {
     let app = TempDir::new().unwrap();
     let pack = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    make_app(app.path());
+    make_app_with_domains(app.path(), &[]);
     make_host_pack(pack.path(), SdkTarget::Simulator);
 
     let mut command = signed_stamp(app.path(), pack.path(), out.path());
@@ -818,7 +822,7 @@ fn a_stamped_simulator_bundle_is_signed_without_device_entitlements() {
     let app = TempDir::new().unwrap();
     let pack = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    make_app(app.path());
+    make_app_with_domains(app.path(), &[]);
     make_host_pack(pack.path(), SdkTarget::Simulator);
     let mut command = signed_stamp(app.path(), pack.path(), out.path());
     command.args(["--sdk", "simulator"]);
@@ -868,6 +872,36 @@ fn a_stamped_simulator_bundle_is_signed_without_device_entitlements() {
         assert!(printed.contains("slot: CodeDirectory"), "{printed}");
         assert!(!printed.contains("get-task-allow"), "{printed}");
     }
+}
+
+#[test]
+fn associated_domains_cannot_be_signed_with_only_a_simulator_template() {
+    let app = TempDir::new().unwrap();
+    let pack = TempDir::new().unwrap();
+    let out = TempDir::new().unwrap();
+    make_app(app.path());
+    make_host_pack(pack.path(), SdkTarget::Simulator);
+    let result = signed_stamp(app.path(), pack.path(), out.path())
+        .args(["--sdk", "simulator"])
+        .output()
+        .unwrap();
+    let env: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let reason = if cfg!(target_os = "macos") {
+        "install a toolchain"
+    } else {
+        "macOS with Xcode"
+    };
+    assert!(
+        env["findings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(reason),
+        "{env}"
+    );
+    assert!(!build_events(&result.stderr)
+        .iter()
+        .any(|e| e["step"] == "signing"));
+    assert!(fs::read_dir(out.path()).unwrap().next().is_none());
 }
 
 #[test]

@@ -121,8 +121,14 @@ where
     }
 
     #[cfg(feature = "paired-arrows")]
-    fn arrow_owner(&self, name: &str) -> Option<(u32, u32, u64)> {
+    fn arrow_owner(&self, name: &str, grid: Option<&str>) -> Option<(u32, u32, u64)> {
         let node = self.live_focus()?;
+        if let Some(id) = grid {
+            let target = self.companion.nodes.get(&node)?;
+            if target.id.as_deref() != Some(id) && target.test_id.as_deref() != Some(id) {
+                return None;
+            }
+        }
         if self.editable(node)
             || self.inert(node)
             || !self.companion.open_modals.is_empty()
@@ -145,7 +151,23 @@ where
         name: &str,
         next: impl FnOnce() -> bool,
     ) -> Result<Option<After>, String> {
-        if !matches!(name, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown")
+        self.sample_navigation(name, None, || next().then_some(name))
+            .map(|result| result.map(|(after, _)| after))
+    }
+
+    /// Sample one more key before presentation. Return the final dispatch
+    /// result and whether to remove the polled message from the queue.
+    /// A grid owns a stable focus target and updates its cursor synchronously.
+    #[cfg(feature = "paired-arrows")]
+    pub fn sample_navigation<'a>(
+        &mut self,
+        name: &str,
+        grid: Option<&str>,
+        next: impl FnOnce() -> Option<&'a str>,
+    ) -> Result<Option<(After, bool)>, String> {
+        let arrows = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
+        let jump = grid.is_some() && matches!(name, "Home" | "End");
+        if !(jump || arrows.contains(&name))
             || self.stale()
             || self.deadline().is_some()
             || self.unanswered() != 0
@@ -153,26 +175,38 @@ where
         {
             return Ok(None);
         }
-        let Some(owner) = self.arrow_owner(name) else {
+        let Some(owner) = self.arrow_owner(name, grid) else {
             return Ok(None);
         };
+        if jump
+            && arrows
+                .iter()
+                .any(|k| self.answers(k, Held::default(), false).is_some())
+        {
+            return Ok(None);
+        }
         // A fast reply to this step must not overtake a key already
         // ahead of its wake in the window queue.
         self.defer_replies = true;
         let first = self.stroke(name, Held::default(), false);
         self.defer_replies = false;
-        let mut after = first?;
-        if after == After::Stay
-            && self.prevented
-            && next()
-            && self.deadline().is_none()
-            && Some(owner) == self.arrow_owner(name)
-        {
-            after = self.stroke(name, Held::default(), false)?;
-        } else {
-            self.settle()?;
+        let after = first?;
+        let second = (after == After::Stay && self.prevented)
+            .then(next)
+            .flatten()
+            .filter(|key| *key == name && !jump || jump && arrows.contains(key));
+        if let Some(key) = second {
+            if self.deadline().is_none()
+                && (grid.is_none() || self.unanswered() == 0)
+                && Some(owner) == self.arrow_owner(key, grid)
+            {
+                return Ok(Some((self.stroke(key, Held::default(), false)?, true)));
+            }
         }
-        Ok(Some(after))
+        self.settle()?;
+        // Matching arrows in a collection retire together on focus loss.
+        // A rejected grid key keeps its original frame for normal dispatch.
+        Ok(Some((after, grid.is_none() && second.is_some())))
     }
 
     /// A keyboard key (`KeyboardEvent.key`) and its modifiers act on the presented frame.

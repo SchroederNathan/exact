@@ -98,6 +98,25 @@ fn timings_show_the_first_frame_at_each_drawable_size() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn a_timing_report_names_each_reason_a_turn_presented_no_frame() {
+    use crate::{turns_with_no_frame, Summary, Timed};
+    let mut summary = Summary::default();
+    assert_eq!(turns_with_no_frame(&summary), None);
+    summary.times.push(Timed::default());
+    let none = turns_with_no_frame(&summary);
+    assert_eq!(none.as_deref(), Some("turns with no frame: none"));
+    summary.times.clear();
+    summary.skipped = [("minimised", 3), ("covered", 60)].into();
+    let both = turns_with_no_frame(&summary);
+    assert_eq!(
+        both.as_deref(),
+        Some("turns with no frame: covered 60, minimised 3")
+    );
+    summary.times.push(Timed::default());
+    assert_eq!(turns_with_no_frame(&summary), both);
+}
+
 fn accepts_deadline(next: impl Fn(Option<Duration>, Duration, Duration) -> Duration) {
     let period = Duration::from_nanos(16_666_667);
     let previous = period;

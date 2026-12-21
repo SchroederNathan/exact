@@ -5,6 +5,16 @@ use std::{sync::mpsc, time::Duration};
 #[path = "../document/retry.rs"]
 mod retry;
 
+#[test]
+fn seeded_chat_launch_distinguishes_cancel_from_a_failed_picker() {
+    let no_paths = std::iter::empty;
+    assert_eq!(file::one_path(no_paths(), || Ok(None)), Ok(None));
+    assert_eq!(
+        file::one_path(no_paths(), || Err("Unavailable".into())),
+        Err("Unavailable".into())
+    );
+}
+
 fn open(input: &str) -> Display<History> {
     launch(input).0
 }
@@ -406,4 +416,120 @@ fn seeded_keyboard_search_keeps_the_count_clear_of_the_field() {
         .unwrap();
     assert_eq!(app.host.focus(), Some(face.field.node));
     assert_eq!(app.host.field_text(face.field.node), "e");
+}
+
+#[test]
+fn seeded_thread_pages_through_long_messages_and_opens_details_by_number() {
+    let mut messages = vec![serde_json::json!({"role":"user","content":"One"}); 4096];
+    let long = "海 🥭\n".repeat(100);
+    messages[4094] = serde_json::json!({"role":"assistant","content":long});
+    messages[4095] = serde_json::json!({"role":"user","content":"Last","images":["AAAA"]});
+    let mut app = open(&serde_json::json!({"messages":messages}).to_string());
+    let key = |app: &mut Display<History>, name| {
+        let held = Held {
+            control: matches!(name, "r" | "f"),
+            ..Held::default()
+        };
+        app.dispatch(Input::Stroke(name, held, false), |f, _| Ok(f))
+            .unwrap();
+    };
+    let page = |app: &Display<History>| {
+        let node = app.host.find("thread").expect("thread not open");
+        *app.host
+            .presented()
+            .unwrap()
+            .scrollers
+            .iter()
+            .find(|s| s.node == node)
+            .unwrap()
+    };
+    key(&mut app, "End");
+    key(&mut app, "ArrowUp");
+    key(&mut app, "r");
+    let start = page(&app);
+    assert_eq!(app.host.focus(), app.host.find("thread"));
+    assert_eq!(app.host.text("text-4095"), Some(long.clone()));
+    assert!(app.host.presented().unwrap().controls.len() < 40);
+    let top = message_header(&app, 4095).unwrap();
+    assert!((start.port.y..start.port.y + 32).contains(&top));
+    key(&mut app, "PageDown");
+    let step = page(&app).offset - start.offset;
+    assert!(step > start.port.h as f32 * 0.5 && step < start.port.h as f32);
+    key(&mut app, "PageUp");
+    assert_eq!(message_header(&app, 4095), Some(top));
+    key(&mut app, "End");
+    let end = page(&app);
+    assert!((end.content - end.port.h as f32 - end.offset).abs() < 1.);
+    assert_eq!(app.host.text("text-4096").as_deref(), Some("Last"));
+    assert!(app.host.find("image-error").is_none());
+    assert_eq!(app.host.unanswered(), 0);
+    key(&mut app, "Escape");
+    assert_eq!(app.host.text("body"), Some(long));
+    visible(&app, 4094);
+    key(&mut app, "r");
+    key(&mut app, "End");
+    app.dispatch(Input::Resize((960, 720), 96), |f, _| Ok(f))
+        .unwrap();
+    let button = app.host.find("details-4096").unwrap();
+    app.host.press(button).unwrap();
+    app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+    visible(&app, 4095);
+    assert_eq!(app.host.text("body").as_deref(), Some("Last"));
+    assert!(app.host.find("view-image").is_some());
+    assert_eq!(app.host.focus(), app.host.find("detail"));
+    key(&mut app, "r");
+    let last = page(&app);
+    let button = app.host.find("details-4096").expect("last reply offscreen");
+    assert!(app
+        .host
+        .presented()
+        .unwrap()
+        .controls
+        .iter()
+        .any(|c| c.node == button
+            && c.rect.y >= last.port.y
+            && c.rect.y + c.rect.h <= last.port.y + last.port.h));
+    key(&mut app, "f");
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "Last").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    assert_eq!(app.host.text("matches").as_deref(), Some("1 match"));
+    key(&mut app, "r");
+    assert!(app.host.find("thread").is_none());
+    assert!(app.host.find("read").is_none());
+    visible(&app, 0);
+}
+
+#[test]
+fn seeded_paging_back_over_measured_rows_restores_the_reading_line() {
+    let mut messages = vec![serde_json::json!({"role":"user","content":"Survey"}); 4096];
+    messages[4095] = serde_json::json!({"role":"assistant","content":"Observation\n".repeat(50)});
+    let mut app = open(&serde_json::json!({"messages":messages}).to_string());
+    let key = |app: &mut Display<History>, name| {
+        app.dispatch(Input::Stroke(name, Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+    };
+    key(&mut app, "End");
+    app.host.press(app.host.find("read").unwrap()).unwrap();
+    app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+    let before = message_header(&app, 4096).unwrap();
+    for _ in 0..2 {
+        key(&mut app, "PageDown");
+        assert_eq!(message_header(&app, 4096), None);
+        key(&mut app, "PageUp");
+        assert_eq!(message_header(&app, 4096), Some(before));
+    }
+}
+
+fn message_header(app: &Display<History>, number: usize) -> Option<i32> {
+    let node = app.host.find(&format!("details-{number}"))?;
+    app.host
+        .presented()?
+        .controls
+        .iter()
+        .find(|c| {
+            c.node == node && c.rect.y + c.rect.h > c.clip.y && c.rect.y < c.clip.y + c.clip.h
+        })
+        .map(|c| c.rect.y)
 }

@@ -1092,6 +1092,10 @@ extension SessionView {{
     for (from, failure) in [
         ("item.flags & 8 == 0", "search replaced the keyboard"),
         ("item.flags & 16 == 0", "search replaced autocorrection"),
+        (
+            "exact_snapshot_native_chrome_control_exposed(scene.raw, node.node)",
+            "search exposure ignored coverage",
+        ),
     ] {
         assert_eq!(defaults.matches(from).count(), 1);
         fs::write(&changed, defaults.replace(from, "true")).unwrap();
@@ -1104,6 +1108,7 @@ extension SessionView {{
             "{error}"
         );
     }
+    let attached = "nav.navigationBar.window != nil";
     for (from, to, failure) in [
         (
             "self.mounted(host, self.root) === self.view",
@@ -1128,12 +1133,12 @@ extension SessionView {{
         (
             "watchOwnerEdge(view) { [weak self] in self?.report() }",
             "if !(self is ResultPane) { watchOwnerEdge(view) { [weak self] in self?.report() } }",
-            "missed or repeated pane bar edge",
+            "missing results observer",
         ),
         (
             "watchOwnerEdge(view) { [weak self] in self?.report() }",
             "if self is ResultPane { watchOwnerEdge(view) { [weak self] in self?.report() } }",
-            "missed or repeated pane bar edge",
+            "missing arrangement observer",
         ),
         (
             "_ = applyControllerMinimum(host, root, pane)",
@@ -1190,13 +1195,9 @@ extension SessionView {{
             "nav.setNavigationBarHidden(false, animated: false)",
             "dismissal changed the covered page",
         ),
+        (attached, "true", "detached bar held publication"),
         (
-            "nav.navigationBar.window != nil && ",
-            "",
-            "detached bar held publication",
-        ),
-        (
-            "nav.navigationBar.window != nil",
+            attached,
             "nav.navigationBar.window == nil",
             "visible bar released publication",
         ),

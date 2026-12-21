@@ -171,6 +171,49 @@ fn seeded_account_origin_and_hello_request_only_their_own_groups() {
     }
 }
 
+#[test]
+fn seeded_associated_domains_require_a_simulator_link_even_without_keychain() {
+    let app = TempDir::new().unwrap();
+    let host = HostPackManifest::default_for(SdkTarget::Simulator);
+    let request = ClassifyRequest {
+        app_dir: app.path(),
+        sdk: SdkTarget::Simulator,
+        overrides: Default::default(),
+        host_target: Target::MacArm64,
+        host_env: HostEnvironment::default(),
+        development_host: Some(DevelopmentHost {
+            manifest: &host,
+            part_pin: None,
+        }),
+    };
+    let domain = "applinks:example.org";
+    for (value, link) in [
+        (serde_json::json!([domain]), true),
+        (serde_json::json!([]), false),
+        (serde_json::json!(false), false),
+        (serde_json::json!(true), false),
+    ] {
+        write_hello_app(
+            app.path(),
+            serde_json::json!({"app":{"id":"org.example.test","name":"Test"},
+                "host":{"ios":{"associatedDomains":value}}}),
+        );
+        let plan = classify(&request).unwrap();
+        assert_eq!(plan.entitlements.contains(domain), link);
+        assert_eq!(
+            (plan.stampable, plan.module_link),
+            (!link, link),
+            "{plan:?}"
+        );
+        if link {
+            assert!(plan
+                .native_reasons
+                .iter()
+                .any(|r| r.detail.contains("associatedDomains")));
+        }
+    }
+}
+
 // The stamper needs just the Mach-O load commands. Section names in ordinary
 // data are harmless, even when they spell both entitlement section names.
 pub(super) fn executable(sections: &[&str], signed: bool) -> Vec<u8> {

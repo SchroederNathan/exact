@@ -712,7 +712,7 @@ pub struct Entitlements {
     get_task_allow: bool,
     #[serde(rename = "com.apple.developer.associated-domains")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    associated_domains: Vec<String>,
+    pub associated_domains: Vec<String>,
     #[serde(rename = "com.apple.developer.applesignin")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     apple_sign_in: Vec<String>,
@@ -720,6 +720,10 @@ pub struct Entitlements {
     aps_environment: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keychain_access_groups: Vec<String>,
+}
+
+pub fn associated_domains(manifest: &contract::Manifest) -> impl Iterator<Item = &str> {
+    strings(&manifest.json["host"]["ios"]["associatedDomains"])
 }
 
 impl Entitlements {
@@ -737,20 +741,15 @@ impl Entitlements {
         } else {
             identifier.to_owned()
         };
-        let keychain = local_modules || account_origin;
+        let group = (local_modules || account_origin).then(|| application_identifier.clone());
         Self {
-            keychain_access_groups: keychain
-                .then(|| application_identifier.clone())
-                .into_iter()
-                .collect(),
+            keychain_access_groups: group.into_iter().collect(),
             application_identifier,
             team: "$(TeamIdentifier)".into(),
             get_task_allow: device && development,
             apple_sign_in: Vec::new(),
             aps_environment: None,
-            associated_domains: strings(&manifest.json["host"]["ios"]["associatedDomains"])
-                .map(str::to_owned)
-                .collect(),
+            associated_domains: associated_domains(manifest).map(str::to_owned).collect(),
         }
     }
 
@@ -771,17 +770,15 @@ impl Entitlements {
     // Keychain clients need their unprefixed identifier in the linker sections.
     pub fn plist(&self, simulator_link: bool) -> String {
         let mut w = XmlPlist(String::new());
-        if simulator_link {
+        if simulator_link && !self.keychain_access_groups.is_empty() {
             w.str_entry("application-identifier", &self.application_identifier);
-        } else {
-            if self.get_task_allow {
-                w.0.push_str("  <key>get-task-allow</key>\n  <true/>\n");
-            }
-            w.str_array(
-                "com.apple.developer.associated-domains",
-                &self.associated_domains,
-            );
+        } else if self.get_task_allow {
+            w.0.push_str("  <key>get-task-allow</key>\n  <true/>\n");
         }
+        w.str_array(
+            "com.apple.developer.associated-domains",
+            &self.associated_domains,
+        );
         if let Some(environment) = &self.aps_environment {
             w.str_entry("aps-environment", environment);
         }

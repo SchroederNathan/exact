@@ -108,6 +108,38 @@ fn swift_escapes_operation_keywords_without_renaming_exports() {
 }
 
 #[test]
+fn swift_escapes_keyword_fields_but_reports_the_declared_names() {
+    let source = "type Reading = { class: string, Protocol: string }
+module:
+  async read(default: string) -> string
+  async measure(await: number, self: number, switch: number, _self: number) -> Reading
+";
+    let (mut module, _) = parse::read(source, "local/meter").unwrap();
+    module.schema.operations[1].args[2].optional = true;
+    let swift = codegen::generate_swift6(&module.schema, "core", "ExactModules").unwrap();
+    for expected in [
+        "public let `default`: String",
+        "public init(`default`: String)",
+        "self.`default` = `default`",
+        "public let `class`: String",
+        "self.`class` = `class`",
+        "public let `Protocol`: String",
+        "`self` _self_: Double",
+        "self.`self` = _self_",
+        "!`await`.isFinite",
+        "!self.`self`.isFinite",
+        "if let v = `switch`",
+        "invalidArgument(field: \"switch\"",
+    ] {
+        assert!(
+            swift.content.contains(expected),
+            "missing {expected} in {}",
+            swift.content
+        );
+    }
+}
+
+#[test]
 fn seeded_ambiguous_identity_invalid_member_and_cycles_fail_at_the_source() {
     let app = App::new();
     for id in [

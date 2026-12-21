@@ -8,7 +8,9 @@ extension SessionView {
 
 // AppKit can start and finish a live scroll without changing the legal offset.
 private enum EdgeGesture: CaseIterable {
-  case still, bounce, returnToEnd
+  case still, bounce, returnToEnd, requestEnd
+
+  var selectsEnd: Bool { self == .returnToEnd || self == .requestEnd }
 
   @MainActor func perform(_ scroll: SceneScrollView) {
     let center = NotificationCenter.default
@@ -17,7 +19,9 @@ private enum EdgeGesture: CaseIterable {
     precondition(start.offset == start.maximum)
     center.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
     precondition(scroll.isLiveScrolling)
-    if self != .still {
+    if self == .requestEnd {
+      precondition(scriptAppScroll(scroll.host!, scroll.nodeId, start.maximum))
+    } else if self != .still {
       var point = start.position
       let delta = self == .bounce ? clip.scrollPixel * 2 : -clip.scrollPixel
       if start.across { point.x += delta } else { point.y += delta }
@@ -31,6 +35,42 @@ private enum EdgeGesture: CaseIterable {
     center.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
     precondition(!scroll.isLiveScrolling && scroll.mainAxis().offset == start.offset)
   }
+}
+
+// Check before the first frame. A restored offset can flash for one frame
+// even when the animation finishes at the right destination.
+@MainActor private func checkReveal(
+  _ scroll: SceneScrollView, alongside native: NSScrollView, to target: CGPoint, change: () -> Void
+) {
+  let host = scroll.host!
+  let snapshot = host.snapshot!
+  snapshot.parents[35] = Int(scroll.nodeId)
+  snapshot.frames[35] = CGRect(origin: target, size: CGSize(width: 1, height: 1))
+  defer {
+    snapshot.parents[35] = nil
+    snapshot.frames[35] = nil
+  }
+  let clip = scroll.contentView
+  let plain = native.contentView
+  precondition(clip.bounds == plain.bounds && clip.bounds.origin != target)
+  var commands = MacReveal()
+  var finished = false
+  NSAnimationContext.runAnimationGroup { context in
+    context.duration = 0.1
+    commands.apply(host, 35, 32)
+    plain.animator().setBoundsOrigin(target)
+  } completionHandler: {
+    finished = true
+  }
+  change()
+  precondition(
+    clip.bounds == plain.bounds && clip.animator().bounds.origin == target,
+    "reveal to \(target) started at \(clip.bounds), AppKit at \(plain.bounds)")
+  let deadline = Date().addingTimeInterval(2)
+  while !finished && Date() < deadline {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+  }
+  precondition(finished && clip.bounds.origin == target && plain.bounds.origin == target)
 }
 
 MainActor.assumeIsolated {
@@ -111,7 +151,34 @@ MainActor.assumeIsolated {
           move()
           resize(368, from: start)
           gesture.perform(strip)
-          resize(300, from: gesture == .returnToEnd ? 78 : start)
+          resize(300, from: gesture.selectsEnd ? 78 : start)
+        }
+        // Relative commands can leave the edge and return without a live gesture.
+        move()
+        resize(368, from: start)
+        var commands = MacReveal()
+        for dx: Float in [-2, 2] {
+          commands.apply(host, strip.nodeId, 54)
+          commands.apply(host, dx.bitPattern, 55)
+          commands.apply(host, Float.zero.bitPattern, 56)
+          precondition(clip.scrollPosition.x == (dx < 0 ? 8 : 10) && !strip.isLiveScrolling)
+        }
+        resize(300, from: 78)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+          move()
+          resize(368, from: start)
+          let native = NSScrollView(frame: strip.frame)
+          native.automaticallyAdjustsContentInsets = false
+          native.documentView = FlippedDocumentView(frame: strip.flippedDoc.frame)
+          host.addSubview(native)
+          native.layoutSubtreeIfNeeded()
+          native.contentView.scroll(to: clip.bounds.origin)
+          checkReveal(strip, alongside: native, to: CGPoint(x: 4, y: 0)) {
+            native.frame.size.width = 300
+            native.layoutSubtreeIfNeeded()
+            resize(300, from: native.contentView.scrollPosition.x)
+          }
+          native.removeFromSuperview()
         }
       }
     }
@@ -427,7 +494,7 @@ MainActor.assumeIsolated {
       let limit = clip.scrollRange.height
       gesture.perform(list)
       toolbar(80)
-      let expected = gesture == .returnToEnd ? limit : start
+      let expected = gesture.selectsEnd ? limit : start
       precondition(
         clip.scrollPosition.y == expected,
         "inspector after \(gesture) expected \(expected), got \(clip.scrollPosition.y)")
@@ -438,12 +505,15 @@ MainActor.assumeIsolated {
     host.addSubview(native)
     host.layoutSubtreeIfNeeded()
     let center = NotificationCenter.default
-    for view in [native, list] {
-      view.contentView.scrollToPosition(CGPoint(x: 0, y: start))
-      view.reflectScrolledClipView(view.contentView)
+    func clampBoth() {
+      for view in [native, list] {
+        view.contentView.scrollToPosition(CGPoint(x: 0, y: start))
+        view.reflectScrolledClipView(view.contentView)
+      }
+      toolbar(0)
+      precondition(native.contentView.scrollPosition == clip.scrollPosition)
     }
-    toolbar(0)
-    precondition(native.contentView.scrollPosition == clip.scrollPosition)
+    clampBoth()
     for view in [native, list] {
       center.post(name: NSScrollView.willStartLiveScrollNotification, object: view)
     }
@@ -457,6 +527,22 @@ MainActor.assumeIsolated {
     }
     list.layout()
     precondition(native.contentView.scrollPosition == clip.scrollPosition, "late toolbar recovery")
+    if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+      clampBoth()
+      checkReveal(list, alongside: native, to: CGPoint(x: 0, y: 650)) { toolbar(80) }
+      clampBoth()
+      host.snapshot!.entries[0].presentation = 0
+      host.snapshot!.entries[0].modal_group = 1
+      checkReveal(list, alongside: native, to: CGPoint(x: 0, y: 660)) {
+        let pane = CGSize(width: list.bounds.width, height: 160)
+        native.frame.size = pane
+        list.updateExtent(list.flippedDoc.frame.size, paneSize: pane) { list.frame.size = pane }
+        list.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets())
+        host.layoutSubtreeIfNeeded()
+      }
+      host.snapshot!.entries[0] = InspectorEntry()
+      list.frame = host.bounds
+    }
     native.removeFromSuperview()
     clip.scrollToPosition(.zero)
   }

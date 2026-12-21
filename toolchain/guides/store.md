@@ -195,6 +195,11 @@ are supported. If the identity is missing from
 unlocked and the [Apple WWDR G3 intermediate](https://developer.apple.com/help/account/certificates/wwdr-intermediate-certificates/)
 is available.
 
+For an `ios` input, check `keychain-access-groups` in `input.json`.
+An empty list leaves the entitlement out of the signature. If the app
+requests its own group, the profile must allow that group or the team's
+wildcard. If the field is missing, rebuild and approve a fresh input.
+
 If you prepare the input with `ios` and the app's `grants` include
 `notifications.push`, the profile must set `aps-environment` to
 `production`. If an `ios` input links an app-owned provider that

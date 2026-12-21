@@ -8,7 +8,7 @@ pub use exact_game_session::Held;
 use exact_game_session::{At, Bindings, DeviceEvent, Pad, PointerButton};
 use exact_game_session::{PlayerSettings, Reader, Session, Turn, Unread};
 use exact_gpu_device::Frame;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
@@ -134,6 +134,12 @@ pub struct Summary {
     pub idle: u64,
     pub resting: u64,
     pub display: String,
+    /// Each turn without a frame in a timing run counts once, under the first
+    /// applicable reason. In order these are `suspended`, `not shown` (the
+    /// display asked for a retry), `device lost`, `minimised` (zero width or
+    /// height), `covered`, `surface unready`, `no texture acquired`,
+    /// `start arriving` and `nothing to draw`. Empty during ordinary play.
+    pub skipped: BTreeMap<&'static str, u64>,
 }
 
 /// What the world tells the window's thread.
@@ -328,6 +334,13 @@ impl Wake {
         Wake(Arc::downgrade(events))
     }
 
+    #[cfg(all(unix, any(test, feature = "save-on-signals")))]
+    pub(crate) fn close(&self) {
+        if let Some(events) = self.0.upgrade() {
+            let _ = events.send(Event::Close);
+        }
+    }
+
     /// Wakes the loop; false when nothing is left to wake.
     pub fn wake(&self) -> bool {
         let events = self.0.upgrade();
@@ -374,7 +387,7 @@ struct SurfaceBridge {
 pub struct World {
     pub session: Session,
     pub display: Box<dyn Display>,
-    /// Keep each frame's times (a bounded timing run).
+    /// Record frame times and count turns without a frame.
     pub timing: bool,
     pub(crate) script: Option<VecDeque<(u64, Event)>>,
     /// Where each frame shown is kept, whole and encoded (`--frames`).
@@ -886,6 +899,7 @@ impl World {
         self.summary.turns += 1;
         if self.on.suspended {
             self.summary.idle += 1;
+            self.skip(|| "suspended");
             return Ok(Next::Wait);
         }
         let always = self.is(Seed::AlwaysDraws);
@@ -905,9 +919,20 @@ impl World {
         // A view that cannot be shown keeps the stamp of its last frame, so what it
         // wants says nothing of motion: a world at rest stays at rest until it can.
         let wants = shows && self.session.wants_frame(VIEW)?;
+        // The same draw conditions explain an early return at rest and a
+        // turn that ran ticks without drawing.
+        let (minimised, covered) = (self.on.minimised, self.on.covered);
+        let skipped = move || match (shows, failed) {
+            (true, true) => "no texture acquired",
+            (true, false) => "nothing to draw",
+            _ if minimised => "minimised",
+            _ if covered => "covered",
+            _ => "surface unready",
+        };
         let resting = self.session.clock().resting();
         if resting && !self.session.nudged() && !owed && !wants {
             self.summary.idle += 1;
+            self.skip(skipped);
             // A deferred replacement has no main-thread request to wake a resting view.
             if acquired == Presented::Again && !ready && !self.on.covered && !self.on.minimised {
                 return Ok(Next::Sleep(self.on.period));
@@ -954,6 +979,14 @@ impl World {
                 pixels: self.session.view(VIEW)?.size_pixels(),
             });
         }
+        if !done {
+            self.skip(|| match shown {
+                Some(Shown::Again) => "not shown",
+                Some(Shown::Lost(_)) => "device lost",
+                _ if shows && !failed && !draws => "start arriving",
+                _ => skipped(),
+            });
+        }
         self.summary.frames += u64::from(done);
         self.summary.first = self.summary.first.or(done.then(Instant::now));
         self.summary.idle += u64::from(due == 0 && !done);
@@ -971,6 +1004,13 @@ impl World {
                 Next::Wait
             }
         })
+    }
+
+    /// Ordinary play never evaluates the reason or allocates a counter.
+    fn skip(&mut self, why: impl FnOnce() -> &'static str) {
+        if self.timing {
+            *self.summary.skipped.entry(why()).or_default() += 1;
+        }
     }
 
     /// Runs turns on the machine's clock until a close, or until no sender is

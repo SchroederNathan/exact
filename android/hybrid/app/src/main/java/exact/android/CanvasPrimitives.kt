@@ -38,7 +38,7 @@ internal class CanvasPrimitives(
     private val shaderMatrix = Matrix()
     private val tmpSrcRect = Rect()
     private val tmpDstRect = RectF()
-    private val tmpPath = Path()
+    private val tmpPath = BoxPath()
     private val tmpRadii = FloatArray(8)
 
     private fun hasBorder(node: SceneNode): Boolean =

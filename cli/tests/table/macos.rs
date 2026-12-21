@@ -1,6 +1,78 @@
 use super::{finding, finding_sites, run, Files, Verdict};
 
 #[test]
+fn macos_apple_sign_in_plans_require_an_external_profile() {
+    let files: Files = &[
+        ("app.json", br#"{"app":{"id":"test.probe","name":"Probe"},"packages":["local/probe"],"grants":["signin.apple"]}"#),
+        ("modules/probe/module.contract", b"module:\n  requires signin.apple\n  async read() -> string\n"),
+        ("modules/probe/macos/Probe.swift", b""),
+        ("app.contract", br#"use read from "local/probe"
+component App:
+  mutation answer as shape string
+  action start:
+    send answer = read()
+  view:
+    button "Read" press=start
+"#),
+    ];
+    for flags in [
+        "",
+        "--release",
+        "--release --sign-identity Example",
+        "--release --sign-identity Example --notary-profile Local --dmg",
+    ] {
+        let (plan, dir) = run(&format!("exact build macos --plan {flags}"), files);
+        assert_eq!(plan.result["state"], "blocked", "{plan:?}");
+        let why = plan.result["blockers"][0].as_str().unwrap();
+        assert!(
+            why.contains("--unsigned") && why.contains("Developer ID"),
+            "{why}"
+        );
+        assert!(!dir.0.join(".exact/build/macos").exists());
+        if cfg!(target_os = "macos") {
+            let (build, _) = run(
+                &format!("exact build macos --out app.contract {flags}"),
+                files,
+            );
+            assert_eq!(build.findings[0].id, "build.signing-unavailable");
+            assert_eq!(build.findings[0].message, why);
+            let fix = serde_json::to_value(&build.findings[0].fixes[0]).unwrap();
+            let args = fix["action"]["argv"].as_array().unwrap();
+            assert!(args.iter().any(|a| a == "--unsigned"));
+            assert_eq!(
+                args.iter().any(|a| a == "--release"),
+                flags.contains("--release")
+            );
+        }
+    }
+    for flags in [
+        "--unsigned",
+        "--release --unsigned",
+        "--release --unsigned --dmg",
+    ] {
+        let (plan, dir) = run(&format!("exact build macos --plan {flags}"), files);
+        assert_eq!(plan.result["state"], "prepared", "{plan:?}");
+        let step = plan.result["steps"][0].as_str().unwrap();
+        assert!(
+            step.contains("embed") && step.contains("provisioning profile"),
+            "{step}"
+        );
+        assert!(plan.result["entitlements"]
+            .as_str()
+            .unwrap()
+            .contains("com.apple.developer.applesignin"));
+        assert!(!dir.0.join(".exact/build/macos").exists());
+    }
+    let mut unused = files.to_vec();
+    unused.last_mut().unwrap().1 = b"component App:\n  view:\n    text \"Hello\"\n";
+    unused[0].1 = br#"{"app":{"id":"test.probe","name":"Probe"},"packages":["local/probe"],"grants":["signin.apple"],"host":{"macos":{"resources":[{"from":"missing.txt","to":"Resources/hello.txt"}]}}}"#;
+    let (plan, _) = run("exact build macos --plan", &unused);
+    assert_eq!(plan.result["state"], "prepared");
+    assert!(plan.result.get("entitlements").is_none());
+    assert!(plan.result.get("steps").is_none());
+}
+
+#[test]
 fn press_detail_requires_a_host_that_counts_clicks() {
     let app = br#"component App:
   state count = 0

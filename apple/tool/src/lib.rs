@@ -2,11 +2,15 @@
 
 /// Format the diagnostic only on failure. Plain build errors stay strings in
 /// the leaf checks and become internal failures at the operation boundary.
+/// An error expression keeps the check's own error type and class.
 #[macro_export]
 macro_rules! reject_if {
     ($invalid:expr => $message:literal $(, $arg:expr)* $(,)?) => {
+        $crate::reject_if! { $invalid => format!($message $(, $arg)*).into() }
+    };
+    ($invalid:expr => $error:expr) => {
         if $invalid {
-            return Err(format!($message $(, $arg)*).into());
+            return Err($error);
         }
     };
 }
@@ -283,12 +287,8 @@ pub fn qualify() -> Result<Outcome> {
             outcome.artifacts.push(artifact(&root().join(relative))?);
         }
     }
-    if !output.status.success() && outcome.findings.is_empty() {
-        return Err(Failure::Internal(format!(
-            "simulator test exited {} without findings; inspect its test output",
-            output.status
-        )));
-    }
+    reject_if!(!output.status.success() && outcome.findings.is_empty() =>
+        Failure::Internal(format!("simulator test exited {} without findings; inspect its test output", output.status)));
     Ok(outcome)
 }
 

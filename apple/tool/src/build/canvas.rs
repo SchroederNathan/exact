@@ -316,9 +316,8 @@ pub fn typecheck_caltrain_canvas_inputs(compiler: &Path) -> Result<()> {
     let (canvas, _) = resident::admit(&plan, &map, &app, &app, Some(compiler))?;
     let kind = ResidentKind::for_plan(&plan.encode(), !canvas.drawers.is_empty())?;
     let configuration = Configuration::for_plan(&plan);
-    if !kind.draws() || !configuration.clock {
-        return Err("Caltrain type-check requires its Canvas field and deadline selection".into());
-    }
+    reject_if!(!kind.draws() || !configuration.clock =>
+        "Caltrain type-check requires its Canvas field and deadline selection".into());
     let (manifest, _) = write_shim(&app, compiler, Host::Resident(kind), canvas.has_undrawn)?;
     let clockless = Configuration {
         clock: false,
@@ -359,12 +358,8 @@ fn product_archive(output: &str, manifest: &Path) -> Result<PathBuf> {
     let archive = archives.next().ok_or(
         "Cargo did not report the Canvas product archive; rebuild the app's Canvas data crate",
     )?;
-    if archives.next().is_some() {
-        return Err(
-            "Cargo reported more than one Canvas product archive; check the generated link crate"
-                .into(),
-        );
-    }
+    reject_if!(archives.next().is_some() =>
+        "Cargo reported more than one Canvas product archive; check the generated link crate".into());
     Ok(archive)
 }
 

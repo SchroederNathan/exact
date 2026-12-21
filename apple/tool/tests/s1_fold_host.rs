@@ -1366,6 +1366,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         "if followTop && shift.y == 0 {",
     );
     let viewport_seeds = fold_seeds::viewport_seeds(&viewport_seed);
+    let animated = fold_seeds::animated_scroll_seeds(&viewport_seed);
     let end_bin = viewport_seed(
         "lost_end",
         "prior.bottom ? !live.bottom",
@@ -1436,6 +1437,9 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let stdout = check(&bin, &["S1_FOLD_HOST_SIM_PASSED"]);
     eprintln!("s1_fold_host stdout:\n{stdout}");
     let has_ios_27_1 = stdout.contains("IOS_27_1_APIS_EXECUTED=true");
+    if stdout.contains("ANIMATED_SCROLL_EXECUTED") {
+        seeds.extend(animated);
+    }
     let markers = ["DIRECT_ROWS_PASSED", "FOLD_APPLIER_PASSED"];
     let required = if has_ios_27_1 { 2 } else { 1 };
     check(&applier_bin, &markers[..required]);

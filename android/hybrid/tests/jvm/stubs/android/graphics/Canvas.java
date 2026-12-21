@@ -106,6 +106,10 @@ public class Canvas {
         return clipR > clipL && clipB > clipT;
     }
 
+    public boolean clipPath(Path path) {
+        throw new UnsupportedOperationException("Use a recording canvas for path clips");
+    }
+
     public void drawRect(float left, float top, float right, float bottom, Paint paint) {
         drawQuad(left, top, right, bottom, null, paint);
     }
@@ -117,6 +121,7 @@ public class Canvas {
 
     public void drawPath(Path path, Paint paint) {
         if (path != null && path.hasRoundRect) {
+            if (path.hasDifference) throw new UnsupportedOperationException("Use a recording canvas for path differences");
             drawQuad(path.left, path.top, path.right, path.bottom, path.radii, paint);
         }
     }

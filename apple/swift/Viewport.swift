@@ -12,7 +12,12 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
 
   extension UIScrollView {
     fileprivate var halfPixel: CGFloat { 0.5 / max(1, traitCollection.displayScale) }
-    fileprivate var canRestoreReader: Bool { !isTracking && !isDragging && !isDecelerating }
+    fileprivate var readerIsMoving: Bool {
+      if isDragging || isDecelerating { return true }
+      if #available(iOS 17.4, *) { return isScrollAnimating }
+      return false
+    }
+    fileprivate var canRestoreReader: Bool { !isTracking && !readerIsMoving }
   }
 
   class ViewportScroll: ViewportScrollBase {
@@ -356,12 +361,12 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     }
   }
   extension SessionView {
-    // A swipe can return to the clamp before the next inset report.
+    // A swipe or animation can return to the clamp before the next inset report.
     // Count only travel through the document, ignoring elastic overscroll.
     func readerScrolled(_ scroll: ViewportScroll, from old: CGPoint, to current: CGPoint) {
       let strip = old.x != current.x && scroll.stripReader != nil
       let inspector = old.y != current.y && scrollInsets.inspectorReader != nil
-      guard strip || inspector, scroll.isDragging || scroll.isDecelerating,
+      guard strip || inspector, scroll.readerIsMoving,
         let id = UInt32(exactly: scroll.tag), views[id] === scroll
       else { return }
       let inset = scroll.adjustedContentInset
@@ -378,6 +383,16 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       {
         scrollInsets.inspectorReader = nil
       }
+    }
+
+    func acceptScrollMovement(
+      _ scroll: UIScrollView, id: UInt32, from current: CGPoint, clamp: (CGPoint) -> CGPoint
+    ) {
+      // Settling an elastic edge alone does not select a different card or row.
+      let before = clamp(current)
+      let after = clamp(scroll.contentOffset)
+      let axes: UInt32 = (before.x == after.x ? 0 : 1) | (before.y == after.y ? 0 : 2)
+      if axes != 0 { acceptScrollPosition(scroll, id: id, axes: axes) }
     }
 
     func acceptScrollPosition(_ scroll: UIScrollView, id: UInt32, axes: UInt32) {
@@ -964,7 +979,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       rebase: Bool, shift: CGPoint = .zero, searchY: CGFloat? = nil,
       beforeExchange: UIEdgeInsets? = nil
     ) {
-      // Leave a live pull or momentum with UIKit, including elastic offsets.
+      // Leave active scrolling to UIKit, including elastic offsets.
       guard scroll.canRestoreReader else { return }
       let after = scroll.adjustedContentInset
       var offset = position.offset

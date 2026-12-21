@@ -234,6 +234,7 @@ exact2's reading (LLP 1182.000 §6) found that drawing a voxel terrain through r
 - **Audio is its own domain:** a real-time thread fed commands stamped with their tick.
 - A listener's volume can change while the world is held. The host sets it directly on the output, outside the game's command stream, save and hash (LLP 1183.000 C4).
 - **Rest is rest.** A world with nothing moving, no job pending and no input stops its display callback and submits nothing. A finished job wakes it.
+- **Native timing runs account for every turn.** With `--seconds`, the number of frames the display accepted plus the turns that presented no frame equals the turn count. The host counts each such turn once, using the display's reply if it drew a frame and the reason it skipped drawing otherwise. A zero-sized window counts as minimised even when also covered. Only presented frames enter the timing percentiles. The simulated displays in `game/native/tests/` check the counts against the turns the world ran.
 
 ### D11. The web first
 

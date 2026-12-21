@@ -2,7 +2,7 @@
 //! decoding and dispatch so providers never have to parse a props dictionary.
 use super::calls::{encode, input};
 use exact_module_schema::{
-    codegen::{pascal_slug, swift_type},
+    codegen::{pascal_slug, swift_member, swift_type},
     FieldDecl, ModuleSchema, TypeRef,
 };
 use std::fmt::Write;
@@ -21,7 +21,7 @@ fn fields(name: &str, props: &[FieldDecl], out: &mut String) {
         writeln!(
             out,
             "    let {}: {}",
-            field.name,
+            swift_member(&field.name),
             swift_type(&field.ty, field.optional)
         )
         .unwrap();
@@ -90,7 +90,10 @@ pub(super) fn emit(schema: &ModuleSchema, module: &str, stem: &str, out: &mut St
                     let params = command
                         .args
                         .iter()
-                        .map(|f| format!("{}: {}", f.name, swift_type(&f.ty, f.optional)))
+                        .map(|f| {
+                            let name = swift_member(&f.name);
+                            format!("{name}: {}", swift_type(&f.ty, f.optional))
+                        })
                         .collect::<Vec<_>>()
                         .join(", ");
                     write!(case, "({params})").unwrap();
@@ -118,7 +121,14 @@ pub(super) fn emit(schema: &ModuleSchema, module: &str, stem: &str, out: &mut St
                     let values = command
                         .args
                         .iter()
-                        .map(|f| format!("{}: value.{}", f.name, f.name))
+                        .map(|f| {
+                            // Swift warns on escaped argument labels except for inout.
+                            let label = match f.name.as_str() {
+                                "inout" => "`inout`",
+                                name => name,
+                            };
+                            format!("{label}: value.{}", swift_member(&f.name))
+                        })
                         .collect::<Vec<_>>()
                         .join(", ");
                     writeln!(

@@ -858,7 +858,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
     }
     private val bgRect = RectF()
-    private val bgPath = Path()
+    private val bgPath = BoxPath()
     private val layerMatrix = Matrix()
     private val childInvMatrix = Matrix()
     private val clearClipScratch = BackdropClipOutScratch()

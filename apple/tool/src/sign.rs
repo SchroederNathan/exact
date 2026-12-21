@@ -50,11 +50,8 @@ impl Signer {
             let message = format!("{program} failed ({})\n{detail}", output.status);
             return Err(message.trim_end().to_owned());
         }
-        if !bundle.join("_CodeSignature/CodeResources").is_file() {
-            return Err(format!(
-                "{program} left the bundle without _CodeSignature/CodeResources"
-            ));
-        }
+        reject_if!(!bundle.join("_CodeSignature/CodeResources").is_file() =>
+            format!("{program} left the bundle without _CodeSignature/CodeResources"));
         Ok(())
     }
 }
@@ -124,17 +121,12 @@ pub fn prepare(
     }))?;
     Ok(Box::new(move |bundle, executable| {
         let frameworks = nested_code(bundle)?;
-        if !unsigned_bundle(bundle, executable, &frameworks, verify).unwrap_or(false) {
-            return Err(refused(
-                "bundle: supply only unsigned iOS code and its listed frameworks",
-            ));
-        }
+        reject_if!(!unsigned_bundle(bundle, executable, &frameworks, verify).unwrap_or(false) =>
+            refused("bundle: supply only unsigned iOS code and its listed frameworks"));
         let verified = development(json!({
             "bundle": bundle, "frameworks": frameworks, "snapshot": snapshot
         }))?;
-        if verified != true {
-            return Err(refused("signature readback failed"));
-        }
+        reject_if!(verified != true => refused("signature readback failed"));
         Ok(())
     }))
 }
@@ -157,9 +149,7 @@ fn run_driver(mut command: Command, input: Value) -> Result<Value, StampError> {
         .map_err(|_| failure())?;
     let sent = serde_json::to_writer(child.stdin.take().unwrap(), &input);
     let output = child.wait_with_output().map_err(|_| failure())?;
-    if sent.is_err() || !output.status.success() {
-        return Err(failure());
-    }
+    reject_if!(sent.is_err() || !output.status.success() => failure());
     let value: Value = serde_json::from_slice(&output.stdout).map_err(|_| failure())?;
     if let Some(reason) = value["refused"].as_str() {
         return Err(refused(reason));
@@ -185,12 +175,8 @@ pub(crate) fn resolve(
     if let Some(value) = configured.filter(|value| !value.is_empty()) {
         // A bare filename must run the same file we checked, even if PATH has another copy.
         let program = std::path::absolute(value).map_err(|e| format!("{SIGNER_VARIABLE}: {e}"))?;
-        if !executable(&program) {
-            return Err(format!(
-                "{SIGNER_VARIABLE} points at {}, which is not an executable file",
-                program.display()
-            ));
-        }
+        reject_if!(!executable(&program) =>
+            format!("{SIGNER_VARIABLE} points at {}, which is not an executable file", program.display()));
         return Ok(if program.file_name() == Some(OsStr::new("codesign")) {
             Signer::Codesign(program)
         } else {

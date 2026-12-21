@@ -29,15 +29,11 @@ pub(super) struct Probe<'a> {
 /// Build simulator-only instrumentation with the release flags and a separate bundle identity.
 #[doc(hidden)]
 pub fn build_probe(name: &str, source: &Path) -> Result<Product> {
-    if name.is_empty()
+    reject_if!(name.is_empty()
         || !name
             .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-    {
-        return Err(
-            "choose a nonempty probe name with lowercase letters, digits or hyphens".into(),
-        );
-    }
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-') =>
+        "choose a nonempty probe name with lowercase letters, digits or hyphens".into());
     link_notebook(
         Options::release(true),
         BuildAction::LinkOriginProbe(Probe { name, source }),

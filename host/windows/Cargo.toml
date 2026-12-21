@@ -72,7 +72,13 @@ fields = [
     "windows/Win32_UI_WindowsAndMessaging",
 ]
 field-markdown = ["fields", "exact-windows-editor/markdown"]
+file-picker = [
+    "windows/Win32_System_Com",
+    "windows/Win32_UI_Shell_Common",
+    "windows/Win32_UI_WindowsAndMessaging",
+]
 player = [
+    "file-picker",
     "slider",
     "dep:windows-core",
     "dep:exact-fs",
@@ -87,9 +93,6 @@ player = [
     "dep:contract",
     "dep:getrandom",
     "windows/Win32_Storage_FileSystem",
-    "windows/Win32_UI_Shell",
-    "windows/Win32_UI_Shell_Common",
-    "windows/Win32_UI_WindowsAndMessaging",
     "windows/Win32_System_WinRT",
     "windows/Media_Core",
     "windows/Media_Playback",
@@ -114,10 +117,10 @@ text-export = [
 range-text = ["fields", "display/range-text"]
 slider = ["display/slider"]
 before-unload = ["exact-core-plan/before-unload"]
-sheet = ["range-text", "script-file", "list-seek", "text-export", "before-unload"]
+sheet = ["paired-arrows", "file-picker", "range-text", "script-file", "list-seek", "text-export", "before-unload"]
 list-seek = ["display/list-seek"]
 shortcut-menu = ["display/shortcut-menu"]
-chat = ["fields", "script-file", "list-seek", "text-export", "embedded-pictures"]
+chat = ["file-picker", "fields", "script-file", "list-seek", "text-export", "embedded-pictures"]
 embedded-pictures = ["picture-preview", "dep:base64"]
 picture-preview = ["dep:exact-linux-api", "dep:getrandom", "dep:image"]
 script-file = [
@@ -133,6 +136,7 @@ script-file = [
 folder-drop = ["windows/Win32_UI_Shell", "windows/Win32_UI_WindowsAndMessaging"]
 paired-arrows = ["display/paired-arrows"]
 files = [
+    "file-picker",
     "paired-arrows",
     "folder-drop",
     "picture-preview",
@@ -145,9 +149,6 @@ files = [
     "dep:contract",
     "dep:exact-fs",
     "dep:exact-grants",
-    "windows/Win32_UI_Shell",
-    "windows/Win32_UI_Shell_Common",
-    "windows/Win32_UI_WindowsAndMessaging",
     "windows/Win32_Storage_FileSystem",
 ]
 directwrite = [

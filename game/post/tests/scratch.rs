@@ -76,14 +76,10 @@ fn aggregate(inner: &TypeInner) -> bool {
 
 fn pointed_aggregate(module: &Module, inner: &TypeInner) -> bool {
     match inner {
-        TypeInner::Pointer { base, space }
-            if matches!(
-                space,
-                AddressSpace::Function | AddressSpace::Private | AddressSpace::WorkGroup
-            ) =>
-        {
-            aggregate(&module.types[*base].inner)
-        }
+        TypeInner::Pointer {
+            base,
+            space: AddressSpace::Function | AddressSpace::Private | AddressSpace::WorkGroup,
+        } => aggregate(&module.types[*base].inner),
         other => aggregate(other),
     }
 }

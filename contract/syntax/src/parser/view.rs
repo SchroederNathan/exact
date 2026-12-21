@@ -4,6 +4,13 @@ use super::*;
 
 type IfBranch = (Span, Expr, Vec<Node>);
 
+struct ElementHead {
+    positional: Vec<Expr>,
+    attrs: Vec<Attr>,
+    paren_touching: bool,
+    indented: bool,
+}
+
 impl Parser<'_> {
     #[inline(never)]
     pub(super) fn record_extent(&mut self, span: Span) {
@@ -417,8 +424,9 @@ impl Parser<'_> {
         });
         Ok(())
     }
+    // Finish parsing attributes before the next element needs a stack frame.
     #[inline(never)]
-    pub(super) fn node_element(&mut self, word: String, span: Span, out: &mut Vec<Node>) -> R<()> {
+    fn element_head(&mut self, word: &str, span: Span) -> R<ElementHead> {
         self.bump();
         let mut positional = Vec::new();
         let mut attrs = Vec::new();
@@ -427,9 +435,9 @@ impl Parser<'_> {
             && self.peek().span.line == head_span.line
             && self.peek().span.col == head_span.end_col;
         if paren_touching {
-            self.parse_paren_element_args(&word, &mut positional, &mut attrs)?;
+            self.parse_paren_element_args(word, &mut positional, &mut attrs)?;
         } else if !self.at_punct(":") {
-            self.attr_line(&mut positional, &mut attrs, false, Some((&word, span)))?;
+            self.attr_line(&mut positional, &mut attrs, false, Some((word, span)))?;
         }
         if self.at_punct("{") {
             return self.err(
@@ -438,8 +446,8 @@ impl Parser<'_> {
             );
         }
         self.eat_block_colon_newline()?;
-        let mut children = Vec::new();
-        if matches!(self.peek_kind(), TokenKind::Indent) {
+        let indented = matches!(self.peek_kind(), TokenKind::Indent);
+        if indented {
             self.bump();
             while self.at_continuation() || self.at_part() || self.at_state() || self.at_media() {
                 if self.at_media() {
@@ -458,17 +466,32 @@ impl Parser<'_> {
                     self.state_part(&format!("`{word}`"), false, &mut attrs)?;
                     continue;
                 }
-                self.attr_line(&mut positional, &mut attrs, true, Some((&word, span)))?;
+                self.attr_line(&mut positional, &mut attrs, true, Some((word, span)))?;
                 self.newline()?;
             }
-            children = self.view_rest()?;
         }
-        self.finalize_element(
-            word,
-            paren_touching,
-            span,
+        Ok(ElementHead {
             positional,
             attrs,
+            paren_touching,
+            indented,
+        })
+    }
+
+    #[inline(never)]
+    pub(super) fn node_element(&mut self, word: String, span: Span, out: &mut Vec<Node>) -> R<()> {
+        let head = self.element_head(&word, span)?;
+        let mut children = if head.indented {
+            self.view_rest()?
+        } else {
+            Vec::new()
+        };
+        self.finalize_element(
+            word,
+            head.paren_touching,
+            span,
+            head.positional,
+            head.attrs,
             &mut children,
             out,
         )

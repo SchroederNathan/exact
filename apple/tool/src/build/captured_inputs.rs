@@ -613,20 +613,15 @@ pub(super) fn check_clock(
         args.windows(2)
             .any(|pair| pair[0] == "-D" && pair[1] == flag)
     };
-    if defines("CLOCK") != clock
+    reject_if!(defines("CLOCK") != clock
         || defines("CAPTURED_CLOCK") != clock
         || capture.is_some_and(|capture| capture.clock != clock)
         || match archive {
             "image_reports" => false,
             "images" | "inputs" | "vectors" => !clock,
             _ => clock,
-        }
-    {
-        return Err(format!(
-            "Swift clock and {archive} archive disagree with the plan clock selection"
-        )
-        .into());
-    }
+        } =>
+        "Swift clock and {archive} archive disagree with the plan clock selection");
     Ok(())
 }
 

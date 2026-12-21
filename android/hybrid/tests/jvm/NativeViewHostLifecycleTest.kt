@@ -959,7 +959,7 @@ internal object NativeViewHostLifecycleTest {
         val strokeP = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         strokeP.style = android.graphics.Paint.Style.STROKE
         val fillP = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        val path = android.graphics.Path()
+        val path = BoxPath()
         val ink = 0xFF112233.toInt()
         for (corners in listOf("square", "even", "uneven")) {
             val refCanvas = Canvas()

@@ -265,8 +265,8 @@ fn window_close<W, B>(event: &On, side: Option<&mut Side<W, B>>) -> Option<bool>
     Some(side.is_none_or(Side::close) && exits)
 }
 
-/// How long an application quit waits for the world to end.
-const QUIT_WAIT: Duration = Duration::from_secs(10);
+/// How long an application quit or a signal waits for the world to end.
+pub(crate) const QUIT_WAIT: Duration = Duration::from_secs(10);
 
 fn quit_channel<G: Game>(start: &crate::Start<G>) -> Option<(Sender<bool>, Receiver<bool>)> {
     (cfg!(target_os = "macos") && start.keeps_saves()).then(mpsc::channel)

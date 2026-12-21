@@ -155,7 +155,7 @@ fn kinds(report: &LookReport, owner: u32) -> Vec<Drawn> {
 /// and the placeholder's magenta.
 fn colours(picture: &[u8]) -> [usize; 3] {
     let mut counts = [0; 3];
-    for p in picture.chunks_exact(4) {
+    for p in picture.as_chunks::<4>().0 {
         let (low, high) = (p[..3].iter().min().unwrap(), p[..3].iter().max().unwrap());
         let [r, g, b] = [p[0], p[1], p[2]].map(u16::from);
         if r > 30 && r.abs_diff(b) * 8 < r && g * 8 < r * 7 {

@@ -183,13 +183,11 @@ pub(super) fn normalize(path: &Path) -> PathBuf {
 
 fn check_path(path: &Path, build: &Path, covers: &impl Fn(&Path) -> bool) -> Result<()> {
     let normalized = normalize(path);
-    if path
+    reject_if!(path
         .components()
         .any(|part| part == std::path::Component::ParentDir)
-        && fs::canonicalize(path).ok().as_ref() != Some(&normalized)
-    {
-        return Err(format!("Cargo read an unresolved input {}", path.display()).into());
-    }
+        && fs::canonicalize(path).ok().as_ref() != Some(&normalized) =>
+        "Cargo read an unresolved input {}", path.display());
     if covers(&normalized)
         || (normalized.starts_with(build)
             && fs::canonicalize(&normalized).is_ok_and(|path| path.starts_with(build)))

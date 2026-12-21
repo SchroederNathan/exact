@@ -94,18 +94,16 @@ fn canvas_selection(
         });
     }
     let roster = (|| -> Result<Vec<(String, usize)>> {
-        if !app.join("data/Cargo.toml").is_file() {
-            return Err("no data/Cargo.toml crate in app directory".into());
-        }
+        reject_if!(!app.join("data/Cargo.toml").is_file() =>
+            "no data/Cargo.toml crate in app directory".into());
         let worker = drawing_worker(app, target)?;
         let output = tool_command(worker)
             .current_dir(app)
             .arg("--drawers")
             .output()
             .map_err(|error| error.to_string())?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
-        }
+        reject_if!(!output.status.success() =>
+            String::from_utf8_lossy(&output.stderr).into_owned().into());
         serde_json::from_slice(&output.stdout).map_err(|error| {
             format!("the data module supplied an invalid drawer roster: {error}").into()
         })
@@ -187,9 +185,8 @@ fn canvas_selection(
 fn check_canvas_colour(plan: &Plan, node: NodesRow, site: usize, name: &str) -> Result<()> {
     if let Some(binding) = node_props(plan, &node).find(|b| b.id == PropId::ColorSpace as u16) {
         let colour = literal_string(plan, binding.expr).unwrap_or("computed");
-        if colour != "srgb" {
-            return Err(format!("UIKit cannot present Canvas plan node {site} (surface `{name}`): color-space `{colour}`; use `srgb`").into());
-        }
+        reject_if!(colour != "srgb" =>
+            "UIKit cannot present Canvas plan node {site} (surface `{name}`): color-space `{colour}`; use `srgb`");
     }
     Ok(())
 }

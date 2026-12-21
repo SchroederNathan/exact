@@ -141,9 +141,8 @@ fn wait_for_simctl(child: &mut Child, stage: &str, limit: Duration) -> Result<Ex
                     return Err(format!("inspect simctl {stage}: {error}").into());
                 }
                 if let Err(error) = killed {
-                    if error.kind() != std::io::ErrorKind::InvalidInput {
-                        return Err(format!("stop stalled simctl {stage}: {error}").into());
-                    }
+                    reject_if!(error.kind() != std::io::ErrorKind::InvalidInput =>
+                        "stop stalled simctl {stage}: {error}");
                 }
                 return Err(Failure::environment(format!(
                     "simctl {stage} exceeded its {limit:?} deadline. Check the command and CoreSimulator logs."
@@ -186,11 +185,8 @@ impl<'de> serde::Deserialize<'de> for InventoryValue {
             fn visit_map<M: MapAccess<'de>>(self, mut entries: M) -> Result<Value, M::Error> {
                 let mut map = serde_json::Map::new();
                 while let Some(key) = entries.next_key::<String>()? {
-                    if map.contains_key(&key) {
-                        return Err(M::Error::custom(format!(
-                            "duplicate JSON object key {key:?}"
-                        )));
-                    }
+                    reject_if!(map.contains_key(&key) =>
+                        M::Error::custom(format!("duplicate JSON object key {key:?}")));
                     map.insert(key, entries.next_value::<InventoryValue>()?.0);
                 }
                 Ok(Value::Object(map))
@@ -280,13 +276,11 @@ impl SimulatorPin<'_> {
             let version = field(row, "version")?;
             let supported = includes_device(row, "supportedDeviceTypes")?;
             let info = (version, supported);
-            if !builds.insert(field(row, "buildversion")?)
+            reject_if!(!builds.insert(field(row, "buildversion")?)
                 || selection
                     .replace(info)
-                    .is_some_and(|previous| previous != info)
-            {
-                return Err(format!("duplicate or conflicting builds for {id}").into());
-            }
+                    .is_some_and(|previous| previous != info) =>
+                "duplicate or conflicting builds for {id}");
         }
         let Some((version, supported)) = selection else {
             if let Some(detail) = unavailable {
@@ -301,12 +295,8 @@ impl SimulatorPin<'_> {
                 self.runtime,
             )));
         };
-        if !installed || !supported {
-            return Err(Failure::environment(format!(
-                "simulator requires {} on {}; install Xcode and the simulator components that support it",
-                self.device_type, self.runtime,
-            )));
-        }
+        reject_if!(!installed || !supported =>
+            Failure::environment(format!("simulator requires {} on {}; install Xcode and the simulator components that support it", self.device_type, self.runtime)));
         Ok(format!(
             "Simulator iOS {version} ({}) on {}",
             builds.into_iter().collect::<Vec<_>>().join(", "),
@@ -324,12 +314,8 @@ impl SimulatorPin<'_> {
                         && row["deviceTypeIdentifier"] == self.device_type
                 })
             });
-        if !booted {
-            return Err(Failure::environment(format!(
-                "test simulator {id} must be a booted {} on {}; point EXACT_TEST_BOOTED_SIMULATOR at that device",
-                self.device_type, self.runtime
-            )));
-        }
+        reject_if!(!booted =>
+            Failure::environment(format!("test simulator {id} must be a booted {} on {}; point EXACT_TEST_BOOTED_SIMULATOR at that device", self.device_type, self.runtime)));
         Ok(())
     }
 }
@@ -395,6 +381,12 @@ pub struct Simulator {
     bundles: Mutex<Vec<PathBuf>>,
     name: String,
     pin: SimulatorPin<'static>,
+}
+
+pub(crate) fn log_stream(udid: &str, style: &str) -> Command {
+    let mut command = tool_command("xcrun");
+    command.args(["simctl", "spawn", udid, "log", "stream", "--style", style]);
+    command
 }
 
 impl Simulator {
@@ -485,9 +477,7 @@ impl Simulator {
             };
             self.discard()
                 .map_err(|cleanup| format!("{error}; cleanup failed: {cleanup}"))?;
-            if attempt == attempts {
-                return Err(error);
-            }
+            reject_if!(attempt == attempts => error);
         }
         unreachable!("the last attempt returns")
     }
@@ -587,9 +577,8 @@ impl Simulator {
         name: &str,
         arguments: &[&str],
     ) -> Result<Value> {
-        if std::path::Path::new(name).file_name() != Some(name.as_ref()) {
-            return Err("expected a report file name".into());
-        }
+        reject_if!(std::path::Path::new(name).file_name() != Some(name.as_ref()) =>
+            "expected a report file name".into());
         let docs = self.documents(product)?;
         let report = docs.join(name);
         if report.exists() {
@@ -606,9 +595,7 @@ impl Simulator {
         // CoreSimulator can refuse relaunch even after a signaled PID disappears.
         simctl(&["terminate", &self.id, &product.identifier])?;
         self.pids.retain(|owned| *owned != pid);
-        if identity()? == launched {
-            return Err(format!("stopped simulator PID {pid} is still live").into());
-        }
+        reject_if!(identity()? == launched => "stopped simulator PID {pid} is still live");
         row
     }
 
@@ -650,10 +637,7 @@ impl Simulator {
 
     /// Streams the app's and the system's events; returns once the stream is filtering.
     pub fn events(&self) -> Result<Events> {
-        let mut child = tool_command("xcrun")
-            .args([
-                "simctl", "spawn", &self.id, "log", "stream", "--style", "ndjson",
-            ])
+        let mut child = log_stream(&self.id, "ndjson")
             .args(["--level", "default", "--predicate", EVENTS])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -698,9 +682,7 @@ impl Simulator {
 
     /// Stops recorded PIDs and reboots this simulator, dismissing any system alert.
     pub fn restart(&mut self) -> Result<()> {
-        if !self.owns_device {
-            return Err("restart needs a simulator this check created".into());
-        }
+        reject_if!(!self.owns_device => "restart needs a simulator this check created".into());
         self.stop_all();
         simctl(&["shutdown", &self.id])?;
         let Err(error) = self.boot() else {

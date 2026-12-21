@@ -1,6 +1,6 @@
 # Diagnostic reference
 
-Generated from `diag/tables/diagnostics.toml` and `diag/fixtures/`; do not edit. `exact explain <id>` prints the same entry. Contract compiler IDs, such as `type-unknown-name`, are in the [compiler diagnostic reference](../contract/reference/DIAGNOSTICS.md), and the static web build's `web.*` IDs in the [web build reference](../web/README.md#refusals).
+Generated from `diag/tables/diagnostics.toml` and `diag/fixtures/`; do not edit. `exact explain <id>` prints the same entry. Contract compiler IDs, such as `type-unknown-name`, are in the [compiler diagnostic reference](../contract/reference/DIAGNOSTICS.md), and the static web build's `web.*` IDs in the [web build reference](../web/REFERENCE.md#refusals).
 
 Choose a section by ID prefix.
 
@@ -2211,6 +2211,56 @@ Its record:
     lost      No new Android APK was published.
     fix       Retry after resolving the build errors: exact build android --json [a step to complete]
     doc       diag/REFERENCE.md#build.android-refused
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="build.entitlements-conflict"></a>
+### `build.entitlements-conflict`
+
+The Mac build cannot safely publish the entitlements plist. finding, error; emitted by cli.
+
+```text
+An unsigned Mac build with Sign in with Apple writes a plist beside the app
+for external signing. If the plist differs from its recorded digest or the
+record is missing or invalid, move the plist aside. If a directory, symlink
+or other non-regular entry occupies the digest path, also move that entry
+aside. Rebuild to regenerate both files, or choose a fresh directory with
+`--out`.
+
+Failing input:
+  --- app.contract
+  use read from "local/probe"
+  component App:
+    mutation answer as shape string
+    action start:
+      send answer = read()
+    view:
+      button "Read" press=start
+  --- app.json
+  {"app":{"id":"test.probe","name":"Probe"},"packages":["local/probe"],"grants":["signin.apple"]}
+  $ exact build macos --unsigned --out out
+  --- modules/probe/macos/Probe.swift
+  import ExactAppModules
+  import ExactModules
+  
+  final class ProbeModule: ExactModule {
+    func read(context: CallContext, args: LocalProbe_ReadArgs) async throws -> String {
+      "Probe"
+    }
+  }
+  --- modules/probe/module.contract
+  module:
+    requires signin.apple
+    async read() -> string
+  --- out/Probe.entitlements.plist
+  <plist version="1.0"><dict><key>com.apple.security.app-sandbox</key><true/></dict></plist>
+
+Its record:
+  error[build.entitlements-conflict] finding: The Mac build cannot safely publish the entitlements plist
+    Exact preserved `out/Probe.entitlements.plist` because its digest record is missing. Move the plist aside and rebuild to regenerate it, or choose another `--out` directory.
+    fix       Rebuild after moving the conflicting entries: exact build macos --unsigned --out out [a step to complete]
+    doc       diag/REFERENCE.md#build.entitlements-conflict
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```

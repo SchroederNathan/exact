@@ -136,12 +136,24 @@ pub unsafe fn with_window(
     window(proc, 0, pump)
 }
 
-unsafe fn window(
-    proc: WNDPROC,
-    style: WINDOW_EX_STYLE,
-    pump: impl FnOnce(HWND) -> Result<(), String>,
-) -> Result<(), String> {
-    let result = OleInitialize(null());
+#[cfg(feature = "file-picker")]
+/// Keep the UI thread initialized from the startup dialog through window exit.
+pub fn run_desktop(title: &str, launch: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+    let result = apartment().and_then(|_ui| launch());
+    result.inspect_err(|error| unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(error.as_str()),
+            &HSTRING::from(title),
+            MB_ICONERROR,
+        );
+    })
+}
+
+fn apartment() -> Result<impl Drop, String> {
+    let result = unsafe { OleInitialize(null()) };
     if result < 0 {
         return Err(format!("OleInitialize failed ({result:#x})"));
     }
@@ -151,7 +163,15 @@ unsafe fn window(
             unsafe { OleUninitialize() }
         }
     }
-    let _apartment = Apartment;
+    Ok(Apartment)
+}
+
+unsafe fn window(
+    proc: WNDPROC,
+    style: WINDOW_EX_STYLE,
+    pump: impl FnOnce(HWND) -> Result<(), String>,
+) -> Result<(), String> {
+    let _apartment = apartment()?;
     if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_null() {
         return Err(error("SetThreadDpiAwarenessContext"));
     }

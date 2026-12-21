@@ -3,6 +3,8 @@ use exact_plan::{Plan, Value};
 #[cfg(feature = "embedded-pictures")]
 use exact_windows::PicturePreview;
 use exact_windows::{Answer, Calls, Script, Sources};
+#[cfg(any(windows, test))]
+use std::path::PathBuf;
 
 pub trait Snapshot: Send + 'static {
     fn value(&self) -> Value;
@@ -56,6 +58,8 @@ impl Document {
 }
 
 impl Sources for Document {
+    #[cfg(feature = "paired-arrows")]
+    const ROOT_GRID: Option<&'static str> = super::ROOT_GRID;
     const TEXT_EXPORT: bool = true;
     const SINGLE_INPUT: bool = true;
     const NAMES: &'static [&'static str] = super::SOURCES;
@@ -70,4 +74,25 @@ impl Calls for Document {
     fn call(&mut self, name: &str, args: &[Value], answer: Answer) {
         self.script.call(name, args, answer);
     }
+}
+
+#[cfg(windows)]
+pub fn launch_path(title: &str, filter: (&str, &str)) -> Result<Option<PathBuf>, String> {
+    one_path(std::env::args_os().skip(1).map(PathBuf::from), || {
+        exact_windows::choose_file(title, filter).map_err(|e| e.to_string())
+    })
+}
+
+#[cfg(any(windows, test))]
+pub fn one_path(
+    mut args: impl Iterator<Item = PathBuf>,
+    choose: impl FnOnce() -> Result<Option<PathBuf>, String>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(path) = args.next() else {
+        return choose();
+    };
+    if args.next().is_some() {
+        return Err("Open one file at a time.".into());
+    }
+    Ok(Some(path))
 }

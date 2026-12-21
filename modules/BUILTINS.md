@@ -332,12 +332,12 @@ game](../web/AUTHORING.md#mount-a-built-game).
 
 - On the web, the app needs a backend on its own origin that holds the
   tokens, and an `auth` block in `app.json` whose `web` entry names a
-  cookie session. See [account sign-in](../web/README.md#account-sign-in).
+  cookie session. See [account sign-in](../web/REFERENCE.md#account-sign-in).
 - On iOS, macOS and Linux, the app needs an `auth` block with
   `"kind": "oauth2-pkce"` and an account-partitioned origin collection.
   A macOS account app has one window, and its sign-in is [unverified for
   distribution](../docs/site/pages/sign-in.md#try-sign-in-on-macos). See
-  the [Notes example](../apps/notes/README.md).
+  the [Notes example](../docs/site/pages/notes.md).
 
 ## Not available
 

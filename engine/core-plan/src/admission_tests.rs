@@ -248,6 +248,11 @@ fn indexed_repeated_bindings_keep_exact_counts_sites_and_fail_closed_verdicts() 
         b.node(NodeType::Text as u8, Some(root), None, i, &row, &[], None);
     }
     let stateful = b.finish().unwrap();
+    let a = without_load_slot().admit(&stateful).unwrap();
+    assert_eq!(a.missing.get("evaluator.body-unlinked"), Some(&10));
+}
+
+fn without_load_slot() -> Links {
     const PROD: Product = Product {
         flex: true,
         grid: true,
@@ -264,16 +269,97 @@ fn indexed_repeated_bindings_keep_exact_counts_sites_and_fail_closed_verdicts() 
             Err("unlinked".into())
         }
     }
-    let unlinked_product = Links {
+    Links {
         product: Some(&PROD),
         body: Bodies {
             admits: Some(admit_without_load_slot),
             lower: reject_load_slot,
         },
         ..DYNAMIC
+    }
+}
+
+#[test]
+fn dormant_tab_checks_shared_styles_once_and_keeps_each_refusal() {
+    use std::cell::Cell;
+    thread_local! {
+        static BINDS: Cell<usize> = const { Cell::new(0) };
+    }
+    let mut plan = contract::compile(
+        r#"routes nav:
+  tab home "/"
+  tab archive "/archive"
+  notfound
+component App:
+  state wide = false
+  view:
+    column:
+      text "Ready"
+      if nav.tab == "archive":
+        text "Archived" width=(wide ? 100 : 20)
+"#,
+    )
+    .unwrap();
+    let mut node = plan.nodes.iter().last().unwrap();
+    assert!(node.arm.is_some());
+    let row = node
+        .bindings
+        .iter()
+        .map(|id| plan.binding(id))
+        .find(|b| b.is_style(StyleId::Width))
+        .unwrap();
+    const STYLES: StyleUnit = StyleUnit {
+        bind: Some(|p, b, parse| {
+            BINDS.set(BINDS.get() + 1);
+            bind_painted_style(p, b, parse)
+        }),
+        ..*DYNAMIC.styles.unwrap()
     };
-    let a = unlinked_product.admit(&stateful).unwrap();
-    assert_eq!(a.missing.get("evaluator.body-unlinked"), Some(&10));
+    let links = Links {
+        styles: Some(&STYLES),
+        ..DYNAMIC
+    };
+    for _ in 0..128 {
+        node.order += 1;
+        node.bindings.start = plan.bindings.len() as u32;
+        node.bindings.len = 1;
+        plan.bindings.to_mut().push(row);
+        plan.nodes.to_mut().push(node);
+    }
+    BINDS.set(0);
+    let report = links.admit(&plan).unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert_eq!(report.used["style.width"], 129);
+    assert_eq!(BINDS.get(), 1);
+
+    let unlinked = without_load_slot().admit(&plan).unwrap();
+    // The guard and all 129 widths read a slot.
+    assert_eq!(
+        unlinked.missing,
+        Counts::from([("evaluator.body-unlinked".into(), 130)])
+    );
+
+    let id = plan.bindings.len() - 1;
+    plan.bindings.to_mut()[id].id = StyleId::Display as u16;
+    let report = links.admit(&plan).unwrap();
+    assert_eq!(
+        report.missing,
+        Counts::from([
+            ("regions.style-binding.computed".into(), 1),
+            ("style-binding.computed".into(), 1),
+        ])
+    );
+
+    plan.bindings.to_mut()[id] = row;
+    let mut body = plan.code_at(row.expr).to_vec();
+    body[1..5].copy_from_slice(&u32::MAX.to_le_bytes());
+    plan.bindings.to_mut()[id].expr.offset = plan.code_len() as u32;
+    plan.code_mut().extend(body);
+    let operand = plan.validate().unwrap_err();
+    assert_eq!(
+        links.admit(&plan).unwrap_err(),
+        format!("invalid format-7 plan: {operand}")
+    );
 }
 
 #[test]

@@ -5,6 +5,7 @@ pub const CLOCK: &str = include_str!("FoldClock.swift");
 pub const STRIPS: &str = concat!(
     include_str!("../../../swift/ScrollPositionAxes.swift"),
     include_str!("../../../swift/ScrollPosition.swift"),
+    include_str!("../../../swift/Reveal.swift"),
     include_str!("../ScrollPositionScene.swift"),
     include_str!("InsetStrips.swift"),
     include_str!("CompactStrip.swift"),
@@ -12,7 +13,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 82] {
+) -> [(PathBuf, &'static str, bool); 86] {
     [
         ("split_bar_origin", "frameY = y.frameY", "frameY = x.frameY", "moving below the bar lost the reader"),
         ("wrong_bar_move", "abs(released - moved) < scroll.halfPixel", "true", "a partial bar move changed the reader"),
@@ -332,8 +333,8 @@ pub fn viewport_seeds(
         ),
         (
             "return_tracking",
-            "scroll.isDragging || scroll.isDecelerating,",
-            "(inspector && scroll.isTracking) || scroll.isDragging || scroll.isDecelerating,",
+            "scroll.readerIsMoving,",
+            "(inspector && scroll.isTracking) || scroll.readerIsMoving,",
             "returned to clamp during tracking",
         ),
         (
@@ -347,6 +348,30 @@ pub fn viewport_seeds(
             "bounds.width >= contentSize.width && newValue.width",
             "bounds.width == contentSize.width && newValue.width",
             "compact gallery at width 382.0 expected 190.0, got 276.0",
+        ),
+        (
+            "relative_strip",
+            "before.x == after.x ? 0 : 1",
+            "0",
+            "compact gallery at width 375.0 expected 283.0, got 54.0",
+        ),
+        (
+            "relative_inspector",
+            "if axes != 0 { acceptScrollPosition",
+            "if axes != 0 && scrollInsets.inspectorReader?.id != id { acceptScrollPosition",
+            "relative command restored the old inspector row",
+        ),
+        (
+            "relative_bounce",
+            "let before = clamp(current)",
+            "let before = current",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
+            "relative_axes",
+            "id: id, axes: axes)",
+            "id: id, axes: 3)",
+            "horizontal scrollBy lost the pending window position",
         ),
         (
             "swipe_drag",
@@ -368,8 +393,8 @@ pub fn viewport_seeds(
         ),
         (
             "swipe_tracking",
-            "scroll.isDragging || scroll.isDecelerating,",
-            "(strip && scroll.isTracking) || scroll.isDragging || scroll.isDecelerating,",
+            "scroll.readerIsMoving,",
+            "(strip && scroll.isTracking) || scroll.readerIsMoving,",
             "compact gallery at width 375.0 expected 54.0, got 283.0",
         ),
         (
@@ -485,6 +510,32 @@ pub fn viewport_seeds(
             "guard let held = saved else",
             "guard let held = saved, resized else",
             "an inset did not recover travel from a fitting list",
+        ),
+    ]
+    .map(|(name, old, new, expected)| (compile(name, old, new), expected, false))
+}
+
+pub fn animated_scroll_seeds(
+    compile: &dyn Fn(&str, &str, &str) -> PathBuf,
+) -> [(PathBuf, &'static str, bool); 3] {
+    [
+        (
+            "animated_row",
+            "scroll.readerIsMoving,",
+            "scroll.isDragging || scroll.isDecelerating || (strip && scroll.readerIsMoving),",
+            "smooth reveal restored the old inspector row",
+        ),
+        (
+            "animated_card",
+            "scroll.readerIsMoving,",
+            "scroll.isDragging || scroll.isDecelerating || (inspector && scroll.readerIsMoving),",
+            "compact gallery at width 375.0 expected 283.0, got 190.0",
+        ),
+        (
+            "animated_resize",
+            "!isTracking && !readerIsMoving",
+            "!isTracking && !isDragging && !isDecelerating",
+            "compact gallery at width 375.0 expected 111.0, got 190.0",
         ),
     ]
     .map(|(name, old, new, expected)| (compile(name, old, new), expected, false))

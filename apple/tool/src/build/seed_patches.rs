@@ -58,36 +58,21 @@ impl SeedRegistry {
         selection: SeedSelection<'_>,
     ) -> Result<String> {
         if let SeedSelection::Only(seed) = selection {
-            if !self.contains_seed(seed) {
-                return Err(format!("unknown W1 Apple Swift seed {seed:?}").into());
-            }
-        }
-        let matching: Vec<&SeedPatch> = self
-            .patches
-            .iter()
-            .filter(|patch| {
-                patch.file == file_name
-                    && match selection {
-                        SeedSelection::All => true,
-                        SeedSelection::Only(seed) => {
-                            patch.infrastructure || patch.seeds.iter().any(|s| s == seed)
-                        }
-                    }
-            })
-            .collect();
-        if matching.is_empty() {
-            return Ok(source.to_owned());
+            reject_if!(!self.contains_seed(seed) => "unknown W1 Apple Swift seed {seed:?}");
         }
         let mut out = source.to_owned();
-        for patch in matching {
+        for patch in self.patches.iter().filter(|patch| {
+            patch.file == file_name
+                && match selection {
+                    SeedSelection::All => true,
+                    SeedSelection::Only(seed) => {
+                        patch.infrastructure || patch.seeds.iter().any(|s| s == seed)
+                    }
+                }
+        }) {
             let count = out.matches(&patch.find).count();
-            if count != 1 {
-                return Err(format!(
-                    "W1 seed patch for {file_name} (seeds {:?}) expected 1 anchor match, found {count}",
-                    patch.seeds
-                )
-                .into());
-            }
+            reject_if!(count != 1 =>
+                "W1 seed patch for {file_name} (seeds {:?}) expected 1 anchor match, found {count}", patch.seeds);
             out = out.replacen(&patch.find, &patch.replace, 1);
         }
         Ok(out)
@@ -137,16 +122,10 @@ pub fn stage_sources(
 ) -> Result<()> {
     let reg = registry();
     for path in sources.iter_mut() {
-        let is_apple_swift = path
+        if path
             .parent()
-            .and_then(|p| p.file_name())
-            .is_some_and(|dir| dir == "swift")
-            && path
-                .parent()
-                .and_then(|p| p.parent())
-                .and_then(|p| p.file_name())
-                .is_some_and(|dir| dir == "apple");
-        if is_apple_swift {
+            .is_some_and(|dir| dir.ends_with("apple/swift"))
+        {
             *path = stage_file_with(&reg, path, out_dir, selection)?;
         }
     }

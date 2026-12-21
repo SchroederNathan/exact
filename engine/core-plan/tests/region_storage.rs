@@ -182,3 +182,23 @@ fn hidden_derives_are_checked_at_boot_and_run_in_their_arm() {
         "boot held {n} blocks and {bytes} bytes"
     );
 }
+
+#[test]
+fn a_conditional_label_needs_no_binding_cache() {
+    let source = r#"component App:
+  state show = true
+  view:
+    column:
+      if show:
+        text "Hi"
+"#;
+    let p = PlanRef::new(contract::compile(source).unwrap());
+    let (session, blocks, bytes) = held("conditional label", || {
+        boot(&p, 1, Default::default(), StyleColumn::Web).unwrap()
+    });
+    assert_eq!(session.reader().node_at(1).unwrap().text, "Hi");
+    assert!(
+        blocks <= 231 && bytes < 113_000,
+        "{blocks} blocks, {bytes} bytes"
+    );
+}

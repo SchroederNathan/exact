@@ -20,11 +20,7 @@ export const AUTO_GENERATED_MAIN_SOURCES = new Set([
   '@main/contract/reference/DIAGNOSTICS.md',
 ]);
 
-export const LEGACY_README_SOURCES = new Set([
-  '@main/web/README.md',
-  '@main/apps/notes/README.md',
-  '@main/apps/stocktake/README.md',
-]);
+export const APPROVED_EXAMPLE_READMES = new Set(['@main/apps/stocktake/README.md']);
 
 export type HygieneProblemKind =
   | 'todo-checkbox'
@@ -37,10 +33,6 @@ export type HygieneProblem = {
   kind: HygieneProblemKind;
   line: number;
   snippet: string;
-};
-
-export const LEGACY_LEAK_CEILING: Record<string, Partial<Record<HygieneProblemKind, number>>> = {
-  '@main/apps/notes/README.md': { 'internal-harness': 1 },
 };
 
 const TODO_CHECKBOX = /^(?:\s*>)*\s*(?:[-*+]|\d{1,9}[.)])\s+\[\s\]/;
@@ -56,49 +48,10 @@ const CLI_GOVERNS_HEADING = /^###\s+`governs`\s*$/;
 const DIAG_GOVERNS_HEADING = /^###\s+`governs\.[^`]+`\s*$/;
 
 export function validatePublishedNavSource(source: string): string | null {
-  if (source.startsWith('@main/') && /(?:^|\/)README\.md$/i.test(source) && !LEGACY_README_SOURCES.has(source)) {
+  if (source.startsWith('@main/') && /(?:^|\/)README\.md$/i.test(source) && !APPROVED_EXAMPLE_READMES.has(source)) {
     return `${source}: do not publish a crate or app README.md directly on exact.expo.dev. Move user-facing docs into a dedicated guide or docs/site/pages/.`;
   }
   return null;
-}
-
-export function exceededCeilingProblems(
-  problems: HygieneProblem[],
-  ceilings: Partial<Record<HygieneProblemKind, number>>,
-): { kind: HygieneProblemKind; count: number; allowed: number; items: HygieneProblem[] }[] {
-  const byKind = new Map<HygieneProblemKind, HygieneProblem[]>();
-  for (const problem of problems) {
-    const list = byKind.get(problem.kind) ?? [];
-    list.push(problem);
-    byKind.set(problem.kind, list);
-  }
-  const exceeded: { kind: HygieneProblemKind; count: number; allowed: number; items: HygieneProblem[] }[] = [];
-  for (const [kind, items] of byKind) {
-    const allowed = ceilings[kind] ?? 0;
-    if (items.length > allowed) {
-      exceeded.push({ kind, count: items.length, allowed, items });
-    }
-  }
-  return exceeded;
-}
-
-export function staleCeilingProblems(
-  problems: HygieneProblem[],
-  ceilings: Partial<Record<HygieneProblemKind, number>>,
-): { kind: HygieneProblemKind; count: number; allowed: number }[] {
-  const counts = new Map<HygieneProblemKind, number>();
-  for (const problem of problems) {
-    counts.set(problem.kind, (counts.get(problem.kind) ?? 0) + 1);
-  }
-  const stale: { kind: HygieneProblemKind; count: number; allowed: number }[] = [];
-  for (const [kind, allowed] of Object.entries(ceilings) as [HygieneProblemKind, number | undefined][]) {
-    if (allowed === undefined) continue;
-    const count = counts.get(kind) ?? 0;
-    if (allowed <= 0 || count < allowed) {
-      stale.push({ kind, count, allowed });
-    }
-  }
-  return stale;
 }
 
 export function findHygieneProblems(markdown: string, source: string): HygieneProblem[] {

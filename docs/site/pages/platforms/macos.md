@@ -4,7 +4,23 @@ Exact builds a native AppKit app for Macs with Apple silicon. `exact dev macos` 
 
 ## Install the tools
 
-On a Mac with Apple silicon, follow [Install Exact](../start.md#install-exact) and install Xcode. `exact setup` reports `macos ready` once it finds Xcode. An app with an `app.ts` also needs the [TypeScript tools](../start.md#typescript-tools).
+On a Mac with Apple silicon, follow [Install Exact](../start.md#install-exact) and install Xcode. An app with an `app.ts` also needs the [TypeScript tools](../start.md#typescript-tools).
+
+`exact setup` and `exact build macos` look for Xcode's macOS SDK in the selected developer directory. Run `xcode-select -p` to see which directory is active. If it prints `/Library/Developer/CommandLineTools`, setup reports `macos unavailable` and names that directory, even if Xcode is installed.
+
+To select Xcode for one command, prefix it with `DEVELOPER_DIR`. Use the same prefix when you run `exact build macos`.
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer exact setup
+```
+
+To make Xcode the system default, run the following command. A nonempty `DEVELOPER_DIR` overrides this default.
+
+```sh
+sudo xcode-select -s /Applications/Xcode.app
+```
+
+`exact setup` reports `macos ready` when it finds Xcode's macOS SDK in the selected directory.
 
 ## Run the app
 

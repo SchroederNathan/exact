@@ -14,9 +14,8 @@ impl Resident {
         let valid = session
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-');
-        if session.is_empty() || session.len() > 40 || !valid {
-            return Err("session id needs 1..40 ASCII letters, digits or hyphens".into());
-        }
+        reject_if!(session.is_empty() || session.len() > 40 || !valid =>
+            "session id needs 1..40 ASCII letters, digits or hyphens".into());
         fs::metadata(app.join("app.contract")).map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -27,11 +26,8 @@ impl Resident {
     /// nor a network transport (LLP 1199 D3).
     pub fn preflight_interactive(session: &str, app: &Path) -> Result<()> {
         let (plan, worker) = Self::preflight_plan(session, app)?;
-        if worker.is_some() {
-            return Err(Failure::environment(
-                "interactive iOS mode does not yet host app-source carriers; run `exact open ios /` for a deterministic carrier session",
-            ));
-        }
+        reject_if!(worker.is_some() =>
+            Failure::environment("interactive iOS mode does not yet host app-source carriers; run `exact open ios /` for a deterministic carrier session"));
         if let Some(fetch) = plan.fetches.iter().next() {
             let name = plan.str(plan.source(fetch.source).name);
             return Err(Failure::environment(format!(
@@ -45,16 +41,15 @@ impl Resident {
         app: &Path,
     ) -> Result<(contract::Manifest, exact_plan::Plan, contract::SourceMap)> {
         Self::validate(session, app)?;
-        let manifest = contract::Manifest::read(app)?;
+        let manifest = admit_manifest(app)?;
         let id = &manifest.id;
-        if !id.split('.').all(|label| {
+        reject_if!(!id.split('.').all(|label| {
             !label.is_empty()
                 && label
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        }) {
-            return Err("open ios: invalid app.id; repair ASCII labels in app.json".into());
-        }
+        }) =>
+            "open ios: invalid app.id; repair ASCII labels in app.json".into());
         let (plan, map) = origin::compile(
             &app.join("app.contract"),
             origin::Target::Resident,
@@ -180,6 +175,51 @@ fn copy_entries(from: &Path, to: &Path, skip_exact: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub(super) fn admit_manifest(app: &Path) -> Result<contract::Manifest> {
+    use exact_apple_stamp::classify::{classify, ClassifyRequest, DevelopmentHost, Target};
+    use exact_apple_stamp::{
+        host_manifest::HostPackManifest, plist::associated_domains, SdkTarget,
+    };
+
+    let manifest = contract::Manifest::read(app)?;
+    if associated_domains(&manifest).next().is_none() {
+        return Ok(manifest);
+    }
+    let sdk = SdkTarget::Simulator;
+    let plan = classify(&ClassifyRequest {
+        app_dir: app,
+        sdk,
+        overrides: Default::default(),
+        host_target: Target::MacArm64,
+        host_env: Default::default(),
+        development_host: Some(DevelopmentHost {
+            manifest: &HostPackManifest::default_for(sdk),
+            part_pin: None,
+        }),
+    })
+    .map_err(|e| Failure::finding(e.message, &["exact", "check", "ios"]))?;
+    let command: &[&str] = if plan.module_link {
+        &["exact", "build", "ios", "--sdk", "simulator"]
+    } else {
+        &[
+            "exact-apple-tool",
+            "build",
+            "simulator",
+            "--app",
+            "./app.contract",
+            "development",
+            "core",
+        ]
+    };
+    Err(Failure::finding(
+        format!(
+            "The resident host cannot embed host.ios.associatedDomains. On macOS with Xcode, run `{}` from the app directory.",
+            command.join(" ")
+        ),
+        command,
+    ))
 }
 
 pub(super) fn check_swift(
