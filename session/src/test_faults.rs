@@ -83,6 +83,15 @@ impl Armed {
         self.left != Some(0)
     }
 
+    fn reply(&self, name: &str) -> Reply {
+        self.reply.clone().unwrap_or_else(|kind| kind.reply(name))
+    }
+
+    fn accept(&mut self) {
+        self.left = self.left.map(|n| n - 1);
+        self.unmet_line = None;
+    }
+
     fn unmet(&self) -> Option<String> {
         let line = self.unmet_line?;
         Some(format!("line {line}: `{}` matched no release", self.word))
@@ -171,10 +180,16 @@ pub fn offline_account(plan: &exact_plan::Plan) -> Result<HashMap<String, Reply>
     Ok(replies)
 }
 
-pub(super) fn module_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = String> + '_ {
+pub(super) fn local_modules(
+    plan: &exact_plan::Plan,
+) -> impl Iterator<Item = &exact_plan::ModulesRow> {
     plan.modules
         .iter()
         .filter(|m| !m.live && plan.str(m.package).starts_with("local/"))
+}
+
+pub(super) fn module_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = String> + '_ {
+    local_modules(plan)
         .map(|m| plan.str(plan.source(m.source).name).to_owned())
         .chain(plan.sources.iter().filter_map(move |row| {
             let name = plan.str(row.name);
@@ -233,6 +248,25 @@ impl Faults {
 }
 
 impl Table {
+    fn missing_module(&mut self, source: &str) -> String {
+        let why = format!("No double for {source:?}. Add an answer call or fail call step.");
+        self.errors.push(why.clone());
+        why
+    }
+
+    /// Only the enclosing TypeScript call has an engine ticket to record in `hits`.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(super) fn local_reply(&mut self, source: &str) -> Result<Vec<u8>, String> {
+        let Some((armed, name)) = self.lookup(Release::Call(source)) else {
+            return Err(self.missing_module(source));
+        };
+        let Reply::Called(result) = armed.reply(name) else {
+            unreachable!("a call fixture always returns a call reply")
+        };
+        armed.accept();
+        result.map_err(|failure| failure.message)
+    }
+
     pub fn check_fetch(&mut self, assertion: &FetchAssertion) -> Option<String> {
         let prefix = &assertion.prefix;
         let filter = &self.fetch.filters(prefix)[&assertion.method];
@@ -419,9 +453,7 @@ impl Table {
                     return true;
                 }
                 if self.modules.iter().any(|n| n == source) {
-                    let why =
-                        format!("No double for {source:?}. Add an answer call or fail call step.");
-                    self.errors.push(why.clone());
+                    let why = self.missing_module(source);
                     let _ = door(Reply::Called(Err(CallFailure::new(
                         CallFailureKind::Unavailable,
                         why,
@@ -437,12 +469,11 @@ impl Table {
             }
             return false;
         };
-        let reply = armed.reply.clone().unwrap_or_else(|kind| kind.reply(name));
+        let reply = armed.reply(name);
         match door(reply.clone()) {
             Ok(None) => {}
             Ok(Some(work)) => {
-                armed.left = armed.left.map(|n| n - 1);
-                armed.unmet_line = None;
+                armed.accept();
                 self.hits.push(Hit { work, reply });
             }
             Err(why) => {

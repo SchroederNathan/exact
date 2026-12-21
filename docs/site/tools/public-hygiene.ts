@@ -20,11 +20,6 @@ export const AUTO_GENERATED_MAIN_SOURCES = new Set([
   '@main/contract/reference/DIAGNOSTICS.md',
 ]);
 
-export const GOVERNANCE_REFERENCE_SOURCES = new Set([
-  '@main/cli/REFERENCE.md',
-  '@main/diag/REFERENCE.md',
-]);
-
 export const LEGACY_README_SOURCES = new Set([
   '@main/web/README.md',
   '@main/apps/notes/README.md',
@@ -46,16 +41,19 @@ export type HygieneProblem = {
 
 export const LEGACY_LEAK_CEILING: Record<string, Partial<Record<HygieneProblemKind, number>>> = {
   '@main/apps/notes/README.md': { 'internal-harness': 1 },
-  '@main/modules/AUTHORING.md': { 'llp-citation': 1 },
-  '@main/game/GUIDE.md': { 'llp-citation': 4 },
 };
 
 const TODO_CHECKBOX = /^(?:\s*>)*\s*(?:[-*+]|\d{1,9}[.)])\s+\[\s\]/;
-const LLP_CITATION = /(?:\bLLP\s+\d+(?:\.\d+)*\b|(?:^|[\s(`"'])(?:\.\.\/)*llp\/[a-zA-Z0-9._-]+)/;
+const LLP_CITATION = /\bLLP(?:\s+|-)\d+\b/i;
+const LLP_PATH = /(?:^|[\s(`<"'])(?:\.{0,2}\/|(?:[\w.-]+\/)+\.\.\/)?llp\//i;
+const LLP_URL = /\b(?:github\.com|raw\.githubusercontent\.com)\/expo\/exact\/(?:[^)\s"']+\/)?llp\//i;
 const INTERNAL_TRACKER_LINK = /(?:^|[\s(`"'])(?:\.\.\/)*issues\/[^\s)'"]+\.md\b|\bdiary\.md\b|\bissues\.md\b/;
 const INTERNAL_HARNESS =
   /\bEXACT_BLESS\b|\bcensus_tests\b|\bpieces\.toml\b|\bowners\.toml\b|\bscripts\/gate\b|\bscripts\/queue\b|\bcargo test -p exact-/;
 const INTERNAL_RUST_LINE_LINK = /\]\([^)]*\.rs#L\d+[^)]*\)/;
+const HEADING_BOUNDARY = /^#{1,3}\s/;
+const CLI_GOVERNS_HEADING = /^###\s+`governs`\s*$/;
+const DIAG_GOVERNS_HEADING = /^###\s+`governs\.[^`]+`\s*$/;
 
 export function validatePublishedNavSource(source: string): string | null {
   if (source.startsWith('@main/') && /(?:^|\/)README\.md$/i.test(source) && !LEGACY_README_SOURCES.has(source)) {
@@ -84,28 +82,59 @@ export function exceededCeilingProblems(
   return exceeded;
 }
 
+export function staleCeilingProblems(
+  problems: HygieneProblem[],
+  ceilings: Partial<Record<HygieneProblemKind, number>>,
+): { kind: HygieneProblemKind; count: number; allowed: number }[] {
+  const counts = new Map<HygieneProblemKind, number>();
+  for (const problem of problems) {
+    counts.set(problem.kind, (counts.get(problem.kind) ?? 0) + 1);
+  }
+  const stale: { kind: HygieneProblemKind; count: number; allowed: number }[] = [];
+  for (const [kind, allowed] of Object.entries(ceilings) as [HygieneProblemKind, number | undefined][]) {
+    if (allowed === undefined) continue;
+    const count = counts.get(kind) ?? 0;
+    if (allowed <= 0 || count < allowed) {
+      stale.push({ kind, count, allowed });
+    }
+  }
+  return stale;
+}
+
 export function findHygieneProblems(markdown: string, source: string): HygieneProblem[] {
   const body = stripPublishedBanner(markdown);
   const removed = markdown.slice(0, markdown.length - body.length);
   const bannerLines = removed ? removed.split(/\r?\n/).length - 1 : 0;
   const lines = body.split(/\r?\n/);
   const proseIndexSet = new Set(proseLines(lines).indices);
-  const skipGovernancePatterns = GOVERNANCE_REFERENCE_SOURCES.has(source);
   const problems: HygieneProblem[] = [];
+  let inGovernsSection = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const lineNumber = i + 1 + bannerLines;
     const snippet = line.trim().slice(0, 120);
+    const isProse = proseIndexSet.has(i);
 
-    if (proseIndexSet.has(i) && TODO_CHECKBOX.test(line)) {
+    if (isProse && HEADING_BOUNDARY.test(line)) {
+      if (source === '@main/cli/REFERENCE.md') {
+        inGovernsSection = CLI_GOVERNS_HEADING.test(line);
+      } else if (source === '@main/diag/REFERENCE.md') {
+        inGovernsSection = DIAG_GOVERNS_HEADING.test(line);
+      }
+    }
+
+    if (isProse && TODO_CHECKBOX.test(line)) {
       problems.push({ kind: 'todo-checkbox', line: lineNumber, snippet });
     }
-    if (skipGovernancePatterns) continue;
+    if (inGovernsSection) continue;
 
-    const compilerReport = source === '@main/contract/reference/DIAGNOSTICS.md'
-      && !proseIndexSet.has(i) && /^(?:\d+:\d+ )?\[[\w-]+\] /.test(line);
-    if (!compilerReport && LLP_CITATION.test(line)) {
+    const compilerReport =
+      !isProse &&
+      ((source === '@main/contract/reference/DIAGNOSTICS.md' && /^(?:\d+:\d+ )?\[[\w-]+\] /.test(line)) ||
+        (source === '@main/diag/REFERENCE.md' && /^ {4}\[[\w-]+\] /.test(line)));
+    const wrappedCitation = /\bLLP\s*$/i.test(line) && /^\s*\d+\b/.test(lines[i + 1] ?? '');
+    if (!compilerReport && (LLP_CITATION.test(line) || wrappedCitation || LLP_PATH.test(line) || LLP_URL.test(line))) {
       problems.push({ kind: 'llp-citation', line: lineNumber, snippet });
     }
     if (INTERNAL_TRACKER_LINK.test(line)) {

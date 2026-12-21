@@ -38,13 +38,13 @@ fn caption(ctx: &Canvas, layout: &pango::Layout, r: Rect) {
 }
 
 pub(super) struct Field {
-    layout: pango::Layout,
+    pub(super) layout: pango::Layout,
     x: i32,
     y: i32,
 }
 
 // Pango identifies a cluster by its byte index and a trailing character count.
-fn cursor_byte(value: &str, index: i32, trailing: i32) -> Option<usize> {
+pub(super) fn cursor_byte(value: &str, index: i32, trailing: i32) -> Option<usize> {
     let mut tail = value.get(usize::try_from(index).ok()?..)?.chars();
     for _ in 0..usize::try_from(trailing).ok()? {
         tail.next()?;
@@ -557,7 +557,12 @@ impl Model {
         }
         ctx.status().map_err(|e| e.to_string())
     }
-    pub fn write(&self, page: &mut [u8], previous: Option<i32>) -> Result<Option<i32>, String> {
+    pub fn write(
+        &self,
+        page: &mut [u8],
+        previous: Option<i32>,
+        damage: Option<Rect>,
+    ) -> Result<Option<i32>, String> {
         let (w, h) = self.physical()?;
         if page.len() != (w as usize) * (h as usize) * 4 {
             return Err("buffer size mismatch".into());
@@ -588,6 +593,10 @@ impl Model {
         }
         .map_err(|e| e.to_string())?;
         let ctx = Canvas::new(&surface).map_err(|e| e.to_string())?;
+        if let Some(area) = damage {
+            path(&ctx, area);
+            ctx.clip();
+        }
         ctx.scale(
             w as f64 / self.viewport.0 as f64,
             h as f64 / self.viewport.1 as f64,

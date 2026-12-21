@@ -496,6 +496,10 @@ On the Duo simulator, scroll the 658-point row to its end, fold the display, swi
 
 Repeat from 58 points inside the row without another swipe. The port held 58 points throughout. The earlier app returned to 27 on reopening. Check both cases. Always aligning to the last card would break the second one.
 
+Start folded and scroll to 190 points. Opening the Duo leaves 111 points of travel. Fold again without scrolling, then repeat with a pull past the last card. In both cases the row should return to 190 points. On a third run, swipe back into the row and return to 111 before folding. The last card should now follow the end to 276. The position at the end of the gesture alone cannot distinguish these cases.
+
+On some unfolds the window offered 867 points before the sidebar arrived. The measured row shortened to 644, then returned to 658. UIKit moved the offset from zero to 111 during the frame change to 547. Treating that move as a swipe discarded the saved 190 and the inset exchange restored zero. Sample the native offset inside the frame change whenever the whole row fit, including when it had spare room.
+
 Fold during a drag, too. Drag left at 110 points per second and switch displays during travel or while holding at the end. For the reverse case, reach the end first, then drag right. Measure the final visible gap between cards before the switch. After the switch, subtract the first card’s leading coordinate from the row’s leading coordinate plus 28 points of padding. Repeat on reopening.
 
 On the Duo simulator the port kept offsets of 63 and 69 points during forward drags and 43⅓ points during a reverse drag, through both switches. Holding at the end still gave 14 points of trailing space. The earlier app kept 67 points in one forward run but reset from 65 to zero in another and from 41⅓ to zero on reversal. A previous visit to the end must stop controlling the row as soon as the user moves away.

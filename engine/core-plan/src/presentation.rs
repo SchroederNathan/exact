@@ -4,8 +4,9 @@ pub use crate::paint::rotates;
 pub use crate::translate::UIKIT_GROUPED_ROW_INSET;
 
 pub mod literals;
+pub use crate::code::VIEWPORT_GUARD;
 use crate::sites::{enclosing, literal_prop, node_bindings, BindingKey};
-use crate::{AdmissionHost, Declaration, StyleLink, BOUND_STYLE, GUARD_CALLS};
+use crate::{code::scalar_choice, AdmissionHost, Declaration, StyleLink, BOUND_STYLE, GUARD_CALLS};
 use exact_motion::{Easing, Property, TimingFunction, Transition, TransitionProperty, Transitions};
 use exact_plan::{
     BindingKind, BindingsId, BindingsRow, EventKind, NodesId, NodesRow, Opcode, Plan, StrId, Value,
@@ -49,7 +50,7 @@ pub fn hears_pan(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Pan)
 }
 
-const ROTATION_GUARDS: u32 = BOUND_STYLE | GUARD_CALLS;
+pub const ROTATION_GUARDS: u32 = BOUND_STYLE | GUARD_CALLS | VIEWPORT_GUARD;
 
 pub(crate) struct RotationChecks {
     pub binding: fn(&Plan, &BindingsRow, AdmissionHost) -> bool,
@@ -68,12 +69,7 @@ impl crate::paint::PaintUnit {
         }
     }
 
-    /// Include the admission table’s calls in the guard of a closed rotation.
-    pub const fn with_guarded_rotation<const PHOTO: bool>(self) -> Self {
-        self.rotation_checks::<ROTATION_GUARDS, PHOTO>()
-    }
-
-    const fn rotation_checks<const SELECT: u32, const PHOTO: bool>(mut self) -> Self {
+    pub const fn rotation_checks<const SELECT: u32, const PHOTO: bool>(mut self) -> Self {
         self.rotation = Some(
             &const {
                 RotationChecks {
@@ -98,20 +94,25 @@ impl crate::paint::PaintUnit {
     }
 }
 
-/// After admission, select the checker for the inputs each host inspects.
-/// AppKit can take a settled Boolean directly. The other presenters also
-/// check its body at the mount, including any calls inside it.
-pub fn uses_rotation_calls(p: &Plan, host: AdmissionHost) -> bool {
-    p.nodes.iter().any(|node| {
-        node_bindings(p, &node).any(|b| {
-            b.is_style(StyleId::Rotate)
-                && if host == AdmissionHost::AppKit {
-                    crate::computed::needs_guard_calls(p, &b)
-                } else {
-                    !crate::code::scalar_choice::<0>(p, node.arm, &b, false)
-                }
-        })
-    })
+/// AppKit can take a settled Boolean directly. Other presenters also check
+/// its inputs at the mount. Select only the readers each presenter needs.
+pub fn rotation_guards(p: &Plan, host: AdmissionHost) -> u32 {
+    let mut guards = BOUND_STYLE;
+    for node in p.nodes.iter() {
+        for b in node_bindings(p, &node).filter(|b| b.is_style(StyleId::Rotate)) {
+            if host == AdmissionHost::AppKit && !crate::computed::needs_guard_calls(p, &b) {
+                continue;
+            }
+            // Omit each reader in turn so a derive can require either or both.
+            if !scalar_choice::<VIEWPORT_GUARD>(p, node.arm, &b, false) {
+                guards |= GUARD_CALLS;
+            }
+            if !p.resources.is_empty() && !scalar_choice::<GUARD_CALLS>(p, node.arm, &b, true) {
+                guards |= VIEWPORT_GUARD;
+            }
+        }
+    }
+    guards
 }
 
 /// UIKit gestures and rotation transitions need a planar pose.
@@ -161,8 +162,7 @@ fn rotation_on_node_with<const SELECT: u32>(
                 || SELECT & GUARD_CALLS != 0 && crate::computed::needs_guard_calls(p, &angle));
         axes.next()
             .is_some_and(|axis| p.code_at(axis.expr) == p.code_at(angle.expr))
-            && (!computed
-                || (index == 0 && crate::code::scalar_choice::<SELECT>(p, node.arm, &angle, calls)))
+            && (!computed || (index == 0 && scalar_choice::<SELECT>(p, node.arm, &angle, calls)))
             && (!planar || rotation_choices::<SELECT>(p, &angle, true).is_some())
     }) && axes.next().is_none()
 }

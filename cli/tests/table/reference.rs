@@ -1,6 +1,10 @@
 //! The reference page, `cli/REFERENCE.md`, rendered from the operation
 //! table. A test holds the committed page equal to this.
 
+#[path = "../../../diag/tests/support/citations.rs"]
+mod citations;
+use citations::has_llp_citation;
+
 use super::support::generated;
 use exact_cli::table::{OPERATIONS, SECTIONS};
 use exact_diag::catalog::reference_anchor;
@@ -61,6 +65,24 @@ fn the_reference_page_is_current() {
     every_verb_is_in_one_section();
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("REFERENCE.md");
     generated(&path, &page(), "cargo test -p exact-cli --test table");
+}
+
+#[test]
+fn non_governs_help_omits_llp_citations() {
+    let violations: Vec<&str> = OPERATIONS
+        .iter()
+        .filter(|op| op.verb != "governs")
+        .filter(|op| {
+            has_llp_citation(&exact_cli::help::verb(op))
+                || has_llp_citation(op.output)
+                || op.refused.is_some_and(has_llp_citation)
+        })
+        .map(|op| op.verb)
+        .collect();
+    assert!(
+        violations.is_empty(),
+        "cli/tables/operations.toml help and output outside governs must not cite internal LLPs: {violations:?}"
+    );
 }
 
 fn page() -> String {

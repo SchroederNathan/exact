@@ -2,7 +2,7 @@
 
 use crate::classify::{classify_and_compile, ClassifyRequest, DevelopmentHost, PlanClassification};
 use crate::fs_confined::{
-    clean_relative, copy_dir_confined, dir_bytes, join_confined, read_no_follow, write_file_mode,
+    copy_dir_confined, dir_bytes, join_confined, read_no_follow, write_file_mode,
 };
 use crate::host_manifest::{HostPackManifest, HostPartPin};
 use crate::plist::{render_info_plist, sanitize_bundle_stem, BundleOverrides};
@@ -81,29 +81,29 @@ pub struct StampResult {
     pub build_record: BuildRecord,
 }
 
-fn record_step(
-    steps: &mut Vec<BuildStep>,
-    on_step: &mut impl FnMut(StepEvent),
-    name: &str,
-    status: BuildStatus,
-    reason: impl Into<String>,
-    started: Instant,
-) {
-    let ms = started.elapsed().as_millis() as u64;
-    let status_tag = if status == BuildStatus::Reused {
-        "reused"
-    } else {
-        "rebuilt"
-    };
-    on_step(StepEvent::done(name, status_tag, ms));
-    steps.push(BuildStep {
-        name: name.into(),
-        status,
-        reason: Some(reason.into()),
-        inputs: Vec::new(),
-        #[cfg(not(target_os = "ios"))]
-        elapsed_ms: Some(ms),
-    });
+fn start_step<'a>(
+    steps: &'a mut Vec<BuildStep>,
+    on_step: &'a mut impl FnMut(StepEvent),
+    name: &'static str,
+) -> impl FnOnce(BuildStatus, String) + 'a {
+    on_step(StepEvent::start(name));
+    let started = Instant::now();
+    move |status, reason| {
+        let ms = started.elapsed().as_millis() as u64;
+        let tag = match status {
+            BuildStatus::Reused => "reused",
+            BuildStatus::Rebuilt => "rebuilt",
+        };
+        on_step(StepEvent::done(name, tag, ms));
+        steps.push(BuildStep {
+            name: name.into(),
+            status,
+            reason: Some(reason),
+            inputs: Vec::new(),
+            #[cfg(not(target_os = "ios"))]
+            elapsed_ms: Some(ms),
+        });
+    }
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<Vec<u8>, StampError> {
@@ -184,28 +184,22 @@ pub fn assemble(
 ) -> Result<StampResult, StampError> {
     let mut steps = Vec::with_capacity(4);
 
-    on_step(StepEvent::start("verify-host"));
-    let t0 = Instant::now();
+    let finish = start_step(&mut steps, &mut on_step, "verify-host");
     let mut verified = HostPackManifest::load_and_verify(
         req.host_pack_dir,
         req.expected_commit,
         req.allow_unpinned_host_pack,
         req.sdk,
     )?;
-    record_step(
-        &mut steps,
-        &mut on_step,
-        "verify-host",
+    finish(
         BuildStatus::Reused,
         format!(
             "verified prebuilt host `{}` ({})",
             verified.template.id, verified.manifest.target
         ),
-        t0,
     );
 
-    on_step(StepEvent::start("compile"));
-    let t1 = Instant::now();
+    let finish = start_step(&mut steps, &mut on_step, "compile");
     let mut compiled = classify_and_compile(&ClassifyRequest {
         app_dir: req.app_dir,
         overrides: BundleOverrides {
@@ -243,49 +237,31 @@ pub fn assemble(
         .manifest
         .plan_format_contract
         .admits_plan(&compiled.plan)?;
-    record_step(
-        &mut steps,
-        &mut on_step,
-        "compile",
+    finish(
         BuildStatus::Rebuilt,
-        "compiled app.contract and admitted plan",
-        t1,
+        "compiled app.contract and admitted plan".into(),
     );
 
-    on_step(StepEvent::start("vectors"));
-    let t2 = Instant::now();
+    let finish = start_step(&mut steps, &mut on_step, "vectors");
     let interim = link.is_none() && verified.template.engine == "interim";
-    let has_svg = crate::vectors::needed(&compiled.plan);
-    let vector_data = if has_svg {
-        crate::vectors::bake(&compiled.plan).map_err(|e| {
+    let vector_data = if crate::vectors::needed(&compiled.plan) {
+        let bytes = crate::vectors::bake(&compiled.plan).map_err(|e| {
             StampError::new("stamp.svg-bake-failed", format!("SVG bake failed: {e}"))
-        })?
-    } else if interim || link.is_some() {
-        // Both the interim template and the module host load a catalogue at launch.
-        // A plan with no drawings still needs the little-endian record count.
-        0u32.to_le_bytes().to_vec()
+        })?;
+        finish(BuildStatus::Rebuilt, "baked SVG vectors.bin".into());
+        bytes
     } else {
-        Vec::new()
+        // The interim template and the module host read the record count even with no drawings.
+        let bytes = if interim || link.is_some() {
+            0u32.to_le_bytes().to_vec()
+        } else {
+            Vec::new()
+        };
+        finish(BuildStatus::Reused, "no SVG nodes in plan".into());
+        bytes
     };
-    record_step(
-        &mut steps,
-        &mut on_step,
-        "vectors",
-        if has_svg {
-            BuildStatus::Rebuilt
-        } else {
-            BuildStatus::Reused
-        },
-        if has_svg {
-            "baked SVG vectors.bin"
-        } else {
-            "no SVG nodes in plan"
-        },
-        t2,
-    );
 
-    on_step(StepEvent::start("bundle-assembly"));
-    let t3 = Instant::now();
+    let finish = start_step(&mut steps, &mut on_step, "bundle-assembly");
     let private = signer.is_some() && req.sdk == SdkTarget::Device;
     let output = crate::publication::Staged::new(req.out_dir, private)?;
     let stem = sanitize_bundle_stem(&compiled.manifest.name);
@@ -324,8 +300,12 @@ pub fn assemble(
             host.core_admission_digest = None;
         }
     } else {
-        copy_dir_confined(&verified.bundle_dir, &bundle_path, true)?;
+        // Compilation can outlive the pack we opened. Stage the exact bytes we checked.
+        verified.stage_resources(Some(&bundle_path))?;
+        let executable = bundle_path.join(&plist_opts.executable_name);
+        write_file_mode(&executable, &verified.executable, true)?;
     }
+    drop(verified.executable);
     if plist_opts.asset_icon.is_none() {
         plist_opts.icon_files = copy_dev_png_icons(req.app_dir, &compiled.manifest, &bundle_path)?;
     }
@@ -358,7 +338,7 @@ pub fn assemble(
     }
     let assets = req.app_dir.join("assets");
     if assets.is_dir() {
-        copy_dir_confined(&assets, &bundle_path.join("assets"), false)?;
+        copy_dir_confined(&assets, Some(&bundle_path.join("assets")), None)?;
         bake_svg_images(&bundle_path, &compiled.map)?;
     }
     copy_ios_resources(req.app_dir, &compiled.manifest, &bundle_path)?;
@@ -379,37 +359,27 @@ pub fn assemble(
         unpinned_host_pack: verified.unpinned_host_pack,
     };
     let cohort_bytes = write_json(&bundle_path.join("exact-cohort.json"), &cohort)?;
-    let cohort_path = output.path().join("exact-cohort.json");
-    write_file_mode(&cohort_path, &cohort_bytes, false)?;
-    let entitlements_path = output.path().join("entitlements.plist");
-    write_file_mode(
-        &entitlements_path,
+    let publish =
+        |name: &str, bytes: &[u8]| write_file_mode(&output.path().join(name), bytes, false);
+    publish("exact-cohort.json", &cohort_bytes)?;
+    publish(
+        "entitlements.plist",
         compiled.classification.entitlements.as_bytes(),
-        false,
     )?;
 
-    record_step(
-        &mut steps,
-        &mut on_step,
-        "bundle-assembly",
+    finish(
         BuildStatus::Rebuilt,
         format!(
             "{} unsigned `{stem}.app`",
             if link.is_some() { "linked" } else { "stamped" }
         ),
-        t3,
     );
     if let Some(sign) = &signer {
-        on_step(StepEvent::start("signing"));
-        let started = Instant::now();
+        let finish = start_step(&mut steps, &mut on_step, "signing");
         sign(&bundle_path, &plist_opts.executable_name)?;
-        record_step(
-            &mut steps,
-            &mut on_step,
-            "signing",
+        finish(
             BuildStatus::Rebuilt,
             format!("signed the {} bundle", req.sdk.as_str()),
-            started,
         );
     }
     let ipa = if let Some(archive) = tools.archive {
@@ -584,7 +554,7 @@ fn copy_dev_png_icons(
         if !src.to_ascii_lowercase().ends_with(".png") {
             continue;
         }
-        let path = join_confined(app_dir, &clean_relative(src)?)?;
+        let path = join_confined(app_dir, src)?;
         if path.is_file() {
             let name = format!("AppIcon{idx}.png");
             write_file_mode(&bundle.join(&name), &read_no_follow(&path)?, false)?;
@@ -613,10 +583,10 @@ fn copy_ios_resources(
     };
     pairs.sort();
     for (from, to) in pairs {
-        let src = join_confined(app_dir, &clean_relative(from)?)?;
-        let dst = join_confined(&bundle.join("Resources"), &clean_relative(to)?)?;
+        let src = join_confined(app_dir, from)?;
+        let dst = join_confined(&bundle.join("Resources"), to)?;
         if src.is_dir() {
-            copy_dir_confined(&src, &dst, false)?;
+            copy_dir_confined(&src, Some(&dst), None)?;
         } else {
             write_file_mode(&dst, &read_no_follow(&src)?, false)?;
         }

@@ -120,12 +120,8 @@ impl Catalogue {
         let triple = target(simulator).replace('-', "_").to_ascii_uppercase();
         let target_flags = format!("CARGO_TARGET_{triple}_RUSTFLAGS");
         for name in ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS", &target_flags] {
-            if std::env::var_os(name).is_some_and(|value| name != target_flags || !value.is_empty())
-            {
-                return Err(Failure::environment(format!(
-                    "unset {name} before building the Apple catalogue. It overrides the flags that select the session calling convention."
-                )));
-            }
+            reject_if!(std::env::var_os(name).is_some_and(|value| name != target_flags || !value.is_empty()) =>
+                Failure::environment(format!("unset {name} before building the Apple catalogue. It overrides the flags that select the session calling convention.")));
         }
         let packages = recipes
             .iter()
@@ -209,11 +205,8 @@ pub(super) fn read(simulator: bool) -> Result<PathBuf> {
     let (platform, _, resource) = names(simulator);
     let publishes = std::env::var("EXACT_HOURLY_PUBLISHES").ok();
     let declared = declared(resource);
-    if !reads(publishes.as_deref(), declared, resource) {
-        return Err(Failure::environment(format!(
-            "{platform} catalogue reader has no {resource} prerequisite; declare it in prebuilt"
-        )));
-    }
+    reject_if!(!reads(publishes.as_deref(), declared, resource) =>
+        Failure::environment(format!("{platform} catalogue reader has no {resource} prerequisite; declare it in prebuilt")));
     if declared || publishes.as_deref() == Some(resource) {
         if let Some(directory) = tier_prebuilt(simulator) {
             if let Some(publication) = private_prebuilt(&directory)? {
@@ -752,29 +745,29 @@ impl DirWatch {
             return Ok(());
         }
         let meta = fs::metadata(path)?;
-        #[cfg(target_os = "macos")]
-        {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let directory = || {
             use std::{ffi::CString, os::unix::ffi::OsStrExt};
+            CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in directory path")
+            })
+        };
+        #[cfg(target_os = "macos")]
+        let fd = {
             if self.fd < 0 {
                 let kq = unsafe { libc::kqueue() };
-                if kq < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
+                reject_if!(kq < 0 => std::io::Error::last_os_error());
                 let _ = unsafe { libc::fcntl(kq, libc::F_SETFD, libc::FD_CLOEXEC) };
                 self.fd = kq;
             }
-            let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in directory path")
-            })?;
+            let c_path = directory()?;
             let dir_fd = unsafe {
                 libc::open(
                     c_path.as_ptr(),
                     libc::O_EVTONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
                 )
             };
-            if dir_fd < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
+            reject_if!(dir_fd < 0 => std::io::Error::last_os_error());
             let change = libc::kevent {
                 ident: dir_fd as usize,
                 filter: libc::EVFILT_VNODE,
@@ -800,28 +793,16 @@ impl DirWatch {
                 }
                 return Err(err);
             }
-            self.entries.push(WatchedDir {
-                path: path.to_path_buf(),
-                fd: dir_fd,
-                dev: meta.dev(),
-                ino: meta.ino(),
-                changed: false,
-            });
-            Ok(())
-        }
+            dir_fd
+        };
         #[cfg(target_os = "linux")]
-        {
-            use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let wd = {
             if self.fd < 0 {
                 let inotify = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-                if inotify < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
+                reject_if!(inotify < 0 => std::io::Error::last_os_error());
                 self.fd = inotify;
             }
-            let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in directory path")
-            })?;
+            let c_path = directory()?;
             let wd = unsafe {
                 libc::inotify_add_watch(
                     self.fd,
@@ -829,28 +810,20 @@ impl DirWatch {
                     libc::IN_MOVE_SELF | libc::IN_DELETE_SELF,
                 )
             };
-            if wd < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            self.entries.push(WatchedDir {
-                path: path.to_path_buf(),
-                wd,
-                dev: meta.dev(),
-                ino: meta.ino(),
-                changed: false,
-            });
-            Ok(())
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            self.entries.push(WatchedDir {
-                path: path.to_path_buf(),
-                dev: meta.dev(),
-                ino: meta.ino(),
-                changed: false,
-            });
-            Ok(())
-        }
+            reject_if!(wd < 0 => std::io::Error::last_os_error());
+            wd
+        };
+        self.entries.push(WatchedDir {
+            path: path.to_path_buf(),
+            #[cfg(target_os = "macos")]
+            fd,
+            #[cfg(target_os = "linux")]
+            wd,
+            dev: meta.dev(),
+            ino: meta.ino(),
+            changed: false,
+        });
+        Ok(())
     }
 
     fn first_changed(&mut self) -> std::io::Result<Option<PathBuf>> {
@@ -1361,15 +1334,10 @@ fn publish_wrapper(directory: &Path, digest: &str, bytes: &[u8]) -> std::io::Res
         fs::hard_link(file, &snapshot)?;
     }
     let metadata = fs::symlink_metadata(&snapshot)?;
-    if !metadata.is_file()
+    reject_if!(!metadata.is_file()
         || metadata.permissions().mode() & 0o777 != 0o555
-        || fs::read(&snapshot)? != bytes
-    {
-        return Err(std::io::Error::other(format!(
-            "invalid cached wrapper {}; remove it and rebuild",
-            snapshot.display()
-        )));
-    }
+        || fs::read(&snapshot)? != bytes =>
+        std::io::Error::other(format!("invalid cached wrapper {}; remove it and rebuild", snapshot.display())));
     Ok(snapshot)
 }
 

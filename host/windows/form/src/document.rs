@@ -7,11 +7,13 @@ use std::{
 };
 
 pub const LIMIT: u64 = 16 << 20;
+const BOM: &str = "\u{feff}";
 
 pub(super) struct FileSession {
     path: PathBuf,
     _lease: File,
     original: Option<String>,
+    signature: bool,
     saved: u64,
 }
 
@@ -60,16 +62,41 @@ impl FileSession {
         Ok(Self {
             path,
             original: None,
+            signature: false,
             _lease: lease,
             saved: 0,
         })
+    }
+
+    fn create(path: &Path, text: &str, revision: u64, signature: bool) -> io::Result<Self> {
+        if path.try_exists()? {
+            return Err(io::Error::other(
+                "Choose a new name. That file already exists.",
+            ));
+        }
+        let mut file = Self::acquire(path)?;
+        file.signature = signature;
+        file.save(text, revision)?;
+        if read(&file.path)? != file.original {
+            return Err(io::Error::other(
+                "Check the new file. The editor could not verify the saved text.",
+            ));
+        }
+        Ok(file)
     }
 
     fn save(&mut self, text: &str, revision: u64) -> io::Result<()> {
         if self.saved == revision && self.original.is_some() {
             return Ok(());
         }
-        if text.len() as u64 > LIMIT || text.contains('\0') {
+        // Protect a literal leading U+FEFF only while present. Undo must
+        // still fit an originally unsigned file at the byte limit.
+        let prefix = if self.signature || text.starts_with(BOM) {
+            BOM
+        } else {
+            ""
+        };
+        if (text.len() + prefix.len()) as u64 > LIMIT || text.contains('\0') {
             return Err(io::Error::other(
                 "The note needs UTF-8 text up to 16 MiB without nulls.",
             ));
@@ -79,6 +106,7 @@ impl FileSession {
             .prefix("Draft-")
             .suffix(".md")
             .tempfile_in(parent)?;
+        stage.write_all(prefix.as_bytes())?;
         stage.write_all(text.as_bytes())?;
         stage.as_file().sync_all()?;
         let stage = stage.into_temp_path();
@@ -90,7 +118,7 @@ impl FileSession {
         } else {
             stage.persist_noclobber(&self.path).map_err(|e| e.error)?;
         }
-        self.original = Some(text.to_owned());
+        self.original = Some([prefix, text].concat());
         self.saved = revision;
         Ok(())
     }
@@ -130,6 +158,15 @@ fn replace(stage: tempfile::TempPath, path: &Path, _: &str) -> io::Result<()> {
 impl Form {
     /// Bind before presentation so no open text store can lose an edit.
     pub fn bind_document(&mut self, path: &Path) -> Result<(), String> {
+        self.start_document(path, false)
+    }
+
+    /// Publish an empty file under an unused name and retain its lease for editing.
+    pub fn create_document(&mut self, path: &Path) -> Result<(), String> {
+        self.start_document(path, true)
+    }
+
+    fn start_document(&mut self, path: &Path, create: bool) -> Result<(), String> {
         let [field] = self.fields.as_mut_slice() else {
             return Err("Give the document one editable textarea.".into());
         };
@@ -150,9 +187,16 @@ impl Form {
             );
         }
         let explain = |e: io::Error| format!("{}: {e}", path.display());
-        let mut file = FileSession::acquire(path).map_err(explain)?;
-        file.original = read(&file.path).map_err(explain)?;
+        let mut file = if create {
+            FileSession::create(path, "", field.accepted, false).map_err(explain)?
+        } else {
+            let mut file = FileSession::acquire(path).map_err(explain)?;
+            file.original = read(&file.path).map_err(explain)?;
+            file
+        };
         let body = file.original.as_deref().unwrap_or_default();
+        file.signature = body.starts_with(BOM);
+        let body = body.strip_prefix(BOM).unwrap_or(body);
         self.host.enter(node, body.to_owned())?;
         if self.host.field_text(node) != body {
             return Err("Could not load the document into its field.".into());
@@ -172,17 +216,14 @@ impl Form {
     /// Move the open document to an unused name without remounting its field.
     pub fn save_document_as(&mut self, path: &Path) -> Result<(), String> {
         let current = self.document.as_mut().ok_or("Open a document first.")?;
-        if path.try_exists().map_err(|e| e.to_string())? {
-            return Err("Choose a new name. That file already exists.".into());
-        }
-        let mut next = FileSession::acquire(path).map_err(|e| e.to_string())?;
         let field = &self.fields[0];
-        next.save(self.host.field_text(field.field.node), field.accepted)
-            .map_err(|e| e.to_string())?;
-        if read(&next.path).ok().flatten() != next.original {
-            return Err("Check the new file. The editor could not verify the saved text.".into());
-        }
-        *current = next;
+        *current = FileSession::create(
+            path,
+            self.host.field_text(field.field.node),
+            field.accepted,
+            current.signature,
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
 }

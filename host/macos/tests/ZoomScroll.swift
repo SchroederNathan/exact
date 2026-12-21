@@ -6,6 +6,37 @@ extension SessionView {
   func presentRefusal(_ reason: String) { preconditionFailure(reason) }
 }
 
+// AppKit can start and finish a live scroll without changing the legal offset.
+private enum EdgeGesture: CaseIterable {
+  case still, bounce, returnToEnd, requestEnd
+
+  var selectsEnd: Bool { self == .returnToEnd || self == .requestEnd }
+
+  @MainActor func perform(_ scroll: SceneScrollView) {
+    let center = NotificationCenter.default
+    let clip = scroll.contentView
+    let start = scroll.mainAxis()
+    precondition(start.offset == start.maximum)
+    center.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+    precondition(scroll.isLiveScrolling)
+    if self == .requestEnd {
+      precondition(scriptAppScroll(scroll.host!, scroll.nodeId, start.maximum))
+    } else if self != .still {
+      var point = start.position
+      let delta = self == .bounce ? clip.scrollPixel * 2 : -clip.scrollPixel
+      if start.across { point.x += delta } else { point.y += delta }
+      clip.scrollToPosition(point)
+      scroll.reflectScrolledClipView(clip)
+      let actual = start.across ? clip.scrollPosition.x : clip.scrollPosition.y
+      precondition(abs(actual - start.offset - delta) < clip.scrollPixel / 2, "missed edge motion")
+      clip.scrollToPosition(start.position)
+      scroll.reflectScrolledClipView(clip)
+    }
+    center.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+    precondition(!scroll.isLiveScrolling && scroll.mainAxis().offset == start.offset)
+  }
+}
+
 MainActor.assumeIsolated {
   let frame = NSMakeRect(40, 40, 800, 600)
   let window = NSWindow(
@@ -50,25 +81,53 @@ MainActor.assumeIsolated {
     for start in [pixel, 78 - pixel, 78] {
       let strip = SceneScrollView(nodeId: 33, frame: NSMakeRect(0, 0, 300, 140))
       host.addSubview(strip)
-      defer { strip.removeFromSuperview() }
+      strip.host = host
+      host.views[33] = strip
+      defer {
+        host.views[33] = nil
+        strip.removeFromSuperview()
+      }
       strip.reportAxis = 1
       strip.updateExtent(CGSize(width: 378, height: 140))
       let clip = strip.contentView
-      clip.scrollToPosition(CGPoint(x: start, y: 0))
-      strip.reflectScrolledClipView(clip)
-      precondition(abs(clip.scrollPosition.x - start) < pixel / 2)
-      for width: CGFloat in [368, 384, 218, 300] {
+      @MainActor func move() {
+        clip.scrollToPosition(CGPoint(x: start, y: 0))
+        strip.reflectScrolledClipView(clip)
+        precondition(abs(clip.scrollPosition.x - start) < pixel / 2)
+      }
+      @MainActor func resize(_ width: CGFloat, from distance: CGFloat) {
         let pane = CGSize(width: width, height: 140)
         let document = CGSize(width: max(width, 378), height: 140)
         updateAppScrollExtent(strip, document, paneSize: pane) { strip.frame.size = pane }
         strip.layoutSubtreeIfNeeded()
         let range = clip.scrollRange.width
-        let expected = start == 78 ? range : min(start, range)
+        let expected = distance == 78 ? range : min(distance, range)
         precondition(
           abs(clip.scrollPosition.x - expected) < pixel / 2
             && strip.mainAxis().offset == clip.scrollPosition.x,
-          "zoom \(factor), strip from \(start) to \(clip.scrollPosition.x), expected \(expected) of \(range)"
+          "zoom \(factor), strip from \(distance) to \(clip.scrollPosition.x), expected \(expected) of \(range)"
         )
+      }
+      move()
+      for width: CGFloat in [368, 384, 218, 300] { resize(width, from: start) }
+      if start == 78 - pixel {
+        for gesture in EdgeGesture.allCases {
+          move()
+          resize(368, from: start)
+          gesture.perform(strip)
+          resize(300, from: gesture.selectsEnd ? 78 : start)
+        }
+        // Relative commands can leave the edge and return without a live gesture.
+        move()
+        resize(368, from: start)
+        var commands = MacReveal()
+        for dx: Float in [-2, 2] {
+          commands.apply(host, strip.nodeId, 54)
+          commands.apply(host, dx.bitPattern, 55)
+          commands.apply(host, Float.zero.bitPattern, 56)
+          precondition(clip.scrollPosition.x == (dx < 0 ? 8 : 10) && !strip.isLiveScrolling)
+        }
+        resize(300, from: 78)
       }
     }
   }
@@ -377,6 +436,43 @@ MainActor.assumeIsolated {
     precondition(clip.scrollPosition.y == start - 28, "did not clamp to the shorter range")
     toolbar(80)
     precondition(clip.scrollPosition.y == start, "lost inspector row when the toolbar returned")
+    for gesture in EdgeGesture.allCases {
+      clip.scrollToPosition(CGPoint(x: 0, y: start))
+      toolbar(0)
+      let limit = clip.scrollRange.height
+      gesture.perform(list)
+      toolbar(80)
+      let expected = gesture.selectsEnd ? limit : start
+      precondition(
+        clip.scrollPosition.y == expected,
+        "inspector after \(gesture) expected \(expected), got \(clip.scrollPosition.y)")
+    }
+    // If the toolbar returns during the gesture, let AppKit position the clip.
+    let native = NSScrollView(frame: list.frame)
+    native.documentView = FlippedDocumentView(frame: list.flippedDoc.frame)
+    host.addSubview(native)
+    host.layoutSubtreeIfNeeded()
+    let center = NotificationCenter.default
+    for view in [native, list] {
+      view.contentView.scrollToPosition(CGPoint(x: 0, y: start))
+      view.reflectScrolledClipView(view.contentView)
+    }
+    toolbar(0)
+    precondition(native.contentView.scrollPosition == clip.scrollPosition)
+    for view in [native, list] {
+      center.post(name: NSScrollView.willStartLiveScrollNotification, object: view)
+    }
+    toolbar(80)
+    precondition(
+      native.contentView.scrollPosition == clip.scrollPosition,
+      "toolbar during live scroll expected \(native.contentView.scrollPosition), got \(clip.scrollPosition)"
+    )
+    for view in [native, list] {
+      center.post(name: NSScrollView.didEndLiveScrollNotification, object: view)
+    }
+    list.layout()
+    precondition(native.contentView.scrollPosition == clip.scrollPosition, "late toolbar recovery")
+    native.removeFromSuperview()
     clip.scrollToPosition(.zero)
   }
 }

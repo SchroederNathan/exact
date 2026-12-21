@@ -220,36 +220,26 @@ impl Selected {
         self.config.audio = crate::admit::audio(plan, manifest, per_app)?;
         let local = (!self.account_files && super::native_views::local::has_calls(plan))
             || super::native_views::local::has_views(plan);
-        if local && !standalone {
-            return Err("Local Swift providers require a standalone UIKit app".into());
-        }
+        reject_if!(local && !standalone =>
+            "Local Swift providers require a standalone UIKit app".into());
         self.config.clipboard_writer = super::clipboard::select(plan, manifest, standalone)?;
         self.background_tasks = manifest
             .get("background_tasks")
             .and_then(serde_json::Value::as_array)
             .is_some_and(|entries| !entries.is_empty());
-        if self.background_tasks && !per_app {
-            return Err(
-                "background_tasks require a per-app standalone UIKit product with ExactBackgroundAdapter linked"
-                    .into(),
-            );
-        }
+        reject_if!(self.background_tasks && !per_app =>
+            "background_tasks require a per-app standalone UIKit product with ExactBackgroundAdapter linked".into());
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_wakelock(plan) {
-            if !standalone {
-                return Err(message.into());
-            }
+            reject_if!(!standalone => message.into());
             self.config.wakelock = true;
         }
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_orientationlock(plan) {
-            if !per_app {
-                return Err(message.into());
-            }
+            reject_if!(!per_app => message.into());
             self.config.orientationlock = true;
         }
         let hatches = self.packages.has_hatches();
-        if hatches && !per_app {
-            return Err("UIKit element hatches require a per-app standalone UIKit archive".into());
-        }
+        reject_if!(hatches && !per_app =>
+            "UIKit element hatches require a per-app standalone UIKit archive".into());
         let screen = self.config.wakelock || self.config.orientationlock;
         if !self.config.audio
             && self.config.data_actor.is_none()
@@ -613,11 +603,9 @@ impl Selected {
                     let deps = fs::read_to_string(archive.with_extension("d"))
                         .map_err(|e| e.to_string())?;
                     let source = out.join("core-links.rs");
-                    if !catalogue::dependencies(&deps)?.any(|p| p == source)
-                        || fs::read_to_string(source).ok() != self.links
-                    {
-                        return Err("The archive did not compile the selected evaluator. Rebuild without Cargo overrides.".into());
-                    }
+                    reject_if!(!catalogue::dependencies(&deps)?.any(|p| p == source)
+                        || fs::read_to_string(source).ok() != self.links =>
+                        "The archive did not compile the selected evaluator. Rebuild without Cargo overrides.".into());
                 }
                 Ok(archive)
             }
@@ -1008,12 +996,8 @@ pub fn core_archive_recipe(
     links_path: Option<&str>,
 ) -> Result<Vec<String>> {
     admit(plan.development, &plan.catalogue, &plan.piece)?;
-    if links_path.is_none() && (plan.audio || plan.hatches || plan.wakelock || plan.orientationlock)
-    {
-        return Err(
-            "Generate per-app links for audio, hatches, wakelock or orientationlock.".into(),
-        );
-    }
+    reject_if!(links_path.is_none() && (plan.audio || plan.hatches || plan.wakelock || plan.orientationlock) =>
+        "Generate per-app links for audio, hatches, wakelock or orientationlock.".into());
     let mut args = recipe_for_plan(directory, plan, links_path);
     if plan.debug_info {
         args.extend(strings(&[

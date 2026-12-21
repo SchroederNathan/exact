@@ -220,6 +220,18 @@ fn unique_hook(source: &str, anchor: &str) -> Result<std::ops::Range<usize>, Str
     Ok(at..at + anchor.len())
 }
 
+/// For scripts whose full-line comments are for the publisher alone.
+pub(crate) fn compact_script(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    out.extend(
+        source
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("//")),
+    );
+    out
+}
+
 pub(crate) trait Template {
     fn push_if(&mut self, enabled: bool, fragment: &str);
     fn push_script(&mut self, script: &str);

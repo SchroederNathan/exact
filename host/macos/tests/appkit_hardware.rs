@@ -1343,7 +1343,6 @@ fn build_window_fixture(
         (selected.workspace, "Workspace"),
         (selected.workspace, "Documents"),
         (selected.router, "Router"),
-        (selected.segmented_controls(), "TabStrip"),
         (selected.dialogs, "Dialogs"),
         (
             selected.form_controls && selected.native_hints,

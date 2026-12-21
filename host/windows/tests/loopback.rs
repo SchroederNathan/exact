@@ -789,6 +789,29 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     assert_eq!(app.host.text("answer-7").as_deref(), Some("reply 9"));
     assert!(app.host.find("answer-8").is_none());
     press(&mut app, "cancel-export");
+    let ctrl = Held {
+        control: true,
+        ..Held::default()
+    };
+    app.dispatch(Input::Stroke("h", ctrl, false), show).unwrap();
+    assert_eq!(app.host.text("excerpt-0").as_deref(), Some("reply 2"));
+    assert_eq!(app.host.text("excerpt-7").as_deref(), Some("reply 9"));
+    assert!(app.host.find("excerpt-8").is_none());
+    assert!(app.host.find("uncertain").is_some());
+    assert!(app.host.find("save-reply").is_none());
+    app.dispatch(Input::Stroke("Escape", Held::default(), false), show)
+        .unwrap();
+    assert!(app.host.find("excerpt-0").is_none());
+    assert_eq!(app.host.text("position").as_deref(), Some("Latest"));
+    app.dispatch(Input::Stroke("h", ctrl, false), show).unwrap();
+    for _ in 0..8 {
+        app.dispatch(Input::Stroke("Tab", Held::default(), false), show)
+            .unwrap();
+    }
+    app.dispatch(Input::Stroke("Enter", Held::default(), false), show)
+        .unwrap();
+    assert_eq!(app.host.text("reply").as_deref(), Some("reply 9"));
+    press(&mut app, "latest");
     for i in (2..=9).rev() {
         press(&mut app, "older");
         assert_eq!(app.host.text("reply").unwrap(), format!("reply {i}"));
@@ -802,8 +825,16 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     let edit = draft.replace(0..draft.units(), "Fresh").unwrap().unwrap();
     app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
     assert_eq!(app.host.text("reply").as_deref(), Some("reply 3"));
+    press(&mut app, "history");
+    assert!(app.host.find("copy-reply").is_none());
+    press(&mut app, "exchange-5");
+    assert_eq!(app.host.text("reply").as_deref(), Some("reply 7"));
+    assert_eq!(app.host.field_text(face.field.node), "Fresh");
     assert!(app.host.find("uncertain").is_some());
+    press(&mut app, "history");
     press(&mut app, "review");
+    assert!(app.host.find("history").is_none());
+    assert!(app.host.find("excerpt-0").is_none());
     assert!(app.host.find("uncertain").is_some());
     assert!(app.host.find("include").is_none());
     assert_eq!(app.host.text("outgoing").as_deref(), Some("Fresh"));

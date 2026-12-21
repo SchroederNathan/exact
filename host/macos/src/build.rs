@@ -171,7 +171,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     let ws = root();
     let dir = ws.join("host/macos/swift");
     let mut sources: Vec<_> = HOST_SOURCES.iter().map(|f| dir.join(f)).collect();
-    // Swift can ignore the AppKit version in DragLinks after an unversioned
+    // Swift can ignore the AppKit version in DragLinks and TabStrip after an unversioned
     // canImport(AppKit) in Scene.swift or a package.
     sources.extend([work.join("Links.swift"), work.join("Scene.swift")]);
     let chrome = s.has_window_registry();
@@ -188,7 +188,6 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         (s.router, "Router"),
         (s.dialogs, "Dialogs"),
         (s.has_menu_host(), "Menus"),
-        (s.segmented_controls(), "TabStrip"),
         (s.form_controls && s.native_hints, "FormControls"),
         (shadow, "BoxShadow"),
         (chrome, "Chrome"),

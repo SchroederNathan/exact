@@ -1,5 +1,7 @@
 use super::{compile, Plan};
-use exact_core_plan::{guard_calls, AdmissionHost, CONTROLS, GUARD_CALLS};
+use exact_core_plan::{
+    guard_calls, presentation::VIEWPORT_GUARD, AdmissionHost, BOUND_STYLE, CONTROLS, GUARD_CALLS,
+};
 use AdmissionHost::{AndroidCanvas, AppKit, UIKit};
 
 const ARROW: &str = r#"component App:
@@ -21,6 +23,53 @@ fn check(plan: &Plan, host: AdmissionHost, accepts: bool) {
             assert_eq!(gaps.contains_key(key), !accepts, "{key} {gaps:?}");
         }
     }
+}
+
+#[test]
+fn rotation_checks_the_viewport_field_and_keeps_angles_closed() {
+    use exact_core_link::DYNAMIC;
+    use exact_core_plan::{paint, Links, StyleUnit};
+    use exact_plan::{bytecode::instructions, Opcode};
+    const STATE_ONLY: Links = Links {
+        styles: Some(&StyleUnit {
+            paint: Some(&paint::BOUND.with_rotation::<true, false>()),
+            ..*DYNAMIC.styles.unwrap()
+        }),
+        ..DYNAMIC
+    };
+    let source = r#"type Screen = { prefersReducedMotion: bool, width: number }
+component App:
+  resource screen = exactViewport() as shape Screen
+  derive wide = screen.width >= 600
+  view:
+    text("A", rotate=wide ? "-90deg" : "90deg")
+"#;
+    let mut plan = compile(source);
+    let state = compile(&source.replace("derive wide = screen.width >= 600", "state wide = false"));
+    for (input, needs_viewport) in [(&state, false), (&plan, true)] {
+        let gaps = STATE_ONLY
+            .admit_on(UIKit, input, |_, _| {})
+            .unwrap()
+            .missing;
+        assert_eq!(gaps.contains_key("value.style.rotate"), needs_viewport);
+    }
+    let body = plan.derives[0].body;
+    let field = instructions(plan.code(body))
+        .map(Result::unwrap)
+        .find(|i| i.op == Opcode::Field)
+        .unwrap();
+    for host in [UIKit, AndroidCanvas] {
+        check(&plan, host, true);
+    }
+    // The first field is Boolean. The third is outside the viewport record.
+    for index in [0, 2] {
+        plan.code.to_mut()[body.offset as usize + field.pc + 1] = index;
+        check(&plan, UIKit, false);
+    }
+    let open = compile(&source.replace(r#"wide ? "-90deg" : "90deg""#, "screen.width"));
+    check(&open, UIKit, false);
+    let request = compile(&source.replace("exactViewport()", "fetchScreen()"));
+    check(&request, UIKit, false);
 }
 
 #[test]
@@ -52,19 +101,32 @@ fn rotation_checks_text_guards_and_both_angles() {
 }
 
 #[test]
-fn rotation_links_text_checks_only_for_its_own_inputs() {
-    for (input, uses_calls) in [(r#"query == """#, false), ("query.trim().isEmpty()", true)] {
-        let source = ARROW
+fn rotation_links_only_the_checks_its_guard_needs() {
+    let arrow = ARROW.replace(
+        "component App:",
+        "type Screen = { width: number }\ncomponent App:\n  resource screen = exactViewport() as shape Screen",
+    );
+    for (input, readers) in [
+        (r#"query == """#, 0),
+        ("query.trim().isEmpty()", GUARD_CALLS),
+        ("screen.width >= 600", VIEWPORT_GUARD),
+        (
+            "query.isEmpty() && screen.width >= 600",
+            GUARD_CALLS | VIEWPORT_GUARD,
+        ),
+    ] {
+        let source = arrow
             .replace("query.trim().isEmpty()", "blank")
             .replace("  view:", &format!("  derive blank = {input}\n  view:"));
+        let expected = if readers == 0 {
+            "with_rotation::<true, false>()".to_owned()
+        } else {
+            format!("rotation_checks::<{}, false>()", BOUND_STYLE | readers)
+        };
         for other in ["", r#" display=(query.isEmpty() ? "none" : "flex")"#] {
             let plan = compile(&format!("{}{other}\n", source.trim_end()));
             let product = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
-            assert_eq!(
-                product.contains("with_guarded_rotation"),
-                uses_calls,
-                "{input} {other}"
-            );
+            assert!(product.contains(&expected), "{input} {other}");
             let mac = exact_core_link::emit_appkit(&plan, false, false, true, false).unwrap();
             assert!(
                 mac.contains("with_rotation::<true, false>()"),

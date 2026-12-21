@@ -319,9 +319,7 @@ pub fn of_link_map_for_module(
             *obj.bytes.get_or_insert(0) += size;
         }
     }
-    if live > total {
-        return Err(format!("link-map symbols {live} exceed executable bytes {total}").into());
-    }
+    reject_if!(live > total => "link-map symbols {live} exceed executable bytes {total}");
     if !last_rust.0.is_empty() {
         *counts.entry(("rust:", last_rust.0)).or_insert(0) += last_rust.1;
     }
@@ -716,9 +714,8 @@ pub fn check(
 /// Read the live names, including non-UTF-8 literals, before the dead-stripped section.
 pub fn live_symbols(map: &[u8]) -> Result<Vec<&[u8]>> {
     let mut lines = map.split(|&byte| byte == b'\n');
-    if !lines.any(|line| line == b"# Symbols:") {
-        return Err("link map lacks live symbols. Rebuild the device product.".into());
-    }
+    reject_if!(!lines.any(|line| line == b"# Symbols:") =>
+        "link map lacks live symbols. Rebuild the device product.".into());
     let mut names = Vec::with_capacity(map.len() / 96);
     for line in lines
         .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
@@ -742,9 +739,8 @@ pub fn live_symbols(map: &[u8]) -> Result<Vec<&[u8]>> {
             })?;
         names.push(name);
     }
-    if names.is_empty() {
-        return Err("link map has no live symbols. Rebuild the device product.".into());
-    }
+    reject_if!(names.is_empty() =>
+        "link map has no live symbols. Rebuild the device product.".into());
     Ok(names)
 }
 

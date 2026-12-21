@@ -151,7 +151,8 @@ const fn media_tables<C: Sources>(video: bool) -> exact_core_plan::native_tables
     let tables = tables.with_before_unload();
     let tables = tables
         .with_media_time(C::MEDIA_TIME)
-        .with_media_seek(C::MEDIA_SEEK);
+        .with_media_seek(C::MEDIA_SEEK)
+        .with_media_volume(C::MEDIA_VOLUME);
     if C::TEXT_EXPORT {
         tables.with_text_export()
     } else {
@@ -262,6 +263,9 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// Accept fastSeek(id, seconds) on a loaded, timed media element.
     #[cfg(feature = "player")]
     const MEDIA_SEEK: bool = false;
+    /// Apply volume and muted to this window's current audio or video.
+    #[cfg(feature = "player")]
+    const MEDIA_VOLUME: bool = false;
     /// Publish play and pause for this window in the system media panel.
     /// Requires MEDIA_KEYS. Other apps can observe playback status.
     #[cfg(feature = "player")]

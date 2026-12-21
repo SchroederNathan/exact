@@ -1,7 +1,7 @@
 //! Compile the plan's typed URL codec and static redirects. Guards run after
 //! slot initialization so the same URL reader works at cold entry (LLP 1212 D4).
 
-use crate::control_emission::{pick, when};
+use crate::control_emission::{choose, pick, when};
 use crate::events::Template;
 use crate::plan::Plan;
 use crate::resource::{comma, quote};
@@ -565,11 +565,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         js.push_str(super::ROUTE_ENCODER.trim_end());
     }
 
-    let parts_expr = if has_spelling {
-        "(row.spell||row.parts)"
-    } else {
-        "row.parts"
-    };
+    let parts_expr = choose(has_spelling, "(row.spell||row.parts)", "row.parts");
     if has_path_params {
         let path = format!(
             "'/'+{parts_expr}.map(p=>params&&p.startsWith(':')?urlEncode(params[p.slice(1)]):p).join('/')"
@@ -709,20 +705,12 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
             "const ordered=[...values].sort(([a],[b])=>a<b?-1:a>b?1:0);"
         });
         if has_scoped_queries {
-            let is_path = if has_path_params {
-                "row.parts.includes(':'+name)"
-            } else {
-                "false"
-            };
+            let is_path = choose(has_path_params, "row.parts.includes(':'+name)", "false");
             js.push_str(&format!(
             "const allowed=row.queries||queryNames,kept=[];for(const [name,value]of ordered){{if({is_path}){{kept.push([name,value]);continue;}}if(!allowed.includes(name){name_check}){{if(external)continue;urlRefuse('UnknownParameter',name,'use a parameter declared on this destination');}}kept.push([name,value]);}}"
         ));
         } else {
-            let query_ok = if has_queries {
-                "!queryNames.includes(name)"
-            } else {
-                "true"
-            };
+            let query_ok = choose(has_queries, "!queryNames.includes(name)", "true");
             let path_ok = path("&&!row.parts.includes(':'+name)");
             js.push_str(&format!(
             "for(const [name]of ordered)if({query_ok}{path_ok}{name_check})urlRefuse('UnknownParameter',name,'use a parameter declared on this destination');"
@@ -731,11 +719,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
 
         js.push_if(has_path_params, "for(const [name,value]of ordered)if(row.parts.includes(':'+name)&&(!value||value==='.'||value==='..'||/[\\/\\\\\\0]/.test(value)))urlRefuse('Type',name,'exclude ., .., separators and NUL from path segments');");
     }
-    let query_list = if has_scoped_queries {
-        "kept"
-    } else {
-        "ordered"
-    };
+    let query_list = choose(has_scoped_queries, "kept", "ordered");
     if has_typed {
         js.push_str(&format!(
             "for(const [name,value]of {query_list})routeCheckType(row,name,value);"
@@ -762,11 +746,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
     js.push_str("for(const [name,value]of outlets){routeURL(value);urlRefuse('Placement',name.slice(8),'declare this outlet on its owning destination');}");
 
     // Opening already selected the owner. Only named construction needs the check.
-    let formatter = if shared {
-        "formatPath"
-    } else {
-        "routePathname"
-    };
+    let formatter = choose(shared, "formatPath", "routePathname");
     let fallback = pick(
         has_fallback,
         "unmatched?new URL('http://x/'+segments.map(urlEncode).join('/')).pathname:",

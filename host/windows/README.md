@@ -163,11 +163,23 @@ queue. Once the duration appears, click the timeline or drag its thumb.
 Release to seek. Escape cancels a drag. With the timeline focused, use
 the arrows for one second at a time. Page Up goes forward about a tenth
 of the track. Page Down goes back. Home and End go to the ends.
-Outside the timeline, Left and Right skip ten seconds.
+When neither slider has focus, Left and Right skip ten seconds.
 The timeline and buttons work while paused too. Player
 aims for the start or the last full second near the ends. The decoder
 can land nearby. Select a track title to play it. Playback continues
 while minimized and stops at the end of the queue by default.
+
+For video, choose **Expand** or press Ctrl+E to hide the queue.
+Resize the window to give the picture more room, even while paused.
+The timeline, volume and playback controls stay available. Press
+Escape or choose **Show queue** to return to the playing row.
+Changing tracks also brings the queue back. The picture scales
+from a frame of at most 960 by 540 pixels.
+
+Use the shorter slider to set the volume for this window. The arrows
+move one percentage point at a time. Choose **Mute** or press Ctrl+M
+to silence playback. While muted, adjust the slider to choose how loud
+the next unmute will be. Both settings carry over to the next track.
 
 Choose **Repeat off** or press Ctrl+R to cycle through **Repeat all**,
 **Repeat one** and **Repeat off**. Repeat all returns to the first
@@ -200,6 +212,14 @@ Set `Sources::MEDIA_KEYS` to accept Windows media commands. Add
 `MediaPlayPause`, `MediaTrackPrevious` or `MediaTrackNext` to a button's
 space-separated `aria-keyshortcuts`. Handle `MediaPlay` and `MediaPause`
 in a `keydown` action to set the state directly.
+
+Set `Sources::MEDIA_VOLUME` to bind `volume` and `muted` on audio
+or video. Volume runs from 0 to 1 and defaults to 1. For example,
+a percentage slider can supply the level even while paused.
+
+```text
+audio track.id paused=paused volume=(level / 100) muted=muted ended=finish error=reject
+```
 
 To read directly from local files, implement `Sources::media` and return
 `MediaFiles::Selected` with private IDs mapped to
@@ -344,8 +364,11 @@ The answer opens below a one-line preview of your question. Choose
 Page Up and Page Down move through the focused text. A reply can
 arrive while you type without taking focus from the draft.
 
-Use **Older**, **Newer** and **Latest** to read earlier replies
-without losing your draft. The window keeps up to eight earlier
+Choose **History** or press Ctrl+H to see earlier questions and
+replies in order. Select an exchange to read the full answer.
+Press Escape to return without changing the selection. **Older**,
+**Newer** and **Latest** step through replies without changing
+your draft. The window keeps up to eight earlier
 complete exchanges of at most 10,000 UTF-16 units each. Starting
 a review leaves history and shows just the draft.
 
@@ -564,6 +587,13 @@ To average the prices in the sample, select C8 and apply
 Each function takes one rectangular range. Labels and blanks are
 ignored. Zeroes count and formula errors carry through. An empty
 range gives zero except for `AVERAGE`, which gives `#DIV/0!`.
+
+For a total below the prices, select C2 and press Shift+Down five
+times. Choose **Sum in C8** beside the range address. This enters
+`=SUM(C2:C7)` in C8 and selects the result. Ctrl+Z removes it.
+For a row the total goes on the right. Select at least two cells
+in one row or column. The command needs an empty input and a blank
+destination inside the table.
 
 For a running total, put `=SUM(D$2:D2)` in E2. Select E2 and press
 Shift+Down twice. Choose **Fill down** or press Ctrl+D in the grid.
@@ -873,6 +903,11 @@ the Menu key for the shortcut menu. Escape dismisses it.
 To return to a folder's results, choose **Back** or press Alt+Left
 or Browser Back in the list. Files remembers up to 32 parent pages
 and name searches. It keeps any new text you typed in the filter.
+Choose **Forward** or press Alt+Right or Browser Forward in the list
+to retrace those steps. The folder must still appear on the current
+page under the same name. After a text search, Forward opens page one
+without scanning file contents. Opening a folder directly, Up, Home
+and End search clear the forward history.
 Alt+Up opens the parent folder on its first page without filters.
 Ctrl+Home returns to the starting folder and clears the history.
 F5 refreshes the listing. Ctrl+Page Down and Ctrl+Page Up change pages.
@@ -975,10 +1010,18 @@ Keep the executable and plan together. Choose up to eight local
 the executable. Each opens in its own window. For example, to edit
 two notes side by side, run `.\Notes.exe Saturday.md "River walk.md"`.
 
-From a note, choose **File → Open** or press Ctrl+O. The picker runs
-in a separate process. Choose another note or type a new name. Cancel
-to keep working in the current window. **File → Close** or Ctrl+W
-closes just that window.
+Use UTF-8 with or without a byte order mark. Notes keeps an existing
+mark on save and Save As. Heading navigation and text selection start
+at the first character after the mark. The 16 MiB limit includes it.
+
+From a note, choose **File → New** or press Ctrl+N. Choose an unused
+name in a local folder. Notes creates an empty Markdown file before
+you type. Closing it without typing leaves the empty file in place.
+You can also run `.\Notes.exe --new` to start at this picker.
+
+Use **File → Open** or Ctrl+O for an existing note. Both pickers run
+in a separate process. Cancel to keep working in the current window.
+**File → Close** or Ctrl+W closes just that window.
 
 Use test copies. The editor saves automatically, including on close.
 A dot before the file name means a save is pending. Choose **File → Save**

@@ -145,7 +145,10 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
     let (_, links) = emit_links(&selected);
     let stub = &links[links.find("struct MacDeferredWrites").unwrap()
         ..links.find("struct ScrollPositionWrites").unwrap()];
+    let script = &links[links.find("func scriptAppScroll(").unwrap()
+        ..links.find("func scriptAppScrollSettle(").unwrap()];
     run_appkit(&[
+        script,
         &format!("enum Plain {{\n{stub}\n}}"),
         include_str!("../swift/PageZoom.swift"),
         include_str!("../swift/MacDeferredWrites.swift"),

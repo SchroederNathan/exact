@@ -1,7 +1,59 @@
 package exact.android
 
+import android.content.res.Resources
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import com.sun.management.ThreadMXBean
+import java.lang.management.ManagementFactory
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+
+internal fun testRoundedBoxClips() {
+    val primitives = CanvasPrimitives(
+        1f, TextMeasurer(1f), ExactVectorRenderer(Resources.getSystem().assets), ExactThemeState(),
+    )
+    val canvas = object : Canvas() {
+        var clips = 0
+        var borders = 0
+
+        override fun clipPath(path: Path): Boolean {
+            clips++
+            return true
+        }
+
+        override fun drawPath(path: Path, paint: Paint) {
+            borders++
+        }
+    }
+    val box = SceneNode(1).apply {
+        radiusTL = 32f
+        radiusBL = 32f
+        clipH = 64f
+        borderColorRight = 0xffff0000.toInt()
+    }
+    val heap = ManagementFactory.getPlatformMXBean(ThreadMXBean::class.java)
+    check(heap.isThreadAllocatedMemoryEnabled)
+    for (right in listOf(32f, 48f)) {
+        box.borderRight = right
+        box.clipW = 64f - right
+        fun batch(): Long {
+            canvas.clips = 0
+            canvas.borders = 0
+            val before = heap.currentThreadAllocatedBytes
+            repeat(1000) {
+                primitives.clipChildren(canvas, box, 64f, 64f, true)
+                primitives.drawBorders(canvas, box, 64f, 64f, true)
+            }
+            return heap.currentThreadAllocatedBytes - before
+        }
+        batch()
+        val bytes = minOf(batch(), batch(), batch())
+        requireHybridEquals(if (right == 32f) 1000 else 2000, canvas.clips, "clip count for right border $right")
+        requireHybridEquals(1000, canvas.borders, "draw count for right border $right")
+        requireHybridEquals(0L, bytes, "bytes allocated by 1000 clips and borders with right width $right")
+    }
+}
 
 internal fun SceneState.applyTextMetadata(tag: Int, traits: Int = 0, right: Float = 7f, id: Int = 1) {
     val buf = ByteBuffer.allocate(112).order(ByteOrder.LITTLE_ENDIAN)

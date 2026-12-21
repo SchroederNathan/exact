@@ -165,10 +165,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
         setAppScrollActive(session, isLiveScrolling)
       }
       rowImages?.active = isLiveScrolling
-      if isLiveScrolling {
-        inspectorReader = MacInspectorReader()
-        stripReader.cancel()
-      } else {
+      if !isLiveScrolling {
         wheelLive = false
         pendingRest = nil
         settleTimer?.invalidate()
@@ -768,6 +765,12 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     knob = event?.type == .leftMouseDown ? KnobPosition(self, event: event) : nil
   }
 
+  // A request selects the specified position even when AppKit already clamped to it.
+  func acceptScrollRequest(_ axes: UInt32) {
+    if axes & 1 != 0 { stripReader.cancel() }
+    if axes & 2 != 0 { inspectorReader = MacInspectorReader() }
+  }
+
   // Key repeat and wheel steps have no matching live-scroll end notification.
   func revealPosition(_ point: CGPoint) {
     // Core needs an end crossing before the next append, even inside the quiet interval.
@@ -1314,7 +1317,10 @@ extension SessionView {
     // Clip scaling can leave subpixel roundoff at the constrained edge.
     if abs(delta) > 1e-7 && !scroll.adjustingGeometry && scroll.movedGeneration == nil {
       scroll.movedGeneration = node.generation
-      if !axis.across && !scroll.isLiveScrolling {
+      // Relative commands can move the clip outside a live gesture.
+      if axis.across {
+        scroll.stripReader.cancel()
+      } else {
         scroll.inspectorReader.moved(scroll.contentView)
       }
     }

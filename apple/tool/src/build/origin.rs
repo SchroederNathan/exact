@@ -33,22 +33,18 @@ pub(super) struct Origin {
 /// Only the standard storage interface can use the account worker's file codec.
 fn check_files(plan: &Plan, dir: &Path) -> std::result::Result<(), String> {
     let manifest = contract::Manifest::read(dir)?;
-    if !manifest.json["grants"]
+    reject_if!(!manifest.json["grants"]
         .as_array()
-        .is_some_and(|rows| rows.iter().any(|g| g == "storage.files"))
-    {
-        return Err("Account files require storage.files in app.json grants.".into());
-    }
-    if plan
+        .is_some_and(|rows| rows.iter().any(|g| g == "storage.files")) =>
+        "Account files require storage.files in app.json grants.".into());
+    reject_if!(plan
         .modules
         .iter()
         .any(|row| plan.str(row.package) != "local/storage")
         || !plan.views.is_empty()
         || exact_core_plan::app_sources(plan).is_empty()
-        || !dir.join("app.ts").is_file()
-    {
-        return Err("The iOS account host supports local/storage from app.ts only.".into());
-    }
+        || !dir.join("app.ts").is_file() =>
+        "The iOS account host supports local/storage from app.ts only.".into());
     let schema = std::fs::read_to_string(dir.join("modules/storage/module.contract"))
         .map_err(|e| e.to_string())?;
     let standard = exact_module_schema::local::install::files("storage")?

@@ -4,7 +4,7 @@ use crate::world::{Display, Event, Shown, Time, World, VIEW};
 use crate::{Command, Options, Run, Seed};
 use exact_game_core::Tick;
 use exact_game_core::{data, Game, InputEvent, InputKind, Owner, Player, PointerPhase as Phase};
-use exact_game_input::PointerButton;
+use exact_game_input::{Control, PointerButton};
 use exact_game_render_core::LookReport;
 use exact_game_session::{GamepadAxis as Axis, GamepadButton as PadButton, Held, Pad};
 use exact_gpu_device::{Command as GpuCommand, Frame, Span};
@@ -25,15 +25,27 @@ pub enum Line {
 
 const GRAMMAR: &str = "write `<tick> key <Code> down|up`, `button <Name> down|up`, `pointer <x> <y> down|move|up|cancel`, `lock granted|lost`, `motion <x> <y>`, `wheel <x> <y>`, `pad <index> joined <player>|left`, `pad <index> button <Name> down|up`, `pad <index> axis <Name> <value>`, `focus lost|gained`, `size <W>x<H> <scale>`, `args <hex>` or `draw <phase>`. At the first tick, before any steps, you can also write `held key <Code>`, `held button <Name>`, `held pad <index> joined <player>`, `held pad <index> button <Name>` or `held pad <index> axis <Name> <value>`";
 
-fn control(words: &[&str]) -> Option<Held> {
-    Some(match *words {
-        ["key", code] => Held::Key(code.into()),
+const KEY: &str = "use a case-sensitive key code such as `KeyA`, `Digit1`, `ArrowLeft` or `Space`";
+
+fn held_line(line: usize, words: &[&str]) -> Option<Line> {
+    let control = match *words {
+        ["key", code] => Held::Key(key(code)?),
         ["button", name] => Held::Button(PointerButton::parse(name)?),
         ["pad", i, "joined", p] => Held::Pad(i.parse().ok()?, Player(p.parse().ok()?)),
         ["pad", i, "button", b] => Held::PadButton(i.parse().ok()?, PadButton::parse(b)?),
         ["pad", i, "axis", a, v] => Held::PadAxis(i.parse().ok()?, Axis::parse(a)?, axis(v)?),
         _ => return None,
-    })
+    };
+    Some(Line::Held { line, control })
+}
+
+/// A live keyboard can send codes that no binding accepts. In a script they
+/// would silently leave the game unchanged.
+fn key(code: &str) -> Option<String> {
+    match Control::parse(code) {
+        Ok(Control::Key(code)) => Some(code),
+        _ => None,
+    }
 }
 
 fn line(n: usize, words: &[&str]) -> Option<Line> {
@@ -43,7 +55,7 @@ fn line(n: usize, words: &[&str]) -> Option<Line> {
     let names = ["down", "move", "up", "cancel"];
     let phase = |w| names.iter().position(|n| *n == w);
     let event = match *words {
-        ["key", code, d] => Event::Key(code.into(), down(d)?),
+        ["key", code, d] => Event::Key(key(code)?, down(d)?),
         ["lock", "granted"] => Event::PointerLock(true),
         ["lock", "lost"] => Event::PointerLock(false),
         ["motion", x, y] => Event::Motion([signed(x)?, signed(y)?]),
@@ -61,12 +73,7 @@ fn line(n: usize, words: &[&str]) -> Option<Line> {
             let pixels = |v: &str| number(v).map(|v| (v * scale).round() as u32);
             Event::Size([pixels(w)?, pixels(h)?], scale)
         }
-        ["held", ref words @ ..] => {
-            return Some(Line::Held {
-                line: n,
-                control: control(words)?,
-            })
-        }
+        ["held", ref words @ ..] => return held_line(n, words),
         ["draw", phase] => return Some(Line::Draw(number(phase)? as f32)),
         ["args", hex] if hex.len() % 2 == 0 => {
             let byte = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
@@ -105,7 +112,11 @@ pub fn script(text: &str) -> Result<Vec<(u64, Line)>, String> {
         };
         let Some((tick, line)) = tick.parse().ok().zip(line(n + 1, words)) else {
             let (n, text) = (n + 1, text.trim());
-            return Err(format!("script line {n}: `{text}` refused; fix: {GRAMMAR}"));
+            let fix = match *words {
+                ["key", code, _] | ["held", "key", code] if key(code).is_none() => KEY,
+                _ => GRAMMAR,
+            };
+            return Err(format!("script line {n}: `{text}` refused; fix: {fix}"));
         };
         if out.last().is_some_and(|(last, _)| *last > tick) {
             return Err(format!("script line {}: fix: order lines by tick", n + 1));

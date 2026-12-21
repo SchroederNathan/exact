@@ -92,10 +92,13 @@ pub(super) unsafe fn check_save(
             })
             .unwrap_or_else(|| panic!("missing {shortcut}"))
     };
+    let new = command(file, "\tCtrl+N");
     let open = command(file, "\tCtrl+O");
     let write = command(file, "\tCtrl+S");
     let branch = command(file, "\tCtrl+Shift+S");
     let close = command(file, "\tCtrl+W");
+    assert_eq!(new, u32::from(VK_N.0));
+    assert!(![open, write, branch, close].contains(&new));
     assert!(![open, write, close].contains(&branch));
     reflow::press_key(window, note, VK_S, true, true, 0x40000002)?;
     assert!(!window.picker.active());

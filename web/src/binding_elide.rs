@@ -105,9 +105,7 @@ pub(crate) fn is_proven_o1_scalar_leaf(plan: &Plan, code: Code) -> bool {
 
 fn scalar_leaf(plan: &Plan, code: Code) -> Option<()> {
     let ops = crate::plan::decode(plan, code).ok()?;
-    if ops.is_empty() || ops.len() > MAX_LEAF_OPS {
-        return None;
-    }
+    (1..=MAX_LEAF_OPS).contains(&ops.len()).then_some(())?;
 
     // Abstract stack tracks whether each value is statically proven to be a primitive scalar
     // (number, bool, string, none, unit). `Eq`/`Ne` require at least one proven scalar operand
@@ -144,9 +142,7 @@ fn scalar_leaf(plan: &Plan, code: Code) -> Option<()> {
             // A record field or an optional payload can be composite.
             Opcode::Field | Opcode::Some | Opcode::Unwrap => *stack.last_mut()? = false,
             Opcode::JumpIfFalse | Opcode::JumpIfNone => {
-                if id <= ins.pc {
-                    return None;
-                }
+                (id > ins.pc).then_some(())?;
                 if ins.op == Opcode::JumpIfFalse {
                     stack.pop()?;
                 } else {
@@ -157,9 +153,7 @@ fn scalar_leaf(plan: &Plan, code: Code) -> Option<()> {
             Opcode::Jump => {
                 let (saved_locals, saved_stack) = branches.pop()?;
                 let yes = stack.pop()?;
-                if id <= ins.pc || stack.len() != saved_stack.len() {
-                    return None;
-                }
+                (id > ins.pc && stack.len() == saved_stack.len()).then_some(())?;
                 locals = saved_locals;
                 stack = saved_stack;
                 joins.push((id, yes));

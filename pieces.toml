@@ -3706,6 +3706,8 @@ seeded = "cargo test -p exact-windows-form seeded_"
 interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
+  [41, "Start a document in an independent window and share verified file creation with Save As (LLP 1197 D6)."],
+  [12, "Keep UTF-8 signatures outside the Markdown field and preserve them on save and recovery (LLP 1197 D6)."],
   [24, "Move the document caret to headings from Search and the keyboard (LLP 1197 D2)."],
   [160, "Offer native formatting buttons for Markdown documents and preserve the live edit target across focus changes (LLP 1197 D2)."],
   [35, "Route supplied Windows plans to the checked display or native form before opening a window (LLP 1197 D1 and D2)."],
@@ -3841,6 +3843,7 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [45, "Apply the window's volume before playback and validate video before releasing its mute (LLP 1197 D1)."],
   [49, "Sample a captured range on Windows and publish the final seek position even when paused (LLP 1197 D1)."],
   [183, "Keep a Windows display open for an app veto or a newer native draft during close (LLP 1197 D1)."],
   [15, "Pair short button labels with the field menu commands for Bold, Italic and Code (LLP 1197 D2)."],

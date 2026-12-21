@@ -10,7 +10,7 @@ use crate::answer::{Answer, HttpAnswer, Mail, Mailbox, Typed};
 use crate::font;
 use crate::frame::{Frame, Picture, Rect};
 use crate::keys::{chord_matches, Held, Key, Keys};
-use crate::paint::{field_value, paint_with, scroll_limit, Effect, Painted, View};
+use crate::paint::{field_value, paint_with, scroll_limit, Control, Effect, Painted, View};
 use crate::remote::{nearest, Direction};
 use exact_core_engine::{Capability, CoreEngine, DataPath, HostInputs, TerminalCompanion};
 pub use exact_core_engine::{ExactApp, TerminalNodeMeta};
@@ -436,7 +436,7 @@ where
 
     /// Put the focus on `node`, or on nothing, as a page's `focus()` does.
     pub fn set_focus(&mut self, node: Option<u32>) {
-        self.focus = node;
+        self.focus = node.filter(|&id| !self.inactive_pane(id));
         self.stale = true;
     }
 
@@ -457,11 +457,9 @@ where
 
     /// The node an author named with `id` or `testId`, in the applied revision.
     pub fn find(&self, name: &str) -> Option<u32> {
-        let named = |m: &exact_core_engine::TerminalNodeMeta| {
-            m.id.as_deref() == Some(name) || m.test_id.as_deref() == Some(name)
-        };
-        let found = self.companion.nodes.iter().find(|(_, m)| named(m));
-        found.map(|(&node, _)| node)
+        self.companion.nodes.iter().find_map(|(&id, m)| {
+            (m.id.as_deref() == Some(name) || m.test_id.as_deref() == Some(name)).then_some(id)
+        })
     }
 
     /// The text of the node an author named `name`, as the applied revision holds it.
@@ -617,6 +615,7 @@ where
                     let open = self.engine.open_modals();
                     if self.companion.open_modals != open {
                         self.companion.open_modals = open;
+                        self.project_panes();
                         self.stale = true;
                     }
                 }
@@ -652,6 +651,7 @@ where
                 .map(|(rev, meta)| (rev, Some(meta)))
         };
         if let Some((revision, companion)) = taken {
+            self.restore_panes();
             self.snapshot.apply(&revision)?;
             #[cfg(feature = "follow-end")]
             self.place_followers();
@@ -804,11 +804,8 @@ where
             return Ok(true);
         }
         self.prevented = false;
-        let dialog = self
-            .companion
-            .open_modals
-            .last()
-            .and_then(|id| self.find(id));
+        let top = self.companion.open_modals.last();
+        let dialog = top.and_then(|id| self.find(id));
         let focus = self.live_focus();
         let modifiers = [held.shift, held.control, held.alt, held.meta];
         self.engine
@@ -960,6 +957,7 @@ where
                 }
             }
             self.menus.activate(binding);
+            self.project_panes();
             self.stale = true;
             return Ok(());
         }
@@ -1016,6 +1014,7 @@ where
 
     pub(crate) fn dismiss_menu(&mut self, depth: usize) {
         self.menus.dismiss(depth);
+        self.project_panes();
         self.stale = true;
     }
 
@@ -1053,14 +1052,10 @@ where
     }
 
     fn type_text(&mut self, field: u32, text: String) {
+        let read_only = |m: &TerminalNodeMeta| m.preferences.as_ref().is_some_and(|p| p.read_only);
         if !self.enabled(field)
             || self.inert(field)
-            || self
-                .companion
-                .nodes
-                .get(&field)
-                .and_then(|m| m.preferences.as_deref())
-                .is_some_and(|p| p.read_only)
+            || self.companion.nodes.get(&field).is_some_and(read_only)
         {
             return;
         }
@@ -1146,13 +1141,17 @@ where
         keyboard(&title, text, Typed::into(field, self.mailbox.clone()));
     }
 
+    fn focused_control(&self) -> Option<&Control> {
+        let focus = self.focus?;
+        let shown = self.presented.as_ref()?;
+        shown.controls.iter().find(|c| c.node == focus)
+    }
+
     /// The focus, if the presented frame shows it and it is enabled: the control a key
     /// acts on. A focus behind an open dialog, or one not yet shown, takes no key.
     fn live_focus(&self) -> Option<u32> {
-        let controls = self.presented.iter().flat_map(|shown| &shown.controls);
-        let shown = |focus: u32| controls.clone().any(|control| control.node == focus);
-        self.focus
-            .filter(|&focus| self.enabled(focus) && shown(focus))
+        let node = self.focused_control()?.node;
+        self.enabled(node).then_some(node)
     }
 
     fn editable(&self, node: u32) -> bool {
@@ -1181,13 +1180,13 @@ where
         })
     }
 
+    fn kind(&self, node: u32) -> Option<Kind> {
+        Kind::of(self.snapshot.item(node)?.node.kind)
+    }
+
     /// A button, or a box an author made pressable.
     fn button(&self, node: u32) -> bool {
-        let kind = self
-            .snapshot
-            .item(node)
-            .and_then(|item| Kind::of(item.node.kind));
-        matches!(kind, Some(Kind::Button | Kind::Pressable))
+        matches!(self.kind(node), Some(Kind::Button | Kind::Pressable))
     }
 
     fn pressable(&self, node: u32) -> bool {
@@ -1199,10 +1198,8 @@ where
     /// A node that is focusable for its handlers alone: not a control, a field or a
     /// pressable. One that holds a stop is no stop itself.
     fn container(&self, node: u32) -> bool {
-        let item = self.snapshot.item(node);
-        let kind = item.and_then(|item| Kind::of(item.node.kind));
-        let plain = kind.is_some_and(|kind| !kind.drawn_by_role() && kind != Kind::Pressable);
-        plain && !self.pressable(node)
+        let plain = |kind: Kind| !kind.drawn_by_role() && kind != Kind::Pressable;
+        self.kind(node).is_some_and(plain) && !self.pressable(node)
     }
 
     fn inside(&self, node: u32, ancestor: u32) -> bool {
@@ -1256,30 +1253,18 @@ where
     /// view. From no focus it takes the first stop; from a container, the first stop in
     /// it. With no stop that way the focus stays, and up or down scrolls the page a line.
     fn step(&mut self, direction: Direction) {
-        let stops = self.stops(false);
-        let shown = self.presented.as_ref();
-        let boxed = |node: u32| {
-            let controls = shown
-                .map(|painted| painted.controls.as_slice())
-                .unwrap_or(&[]);
-            controls
-                .iter()
-                .find(|control| control.node == node)
-                .map(|control| control.rect)
-        };
-        let next = match self.focus.and_then(|focus| Some((focus, boxed(focus)?))) {
-            Some((focus, from)) => {
-                let inner = stops.iter().find(|&&(stop, _)| self.inside(stop, focus));
-                match inner.filter(|_| self.container(focus)) {
-                    Some(&(inner, _)) => Some(inner),
-                    None => {
-                        let others: Vec<_> =
-                            stops.iter().copied().filter(|s| s.0 != focus).collect();
-                        (self.search)(direction, from, &others)
-                    }
+        let mut stops = self.stops(false);
+        let next = if let Some(control) = self.focused_control() {
+            let focus = control.node;
+            if self.container(focus) {
+                if let Some(&(child, _)) = stops.iter().find(|&&(id, _)| self.inside(id, focus)) {
+                    return self.focus_by_key(child);
                 }
             }
-            None => stops.first().map(|&(stop, _)| stop),
+            stops.retain(|stop| stop.0 != focus);
+            (self.search)(direction, control.rect, &stops)
+        } else {
+            stops.first().map(|stop| stop.0)
         };
         match (next, direction) {
             (Some(next), _) => self.focus_by_key(next),

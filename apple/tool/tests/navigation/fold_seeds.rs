@@ -12,7 +12,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 76] {
+) -> [(PathBuf, &'static str, bool); 82] {
     [
         ("split_bar_origin", "frameY = y.frameY", "frameY = x.frameY", "moving below the bar lost the reader"),
         ("wrong_bar_move", "abs(released - moved) < scroll.halfPixel", "true", "a partial bar move changed the reader"),
@@ -242,8 +242,8 @@ pub fn viewport_seeds(
         ),
         (
             "fitted_strip",
-            "if leavingFit && canRestoreStrip",
-            "if leavingFit && false",
+            "bounds.width >= contentSize.width && newValue.width",
+            "bounds.width > contentSize.width && newValue.width",
             "sidebar resize expected 0.0",
         ),
         (
@@ -314,33 +314,69 @@ pub fn viewport_seeds(
         ),
         (
             "return_drag",
-            "scroll.isDragging || scroll.isDecelerating, views[reader.id]",
-            "scroll.isDecelerating, views[reader.id]",
+            "moved(old.y",
+            "!scroll.isDragging && moved(old.y",
             "returned to clamp during dragging",
         ),
         (
             "return_glide",
-            "scroll.isDragging || scroll.isDecelerating, views[reader.id]",
-            "scroll.isDragging, views[reader.id]",
+            "moved(old.y",
+            "!scroll.isDecelerating && moved(old.y",
             "returned to clamp during decelerating",
         ),
         (
             "return_bounce",
-            "if clamped(oldY) != clamped(scroll.bounds.origin.y)",
-            "if oldY != scroll.bounds.origin.y",
+            "moved(old.y, current.y, -inset.top, size.height + inset.bottom - port.height)",
+            "true",
             "edge bounce replaced the saved row",
         ),
         (
             "return_tracking",
-            "scroll.isDragging || scroll.isDecelerating, views[reader.id]",
-            "scroll.isTracking || scroll.isDragging || scroll.isDecelerating, views[reader.id]",
+            "scroll.isDragging || scroll.isDecelerating,",
+            "(inspector && scroll.isTracking) || scroll.isDragging || scroll.isDecelerating,",
             "returned to clamp during tracking",
         ),
         (
             "return_detached",
-            "views[reader.id] === scroll",
+            "views[id] === scroll",
             "true",
             "a detached list replaced the saved row",
+        ),
+        (
+            "swipe_window",
+            "bounds.width >= contentSize.width && newValue.width",
+            "bounds.width == contentSize.width && newValue.width",
+            "compact gallery at width 382.0 expected 190.0, got 276.0",
+        ),
+        (
+            "swipe_drag",
+            "if strip && moved(old.x",
+            "if strip && !scroll.isDragging && moved(old.x",
+            "compact gallery at width 375.0 expected 283.0, got 54.0",
+        ),
+        (
+            "swipe_glide",
+            "if strip && moved(old.x",
+            "if strip && !scroll.isDecelerating && moved(old.x",
+            "compact gallery at width 375.0 expected 283.0, got 54.0",
+        ),
+        (
+            "swipe_bounce",
+            "if strip && moved(old.x, current.x, -inset.left, size.width + inset.right - port.width)",
+            "if strip",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
+            "swipe_tracking",
+            "scroll.isDragging || scroll.isDecelerating,",
+            "(strip && scroll.isTracking) || scroll.isDragging || scroll.isDecelerating,",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
+            "swipe_report",
+            "if sides != stripInsets || contentInsetAdjustmentBehavior != .automatic",
+            "if true",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
         ),
         (
             "handoff_inspector",

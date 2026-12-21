@@ -24,8 +24,11 @@ component Player:
   state ordered: Track[] = []
   state position = 0
   state mode = "off"
+  state expanded = false
   state playback = 0
   state paused = true
+  state level = 100
+  state muted = false
   state notice = "Ready"
   state elapsed = 0
   state duration = 0
@@ -37,6 +40,10 @@ component Player:
   derive total = duration > 0 ? clock(duration) : "–:––"
   derive cursor = requested >= 0 ? requested : elapsed
   derive time = `${clock(duration > 0 ? min(cursor, duration) : cursor)} / ${total}`
+  action setLevel(percent: number):
+    level = percent
+  action toggleMute:
+    muted = !muted
   action resetSeek:
     requested = -1
     seeking = -1
@@ -73,13 +80,23 @@ component Player:
     prepare(position)
     notice = "Paused"
     paused = !paused
+  action togglePicture:
+    focus("size")
+    if expanded:
+      scrollIntoView("tracks", track.id, block="nearest")
+    expanded = !expanded
   action transport(key: string):
+    if key == "Escape" && expanded:
+      togglePicture()
+      preventDefault()
     if (key == "MediaPlay" && paused) || (key == "MediaPause" && !paused):
       toggle()
   action moveTo(index: number):
     prepare(index)
+    if index != position || !expanded:
+      scrollIntoView("tracks", trackAt(tracks, index).id, block="nearest")
+      expanded = false
     position = index
-    scrollIntoView("tracks", trackAt(tracks, index).id, block="nearest")
     notice = "Ready"
   action choose(index: number):
     moveTo(index)
@@ -134,16 +151,17 @@ component Player:
         text "Could not open your playlist" font-size=20 color="light-dark(#972d20, #ffa897)"
       if track.id != "":
         if track.format == "MP4":
-          column height=222 flex-shrink=0 width="100%" background-color="#101819":
+          column min-height=222 flex=(expanded ? 1 : 0) width="100%" background-color="#101819":
             for load in [playback] key=load:
-              video track.id id="clip" paused=paused timeupdate=progress durationchange=onDuration ended=finish error=reject testId="video" width="100%" height=190 object-fit="contain"
+              video track.id id="clip" paused=paused volume=(level / 100) muted=muted timeupdate=progress durationchange=onDuration ended=finish error=reject testId="video" width="100%" flex=1 min-height=0 object-fit="contain"
             row align-items="center" height=32 padding-left=12 padding-right=12 gap=10:
               text track.title color="#ffffff" font-size=16 font-weight=600 white-space="nowrap" text-overflow="ellipsis" overflow="hidden" flex=1 min-width=0 testId="title"
               text (paused ? notice : "Now playing") color="#99e0ce" font-size=14 testId="status"
               text time color="#ffffff" font-size=14 testId="time"
+              button (expanded ? "Show queue" : "Expand") id="size" testId="expand" press=togglePicture aria-keyshortcuts="Control+E" width=102 height=26 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=5 color="#e3faf3" background-color="#28534c"
         else:
           for load in [playback] key=load:
-            audio track.id id="song" paused=paused timeupdate=progress durationchange=onDuration ended=finish error=reject testId="audio"
+            audio track.id id="song" paused=paused volume=(level / 100) muted=muted timeupdate=progress durationchange=onDuration ended=finish error=reject testId="audio"
           row align-items="center" gap=16 height=140 flex-shrink=0 padding=18 box-sizing="border-box" border-radius=12 background-color="#153431":
             row height=94 width=94 flex-shrink=0 align-items="center" justify-content="center" gap=4 background-color="#f2ab70" border-radius=6:
               column height=16 width=6 border-radius=3 background-color="#642b3d"
@@ -159,7 +177,11 @@ component Player:
               row align-items="center" gap=8:
                 text `${track.format}    /    Track ${position + 1} of ${tracks.length}` color="#c2d8d3" font-size=14 flex=1 min-width=0
                 text time color="#ffffff" font-size=15 font-weight=600 testId="time"
-        input type="range" min=0 max=max(1, duration) step=1 value=cursor change=jump disabled=(!seekable) aria-label="Playback position in seconds" testId="timeline" width="100%" height=28 flex-shrink=0
+        row align-items="center" gap=8 height=28 flex-shrink=0:
+          input type="range" min=0 max=max(1, duration) step=1 value=cursor change=jump disabled=(!seekable) aria-label="Playback position in seconds" testId="timeline" flex=1 min-width=0 height=28
+          button (muted ? "Unmute" : "Mute") press=toggleMute aria-keyshortcuts="Control+M" testId="mute" width=74 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=6 color=(muted ? "light-dark(#ffffff, #132e29)" : "light-dark(#193e39, #cdf7ea)") background-color=(muted ? "light-dark(#066755, #8ce2c7)" : "light-dark(#e1ebe7, #29433f)")
+          input type="range" min=0 max=100 step=1 value=level change=setLevel aria-label="Volume percent" testId="volume" width=104 height=28
+          text `${level}%` testId="percent" width=42 text-align="right" color="light-dark(#193e39, #cdf7ea)" font-size=14
         row align-items="center" justify-content="center" gap=12 height=44 flex-shrink=0:
           if seekable:
             button "−10 s" press=skip(-10) aria-label="Back ten seconds" aria-keyshortcuts="ArrowLeft" testId="back10" width=72 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
@@ -169,24 +191,26 @@ component Player:
           if seekable:
             button "+10 s" press=skip(10) aria-label="Forward ten seconds" aria-keyshortcuts="ArrowRight" testId="ahead10" width=72 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
         row align-items="center" height=28 flex-shrink=0 gap=10:
-          text "Play queue" font-weight=700 font-size=19 color="light-dark(#202f31, #ecf3f2)" flex=1
+          text (expanded ? `Track ${position + 1} of ${tracks.length}` : "Play queue") font-weight=700 font-size=19 color="light-dark(#202f31, #ecf3f2)" flex=1
           button `Repeat ${mode}` press=changeRepeat testId="repeat" aria-keyshortcuts="Control+R" width=110 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=6 background-color=(mode == "off" ? "light-dark(#e3eeeb, #283c39)" : "light-dark(#066755, #8ce2c7)") color=(mode == "off" ? "light-dark(#185f52, #b9e5da)" : "light-dark(#ffffff, #132e29)")
-          if ordered.length > 0:
-            button "Restore order" press=restore testId="restore-order" width=120 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=5 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
-          if track.name != "":
-            button "Save playlist…" press=savePlaylist testId="save-playlist" width=132 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=5 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
-          else:
-            text "Use unique, plain filenames to save" testId="save-limit" font-size=13 color="light-dark(#4d605f, #b1bebb)"
-        list id="tracks" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=48 background-color="light-dark(#ffffff, #22282c)" testId="queue":
-          for item, i in tracks key=item.id:
-            row height=48 width="100%" align-items="center" padding-right=10 gap=8 box-sizing="border-box" background-color=(position == i ? "light-dark(#d9ede6, #1e423b)" : "light-dark(#ffffff, #22282c)"):
-              button press=choose(i) height=48 flex=1 min-width=0 appearance="none" padding=0 aria-label=`Play ${item.title} · ${item.format}` testId=`play-${i}`:
-                row width="100%" height=48 align-items="center" padding-right=8 gap=14 box-sizing="border-box":
-                  column width=4 height=28 border-radius=2 background-color=(position == i ? "light-dark(#066755, #8ce2c7)" : "transparent")
-                  text `${i + 1}` width=24 font-size=14 color="light-dark(#4d605f, #b1bebb)"
-                  text item.title flex=1 min-width=0 font-size=15 font-weight=600 color="light-dark(#193731, #e7f4f2)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                  text item.format color="light-dark(#4d605f, #b1bebb)" font-size=13
-              if i == position || i == position + 1 || (mode == "all" && i == 0 && position + 1 == tracks.length):
-                text (mode == "one" ? (i == position ? "Repeating" : "") : i == position ? "Current" : "Up next") width=88 text-align="center" font-size=14 font-weight=600 color="light-dark(#146558, #a7e3d2)"
-              else:
-                button "Play next" press=playNext(i) testId=`queue-${i}` aria-label=`Play ${item.title} · ${item.format} next` width=88 height=30 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=5 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
+          if !expanded:
+            if ordered.length > 0:
+              button "Restore order" press=restore testId="restore-order" width=120 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=5 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
+            if track.name != "":
+              button "Save playlist…" press=savePlaylist testId="save-playlist" width=132 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=5 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
+            else:
+              text "Use unique, plain filenames to save" testId="save-limit" font-size=13 color="light-dark(#4d605f, #b1bebb)"
+        if !expanded:
+          list id="tracks" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=48 background-color="light-dark(#ffffff, #22282c)" testId="queue":
+            for item, i in tracks key=item.id:
+              row height=48 width="100%" align-items="center" padding-right=10 gap=8 box-sizing="border-box" background-color=(position == i ? "light-dark(#d9ede6, #1e423b)" : "light-dark(#ffffff, #22282c)"):
+                button press=choose(i) height=48 flex=1 min-width=0 appearance="none" padding=0 aria-label=`Play ${item.title} · ${item.format}` testId=`play-${i}`:
+                  row width="100%" height=48 align-items="center" padding-right=8 gap=14 box-sizing="border-box":
+                    column width=4 height=28 border-radius=2 background-color=(position == i ? "light-dark(#066755, #8ce2c7)" : "transparent")
+                    text `${i + 1}` width=24 font-size=14 color="light-dark(#4d605f, #b1bebb)"
+                    text item.title flex=1 min-width=0 font-size=15 font-weight=600 color="light-dark(#193731, #e7f4f2)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                    text item.format color="light-dark(#4d605f, #b1bebb)" font-size=13
+                if i == position || i == position + 1 || (mode == "all" && i == 0 && position + 1 == tracks.length):
+                  text (mode == "one" ? (i == position ? "Repeating" : "") : i == position ? "Current" : "Up next") width=88 text-align="center" font-size=14 font-weight=600 color="light-dark(#146558, #a7e3d2)"
+                else:
+                  button "Play next" press=playNext(i) testId=`queue-${i}` aria-label=`Play ${item.title} · ${item.format} next` width=88 height=30 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=5 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"

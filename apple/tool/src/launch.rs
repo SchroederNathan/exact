@@ -103,9 +103,8 @@ impl Mark {
             present_target: number("presentTargetUnix")?,
             ms: number("launchProxyMs")?,
         };
-        if ((mark.present_target - mark.process_start) * 1000. - mark.ms).abs() > 0.01 {
-            return Err("the launch mark's difference is not its two times'".into());
-        }
+        reject_if!(((mark.present_target - mark.process_start) * 1000. - mark.ms).abs() > 0.01 =>
+            "the launch mark's difference is not its two times'".into());
         Ok(mark)
     }
 }
@@ -132,24 +131,14 @@ fn admit(launches: &[Launch]) -> Result<()> {
     let mut before = f64::NEG_INFINITY;
     for (n, launch) in launches.iter().enumerate() {
         let name = format!("{} of round {}", launch.arm.name(), launch.round);
-        if schedule.get(n) != Some(&(launch.round, launch.arm)) {
-            return Err(format!("{name} is launch {n}, out of the reading's order").into());
-        }
-        if launch.mark.launch != launch.asked {
-            return Err(Failure::environment(format!(
-                "{name} answered with the mark of another launch; run the reading again"
-            )));
-        }
-        if launch.mark.product != launch.arm.product() {
-            return Err(Failure::environment(format!(
-                "{name} reported a product that is not its own; the two identifiers are in the other order, or one is not a product of the pair"
-            )));
-        }
-        if launch.mark.process_start <= before {
-            return Err(Failure::environment(format!(
-                "{name} is not process-cold: its process began before the last launch's mark; run the reading again"
-            )));
-        }
+        reject_if!(schedule.get(n) != Some(&(launch.round, launch.arm)) =>
+            "{name} is launch {n}, out of the reading's order");
+        reject_if!(launch.mark.launch != launch.asked =>
+            Failure::environment(format!("{name} answered with the mark of another launch; run the reading again")));
+        reject_if!(launch.mark.product != launch.arm.product() =>
+            Failure::environment(format!("{name} reported a product that is not its own; the two identifiers are in the other order, or one is not a product of the pair")));
+        reject_if!(launch.mark.process_start <= before =>
+            Failure::environment(format!("{name} is not process-cold: its process began before the last launch's mark; run the reading again")));
         before = launch.mark.present_target;
     }
     Ok(())
@@ -419,9 +408,8 @@ impl Command {
 #[cfg(unix)]
 fn load() -> Result<[f64; 3]> {
     let mut load = [0.; 3];
-    if unsafe { libc::getloadavg(load.as_mut_ptr(), 3) } != 3 {
-        return Err("the host reports no load average".into());
-    }
+    reject_if!(unsafe { libc::getloadavg(load.as_mut_ptr(), 3) } != 3 =>
+        "the host reports no load average".into());
     Ok(load)
 }
 

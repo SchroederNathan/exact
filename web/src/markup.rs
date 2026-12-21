@@ -1,7 +1,11 @@
 //! Reader pieces lower into the same elements and rows as ordinary text.
 #[path = "markup-row.rs"]
 pub(crate) mod row;
-use crate::{lowering::Expr, plan::Plan, projection::escape, resource::quote};
+use crate::{
+    plan::Plan,
+    projection::{escape, props::html_attribute},
+    resource::quote,
+};
 use exact_kernel_style::{PropId, StyleId};
 use exact_markdown::{Paragraph, ParagraphKind, Piece, Role};
 use exact_plan::NodesId;
@@ -60,7 +64,7 @@ impl Node {
         let attrs = self
             .attrs
             .iter()
-            .map(|(k, v)| format!(" {k}=\"{}\"", escape(v)))
+            .map(|(k, v)| html_attribute(k, v))
             .collect::<String>();
         if self.tag == "br" {
             return format!("<br{key}{attrs}>");
@@ -152,15 +156,10 @@ pub(crate) fn content(plan: &Plan, site: usize) -> Result<Option<Content>, Strin
 }
 
 fn fixed_text(plan: &Plan, code: exact_plan::Code) -> Result<Option<String>, String> {
-    match crate::lowering::lower(plan, code) {
-        Ok(crate::lowering::Body {
-            value: Expr::Text(text),
-            ..
-        }) => Ok(Some(text)),
-        result => match crate::bindings::fixed_value(plan, code) {
-            Some(value) => Ok(value.as_str().map(str::to_owned)),
-            None => result.map(|_| None),
-        },
+    match crate::lowering::text(plan, code) {
+        text @ Ok(Some(_)) => text,
+        other => crate::bindings::fixed_value(plan, code)
+            .map_or(other, |value| Ok(value.as_str().map(str::to_owned))),
     }
 }
 
@@ -181,8 +180,7 @@ fn text_binding(plan: &Plan, site: NodesId) -> Result<Option<exact_plan::Binding
     let Some(markup) = binding(PropId::Markup) else {
         return Ok(None);
     };
-    if !matches!(crate::lowering::lower(plan,markup.expr)?.value,Expr::Text(ref s) if s=="markdown")
-    {
+    if crate::lowering::text(plan, markup.expr)?.as_deref() != Some("markdown") {
         return Err("markup needs the constant markdown reader".into());
     }
     if crate::projection::nodes::textarea(plan, &plan.node(site)) {

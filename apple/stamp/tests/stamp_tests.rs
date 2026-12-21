@@ -59,7 +59,7 @@ fn build_host_pack(dir: &Path, sdk: SdkTarget, commit: &str, engine: &str) -> Ho
     let bundle_rel = format!("apple/{host_id}/Hello.app");
     let bundle_dir = dir.join(&bundle_rel);
     fs::create_dir_all(&bundle_dir).unwrap();
-    let exec_bytes = b"\xcf\xfa\xed\xfeunsigned-dev-host-template-binary";
+    let exec_bytes = &signing::executable(&["__text"], false);
     let exec_path = bundle_dir.join("Hello");
     fs::write(&exec_path, exec_bytes).unwrap();
     #[cfg(unix)]

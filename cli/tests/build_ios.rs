@@ -160,6 +160,47 @@ fn build_ios_plan_classifies_in_process_without_download_or_checkout() {
 }
 
 #[test]
+fn seeded_local_plan_requires_a_usable_host_template() {
+    let app = TempDir::new().unwrap();
+    let pack = TempDir::new().unwrap();
+    make_app(app.path());
+    make_host_pack(pack.path(), SdkTarget::Device);
+    let plan = || {
+        let output = Command::new(exact_bin())
+            .current_dir(app.path())
+            .env_remove("EXACT_TOOLCHAIN_ROOT")
+            .args(["build", "ios", "--plan", "--json", "--host-pack"])
+            .arg(pack.path())
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let path = pack.path().join(HOST_MANIFEST_REL_PATH);
+    let mut manifest: HostPackManifest = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let host = &mut manifest.hosts[0];
+    let mut plain = host.clone();
+    let mut bytes = host_executable();
+    let section = 32 + 72; // mach_header_64 and segment_command_64
+    bytes[section..section + 16].copy_from_slice(b"__entitlements\0\0");
+    fs::write(pack.path().join(&host.bundle_dir).join("Hello"), &bytes).unwrap();
+    host.executable_sha256 = sha256_hex(&bytes);
+    plain.id = "clean".into();
+    plain.bundle_dir = "apple/clean/Hello.app".into();
+    let bundle = pack.path().join(&plain.bundle_dir);
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(bundle.join("Hello"), host_executable()).unwrap();
+    manifest.hosts.push(plain);
+    fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert_eq!(plan()["result"]["host"]["host_id"], "clean");
+    fs::write(bundle.join("hidden"), &bytes).unwrap();
+    assert!(plan()["findings"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("hidden"));
+    assert!(!app.path().join(".exact/build").exists());
+}
+
+#[test]
 fn build_ios_plan_identifies_an_invalid_toolchain_root() {
     let app = TempDir::new().unwrap();
     make_app(app.path());

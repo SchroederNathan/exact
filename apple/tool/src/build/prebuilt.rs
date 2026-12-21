@@ -717,12 +717,10 @@ pub(super) fn stamp_with<'a>(
     haptics.stage(&bundle)?;
     fs::copy(prepared.host.join("link.map"), out.join("link.map")).map_err(|e| e.to_string())?;
     let identifier = format!("org.exact.skeleton.{}.development.{session}", manifest.id);
-    if !exact_apple_stamp::plist::background_tasks_from_manifest(&identifier, &manifest)
+    reject_if!(!exact_apple_stamp::plist::background_tasks_from_manifest(&identifier, &manifest)
         .map_err(|e| e.to_string())?
-        .is_empty()
-    {
-        return Err("background_tasks require a linked iOS app with pre-scene launch registration; build a standalone iOS app instead".into());
-    }
+        .is_empty() =>
+        "background_tasks require a linked iOS app with pre-scene launch registration; build a standalone iOS app instead".into());
     let app_fonts = exact_apple_stamp::plist::collect_bundled_fonts(app, &plan);
     let mut opts = publication::plist_options(
         &identifier,

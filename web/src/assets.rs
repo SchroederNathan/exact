@@ -148,9 +148,7 @@ pub(crate) fn hashed_path(name: &str, digest: &str) -> String {
 
 fn local_asset(source: &str) -> Option<(&str, &str)> {
     let path = source.strip_prefix('/').unwrap_or(source);
-    if !path.starts_with("assets/") {
-        return None;
-    }
+    path.starts_with("assets/").then_some(())?;
     Some(path.split_at(path.find(['?', '#']).unwrap_or(path.len())))
 }
 
@@ -738,9 +736,7 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
             let rid = self.plan.arm(id).region;
             if let Some(&uid) = self.slot_owners.get(&rid) {
                 hops += 1;
-                if hops > self.plan.component_use_frames.len() {
-                    return None;
-                }
+                (hops <= self.plan.component_use_frames.len()).then_some(())?;
                 let u = self.plan.component_use(uid);
                 arm = self.plan.caller_arm(u);
             } else if depth == 0 {
@@ -985,11 +981,8 @@ pub(crate) fn collect(
             {
                 continue;
             }
-            match crate::lowering::lower(plan, binding.expr) {
-                Ok(crate::lowering::Body {
-                    value: crate::lowering::Expr::Text(source),
-                    ..
-                }) => sources.push(source),
+            match crate::lowering::text(plan, binding.expr) {
+                Ok(Some(source)) => sources.push(source),
                 _ => dynamic_seeds.push((binding.expr, node.arm)),
             }
         }

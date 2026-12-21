@@ -342,7 +342,15 @@ func bindLinkDestination(_: SessionView, _: UIView) {}
   return revision == 9 && view.views[node] is UIScrollView ? view.terms : nil
 }
 
-typealias ViewportScrollBase = UIScrollView
+// UIKit can choose either edge inside the frame setter when travel returns.
+class ViewportScrollBase: UIScrollView {
+  var chooseEnd: Bool?
+  override var frame: CGRect {
+    didSet {
+      if let chooseEnd { contentOffset.x = chooseEnd ? contentSize.width - bounds.width : 0 }
+    }
+  }
+}
 struct ReorderClearance: Equatable { let edges: UIEdgeInsets }
 final class SessionView: UIView {
   var modals = ProbeSheets()

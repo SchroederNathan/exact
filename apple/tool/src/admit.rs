@@ -173,13 +173,11 @@ pub(crate) fn fresh_entry(
     if plan.router.is_none() || matches!(raw, "" | "/") {
         return Ok(None);
     }
-    if !raw.starts_with('/')
+    reject_if!(!raw.starts_with('/')
         || raw.starts_with("//")
         || raw.contains('\\')
-        || raw.chars().any(char::is_control)
-    {
-        return Err("/start_url must be a same-origin path beginning with one slash".into());
-    }
+        || raw.chars().any(char::is_control) =>
+        "/start_url must be a same-origin path beginning with one slash".into());
     exact_core_route::canonical_url(plan, Some(raw))
         .map(Some)
         .map_err(|error| format!("/start_url {error}"))
@@ -193,9 +191,7 @@ pub(crate) fn audio(
     let Some((_, unlinked)) = exact_apple_stamp::classify::unlinked_audio(plan) else {
         return Ok(false);
     };
-    if !standalone {
-        return Err(unlinked);
-    }
+    reject_if!(!standalone => unlinked);
     if manifest["host"]["ios"]["backgroundModes"]
         .as_array()
         .is_some_and(|modes| modes.iter().any(|mode| mode == "audio"))

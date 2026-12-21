@@ -23,10 +23,8 @@ final class SceneScroll: SceneScrollBase {
       if hasClipMask || bounds.size != oldValue.size { host?.clip(UInt32(tag), self) }
       let origin = bounds.origin
       if origin != oldValue.origin, let host {
-        #if NAV_CHROME && VIEWPORT && SCROLL
-          if origin.y != oldValue.origin.y {
-            host.inspectorScrolled(self, from: oldValue.origin.y)
-          }
+        #if VIEWPORT && SCROLL
+          host.readerScrolled(self, from: oldValue.origin, to: origin)
         #endif
         notifyScrollRebalanceImages(host)
       }

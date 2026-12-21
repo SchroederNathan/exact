@@ -149,13 +149,11 @@ fn read(app_dir: &Path) -> Result<Option<exact_delivery::DeliveryBootstrap>> {
     let (cfg, _) = exact_delivery::DeliveryBootstrap::parse_and_validate(&raw)
         .map_err(|e| format!("invalid {file}: {e}; fix the signed root or delivery.json fields"))?;
     use exact_module_schema::local::Release;
-    if cfg
+    reject_if!(cfg
         .linked_capabilities
         .iter()
-        .any(|item| item.starts_with(Release::CAPABILITY_PREFIX))
-    {
-        return Err("delivery.json cannot grant native module capabilities; these come from the linked providers".into());
-    }
+        .any(|item| item.starts_with(Release::CAPABILITY_PREFIX)) =>
+        "delivery.json cannot grant native module capabilities; these come from the linked providers".into());
     Ok(Some(cfg))
 }
 
