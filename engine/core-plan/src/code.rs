@@ -596,7 +596,7 @@ mod domain {
                         && (jump || op == Opcode::Map)
                         && (arg <= *decision || arg == *other))
                     || (const { SELECT & crate::GUARD_CALLS != 0 }
-                        && super::guard_call(row, op, arg))
+                        && super::guard_call(row, op, arg).is_some())
             })
         {
             return None;
@@ -801,8 +801,8 @@ mod scalar {
         vec::Vec,
     };
     use exact_plan::{
-        bytecode::instructions, ArmsId, BindingsRow, Opcode as Op, Plan, SlotsId, TypeKind as Kind,
-        TypesId,
+        bytecode::instructions, ArmsId, BindingsRow, Opcode as Op, Plan, SlotsId, Stdlib,
+        TypeKind as Kind, TypesId,
     };
 
     fn input_type<const COMPONENTS: bool>(
@@ -875,16 +875,9 @@ mod scalar {
                 };
                 let owner = plan.derives[id as usize].owner;
                 let row = plan.type_(ty);
-                if result::<COMPONENTS, SELECT>(
-                    plan,
-                    owner,
-                    &inner,
-                    Some(ty),
-                    seen,
-                    depth + 1,
-                    calls,
-                )? != row.kind
-                {
+                let check_body = result::<COMPONENTS, SELECT>;
+                let kind = check_body(plan, owner, &inner, Some(ty), seen, depth + 1, calls)?;
+                if kind != row.kind {
                     return None;
                 }
                 if row.kind == Kind::String && !row.fields.is_empty() {
@@ -977,12 +970,11 @@ mod scalar {
                 Op::Call
                     if SELECT & crate::GUARD_CALLS != 0
                         && calls
-                        && super::guard_call(b, step.op, arg)
                         && stack.pop()? == Kind::String =>
                 {
-                    match exact_plan::Stdlib::from_wire(arg as u8)? {
-                        exact_plan::Stdlib::Trim => Kind::String,
-                        exact_plan::Stdlib::IsEmpty => Kind::Bool,
+                    match super::guard_call(b, step.op, arg)? {
+                        Stdlib::Trim => Kind::String,
+                        Stdlib::IsEmpty => Kind::Bool,
                         _ => return None,
                     }
                 }
@@ -1347,16 +1339,16 @@ pub(crate) fn guarded_values<const SELECT: u32>(
     domain::values::<SELECT>(p, b, false, false, add)
 }
 
-/// Whether an instruction of a guard is a call the table's `guards` block admits for the
-/// style the binding sets. A product whose links do not select the block holds none of
-/// this.
+/// Return the call only when the binding's style admits it in the guards table.
 #[inline(never)]
-pub(crate) fn guard_call(b: &exact_plan::BindingsRow, op: Opcode, function: u64) -> bool {
-    op == Opcode::Call
-        && b.kind == exact_plan::BindingKind::Style
-        && crate::support::GUARD_CALLS
-            .iter()
-            .any(|&(style, call)| style == b.id && Stdlib::from_wire(function as u8) == Some(call))
+fn guard_call(b: &BindingsRow, op: Opcode, function: u64) -> Option<Stdlib> {
+    if op != Opcode::Call || b.kind != exact_plan::BindingKind::Style {
+        return None;
+    }
+    let call = Stdlib::from_wire(function as u8)?;
+    crate::support::GUARD_CALLS
+        .contains(&(b.id, call))
+        .then_some(call)
 }
 
 /// Returns the direct static literal [`exact_plan::Value`] of a binding expression (matching
