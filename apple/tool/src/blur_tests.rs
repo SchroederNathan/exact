@@ -1,0 +1,68 @@
+use super::*;
+
+#[test]
+fn a_query_can_blur_the_image_and_label_in_a_uikit_product() {
+    let source = r#"component App:
+  state query = " "
+  view:
+    column:
+      image "assets/lake.png" alt="Lake" width=100 height=80 filter=(query.trim().isEmpty() ? "none" : "blur(6px)")
+      text "Lake" filter=(query.trim().isEmpty() ? "none" : "blur(2px)")
+"#;
+    let (app, plan) = compile_ios_plan(source);
+    for linked in [false, true] {
+        check_ios_plan(&plan, app.path(), false, linked).unwrap();
+    }
+    let invalid = source.replace("blur(6px)", "brightness(2)");
+    let (app, plan) = compile_ios_plan(&invalid);
+    let errors = check_ios_plan(&plan, app.path(), false, true).unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].key.as_deref(), Some("style-binding.computed"));
+    assert_eq!(errors[0].nodes, [exact_plan::NodesId(1)]);
+    assert!(errors[0].binding.is_some());
+    assert!(errors[0].guidance.as_deref().unwrap().contains("blur("));
+
+    let (app, invalid) = compile_ios_plan(&invalid.replace("column:", "column display=query:"));
+    let errors = check_ios_plan(&invalid, app.path(), false, true).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|r| r.message.contains(r#""style-binding.computed": 2"#)),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_shared_blur_binding_distinguishes_a_missing_frame_from_an_invalid_choice() {
+    let source = r#"component App:
+  state query = "Lake"
+  view:
+    column:
+      if true:
+        text "Inside"
+      text "Outside" filter=(query.trim().isEmpty() ? "none" : "blur(2px)")
+"#;
+    let check = |src: &str, local: bool| {
+        let (app, mut plan) = compile_ios_plan(src);
+        let inside = plan.nodes.iter().position(|n| n.arm.is_some()).unwrap();
+        let outside = plan.nodes.len() - 1;
+        assert!(inside < outside);
+        let labels = [inside, outside].map(|i| NodesId(i as u32));
+        let bindings = plan.node(labels[1]).bindings;
+        plan.nodes.to_mut()[inside].bindings = bindings;
+        if local {
+            plan.slots[0].owner = plan.node(labels[0]).arm;
+        }
+        let plan = Plan::decode(&plan.encode()).unwrap();
+        let errors = check_ios_plan(&plan, app.path(), false, true).unwrap_err();
+        let expected = if local { &labels[1..] } else { &labels[..] };
+        assert_eq!(errors.len(), expected.len(), "{errors:?}");
+        for (error, &node) in errors.iter().zip(expected) {
+            assert_eq!(error.key.as_deref(), Some("style-binding.computed"));
+            assert_eq!(error.nodes, [node]);
+            assert!(error.binding.is_some());
+        }
+    };
+    check(source, true);
+    check(&source.replace(r#""blur(2px)""#, "query.trim()"), false);
+}

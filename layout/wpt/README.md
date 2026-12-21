@@ -66,9 +66,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
 
 ## Admission
 
-- **Documents.** Standards-mode HTML must parse without errors. The reader
-  can verify three forms of HTML parser recovery by parsing a second copy.
-  It can remove one redundant `<body>` start tag, make implied rows explicit
+- **Documents.** Standards-mode HTML must parse without errors unless the
+  reader can verify parser recovery by parsing a second copy.
+  It can remove one redundant `<body>` start tag or one stray final `</div>`
+  (keeping trailing whitespace), make implied rows explicit
   before the first `td` in a table or row group, or move the three verified
   harness scripts from between `</head>` and `<body>` into the head.
   The second parse must be error-free and reproduce the same ordered node
@@ -137,7 +138,29 @@ refuse lost matches by name, and the ordinary replay names new matches.
   can take both sizes from CSS. Require pixel lengths or percentages in
   a horizontal block or flow root with pixel dimensions. Keep the image
   in flow with static positioning, no ratio and no intrinsic limits.
+  A percentage in the image's preferred, minimum or maximum size needs
+  a basis on that axis. Refuse it when the parent has intrinsic limits
+  or participates as a flex item in main-axis sizing. The solver can ask
+  for the image's size before the parent establishes that basis.
   The measurement fails if the solver asks for either natural dimension.
+
+  An inline `img` can also omit `src` when it has no alternate text,
+  dimension attributes or authored ratio. Keep the attribute absent in
+  the reading. Require static in-flow images whose sizes and any limits
+  resolve to pixels. Their horizontal block or flow root must have a
+  pixel width with no intrinsic width limits. Its height may be automatic.
+  On a 40 px line, a 50 px image and a 10 px image with a −20 px start
+  margin fit together. At −19 px the second image wraps.
+  [CSS 2 §10.3.2](https://www.w3.org/TR/CSS22/visudet.html#inline-replaced-width)
+
+  Check these lines in standards mode without scripted edits. Use
+  normal wrapping and spacing, uniform Ahem at a multiple of 5 px up to
+  10,000 px and whole-pixel line heights. Allow ASCII letters, digits
+  and collapsible spaces, tabs and line breaks. A text inline must
+  immediately follow an image and contain one run without leading or
+  trailing whitespace. Exclude generated boxes, decorated end edges
+  and a space before an image with a negative horizontal margin. Each
+  can change the first available break.
 
   A `video` without a source, poster, controls, dimension attributes or
   child elements uses a 300 × 150 px fallback. Only CSS can supply a ratio,
@@ -287,6 +310,24 @@ refuse lost matches by name, and the ordinary replay names new matches.
   The browser uses the native control and font in both the original page
   and the converter's reading. The solver uses the button's default border
   box and the text controls' content boxes.
+- **Text fields in flex rows.** An empty text `input` or `textarea` can be
+  an item in a single horizontal flex row with a pixel width directly
+  under an unstyled body. Keep the native fonts and check only border-box
+  sizes. Exclude baseline alignment and generated content.
+
+  The pinned browser uses 20 columns for a missing or zero `size` or
+  `cols`. Accept decimal counts through 65,535. An input contributes
+  7 px per column plus 5 px, with a 15 px line. A textarea uses two
+  15 px lines. Its monospace face advances 1,233 units per 2,048-unit
+  em at 13.33 px. Round the full run up to whole pixels, then add 16 px
+  for the scrollbar. Padding and borders belong to the box.
+
+  For 60 columns the default outer widths are 433 px and 504 px.
+  Beside a 300 px item in a 300 px row with both minima zero, the fields
+  shrink to 179 px and 189 px respectively. A 100 px border-box maximum
+  leaves 200 px for the sibling in both cases.
+  [CSS Flexbox §9.2](https://drafts.csswg.org/css-flexbox-1/#algo-main-item)
+  · [HTML form controls](https://html.spec.whatwg.org/multipage/rendering.html#form-controls)
 - **Flex and grid buttons.** A `button` directly under the unstyled body
   can establish a flex or grid formatting context. The production button
   frame fits an automatic width to the content and supplies the last
@@ -314,9 +355,13 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Named grid lines.** Track lists retain line names and `repeat()` in the
   browser reading. For placement, the grid solver numbers lines before
   `auto-fit` collapses empty tracks. Adjacent copies share an edge and each
-  case-sensitive name counts once on that edge. A named automatic repeat
-  requires a size known before child placement, either a pixel size or an
-  automatic block size with a pixel limit. The grid must have a block,
+  case-sensitive name counts once on that edge. Even when a template
+  declares no names, a missing name starts counting beyond the expanded
+  explicit grid. An absolute box can use such a line only if an in-flow
+  item created it. A fixed child ignores the grid's line names, even when
+  the repeat count depends on layout. Resolving names across an automatic
+  repeat requires a size known before child placement, either a pixel size
+  or an automatic block size with a pixel limit. The grid must have a block,
   flow-root or inline-block parent. Positioned grids outside the flow, aspect
   ratios and unresolved box constraints are refused.
   A bare `span` on any edge invalidates the static placement declaration
@@ -324,6 +369,21 @@ refuse lost matches by name, and the ordinary replay names new matches.
   wins. Without a definite opposite line a named span covers one track.
   [CSS Grid 2 §7.2.3](https://www.w3.org/TR/css-grid-2/#repeat-notation)
   and [§8.3.1](https://www.w3.org/TR/css-grid-2/#grid-placement-errors)
+- **Percentage columns in a floated grid.** When only a minimum width
+  is definite, count the fewest complete repetitions that reach it
+  ([CSS Grid 2 §7.2.3.2](https://www.w3.org/TR/css-grid-2/#auto-repeat)).
+  A 50% minimum inside a 600 px block gives four 75 px columns with
+  `repeat(auto-fill, 25%)`. A fifth item starts the second row.
+  Require the columns to fill the minimum exactly, fixed pixel rows,
+  no gaps and automatic placement. Check only grid and item box sizes.
+
+  A float can grow if its labels need more room. In the pinned regular
+  16 px serif face, allow 16 px per ASCII capital, `m` or `w`, 12 px per
+  other ASCII lowercase letter or digit and 8 px per space. Refuse a
+  label whose bound exceeds one column. Only the line height enters
+  layout. Both browser documents keep the text. The harness writes to
+  `#log` before measuring, so any existing log must be an empty, unstyled
+  `div` directly under the body.
 - **Subgrids.** In a horizontal inline grid with automatic sizes and zero
   gaps, one subgrid and any peer words can span all the automatic columns.
   Only the subgrid’s descendants use the interior lines. Keep the
@@ -450,14 +510,30 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Linked scripts, imports and handlers discovered outside these forms can
   enter the census and receive a refusal.
   [HTML §13.2.7](https://html.spec.whatwg.org/multipage/parsing.html#the-end)
-- **Synchronous resize tests.** A final body script may call `test` with a
-  parameterless arrow block and a literal description. The block reads
-  a body offset, sets the width or height of one element by ID to a
-  nonnegative integer pixel length or `max-content`, then calls `checkLayout`
-  on that unique ID. Count both the enclosing test and the checker's test.
-  Keep the script in both browser documents and revalidate the layout
-  after the write. Refuse selectors that depend on the style attribute
-  or later siblings, an existing harness log and important overrides.
+- **Synchronous tests.** A final body script may call `test` with a block
+  that reads a body offset, makes one edit by ID and calls `checkLayout`
+  on that unique ID. A parameterless arrow with a literal description
+  can set the width or height to a nonnegative integer pixel length or
+  `max-content`. An anonymous `function()` can assign a literal string
+  to a flex input's `value`. The input keeps its column count. Revalidate
+  its measured leaf and compare the value at the browser check, since
+  losing the write can leave both dimensions unchanged.
+
+  Keep the script in both browser documents. Count the enclosing test
+  and the checker's test separately and reject duplicate names, including
+  a name taken from the document title. Refuse selectors that depend on
+  the style attribute or later siblings, an existing harness log and
+  important overrides.
+- **Grids without in-flow items.** A fonts-ready load handler can call
+  one helper that appends and removes a new `div` before a single checker
+  call. Bind the parent by unique ID to an empty, visible grid selected
+  by that call. The helper sets a nonnegative pixel width and height and
+  may set a background color. Require distinct bindings and the same
+  child and parent for both operations. Refuse intervening reads.
+  Insert and remove the box in one layout transaction and revalidate
+  before checking. Both browser documents run the original script.
+  An absolute child or a removed item cannot create an implicit track.
+  [CSS Grid 2 §10](https://www.w3.org/TR/css-grid-2/#abspos)
 - **Grid template and placement changes.** A load handler or a script after
   the grids may call helpers with literal templates, sizes, placements and
   records of expected sizes and offsets. A helper may set expectations for
@@ -482,9 +558,13 @@ refuse lost matches by name, and the ordinary replay names new matches.
   so a later call cannot select the new log. Reserve the class prefix
   `exact-before-` in markup, class replacements and checker selectors.
   The browser reading uses those classes to apply each element's `::before` style.
-  Refuse computed arguments and edits that replace an important declaration
-  or change the calculation table. Auto-placement also requires that the
-  page has no existing harness log.
+  Resolve logical declarations and script writes in the target's initial
+  writing mode and direction. The reading stores physical edges and
+  inherited values inline, so refuse changes to either setting.
+  Refuse computed arguments, edits that replace an important winner or
+  change the calculation table, and writes through different properties
+  that set the same physical longhand. Auto-placement also requires that
+  the page has no existing harness log.
   [CSS Grid 2 §8.5](https://www.w3.org/TR/css-grid-2/#auto-placement-algo) ·
   [CSSOM §6.6](https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty)
 
@@ -662,7 +742,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   [strut](https://www.w3.org/TR/css-inline-3/#inline-height). For regular
   16 px serif, the replay uses the pinned browser’s 14 px ascent, 3 px descent
   and 1 px line gap. The normal line is 18 px tall. A 1 px image with zero
-  margins starts 13 px from the top. These metrics do not supply text widths.
+  margins starts 13 px from the top. A separate measurement supplies the
+  space advance for the atomic inlines below.
 
   A [first line](https://www.w3.org/TR/css-pseudo-4/#first-line-pseudo)
   can set a text block's line height. A taller
@@ -743,6 +824,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   its items' order. The same size and offset restrictions apply to the
   original expectations and every assignment by an auto-placement helper.
   Both browser replays retain the text and check viewport overflow.
+
+  On a static page a relatively positioned block grid directly under
+  the body can move together with its absolute descendants. The same
+  restrictions on local sizes and offsets apply. Exclude selectors that
+  depend on later siblings. An existing harness log must be a unique,
+  empty, unstyled `div` directly under the body with only its ID. When
+  an author sheet supplies rules, require a single checker call. A later
+  call can see a new log styled by rules absent from the reading.
 
   On a static page, text blocks can move a sibling flex container without
   changing its items' client sizes. Require every check to read a client
@@ -887,6 +976,19 @@ refuse lost matches by name, and the ordinary replay names new matches.
   documents retain the labels and must fit the viewport.
   [CSS Grid 2 §8.5](https://www.w3.org/TR/css-grid-2/#auto-placement-algo) ·
   [CSS Grid 2 §11](https://www.w3.org/TR/css-grid-2/#alignment)
+- **Absolute grid alignment.** A relatively positioned inline grid at
+  the start of an unstyled body can align absolute children independently
+  of later static blocks. Require an unstyled root, fixed tracks on both
+  axes, verified Ahem in the grid and no in-flow grid items. Exclude
+  `auto-fill` and `auto-fit` even beside fixed tracks. Check only
+  direct children's border-box sizes and offsets from the grid.
+  Leave only serif labels unmeasured in later static `div` blocks. Require
+  visible overflow, normal white space and plain breaks. Measure verified
+  Ahem text for viewport overflow. Exclude floats, generated boxes, edits,
+  an existing harness log and selectors that depend on later siblings.
+  Require a single checker call when an author sheet supplies rules.
+  Keep the blocks, text and breaks in both browser documents.
+  [CSS Grid 2 §10](https://www.w3.org/TR/css-grid-2/#abspos)
 - **Anonymous blocks in the body.** Text and plain `br` elements can move a
   block-level flex or grid container without changing its internal layout.
   Require an unstyled root and body. Every other visible child element of
@@ -923,6 +1025,23 @@ refuse lost matches by name, and the ordinary replay names new matches.
   measure the border-box size of a container or its direct child. This
   excludes the block's own height, which depends on wrapping.
 
+  In a horizontal block with regular 16 px serif and normal line height,
+  the pinned browser measures a space at 4 px when the checker runs.
+  Keep collapsible whitespace between baseline-aligned replaced inlines
+  and inline-blocks in the line breaker. Require normal whitespace,
+  nonnegative pixel margins on the boxes, no generated content in the
+  row and no script edits. An inline-block can be empty or contain one
+  empty block or inline-block. A container with a child must have visible
+  overflow and the same line metrics as the row. Exclude block children
+  that create scroll containers. The browser can use their synthesized
+  baseline even when the child has no line of text.
+
+  A 100 px canvas, a space and a 50 px inline-block fit a 154 px line.
+  At 153 px the inline-block wraps. Its baseline comes from the last
+  line if it has one, or the bottom margin edge otherwise.
+  [CSS Text 3 §4.1](https://www.w3.org/TR/css-text-3/#white-space-processing) ·
+  [CSS 2 §10.8.1](https://www.w3.org/TR/CSS22/visudet.html#leading)
+
   In a block with a fixed pixel width, an inline-block can shrink to the
   minimum contribution of a single replaced child. A cyclic percentage
   width or maximum width on the child resolves against zero for that
@@ -956,6 +1075,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   in a block or inline-block with normal white space. In a measured text
   run, each line contains ASCII letters or digits in verified Ahem, with
   optional internal spaces. The baseline cases above need no glyph advances.
+  In horizontal flow, keep trailing absolute blocks with a top or bottom
+  inset after the measured lines. A grid item's lines can extend below
+  the grid's maximum height while the grid still supplies the bottom edge.
   In an atomic run, each line contains one empty, in-flow inline-block
   with the parent’s writing mode, nonnegative pixel margins, a definite
   block size of at least one parent em and no maximum block size. The
@@ -1120,9 +1242,13 @@ Padding and margin string checks accept integer pixel lengths. For a
 visible in-flow grid item they also accept percentages that resolve to
 whole pixels. Read padding from the published fragment and resolve
 margins against its grid area's inline size after each layout. All four
-sides use that basis, including on an orthogonal item. Compare the
-resulting string exactly after removing `px`.
+sides use that basis, including on an orthogonal item. For a visible
+absolute descendant, also accept whole-pixel percentage padding when
+the grid establishes its containing block. Resolve lines in that grid
+even through static ancestors. Compare the resulting string exactly
+after removing `px`.
 [CSS Grid 2 §6.4](https://www.w3.org/TR/css-grid-2/#item-margins) ·
+[CSS Grid 2 §10.1](https://www.w3.org/TR/css-grid-2/#abspos) ·
 [CSSOM §9](https://drafts.csswg.org/cssom/#resolved-values)
 
 For `auto` margins, require a non-replaced block or flow root directly

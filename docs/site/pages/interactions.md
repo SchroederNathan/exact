@@ -209,6 +209,38 @@ component Groceries:
 - iOS, macOS and Android draw swipe to delete. The web and Linux refuse it.
 - The web refuses a `list` with a `for` that is not virtualized.
 
+### Confirm before removing a row
+
+On the web, put one `dialog` beside the `column` of repeated rows because a dialog inside a row disappears without firing `close` when that row is removed. Save the order ID before calling `showModal` so the title and the action still refer to that order if the selection changes.
+
+```contract
+component Orders:
+  state orders: string[64] = ["A12", "B34"]
+  state pendingId = ""
+  state confirmed = false
+  action ask(id: string):
+    pendingId = id
+    showModal("remove")
+  action confirm:
+    confirmed = true
+  action finish:
+    if confirmed && orders.includes(pendingId):
+      orders = orders.filter(id => id != pendingId)
+    pendingId = ""
+    confirmed = false
+  view:
+    column:
+      column:
+        for id in orders key=id:
+          button `Remove order ${id}` press=ask(id)
+      dialog id="remove" role="alertdialog" aria-labelledby="question" close=finish:
+        text `Remove order ${pendingId}?` id="question"
+        button "Cancel" commandfor="remove" command="close"
+        button "Remove" press=confirm destructive=true commandfor="remove" command="close"
+```
+
+On confirmation, `finish` removes the order only if its ID is still in `orders`. Binding `finish` to `close` clears `pendingId` once after Remove, Cancel or Escape.
+
 ### Card insets
 
 A list with `listStyle="inset-grouped"` leaves space on both sides of each rounded card. By default, the platform chooses that space. On iOS it can change when the controller reports its margins.

@@ -1,4 +1,4 @@
-check = "cargo test -p exact-apple-tool --test modal_dialog_animations -- --ignored --nocapture"
+check = "cargo test -p exact-apple-tool --test modal_dialog_animations --test dialog_popover_anchor -- --ignored --nocapture"
 
 exclusive = ["simulator"]
 

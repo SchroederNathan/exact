@@ -99,7 +99,7 @@ fn seeded_key_handler_cannot_spend_a_press() {
     column keydown=key "#;
     let source = UI
         .replace(ORIGIN, &origin)
-        .replace("  view:\n    column ", key_handler);
+        .replace("  view:\n    column keydown=cancelLeave ", key_handler);
     let plan = contract::compile(&source).unwrap();
     let local = Session::new(&plan, service(&origin)).unwrap();
     let mut window = Display::with_calls(plan, local, (440, 360), 96, || {}).unwrap();
@@ -332,6 +332,17 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     let first = draft.replace(0..0, "old").unwrap().unwrap();
     app.deliver(app.targets().edit(first), |f, _| Ok(f))
         .unwrap();
+    let show = |frame, _| Ok(frame);
+    assert!(
+        app.dispatch(Input::Close, show).unwrap(),
+        "lost unsent text"
+    );
+    assert_eq!(app.host.focus(), Some(app.host.find("stay").unwrap()));
+    assert!(app
+        .dispatch(Input::Stroke("Escape", Held::default(), false), show)
+        .unwrap());
+    assert!(app.host.find("discard").is_none());
+    assert_eq!(app.host.field_text(face.field.node), "old");
     press(&mut app, "review");
     let question = "How do you say “tea”?\nお茶";
     let edit = draft.replace(0..3, question).unwrap().unwrap();
@@ -522,6 +533,14 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     assert_eq!(app.host.text("previous").as_deref(), Some("Say more"));
     assert_eq!(app.host.text("context").as_deref(), Some("Green tea"));
     press(&mut app, "back");
+    assert!(app.host.find("model-1").is_none(), "lost the conversation");
+    assert!(app.host.find("send").is_none());
+    press(&mut app, "stay");
+    assert_eq!(app.host.text("context").as_deref(), Some("Green tea"));
+    press(&mut app, "back");
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    press(&mut app, "discard");
+    assert_eq!(app.host.field_text(face.field.node), "Third");
     press(&mut app, "model-1");
     assert!(app.host.find("older").is_none());
 
@@ -569,6 +588,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     assert_eq!(app.host.text("reply").as_deref(), Some("The newest two."));
     assert_eq!(app.host.field_text(face.field.node), "Third");
     press(&mut app, "back");
+    press(&mut app, "discard");
     press(&mut app, "model-1");
 
     let envelope = serde_json::json!({"messages": [
@@ -763,6 +783,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
 
     reply(&mut app, peer, "not JSON");
     press(&mut app, "back");
+    press(&mut app, "discard");
     press(&mut app, "model-1");
     let start = |app: &mut Display<Session>, toggle| {
         press(app, "review");
@@ -794,11 +815,18 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     wait(&mut app, "first character", &|app| {
         app.host.text("partial").as_deref() == Some("お")
     });
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    let (x, y) = point(&app, "discard");
+    let stale = [Input::Down(x, y), Input::Up(x, y)].map(|e| app.targets().capture(e));
     let edit = draft
         .replace(0..draft.units(), "Next draft")
         .unwrap()
         .unwrap();
     app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    for message in stale {
+        assert!(app.deliver(message, show).unwrap());
+    }
+    assert!(app.host.find("discard").is_none());
     fragment(&mut live, "茶", false);
     fragment(&mut live, "!", true);
     wait(&mut app, "last fragment", &|app| {
@@ -958,6 +986,14 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         .unwrap();
     assert_eq!(pane(&app).offset, 0., "a clamp cannot repin the reader");
     press(&mut app, "stop");
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    assert!(app
+        .dispatch(Input::Stroke("Tab", Held::default(), false), show)
+        .unwrap());
+    assert_eq!(app.host.focus(), app.host.find("discard"));
+    assert!(!app
+        .dispatch(Input::Stroke("Enter", Held::default(), false), show)
+        .unwrap());
 }
 
 #[test]

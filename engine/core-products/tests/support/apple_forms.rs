@@ -1,5 +1,63 @@
 use super::*;
 
+#[cfg(exact_native)]
+#[test]
+fn rotation_guard_selects_only_the_matching_keyed_arrow() {
+    const WITH: Links = include!(concat!(env!("OUT_DIR"), "/rotation-query.with.rs"));
+    const WITHOUT: Links = include!(concat!(env!("OUT_DIR"), "/rotation-query.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/rotation-query.plan"
+    )))
+    .unwrap();
+    assert_eq!(WITH.selection() ^ WITHOUT.selection(), GUARD_CALLS);
+    let inputs = || HostInputs {
+        column: StyleColumn::Ios,
+        ..measured()
+    };
+    let rejected = CoreEngine::<
+        { WITHOUT.data.is_some() },
+        { edits(&WITHOUT) },
+        { routes(&WITHOUT) },
+        { WITHOUT.selection() },
+    >::product(&plan, 1, inputs(), WITHOUT)
+    .err()
+    .unwrap();
+    assert!(rejected.contains("value.style.rotate"), "{rejected}");
+    let mut selected = CoreEngine::<
+        { WITH.data.is_some() },
+        { edits(&WITH) },
+        { routes(&WITH) },
+        { WITH.selection() },
+    >::product(&plan, 1, inputs(), WITH)
+    .unwrap();
+    let mut full = CoreEngine::new(&plan, 1, inputs()).unwrap();
+    selected.open("/").unwrap();
+    full.open("/").unwrap();
+    let (mut actual, mut expected) = (Snapshot::default(), Snapshot::default());
+    fn toggle(engine: &mut impl Engine) {
+        let node = find(engine, "toggle");
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+    for (turn, active) in ["North", "South", "North"].into_iter().enumerate() {
+        if turn > 0 {
+            toggle(&mut selected);
+            toggle(&mut full);
+        }
+        drain_scene(&mut selected, &mut actual);
+        drain_scene(&mut full, &mut expected);
+        assert_eq!(actual.tables(), expected.tables());
+        for name in ["North", "South"] {
+            let node = find(&mut selected, name);
+            let pose = actual
+                .row::<exact_scene::Transform>(node)
+                .map(|(r, _)| r.angle);
+            assert_eq!(pose, (name == active).then_some(90.));
+        }
+    }
+}
+
 #[test]
 fn grouped_button_uses_both_colours_when_disabled_depends_on_trim() {
     use exact_kernel_style::style::roles;

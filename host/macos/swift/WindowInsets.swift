@@ -85,6 +85,7 @@ final class WindowSource: NSObject {
     guard let window else { return result }
     // A hierarchy report carries raw edges and the scale for layout together.
     let zoom = readsNativeChain ? MacPageZoom() : pageZoom
+    let display = readsScreen ? window.screen : nil
     if readsWindowContent, let content = window.contentView {
       let root = frame(content)
       let rect = window.contentLayoutRect
@@ -102,12 +103,12 @@ final class WindowSource: NSObject {
         result.frames = WindowSample.Frames(
           session: content === host ? bounds : topDown(frame(host), in: window),
           content: bounds,
-          display: window.screen.map { topDown(window.convertFromScreen($0.frame), in: window) }
+          display: display.map { topDown(window.convertFromScreen($0.frame), in: window) }
             ?? .zero,
           safe: SIMD4(Float(edges.top), Float(edges.right), Float(edges.bottom), Float(edges.left)))
       }
     }
-    if readsScreen, let display = window.screen {
+    if let display {
       let safe = zoom.insets(display.safeAreaInsets)
       result.screen = SIMD4(
         Float(safe.top), Float(safe.right), Float(safe.bottom), Float(safe.left))

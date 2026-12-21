@@ -200,15 +200,9 @@ impl Positioned {
                 // its static position, or its static rectangle, leaves in
                 // the containing block (CSS Position 3 §4, CSS Flexbox 1 §4.1).
                 let physical_axis = grid_axis ^ usize::from(writing.mode.is_vertical());
-                let origin = match cb {
-                    Some(cb) => [cb.padding_box.x, cb.padding_box.y][physical_axis],
-                    None => [parent.border.left, parent.border.top][physical_axis],
-                };
-                available = entry.static_offer(
-                    physical_axis,
-                    origin,
-                    [physical.width, physical.height][physical_axis],
-                );
+                let r = containing.padding_box;
+                let (origin, bound) = [(r.x, r.width), (r.y, r.height)][physical_axis];
+                available = entry.static_offer(physical_axis, origin, bound);
             }
             PositionedAxis::new(
                 available,

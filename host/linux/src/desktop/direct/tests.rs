@@ -141,3 +141,28 @@ fn seeded_direct_display_requires_the_shell_and_shared_buffers() {
     assert!(!offered(4, true, false));
     assert!(offered(4, true, true));
 }
+
+#[test]
+fn seeded_fractional_resize_replaces_the_layout_context() {
+    for scale in [150, 180, 210] {
+        assert!(refresh_labels(scale, scale, true));
+        assert!(!refresh_labels(scale, scale, false));
+    }
+    assert!(refresh_labels(ONE, 2 * ONE, false));
+    assert!(!refresh_labels(2 * ONE, 2 * ONE, true));
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_direct_admission_follows_the_window_policy() {
+    let plan = contract::compile("component Entry:\n  view:\n    text \"Welcome\"\n").unwrap();
+    let mut plain = Options::default();
+    plain.prepare_direct(&plan);
+    assert!(plain.direct);
+    let mut menu = Options {
+        commands: Some(commands::Policy::read(&plan)),
+        ..Default::default()
+    };
+    menu.prepare_direct(&plan);
+    assert!(!menu.direct);
+}

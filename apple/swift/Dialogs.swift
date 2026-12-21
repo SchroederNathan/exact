@@ -483,7 +483,8 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
     let content = SceneContent()
     content.host = host
     content.tag = Int(id)
-    content.backgroundColor = .systemBackground
+    content.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    if r.kind != 3 { content.backgroundColor = .systemBackground }
     content.accessibilityViewIsModal = r.kind == 1
     if r.kind == 1 { content.accessibilityLabel = s.name(id) }
     controller.view = content
@@ -502,15 +503,18 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
       configurePopoverAnchor(
         for: controller, invoker: nil, invokerGen: nil, in: host, container: host)
     }
-    controller.preferredContentSize =
-      s.node(id).map { CGSize(width: CGFloat($0.width), height: CGFloat($0.height)) } ?? .zero
+    updatePreferredSize(controller, id, in: s)
     return controller
   }
-  /// Configure a popover anchor on action sheets (`kind == 2`) and popovers (`kind == 3`)
-  /// in `container` coordinates using the invoker's visible clipped rect when live in the same
-  /// window, or a centered `1x1` rect with `permittedArrowDirections = []` so UIKit never
-  /// collapses the popover off-screen on wide regular-width screens. Never called for `.alert`
-  /// (`kind == 0`).
+  private func updatePreferredSize(_ controller: UIViewController, _ id: UInt32, in s: Snapshot) {
+    let size =
+      s.node(id).map { CGSize(width: CGFloat($0.width), height: CGFloat($0.height)) } ?? .zero
+    if controller.preferredContentSize != size { controller.preferredContentSize = size }
+  }
+  /// Configure a popover anchor on action sheets (`kind == 2`) and popovers (`kind == 3`).
+  /// Unclipped visible invokers bind `sourceItem` so UIKit tracks frame and safe-area changes;
+  /// partially clipped invokers anchor to their visible intersection, and off-screen or absent
+  /// invokers use a centered `1x1` arrowless rect. Never called for `.alert` (`kind == 0`).
   private func configurePopoverAnchor(
     for controller: UIViewController, invoker: UInt32?, invokerGen: UInt32?, in host: SessionView,
     container: UIView
@@ -522,9 +526,10 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
       } ?? false
     if invokerValid, let invoker, let anchor = host.views[invoker],
       anchor.window != nil, anchor.window === container.window,
-      !anchor.isHidden, anchor.alpha > 0, anchor.bounds.width > 0, anchor.bounds.height > 0
+      !anchor.isHidden, anchor.alpha > 0, !anchor.bounds.isEmpty
     {
       var visible = anchor.bounds
+      var wasClipped = false
       var cur: UIView? = anchor
       while let view = cur, !visible.isEmpty {
         if view.isHidden || view.alpha <= 0 {
@@ -532,25 +537,35 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
           break
         }
         if view.clipsToBounds || view is UIScrollView {
-          visible = visible.intersection(view.bounds)
+          let next = visible.intersection(view.bounds)
+          if next != visible { wasClipped = true }
+          visible = next
         }
         if view === container { break }
         guard let parent = view.superview else { break }
         visible = view.convert(visible, to: parent)
         cur = parent
       }
-      if !visible.isNull, !visible.isEmpty {
+      if !visible.isNull, !visible.isEmpty, let root = cur {
         let rectInContainer =
-          cur === container ? visible : anchor.convert(anchor.bounds, to: container)
+          root === container ? visible : root.convert(visible, to: container)
         let clipped = rectInContainer.intersection(container.bounds)
+        if clipped != rectInContainer { wasClipped = true }
         if !clipped.isNull, !clipped.isEmpty {
-          popover.sourceView = container
-          popover.sourceRect = clipped
+          if !wasClipped {
+            popover.sourceView = nil
+            popover.sourceItem = anchor
+          } else {
+            popover.sourceItem = nil
+            popover.sourceView = container
+            popover.sourceRect = clipped
+          }
           popover.permittedArrowDirections = .any
           return
         }
       }
     }
+    popover.sourceItem = nil
     popover.sourceView = container
     popover.sourceRect = CGRect(
       x: container.bounds.midX, y: container.bounds.midY, width: 1, height: 1)
@@ -756,6 +771,10 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
       } else if let sheet = controllers[id] as? SheetController, let r = row(id), r.kind == 1 {
         sheet.viewIfLoaded?.accessibilityLabel = s.name(id)
         if !fresh { configure(sheet, r, resized: reframed.contains(id)) }
+      } else if let controller = controllers[id], let r = row(id), r.kind == 3, !fresh,
+        reframed.contains(id), !controller.isBeingDismissed
+      {
+        updatePreferredSize(controller, id, in: s)
       }
       if fresh && row(id)?.commanded == 0 { show(id, animated: animated) }
     }
@@ -832,6 +851,12 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
       configure(sheet, dialog)
     }
     let dialogKind = dialog?.kind
+    if !(controller is UIAlertController) {
+      controller.presentationController?.delegate = self
+    }
+    if dialogKind == 3, let s = host?.snapshot {
+      updatePreferredSize(controller, id, in: s)
+    }
     if let host, let dialogKind, dialogKind == 2 || dialogKind == 3 {
       configurePopoverAnchor(
         for: controller, invoker: invoker, invokerGen: capturedInvokerGen, in: host,
@@ -857,8 +882,10 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
         }
       }
     } else if let alert = controller as? UIAlertController {
-      owner.present(alert, animated: false) { [weak alert] in
-        if let alert { DialogHost.scheduleAlertActionDeduplication(alert) }
+      withAnimationsEnabled(animate) {
+        owner.present(alert, animated: animate) { [weak alert] in
+          if let alert { DialogHost.scheduleAlertActionDeduplication(alert) }
+        }
       }
       DialogHost.scheduleAlertActionDeduplication(alert)
     } else {
@@ -872,11 +899,9 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
       nextSeq += 1
       presented[id] = (nextSeq, presentedTarget)
       reportStack()
-      if !(controller is UIAlertController) { controller.presentationController?.delegate = self }
       if !fromQueue && !pendingShowOrder.isEmpty { retryPendingShows() }
     } else {
       queueShow()
-      if !(controller is UIAlertController) { controller.presentationController?.delegate = self }
     }
   }
   private static func scheduleAlertActionDeduplication(_ alert: UIAlertController) {
@@ -1254,8 +1279,9 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
   func adaptivePresentationStyle(
     for controller: UIPresentationController, traitCollection: UITraitCollection
   ) -> UIModalPresentationStyle {
-    controller is UIPopoverPresentationController
-      ? .none : controller.adaptivePresentationStyle(for: traitCollection)
+    // Veto adaptation so popovers stay popovers in compact widths and avoid recursing
+    // through `controller.adaptivePresentationStyle(for:)` back into this delegate
+    .none
   }
 
   func presentationControllerShouldDismiss(_ presentationController: UIPresentationController)

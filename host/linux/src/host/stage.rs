@@ -20,6 +20,26 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    pub(super) fn take_mail(&self) -> Vec<Mail> {
+        #[cfg(feature = "paired-arrows")]
+        if self.defer_replies {
+            return Vec::new();
+        }
+        self.mailbox.take()
+    }
+
+    pub fn request_close(&mut self) -> Result<bool, String> {
+        self.prevented = false;
+        if self.engine.dispatch_before_unload()? {
+            self.settle()?;
+        }
+        Ok(self.closed || !self.prevented)
+    }
+
+    pub fn take_close(&mut self) -> bool {
+        std::mem::take(&mut self.closed)
+    }
+
     /// Refill a locally drawn list before resolving the press. Only the
     /// final state is frozen. The list program excludes scroll handlers.
     #[cfg(feature = "desktop")]

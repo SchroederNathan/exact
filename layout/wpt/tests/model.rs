@@ -12,7 +12,9 @@ use crate::{
     values::{self, LineHeight, Units},
     VIEWPORT,
 };
+pub(crate) use controls::field_metrics;
 use exact_layout::*;
+pub(crate) use grid_tracks::grid_area_parent;
 use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
@@ -98,7 +100,7 @@ struct Resolved {
     min_size_keywords: [Option<SizeKeyword>; 2],
     max_size_keywords: [Option<SizeKeyword>; 2],
     grid_areas: Option<Vec<String>>,
-    grid_line_names: [Option<exact_layout_grid::GridLineNames>; 2],
+    grid_lines: [grid_tracks::AxisLines; 2],
     grid_placement_raw: [[String; 2]; 2],
     track_lists: [Option<String>; 4],
     subgrid: Option<subgrid::SharedTracks>,
@@ -174,7 +176,7 @@ fn compute(
                 min_size_keywords: [None; 2],
                 max_size_keywords: [None; 2],
                 grid_areas: None,
-                grid_line_names: [None, None],
+                grid_lines: Default::default(),
                 grid_placement_raw: [
                     ["auto".to_owned(), "auto".to_owned()],
                     ["auto".to_owned(), "auto".to_owned()],
@@ -189,10 +191,7 @@ fn compute(
             });
             continue;
         }
-        let mut cascade = cascade?;
-        if let Some(extra) = overrides.get(&index) {
-            cascade.apply_inline_overrides(extra)?;
-        }
+        let cascade = cascade?;
         let direction = match cascade
             .get("direction")
             .or_else(|| element.attrs.get("dir").map(String::as_str))
@@ -208,14 +207,14 @@ fn compute(
                 parent.map_or(WritingMode::HorizontalTb, |style| style.writing.mode)
             });
         let writing = Writing { mode, direction };
-        let mut rules = cascade.physical(writing);
+        let mut rules = cascade.physical_with_overrides(writing, overrides.get(&index))?;
         let button_item = element
             .parent
             .is_some_and(|i| doc.elements[i].name == "button");
         let native_font = crate::document::form_control(name) || button_item;
         if native_font {
             // Inline-block controls require authored edges before defaults fill any gaps.
-            controls::declarations(name, button_item, &rules)?;
+            controls::declarations(name, button_item, parent, &rules)?;
         }
         crate::model_names::element_defaults(name, writing, &mut rules)?;
         let br_clear_attr = if name == "br" {
@@ -829,7 +828,7 @@ fn compute(
             min_size_keywords,
             max_size_keywords,
             grid_areas,
-            grid_line_names: [None, None],
+            grid_lines: Default::default(),
             grid_placement_raw,
             track_lists,
             subgrid,
@@ -940,14 +939,16 @@ pub fn convert_with_overrides(
 
         let parent_display = parent_id.map(|id| styles[id].display);
         styles[index].apply_grid_tracks(&mut style.style, parent_display, &mut tree.calc)?;
-        if let Some(pid) = parent_id.filter(|&pid| grid(styles[pid].display)) {
+        if let Some(pid) =
+            grid_area_parent(doc, index, style.style.position, |p| &computed[p].style)
+        {
             style.style.grid_item.placement =
                 styles[index].grid_placement(&styles[pid], &computed[pid].style.grid)?;
         }
         if let Some(ref rep) = styles[index].replaced {
             leaves[index] = Some(rep.measurement(
                 &mut style.style,
-                parent.map(|p| &p.style),
+                doc.ancestors(index).map(|i| &computed[i].style),
                 styles[index].authored_aspect_ratio.as_deref(),
             )?);
         }
@@ -979,8 +980,9 @@ pub fn convert_with_overrides(
     }
     fieldset::prepare(doc, &styles, &mut computed)?;
     let generated = before_boxes.iter().any(Option::is_some);
-    let formatted = first_line::prepare(doc, &styles, &computed, generated)?;
-    let mut independent_text = controls::prepare(doc, &styles, &mut computed, generated)?;
+    let formatted = first_line::prepare(doc, &styles, &computed, generated, &tree.calc)?;
+    let mut independent_text =
+        controls::prepare(doc, &styles, &mut computed, &mut leaves, generated)?;
     flex_percentages::prepare(doc, &styles, &computed, &mut independent_text)?;
     independent_text.extend(containment::labels(doc, &styles, &computed, &before_boxes)?);
     if let Some(labels) = flow::scroll_labels(doc, &styles, &computed, generated) {
@@ -1254,12 +1256,11 @@ impl Build<'_, '_, '_> {
                 Child::Text(_) => (),
             }
         }
+        self.check_image_line(index, &children)?;
         if node.name == "fieldset" {
             self.fieldset(index, &mut children, key)?;
         }
-        if let Some(text) = self.break_text(index, &mut children, key)? {
-            children = vec![Child::Text(text)];
-        }
+        self.break_text(index, &mut children, key)?;
         let rendered_children = children
             .iter()
             .any(|child| matches!(child, Child::Element(_)));
@@ -1273,7 +1274,9 @@ impl Build<'_, '_, '_> {
                 .any(|child| matches!(child, Child::Text(t) if !css_whitespace(t)))
             && self.independent_replaced_sizes(index);
         let atomic_gaps = local_scroll || (!maintained_space && self.atomic_gaps(index, &children));
-        let zero_spaces = self.zero_grid_spaces(index, &children);
+        let measured_spaces = !verified_font
+            && !atomic_gaps
+            && (self.zero_grid_spaces(index, &children) || self.serif_spaces(index, &children));
         let body = node.name == "body" && !maintained_space;
         let local_geometry =
             body && self.styles[0].unstyled && style.unstyled && self.local_geometry_only(index);
@@ -1333,7 +1336,7 @@ impl Build<'_, '_, '_> {
                     if !verified_font && self.precedes_floats(index) {
                         continue;
                     }
-                    if !verified_font && !zero_spaces {
+                    if !verified_font && !measured_spaces {
                         if self.add_fixed_lines(index, key, text)? {
                             continue;
                         }

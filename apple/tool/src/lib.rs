@@ -2,6 +2,7 @@
 
 /// Format the diagnostic only on failure. Plain build errors stay strings in
 /// the leaf checks and become internal failures at the operation boundary.
+#[macro_export]
 macro_rules! reject_if {
     ($invalid:expr => $message:literal $(, $arg:expr)* $(,)?) => {
         if $invalid {

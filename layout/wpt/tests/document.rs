@@ -457,7 +457,9 @@ fn tag(element: ElementRef<'_>, markers: &mut BTreeSet<String>) -> Result<(), St
             (_, "dir") if matches!(value, "ltr" | "rtl") => (),
             (_, "lang") if matches!(value, "" | "en") => (),
             ("html", "xmlns") if value == "http://www.w3.org/1999/xhtml" => (),
-            ("img", "src" | "width" | "height" | "alt")
+            ("input", "size")
+            | ("textarea", "cols")
+            | ("img", "src" | "width" | "height" | "alt")
             | ("canvas" | "div", "width" | "height")
             | ("a", "href")
             | ("body", "onload")
@@ -578,12 +580,21 @@ fn load_stylesheet(
     Ok(ahem)
 }
 
-fn redundant_body_start(html: &Html, source: &str) -> bool {
-    let Some((before, after)) = source.rsplit_once("<body>") else {
-        return false;
-    };
-    let single = Html::parse_document(&format!("{before}{after}"));
-    single.errors.is_empty() && single.quirks_mode == html.quirks_mode && single.tree == html.tree
+fn redundant_tag(html: &Html, source: &str) -> bool {
+    // HTML §13.2.6.4.7 can ignore a duplicate body start or a stray div end.
+    // Keep even the whitespace after the tag when checking the original DOM.
+    ["<body>", "</div>"].into_iter().any(|tag| {
+        let Some((before, after)) = source.rsplit_once(tag) else {
+            return false;
+        };
+        if tag == "</div>" && !after.chars().all(css::space) {
+            return false;
+        }
+        let parsed = Html::parse_document(&format!("{before}{after}"));
+        parsed.errors.is_empty()
+            && parsed.quirks_mode == html.quirks_mode
+            && parsed.tree == html.tree
+    })
 }
 
 fn implied_row_starts(html: &Html, source: &str) -> bool {
@@ -845,7 +856,7 @@ impl<'a> Document<'a> {
         match html.errors.len() {
             0 => (),
             1 if quirks => (),
-            1 if redundant_body_start(html, source) => (),
+            1 if redundant_tag(html, source) => (),
             n if n == HARNESS.len() && harness_after_head(html, source) => (),
             _ if implied_row_starts(html, source) => (),
             _ => return Err("HTML parse error".into()),
@@ -899,7 +910,7 @@ impl<'a> Document<'a> {
                     && body_str.starts_with("test(")
                     && !style_change_loaded
                 {
-                    let parsed = mutations::resize_test(body_str, &result).ok_or("script")?;
+                    let parsed = mutations::synchronous_test(body_str, &result).ok_or("script")?;
                     // The enclosing test registers before the checker registers its targets.
                     result.harness_tests = 1;
                     parsed
@@ -920,6 +931,15 @@ impl<'a> Document<'a> {
                 }
                 (when, parsed)
             };
+            if setup
+                && matches!(
+                    parsed.actions.first(),
+                    Some(ScriptAction::TemporaryGridItem { .. })
+                )
+            {
+                // The temporary item's helper and entry point enclose their own setup.
+                return Err("script order".into());
+            }
             if markers.iter().any(|name| !parsed.guards.contains(name)) {
                 return Err("script".into());
             }

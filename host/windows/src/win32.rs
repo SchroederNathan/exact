@@ -18,6 +18,8 @@ use windows_sys::{
     },
 };
 
+#[cfg(feature = "before-unload")]
+mod closing;
 mod keys;
 #[cfg(feature = "shortcut-menu")]
 mod menu;
@@ -191,6 +193,8 @@ unsafe fn client_size(hwnd: HWND) -> Result<(u32, u32), String> {
 }
 
 struct Port {
+    #[cfg(feature = "before-unload")]
+    guard: Option<closing::Guard>,
     #[cfg(feature = "folder-drop")]
     folders: Option<incoming::Folders>,
     #[cfg(feature = "player")]
@@ -281,7 +285,11 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         matches!(&event.field, Some(crate::field::Event::Edit(edit))
             if !edit.composing && edit.inserted.len() <= 4)
     });
+    #[cfg(feature = "before-unload")]
+    let (guard, decisions) = closing::pair(app.program.guarded);
     let port = Box::new(Port {
+        #[cfg(feature = "before-unload")]
+        guard,
         #[cfg(feature = "folder-drop")]
         folders: C::OPEN_FOLDER.map(incoming::Folders::new),
         #[cfg(feature = "player")]
@@ -316,7 +324,17 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         .stack_size(8 << 20)
         .spawn(move || {
             let result = std::panic::catch_unwind(move || {
-                engine(handle, app, size, dpi, targets, rx, sender)
+                engine(
+                    handle,
+                    app,
+                    size,
+                    dpi,
+                    targets,
+                    rx,
+                    sender,
+                    #[cfg(feature = "before-unload")]
+                    decisions,
+                )
             });
             PostMessageW(handle as HWND, STOPPED, 0, 0);
             result.map_err(|_| "engine panicked".to_string())?
@@ -373,6 +391,10 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     let sender = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Port;
     if sender.is_null() {
         return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+    #[cfg(feature = "before-unload")]
+    if hwnd == (*sender).hwnd && closing::handle(&*sender, message) {
+        return 0;
     }
     #[cfg(feature = "folder-drop")]
     if message == WM_DROPFILES {
@@ -470,6 +492,8 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     match message {
         WM_CLOSE => post(Input::Close),
         WM_QUERYENDSESSION => return 1,
+        #[cfg(feature = "before-unload")]
+        WM_ENDSESSION if wparam != 0 && (*sender).guard.is_some() => PostQuitMessage(0),
         WM_ENDSESSION if wparam != 0 => post(Input::Close),
         STOPPED => PostQuitMessage(0),
         WM_NCDESTROY => {
@@ -593,6 +617,7 @@ fn engine<C: crate::Sources>(
     targets: Targets,
     rx: Receiver<Message>,
     sender: Option<std::sync::Weak<Sender<Message>>>,
+    #[cfg(feature = "before-unload")] decisions: Option<closing::Decisions>,
 ) -> Result<(), String> {
     #[cfg(feature = "player")]
     let audio = app.calls.media();
@@ -730,6 +755,8 @@ fn engine<C: crate::Sources>(
             press.set(input.press);
             #[cfg(feature = "shortcut-menu")]
             let request = shortcut::receive(&mut display, &mut input)?;
+            #[cfg(feature = "before-unload")]
+            let requested = matches!(input.input, Input::Close);
             let running = if cfg!(feature = "quads") {
                 let animation = app.animation.as_mut().map(|a| (a, start.elapsed()));
                 display.composed_text(input, animation, &show)?
@@ -741,6 +768,14 @@ fn engine<C: crate::Sources>(
             #[cfg(feature = "copy-text")]
             press.set(None);
             if !running {
+                #[cfg(feature = "before-unload")]
+                if let Some(decisions) = &decisions {
+                    if !closing::commit(handle, decisions, &display)? {
+                        display.host.take_close();
+                        input = targets.capture(Input::Tick);
+                        continue;
+                    }
+                }
                 break;
             }
             if let Some(slot) = &targets.caption {
@@ -761,6 +796,10 @@ fn engine<C: crate::Sources>(
             #[cfg(feature = "fields")]
             if C::SINGLE_INPUT && !minimized {
                 entry::publish(handle, &mut display)?;
+            }
+            #[cfg(feature = "before-unload")]
+            if requested {
+                closing::notify(handle)?;
             }
             #[cfg(feature = "shortcut-menu")]
             if let Some(at) = request {

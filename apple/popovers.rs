@@ -7,7 +7,10 @@ use exact_core_plan::native_tables::{
     uikit_admits_popover_close, uikit_refuses_popover_root,
 };
 use exact_core_plan::{closed_string_words, BindingKey, Mounts};
-use exact_plan::{ArmsId, BindingsRow, NodesId, NodesRow, Plan};
+use exact_plan::{
+    ArmsId, BindingsRow, ComponentDefsId, NodesId, NodesRow, Opcode, Plan, RegionKind, Stdlib,
+    StrId,
+};
 use exact_schema::{NodeType, PropId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,32 +69,301 @@ pub fn node_scope(plan: &Plan, node: NodesId) -> Option<TargetScope> {
 
 type TargetScope = (NodesId, Vec<ArmsId>);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum IdPiece {
+    Lit(String),
+    Any,
+}
+
+const MAX_ID_PATTERN_BYTES: usize = 4096;
+const MAX_ID_PATTERN_PIECES: usize = 64;
+
+fn concat_id_pieces(mut left: Vec<IdPiece>, right: Vec<IdPiece>) -> Vec<IdPiece> {
+    for piece in right {
+        match (left.last_mut(), piece) {
+            (_, IdPiece::Lit(s)) if s.is_empty() => {}
+            (Some(IdPiece::Lit(a)), IdPiece::Lit(b)) => a.push_str(&b),
+            (Some(IdPiece::Any), IdPiece::Any) => {}
+            (_, piece) => left.push(piece),
+        }
+    }
+    left
+}
+
+/// Extract the alternating literal/wildcard pattern of a straight-line template `id`
+/// binding, returning `None` (unconstrained wildcard) for branches, unsupported flow,
+/// or expressions exceeding the allocation budget
+fn id_pattern_with_budget(
+    plan: &Plan,
+    binding: &BindingsRow,
+    mut rem_bytes: usize,
+    mut rem_pieces: usize,
+) -> Option<Vec<IdPiece>> {
+    use exact_plan::bytecode::instructions_of;
+    use Opcode as Op;
+    let (mut stack, mut locals): (Vec<Vec<IdPiece>>, Vec<Vec<IdPiece>>) = (Vec::new(), Vec::new());
+    let mut code = instructions_of(plan.code_at(binding.expr));
+    let charge = |rem_bytes: &mut usize, rem_pieces: &mut usize, bytes: usize, pieces: usize| {
+        *rem_bytes = rem_bytes.checked_sub(bytes)?;
+        *rem_pieces = rem_pieces.checked_sub(pieces)?;
+        Some(())
+    };
+    while let Some(ins) = code.next() {
+        let ins = ins.ok()?;
+        match ins.op {
+            Op::Str => {
+                let text = plan.str(StrId(u32::try_from(ins.args[0]).ok()?));
+                if text.is_empty() {
+                    stack.push(Vec::new());
+                } else {
+                    charge(&mut rem_bytes, &mut rem_pieces, text.len(), 1)?;
+                    stack.push(vec![IdPiece::Lit(text.to_owned())]);
+                }
+            }
+            Op::Concat => {
+                let (right, left) = (stack.pop()?, stack.pop()?);
+                let merge_bytes = match (left.last(), right.first()) {
+                    (Some(IdPiece::Lit(a)), Some(IdPiece::Lit(b))) => {
+                        a.len().saturating_add(b.len())
+                    }
+                    _ => 0,
+                };
+                charge(&mut rem_bytes, &mut rem_pieces, merge_bytes, right.len())?;
+                stack.push(concat_id_pieces(left, right));
+            }
+            Op::BindLocal => locals.push(stack.pop()?),
+            Op::LoadLocal => {
+                let local = locals.get(usize::try_from(ins.args[0]).ok()?)?;
+                let bytes = local
+                    .iter()
+                    .map(|p| if let IdPiece::Lit(s) = p { s.len() } else { 0 })
+                    .sum();
+                charge(&mut rem_bytes, &mut rem_pieces, bytes, local.len())?;
+                stack.push(local.clone());
+            }
+            Op::DropLocal => _ = locals.pop()?,
+            Op::Pop => _ = stack.pop()?,
+            Op::Return if stack.len() == 1 && code.next().is_none() => return stack.pop(),
+            op => {
+                let arity = match op {
+                    Op::Number
+                    | Op::Bool
+                    | Op::Unit
+                    | Op::None
+                    | Op::LoadSlot
+                    | Op::LoadDerive
+                    | Op::LoadResource
+                    | Op::LoadParam
+                    | Op::LoadItem
+                    | Op::LoadIndex
+                    | Op::LoadBound => 0,
+                    Op::Field | Op::Neg | Op::Not | Op::Some => 1,
+                    Op::Add
+                    | Op::Sub
+                    | Op::Mul
+                    | Op::Div
+                    | Op::Rem
+                    | Op::Eq
+                    | Op::Ne
+                    | Op::Lt
+                    | Op::Le
+                    | Op::Gt
+                    | Op::Ge => 2,
+                    Op::Call => u8::try_from(ins.args[0])
+                        .ok()
+                        .and_then(Stdlib::from_wire)?
+                        .arity(),
+                    _ => return None,
+                };
+                stack.truncate(stack.len().checked_sub(arity)?);
+                charge(&mut rem_bytes, &mut rem_pieces, 0, 1)?;
+                stack.push(vec![IdPiece::Any]);
+            }
+        }
+    }
+    None
+}
+
+fn open_id_pattern(plan: &Plan, binding: &BindingsRow) -> Vec<IdPiece> {
+    id_pattern_with_budget(plan, binding, MAX_ID_PATTERN_BYTES, MAX_ID_PATTERN_PIECES)
+        .unwrap_or_else(|| vec![IdPiece::Any])
+}
+
+/// Sound match check for strictly alternating non-empty `Lit` and `Any` segments
+fn pattern_may_match(pieces: &[IdPiece], mut word: &str) -> bool {
+    let mut slice = pieces;
+    if let Some((IdPiece::Lit(first), rest)) = slice.split_first() {
+        let Some(tail) = word.strip_prefix(first.as_str()) else {
+            return false;
+        };
+        (word, slice) = (tail, rest);
+    }
+    if let Some((IdPiece::Lit(last), rest)) = slice.split_last() {
+        let Some(head) = word.strip_suffix(last.as_str()) else {
+            return false;
+        };
+        (word, slice) = (head, rest);
+    }
+    if slice.is_empty() {
+        return word.is_empty();
+    }
+    slice.iter().all(|piece| match piece {
+        IdPiece::Any => true,
+        IdPiece::Lit(lit) => word.find(lit.as_str()).is_some_and(|pos| {
+            word = &word[pos + lit.len()..];
+            true
+        }),
+    })
+}
+
+fn exactly_one<T>(mut iter: impl Iterator<Item = T>) -> Option<T> {
+    iter.next().filter(|_| iter.next().is_none())
+}
+
+enum ArmOwner<'a> {
+    Slot(&'a exact_plan::ComponentUseFramesRow),
+    Def(ComponentDefsId),
+}
+
+fn unique_arm_owner(plan: &Plan, arm: ArmsId) -> Option<ArmOwner<'_>> {
+    let mut frames = plan
+        .component_use_frames
+        .iter()
+        .filter(|f| f.slot_arm == Some(arm));
+    let mut defs = plan
+        .component_defs
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.arm == arm);
+    match (frames.next(), frames.next(), defs.next(), defs.next()) {
+        (Some(f), None, None, _) => Some(ArmOwner::Slot(f)),
+        (None, _, Some((i, _)), None) => Some(ArmOwner::Def(ComponentDefsId(i as u32))),
+        _ => None,
+    }
+}
+
+fn single_outlet(plan: &Plan, comp_regions: &[bool], def: ComponentDefsId) -> bool {
+    let def_arm = plan.component_def(def).arm;
+    if !matches!(unique_arm_owner(plan, def_arm), Some(ArmOwner::Def(d)) if d == def) {
+        return false;
+    }
+    let Some(s) = exactly_one(plan.component_slots.iter().filter(|s| s.def == def)) else {
+        return false;
+    };
+    let (mut parent, mut arm) = (s.parent, s.arm);
+    for _ in 0..=plan.nodes.len() + plan.arms.len() {
+        if let Some(n) = parent.take() {
+            let row = plan.node(n);
+            (parent, arm) = (row.parent, row.arm);
+        } else if let Some(a) = arm.take() {
+            if a == def_arm {
+                return true;
+            }
+            let r_id = plan.arm(a).region;
+            let r = plan.region(r_id);
+            if r.kind == RegionKind::Each || comp_regions[r_id.0 as usize] {
+                return false;
+            }
+            (parent, arm) = (r.parent, r.arm);
+        } else {
+            return false;
+        }
+    }
+    false
+}
+
+/// Resolve the outer mount scope of a node, returning `None` if it crosses an `Each` loop,
+/// a multi-use or shared component body, a multi-outlet slot, or a forwarded component slot
+fn single_mount_scope(plan: &Plan, comp_regions: &[bool], node: NodesId) -> Option<TargetScope> {
+    let (mut visited, mut out_arms, mut top) = (BTreeSet::new(), Vec::new(), node);
+    let (mut parent, mut arm) = (Some(node), None);
+    for _ in 0..=plan.nodes.len() + plan.arms.len() + plan.component_uses.len() + 1 {
+        if let Some(n) = parent.take() {
+            top = n;
+            let row = plan.node(n);
+            (parent, arm) = (row.parent, row.arm);
+            continue;
+        }
+        let Some(a) = arm.take() else {
+            return Some((top, out_arms));
+        };
+        let r_id = plan.arm(a).region;
+        let r = plan.region(r_id);
+        if !visited.insert(a) || r.kind == RegionKind::Each {
+            return None;
+        }
+        if !comp_regions[r_id.0 as usize] {
+            out_arms.push(a);
+            (parent, arm) = (r.parent, r.arm);
+            continue;
+        }
+        let u = match unique_arm_owner(plan, a)? {
+            ArmOwner::Slot(f) => {
+                let u = plan.component_use(f.use_id);
+                single_outlet(plan, comp_regions, u.def).then_some(u)?
+            }
+            ArmOwner::Def(def) => exactly_one(plan.component_uses.iter().filter(|u| u.def == def))?,
+        };
+        (parent, arm) = (u.parent, u.arm);
+    }
+    None
+}
+
+fn scopes_mutually_exclusive(plan: &Plan, a: &TargetScope, b: &TargetScope) -> bool {
+    a.0 == b.0
+        && a.1.iter().any(|&arm_a| {
+            let region = plan.arm(arm_a).region;
+            matches!(
+                plan.region(region).kind,
+                RegionKind::When | RegionKind::Match
+            ) && b
+                .1
+                .iter()
+                .any(|&arm_b| arm_b != arm_a && plan.arm(arm_b).region == region)
+        })
+}
+
 fn collect_alertdialog_popover_targets(plan: &Plan) -> Vec<(String, TargetScope)> {
-    let mut candidates = Vec::new();
-    let mut shadowed = BTreeSet::new();
+    let comp_regions = plan.component_regions();
+    let (mut candidates, mut shadowed, mut open_ids) = (Vec::new(), BTreeSet::new(), Vec::new());
     for (idx, node) in plan.nodes.iter().enumerate() {
+        let node_id = NodesId(idx as u32);
         let prop = |key| last_prop(plan, &node, key);
         let Some(id) = prop(PropId::Id) else { continue };
-        let popover = prop(PropId::Popover).is_some_and(|b| all_closed_words(plan, &b, |_| true));
-        let alert = prop(PropId::AccessibilityRole)
-            .is_some_and(|b| all_closed_words(plan, &b, is_alertdialog_role));
-        if popover && alert {
-            if let Some(target) =
-                single_constant_word(plan, &id).zip(node_scope(plan, NodesId(idx as u32)))
+        let alert_popover = prop(PropId::Popover)
+            .is_some_and(|b| all_closed_words(plan, &b, |_| true))
+            && prop(PropId::AccessibilityRole)
+                .is_some_and(|b| all_closed_words(plan, &b, is_alertdialog_role));
+        if alert_popover {
+            if let Some((name, raw)) =
+                single_constant_word(plan, &id).zip(node_scope(plan, node_id))
             {
-                candidates.push(target);
+                match single_mount_scope(plan, &comp_regions, node_id) {
+                    Some(mount) => candidates.push((node_id, name, raw, mount)),
+                    None => _ = shadowed.insert(name),
+                }
                 continue;
             }
         }
-        if !closed_string_words(plan, &id, |name| {
-            shadowed.insert(name.to_owned());
-        }) {
-            // An open id can shadow any alert target.
-            return Vec::new();
+        if !closed_string_words(plan, &id, |name| _ = shadowed.insert(name.to_owned())) {
+            open_ids.push(open_id_pattern(plan, &id));
         }
     }
-    candidates.retain(|(id, _)| !shadowed.contains(id));
     candidates
+        .iter()
+        .filter(|(id, name, _, mount)| {
+            !shadowed.contains(name)
+                && !open_ids.iter().any(|p| pattern_may_match(p, name))
+                && !candidates
+                    .iter()
+                    .any(|(other, other_name, _, other_mount)| {
+                        other != id
+                            && other_name == name
+                            && !scopes_mutually_exclusive(plan, mount, other_mount)
+                    })
+        })
+        .map(|(_, name, raw, _)| (name.clone(), raw.clone()))
+        .collect()
 }
 
 // A declaration can mount more than once. The earliest possible attachment
@@ -659,6 +931,7 @@ fn panel_nodes(plan: &Plan) -> Option<BTreeSet<NodesId>> {
     use PropId::*;
     let commands = panel_commands(plan)?;
     let mut names = BTreeMap::new();
+    let mut open_ids = Vec::new();
     let mut panels = BTreeMap::new();
     let mut buttons = Vec::new();
     for (index, node) in plan.nodes.iter().enumerate() {
@@ -671,9 +944,9 @@ fn panel_nodes(plan: &Plan) -> Option<BTreeSet<NodesId>> {
                     .or_insert_with(BTreeSet::new)
                     .insert(id);
             }) {
-                return commands.is_empty().then(BTreeSet::new);
-            }
-            if prop(Popover).is_some_and(|mode| all_closed_words(plan, &mode, uikit_panel_mode))
+                open_ids.push(open_id_pattern(plan, &binding));
+            } else if prop(Popover)
+                .is_some_and(|mode| all_closed_words(plan, &mode, uikit_panel_mode))
                 && prop(AccessibilityRole)
                     .is_none_or(|role| all_closed_words(plan, &role, uikit_panel_role))
                 && prop(Popovertarget).is_none()
@@ -703,7 +976,12 @@ fn panel_nodes(plan: &Plan) -> Option<BTreeSet<NodesId>> {
         }
     }
     let mut accepted = BTreeSet::new();
-    let unique_panel = |name: &str| panels.get(name).filter(|_| names[name].len() == 1);
+    let open_shadows = |name: &str| open_ids.iter().any(|pat| pattern_may_match(pat, name));
+    let unique_panel = |name: &str| {
+        panels
+            .get(name)
+            .filter(|_| names[name].len() == 1 && !open_shadows(name))
+    };
     for command in commands {
         let &(panel, owner) = unique_panel(command.target)?;
         if let Some(source) = command.source {
@@ -712,6 +990,7 @@ fn panel_nodes(plan: &Plan) -> Option<BTreeSet<NodesId>> {
             let binding = last_prop(plan, &plan.node(id), Id)?;
             let (root, arms) = node_scope(plan, id)?;
             if sites.len() != 1
+                || open_shadows(source)
                 || panel == id
                 || root != owner
                 || !arms.is_empty()
@@ -815,3 +1094,7 @@ pub fn inspect(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> Admiss
         invalid_command,
     }
 }
+
+#[cfg(test)]
+#[path = "popovers_tests.rs"]
+mod tests;

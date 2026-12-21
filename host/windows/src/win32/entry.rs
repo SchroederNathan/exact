@@ -157,6 +157,10 @@ impl FieldHost for Port {
     }
 
     fn edit(&self, edit: Edit) -> Result<()> {
+        #[cfg(feature = "before-unload")]
+        if let Some(guard) = &self.guard {
+            guard.revision.set(edit.revision);
+        }
         self.post_field(self.targets.edit(edit))
     }
 

@@ -10,12 +10,9 @@ mod publish;
 use publish::{copy_dir_recursive, directory_bytes};
 
 pub use crate::links::emit_links;
-use crate::package::{self, MacosPackage, ReleaseOptions};
+use crate::package::{self, run_tool, MacosPackage, ReleaseOptions};
 pub use crate::select::{macos_target_triple, select_for_plan, swift_target_triple, SelectedPlan};
-use crate::{
-    admit::format_refusal_guidance, plist::render_plan_plist, select, MacosAppConfig,
-    MacosBuildOptions, MacosProduct,
-};
+use crate::{plist::render_plan_plist, select, MacosAppConfig, MacosBuildOptions, MacosProduct};
 use exact_apple_tool::{
     build::{
         account_origin::{Account, ACCOUNT_SIGNING_REMEDY},
@@ -26,7 +23,7 @@ use exact_apple_tool::{
         prebuilt::compile_clock_object,
         scene_headers,
     },
-    root, run_swift, sdk_tool, selection, strings,
+    reject_if, root, run_swift, sdk_tool, selection, strings,
 };
 use exact_plan::Plan;
 use sha2::{Digest, Sha256};
@@ -93,15 +90,10 @@ fn compile_mapped_app(
             let plan = coll.plan.into_plan();
             match account {
                 Ok(account) => Ok((plan, coll.map, Some(coll.envelope), account)),
-                Err(message) => Err(BuildError::Presentation(Box::new(PresentationFailure {
-                    plan,
-                    map: coll.map,
-                    refusals: vec![crate::MacosAdmissionRefusal {
-                        key: Some("host.macos.collection".into()),
-                        message,
-                        ..Default::default()
-                    }],
-                }))),
+                Err(message) => {
+                    let refusal = crate::admit::keyed("host.macos.collection", message);
+                    Err(presentation(plan, coll.map, vec![refusal]))
+                }
             }
         }
     }
@@ -113,17 +105,19 @@ pub fn compile_app_plan(app_dir: &Path) -> Result<(Plan, Vec<u8>), String> {
     Ok((plan, bytes))
 }
 
+fn resolve(path: &Path) -> Result<PathBuf, String> {
+    path.canonicalize()
+        .map_err(|e| format!("resolve {}: {e}", path.display()))
+}
+
 // Clang records module paths in its cache. An alias of the same directory
 // can otherwise import a module twice when rebuilding the bridging header.
 fn compiler_work_dir(output: &Path) -> Result<PathBuf, String> {
     let work = output.join("work");
     fs::create_dir_all(&work).map_err(|e| format!("create {}: {e}", work.display()))?;
-    let path = work
-        .canonicalize()
-        .map_err(|e| format!("resolve {}: {e}", work.display()))?;
-    if path.to_str().is_none() {
-        return Err("choose a build directory with a UTF-8 path".into());
-    }
+    let path = resolve(&work)?;
+    reject_if!(path.to_str().is_none() =>
+        "choose a build directory with a UTF-8 path");
     Ok(path)
 }
 
@@ -346,6 +340,18 @@ pub struct PresentationFailure {
     pub refusals: Vec<crate::MacosAdmissionRefusal>,
 }
 
+fn presentation(
+    plan: Plan,
+    map: contract::SourceMap,
+    refusals: Vec<crate::MacosAdmissionRefusal>,
+) -> BuildError {
+    BuildError::Presentation(Box::new(PresentationFailure {
+        plan,
+        map,
+        refusals,
+    }))
+}
+
 impl std::fmt::Debug for PresentationFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PresentationFailure")
@@ -479,23 +485,12 @@ fn compile_presented_app(
 ) -> Result<PresentedApp, BuildError> {
     let (plan, map, envelope, account) = compile_mapped_app(app_dir, inputs)?;
     if let Some((full, sites)) = map.unpruned() {
-        if let Err(refusals) =
-            crate::admit::check_macos_plan(full, app_dir, Some(sites), false, true)
-        {
-            return Err(BuildError::Presentation(Box::new(PresentationFailure {
-                plan: full.clone(),
-                map: sites.clone(),
-                refusals,
-            })));
-        }
+        crate::admit::check_macos_plan(full, app_dir, Some(sites), false, true)
+            .map_err(|errors| presentation(full.clone(), sites.clone(), errors))?;
     }
     let (refusals, _) = crate::admit::plan_refusals(&plan, app_dir, envelope.is_some());
     if !refusals.is_empty() {
-        return Err(BuildError::Presentation(Box::new(PresentationFailure {
-            plan,
-            map,
-            refusals,
-        })));
+        return Err(presentation(plan, map, refusals));
     }
     let (plan_bytes, plan_digest) = crate::bundle_plan::encode(&plan, envelope.as_deref());
     Ok(PresentedApp {
@@ -522,31 +517,16 @@ pub fn build_artifacts(
     options: &MacosBuildOptions,
     release: &ReleaseOptions<'_>,
 ) -> Result<(MacosProduct, Option<MacosPackage>), BuildError> {
-    if !options.release && (release.dmg || release.notary_profile.is_some()) {
-        return Err(BuildError::Tool(
-            "packaging requires a macOS release".into(),
-        ));
+    reject_if!(!options.release && (release.dmg || release.notary_profile.is_some()) =>
+        "packaging requires a macOS release");
+    if let Some(profile) = release.notary_profile {
+        let id = package::identity(options.signing_identity.as_deref());
+        reject_if!(profile.trim().is_empty() || options.unsigned || matches!(id, None | Some("-")) =>
+            "notarization requires a keychain profile and a Developer ID identity");
     }
-    if release.notary_profile.is_some_and(|p| {
-        p.trim().is_empty()
-            || options.unsigned
-            || !options
-                .signing_identity
-                .as_deref()
-                .is_some_and(|s| !matches!(s.trim(), "" | "-"))
-    }) {
-        return Err(BuildError::Tool(
-            "notarization requires a keychain profile and a Developer ID identity".into(),
-        ));
-    }
-    if !cfg!(target_os = "macos") {
-        return Err(BuildError::Tool(
-            "building a native macOS .app requires macOS with the Xcode macOS SDK".into(),
-        ));
-    }
-    let app_dir = app_dir
-        .canonicalize()
-        .map_err(|e| format!("resolve {}: {e}", app_dir.display()))?;
+    reject_if!(!cfg!(target_os = "macos") =>
+        "building a native macOS .app requires macOS with the Xcode macOS SDK");
+    let app_dir = resolve(app_dir)?;
     let mut config = MacosAppConfig::load(&app_dir).map_err(BuildError::Admission)?;
     if let Some(id) = &options.bundle_id_override {
         config.bundle_id = id.clone();
@@ -639,12 +619,10 @@ fn build_compiled(
         packages,
     )
     .map_err(|e| format!("configure Mac updates: {e:?}"))?;
-    if delivery_json.is_some() && selected.origin {
-        return Err("macOS signed updates require an ordinary plan. Remove delivery.json from this Origin build.".into());
-    }
-    if use_pack && (selected.origin || delivery_json.is_some() || app_has_worlds(app_dir)?) {
-        return Err("macOS host packs need a single Core archive. Omit host-pack flags for Origin, delivery or Metal world builds.".into());
-    }
+    reject_if!(delivery_json.is_some() && selected.origin =>
+        "macOS signed updates require an ordinary plan. Remove delivery.json from this Origin build.");
+    reject_if!(use_pack && (selected.origin || delivery_json.is_some() || app_has_worlds(app_dir)?) =>
+        "macOS host packs need a single Core archive. Omit host-pack flags for Origin, delivery or Metal world builds.");
     let pack_dir = stage_root.join(prebuilt::DIRECTORY);
     let world_build = if !selected.origin {
         build_target_world_archive_with_options(
@@ -690,6 +668,9 @@ fn build_compiled(
         Built(PathBuf),
         Shared { core: PathBuf, links: String },
     }
+    let build_archive = |work: &Path, selected: &SelectedPlan, links: &str| {
+        prebuilt::archive(work, stage_root, selected, links, release)
+    };
     let mut layers = None;
     let archive = if let Some(envelope) = origin {
         let (archive, header, swift) = build_target_origin_archive_with_options(
@@ -706,15 +687,7 @@ fn build_compiled(
     } else {
         let mut links_source = selected
             .core_links(plan, reuse_host || share)
-            .map_err(|e| {
-                let raw = e.to_string();
-                match format_refusal_guidance(&raw).1 {
-                    Some(hint) => {
-                        format!("exact-core-link did not admit plan whole: {raw}; fix: {hint}")
-                    }
-                    None => format!("exact-core-link did not admit plan whole: {raw}"),
-                }
-            })?;
+            .map_err(|raw| crate::admit::link_refusal(raw).message)?;
         if delivery_json.is_some() {
             exact_core_link::enable_plan_updates(&mut links_source);
         }
@@ -732,13 +705,7 @@ fn build_compiled(
                 links: links_source,
             }
         } else {
-            Archive::Built(prebuilt::archive(
-                &work_dir,
-                stage_root,
-                &selected,
-                &links_source,
-                release,
-            )?)
+            Archive::Built(build_archive(&work_dir, &selected, &links_source)?)
         }
     };
 
@@ -822,8 +789,7 @@ fn build_compiled(
     let (archive, package_links) = match archive {
         Archive::Built(path) => (path, attach()?),
         Archive::Shared { core, links } => std::thread::scope(|scope| {
-            let rust =
-                scope.spawn(|| prebuilt::archive(&core, stage_root, &selected, &links, release));
+            let rust = scope.spawn(|| build_archive(&core, &selected, &links));
             let swift = attach();
             let archive = rust.join().map_err(|_| "macOS archive build panicked")??;
             Ok::<_, String>((archive, swift?))
@@ -905,17 +871,11 @@ fn build_compiled(
                 .arg(&dsym_dir),
             "dsymutil failed",
         )?;
-        if !dsym_dir.is_dir() {
-            return Err("dsymutil produced no symbol bundle".into());
-        }
+        reject_if!(!dsym_dir.is_dir() =>
+            "dsymutil produced no symbol bundle");
         let zip_path = stage_root.join(format!("{exec_name}-{digest_prefix}.dSYM.zip"));
-        package::checked(
-            Command::new("/usr/bin/ditto")
-                .args(["-c", "-k", "--keepParent"])
-                .arg(&dsym_dir)
-                .arg(&zip_path),
-            "ditto dSYM archive failed",
-        )?;
+        run_tool!("ditto", "-c", "-k", "--keepParent", &dsym_dir, &zip_path =>
+            "ditto dSYM archive failed")?;
         package::checked(
             Command::new("/usr/bin/strip")
                 .args(["-S", "-x"])
@@ -941,11 +901,7 @@ fn build_compiled(
         fs::write(resources_dir.join("app.ibc"), bytes).map_err(|e| e.to_string())?;
     }
     let signed = !options.unsigned;
-    let identity = options
-        .signing_identity
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty());
+    let identity = package::identity(options.signing_identity.as_deref());
     let hardened_runtime = signed && identity.is_some();
     if signed {
         let identity = identity.unwrap_or("-");
@@ -956,11 +912,8 @@ fn build_compiled(
             sign_cmd.args(["--options", "runtime", "--timestamp"]);
             if !packages.purposes.is_empty() {
                 let entitlements = local_work.join("ModuleEntitlements.plist");
-                fs::write(
-                    &entitlements,
-                    crate::plist::capture_entitlements(&packages.purposes),
-                )
-                .map_err(|e| e.to_string())?;
+                let plist = crate::plist::capture_entitlements(&packages.purposes);
+                fs::write(&entitlements, plist).map_err(|e| e.to_string())?;
                 sign_cmd.arg("--entitlements").arg(entitlements);
             }
         }
@@ -988,14 +941,7 @@ fn build_compiled(
     };
     let mut image = release
         .dmg
-        .then(|| {
-            package::stage_image(
-                &product,
-                stage_root,
-                options.signing_identity.as_deref(),
-                release.notary_profile,
-            )
-        })
+        .then(|| package::stage_image(&product, stage_root, identity, release.notary_profile))
         .transpose()?;
     let dest = out_dir.as_path();
     let mut artifacts = vec![(product.bundle.as_path(), dest)];
@@ -1110,14 +1056,9 @@ pub fn build_dev_generation_observing(
     generation: Option<u64>,
     inputs: Option<&mut Vec<PathBuf>>,
 ) -> Result<MacosProduct, String> {
-    if !cfg!(target_os = "macos") {
-        return Err(
-            "building a native macOS dev host requires macOS with the Xcode macOS SDK".into(),
-        );
-    }
-    let app_dir = app_dir
-        .canonicalize()
-        .map_err(|e| format!("resolve {}: {e}", app_dir.display()))?;
+    reject_if!(!cfg!(target_os = "macos") =>
+        "building a native macOS dev host requires macOS with the Xcode macOS SDK");
+    let app_dir = resolve(app_dir)?;
 
     let mut config = MacosAppConfig::load(&app_dir)?;
     let compiled = compile_presented_app(&app_dir, inputs).map_err(|e| e.to_string())?;
@@ -1169,12 +1110,8 @@ pub fn build_dev_generation_observing(
         fs::copy(&template_exec, binaries.join("ExactDevHost")).map_err(|e| e.to_string())?;
         fs::create_dir_all(contents.join("Resources")).map_err(|e| e.to_string())?;
         compiled.stage(&app_dir, &contents, &config, vectors)?;
-        package::checked(
-            Command::new("/usr/bin/codesign")
-                .args(["--force", "--sign", "-"])
-                .arg(&candidate_bundle),
-            "codesign failed on dev host",
-        )?;
+        run_tool!("codesign", "--force", "--sign", "-", &candidate_bundle =>
+            "codesign failed on dev host")?;
         Ok::<_, String>((stage, candidate_bundle))
     };
     // The candidate is private until both validation and signing pass.

@@ -45,6 +45,22 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   In Files show the path within the
   chosen folder. In Sheet flag unsaved changes while at least one
   edit remains applied.
+- **Close requests.** With `before-unload`, admit one permanent root
+  view listening for `beforeunload`. The [window thread](../host/windows/src/win32/closing.rs)
+  flushes pending edits and queues one ordinary close request at a
+  time. Leave the window open during composition or a pending save.
+  The shared display settles the handler and honors `preventDefault()`
+  for that request. Keep clipboard and save operations available after
+  a veto. An explicit `close()` from a button or key skips the handler.
+  Leave `close(id)` outside this window operation.
+  Before exiting, require the native draft revision to match the one
+  the app saw. Only the worker waits for this decision. A committed
+  session end bypasses the handler and invalidates pending picker results.
+  This preview offers no recovery guarantee on shutdown.
+  [Sheet](../host/windows/tests/sheet/app.rs) asks before discarding
+  applied changes or a nonempty draft that differs from its loaded
+  value. Focus **Keep editing**. Withdraw confirmation on an edit.
+  Saving a copy leaves the original and the warning unchanged.
 - **Application functions.** A packaged display can bind a trusted
   Contract to a window's [source provider](../host/windows/src/lib.rs).
   Reject a reference outside its declared names before opening the
@@ -249,6 +265,13 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   pictures in filtered page order, starting with the group containing
   the selected picture. Changing groups issues a fresh request.
   Selecting a tile, scrolling and resizing read no files.
+  Left and Right step through pictures on the filtered page across
+  group boundaries. With a preview open, request the adjacent preview
+  too. Stop at either end without another read. A failed preview
+  keeps its place so the next step can open a readable picture.
+  In Photos give the preview at least 184 logical pixels and two
+  thirds of the shared height when there is room. Resize from the
+  mounted picture without another read.
   The directory worker accepts one to four distinct keys. For each,
   use the same grant, size limit and decoder as the full preview.
   Scale to a maximum edge of 192 pixels. A failed read or decode
@@ -336,7 +359,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   pairs. Show one at a time. Browsing preserves the draft and any
   warning about the latest request. Leave history on review. Never
   take outgoing context from history. Forget it on return to the
-  model list or close.
+  model list or close. Confirm before clearing a conversation or
+  closing a window with a draft. Keep the draft on a model switch.
+  Keep the two decisions distinct even on a repeated close request.
+  An edit withdraws either choice. Neither action sends a message.
   Keep the waiting message in view above a long question. Open
   each answer at its start below a single line of the question.
   Let the reader return to the full question. Give the reading
@@ -474,6 +500,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     [Check the full queue](../host/windows/tests/player/app.rs) through
     wraparound, repeated play and pause, and automatic advance. Keep
     the current row visible by its source ID.
+    Let Player choose the next track at completion. Stop at the end
+    by default. Repeat all wraps to the first entry in the current
+    order. To replay the same entry, change the key of the media
+    element so the worker retires the finished load. Keep the key
+    stable during playback, including a change of repeat mode.
+    An error always stops playback.
   - `Sources::SYSTEM_PLAYBACK` also requires audio and media keys.
     After playback starts, attach [system controls](https://learn.microsoft.com/en-us/windows/win32/api/systemmediatransportcontrolsinterop/nf-systemmediatransportcontrolsinterop-isystemmediatransportcontrolsinterop-getforwindow)
     to the window. Other apps on the account can observe playback
@@ -545,6 +577,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     formulas, undo and export in whole-table coordinates. [Check a
     range crossing the visible columns](../host/windows/tests/sheet/app.rs)
     through copy, paste, recalculation, export and reopening.
+  - In the grid, Ctrl+Arrow follows the current row or column.
+    When both the active and adjacent cells have a source, stop
+    at the last contiguous source. Otherwise find the next source
+    or stop at the table edge. Use the settled grid without another
+    calculation. Shift keeps the original anchor. [Check gaps,
+    formula errors and distant rows](../host/windows/tests/sheet/app.rs).
   - Select a whole column by its letter or Ctrl+Space and a whole row
     by its number or Shift+Space in the grid. Keep the other coordinate
     of the active cell, scroll position and draft. Derive the full
@@ -670,6 +708,21 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   so losing a release cannot leave a button armed. Verify under
   separate 200 ms engine and presenter stalls, including a scroll, DPI change,
   capture loss, resize and focus transfer.
+- **Consecutive arrows.** A package may bind plain arrows to one
+  collection through a single permanent root key handler. Check that
+  listener when opening the plan. Before presenting, sample at most
+  two adjacent identical presses from the same window and displayed
+  revision. Never wait for the second. Require an idle display with
+  no pending request or pointer press. After the first keydown, check
+  the queue once before delivering replies it released. A reply's
+  wake ahead of the next key ends the pair. Dispatch the second as its own
+  keydown only if the first prevented the default and the same enabled
+  control retains focus and generation. A field, shortcut, modal,
+  deadline, resource delivery, modifier or auto-repeat rules out the
+  pair. Preserve any different message with its original identity.
+  [Check](../host/windows/tests/files/folder.rs) photo order, focus
+  transfer, a competing listener, an immediate read failure, a reversal
+  and a stale Enter.
 - **Apartments and thread ownership:**
   - The Win32 UI thread initializes **COM STA (`OleInitialize`)**—required by OLE `RegisterDragDrop`, TSF, and `ICoreWebView2CompositionController`—and owns HWNDs, message dispatch, input, TSF, UIA, and modal loops.
   - The engine runs off the UI thread (`LLP 1172.023` E14), publishing atomic scene revisions (`LLP 1172.023` E13).

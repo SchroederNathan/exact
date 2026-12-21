@@ -163,6 +163,7 @@ struct ExactSceneTextColour {
 struct ExactSceneTextStyle {
   var alignment: UInt32 = 0
   var weight: UInt32 = 0
+  var own_weight: UInt32 = 0
 }
 
 struct ExactSceneHeading {
@@ -425,6 +426,7 @@ let macosHasRouter = false
 let macosHasDialogs = true
 func appOpenDialogsCount(_ host: SessionView) -> Int { 0 }
 let macosHasTestIdentifiers = false
+let macosHasHeading = true
 let macosHasMaterial = false
 let macosHasNavChrome = false
 let macosHasSceneAdmission = false

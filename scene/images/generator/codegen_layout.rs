@@ -188,6 +188,15 @@ pub(super) fn image_projection(rust: &mut String, table: &Value, layouts: &[Layo
         "#[doc(hidden)]
         #[macro_export]
         macro_rules! project_image_tables {{
+            (@item $value:expr, $images:ident) => {{{{
+                let item = $value;
+                let mut node = {node};
+                node.kind = match $crate::Kind::of(node.kind) {{
+                    {kinds}
+                    None => node.kind,
+                }};
+                $images::Item {{ node, children: item.children }}
+            }}}};
             (@rows $rows:expr) => {{ $rows }};
             (@rows $rows:expr, borrow) => {{ $rows.iter().map(|(&key, (row, text))| (key, (row, text.clone()))) }};
             (@items $items:expr) => {{ $items.into_iter() }};
@@ -199,12 +208,7 @@ pub(super) fn image_projection(rust: &mut String, table: &Value, layouts: &[Layo
                 let mut sides = $images::Sides::default();
                 {sides}
                 let items = $crate::project_image_tables!(@items core.items $(, $mode)?).map(|item| {{
-                    let mut node = {node};
-                    node.kind = match $crate::Kind::of(node.kind) {{
-                        {kinds}
-                        None => node.kind,
-                    }};
-                    $images::Item {{ node, children: item.children }}
+                    $crate::project_image_tables!(@item item, $images)
                 }}).collect();
                 let roots = $crate::project_image_tables!(@roots core.roots $(, $mode)?);
                 $images::Tables {{ roots, items, sides }}

@@ -847,7 +847,7 @@ mod scalar {
         arm: Option<ArmsId>,
         b: &BindingsRow,
     ) -> bool {
-        result::<COMPONENTS, 0>(p, arm, b, None, &mut BTreeSet::new(), 0) == Some(Kind::Bool)
+        result::<COMPONENTS, 0>(p, arm, b, None, &mut BTreeSet::new(), 0, false) == Some(Kind::Bool)
     }
 
     pub(crate) fn filter_choice<const COMPONENTS: bool>(
@@ -857,13 +857,18 @@ mod scalar {
     ) -> bool {
         let check = result::<COMPONENTS, { crate::GUARD_CALLS }>;
         (COMPONENTS || p.component_defs.is_empty())
-            && check(p, arm, b, None, &mut BTreeSet::new(), 0) == Some(Kind::String)
+            && check(p, arm, b, None, &mut BTreeSet::new(), 0, true) == Some(Kind::String)
     }
 
     #[cfg(not(exact_core_no_std))]
-    pub(crate) fn scalar_choice(p: &Plan, arm: Option<ArmsId>, b: &BindingsRow) -> bool {
+    pub(crate) fn scalar_choice<const SELECT: u32>(
+        p: &Plan,
+        arm: Option<ArmsId>,
+        b: &BindingsRow,
+        calls: bool,
+    ) -> bool {
         matches!(
-            result::<true, 0>(p, arm, b, None, &mut BTreeSet::new(), 0),
+            result::<true, SELECT>(p, arm, b, None, &mut BTreeSet::new(), 0, calls),
             Some(Kind::Number | Kind::String)
         )
     }
@@ -877,6 +882,7 @@ mod scalar {
         expected: Option<TypesId>,
         seen: &mut BTreeSet<(u32, usize)>,
         depth: usize,
+        calls: bool,
     ) -> Option<Kind> {
         if depth == super::MAX_CHOICE_DEPTH {
             return None;
@@ -895,7 +901,7 @@ mod scalar {
                 let owner = plan.derives[id as usize].owner;
                 let row = plan.type_(ty);
                 let check_body = result::<COMPONENTS, SELECT>;
-                let kind = check_body(plan, owner, &inner, Some(ty), seen, depth + 1)?;
+                let kind = check_body(plan, owner, &inner, Some(ty), seen, depth + 1, calls)?;
                 if kind != row.kind {
                     return None;
                 }
@@ -986,7 +992,11 @@ mod scalar {
                     stack.clear();
                     row.kind
                 }
-                Op::Call if SELECT & crate::GUARD_CALLS != 0 && stack.pop()? == Kind::String => {
+                Op::Call
+                    if SELECT & crate::GUARD_CALLS != 0
+                        && calls
+                        && stack.pop()? == Kind::String =>
+                {
                     match super::guard_call(b, step.op, arg)? {
                         Stdlib::Trim => Kind::String,
                         Stdlib::IsEmpty => Kind::Bool,

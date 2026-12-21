@@ -94,6 +94,8 @@ where
             #[cfg(feature = "desktop-audio")]
             seek: None,
             mailbox: Arc::default(),
+            #[cfg(feature = "paired-arrows")]
+            defer_replies: false,
             asked: HashMap::new(),
             calls_asked: 0,
             size,

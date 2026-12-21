@@ -545,6 +545,13 @@ impl Links {
             {
                 return Some(Lower::Metadata);
             }
+            #[cfg(feature = "before-unload")]
+            if host == AdmissionHost::Portable
+                && key == "handlers.event.beforeunload"
+                && self.native.is_some_and(|tables| tables.before_unload)
+            {
+                return Some(Lower::Metadata);
+            }
             #[cfg(feature = "range-text")]
             if host == AdmissionHost::Portable
                 && key == "command.setRangeText"

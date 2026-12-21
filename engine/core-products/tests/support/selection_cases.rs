@@ -63,6 +63,22 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
         r#"user-select="none""#,
         r#"user-select="text""#,
     ),
+    (
+        "rotation-query",
+        r#"component App:
+  state query = " "
+  derive blank = query.trim().isEmpty()
+  action toggle:
+    query = query.trim().isEmpty() ? "South" : " "
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle"
+      for name in ["North", "South"] key=name:
+        text name testId=name rotate=(blank == (name == "North") ? "90deg" : "none")
+"#,
+        "derive blank = query.trim().isEmpty()",
+        r#"derive blank = query == " ""#,
+    ),
 ];
 
 pub const CASES: &[(&str, &str, &str, &str)] = &[

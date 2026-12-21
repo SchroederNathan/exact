@@ -576,3 +576,7 @@ fn reject(
 #[cfg(test)]
 #[path = "../tests/support/hatch-plan.rs"]
 mod hatch_plan_tests;
+
+#[cfg(test)]
+#[path = "labelled_by_tests.rs"]
+mod labelled_by;
