@@ -218,20 +218,28 @@ fn without_guard_calls(plan: &exact_plan::Plan) -> Result<exact_core_engine::Cor
 #[test]
 fn uikit_blur_tracks_the_query_on_the_same_label() {
     use exact_core_plan::{native_tables::NativeTables, StyleColumn};
-    let source = r#"component App:
+    for (column, local, guard) in [
+        (StyleColumn::Ios, "", "query.trim().isEmpty()"),
+        (
+            StyleColumn::Ios,
+            "let clean = query.trim()",
+            "clean.isEmpty()",
+        ),
+        (StyleColumn::Web, "", "query.trim().isEmpty() && 1 + 2 == 3"),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
   state query = "Cedar"
   action change:
     query = query == "Cedar" ? " " : "Cedar"
   view:
     column:
-      text "Lake" testId="place" filter=(query.trim().isEmpty() ? "none" : "blur(2px)")
+      {local}
+      text "Lake" testId="place" filter=({guard} ? "none" : "blur(2px)")
       button "Change" press=change testId="change"
-"#;
-    for (column, guard) in [
-        (StyleColumn::Ios, "query.trim().isEmpty()"),
-        (StyleColumn::Web, "query.trim().isEmpty() && 1 + 2 == 3"),
-    ] {
-        let plan = contract::compile(&source.replace("query.trim().isEmpty()", guard)).unwrap();
+"#
+        ))
+        .unwrap();
         let mut inputs = host(VIEWPORT);
         inputs.column = column;
         let mut links = if column == StyleColumn::Ios {

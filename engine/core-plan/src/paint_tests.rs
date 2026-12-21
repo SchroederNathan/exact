@@ -143,26 +143,6 @@ fn open_opacity_does_not_let_a_product_read_an_open_filter() {
 #[test]
 fn foreground_blur_checks_inputs_where_the_condition_runs() {
     let choice = r#"(query.trim().isEmpty() ? "none" : "blur(4px)")"#;
-    let mut links = DYNAMIC.in_column(StyleColumn::Ios);
-    links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
-    let check = |p: &Plan, valid| {
-        let decoded = Plan::decode(&p.encode()).unwrap();
-        let gaps = links.admit(&decoded).unwrap().missing;
-        if valid {
-            assert!(gaps.is_empty(), "{gaps:?}");
-            boot_selected(
-                &decoded,
-                1,
-                Constraints::new(320 * 64, 640 * 64),
-                "/",
-                0.,
-                links,
-            )
-            .unwrap();
-        } else {
-            assert_eq!(gaps, [("style-binding.computed".into(), 1)].into());
-        }
-    };
     for (derive, value) in [
         (String::new(), choice),
         (format!("derive effect = {choice}"), "effect"),
@@ -179,10 +159,10 @@ fn foreground_blur_checks_inputs_where_the_condition_runs() {
         text "Peak"
 "#
         ));
-        check(&p, true);
+        check_filter_mount(&p, true);
         let mut scoped = p.clone();
         scoped.slots[1].owner = p.regions[0].arms.iter().next();
-        check(&scoped, false);
+        check_filter_mount(&scoped, false);
         let mut wrong = p.clone();
         let b = p
             .bindings
@@ -192,10 +172,72 @@ fn foreground_blur_checks_inputs_where_the_condition_runs() {
         let expr = code::value_expr(&p, &b).unwrap();
         assert_eq!(p.code(expr)[..2], [Opcode::LoadSlot as u8, 1]);
         wrong.code.to_mut()[expr.offset as usize + 1] = 0;
-        check(&wrong, false);
+        check_filter_mount(&wrong, false);
         let mut late = p;
         late.slots[1].late = true;
-        check(&late, derive.is_empty());
+        check_filter_mount(&late, derive.is_empty());
+    }
+}
+
+#[test]
+fn a_root_view_let_reads_the_late_query_when_the_filter_mounts() {
+    let mut p = plan(
+        r#"component App:
+  state query = " "
+  view:
+    column:
+      let clean = query.trim()
+      text "Lake" filter=(clean.isEmpty() ? "none" : "blur(4px)")
+"#,
+    );
+    assert!(p.derives[0].unsettled && p.derives[0].owner.is_none());
+    for late in [false, true] {
+        p.slots[0].late = late;
+        check_filter_mount(&p, true);
+    }
+}
+
+#[test]
+fn an_alias_can_read_a_late_query_only_after_initialization() {
+    for (derive, query, valid) in [
+        ("", "alias", true),
+        ("derive clean = alias.trim()", "clean", false),
+    ] {
+        let mut p = plan(&format!(
+            r#"component App:
+  state query = " "
+  derive alias = query
+  {derive}
+  view:
+    text "Lake" filter=({query}.trim().isEmpty() ? "none" : "blur(4px)")
+"#
+        ));
+        check_filter_mount(&p, true);
+        p.slots[0].late = true;
+        check_filter_mount(&p, valid);
+    }
+}
+
+fn check_filter_mount(p: &Plan, valid: bool) {
+    let mut links = DYNAMIC.in_column(StyleColumn::Ios);
+    links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
+    let decoded = Plan::decode(&p.encode()).unwrap();
+    let gaps = links.admit(&decoded).unwrap().missing;
+    if valid {
+        assert!(gaps.is_empty(), "{gaps:?}");
+        exact_core_link::emit_uikit(&decoded, false, false, true, false).unwrap();
+        boot_selected(
+            &decoded,
+            1,
+            Constraints::new(320 * 64, 640 * 64),
+            "/",
+            0.,
+            links,
+        )
+        .unwrap();
+    } else {
+        assert_eq!(gaps, [("style-binding.computed".into(), 1)].into());
+        assert!(exact_core_link::emit_uikit(&decoded, false, false, true, false).is_err());
     }
 }
 

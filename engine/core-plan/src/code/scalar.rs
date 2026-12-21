@@ -1,4 +1,4 @@
-use crate::display_scope::{guard_source, input_type, DisplayScope};
+use crate::display_scope::{guard_source, input_type, reads_at_use, DisplayScope};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
@@ -10,7 +10,7 @@ use exact_plan::{
 
 #[derive(Default)]
 struct Checked<'a> {
-    seen: BTreeSet<(bool, u32, usize)>,
+    seen: BTreeSet<(bool, u32, usize, bool)>,
     scope: Option<&'a DisplayScope<'a>>,
 }
 
@@ -55,7 +55,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
     plan: &Plan,
     arm: Option<ArmsId>,
     b: &BindingsRow,
-    expected: Option<TypesId>,
+    expected: Option<(TypesId, bool)>,
     checked: &mut Checked<'_>,
     depth: usize,
     calls: bool,
@@ -64,9 +64,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
         return None;
     }
     let rotation = crate::paint::rotates(b);
-    // Local initializers and unsettled derives run in the mounted frame.
-    // Root derives run before late root slots are ready.
-    let mounted = FILTER && (expected.is_none() || arm.is_some());
+    let mounted = FILTER && expected.is_none_or(|(_, mounted)| mounted);
+    let expected = expected.map(|(ty, _)| ty);
     let scope = checked.scope;
     let check_body = result::<COMPONENTS, SELECT, FILTER>;
     let mut checked_input = |reader, op, id| {
@@ -75,12 +74,13 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
         if slot && (!mounted || plan.slots[id as usize].owner.is_none()) {
             return Some(ty);
         }
-        if checked.seen.insert((slot, id, depth)) {
-            let (owner, expr) = if slot {
+        if checked.seen.insert((slot, id, depth, mounted)) {
+            let (owner, expr, at_mount) = if slot {
                 let local = &plan.slots[id as usize];
-                (local.owner, local.init)
+                (local.owner, local.init, true)
             } else if let Some(expr) = super::domain::alternative_body(plan, id) {
-                (plan.derives[id as usize].owner, expr)
+                let row = &plan.derives[id as usize];
+                (row.owner, expr, mounted && reads_at_use(plan, row))
             } else {
                 if !COMPONENTS || !mounted {
                     return None;
@@ -93,7 +93,15 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
             };
             let inner = BindingsRow { expr, ..*b };
             let row = plan.type_(ty);
-            let kind = check_body(plan, owner, &inner, Some(ty), checked, depth + 1, calls)?;
+            let kind = check_body(
+                plan,
+                owner,
+                &inner,
+                Some((ty, at_mount)),
+                checked,
+                depth + 1,
+                calls,
+            )?;
             if kind != row.kind {
                 return None;
             }

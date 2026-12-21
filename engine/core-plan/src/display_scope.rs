@@ -142,6 +142,12 @@ pub(super) fn guard_slot<const COMPONENTS: bool>(
     .then_some(slot.ty)
 }
 
+// Mount installs a direct alias without reading its slot. Like a view-local
+// derive, it reads the value only when the caller uses it.
+pub(super) fn reads_at_use(p: &Plan, row: &exact_plan::DerivesRow) -> bool {
+    row.unsettled || crate::direct(&p.code_at(row.body), Opcode::LoadSlot).is_some()
+}
+
 pub(super) fn input_type<const COMPONENTS: bool>(
     p: &Plan,
     arm: Option<ArmsId>,
@@ -156,7 +162,7 @@ pub(super) fn input_type<const COMPONENTS: bool>(
             let row = p.derives.get(id as usize)?;
             if row.unsettled {
                 // The scope check covers the caller or the row's subject.
-                if mounted && row.owner.is_some() {
+                if mounted {
                     return Some(row.ty);
                 }
                 // Inlining can leave a Boolean argument in the caller's row.
@@ -584,11 +590,7 @@ impl DisplayScope<'_> {
                 continue;
             }
             let mut input = self.reads::<COMPONENTS>(row.owner, row.body, &inputs);
-            // Mount installs a direct alias without reading its late slot.
-            if row.unsettled
-                || input == 0
-                || crate::direct(&p.code_at(row.body), Opcode::LoadSlot).is_some()
-            {
+            if input == 0 || reads_at_use(p, row) {
                 if COMPONENTS && row.owner.is_some_and(|id| inputs.calls(id).unframed) {
                     input |= CALLER_ONLY;
                 }
