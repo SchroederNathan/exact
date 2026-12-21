@@ -176,6 +176,31 @@ fn ios_does_not_suggest_literal_values_for_an_unsupported_style() {
 }
 
 #[test]
+fn ios_does_not_offer_a_literal_paint_for_a_canvas_refusal() {
+    let source = br#"component App:
+  state query = "none"
+  view:
+    column:
+      text "Lake" filter=(query.trim())
+      canvas surface=rectangle(2) width=100 height=100
+      view background-image=(query.trim())
+"#;
+    let (out, _) = run(
+        "exact check ios",
+        &[("app.contract", source), ("data/Cargo.toml", b"")],
+    );
+    assert_eq!(
+        finding_sites(&out, "host.ios.node.3.style.background_image"),
+        [("app.contract", 7)]
+    );
+    assert_eq!(
+        finding_sites(&out, "style-binding.computed"),
+        [("app.contract", 5)]
+    );
+    assert_eq!(out.findings.len(), 2, "{:?}", out.findings);
+}
+
+#[test]
 fn ios_keeps_independent_paint_repairs_at_their_own_sites() {
     let check = |styles: &str| {
         let source = format!(

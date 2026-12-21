@@ -102,10 +102,15 @@ fn collect_paint_refusals(
     reported: impl Fn(AdmissionSite) -> bool,
     refusals: &mut Vec<IosAdmissionRefusal>,
 ) -> bool {
-    let before = refusals.len();
-    for (node, id) in paint_sites(plan, gaps) {
+    let sites = paint_sites(plan, gaps);
+    // A literal choice cannot repair a declaration the host cannot present.
+    let host: BTreeSet<_> = refusals
+        .iter()
+        .flat_map(IosAdmissionRefusal::sites)
+        .collect();
+    for &(node, id) in &sites {
         let site = AdmissionSite::NodeBinding(node, id);
-        if reported(site) || reported(AdmissionSite::Binding(id)) {
+        if host.contains(&site) || reported(site) || reported(AdmissionSite::Binding(id)) {
             continue;
         }
         refusals.push(IosAdmissionRefusal {
@@ -117,7 +122,7 @@ fn collect_paint_refusals(
             binding: Some(id),
         });
     }
-    refusals.len() > before
+    !sites.is_empty()
 }
 
 /// A rejected filter can stop link generation before it reports other open paints.
@@ -416,10 +421,17 @@ pub fn check_ios_plan(
     for (site, name) in selection::style_refusals_for_product(plan, tier2, canvas) {
         let action = touch_action_refusal(plan, site, name);
         let touch_binding = action.as_ref().map(|&(id, _)| id);
+        let binding = touch_binding.or_else(|| {
+            plan.node(NodesId(site)).bindings.iter().find(|&id| {
+                plan.binding(id)
+                    .style_id()
+                    .is_some_and(|style| style.name() == name)
+            })
+        });
         refusals.push(IosAdmissionRefusal {
             range: None,
-            nodes: touch_binding.map(|_| NodesId(site)).into_iter().collect(),
-            binding: touch_binding,
+            nodes: binding.map(|_| NodesId(site)).into_iter().collect(),
+            binding,
             key: Some(format!("host.ios.node.{site}.style.{name}")),
             message: match action {
                 Some((_, message)) => message,
