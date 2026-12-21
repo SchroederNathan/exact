@@ -947,7 +947,7 @@ pub fn convert_with_overrides(
         if let Some(ref rep) = styles[index].replaced {
             leaves[index] = Some(rep.measurement(
                 &mut style.style,
-                parent.map(|p| &p.style),
+                doc.ancestors(index).map(|i| &computed[i].style),
                 styles[index].authored_aspect_ratio.as_deref(),
             )?);
         }

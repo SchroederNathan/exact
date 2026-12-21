@@ -137,6 +137,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   can take both sizes from CSS. Require pixel lengths or percentages in
   a horizontal block or flow root with pixel dimensions. Keep the image
   in flow with static positioning, no ratio and no intrinsic limits.
+  Refuse a percentage on an axis where the parent has intrinsic limits
+  or participates as a flex item in main-axis sizing. The solver can ask
+  for the image's size before the parent establishes a percentage basis.
   The measurement fails if the solver asks for either natural dimension.
 
   A `video` without a source, poster, controls, dimension attributes or

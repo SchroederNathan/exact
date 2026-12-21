@@ -268,6 +268,41 @@ fn definite_css_sizes_an_empty_image_against_the_content_box() {
 }
 
 #[test]
+fn an_intrinsic_query_has_no_percentage_basis_for_an_empty_image() {
+    let page = r#"<div style="width:210px;height:80px">
+        <img id="t" src="" style="width:40%;height:60px" data-expected-width="84">
+    </div>"#;
+    for changed in [
+        page.replace("width:210px", "width:210px;min-width:max-content"),
+        page.replace("width:210px", "width:210px;max-width:min-content"),
+        format!(r#"<div style="display:flex;min-width:max-content">{page}</div>"#),
+        format!(r#"<div style="display:inline-flex">{page}</div>"#),
+        format!(
+            r#"<div style="display:flex">{}</div>"#,
+            page.replace("width:210px", "width:210px;flex-basis:min-content")
+        ),
+    ] {
+        refuse(&changed, CHECK, "img src");
+        admit(&changed.replace("40%", "84px"), CHECK);
+    }
+    let column = format!(
+        r#"<div style="display:flex;flex-direction:column;height:40px">{}</div>"#,
+        page.replace("width:40%;height:60px", "width:84px;height:75%")
+    );
+    refuse(&column, CHECK, "img src");
+    admit(&column.replace("column", "row"), CHECK);
+    let vertical = column
+        .replace("display:flex", "display:flex;writing-mode:vertical-rl")
+        .replace("width:210px", "writing-mode:horizontal-tb;width:210px");
+    refuse(
+        &vertical.replace("width:84px", "width:40%"),
+        CHECK,
+        "img src",
+    );
+    admit(&vertical, CHECK);
+}
+
+#[test]
 fn video_fallback_dimensions_do_not_supply_a_ratio() {
     let page = r#"<div id="t" style="float:left;border:2px solid" data-expected-client-width="300">
         <video style="max-height:72px" data-expected-height="72"></video>

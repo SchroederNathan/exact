@@ -1,7 +1,7 @@
 use crate::input::{related, Files};
 use exact_layout::{
-    AspectRatio, BoxStyle, Display, FloatSide, LayoutUnit, LeafFailure, LeafMetrics, LeafSizing,
-    LengthValue, MeasureLeaf, Position, Writing,
+    AspectRatio, BoxStyle, Display, FlexDirection, FloatSide, LayoutUnit, LeafFailure, LeafMetrics,
+    LeafSizing, LengthValue, MeasureLeaf, Position, Writing,
 };
 use std::rc::Rc;
 
@@ -27,7 +27,30 @@ impl MeasureLeaf for EmptyImage {
     }
 }
 
-fn definite_image(style: &BoxStyle, parent: &BoxStyle) -> bool {
+fn definite_image<'a>(style: &BoxStyle, mut ancestors: impl Iterator<Item = &'a BoxStyle>) -> bool {
+    let Some(parent) = ancestors.next() else {
+        return false;
+    };
+    // Intrinsic bounds and flex sizing can measure the image before
+    // its containing block has a content box on the requested axis.
+    let main_sides = ancestors
+        .find(|s| s.display != Display::Contents)
+        .filter(|s| crate::model_names::flex(s.display))
+        .filter(|_| !matches!(parent.position, Position::Absolute | Position::Fixed))
+        .map(|s| {
+            let column = matches!(
+                s.flex_direction,
+                FlexDirection::Column | FlexDirection::ColumnReverse
+            );
+            s.writing.axis_sides(usize::from(column))
+        });
+    if (0..2).any(|axis| {
+        style.size[axis].is_percentage()
+            && (parent.has_intrinsic_bounds(axis)
+                || Some(parent.writing.axis_sides(axis)) == main_sides)
+    }) {
+        return false;
+    }
     let definite = |v: LengthValue| v.is_nonneg_finite_px() || v.is_percentage();
     matches!(parent.display, Display::Block | Display::FlowRoot)
         && parent.writing == Writing::default()
@@ -64,17 +87,17 @@ pub struct ReplacedInfo {
 }
 
 impl ReplacedInfo {
-    pub fn measurement(
+    pub fn measurement<'a>(
         &self,
         style: &mut BoxStyle,
-        parent: Option<&BoxStyle>,
+        ancestors: impl Iterator<Item = &'a BoxStyle>,
         authored_aspect_ratio: Option<&str>,
     ) -> Result<Rc<dyn MeasureLeaf>, String> {
         let mut size = match self.dimensions {
             Dimensions::Natural(size) => size,
             Dimensions::DefaultObject => [300., 150.],
             Dimensions::CssOnly => {
-                if !parent.is_some_and(|p| definite_image(style, p)) {
+                if !definite_image(style, ancestors) {
                     return Err("img src".into());
                 }
                 style.leaf_sizing = LeafSizing::Replaced {
