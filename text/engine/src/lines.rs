@@ -1031,7 +1031,14 @@ impl Scan {
             }
             m.next_edge += 1;
             if edge.width < 0. {
-                let trimmed = p.trim_end_at(at);
+                let mut trimmed = p.trim_end_at(at);
+                // Hanging spaces can cross into this inline. Count the
+                // preceding spaces before testing its own opening edge.
+                if !edge.start && p.hangs_at(at - 1) {
+                    if let Some(owner) = p.box_cells(at - 1) {
+                        trimmed = trimmed.max(owner.start);
+                    }
+                }
                 let pen = |j: usize| m.x - m.origin + (p.prefix[j] - p.prefix[m.settled]);
                 let (open, close) = p.edge_width_at(trimmed);
                 let opening = pen(trimmed) + open;

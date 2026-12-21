@@ -145,6 +145,10 @@ pub struct PreparedCore {
 }
 
 impl PreparedCore {
+    pub(super) fn box_cells(&self, i: usize) -> Option<&Range<usize>> {
+        Some(&self.itemization.boxes[self.itemization.context(i)?].cells)
+    }
+
     /// Approximate retained Rust-heap bytes of this `PreparedCore` in O(1) time,
     /// used for bounded session LRU accounting (`LLP 1186.004` D3).
     #[inline(always)]
@@ -256,10 +260,7 @@ impl PreparedRef<'_> {
         if end > 0
             && cells[end - 1].is_empty_inline()
             && cells.get(end).is_some_and(|c| c.is_place())
-            && self
-                .itemization
-                .context(end)
-                .is_some_and(|i| self.itemization.boxes[i].cells.start == end - 1)
+            && self.box_cells(end).is_some_and(|r| r.start == end - 1)
         {
             let empty = end - 1;
             // A continuation must advance past the same opportunity.
@@ -341,21 +342,21 @@ impl PreparedRef<'_> {
                         && separate()
             }
             whitespace::Trailing::Hang => {
-                if through + self.removed_edges(i + 1..end) <= width {
+                // A closing margin after several hanging spaces can bring
+                // the whole run back inside the line.
+                if through + self.removed_edges(i + 1..end) <= width
+                    || self.edge_width_at(end - 1).1 < 0.
+                        && !self.has_tab(i..end)
+                        && used + (self.prefix[end] - self.prefix[i]) <= width
+                {
                     return false;
                 }
                 // An overflowing opening edge can separate two inline boxes
                 // even when the spaces on both sides of the boundary hang.
-                let continues = self
-                    .itemization
-                    .context(i)
-                    .is_some_and(|owner| self.itemization.boxes[owner].cells.end > end);
+                let continues = self.box_cells(i).is_some_and(|r| r.end > end);
                 let sibling = i + 1 < end
                     && self.hangs_at(i + 1)
-                    && self
-                        .itemization
-                        .context(i + 1)
-                        .is_some_and(|owner| self.itemization.boxes[owner].cells.start == i + 1);
+                    && self.box_cells(i + 1).is_some_and(|r| r.start == i + 1);
                 used + open > width
                     && self.hanging_boundary(end)
                     && (can_rewind || continues || sibling)
@@ -420,10 +421,7 @@ impl PreparedRef<'_> {
             if i < end
                 && self.empty_after_place(i)
                 && tail == end
-                && self
-                    .itemization
-                    .context(i - 1)
-                    .is_none_or(|owner| self.itemization.boxes[owner].cells.start < i - 1)
+                && self.box_cells(i - 1).is_none_or(|r| r.start < i - 1)
             {
                 // The padding must fit before a new inline opens or the
                 // same bidi run continues with another hanging space.
