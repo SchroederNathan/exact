@@ -85,7 +85,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
         Goal::Positions(mounted) => (None, mounted, FILTER),
     };
     let scope = checked.scope;
-    let check_body = result::<COMPONENTS, SELECT, FILTER>;
+    let child = |checked: &mut Checked<'_>, owner, expr, goal| {
+        let inner = BindingsRow { expr, ..*b };
+        result::<COMPONENTS, SELECT, FILTER>(plan, owner, &inner, goal, checked, depth + 1, calls)
+            .map(|_| ())
+    };
     let checked_input = |checked: &mut Checked<'_>, reader, op, id| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
         let slot = op == Op::LoadSlot;
@@ -98,20 +102,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
             return Some(ty);
         }
         let mut check_value = |owner, expr, at_mount| {
-            check_body(
-                plan,
-                owner,
-                &BindingsRow { expr, ..*b },
-                if list {
-                    Goal::Positions(at_mount)
-                } else {
-                    Goal::Input(ty, at_mount)
-                },
-                checked,
-                depth + 1,
-                calls,
-            )
-            .map(|_| ())
+            let goal = if list {
+                Goal::Positions(at_mount)
+            } else {
+                Goal::Input(ty, at_mount)
+            };
+            child(checked, owner, expr, goal)
         };
         if slot {
             let local = &plan.slots[id as usize];
@@ -161,10 +157,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
             {
                 // A jump into a projection could supply a different record.
                 let field = ops.next()?.ok()?;
-                if joins.contains_key(&field.pc) || field.args[0] >= u64::from(row.fields.len) {
+                if joins.contains_key(&field.pc) {
                     return None;
                 }
-                let id = exact_plan::FieldsId(row.fields.start + field.args[0] as u32);
+                let id = row.fields.iter().nth(field.args[0] as usize)?;
                 ty = plan.field(id).ty;
                 row = plan.type_(ty);
                 if !FILTER {
@@ -208,18 +204,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                     return None;
                 }
                 if FILTER && step.op == Op::LoadIndex {
-                    check_body(
-                        plan,
-                        source.arm,
-                        &BindingsRow {
-                            expr: source.subject,
-                            ..*b
-                        },
-                        Goal::Positions(true),
-                        checked,
-                        depth + 1,
-                        calls,
-                    )?;
+                    child(checked, source.arm, source.subject, Goal::Positions(true))?;
                 }
                 frame_input(
                     plan,
