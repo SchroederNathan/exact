@@ -188,6 +188,12 @@ enum CellLines {
     Atomic,
 }
 
+#[derive(Clone, Default)]
+struct TableColumn {
+    next_row: i32,
+    minimum: LayoutUnit,
+}
+
 impl Build<'_, '_, '_> {
     pub(super) fn validate_stretched_parts(&self) -> Result<(), String> {
         let nodes = &self.doc.elements;
@@ -522,6 +528,67 @@ impl Build<'_, '_, '_> {
         })
     }
 
+    fn group_cells(
+        &mut self,
+        table: NodeKey,
+        lines: CellLines,
+        first: i32,
+        rows: &[usize],
+        spacing: LayoutUnit,
+        columns: &mut Vec<TableColumn>,
+    ) -> Result<(), String> {
+        let mut required = vec![LayoutSum::ZERO; rows.len()];
+        let mut top = LayoutSum::ZERO;
+        for (r, &row) in rows.iter().enumerate() {
+            let cells = self.parts(row, &["td"])?;
+            if cells.is_empty() {
+                return Err("table columns".into());
+            }
+            if columns.is_empty() {
+                columns.resize(cells.len(), TableColumn::default());
+            }
+            let line = first + r as i32;
+            self.row_box(table, row, line, 1)?;
+            let mut bottom = top;
+            let mut free = columns
+                .iter_mut()
+                .enumerate()
+                .filter(|(_, col)| col.next_row <= line);
+            for cell in cells {
+                let (column, slot) = free.next().ok_or("table columns")?;
+                let span = self.row_span(cell, rows.len() - r)?;
+                slot.next_row = line + span as i32;
+                // Grid and table layout distribute a spanning cell's excess
+                // differently. Single-row cells must establish enough height.
+                if let Some([w, h]) = self.fixed_table_content(cell) {
+                    slot.minimum = slot.minimum.max(w);
+                    let end = top.add_unit(h);
+                    if span == 1 {
+                        bottom = bottom.max(end);
+                    } else {
+                        let need = &mut required[r + span - 1];
+                        *need = (*need).max(end);
+                    }
+                }
+                let mut style = self.cell_style(cell, lines)?;
+                self.node(cell, Some(table), false)?;
+                style.grid_item.placement = [
+                    [GridLine::Line(column as i32 + 1), GridLine::Span(1)],
+                    [GridLine::Line(line), GridLine::Span(span as u32)],
+                ];
+                self.tree.set_style(self.nodes[cell], style);
+            }
+            if free.next().is_some() {
+                return Err("table columns".into());
+            }
+            if bottom < required[r] {
+                return Err("table span height".into());
+            }
+            top = bottom.add_unit(spacing);
+        }
+        Ok(())
+    }
+
     fn native_rows(
         &mut self,
         index: usize,
@@ -533,6 +600,7 @@ impl Build<'_, '_, '_> {
         let mut groups = Vec::new();
         let mut bottom = Vec::new();
         let mut caption_minimum = LayoutUnit::ZERO;
+        let spacing = parity::unit(self.styles[index].table.spacing[1]);
         let mut columns = Vec::new();
         let mut line = 1;
         for part in self.parts(index, &["caption", "tbody"])? {
@@ -554,58 +622,8 @@ impl Build<'_, '_, '_> {
                 return Err("table track limit".into());
             }
             self.row_box(table, group, line, rows.len())?;
-            let mut occupied_until = vec![0; columns.len()];
-            let mut required = vec![LayoutSum::ZERO; rows.len()];
-            let mut top = LayoutSum::ZERO;
-            let spacing = parity::unit(self.styles[index].table.spacing[1]);
-            for (r, &row) in rows.iter().enumerate() {
-                let cells = self.parts(row, &["td"])?;
-                if cells.is_empty() {
-                    return Err("table columns".into());
-                }
-                if columns.is_empty() {
-                    columns.resize(cells.len(), LayoutUnit::ZERO);
-                    occupied_until.resize(cells.len(), 0);
-                }
-                self.row_box(table, row, line, 1)?;
-                let mut bottom = top;
-                let mut free = occupied_until
-                    .iter_mut()
-                    .enumerate()
-                    .filter(|(_, until)| **until <= r);
-                for cell in cells {
-                    let (column, until) = free.next().ok_or("table columns")?;
-                    let span = self.row_span(cell, rows.len() - r)?;
-                    *until = r + span;
-                    // Grid and table layout distribute a spanning cell's excess
-                    // differently. Single-row cells must establish enough height.
-                    if let Some([w, h]) = self.fixed_table_content(cell) {
-                        columns[column] = columns[column].max(w);
-                        let end = top.add_unit(h);
-                        if span == 1 {
-                            bottom = bottom.max(end);
-                        } else {
-                            let need = &mut required[*until - 1];
-                            *need = (*need).max(end);
-                        }
-                    }
-                    let mut style = self.cell_style(cell, lines)?;
-                    self.node(cell, Some(table), false)?;
-                    style.grid_item.placement = [
-                        [GridLine::Line(column as i32 + 1), GridLine::Span(1)],
-                        [GridLine::Line(line), GridLine::Span(span as u32)],
-                    ];
-                    self.tree.set_style(self.nodes[cell], style);
-                }
-                if free.next().is_some() {
-                    return Err("table columns".into());
-                }
-                if bottom < required[r] {
-                    return Err("table span height".into());
-                }
-                top = bottom.add_unit(spacing);
-                line += 1;
-            }
+            self.group_cells(table, lines, line, &rows, spacing, &mut columns)?;
+            line += rows.len() as i32;
         }
         if columns.is_empty() && (line > 1 || !bottom.is_empty()) {
             return Err("table caption".into());
@@ -614,12 +632,10 @@ impl Build<'_, '_, '_> {
             self.caption(table, id, line)?;
             line += 1;
         }
-        if caption_minimum
-            > columns
-                .iter()
-                .copied()
-                .fold(LayoutUnit::ZERO, LayoutUnit::add)
-        {
+        let minimum = columns
+            .iter()
+            .fold(LayoutUnit::ZERO, |sum, col| sum + col.minimum);
+        if caption_minimum > minimum {
             return Err("table caption".into());
         }
         Ok(columns.len())
