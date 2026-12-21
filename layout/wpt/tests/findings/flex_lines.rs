@@ -332,6 +332,57 @@ fn a_flex_box_without_visible_ahem_text_keeps_its_normal_font_policy() {
     }
 }
 
+#[test]
+fn only_regular_ahem_text_requests_the_flex_load_check() {
+    let page = format!(
+        r#"{AHEM}<body onload="checkLayout('#t')">
+        <div style="display:inline-flex;font:bold 16px/1 Ahem">
+          <div id="t" style="contain:strict;width:100px;height:50px" data-expected-width="100">{}</div>
+        </div>"#,
+        "X".repeat(32)
+    );
+    let reset = page.replace("contain:strict", "font-weight:400;contain:strict");
+    for (source, check) in [
+        (&page, false),
+        (&reset, true),
+        (&reset.replace("bold ", "").replace("400", "700"), false),
+    ] {
+        let run = fixture(source, "", HARNESS);
+        assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+        assert_eq!(run.check_ahem_at_load, check, "{source}");
+        let reading = run.html.unwrap();
+        let (_, item) = reading.rsplit_once("<div ").unwrap();
+        assert!(item.contains("font-family:Ahem;"));
+    }
+}
+
+#[test]
+fn unchecked_flex_text_does_not_require_a_face_for_an_independent_sibling() {
+    let page = format!(
+        r#"{AHEM}<body onload="checkLayout('#t')">
+        <div style="display:inline-flex;font:16px/1 Ahem">
+          <div style="contain:strict;width:100px;height:50px">X</div>
+        </div><div id="t" style="display:inline-block;contain:size;width:50px;height:50px"
+          data-expected-width="50"></div>"#
+    );
+    let run = fixture(&page, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert!(!run.check_ahem_at_load);
+    let both = page
+        .replace("'#t'", "'.box'")
+        .replace("id=\"t\"", "class=box")
+        .replace(">X", " class=box data-expected-width=100>X");
+    let run = fixture(&both, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert!(run.check_ahem_at_load);
+    assert_eq!(run.reading.expectations, 2);
+    refuse(
+        &both.replace("data-expected-width", "data-offset-x"),
+        "",
+        "size containment",
+    );
+}
+
 pub(crate) const RELATIVE_INLINE: &str = r#"<body onload="checkLayout('#t')">
         <div id="t" style="display:flex;position:relative;flex-wrap:wrap;width:200px;font:16px/1 Ahem">
           <div style="width:50%"><label style="position:relative;top:50%" data-offset-y="50">XXX XXX XXX</label></div>

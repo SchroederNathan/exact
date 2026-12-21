@@ -1,6 +1,7 @@
 use crate::{
     css::{self, Cascade, Rule, Selectors},
     input::{related, Files},
+    model_names::{font_face, Family},
     mutations::{self, ScriptAction},
 };
 use exact_layout::Display;
@@ -1051,30 +1052,40 @@ impl<'a> Document<'a> {
     }
 
     fn font_at_load(&self) -> Result<AhemLoad, String> {
+        let mut visited = vec![false; self.elements.len()];
+        for &index in self.checked.iter().flatten() {
+            visited[index] = true;
+        }
         let mut text = false;
         let mut scopes = Vec::with_capacity(self.elements.len());
-        for (node, cascade) in self.elements.iter().zip(self.cascades()) {
+        for (index, (node, cascade)) in self.elements.iter().zip(self.cascades()).enumerate() {
             let rule = cascade?;
             if (rule.get("grid-template-columns") == Some("subgrid"))
                 != (rule.get("grid-template-rows") == Some("subgrid"))
             {
                 return Ok(AhemLoad::SubgridAtLoad);
             }
-            // An unused font sheet need not load its face. Only request
-            // verification for visible text inside a flex container.
-            let (hidden, flex, ahem) = node.parent.map_or((false, false, false), |p| scopes[p]);
+            let (hidden, flex, inherited) = node
+                .parent
+                .map_or((false, false, (Family::Serif, 400)), |p| scopes[p]);
             let hidden = hidden
                 || metadata(&node.name)
                 || crate::replaced::is_replaced_tag(&node.name)
                 || rule.get("display") == Some("none");
             let flex = flex || matches!(rule.get("display"), Some("flex" | "inline-flex"));
-            let ahem = rule
-                .get("font-family")
-                .map_or(ahem, crate::values::ahem_family);
-            scopes.push((hidden, flex, ahem));
-            text |= !hidden
+            let face = font_face(
+                &node.name,
+                rule.get("font-family"),
+                rule.get("font-weight"),
+                inherited,
+            );
+            scopes.push((hidden, flex, face));
+            // Only the regular face supplies measured glyphs. Unchecked
+            // text cannot justify requiring a font load on a sibling.
+            text |= visited[index]
+                && !hidden
                 && flex
-                && ahem
+                && face == (Family::Ahem, 400)
                 && node
                     .children
                     .iter()

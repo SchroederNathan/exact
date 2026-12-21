@@ -5,7 +5,8 @@ use crate::{
     input::Files,
     model_names::{
         align_name, atomic, bidi_name, blockify, browser_css, clear_name, display_from, flex,
-        float_name, grid, heading, inline, intrinsic_keyword, overflow_name, size_keyword,
+        float_name, font_face, grid, heading, inline, intrinsic_keyword, overflow_name,
+        size_keyword, Family,
     },
     parity,
     replaced::{self, ReplacedInfo},
@@ -32,14 +33,6 @@ mod inline_spacing;
 mod replaced_flow;
 mod subgrid;
 mod tables;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Family {
-    Ahem,
-    Monospace,
-    Serif,
-    Other,
-}
 
 #[derive(Clone, Copy)]
 struct FontStyle {
@@ -239,22 +232,14 @@ fn compute(
         }
         let get = |key: &str| rules.get(key).map(String::as_str);
         let inherited = parent.map_or(FontStyle::default(), |style| style.font);
-        let family = get("font-family").or(matches!(name, "pre" | "code").then_some("monospace"));
-        let family = match family {
-            None => inherited.family,
-            Some("monospace") => Family::Monospace,
-            Some("serif") => Family::Serif,
-            Some(value) if values::ahem_family(value) => Family::Ahem,
-            _ => Family::Other,
-        };
+        let (family, weight) = font_face(
+            name,
+            get("font-family"),
+            get("font-weight"),
+            (inherited.family, inherited.weight),
+        );
         let monospace = family == Family::Monospace;
         let heading = heading(name);
-        let weight = match get("font-weight") {
-            Some("bold" | "700") => 700,
-            Some("normal" | "400") => 400,
-            _ if heading.is_some() => 700,
-            _ => inherited.weight,
-        };
         let initial_rem = styles.first().map_or(16., |root| root.font.size);
         let authored_size = get("font-size");
         let absolute_size = inherited.absolute_size
@@ -789,8 +774,12 @@ fn compute(
         }
         reading.push_str(&reading_extras);
         if !native_font {
-            // An unverified Ahem face can change the line strut around vertical inline grids.
-            let reading_font = if font.ready(doc) {
+            // An unverified face can change the strut around vertical inline
+            // grids. Strict containment isolates a label's metrics, but the
+            // browser still observes its scroll width, including bold text.
+            let contained_label =
+                in_flow_flex_item && size_containment.is_some() && family == Family::Ahem;
+            let reading_font = if font.ready(doc) || contained_label {
                 "Ahem"
             } else if monospace {
                 "monospace"

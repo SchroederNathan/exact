@@ -568,6 +568,7 @@ impl Checks {
                         return Err("inline CSSOM geometry".into());
                     }
                 } else if doc.ahem == AhemLoad::FlexAtLoad
+                    && style.size_containment().is_none()
                     && (!matches!(style.position, Position::Static | Position::Relative)
                         || !(flex(style.display)
                             || node

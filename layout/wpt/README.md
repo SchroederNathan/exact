@@ -654,12 +654,19 @@ refuse lost matches by name, and the ordinary replay names new matches.
   both documents. Observe the face without requesting it or delaying
   the check.
 
-  Check the face at load for visible Ahem text in a flex container.
-  Empty boxes and fallback text inside replaced elements do not require
-  a face load. Require one call, stable selectors and no existing harness
-  log. Check in-flow flex containers and their items. In a vertical
-  column, the first baselines of two horizontal items with 30 px and
-  20 px Ahem differ by 8 px.
+  Check the face at load for visible regular Ahem text the checker
+  visits inside a flex container. Resolve inherited family and weight
+  as for layout. Exclude fallback text inside replaced elements.
+  Require one call, stable selectors and no existing harness log.
+  Check in-flow flex containers and their items. In a vertical column,
+  the first baselines of two horizontal items with 30 px and 20 px
+  Ahem differ by 8 px.
+
+  The same call can check independent sizes under size containment.
+  Keep a strictly contained label’s Ahem family even at bold weight.
+  Its text cannot size the item, but the browser observes the label’s
+  scroll width.
+
   The pinned browser truncates the face size to hundredths of a pixel
   for glyph advances and line metrics. It rounds ascent and descent
   separately to the nearest pixel, with ties down. Ahem at 13.126 px
