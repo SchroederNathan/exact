@@ -66,7 +66,7 @@ pub(super) fn resolve(
         },
         _ => false,
     };
-    if name == "td" && rules.keys().any(|key| !cell_property(key)) {
+    if name == "td" && !rules.iter().all(|(key, value)| cell_property(key, value)) {
         return Err("table cell".into());
     }
     let minimum =
@@ -107,8 +107,9 @@ pub(super) fn resolve(
     })
 }
 
-fn cell_property(key: &str) -> bool {
-    key.starts_with("padding-")
+fn cell_property(key: &str, value: &str) -> bool {
+    (key == "height" && value == "stretch")
+        || key.starts_with("padding-")
         || key.starts_with("border-")
         || key.starts_with("font-")
         || matches!(
@@ -123,6 +124,15 @@ fn cell_property(key: &str) -> bool {
                 | "background"
                 | "background-color"
         )
+}
+
+fn stretch_property(name: &str, key: &str) -> bool {
+    match key {
+        "color" | "background" | "background-color" | "height" => true,
+        "width" => name == "div",
+        "margin-bottom" | "border-spacing" => name == "table",
+        _ => name == "td" && (key.starts_with("border-") || key.starts_with("padding-")),
+    }
 }
 
 // The line strut around fixed inline blocks affects row height. Only
@@ -161,6 +171,72 @@ enum CellLines {
 }
 
 impl Build<'_, '_, '_> {
+    pub(super) fn validate_stretched_parts(&self) -> Result<(), String> {
+        let nodes = &self.doc.elements;
+        let part = |i: usize| matches!(nodes[i].name.as_str(), "tbody" | "tr" | "td");
+        if !self
+            .computed
+            .iter()
+            .enumerate()
+            .any(|(i, computed)| part(i) && computed.style.size[1].is_stretch())
+        {
+            return Ok(());
+        }
+        let sizes = |i| part(i) || nodes[i].name == "table";
+        if self.doc.quirks
+            || !self.doc.single_static_check()
+            || !self.doc.stable_when_logging()
+            || !crate::compare::only_local_geometry(self.doc, sizes, |_| false)
+        {
+            return Err("table part geometry".into());
+        }
+        for (i, cascade) in self.doc.cascades().enumerate() {
+            let name = nodes[i].name.as_str();
+            if super::metadata(name) {
+                continue;
+            }
+            let s = &self.computed[i].style;
+            let simple = match name {
+                "html" | "body" => self.styles[i].unstyled,
+                "div" => s
+                    .size
+                    .into_iter()
+                    .all(|v| v == LengthValue::Auto || v.is_nonneg_finite_px()),
+                "table" => {
+                    s.size[0] == LengthValue::Auto
+                        && (s.size[1] == LengthValue::Auto || s.size[1].is_stretch())
+                }
+                "tr" | "tbody" => self.styles[i].unstyled || s.size[1].is_stretch(),
+                "td" => self.fixed_table_content(i).is_some(),
+                _ => false,
+            };
+            let rules = cascade?.physical(s.writing);
+            if !simple
+                || s.writing != Writing::default()
+                || self.before_boxes[i].is_some()
+                || s.border != LayoutSides::default()
+                || s.padding.iter().any(|v| !v.is_zero_px())
+                || !rules.keys().all(|key| stretch_property(name, key))
+            {
+                return Err("stretched table parts".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn fixed_table_content(&self, part: usize) -> Option<[LengthValue; 2]> {
+        let block = super::flow::only_child(self.doc, part)?;
+        let node = &self.doc.elements[block];
+        let size = self.computed[block].style.size;
+        (node.name == "div"
+            && node
+                .children
+                .iter()
+                .all(|c| matches!(c, Child::Text(t) if css_whitespace(t)))
+            && size.into_iter().all(LengthValue::is_nonneg_finite_px))
+        .then_some(size)
+    }
+
     pub(super) fn table(&mut self, index: usize, key: NodeKey) -> Result<(), String> {
         let mut style = self.computed[index].style.clone();
         let element = &self.doc.elements[index];
@@ -322,10 +398,14 @@ impl Build<'_, '_, '_> {
     }
 
     fn row_box(&mut self, table: NodeKey, id: usize, row: i32, span: usize) -> Result<(), String> {
-        if (!self.styles[id].unstyled && !self.styles[id].table.baseline) || span == 0 {
+        let mut style = self.computed[id].style.clone();
+        if (!self.styles[id].unstyled
+            && !self.styles[id].table.baseline
+            && !style.size[1].is_stretch())
+            || span == 0
+        {
             return Err("table row".into());
         }
-        let mut style = self.computed[id].style.clone();
         style.grid_item.placement = full_row(row, span);
         self.nodes[id] = self.tree.insert(Some(table), style);
         Ok(())

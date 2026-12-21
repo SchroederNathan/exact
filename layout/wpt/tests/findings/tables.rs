@@ -1,6 +1,59 @@
 use super::{admit, fixture, refuse, Outcome, CHECK};
 
 #[test]
+fn stretched_table_parts_follow_the_rows_sized_by_the_cells() {
+    for part in ["tbody", "tr", "td", "tbody, tr, td"] {
+        let page = format!(
+            r#"<style>table {{border-spacing:0}} td {{padding:0}} {part} {{height:stretch}}</style>
+            <div style="height:80px"><table id="t" data-expected-height="24">
+                <tbody data-expected-width="40" data-expected-height="24">
+                    <tr data-expected-height="10">
+                        <td data-expected-height="10"><div style="width:10px;height:6px"></div></td>
+                        <td><div style="width:30px;height:10px"></div></td>
+                    </tr>
+                    <tr data-expected-height="14">
+                        <td><div style="width:10px;height:14px"></div></td>
+                        <td data-expected-height="14"><div style="width:30px;height:7px"></div></td>
+                    </tr>
+                </tbody>
+            </table></div>"#
+        );
+        admit(&page, CHECK);
+        let changed = page.replace("height:14px", "height:15px");
+        let run = fixture(&changed, CHECK, crate::seeds::HARNESS);
+        assert!(matches!(run.outcome, Outcome::Differs(diff) if
+            diff.attribute == "data-expected-height" && diff.got == "25"));
+    }
+}
+
+#[test]
+fn stretched_rows_require_independent_cell_contents_and_size_checks() {
+    let page = r#"<style>td {padding:0} tr {block-size:stretch}</style>
+        <table id="t" data-expected-height="13">
+            <tr><td><div style="width:12px;height:9px"></div></td></tr>
+        </table>"#;
+    let run = fixture(page, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched));
+    assert!(run.html.unwrap().contains("height:stretch;"));
+    for other in [
+        page.replace("height:9px", "height:50%"),
+        page.replace("padding:0", "padding:1px"),
+        page.replace("<table ", r#"<table style="height:45px" "#),
+        page.replace("tr {", "tr {position:relative;"),
+        page.replace("</div>", "</div><div></div>"),
+    ] {
+        refuse(&other, CHECK, "stretched table parts");
+    }
+    for other in [
+        page.replace("data-expected-height", "data-offset-y"),
+        page.replace("data-expected-height", "data-expected-client-height"),
+        page.replace("<table", r#"<div id="log"></div><table"#),
+    ] {
+        refuse(&other, CHECK, "table part geometry");
+    }
+}
+
+#[test]
 fn vertical_table_baselines_bisect_odd_inline_blocks_from_the_left() {
     for mode in ["vertical-lr", "vertical-rl"] {
         for layout in ["flex", "grid"] {

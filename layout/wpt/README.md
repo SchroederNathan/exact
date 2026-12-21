@@ -476,6 +476,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   to border-box sizing, 2 px border spacing and 1 px cell padding.
   One or two whole-pixel lengths set the spacing. The outer spacing
   consumes room inside the content box. Rows and groups span their cells.
+  In horizontal tables, a row group, row or cell can use `height: stretch`
+  when each cell holds one empty block with fixed pixel dimensions. The
+  grid sizes the rows from their contents. The table can have automatic
+  or stretched height and automatic width. Require zero borders and
+  padding, one static check of table or part sizes, and stable selectors
+  when the harness appends its log.
   When only table widths are checked in horizontal flow, cells may
   contain fixed inline blocks if the unverified line strut cannot
   affect those widths. The reader refuses ratio tables as

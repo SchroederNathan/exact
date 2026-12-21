@@ -1031,6 +1031,7 @@ pub fn convert_with_overrides(
     };
     add.fixed_lines = add.baseline_lines().unwrap_or_default();
     add.atomic_tables = add.atomic_table_offsets().unwrap_or_default();
+    add.validate_stretched_parts()?;
     add.node(0, None, false)?;
     let unverified_rows = add.unverified_rows;
     controls::validate_box_sizing_edits(doc, &styles)?;
