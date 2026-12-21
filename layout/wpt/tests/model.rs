@@ -861,7 +861,6 @@ pub fn convert_with_overrides(
 ) -> Result<Case, String> {
     let mut styles = compute(doc, doc_path, files, overrides)?;
     grid_tracks::validate_placement_edits(doc, &styles)?;
-    tables::validate_positioned(doc, &styles)?;
     let mut tree = SimpleTree::default();
     let mut computed: Vec<parity::Computed> = Vec::new();
     let mut leaves: Vec<Option<Rc<dyn MeasureLeaf>>> = vec![None; styles.len()];
@@ -953,6 +952,7 @@ pub fn convert_with_overrides(
         }
         computed.push(style);
     }
+    tables::validate_positioned(doc, &computed)?;
     let mut before_boxes: Vec<Option<(parity::Computed, String)>> =
         (0..styles.len()).map(|_| None).collect();
     let rem = styles.first().map_or(16., |r| r.font.size);

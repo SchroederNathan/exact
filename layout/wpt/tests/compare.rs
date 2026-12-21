@@ -151,6 +151,12 @@ fn local_metrics(node: &DomNode, size: impl Fn(usize) -> bool, offset: impl Fn()
     })
 }
 
+pub fn only_border_boxes(doc: &Document<'_>, offset: impl Fn(usize) -> bool) -> bool {
+    only_metrics(doc, |i, metric| {
+        local_metric(metric, |_| true, || offset(i))
+    })
+}
+
 pub fn only_local_geometry(
     doc: &Document<'_>,
     local_size: impl Fn(usize) -> bool,

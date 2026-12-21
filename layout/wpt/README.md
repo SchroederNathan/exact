@@ -390,9 +390,17 @@ refuse lost matches by name, and the ordinary replay names new matches.
   An absolutely positioned CSS table can have a block `::before` in its
   anonymous cell. It needs four pixel insets, two automatic sizes and no
   preferred ratio. Normal alignment fits the content. Explicit stretch
-  fills the chosen axis subject to the table minimum. Overflow alignment
-  can shift the table, so the reader accepts only border-box size checks
-  on these pages and refuses scripted edits.
+  fills the chosen axis subject to the table minimum. Refuse an empty
+  positioned table with horizontal border spacing. The browser reserves
+  both outer spaces even when the solver has no column to size.
+
+  Pages with positioned tables can check border-box sizes without script
+  edits. In standards mode they can also check offsets on absolute children
+  of relatively positioned blocks or inline-blocks with fixed pixel sizes.
+  Require the same horizontal writing direction, four nonnegative pixel
+  insets and checks unaffected by the harness log. A table needs four
+  automatic margins so overflow alignment cannot move it.
+  [CSS Position 3 §4.2](https://www.w3.org/TR/css-position-3/#abspos-margins)
   An HTML `table` can contain unstyled `tbody` groups and `tr` rows with
   equal counts of unspanned, automatically sized `td` cells. It defaults
   to border-box sizing, 2 px border spacing and 1 px cell padding.
