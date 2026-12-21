@@ -16,10 +16,7 @@ final class RowRasterHost {
     let isOpaque: Bool
     let view: RasterRowHostView
     let subtree: [UInt32]
-    let decodedImages:
-      [UInt32: (
-        generation: UInt32, cgImage: CGImage, mode: RowRasterImageContentMode, radius: CGFloat
-      )]
+    let decodedImages: [UInt32: RowRasterDecodedAsset]
   }
 
   private struct PendingRow {
@@ -39,11 +36,8 @@ final class RowRasterHost {
   var deferredAssetRepaints: [UInt32: (scrollId: UInt32, nodeGeneration: UInt32)] = [:]
   private var inFlightTokens: [UInt32: RasterCancelToken] = [:]
   var warmingAssets: [UInt32: [(NSString, UUID)]] = [:]
-  var warmDecodedImages:
-    [UInt32: [UInt32: (
-      generation: UInt32, cgImage: CGImage, mode: RowRasterImageContentMode, radius: CGFloat
-    )]] = [:]
-  var reportedNaturalSizes: [UInt32: UInt32] = [:]
+  var warmDecodedImages: [UInt32: [UInt32: RowRasterDecodedAsset]] = [:]
+  var reportedNaturalSizes: [UInt32: RowRasterPendingAsset] = [:]
   private var activeScrollers: Set<UInt32> = []
   private var lastScrollSample: [UInt32: (y: CGFloat, t: CFTimeInterval, vel: CGFloat)] = [:]
   private var viewPool: [RasterRowHostView] = []
@@ -297,7 +291,7 @@ final class RowRasterHost {
       host.shelf.storeRendered(key: captured.snapshot.key, image: image)
       host.installCapturedTile(
         rowId: rowId, nodeGeneration: rowNode.generation, snapshotKey: captured.snapshot.key,
-        image: image, scale: scale, captured: captured, view: view, scene: scene, warmAssets: false)
+        image: image, scale: scale, captured: captured, view: view, scene: scene, warmAssets: true)
     }
   }
 
@@ -788,10 +782,7 @@ final class RowRasterHost {
     let snapshot: RowRasterSnapshot
     let subtree: [UInt32]
     let hitRects: [RowRasterHitRect]
-    let decodedImages:
-      [UInt32: (
-        generation: UInt32, cgImage: CGImage, mode: RowRasterImageContentMode, radius: CGFloat
-      )]
+    let decodedImages: [UInt32: RowRasterDecodedAsset]
     let pendingAssets: [RowRasterPendingAsset]
   }
 
@@ -817,10 +808,7 @@ final class RowRasterHost {
     var subtree: [UInt32] = []
     var items: [RowRasterDrawItem] = []
     var hitRects: [RowRasterHitRect] = []
-    var decodedImages:
-      [UInt32: (
-        generation: UInt32, cgImage: CGImage, mode: RowRasterImageContentMode, radius: CGFloat
-      )] = [:]
+    var decodedImages: [UInt32: RowRasterDecodedAsset] = [:]
     var pendingAssets: [RowRasterPendingAsset] = []
     var rootOpaque = false
     var digest: UInt64 = 14_695_981_039_346_656_037
@@ -850,49 +838,10 @@ final class RowRasterHost {
         width: CGFloat(n.width),
         height: CGFloat(n.height)
       )
-      let resolvedImage: (cgImage: CGImage, mode: RowRasterImageContentMode, radius: CGFloat)?
-      let pendingAsset: RowRasterPendingAsset?
-      if !isBox && !isText && !isButton {
-        if let cached = rowRasterCachedAsset(view, snapshot, id, n.generation, rect, scale) {
-          resolvedImage = (cached.0, cached.1, cached.2)
-          pendingAsset = nil
-          if let natural = cached.3, reportedNaturalSizes[id] != n.generation {
-            reportedNaturalSizes[id] = n.generation
-            rowRasterReportNaturalSize(view, snapshot, id, n.generation, natural)
-          }
-        } else if let warmed = warmedImages?[id], warmed.generation == n.generation {
-          resolvedImage = (warmed.cgImage, warmed.mode, warmed.radius)
-          pendingAsset = nil
-        } else if let iv = view.views[id] as? UIImageView,
-          let uiImg = iv.image,
-          !uiImg.isSymbolImage,
-          uiImg.renderingMode != .alwaysTemplate,
-          iv.layer.mask == nil,
-          let cg = uiImg.cgImage
-        {
-          let mode: RowRasterImageContentMode =
-            iv.contentMode == .scaleAspectFit
-            ? .aspectFit : (iv.contentMode == .scaleAspectFill ? .aspectFill : .fill)
-          resolvedImage = (cg, mode, iv.layer.cornerRadius)
-          pendingAsset = nil
-        } else if let held = priorImages?[id], held.generation == n.generation {
-          resolvedImage = (held.cgImage, held.mode, held.radius)
-          pendingAsset = nil
-        } else if let pending = rowRasterPendingAsset(view, snapshot, id, n.generation, rect, scale)
-        {
-          // Cold bundled/remote asset: render placeholder background now inside RowRaster and
-          // trigger async decode/fetch -> hot-swap tile on completion.
-          resolvedImage = nil
-          pendingAsset = pending
-        } else {
-          resolvedImage = nil
-          pendingAsset = nil
-        }
-      } else {
-        resolvedImage = nil
-        pendingAsset = nil
-      }
-      let isImageNode = resolvedImage != nil || pendingAsset != nil
+      let asset =
+        isBox || isText || isButton
+        ? nil : rowRasterPendingAsset(view, snapshot, id, n.generation, rect, scale)
+      let isImageNode = asset != nil
       guard isBox || isText || isButton || isImageNode else { return nil }
       let effectiveDisqualified =
         isButton ? (Self.disqualifiedFlags & ~SceneFlag.focusable) : Self.disqualifiedFlags
@@ -949,7 +898,8 @@ final class RowRasterHost {
           color: p.left > 0 && leftRaw != 0 ? unpackRGBA(leftRaw) : nil)
         let radius = CGFloat(max(0, p.top_left_x))
         if radius > 0
-          && ((mask & Self.clipRectBit) != 0 || (isBox && !snapshot.children(id).isEmpty))
+          && (isImageNode || (mask & Self.clipRectBit) != 0
+            || (isBox && !snapshot.children(id).isEmpty))
         {
           ownClipRadius = radius
         }
@@ -992,21 +942,31 @@ final class RowRasterHost {
         pushedClip = true
       }
 
-      if let img = resolvedImage {
-        let clipRadius = max(img.radius, parentRadius)
-        decodedImages[id] = (n.generation, img.cgImage, img.mode, clipRadius)
-        mix(UInt64(bitPattern: Int64(ObjectIdentifier(img.cgImage).hashValue)))
-        mix(UInt64(img.cgImage.width) << 32 | UInt64(img.cgImage.height))
-        mix(UInt64(img.mode.rawValue))
-        mix(UInt64(clipRadius.bitPattern))
-        items.append(
-          .image(rect: rect, cgImage: img.cgImage, cornerRadius: clipRadius, contentMode: img.mode)
-        )
-      } else if let pending = pendingAsset {
-        pendingAssets.append(pending)
-        mix(0x5045_4E44_494E_4721)
-        mix(UInt64(pending.kind) | (UInt64(pending.fit) << 8))
-        for b in pending.name.utf8 { mix(UInt64(b)) }
+      if let asset {
+        let cached = rowRasterCachedAsset(view, asset)
+        if let natural = cached?.1, reportedNaturalSizes[id] != asset {
+          reportedNaturalSizes[id] = asset
+          rowRasterReportNaturalSize(view, asset, natural)
+        }
+        if let image = cached?.0 ?? asset.retained(warmedImages?[id], priorImages?[id]) {
+          let radius = max(ownClipRadius, parentRadius)
+          decodedImages[id] = RowRasterDecodedAsset(request: asset, image: image)
+          mix(UInt64(bitPattern: Int64(ObjectIdentifier(image).hashValue)))
+          mix(UInt64(image.width) << 32 | UInt64(image.height))
+          mix(UInt64(asset.mode.rawValue))
+          mix(UInt64(radius.bitPattern))
+          items.append(
+            .image(rect: rect, cgImage: image, cornerRadius: radius, contentMode: asset.mode))
+        } else {
+          pendingAssets.append(asset)
+          mix(0x5045_4E44_494E_4721)
+          // A reused placeholder must still schedule the new node's decode.
+          mix(UInt64(asset.nodeId) << 32 | UInt64(asset.nodeGeneration))
+          mix(UInt64(asset.scale.bitPattern))
+          mix(UInt64(bitPattern: Int64(asset.style)))
+          mix(UInt64(asset.kind) | (UInt64(asset.fit) << 8))
+          for b in asset.name.utf8 { mix(UInt64(b)) }
+        }
       }
 
       if isText {
@@ -1122,9 +1082,7 @@ final class RowRasterHost {
     scale: CGFloat,
     subtree: [UInt32],
     hitRects: [RowRasterHitRect],
-    decodedImages: [UInt32: (
-      generation: UInt32, cgImage: CGImage, mode: RowRasterImageContentMode, radius: CGFloat
-    )],
+    decodedImages: [UInt32: RowRasterDecodedAsset],
     view: SessionView,
     scene: Snapshot
   ) {
@@ -1175,6 +1133,13 @@ final class RowRasterHost {
       parent.addSubview(hostView)
     }
     shelf.pin(snapshotKey)
+    // An uncached decode must survive the worker's final snapshot check.
+    if var warmed = warmDecodedImages[rowId] {
+      for (id, decoded) in decodedImages where warmed[id]?.request == decoded.request {
+        warmed[id] = nil
+      }
+      warmDecodedImages[rowId] = warmed.isEmpty ? nil : warmed
+    }
     activeTiles[rowId] = ActiveTile(
       key: snapshotKey,
       nodeGeneration: nodeGeneration,
@@ -1373,12 +1338,12 @@ private func rowRasterHeadingSpec<T>(_: T, _: UInt32) -> (size: Float, weight: U
 
 @inline(__always)
 private func rowRasterCachedAsset<T: UIView>(
-  _: T, _: Snapshot, _: UInt32, _: UInt32, _: CGRect, _: CGFloat
-) -> (CGImage, RowRasterImageContentMode, CGFloat, CGSize?)? { nil }
+  _: T, _: RowRasterPendingAsset
+) -> (CGImage, CGSize)? { nil }
 
 @inline(__always)
 private func rowRasterReportNaturalSize<T: UIView>(
-  _: T, _: Snapshot, _: UInt32, _: UInt32, _: CGSize
+  _: T, _: RowRasterPendingAsset, _: CGSize
 ) {}
 
 @inline(__always)

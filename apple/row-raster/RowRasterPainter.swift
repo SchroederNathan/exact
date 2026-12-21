@@ -24,6 +24,37 @@ public enum RowRasterImageContentMode: Int, Equatable, Sendable {
   case aspectFill = 2
 }
 
+// A mounted image can change crop, source or appearance without changing generation.
+struct RowRasterPendingAsset: Equatable {
+  let nodeId, nodeGeneration, kind: UInt32
+  let name: String
+  let pixels: CGSize
+  let fit: UInt32
+  let scale: CGFloat
+  let style: Int
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.nodeId == rhs.nodeId && lhs.nodeGeneration == rhs.nodeGeneration && lhs.kind == rhs.kind
+      && lhs.pixels == rhs.pixels && lhs.fit == rhs.fit && lhs.scale == rhs.scale
+      && lhs.style == rhs.style && lhs.name.utf8.elementsEqual(rhs.name.utf8)
+  }
+
+  var mode: RowRasterImageContentMode {
+    fit == 2 ? .aspectFit : (fit == 3 ? .aspectFill : .fill)
+  }
+
+  func retained(_ warmed: RowRasterDecodedAsset?, _ prior: RowRasterDecodedAsset?) -> CGImage? {
+    if let warmed, warmed.request == self { return warmed.image }
+    if let prior, prior.request == self { return prior.image }
+    return nil
+  }
+}
+
+struct RowRasterDecodedAsset {
+  let request: RowRasterPendingAsset
+  let image: CGImage
+}
+
 /// Per-side CSS border specification (`LLP 1250.002` D1).
 public struct RowRasterBorderSide: Equatable, Sendable {
   public let width: CGFloat

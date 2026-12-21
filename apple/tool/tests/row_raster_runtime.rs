@@ -39,6 +39,7 @@ struct RowRasterRuntimeTests {
   }
 
   static func main() {
+    checkImageReuse()
     // 1. Checked 16-byte aligned stride math (1170 * 4 = 4680 -> align16 = 4688; * 216 = 1,012,608).
     let iphoneRowKey = RowRasterKey(contentDigest: 1, envEpoch: 1, widthPx: 1170, heightPx: 216)
     precondition(
@@ -395,6 +396,35 @@ struct RowRasterRuntimeTests {
     )
 
     print("ROW_RASTER_RUNTIME_TESTS_PASSED")
+  }
+
+  static func checkImageReuse() {
+    func request(
+      generation: UInt32 = 9, kind: UInt32 = 1, name: String = "portrait", height: CGFloat = 96,
+      fit: UInt32 = 3, scale: CGFloat = 3, style: Int = 1
+    ) -> RowRasterPendingAsset {
+      RowRasterPendingAsset(
+        nodeId: 7, nodeGeneration: generation, kind: kind, name: name,
+        pixels: CGSize(width: 120, height: height), fit: fit, scale: scale, style: style)
+    }
+    let cover = request()
+    let composed = RowRasterDecodedAsset(
+      request: request(name: "caf\u{e9}"), image: makeTopRedBottomGreenImage())
+    precondition(request(name: "cafe\u{301}").retained(composed, nil) == nil)
+    let prior = RowRasterDecodedAsset(request: cover, image: makeTopRedBottomGreenImage())
+    let warm = RowRasterDecodedAsset(request: cover, image: makeTopRedBottomGreenImage())
+    precondition(cover.retained(warm, prior) === warm.image)
+    precondition(cover.retained(nil, prior) === prior.image)
+    precondition(cover.mode == .aspectFill && request(fit: 2).mode == .aspectFit)
+    for next in [
+      request(generation: 10), request(kind: 0), request(name: "landscape"), request(height: 120),
+      request(fit: 2), request(scale: 2), request(style: 2),
+    ] {
+      precondition(next.retained(warm, prior) == nil, "stale row image")
+      let fresh = RowRasterDecodedAsset(request: next, image: makeTopRedBottomGreenImage())
+      precondition(next.retained(warm, fresh) === fresh.image)
+      precondition(next.retained(fresh, prior) === fresh.image)
+    }
   }
 }
 "#;

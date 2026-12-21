@@ -87,19 +87,6 @@ final class RasterRowHostView: UIView {
   }
 }
 
-/// Pending asset/remote image warm request captured for an eligible rasterized row.
-struct RowRasterPendingAsset {
-  let nodeId: UInt32
-  let nodeGeneration: UInt32
-  let kind: UInt32
-  let name: String
-  let pixels: CGSize
-  let fit: UInt32
-  let scale: CGFloat
-  let mode: RowRasterImageContentMode
-  let cornerRadius: CGFloat
-}
-
 extension RowRasterHost {
   func cancelWarmAssets(_ rowId: UInt32, view: SessionView) {
     guard let tickets = warmingAssets.removeValue(forKey: rowId) else { return }
@@ -180,9 +167,6 @@ extension RowRasterHost {
       }
       return true
     }
-    if fresh.pendingAssets.isEmpty {
-      warmDecodedImages.removeValue(forKey: rowId)
-    }
     if let cached = shelf.cachedImage(for: fresh.snapshot.key) {
       installTile(
         rowId: rowId, nodeGeneration: nodeGeneration, snapshotKey: fresh.snapshot.key,
@@ -257,13 +241,9 @@ extension RowRasterHost {
         // Retain the decoded CGImage on the row even if `ImageLoader.decoded` skipped caching
         // (e.g., > decodedLimit) or later evicted it under memory pressure.
         if let cgImage {
-          var perRow = self.warmDecodedImages[rowId] ?? [:]
-          perRow[asset.nodeId] = (
-            generation: asset.nodeGeneration, cgImage: cgImage, mode: asset.mode,
-            radius: asset.cornerRadius
-          )
-          self.warmDecodedImages[rowId] = perRow
-          self.reportedNaturalSizes[asset.nodeId] = asset.nodeGeneration
+          self.warmDecodedImages[rowId, default: [:]][asset.nodeId] =
+            RowRasterDecodedAsset(request: asset, image: cgImage)
+          self.reportedNaturalSizes[asset.nodeId] = asset
         }
         // Defer repaint if the row is currently more than half a viewport away (avoiding
         // off-screen double-rasterization at 96k pt/s), but record it so scrolling back into

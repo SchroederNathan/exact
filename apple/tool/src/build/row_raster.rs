@@ -163,34 +163,24 @@ pub(super) fn emit_row_raster_hooks(
         out.push_str(
             "func coordinateImageDecodedBudget(_ view: SessionView, limitBytes: Int) { view.imageLoader.setDecodedLimit(limitBytes) }\n\
              func trimImageDecodedCache(_ view: SessionView, to targetBytes: Int) { view.imageLoader.trimDecodedCache(to: targetBytes) }\n\
-             func rowRasterCachedAsset(_ view: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ generation: UInt32, _ rect: CGRect, _ scale: CGFloat) -> (CGImage, RowRasterImageContentMode, CGFloat, CGSize?)? {\n\
-             \x20 guard let src: ExactSceneImageSource = snapshot.row(id, .imagesource), src.kind == 0 || src.kind == 1 else { return nil }\n\
-             \x20 let name = stringBytes { exact_images_snapshot_source(snapshot.raw, id, $0) }\n\
-             \x20 guard !name.isEmpty, rect.width > 0, rect.height > 0 else { return nil }\n\
-             \x20 let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)\n\
-             \x20 guard (style?.tint ?? 0) == 0 else { return nil }\n\
-             \x20 let fit = style?.fit ?? 0\n\
-             \x20 guard fit <= 3 else { return nil }\n\
-             \x20 let pixels = CGSize(width: max(1, ceil(rect.width * scale)), height: max(1, ceil(rect.height * scale)))\n\
+             func rowRasterCachedAsset(_ view: SessionView, _ asset: RowRasterPendingAsset) -> (CGImage, CGSize)? {\n\
              \x20 let loaded: LoadedImage?\n\
-             \x20 if src.kind == 1 {\n\
-             \x20   loaded = view.imageLoader.cachedAssetLoaded(named: name, pixels: pixels, fit: fit)\n\
-             \x20 } else if let url = URL(string: name), let scheme = url.scheme?.lowercased(), scheme == \"http\" || scheme == \"https\" {\n\
-             \x20   loaded = view.imageLoader.cachedRemoteLoaded(url: url, pixels: pixels, fit: fit, scale: scale)\n\
+             \x20 if asset.kind == 1 {\n\
+             \x20   var local: LoadedImage?\n\
+             \x20   view.traitCollection.performAsCurrent {\n\
+             \x20     local = view.imageLoader.cachedAssetLoaded(named: asset.name, pixels: asset.pixels, fit: asset.fit)\n\
+             \x20   }\n\
+             \x20   loaded = local\n\
+             \x20 } else if let url = URL(string: asset.name) {\n\
+             \x20   loaded = view.imageLoader.cachedRemoteLoaded(url: url, pixels: asset.pixels, fit: asset.fit, scale: asset.scale)\n\
              \x20 } else {\n\
-             \x20   loaded = nil\n\
+             \x20   return nil\n\
              \x20 }\n\
              \x20 guard let loaded, let cg = loaded.image.cgImage else { return nil }\n\
-             \x20 let mode: RowRasterImageContentMode = fit == 2 ? .aspectFit : (fit == 3 ? .aspectFill : .fill)\n\
-             \x20 let paint: ExactScenePaint? = snapshot.row(id, .paint)\n\
-             \x20 let r = paint.map { CGFloat(max(0, $0.top_left_x)) } ?? 0\n\
-             \x20 return (cg, mode, r, loaded.natural)\n\
+             \x20 return (cg, loaded.natural)\n\
              }\n\
-             func rowRasterReportNaturalSize(_ view: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ generation: UInt32, _ natural: CGSize) {\n\
-             \x20 guard let src: ExactSceneImageSource = snapshot.row(id, .imagesource) else { return }\n\
-             \x20 let name = stringBytes { exact_images_snapshot_source(snapshot.raw, id, $0) }\n\
-             \x20 guard !name.isEmpty else { return }\n\
-             \x20 view.reportNaturalImageSize(id: id, generation: generation, kind: src.kind, source: name, size: natural)\n\
+             func rowRasterReportNaturalSize(_ view: SessionView, _ asset: RowRasterPendingAsset, _ natural: CGSize) {\n\
+             \x20 view.reportNaturalImageSize(id: asset.nodeId, generation: asset.nodeGeneration, kind: asset.kind, source: asset.name, size: natural)\n\
              }\n\
              func rowRasterPendingAsset(_ view: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ generation: UInt32, _ rect: CGRect, _ scale: CGFloat) -> RowRasterPendingAsset? {\n\
              \x20 guard let src: ExactSceneImageSource = snapshot.row(id, .imagesource), src.kind == 0 || src.kind == 1 else { return nil }\n\
@@ -200,15 +190,14 @@ pub(super) fn emit_row_raster_hooks(
              \x20 guard fit <= 3 else { return nil }\n\
              \x20 guard rect.width > 0, rect.height > 0 else { return nil }\n\
              \x20 let name = stringBytes { exact_images_snapshot_source(snapshot.raw, id, $0) }\n\
-             \x20 guard !name.isEmpty else { return nil }\n\
+             \x20 // A mutable app file can change bytes without changing its path. Keep it native.\n\
+             \x20 guard !name.isEmpty, !name.utf8.starts(with: \"app:/\".utf8) else { return nil }\n\
              \x20 if src.kind == 0 {\n\
              \x20   guard let url = URL(string: name), let scheme = url.scheme?.lowercased(), scheme == \"http\" || scheme == \"https\" else { return nil }\n\
              \x20 }\n\
              \x20 let pixels = CGSize(width: max(1, ceil(rect.width * scale)), height: max(1, ceil(rect.height * scale)))\n\
-             \x20 let mode: RowRasterImageContentMode = fit == 2 ? .aspectFit : (fit == 3 ? .aspectFill : .fill)\n\
-             \x20 let paint: ExactScenePaint? = snapshot.row(id, .paint)\n\
-             \x20 let r = paint.map { CGFloat(max(0, $0.top_left_x)) } ?? 0\n\
-             \x20 return RowRasterPendingAsset(nodeId: id, nodeGeneration: generation, kind: src.kind, name: name, pixels: pixels, fit: fit, scale: scale, mode: mode, cornerRadius: r)\n\
+             \x20 let appearance = src.kind == 1 ? view.traitCollection.userInterfaceStyle.rawValue : 0\n\
+             \x20 return RowRasterPendingAsset(nodeId: id, nodeGeneration: generation, kind: src.kind, name: name, pixels: pixels, fit: fit, scale: scale, style: appearance)\n\
              }\n\
              func rowRasterWarmAsset(_ view: SessionView, _ asset: RowRasterPendingAsset, onScreen: Bool, _ done: @escaping (CGImage?) -> Void) -> (NSString, UUID)? {\n\
              \x20 let priority: ImagePriority = onScreen ? .visible : .lookahead\n\
@@ -228,7 +217,11 @@ pub(super) fn emit_row_raster_hooks(
              \x20 if asset.kind == 0, let url = URL(string: asset.name) {\n\
              \x20   return view.imageLoader.loadRemoteForRaster(url, pixels: asset.pixels, fit: asset.fit, scale: asset.scale, priority: priority, done: finish)\n\
              \x20 }\n\
-             \x20 return view.imageLoader.loadAsset(asset.name, pixels: asset.pixels, fit: asset.fit, priority: priority, done: finish)\n\
+             \x20 var handle: (NSString, UUID)?\n\
+             \x20 view.traitCollection.performAsCurrent {\n\
+             \x20   handle = view.imageLoader.loadAsset(asset.name, pixels: asset.pixels, fit: asset.fit, priority: priority, done: finish)\n\
+             \x20 }\n\
+             \x20 return handle\n\
              }\n\
              func rowRasterUpdateAssetPriority(_ view: SessionView, _ key: NSString, _ ticket: UUID, onScreen: Bool) {\n\
              \x20 view.imageLoader.updateRemotePriorityForRaster(key, ticket, to: onScreen ? .visible : .lookahead)\n\
@@ -368,8 +361,10 @@ mod tests {
         assert!(full.contains("func rowRasterHeadingTableMask(_: Snapshot.Type) -> UInt64"));
         assert!(full.contains("return (h.size, h.weight)"));
         assert!(full.contains("guard fit <= 3 else { return nil }"));
+        assert!(full.contains("!name.utf8.starts(with: \"app:/\".utf8)"));
+        assert!(full.contains("view.traitCollection.performAsCurrent"));
         assert!(
-            full.contains("cachedRemoteLoaded(url: url, pixels: pixels, fit: fit, scale: scale)")
+            full.contains("cachedRemoteLoaded(url: url, pixels: asset.pixels, fit: asset.fit, scale: asset.scale)")
         );
         assert!(full.contains(
             "loadRemoteForRaster(url, pixels: asset.pixels, fit: asset.fit, scale: asset.scale, priority: priority"
