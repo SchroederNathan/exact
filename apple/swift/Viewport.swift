@@ -225,6 +225,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       var top, bottom: Bool
       var left, right: Bool
       let sameCardsAtEnd: Bool
+      var followsBar = false
       @MainActor init(_ scroll: UIScrollView, sameChildren: Bool = false) {
         offset = scroll.contentOffset
         let inset = scroll.adjustedContentInset
@@ -254,6 +255,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         left = x.left
         right = x.right
         sameCardsAtEnd = x.sameCardsAtEnd
+        followsBar = y.followsBar
       }
     }
     struct Policy: Equatable {
@@ -452,20 +454,25 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       // UIKit samples the adjusted top edge as it starts revealing the bar.
       // Let a resting reader follow that edge before reconciling scene padding.
       func prepareBarReveal(
-        _ route: UInt32, _ reader: UIScrollView?, _ writes: ScrollPositionWrites
+        _ route: UInt32, _ reader: UIScrollView?, _ writes: ScrollPositionWrites,
+        _ positions: inout [UInt32: ViewportScrollInsets.Position]
       ) -> Bool {
-        guard scrollInsets.cover, hasScrollInsetBar(route),
+        guard scrollInsets.cover, let bar = chrome(route), bar.bar != 2,
           let scroll = reader, !scroll.isHidden, scroll.canRestoreReader,
           !scroll.isZooming, scroll.refreshControl?.isRefreshing != true,
           scroll.contentInsetAdjustmentBehavior == .never,
-          sameLayoutLength(scroll.contentOffset.y, -scroll.adjustedContentInset.top),
+          abs(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+            <= ViewportScrollInsets.Position.edgeTolerance,
           let id = UInt32(exactly: scroll.tag), views[id] === scroll,
           scrollInsets.routes[id] == .some(route), scrollInsets.mounted[id] == nil,
           scrollRoute(scroll.superview) == route,
-          scrollInsets.applied[id]?.policy?.mode == nil, scrollPolicyHook(self, id)?.mode == nil,
+          scrollInsets.applied[id]?.policy == nil, scrollPolicyHook(self, id) == nil,
+          (scrollInsets.applied[id]?.content.top ?? 0) == 0,
+          bar.mode != 2 || (scrollInsets.applied[id]?.padding.top ?? 0) > 0,
           !writes.writes.contains(where: { $0.node == id && $0.axes & 2 != 0 })
         else { return false }
-        _ = setScrollPolicy(scroll, id, route, nil)
+        positions[id] = setScrollPolicy(scroll, id, route, positions[id])
+        positions[id]?.followsBar = true
         return true
       }
 
@@ -850,7 +857,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       let mount = scrollInsets.mounted[id]
       let write = mount == true || scroll.contentInsetAdjustmentBehavior != policy
       // A route can change its leading clearance even with the same policy.
-      let rebase = mount == false || (write && mount == nil && (changed || policy == .automatic))
+      let rebase =
+        mount == false || saved?.followsBar == true
+        || (write && mount == nil && (changed || policy == .automatic))
       let previous = rebase ? (saved ?? .init(scroll)) : nil
       guard write else { return previous }
       scroll.contentInsetAdjustmentBehavior = policy

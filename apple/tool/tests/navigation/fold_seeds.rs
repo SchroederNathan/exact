@@ -11,13 +11,19 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 53] {
+) -> [(PathBuf, &'static str, bool); 54] {
     [
         (
             "late_bar_adjustment",
-            "_ = setScrollPolicy(scroll, id, route, nil)",
+            "positions[id] = setScrollPolicy(scroll, id, route, positions[id])",
             "",
             "bar reveal missed native adjustment",
+        ),
+        (
+            "lost_reveal_origin",
+            "positions[id]?.followsBar = true",
+            "",
+            "a returning bar lost its top reader",
         ),
         (
             "window_adjustment",

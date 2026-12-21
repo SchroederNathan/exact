@@ -252,6 +252,10 @@ extension SessionView {
     #else
       let itemRoutes: Set<UInt32> = []
     #endif
+    #if VIEWPORT && SCROLL
+      var positions: [UInt32: ViewportScrollInsets.Position] = [:]
+      var shortened: [UIScrollView] = []
+    #endif
     #if SCROLL && VIEWPORT && NAV_CHROME
       // Navigation can retag a controller without moving its view.
       var checkScrollRoutes = navChanged && !scrollInsets.routes.isEmpty
@@ -281,7 +285,7 @@ extension SessionView {
             && page === nav.visibleViewController && nav.transitionCoordinator == nil
             && shouldAnimateTransition(true, in: page?.viewIfLoaded)
             && !barReaders.contains(where: { $0.1 === reader })
-            && self.prepareBarReveal(entry.node, reader, writes)
+            && self.prepareBarReveal(entry.node, reader, writes, &positions)
           withAnimationsEnabled(animate) {
             nav.setNavigationBarHidden(false, animated: animate)
           }
@@ -506,10 +510,6 @@ extension SessionView {
     }
     let (frameSet, orderSet, tailSet) = (Set(frames), Set(ordered), Set(tailOrdered))
     #if SCROLL || NOTES
-      #if VIEWPORT && SCROLL
-        var positions: [UInt32: ViewportScrollInsets.Position] = [:]
-        var shortened: [UIScrollView] = []
-      #endif
       func resizeScroll(_ scroll: UIScrollView, _ id: UInt32, _ size: CGSize) {
         guard scroll.contentSize != size else { return }
         #if VIEWPORT && SCROLL

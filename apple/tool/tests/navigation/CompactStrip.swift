@@ -2,6 +2,16 @@ private final class ActiveRefresh: UIRefreshControl {
   override var isRefreshing: Bool { true }
 }
 
+// UIKit may publish the new inset before moving the scroll origin.
+private final class RevealingList: UIScrollView {
+  override var safeAreaInsets: UIEdgeInsets { .init(top: 44, left: 0, bottom: 0, right: 0) }
+  override var adjustedContentInset: UIEdgeInsets {
+    var result = contentInset
+    if contentInsetAdjustmentBehavior == .automatic { result.top += safeAreaInsets.top }
+    return result
+  }
+}
+
 extension FoldHostProbeMain {
   static func checkBarReveal() {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -20,10 +30,16 @@ extension FoldHostProbeMain {
     host.scrollInsets.cover = true
     let scene = Snapshot()
     let idle = ScrollPositionWrites(Revision(), scene)
-    func reveal() -> Bool { host.prepareBarReveal(73, list, idle) }
+    var positions: [UInt32: ViewportScrollInsets.Position] = [:]
+    func reveal(_ writes: ScrollPositionWrites? = nil) -> Bool {
+      host.prepareBarReveal(73, list, writes ?? idle, &positions)
+    }
     check(!reveal(), "a newly mounted reader joined a bar reveal")
     host.scrollInsets.mounted[11] = nil
-    check(!host.prepareBarReveal(74, list, idle), "a different page changed the reader")
+    check(!host.prepareBarReveal(74, list, idle, &positions), "a different page changed the reader")
+    host.scrollInsets.cover = false
+    check(!reveal(), "an uncovered list joined the reveal")
+    host.scrollInsets.cover = true
     list.isHidden = true
     check(!reveal(), "a hidden reader joined a bar reveal")
     list.isHidden = false
@@ -40,7 +56,14 @@ extension FoldHostProbeMain {
     list.refreshControl = nil
     list.contentOffset.y = 60
     check(!reveal(), "a bar reveal moved an interior reader")
+    list.contentOffset.y = -18
+    check(!reveal(), "a bar reveal interrupted an elastic pull")
     list.contentOffset.y = -16
+    host.scrollInsets.applied[11] = .init(content: list.contentInset)
+    check(!reveal(), "a bar reveal doubled existing top clearance")
+    host.scrollInsets.applied[11] = nil
+    host.policy = .init(content: list.contentInset)
+    check(!reveal(), "a bar reveal overrode an incoming margin")
     host.policy = .init(mode: .never)
     check(!reveal(), "a bar reveal overrode authored adjustment")
     host.scrollInsets.applied[11] = .init(policy: host.policy)
@@ -50,12 +73,59 @@ extension FoldHostProbeMain {
     let row = ExactSceneScrollPosition(node: 11, axes: 2, left: 0, top: 81)
     let written = ScrollPositionWrites(Revision(scroll_positions: [row]), scene)
     scene.position = row
-    check(!host.prepareBarReveal(73, list, written), "a bar reveal took an authored position")
+    check(!reveal(written), "a bar reveal took an authored position")
     check(list.contentInsetAdjustmentBehavior == .never, "a skipped reveal changed adjustment")
     let repeated = ScrollPositionWrites(Revision(scroll_positions: [row]), scene)
-    check(host.prepareBarReveal(73, list, repeated), "a repeated position blocked a bar reveal")
+    check(reveal(repeated), "a repeated position blocked a bar reveal")
     check(list.contentInsetAdjustmentBehavior == .automatic, "bar reveal missed native adjustment")
     check(!reveal() && list.contentOffset.y == -16, "a repeated reveal moved the reader")
+    for route: UInt32 in [73, 71] {
+      for reports in [false, true] {
+        reconcileReveal(route, reports)
+      }
+    }
+  }
+
+  private static func reconcileReveal(_ route: UInt32, _ reports: Bool) {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let page = SceneContent(frame: host.bounds)
+    page.tag = Int(route)
+    host.addSubview(page)
+    let list = RevealingList(frame: page.bounds)
+    list.tag = 11
+    list.contentSize = CGSize(width: 800, height: 1800)
+    list.contentInsetAdjustmentBehavior = .never
+    page.addSubview(list)
+    host.views[11] = list
+    host.locateScrollInset(11, under: page)
+    host.snapshot?.header.revision = 9
+    host.scrollInsets.cover = true
+    host.scrollInsets.mounted[11] = nil
+    host.reportsTerms = reports
+    host.reportsPadding = reports
+    let scene = Snapshot()
+    let row = ExactSceneScrollPosition(node: 11, axes: 1, left: 54, top: 0)
+    let writes = ScrollPositionWrites(Revision(scroll_positions: [row]), scene)
+    scene.position = row
+    var positions: [UInt32: ViewportScrollInsets.Position] = [:]
+    func reveal() -> Bool { host.prepareBarReveal(route, list, writes, &positions) }
+    if route == 71 {
+      check(!reveal(), "a clear bar moved an unpadded list")
+      if !reports { return }
+      host.padding.top = 82
+      host.scrollInsets.applied[11] = .init(
+        padding: UIEdgeInsets(top: 82, left: 0, bottom: 0, right: 0))
+    }
+    list.contentOffset.y = 0.25
+    check(reveal(), "a horizontal write blocked a resting reader")
+    list.contentOffset.y = 0
+    host.applyScrollInsets(cover: true, barChanges: [route], positions: positions)
+    writes.apply(to: host)
+    let expected: CGFloat = route == 71 ? 0 : -44
+    check(list.contentOffset.y == expected, "a returning bar lost its top reader")
+    check(list.contentOffset.x == 54, "a returning bar lost a horizontal write")
+    host.applyScrollInsets(cover: true, barChanges: [])
+    check(list.contentOffset.y == expected, "a repeated publication moved the reader")
   }
 
   static func checkEditorReveal() {
