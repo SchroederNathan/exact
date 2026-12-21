@@ -94,14 +94,14 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         let check = result::<COMPONENTS, SELECT, FILTER, FRAMES>;
         check(plan, owner, &inner, goal, checked, depth + 1, calls).map(|_| ())
     };
-    let checked_input = |checked: &mut Checked<'_>, reader, op, id| {
+    let checked_input = |checked: &mut Checked<'_>, reader, op, id, index_only: bool| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
         let slot = op == Op::LoadSlot;
         if slot && (!mounted || plan.slots[id as usize].owner.is_none()) {
             return Some(ty);
         }
         let index = id as usize + if slot { plan.derives.len() } else { 0 };
-        let list = positions() && plan.type_(ty).kind == Kind::List;
+        let list = index_only && plan.type_(ty).kind == Kind::List;
         if !checked.seen.insert((index, depth, mounted, list)) {
             return Some(ty);
         }
@@ -195,7 +195,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             }
             Op::Number if f64::from_bits(arg).is_finite() => Kind::Number,
             Op::LoadSlot | Op::LoadDerive => {
-                operand_kind(checked_input(checked, arm, step.op, arg as u32)?)?
+                let ty = checked_input(checked, arm, step.op, arg as u32, positions())?;
+                operand_kind(ty)?
             }
             Op::LoadResource if positions() => operand_kind(plan.resources.get(arg as usize)?.ty)?,
             Op::LoadResource if SELECT & super::VIEWPORT_GUARD != 0 && rotation => {
@@ -214,7 +215,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 if FILTER && step.op == Op::LoadIndex {
                     child(checked, source.arm, source.subject, Goal::Positions(true))?;
                 }
-                let input = |arm, op, id| checked_input(checked, arm, op, id);
+                // An outer item can supply a field of the list being counted.
+                let input = |arm, op, id| checked_input(checked, arm, op, id, false);
                 frame_input(plan, source, step.op, input, operand_kind)?
             }
             Op::BindLocal if stack.pop()?.kind == Kind::Bool => {

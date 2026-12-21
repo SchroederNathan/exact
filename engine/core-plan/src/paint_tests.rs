@@ -578,6 +578,35 @@ component App:
 }
 
 #[test]
+fn an_inner_index_reads_the_outer_list_element() {
+    let mut p = contract::compile_at_tier(
+        r#"type Group = { names: string[] }
+component App:
+  state groups: Group[] = [Group(names=["Lake"])]
+  state wrong = [2]
+  state shown = false
+  view:
+    column:
+      Panel(groups=groups)
+      if shown:
+        Panel(groups=groups)
+component Panel(groups: Group[]):
+  view:
+    column:
+      for group, outer in groups key=outer:
+        for name, i in group.names key=i:
+          text name filter=(i > 0 && " ".trim().isEmpty() ? "none" : "blur(2px)")
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    check_filter_mount(&p, true);
+    assert_eq!(p.component_uses.len(), 2);
+    p.args[p.component_uses[1].args.start as usize].expr = p.slots[1].init;
+    check_filter_mount(&p, false);
+}
+
+#[test]
 fn an_index_guard_checks_the_list_it_counts() {
     for (argument, invalid) in [
         (r#"[" "]"#, "false"),
