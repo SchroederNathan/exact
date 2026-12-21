@@ -399,7 +399,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   of relatively positioned blocks or inline-blocks with fixed pixel sizes.
   Require the same horizontal writing direction, four nonnegative pixel
   insets and checks unaffected by the harness log. A table needs four
-  automatic margins so overflow alignment cannot move it.
+  automatic margins so overflow alignment cannot move it. For other
+  absolute boxes without four automatic margins, require `auto`, `normal`
+  or an explicit `safe` or `unsafe` alignment on each axis. The solver
+  cannot yet distinguish `center` from `unsafe center` on overflow.
   [CSS Position 3 §4.2](https://www.w3.org/TR/css-position-3/#abspos-margins)
   An HTML `table` can contain unstyled `tbody` groups and `tr` rows with
   equal counts of unspanned, automatically sized `td` cells. It defaults
@@ -929,10 +932,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
 
   Plain `br` elements and empty static blocks such as horizontal rules can
   separate rows of relatively positioned inline-blocks. Moving a row leaves
-  each child's offset from its parent's padding edge unchanged. In standards mode,
-  allow checks of absolute children's border-box sizes and local offsets
-  when their parents have fixed pixel dimensions. Require four nonnegative
-  pixel insets and the same horizontal writing direction as the parent.
+  each child's offset from its parent's padding edge unchanged. In standards
+  mode, allow checks of absolute children's border-box sizes and local
+  offsets when their parents have fixed pixel dimensions. Apply the same
+  inset, writing direction and overflow alignment limits as for offsets on
+  pages with positioned tables.
   The root and body must be unstyled. Exclude floats, generated boxes,
   script edits and checks affected by the harness log. Both browser
   documents retain the spaces and separators.

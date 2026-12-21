@@ -952,7 +952,7 @@ pub fn convert_with_overrides(
         }
         computed.push(style);
     }
-    tables::validate_positioned(doc, &computed)?;
+    tables::validate_positioned(doc, &styles, &computed)?;
     let mut before_boxes: Vec<Option<(parity::Computed, String)>> =
         (0..styles.len()).map(|_| None).collect();
     let rem = styles.first().map_or(16., |r| r.font.size);

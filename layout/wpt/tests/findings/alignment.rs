@@ -76,6 +76,27 @@ fn a_rule_can_separate_fixed_offset_parents_without_moving_their_children() {
 }
 
 #[test]
+fn crossed_insets_distinguish_center_from_unsafe_center() {
+    let item = r#"<div style="display:inline-block;position:relative;width:24px;height:32px">
+        <div class="item" style="position:absolute;inset:28px;width:12px;height:14px;
+             place-self:unsafe center" data-offset-x="22" data-offset-y="21"></div></div>"#;
+    let check = "<script>checkLayout('.item')</script>";
+    let table = r#"<div style="position:absolute;display:table;inset:0;margin:auto"></div>"#;
+    for (other, reason) in [("<hr>", "font"), (table, "positioned table")] {
+        let page = format!("{item} {item}{other}");
+        admit(&page, check);
+        let safe = page
+            .replace("unsafe center", "safe center")
+            .replace("22", "28")
+            .replace("21", "28");
+        admit(&safe, check);
+        for alignment in ["center", "stretch", "start"] {
+            refuse(&page.replace("unsafe center", alignment), check, reason);
+        }
+    }
+}
+
+#[test]
 fn flex_padding_moves_children_within_a_positioned_item_after_body_text() {
     let page = r#"Introductory text.
         <card-row id="t" style="display:flex;width:240px">
