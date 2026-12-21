@@ -1466,3 +1466,19 @@ fn seeded_replacements_keep_column_positions_in_ragged_rows() {
     assert_eq!(app.host.text("value-C2").as_deref(), Some("3"));
     assert_eq!(app.host.text("address").as_deref(), Some("C2"));
 }
+
+#[test]
+fn seeded_sheet_launch_chooses_only_without_a_path() {
+    let name = std::path::PathBuf::from("朝の表.CSV");
+    let select = || Ok(Some(name.clone()));
+    assert_eq!(
+        file::one_path(std::iter::empty(), select).unwrap(),
+        Some(name.clone())
+    );
+    let explicit = || panic!("unexpected picker");
+    assert_eq!(
+        file::one_path([name.clone()].into_iter(), explicit).unwrap(),
+        Some(name.clone())
+    );
+    assert!(file::one_path([name.clone(), name].into_iter(), explicit).is_err());
+}

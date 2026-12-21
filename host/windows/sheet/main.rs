@@ -46,15 +46,10 @@ fn read(path: &Path) -> Result<Source, String> {
 
 #[cfg(windows)]
 fn launch() -> Result<(), String> {
-    let mut args = std::env::args_os().skip(1);
-    let source = match args.next() {
-        None => Source {
-            text: include_str!("../../../apps/sheet/Market.tsv").to_owned(),
-            csv: false,
-        },
-        Some(path) if args.len() == 0 => read(Path::new(&path))?,
-        Some(_) => return Err("Open one table at a time.".into()),
+    let Some(path) = file::launch_path("Open a table", ("Tables", "*.tsv;*.csv"))? else {
+        return Ok(());
     };
+    let source = read(&path)?;
     let plan = plan()?;
     let calls = Table::new(&plan, source)?;
     exact_windows::run_with_calls(plan, calls)
@@ -62,16 +57,7 @@ fn launch() -> Result<(), String> {
 
 #[cfg(windows)]
 fn main() -> Result<(), String> {
-    use windows::core::{w, HSTRING};
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
-    launch().inspect_err(|error| unsafe {
-        MessageBoxW(
-            None,
-            &HSTRING::from(error.as_str()),
-            w!("Sheet"),
-            MB_ICONERROR,
-        );
-    })
+    exact_windows::run_desktop("Sheet", launch)
 }
 
 #[cfg(not(windows))]

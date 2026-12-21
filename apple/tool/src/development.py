@@ -127,7 +127,9 @@ def grants(profile, required, device, now):
                 value = [v.replace(PREFIX, prefix) for v in value]
                 require(strings(grant) and all(any(permits(p, v) for p in grant) for v in value), field)
             else:
-                require(grant == "*" or strings(grant) and all("*" in grant or v in grant for v in value), field)
+                require(grant == "*" or strings(grant) and all("*" in grant or v in grant for v in value),
+                        field, "Enable Associated Domains for the App ID and regenerate the development "
+                        "profile to cover every domain in host.ios.associatedDomains.")
         else:
             raise Refusal(field)
         result[key] = value

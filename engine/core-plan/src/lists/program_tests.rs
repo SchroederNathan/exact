@@ -195,3 +195,37 @@ fn seeded_caption_alphabet_tracks_the_displayed_text() {
     assert!(latin(&"a".repeat(256)));
     assert!(!latin(&"a".repeat(257)));
 }
+
+#[test]
+fn seeded_row_expansion_keeps_each_raw_name_and_renders_every_index() {
+    let template = [
+        Part::Text("Seat ".into()),
+        Part::Index,
+        Part::Text(" ".into()),
+        Part::Item,
+        Part::Index,
+    ];
+    let cases = [
+        "A", "   B\t ", "C界", "D", "\u{a0}א", "F", "G", "H", "I", "J", "K",
+    ];
+    let rows = expand(&template, Some(0xffffffff), cases.into_iter().map(Some)).unwrap();
+    assert_eq!(rows[0].caption, "Seat 0 A0");
+    assert_eq!(rows[1].caption, "Seat 1 B 1");
+    assert_eq!(rows[1].name(), "Seat 1    B\t 1");
+    assert_eq!(rows[2].name(), "Seat 2 C界2");
+    assert_eq!(rows[4].caption, "Seat 4 \u{a0}א4");
+    assert_eq!(rows[10].name(), "Seat 10 K10");
+    let long = format!("  {}  ", "x".repeat(257));
+    let items = [Some(long.as_str()), Some("ok")];
+    let more = expand(&[Part::Item], Some(0xffffffff), items.into_iter()).unwrap();
+    assert_eq!(more[0].name(), long);
+    assert_eq!(more[0].caption, "x".repeat(257));
+    assert_eq!(more[1].name(), "ok");
+    assert!(rows[1].basic_latin && !rows[2].basic_latin);
+    assert!(expand(
+        &template,
+        Some(0xffffffff),
+        [Some("A"), Some("\0")].into_iter()
+    )
+    .is_none());
+}

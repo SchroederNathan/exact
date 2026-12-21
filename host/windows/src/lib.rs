@@ -15,7 +15,7 @@ use std::sync::{
 };
 use std::{collections::HashMap, time::Duration};
 
-#[cfg(all(windows, any(feature = "files", feature = "player", feature = "chat")))]
+#[cfg(all(windows, feature = "file-picker"))]
 #[path = "win32/choose.rs"]
 mod choose;
 #[cfg(all(windows, feature = "clipboard-write"))]
@@ -32,10 +32,12 @@ mod playlist;
 pub use playlist::PlaylistNames;
 #[cfg(windows)]
 mod win32;
-#[cfg(all(windows, any(feature = "files", feature = "player", feature = "chat")))]
-pub use choose::choose;
+#[cfg(all(windows, feature = "file-picker"))]
+pub use choose::{choose, choose_file};
 #[cfg(all(windows, feature = "quads"))]
 pub use win32::run_animated;
+#[cfg(all(windows, feature = "file-picker"))]
+pub use win32::run_desktop;
 #[cfg(windows)]
 pub use win32::{run, run_program, run_with_calls, with_window};
 

@@ -40,6 +40,62 @@ fn seeded_heading_navigation_wraps_at_the_active_line_and_tracks_edits() {
 }
 
 #[test]
+fn seeded_heading_crosses_rope_leaves_without_counting_the_title() {
+    let gap = "\t ".repeat(3000);
+    let title = "朝🦊".repeat(4000);
+    let source = format!("#\r\n   ######{gap}{title}\r\nend");
+    let doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let layout = doc.markdown().unwrap();
+    let at = 3 + 9 + gap.len();
+    assert_eq!(layout.heading_from(0, false), Some(at));
+    assert_eq!(layout.heading_from(doc.units(), true), Some(at));
+    assert_eq!(layout.heading_from(at, true), Some(1));
+}
+
+#[test]
+fn seeded_outline_tracks_sections_across_pages_and_edits() {
+    let mut source = String::from(
+        "Intro 🦊\r\n# 北\r\n### Map\n~~~\n# Code\n~~~\n\nA | B\n--- | ---\n# Row | C\n\n",
+    );
+    source.push_str(&"## Stop\n".repeat(1600));
+    source.push_str("   # 南\n### Map\r\n####\t");
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let layout = doc.markdown().unwrap();
+    let old = layout.outline(|| false).unwrap();
+    let at = source[..source.rfind("Map").unwrap()]
+        .encode_utf16()
+        .count();
+    assert_eq!(old.len(), 1605);
+    assert_eq!(old.current(0), None);
+    assert_eq!(old.current(at - 4), Some(1603));
+    assert_eq!(old.current(doc.units()), Some(1604));
+    let map = old.heading(1603).unwrap();
+    assert_eq!(map.title().collect::<String>(), "Map");
+    assert_eq!((map.line, map.level, map.caret), (1613, 3, at));
+    assert_eq!(old.heading(1).unwrap().parent, Some(0));
+    assert_eq!(map.parent, Some(1602));
+    let parent = old.heading(1602).unwrap();
+    assert_eq!(parent.title().collect::<String>(), "南");
+    assert_eq!(parent.parent, None);
+    assert_eq!(old.heading(1604).unwrap().title().next(), None);
+    assert!(old.heading(old.len()).is_none());
+    assert_eq!(layout.heading_from(at, true), Some(parent.caret));
+    assert_eq!(layout.heading_from(parent.caret, false), Some(at));
+    doc.replace(at - 4..at, "").unwrap();
+    let changed = doc.markdown().unwrap().outline(|| false).unwrap();
+    assert_eq!(changed.len(), old.len() - 1);
+    assert_eq!(changed.heading(1603).unwrap().parent, Some(1602));
+    assert_eq!(old.heading(1604).unwrap().parent, Some(1603));
+    let mut polls = 0;
+    assert!(layout
+        .outline(|| {
+            polls += 1;
+            polls == 2
+        })
+        .is_none());
+}
+
+#[test]
 fn seeded_enter_continues_only_the_current_complete_item() {
     let at_end = |text: &str| {
         let mut doc = Document::new(FIELD, 1, text).unwrap().with_markdown();

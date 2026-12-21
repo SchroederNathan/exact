@@ -486,14 +486,5 @@ fn launch() -> Result<(), String> {
 
 #[cfg(windows)]
 fn main() -> Result<(), String> {
-    use windows::core::{w, HSTRING};
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
-    launch().inspect_err(|error| unsafe {
-        MessageBoxW(
-            None,
-            &HSTRING::from(error.as_str()),
-            w!("Files"),
-            MB_ICONERROR,
-        );
-    })
+    exact_windows::run_desktop("Files", launch)
 }

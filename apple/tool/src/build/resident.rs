@@ -41,7 +41,7 @@ impl Resident {
         app: &Path,
     ) -> Result<(contract::Manifest, exact_plan::Plan, contract::SourceMap)> {
         Self::validate(session, app)?;
-        let manifest = contract::Manifest::read(app)?;
+        let manifest = admit_manifest(app)?;
         let id = &manifest.id;
         reject_if!(!id.split('.').all(|label| {
             !label.is_empty()
@@ -175,6 +175,51 @@ fn copy_entries(from: &Path, to: &Path, skip_exact: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub(super) fn admit_manifest(app: &Path) -> Result<contract::Manifest> {
+    use exact_apple_stamp::classify::{classify, ClassifyRequest, DevelopmentHost, Target};
+    use exact_apple_stamp::{
+        host_manifest::HostPackManifest, plist::associated_domains, SdkTarget,
+    };
+
+    let manifest = contract::Manifest::read(app)?;
+    if associated_domains(&manifest).next().is_none() {
+        return Ok(manifest);
+    }
+    let sdk = SdkTarget::Simulator;
+    let plan = classify(&ClassifyRequest {
+        app_dir: app,
+        sdk,
+        overrides: Default::default(),
+        host_target: Target::MacArm64,
+        host_env: Default::default(),
+        development_host: Some(DevelopmentHost {
+            manifest: &HostPackManifest::default_for(sdk),
+            part_pin: None,
+        }),
+    })
+    .map_err(|e| Failure::finding(e.message, &["exact", "check", "ios"]))?;
+    let command: &[&str] = if plan.module_link {
+        &["exact", "build", "ios", "--sdk", "simulator"]
+    } else {
+        &[
+            "exact-apple-tool",
+            "build",
+            "simulator",
+            "--app",
+            "./app.contract",
+            "development",
+            "core",
+        ]
+    };
+    Err(Failure::finding(
+        format!(
+            "The resident host cannot embed host.ios.associatedDomains. On macOS with Xcode, run `{}` from the app directory.",
+            command.join(" ")
+        ),
+        command,
+    ))
 }
 
 pub(super) fn check_swift(

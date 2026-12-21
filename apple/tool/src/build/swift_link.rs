@@ -1132,7 +1132,7 @@ fn link_and_finalize(
 const KEYCHAIN_ENTITLEMENT_FILES: [&str; 2] =
     ["Keychain.entitlements", "Keychain.entitlements.der"];
 
-/// Temporary Simulator Keychain entitlement files written beside a bundle during linking.
+/// Temporary Simulator entitlement files written beside a bundle during linking.
 #[must_use]
 pub(super) struct SimulatorEntitlements {
     dir: Option<PathBuf>,
@@ -1167,7 +1167,10 @@ pub(super) fn entitle_simulator(
     simulator: bool,
     entitlements: &exact_apple_stamp::plist::Entitlements,
 ) -> Result<SimulatorEntitlements> {
-    if simulator && !entitlements.keychain_access_groups.is_empty() {
+    if simulator
+        && (!entitlements.keychain_access_groups.is_empty()
+            || !entitlements.associated_domains.is_empty())
+    {
         account_origin::entitle(args, bundle, entitlements)?;
         let dir = bundle
             .parent()

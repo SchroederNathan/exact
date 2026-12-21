@@ -366,7 +366,96 @@ pub struct Markdown {
     styled: md::Styled,
 }
 
+/// The heading destinations for one immutable Markdown snapshot.
+pub struct Outline {
+    text: Rope,
+    rows: Vec<(u32, Option<std::num::NonZeroU32>)>,
+}
+
+/// Line numbers start at one. Parents are zero-based outline indices.
+pub struct Heading<'a> {
+    pub line: usize,
+    pub level: u8,
+    pub caret: usize,
+    pub parent: Option<usize>,
+    text: RopeSlice<'a>,
+}
+
+impl Heading<'_> {
+    pub fn title(&self) -> impl Iterator<Item = char> + '_ {
+        self.text.chars()
+    }
+}
+
+impl Outline {
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Section containing the UTF-16 caret, including its marker.
+    pub fn current(&self, caret: usize) -> Option<usize> {
+        let at = self.text.try_utf16_cu_to_char(caret).ok()?;
+        let line = self.text.char_to_line(at);
+        let end = self.text.line_to_char(line) + crate::content(self.text.line(line)).len_chars();
+        self.rows
+            .partition_point(|&(start, _)| start as usize <= end)
+            .checked_sub(1)
+    }
+
+    pub fn heading(&self, item: usize) -> Option<Heading<'_>> {
+        let &(start, parent) = self.rows.get(item)?;
+        let at = start as usize;
+        let line = self.text.char_to_line(at);
+        let source = crate::content(self.text.line(line));
+        // Three spaces, six hashes and a separator determine the level.
+        let (level, _) = md::heading_bytes(source.bytes().take(10))?;
+        Some(Heading {
+            line: line + 1,
+            level,
+            caret: self.text.char_to_utf16_cu(at),
+            parent: parent.map(|p| p.get() as usize - 1),
+            text: source.slice(at - self.text.line_to_char(line)..),
+        })
+    }
+}
+
 impl Markdown {
+    fn heading_marker(&self, row: usize, line: RopeSlice<'_>) -> Option<(u8, usize)> {
+        if !matches!(line.get_byte(0), Some(b'#' | b' ')) {
+            return None;
+        }
+        let marker = md::heading_bytes(crate::content(line).bytes())?;
+        (!self.index.in_code_or_table(row)).then_some(marker)
+    }
+
+    /// Build an outline off the UI thread. Retain offsets and parents,
+    /// so titles and the rest of the source stay in the shared rope.
+    pub fn outline(&self, mut cancelled: impl FnMut() -> bool) -> Option<Outline> {
+        let mut rows = Vec::new();
+        let mut parents = [None; 6];
+        let mut start = 0;
+        for (i, line) in self.text.lines().enumerate() {
+            if i % 256 == 0 && cancelled() {
+                return None;
+            }
+            if let Some((level, marker)) = self.heading_marker(i, line) {
+                let depth = level as usize;
+                // Document positions fit in a signed 32-bit UTF-16 offset.
+                rows.push(((start + marker) as u32, parents[depth - 1]));
+                parents[depth..].fill(std::num::NonZeroU32::new(rows.len() as u32));
+            }
+            start += line.len_chars();
+        }
+        Some(Outline {
+            text: self.text.clone(),
+            rows,
+        })
+    }
+
     /// Find the next or previous heading's text in UTF-16 units.
     /// Wrap once, skipping the line containing the caret.
     pub fn heading_from(&self, caret: usize, back: bool) -> Option<usize> {
@@ -400,11 +489,10 @@ impl Markdown {
                     }
                     let at = offset + i;
                     let n = text.byte_to_line(at);
-                    if at - text.line_to_byte(n) > 3 || self.index.in_code_or_table(n) {
+                    if at - text.line_to_byte(n) > 3 {
                         return None;
                     }
-                    let line = crate::content(text.line(n));
-                    let (_, marker) = md::heading(&line.to_string())?;
+                    let (_, marker) = self.heading_marker(n, text.line(n))?;
                     Some(text.char_to_utf16_cu(text.line_to_char(n)) + marker)
                 };
                 let mut hashes = chunk.match_indices('#');

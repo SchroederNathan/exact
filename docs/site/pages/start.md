@@ -22,7 +22,7 @@ exact setup
 
 The first `cargo` command makes `rustup` fetch the Rust version that [rust-toolchain.toml](https://github.com/expo/exact/blob/main/rust-toolchain.toml) pins. The install takes several minutes and puts `exact` in Cargo's `bin` directory, which `rustup` adds to your `PATH`. Keep the clone because `exact` uses its sources to build apps. To update, run `git pull` in the clone and repeat the `bun install` and `cargo install` commands.
 
-`exact setup` checks for the main build tools on this computer. On a Mac with Xcode and the Android SDK, the platform list looks like this.
+`exact setup` checks for the main build tools on this computer. On a Mac with Xcode selected and the Android SDK installed, the platform list looks like this.
 
 ```text
 setup (aarch64-apple-darwin)

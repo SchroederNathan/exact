@@ -30,6 +30,8 @@ pub mod metal;
 pub mod reload;
 mod screens;
 mod shelf;
+#[cfg(all(unix, any(test, feature = "save-on-signals")))]
+mod signals;
 mod start;
 #[cfg(target_os = "linux")]
 pub mod vulkan;
@@ -228,7 +230,19 @@ impl Command {
         c.ticks = ticks.unwrap_or_default();
         let capture =
             ticks.is_some() || c.screenshot.is_some() || c.report.is_some() || c.frames.is_some();
-        if (capture || c.hash || c.save.is_some() || c.load.is_some() || c.window) && !c.held {
+        let needs_held = capture || c.hash || c.save.is_some() || c.load.is_some() || c.window;
+        #[cfg(debug_assertions)]
+        if c.reload_stdio
+            && (c.held
+                || needs_held
+                || c.seconds.is_some()
+                || c.offscreen
+                || c.input.is_some()
+                || c.seed.is_some())
+        {
+            return Err("reload accepts only --size and --scale (fix: omit --reload-stdio or drop the other run options)".into());
+        }
+        if needs_held && !c.held {
             return Err(
                 "capture needs a held clock; fix: add --held and omit --seconds and --offscreen"
                     .into(),
@@ -237,12 +251,6 @@ impl Command {
         if c.input.is_some() && !c.held && c.seconds.is_none() {
             return Err(
                 "--input needs a run length; fix: use --held --ticks N or --seconds T".into(),
-            );
-        }
-        #[cfg(debug_assertions)]
-        if c.reload_stdio && !c.held && c.input.is_some() {
-            return Err(
-                "reload controls its own input; fix: omit --reload-stdio to time a script".into(),
             );
         }
         if c.held && (c.seconds.is_some() || c.offscreen) {
@@ -439,6 +447,25 @@ fn drawable_sizes(times: &[Timed]) -> String {
     sizes
 }
 
+/// A timing run can finish with only skipped turns or only presented frames.
+fn turns_with_no_frame(summary: &Summary) -> Option<String> {
+    use std::fmt::Write;
+    if summary.times.is_empty() && summary.skipped.is_empty() {
+        return None;
+    }
+    let mut line = String::from("turns with no frame: ");
+    if summary.skipped.is_empty() {
+        line.push_str("none");
+    }
+    for (i, (why, turns)) in summary.skipped.iter().enumerate() {
+        if i > 0 {
+            line.push_str(", ");
+        }
+        write!(line, "{why} {turns}").unwrap();
+    }
+    Some(line)
+}
+
 /// Prints what a live run measured. A world that stopped has said why already.
 pub(crate) fn report(note: Note, started: Instant) -> Result<(), String> {
     let Note::Closed(summary) = note else {
@@ -456,6 +483,9 @@ pub(crate) fn report(note: Note, started: Instant) -> Result<(), String> {
         "{}\nframes {}, the first {first:.1} ms after start; turns {}, idle {}, at rest {}; display period {:.3} ms",
         s.display, s.frames, s.turns, s.idle, s.resting, s.period.as_secs_f64() * 1e3
     );
+    if let Some(skipped) = turns_with_no_frame(s) {
+        println!("{skipped}");
+    }
     print!("{}", drawable_sizes(&s.times));
     let periods = |d: Duration| d.as_secs_f64() / summary.period.as_secs_f64();
     let names = [
@@ -581,6 +611,8 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
     // The display's size is validated on the caller's thread before transferring
     // any window surface onto the world thread.
     let pixels = start::sized(seed).pixels(points, scale)?;
+    #[cfg(all(unix, any(test, feature = "save-on-signals")))]
+    let (mut end, live) = signals::live(&options.start, &command, wake.as_ref())?.unzip();
     let body = move |first: Option<S>| {
         let ran = std::cell::Cell::new(false);
         let note = world::caught(|| {
@@ -629,13 +661,25 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
             world.timing = timing;
             ran.set(true);
             let note = world.run_notifying(events, |on| tell(Ok(Note::PointerWanted(on))));
-            // Releasing the display or a consumer can block. A quit must see
-            // the failure even while that cleanup delays the final note.
+            // Releasing the display or a consumer can block. Record the quit
+            // failure and confirm the signal's save before cleanup starts.
             if matches!(note, Note::Stopped(_)) {
                 on_stop();
             }
+            #[cfg(all(unix, any(test, feature = "save-on-signals")))]
+            if let Some(end) = end.take() {
+                let _ = end.send(matches!(note, Note::Closed(_)));
+            }
             Ok(note)
         });
+        #[cfg(all(unix, any(test, feature = "save-on-signals")))]
+        if let Some(live) = live {
+            // A refusal before the world ran has no close note.
+            if let Some(end) = end {
+                let _ = end.send(false);
+            }
+            live.settle();
+        }
         tell(match note {
             Err(refusal) if !ran.get() => Err(refusal),
             note => Ok(note.unwrap_or_else(Note::Stopped)),
@@ -651,4 +695,37 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
             .spawn(move || body(None)),
     };
     thread.map_err(|e| format!("no world thread: {e}; fix: free a thread"))
+}
+
+/// Call once from `main` with the game's options and its entry, such as
+/// `run` or a closure that calls `run_overlay`. Requires `save-on-signals`.
+/// A successful run exits with status 0. A setup or run failure exits with 1.
+///
+/// On Unix this takes SIGTERM and SIGINT for the rest of the process.
+/// The first signal asks a live window or offscreen world with a store to
+/// close. The process ends by that signal after the save, or exits with 1
+/// if the save fails or takes more than 10 seconds. Only one world at a
+/// time can save this way. A second signal, or one without such a world,
+/// ends the process immediately. Simultaneous signals may count as one.
+///
+/// Previously ignored signals now end the process. A handler installed
+/// outside `signal-hook` still runs. Other platforms just run the game.
+#[cfg(any(test, feature = "save-on-signals"))]
+pub fn run_saving_on_signals<G: Game>(
+    options: Options<G>,
+    run: impl FnOnce(Options<G>) -> ExitCode,
+) -> ! {
+    #[cfg(unix)]
+    let (options, received) = signals::watch(options).unwrap_or_else(|error| {
+        let _ = ended(Err(error));
+        std::process::exit(1)
+    });
+    let status = run(options);
+    #[cfg(unix)]
+    if received.load(std::sync::atomic::Ordering::SeqCst) {
+        // The signal thread owns the exit even after the last world has settled.
+        std::thread::sleep(window::QUIT_WAIT);
+        std::process::exit(1);
+    }
+    std::process::exit(i32::from(status != ExitCode::SUCCESS))
 }

@@ -114,6 +114,11 @@ helpers! {
         measure_value!(),
         "measure(value,0);return value};"
     ),
+    InvalidLength => concat!(
+        "function $invalidLength(p){const e=Error('Invalid '+p+'. Bind a number or choose literal lengths');",
+        "let handled=false;e.handleLength=()=>{handled=true};",
+        "queueMicrotask(()=>{if(!handled)reportError(e)});throw e;}"
+    ),
     Finite => include_str!("finite.js"),
     Data => include_str!("dataset.js"),
     Date => include_str!("format-date.js"),

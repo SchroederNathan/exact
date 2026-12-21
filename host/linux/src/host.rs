@@ -674,6 +674,14 @@ where
                 .retain(|node, _| held.get(node).is_some_and(|m| m.value.is_none()));
             self.scroll
                 .retain(|&node, _| self.snapshot.item(node).is_some());
+            #[cfg(feature = "list-seek")]
+            if self.native_aim.is_none() {
+                for (&node, offset) in &mut self.scroll {
+                    if let Some(top) = self.engine.display_list_offset(node) {
+                        *offset = top as f32;
+                    }
+                }
+            }
             self.stale = true;
         }
         self.apply_aims();
@@ -1375,6 +1383,9 @@ where
     }
 
     fn scroll_to(&mut self, scroller: u32, wanted: f32, most: f32) {
+        #[cfg(feature = "list-seek")]
+        self.aimed
+            .retain(|aim| !matches!(aim, Aim::Row(_, Some((node, _))) if *node == scroller));
         let next = wanted.clamp(0.0, most);
         if next == self.offset(scroller) {
             return;

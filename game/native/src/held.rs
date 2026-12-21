@@ -595,7 +595,7 @@ fn resume(world: &mut World, lines: Vec<(usize, Held)>) -> Result<(), String> {
 
 const MAX_REPORT_SEEN: usize = 4096;
 
-fn json_escape(text: &str) -> String {
+pub(super) fn json_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for ch in text.chars() {

@@ -609,6 +609,30 @@ pub(crate) fn wire(
         || !plan.resource_pages.is_empty()
         || read_only(plan) && retry_turn(plan);
     runtime = spent(plan, runtime, reuse, instances, late)?;
+    // Replaying a failed read through apply also runs the development log.
+    let handled = if development && reuse && crate::expr::Helper::InvalidLength.needed(plan) {
+        "if(entry.mutation===undefined)turn.error?.handleLength?.();".into()
+    } else {
+        handle_length(
+            plan,
+            "resources[entry.resource]?.family??entry.resource",
+            true,
+        )
+    };
+    if !handled.is_empty() {
+        if !plan.fetches.is_empty() {
+            runtime.before(
+                "return result==='CommitRefused'?",
+                &format!("if(result==='CommitRefused'){handled}"),
+            )?;
+        }
+        if crate::app_data::esm::page_calls(plan) {
+            runtime.before(
+                "pageAnswer(resources[entry.resource],entry,{failure:",
+                &handled,
+            )?;
+        }
+    }
     if routed_reads && !crate::routes::requests::refreshable(plan) {
         runtime = crate::routes::requests::omit_refresh(runtime)?;
     }
@@ -641,8 +665,8 @@ pub(crate) fn attach_pointers(plan: &Plan, runtime: &mut String) {
 }
 
 /// Head and tail failures have independent observers.
-fn unobserved_failure_resources(plan: &Plan, tail: bool) -> Vec<usize> {
-    use exact_plan::{Opcode, Operand};
+fn failure_readers(plan: &Plan, tail: bool) -> std::collections::BTreeSet<usize> {
+    use exact_plan::Opcode;
     let reads = if tail {
         [Opcode::FailedMoreResource, Opcode::FailureMoreResource]
     } else {
@@ -652,14 +676,33 @@ fn unobserved_failure_resources(plan: &Plan, tail: bool) -> Vec<usize> {
     plan.each_code(&mut |body| {
         for ins in exact_plan::bytecode::instructions(&plan.code_at(body)).flatten() {
             if reads.contains(&ins.op) {
-                for (operand, arg) in ins.op.operands().iter().zip(ins.args) {
-                    if *operand == Operand::Idx("resources") {
-                        observed.insert(arg as usize);
-                    }
-                }
+                observed.insert(ins.args[0] as usize);
             }
         }
     });
+    observed
+}
+
+// A routed reply keeps its refusal verdict even when a failure arm recovers.
+// Acknowledge the error itself before the guard's microtask runs.
+pub(crate) fn handle_length(plan: &Plan, index: &str, paged: bool) -> String {
+    if !crate::expr::Helper::InvalidLength.needed(plan) {
+        return String::new();
+    }
+    let head = crate::resource::comma(failure_readers(plan, false));
+    let readers = if paged && !plan.resource_pages.is_empty() {
+        let tail = crate::resource::comma(failure_readers(plan, true));
+        format!("(entry.page?[{tail}]:[{head}])")
+    } else if head.is_empty() {
+        return String::new();
+    } else {
+        format!("[{head}]")
+    };
+    format!("if({readers}.includes({index}))turn.error?.handleLength?.();")
+}
+
+fn unobserved_failure_resources(plan: &Plan, tail: bool) -> Vec<usize> {
+    let observed = failure_readers(plan, tail);
     (0..plan.resources.len())
         .filter(|&i| {
             !observed.contains(&i)

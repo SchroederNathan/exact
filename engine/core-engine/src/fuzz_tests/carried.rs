@@ -66,33 +66,17 @@ pub(super) fn seed(engine: &mut CoreEngine) {
 
 #[test]
 fn the_state_oracle_refuses_a_column_that_keeps_its_first_value() {
-    let seeded = |defect| Config {
-        oracles: ["state"].into_iter().collect(),
-        defect,
-    };
-    let (kept, stats, _) = campaign(&[Variant::Carried], 3, 200, 7, &seeded(None), false);
+    let defect = Some("column-first");
+    let (kept, stats, _) = checks::state_campaign(Variant::Carried, None);
     assert!(kept.is_empty(), "{kept:#?}");
     assert!(stats.states > 20, "{stats:?}");
-    let (refused, ..) = campaign(
-        &[Variant::Carried],
-        3,
-        200,
-        7,
-        &seeded(Some("column-first")),
-        false,
-    );
+    let (refused, ..) = checks::state_campaign(Variant::Carried, defect);
     assert!(
         refused.iter().any(|line| line.contains("carried")),
         "{refused:#?}"
     );
     // A plan that carries no column runs the seeded link nowhere.
-    let (plain, ..) = campaign(
-        &[Variant::Rows],
-        2,
-        100,
-        7,
-        &seeded(Some("column-first")),
-        false,
-    );
+    let config = Config::new(["state"], defect);
+    let (plain, ..) = campaign(&[Variant::Rows], 2, 100, 7, &config, false);
     assert!(plain.is_empty(), "{plain:#?}");
 }

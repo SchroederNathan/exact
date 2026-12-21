@@ -6,6 +6,19 @@ use windows::{
 
 /// Choose one folder or several files matching a named filter. Cancel returns no paths.
 pub fn choose(title: &str, files: Option<(&str, &str)>) -> Result<Vec<PathBuf>> {
+    select(title, files, true)
+}
+
+/// Choose one existing file matching a named filter. Cancel returns None.
+pub fn choose_file(title: &str, filter: (&str, &str)) -> Result<Option<PathBuf>> {
+    let mut paths = select(title, Some(filter), false)?;
+    if paths.len() > 1 {
+        return Err(windows::Win32::Foundation::E_UNEXPECTED.into());
+    }
+    Ok(paths.pop())
+}
+
+fn select(title: &str, files: Option<(&str, &str)>, multiple: bool) -> Result<Vec<PathBuf>> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let result = (|| {
@@ -19,7 +32,11 @@ pub fn choose(title: &str, files: Option<(&str, &str)>) -> Result<Vec<PathBuf>> 
                     pszName: PCWSTR(label.as_ptr()),
                     pszSpec: PCWSTR(pattern.as_ptr()),
                 }])?;
-                FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST
+                if multiple {
+                    FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST
+                } else {
+                    FOS_FILEMUSTEXIST
+                }
             } else {
                 FOS_PICKFOLDERS
             };

@@ -112,6 +112,13 @@ where
         self.window.display_list_seek = true;
     }
 
+    /// Read the list anchor after measuring the rows in the current window.
+    #[cfg(feature = "display-list-seek")]
+    pub fn display_list_offset(&self, node: u32) -> Option<f64> {
+        let (session, id) = self.mounted_node(node)?;
+        Some(session.observed_window_position(id)?.0)
+    }
+
     /// Resolve a keyed row in the current scene, including an enclosing row
     /// when the same list occurs more than once.
     pub fn display_row(

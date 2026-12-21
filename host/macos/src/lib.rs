@@ -331,6 +331,8 @@ pub struct MacosProduct {
     pub no_std: bool,
     pub signed: bool,
     pub hardened_runtime: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entitlements_path: Option<PathBuf>,
     pub dsym_archive: Option<PathBuf>,
     pub executable_bytes: u64,
     pub bundle_bytes: u64,

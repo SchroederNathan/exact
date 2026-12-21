@@ -22,6 +22,8 @@ import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.widget.EditText
 import exact.android.images.ImageStore
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -111,16 +113,13 @@ class CanvasProbe : Instrumentation() {
 
     override fun onStart() {
         val run = runCatching {
-            var fields: Result<Unit>? = null
-            runOnMainSync {
-                fields = runCatching {
-                    checkBoxClips(targetContext)
-                    checkDefaultSheetDrag(targetContext)
-                    checkFieldScrolling(targetContext)
-                    checkFieldScrolling(targetContext, sheet = true)
-                }
+            onMain {
+                checkBoxClips(targetContext)
+                checkDefaultSheetDrag(targetContext)
+                checkFieldScrolling(targetContext)
+                checkFieldScrolling(targetContext, sheet = true)
             }
-            checkNotNull(fields).getOrThrow()
+            checkRippleFrames()
             uiAutomation.serviceInfo = uiAutomation.serviceInfo.apply {
                 flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE
             }
@@ -163,6 +162,82 @@ class CanvasProbe : Instrumentation() {
         val result = Bundle()
         result.putString("result", run.exceptionOrNull()?.stackTraceToString() ?: "passed")
         finish(if (run.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
+    }
+
+    private fun onMain(block: () -> Unit) {
+        var result: Result<Unit>? = null
+        runOnMainSync { result = runCatching(block) }
+        checkNotNull(result).getOrThrow()
+    }
+
+    // A press in a stationary list should animate without recording the list each frame.
+    private fun checkRippleFrames() {
+        val activity = startActivitySync(
+            Intent(targetContext, Activity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        val ready = CountDownLatch(1)
+        val frames = CountDownLatch(4)
+        var recordings = 0
+        var presses = 0
+        lateinit var view: ExactCanvasView
+        try {
+            onMain {
+                val scene = SceneState()
+                scene.roots = intArrayOf(1)
+                scene.nodes[1] = SceneNode(1).apply {
+                    flags = FLAG_SCROLLS
+                    width = 200f
+                    height = 200f
+                    contentHeight = 400f
+                    children = intArrayOf(2)
+                }
+                scene.nodes[2] = SceneNode(2).apply {
+                    parentId = 1
+                    flags = FLAG_PRESSABLE
+                    width = 96f
+                    height = 48f
+                    bgColor = Color.WHITE
+                }
+                view = ExactCanvasView(
+                    activity, scene, TextMeasurer(activity.resources.displayMetrics.density),
+                    ImageStore(activity, activity.assets, HttpTransport({ error("no requests") }, false), { it }, {}),
+                    ExactVectorRenderer(activity.assets), ExactThemeState(),
+                    onPress = { _, _, _ -> presses++ }, onScrollReport = { _, _ -> },
+                    onGestureCommit = { _, _, _, _, _ -> }, onLocalScroll = {},
+                )
+                view.background = object : ColorDrawable(Color.WHITE) {
+                    override fun draw(canvas: Canvas) {
+                        recordings++
+                        super.draw(canvas)
+                    }
+                }
+                activity.setContentView(view)
+                view.viewTreeObserver.registerFrameCommitCallback { ready.countDown() }
+            }
+            check(ready.await(5, TimeUnit.SECONDS)) { "Missing initial hardware frame" }
+            onMain {
+                check(recordings > 0)
+                recordings = 0
+                view.viewTreeObserver.addOnDrawListener { frames.countDown() }
+                val now = SystemClock.uptimeMillis()
+                for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(now, now, action, 12f, 12f, 0)
+                    try {
+                        check(view.dispatchTouchEvent(event))
+                    } finally {
+                        event.recycle()
+                    }
+                }
+            }
+            check(frames.await(5, TimeUnit.SECONDS)) { "Missing ripple frames" }
+            onMain {
+                check(presses == 1 && recordings <= 1) {
+                    "Press count $presses, scene recordings during the ripple $recordings"
+                }
+            }
+        } finally {
+            onMain { activity.finish() }
+        }
     }
 
     private fun quantity() = uiAutomation.rootInActiveWindow

@@ -1441,7 +1441,7 @@ fn build_at(
     )?;
     if let (Some(stage), Some(_)) = (stage, &result) {
         let record = stage.path().join("product.json");
-        exact_native_cache::publish(stage, &[(&bundle, &out), (&record, &out)], |_| Ok(()))?;
+        exact_native_cache::publish(stage, &[(&bundle, &out), (&record, &out)], None, |_| Ok(()))?;
     }
     Ok(result)
 }

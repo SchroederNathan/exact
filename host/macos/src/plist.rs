@@ -1,6 +1,7 @@
 //! `Info.plist` generation for native macOS `.app` bundles (`LLP 1252` D1/D3).
 
 use crate::MacosAppConfig;
+use exact_apple_tool::build::native_views::local::Packages;
 use exact_apple_tool::build::xml_escape;
 use std::fmt::Write;
 
@@ -30,7 +31,7 @@ pub(crate) fn render_plan_plist(
     config: &MacosAppConfig,
     has_bundled_fonts: bool,
     plan: &exact_plan::Plan,
-    packages: &exact_apple_tool::build::native_views::local::Packages,
+    packages: &Packages,
     digest: Option<&str>,
 ) -> Result<String, String> {
     use exact_schema::PropId;
@@ -152,20 +153,23 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
     Ok(xml)
 }
 
-pub(crate) fn capture_entitlements(
-    purposes: &std::collections::BTreeMap<String, String>,
-) -> String {
+pub(crate) fn module_entitlements(packages: &Packages) -> String {
     let mut xml =
         String::from(r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>"#);
     for (usage, name) in [
         ("NSCameraUsageDescription", "camera"),
         ("NSMicrophoneUsageDescription", "audio-input"),
     ] {
-        if purposes.contains_key(usage) {
+        if packages.purposes.contains_key(usage) {
             xml.push_str(&format!(
                 "<key>com.apple.security.device.{name}</key><true/>"
             ));
         }
+    }
+    if packages.apple_sign_in {
+        xml.push_str(
+            "<key>com.apple.developer.applesignin</key><array><string>Default</string></array>",
+        );
     }
     xml.push_str("</dict></plist>");
     xml

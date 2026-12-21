@@ -4,7 +4,7 @@
 
 use exact_game_core::{Game, Player};
 use exact_game_native::{shared, Command, Display, Event, Gpu, Note, Options};
-use exact_game_native::{Renderer, Renewal, Screen, Seed, Shared, Shown, Start, Time};
+use exact_game_native::{Renderer, Renewal, Screen, Seed, Shared, Shown, Start, Summary, Time};
 use exact_gpu_device::{Capabilities, Command as Do, Device, Frame, PresentTarget, Reply};
 use exact_gpu_device::{ReplyBody, Span, SubmissionId};
 use exact_gpu_wgpu::Presented;
@@ -925,4 +925,25 @@ impl<const HZ: u32> Game for Marked<HZ> {
 pub fn mark(n: usize) -> Event {
     use exact_game_core::PointerPhase::{Down, Move};
     Event::Pointer([n as f64, 0.0], [Move, Down][usize::from(n == 0)])
+}
+
+/// How many turns presented no frame for this reason.
+pub fn skipped(summary: &Summary, why: &str) -> u64 {
+    summary.skipped.get(why).copied().unwrap_or(0)
+}
+
+/// Checks that every turn of a timing run presented a frame or was counted
+/// once, under one reason.
+pub fn accounted(summary: &Summary) -> Result<(), String> {
+    let counted: u64 = summary.skipped.values().sum();
+    if summary.times.len() as u64 != summary.frames || summary.frames + counted != summary.turns {
+        return Err(format!(
+            "{} frame times for {} frames and {:?} in {} turns",
+            summary.times.len(),
+            summary.frames,
+            summary.skipped,
+            summary.turns
+        ));
+    }
+    Ok(())
 }

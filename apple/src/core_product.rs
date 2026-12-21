@@ -105,10 +105,12 @@ type Admission = Admitted<{ LINKS.data.is_some() }, { LINKS.selection() }>;
 #[cfg(any(not(exact_core_product), exact_apple_world))]
 type Admission = Admitted<true, { u32::MAX }>;
 
+type AdmissionResult = Result<Admission, String>;
+
 #[cfg(all(exact_core_product, not(exact_core_no_std)))]
 pub(super) struct WindowProduct {
     pub(super) app: std::sync::Arc<exact_core_engine::ExactApp>,
-    admission: std::sync::OnceLock<(Option<i32>, Result<Admission, String>)>,
+    admission: std::sync::Mutex<Option<(Option<i32>, AdmissionResult)>>,
 }
 
 #[cfg(all(exact_core_product, not(exact_core_no_std)))]
@@ -120,18 +122,28 @@ impl WindowProduct {
         }
     }
 
-    // The archive fixes the product, presenter and style column. Only
-    // UIKit's sampled inset can vary between windows of this app.
+    // AppKit workers can open sibling windows concurrently. The archive fixes
+    // the product, presenter and style column. Only UIKit's inset can vary.
     fn admitted(
         &self,
         inset: Option<i32>,
-        inspect: impl Fn() -> Result<Admission, String>,
-    ) -> Result<Admission, String> {
-        let (first, result) = self.admission.get_or_init(|| (inset, inspect()));
-        if *first == inset {
-            result.clone()
-        } else {
-            inspect()
+        inspect: impl FnOnce() -> AdmissionResult,
+    ) -> AdmissionResult {
+        let mut cached = self
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*cached {
+            Some((first, result)) if *first == inset => result.clone(),
+            Some(_) => {
+                drop(cached);
+                inspect()
+            }
+            None => {
+                let result = inspect();
+                *cached = Some((inset, result.clone()));
+                result
+            }
         }
     }
 
@@ -146,11 +158,7 @@ impl WindowProduct {
             id,
             measure,
             viewport,
-            |input, links| {
-                self.admitted(links.uikit_row_inset, || {
-                    Admission::new(input.clone(), links)
-                })
-            },
+            |input, links| self.admitted(links.uikit_row_inset, || Admission::new(input, links)),
         )
     }
 }
@@ -164,7 +172,7 @@ fn product(
     id: u64,
     measure: impl Measurer,
     viewport: Viewport,
-    admit: impl FnOnce(PlanInput, exact_core_plan::Links) -> Result<Admission, String>,
+    admit: impl FnOnce(PlanInput, exact_core_plan::Links) -> AdmissionResult,
 ) -> Result<Interim, String> {
     let links = LINKS.in_column(COLUMN);
     let host = HostInputs {

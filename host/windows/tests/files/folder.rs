@@ -586,6 +586,102 @@ fn seeded_thumbnails_follow_the_visible_group_and_keep_bad_files_in_place() {
 }
 
 #[test]
+fn seeded_folder_reveal_cannot_edit_the_filter_copy_or_repeat() {
+    let root = tempfile::tempdir().unwrap();
+    let source = include_str!("../../../../apps/files/app.contract");
+    let scroll = r#"scrollIntoView("entries", destination, block="nearest")"#;
+    let rejected = |plan| {
+        let calls = Folder::open(root.path()).unwrap().worker().unwrap();
+        exact_windows::Display::with_calls(plan, calls, (640, 480), 96, || {}).is_err()
+    };
+    for invalid in [
+        source.replace("change(revealFolder)", "after(10, revealFolder)"),
+        source.replace("change(revealFolder)", "change(copyName)"),
+        source.replace(scroll, r#"focus("filter")"#),
+        source.replace(scroll, "choice = destination"),
+        source.replace(scroll, &format!("{scroll}\n    copyName()")),
+    ] {
+        assert!(rejected(contract::compile(&invalid).unwrap()));
+    }
+    let mut alias = plan().unwrap();
+    alias.timers[0].action = alias
+        .handlers
+        .iter()
+        .find(|h| h.event == exact_plan::EventKind::Input)
+        .unwrap()
+        .action;
+    assert!(rejected(alias));
+}
+
+#[test]
+fn seeded_back_reveals_the_folder_once_and_uses_its_new_row() {
+    use exact_windows::{Display, Held, Input};
+    use std::{sync::mpsc, time::Duration};
+
+    let root = tempfile::tempdir().unwrap();
+    for index in 0..40 {
+        fs::create_dir(root.path().join(format!("Box {index:02}"))).unwrap();
+    }
+    let (send, recv) = mpsc::channel();
+    let calls = Folder::open(root.path()).unwrap().worker().unwrap();
+    let mut app = Display::with_calls(plan().unwrap(), calls, (640, 480), 96, move || {
+        let _ = send.send(());
+    })
+    .unwrap();
+    let show = |frame, _| Ok(frame);
+    let settle = |app: &mut Display<DirectoryCalls>| {
+        while app.host.unanswered() > 0 {
+            recv.recv_timeout(Duration::from_secs(10)).unwrap();
+            app.dispatch(Input::Tick, show).unwrap();
+        }
+    };
+    let key = |app: &mut Display<DirectoryCalls>, key| {
+        app.dispatch(Input::Stroke(key, Held::default(), false), show)
+            .unwrap();
+        settle(app);
+    };
+    app.dispatch(Input::Expose, show).unwrap();
+    settle(&mut app);
+    key(&mut app, "End");
+    key(&mut app, "Enter");
+    fs::remove_dir(root.path().join("Box 00")).unwrap();
+    press(&mut app, "back");
+    settle(&mut app);
+    assert!(app.host.text("detail").unwrap().starts_with("Box 39"));
+    if let Some(deadline) = app.host.deadline() {
+        app.host.wake(deadline).unwrap();
+        app.dispatch(Input::Tick, show).unwrap();
+    }
+    assert!(app.host.deadline().is_none());
+    assert_ne!(app.host.focus(), app.host.find("selection"));
+    let node = app.host.find("open-38").unwrap();
+    assert!(app.host.presented().unwrap().controls.iter().any(|c| {
+        c.node == node && c.rect.y >= c.clip.y && c.rect.y + c.rect.h <= c.clip.y + c.clip.h
+    }));
+    key(&mut app, "ArrowUp");
+    assert!(app.host.text("detail").unwrap().starts_with("Box 38"));
+    assert_eq!(app.host.focus(), app.host.find("selection"));
+    key(&mut app, "Enter");
+    press(&mut app, "back");
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "Box").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), show).unwrap();
+    settle(&mut app);
+    assert!(app.host.text("detail").is_none());
+    assert_eq!(app.host.field_text(face.field.node), "Box");
+    assert!(app.host.deadline().is_none());
+    press(&mut app, "forward");
+    settle(&mut app);
+    fs::remove_dir(root.path().join("Box 38")).unwrap();
+    fs::write(root.path().join("Box 38"), "file").unwrap();
+    press(&mut app, "back");
+    settle(&mut app);
+    assert!(app.host.text("detail").is_none());
+    assert!(app.host.find("forward").is_none());
+}
+
+#[test]
 fn seeded_back_returns_to_the_parent_page_and_name_search() {
     use exact_windows::{Display, Held, Input};
     use std::{sync::mpsc, time::Duration};

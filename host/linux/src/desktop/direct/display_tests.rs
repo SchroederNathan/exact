@@ -7,11 +7,17 @@ fn seeded_click_combines_focus_and_reply_without_stalling() {
     assert!(!defer_focus(true, 1, false, false));
     assert!(!defer_focus(true, 0, true, false));
     assert!(!defer_focus(true, 0, false, true));
-    assert!(ready(1, false, true, true));
+    // An idle compositor can fire a callback before the action returns.
+    // During that gap a reply, scroll or timeout can draw, but focus alone waits.
+    assert!(!ready(0, false, true, false));
+    assert!(ready(0, false, true, true));
+    assert!(ready(0, true, true, false));
+    assert!(ready(0, false, false, false));
+    assert!(!ready(1, false, true, true));
     assert!(!ready(1, false, false, true));
     assert!(!ready(1, false, true, false));
     assert!(ready(1, true, false, false));
-    assert!(ready(0, false, true, false));
+    assert!(!ready(2, true, false, true));
     assert!(!ready(2, true, true, true));
 }
 

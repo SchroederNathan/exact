@@ -59,6 +59,7 @@ component Files:
   state folderId = ""
   state parents: Visit[] = []
   state future: Visit[] = []
+  state returning = false
   state page = 0
   state revision = 0
   state query = ""
@@ -66,13 +67,14 @@ component Files:
   state search = ""
   state inText = false
   state descending = false
-  state picked = ""
+  state choice = ""
   state reading = ""
   state expanded = false
   state photoPage = 0
   resource listing = folder(folderId, page, search, inText, descending, revision) as shape Directory else empty()
   derive needle = filtering ? query.toLowerCase() : ""
   derive entries = needle == "" || query == listing.term ? listing.entries : listing.entries.filter(item => item.name.toLowerCase().includes(needle))
+  derive picked = returning ? destination : choice
   derive cursor = entries.map(item => item.id).indexOf(picked)
   derive selected = entryAt(entries, cursor)
   derive ahead = firstVisit(future)
@@ -91,18 +93,24 @@ component Files:
   resource tiles = thumbnails(group.map(item => item.id)) when showing && group.length > 0 as shape string[] else empty()
   resource content = fileText(reading) when reading != "" && !picture as shape string
   resource photo = filePicture(reading) when reading != "" && picture as shape Photo
+  task returned when returning && !pending(listing) && !failed(listing) && destination != "" key=revision:
+    change(revealFolder)
+  action revealFolder:
+    scrollIntoView("entries", destination, block="nearest")
   action filterPage(value: string):
     query = value
+    returning = false
     filtering = true
     photoPage = 0
     reading = ""
   action browse(id: string, number: number, term: string):
     search = term
+    returning = false
     photoPage = 0
     reading = ""
     folderId = id
     page = number
-    picked = ""
+    choice = ""
     revision = revision + 1
   action reverseOrder:
     descending = !descending
@@ -137,6 +145,7 @@ component Files:
       let visit = Visit(child=previous.child, page=inText ? 0 : listing.page, term=inText ? "" : listing.term, filter=filtering && !inText ? query : "", descending=descending)
       future = [visit].concat(future.slice(0, 31))
       restoreVisit(listing.up, previous)
+      returning = true
     else:
       openFolder(listing.up)
   action searchFolder:
@@ -156,7 +165,8 @@ component Files:
       select(item)
   action select(item: Entry):
     reading = ""
-    picked = item.id
+    returning = false
+    choice = item.id
     if item.file:
       focus("preview")
     else:
@@ -168,7 +178,8 @@ component Files:
     let id = entryAt(pictures, index).id
     reading = previewing ? id : ""
     photoPage = floor(index / 4) + 1
-    picked = id
+    returning = false
+    choice = id
   action showPhotos(index: number):
     pickPhoto(index, false)
   action revealSelection:
@@ -196,7 +207,7 @@ component Files:
       descend(selected)
     else:
       reading = ""
-      picked = ""
+      choice = ""
   action activate:
     if selected.file:
       preview()
@@ -340,7 +351,7 @@ component Files:
                     scroll flex=1 min-height=0 width="100%" padding=(readingText ? 6 : 0) box-sizing="border-box" tabindex=(readingText ? 0 : -1) aria-label=`Text preview of ${selected.name}` testId="reader":
                       text (content == "" ? "This file is empty." : content) font-size=15 white-space="pre-wrap" color="light-dark(#19313e, #e5f4fc)" testId="content"
             row height=32 flex-shrink=0 align-items="center" gap=8:
-              text (selected.folder ? `${selected.name}    /    Enter to open` : selected.file ? `${selected.name}    /    ${selected.size} ${selected.size == 1 ? "byte" : "bytes"}` : "This item is unavailable.") color="light-dark(#1a594f, #97e4d9)" flex=1 min-width=0 font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="detail"
+              text (selected.folder ? `${selected.name}    /    ${returning ? "Folder" : "Enter to open"}` : selected.file ? `${selected.name}    /    ${selected.size} ${selected.size == 1 ? "byte" : "bytes"}` : "This item is unavailable.") color="light-dark(#1a594f, #97e4d9)" flex=1 min-width=0 font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="detail"
               if showing:
                 button "List" press=showList width=72 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="selection"
               else:
