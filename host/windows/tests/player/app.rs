@@ -8,6 +8,65 @@ impl Playlist {
 }
 
 #[test]
+fn seeded_volume_survives_mute_and_track_changes_without_seeking() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ["Night.wav", "Day.mp4"].map(|name| root.path().join(name));
+    for path in &paths {
+        std::fs::write(path, [0; 8]).unwrap();
+    }
+    let queue = Playlist::open(&paths).unwrap();
+    let mut app = Display::with_calls(plan().unwrap(), queue, (640, 480), 96, || {}).unwrap();
+    let show = |frame, _| Ok(frame);
+    app.dispatch(Input::Expose, show).unwrap();
+    let playback = |app: &Display<Playlist>| {
+        let companion = app.host.companion();
+        let track = companion.audio.values().next().unwrap();
+        (track.clone(), companion.audio_volume[&track.node])
+    };
+    let (audio, level) = playback(&app);
+    assert_eq!(level, 1.);
+    let node = app.host.find("volume").unwrap();
+    let rect = app
+        .host
+        .presented()
+        .unwrap()
+        .controls
+        .iter()
+        .find(|c| c.node == node)
+        .unwrap()
+        .rect;
+    let (x, y) = (rect.x + rect.w / 2, rect.y + rect.h / 2);
+    for event in [Input::Down(x, y), Input::Up(x, y)] {
+        app.dispatch(event, show).unwrap();
+    }
+    assert_eq!(playback(&app), (audio.clone(), 0.5));
+    let mute = Input::Stroke(
+        "m",
+        Held {
+            control: true,
+            ..Held::default()
+        },
+        false,
+    );
+    app.dispatch(mute, show).unwrap();
+    assert_eq!(playback(&app), (audio, 0.));
+    app.dispatch(Input::Stroke("PageDown", Held::default(), false), show)
+        .unwrap();
+    assert_eq!(app.host.text("percent").as_deref(), Some("40%"));
+    click(&mut app, "play-1");
+    let (clip, level) = playback(&app);
+    assert!(!clip.paused);
+    assert_eq!(level, 0.);
+    app.host
+        .audio_event(&clip, AudioEvent::TimeUpdate(12.))
+        .unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    click(&mut app, "mute");
+    assert_eq!(playback(&app), (clip, 0.4));
+    assert_eq!(app.host.text("time").as_deref(), Some("0:12 / –:––"));
+}
+
+#[test]
 fn seeded_video_frames_belong_to_the_active_clip() {
     use display::Picture;
     let root = tempfile::tempdir().unwrap();

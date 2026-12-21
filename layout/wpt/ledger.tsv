@@ -5,7 +5,7 @@ css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-flexbox	235	163	0	72	0	0	bff81278e8ca8a824ac85a6f273545047a6dd7a16aa4950612cac12f4dff3c76
 css/css-grid	574	284	0	290	0	0	0a2e26f925ab99ad48244eb81de0ca1c98f3d9f6cd6b7a8e94853c6dd4eb1d9f
-css/css-position	4	1	0	3	0	0	32f03aa1089c341498d8c3c3664d7c2c04216540139f2e035b047630fd4996ff
+css/css-position	4	2	0	2	0	0	5e9eec89eb8762d17e74a38feecf97d82c31a01c9591a5c12cbdeecd328aeb3c
 css/css-sizing	100	67	0	33	0	0	c1dcc31b5b7184a5e0c6412110dadf95f6235548e9b1ceee16916ed128d09f34
 css/css-values	10	10	0	0	0	0	b23db708af6f80c59de0914dd23f4820a591c038caf3e9546cabbf1a2af2d9b8
 # matched files
@@ -551,6 +551,7 @@ css/css-grid/subgrid/subgrid-baseline-016.html
 css/css-grid/subgrid/subgrid-baseline-017.html
 css/css-grid/subgrid/subgrid-baseline-018.html
 css/css-position/position-absolute-margin-auto-001.html
+css/css-position/position-absolute-with-negative-sized-imcb.html
 css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html
 css/css-sizing/aspect-ratio/aspect-ratio-minimum-size-single-axis-scroll-container.html
 css/css-sizing/aspect-ratio/box-sizing-squashed.html

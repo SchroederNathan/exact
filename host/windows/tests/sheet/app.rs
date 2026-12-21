@@ -2,6 +2,8 @@ use super::*;
 use exact_windows::{Display, Held, Input};
 use std::{sync::mpsc, time::Duration};
 
+#[path = "history.rs"]
+mod history;
 #[path = "../document/retry.rs"]
 mod retry;
 
@@ -17,7 +19,10 @@ fn open_with_wake(text: &str) -> (Display<Table>, mpsc::Receiver<()>) {
 }
 
 fn open_snapshot(input: Source) -> (Display<Table>, mpsc::Receiver<()>) {
-    let plan = plan().unwrap();
+    start(plan().unwrap(), input)
+}
+
+fn start(plan: Plan, input: Source) -> (Display<Table>, mpsc::Receiver<()>) {
     let calls = Table::new(&plan, input).unwrap();
     let (tx, rx) = mpsc::channel();
     let mut display = Display::with_calls(plan, calls, (640, 480), 96, move || {

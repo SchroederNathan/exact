@@ -197,8 +197,11 @@ is available.
 
 If you prepare the input with `ios` and the app's `grants` include
 `notifications.push`, the profile must set `aps-environment` to
-`production`. With `ios-archive`, the imported app already carries
-its signed entitlements.
+`production`. If an `ios` input links an app-owned provider that
+requires `signin.apple`, `app.json` must grant `signin.apple` and the
+profile must set `com.apple.developer.applesignin` to `["Default"]`.
+With `ios-archive`, the imported app already carries its signed
+entitlements.
 
 Set `out` to the absolute path of the directory containing the approved
 `device-input`. Set `EXACT_APPLE_TEAM`,

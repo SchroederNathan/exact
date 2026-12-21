@@ -7,7 +7,7 @@ fn keys_preserve_clusters_and_selection_edges() {
         let text = format!("a{cluster}z");
         let end = 1 + cluster.len();
         let inside = 1 + cluster.chars().next().unwrap().len_utf8();
-        let key = |a, c, k, shift| key_range(&text, a, c, k, shift, false);
+        let key = |a, c, k, shift| key_range(&text, a, c, k, shift, false, None);
         assert_eq!(key(1, 1, right, false), (end, end));
         assert_eq!(key(end, end, left, true), (end, 1));
         assert_eq!(key(end, end, back, false), (1, end));
@@ -20,8 +20,8 @@ fn keys_preserve_clusters_and_selection_edges() {
         assert_eq!(key(end, 0, right, false), (end, end));
         assert_eq!(key(end, 1, left, true), (end, 0));
     }
-    assert_eq!(key_range("", 0, 0, back, false, false), (0, 0));
-    assert_eq!(key_range("z", 1, 1, delete, false, false), (1, 1));
+    assert_eq!(key_range("", 0, 0, back, false, false, None), (0, 0));
+    assert_eq!(key_range("z", 1, 1, delete, false, false, None), (1, 1));
 }
 
 const FIELD: Target = Target {
@@ -79,7 +79,7 @@ fn seeded_paging_keeps_the_destination_visible_without_wrapping() {
 fn seeded_word_keys_skip_punctuation_and_preserve_selections() {
     let s = "abc  def.ghi jkl";
     let (left, right, back, delete) = (0xff51, 0xff53, 0xff08, 0xffff);
-    let word = |a, c, k, shift| key_range(s, a, c, k, shift, true);
+    let word = |a, c, k, shift| key_range(s, a, c, k, shift, true, None);
     for (from, to) in [(15, 13), (13, 9), (9, 5), (5, 0), (0, 0)] {
         assert_eq!(word(from, from, left, false), (to, to));
         assert_eq!(word(from, from, back, false), (to, from));
@@ -101,22 +101,31 @@ fn seeded_word_keys_follow_native_boundaries_in_utf8() {
     let s = "🚀 ok e\u{301}cole";
     let end = s.len();
     let start = "🚀 ok ".len();
-    assert_eq!(key_range(s, end, end, 0xff08, false, true), (start, end));
     assert_eq!(
-        key_range(s, start, start, 0xff51, true, true),
+        key_range(s, end, end, 0xff08, false, true, None),
+        (start, end)
+    );
+    assert_eq!(
+        key_range(s, start, start, 0xff51, true, true, None),
         (start, "🚀 ".len())
     );
-    assert_eq!(key_range(s, 0, 0, 0xffff, false, true), (0, "🚀 ok".len()));
     assert_eq!(
-        key_range(s, start + 1, start + 1, 0xffff, false, true),
+        key_range(s, 0, 0, 0xffff, false, true, None),
+        (0, "🚀 ok".len())
+    );
+    assert_eq!(
+        key_range(s, start + 1, start + 1, 0xffff, false, true, None),
         (start, start + 3)
     );
     let text = "שלום עולם";
     let split = "שלום".len();
-    assert_eq!(key_range(text, 0, 0, 0xff51, false, true), (split, split));
-    assert_eq!(key_range(text, 0, 0, 0xffff, false, true), (0, split));
     assert_eq!(
-        key_range(text, text.len(), text.len(), 0xff08, false, true),
+        key_range(text, 0, 0, 0xff51, false, true, None),
+        (split, split)
+    );
+    assert_eq!(key_range(text, 0, 0, 0xffff, false, true, None), (0, split));
+    assert_eq!(
+        key_range(text, text.len(), text.len(), 0xff08, false, true, None),
         (split + 1, text.len())
     );
 }
@@ -129,4 +138,78 @@ fn seeded_shift_click_extends_only_the_current_field() {
     assert!(!extend_field(hit, REPLACEMENT, false, true));
     assert!(!extend_field(None, FIELD, false, true));
     assert!(extend_field(hit, FIELD, false, true));
+}
+
+#[test]
+fn seeded_arrows_follow_the_field_direction_without_reversing_deletion() {
+    let (left, right, back, delete) = (0xff51, 0xff53, 0xff08, 0xffff);
+    for cluster in ["ש", "שׁ", "نَ"] {
+        let text = format!("א{cluster}ב");
+        let a = "א".len();
+        let b = a + cluster.len();
+        let end = text.len();
+        let key =
+            |anchor, cursor, k, shift| key_range(&text, anchor, cursor, k, shift, false, None);
+        assert_eq!(key(end, end, right, false), (b, b));
+        assert_eq!(key(b, b, right, false), (a, a));
+        assert_eq!(key(a, a, left, true), (a, b));
+        assert_eq!(key(b, b, right, true), (b, a));
+        for (anchor, cursor) in [(a, b), (b, a)] {
+            assert_eq!(key(anchor, cursor, left, false), (b, b));
+            assert_eq!(key(anchor, cursor, right, false), (a, a));
+        }
+        assert_eq!(key(a, a, delete, false), (a, b));
+        assert_eq!(key(b, b, back, false), (a, b));
+        assert_eq!(key(end, end, left, false), (end, end));
+        assert_eq!(key(0, 0, right, false), (0, 0));
+    }
+}
+
+#[test]
+fn seeded_arrows_follow_visual_stops_across_digits() {
+    let canvas = cairo::ImageSurface::create(cairo::Format::Rgb24, 240, 40).unwrap();
+    let ctx = cairo::Context::new(&canvas).unwrap();
+    let line = pangocairo::functions::create_layout(&ctx);
+    for (value, order) in [("ש123ד", [7, 5, 3, 4, 2, 0]), ("aאבגz", [0, 1, 5, 3, 7, 8])] {
+        line.set_text(value);
+        let key = |a, b, k, shift| key_range(value, a, b, k, shift, false, Some(&line));
+        let (left, right) = (0xff51, 0xff53);
+        for stops in order.windows(2) {
+            let (a, b) = (stops[0], stops[1]);
+            assert!(line.cursor_pos(a as i32).0.x() < line.cursor_pos(b as i32).0.x());
+            assert_eq!(key(a, a, right, false), (b, b));
+            assert_eq!(key(b, b, left, false), (a, a));
+            assert_eq!(key(a, a, right, true), (a, b));
+            assert_eq!(key(b, b, left, true), (b, a));
+            for (anchor, cursor) in [(a, b), (b, a)] {
+                assert_eq!(key(anchor, cursor, left, false), (a, a));
+                assert_eq!(key(anchor, cursor, right, false), (b, b));
+            }
+            assert_eq!(key(a, b, 0xffff, false), (a, b));
+        }
+        let first = order[0];
+        let last = order[5];
+        assert_eq!(key(first, first, left, false), (first, first));
+        assert_eq!(key(last, last, right, false), (last, last));
+    }
+}
+
+#[test]
+fn seeded_visual_stops_keep_clusters_and_track_unpainted_input() {
+    let canvas = cairo::ImageSurface::create(cairo::Format::Rgb24, 240, 40).unwrap();
+    let ctx = cairo::Context::new(&canvas).unwrap();
+    let line = pangocairo::functions::create_layout(&ctx);
+    for cluster in ["e\u{301}", "👩🏽‍💻", "🇯🇵", "क्‍ष"] {
+        let text = format!("x{cluster}z");
+        line.set_text(&text);
+        let end = cluster.len() + 1;
+        let go = |i, k| key_range(&text, i, i, k, false, false, Some(&line));
+        assert_eq!(go(1, 0xff53), (end, end));
+        assert_eq!(go(end, 0xff51), (1, 1));
+    }
+    line.set_text("old");
+    let key = |at| key_range("ש123ד", at, at, 0xff53, false, false, Some(&line));
+    assert_eq!(key(5), (3, 3));
+    assert_eq!(key(3), (4, 4));
+    assert_eq!(line.text().as_str(), "old");
 }

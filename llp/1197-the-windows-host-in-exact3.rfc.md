@@ -133,7 +133,13 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   still pending. Enter can submit the retained text for the new folder.
   **Back** requests the previous page and submitted name search using
   the current listing's parent key. Keep at most 32 parent visits in
-  Contract. Store only page numbers, name orders, searches and filters.
+  Contract. Store the child name, page number, name order, search and
+  filter for each step. Keep up to 32 return steps for **Forward**.
+  Offer it only when a folder of that exact name is on the visible
+  page. Use the new listing's key. Restore a name search and page in
+  either direction. After a content search return to the child's
+  first page without reading file contents. Opening a folder directly,
+  Up, Home and **End search** clear the forward steps.
   Apply the previous page filter only if it still matches the draft.
   Up discards one visit. Home clears the history. [Return through two
   folders](../host/windows/tests/files/folder.rs) and clamp the page
@@ -208,14 +214,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   behind earlier input. Drop it on a different frame or lost focus.
   Only a foreground choice can authorize a clipboard write.
   [Inspect the native commands and their labels](../host/windows/tests/desktop/mod.rs).
-- **Display shortcuts.** Forward F5, Alt+Left and Alt+Up to the existing
+- **Display shortcuts.** Forward F5, Alt+Left, Alt+Right and Alt+Up to the existing
   [shortcut dispatcher](../host/linux/src/host/typing.rs) with the
   modifiers and repeat bit recorded on receipt. A visible button
   declares the chord in `aria-keyshortcuts`. If no button takes it,
   deliver the key name to `keydown`. For a handler that requests a
   `KeyboardEvent`, preserve Shift, Control, Alt, Meta and repeat.
-  Send `ArrowLeft` with Alt for Alt+Left. Only the dedicated Back
-  key sends `BrowserBack` (LLP 1231 D10).
+  Send the arrow name with Alt for Alt+Left and Alt+Right. Only the
+  dedicated keys send `BrowserBack` and `BrowserForward` (LLP 1231 D10).
   On the display, map Control with A through Z to a lowercase
   [key name](../host/windows/src/win32/keys.rs). Preserve Shift.
   Leave Control with Alt to Windows for layouts that use AltGr.
@@ -374,7 +380,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   an incomplete reply makes the previous pair ineligible.
   On submission, keep the displaced pair in window state only if
   complete and at most 10,000 UTF-16 units. Keep at most eight such
-  pairs. Show one at a time. Browsing preserves the draft and any
+  pairs. Show one in full at a time. In **History** or on Ctrl+H,
+  list the earlier pairs in order with a line for each question
+  and reply. Selecting one opens the answer. Escape returns to
+  the previous selection. Browsing preserves the draft and any
   warning about the latest request. Leave history on review. Never
   take outgoing context from history. Forget it on return to the
   model list or close. Confirm before clearing a conversation or
@@ -440,7 +449,7 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   expand beyond the limit even when its source fits.
 - **Audio.** A packaged display can select `desktop-audio` for the
   built-in audio element. [Admit](../engine/core-plan/src/admission_tests.rs)
-  only a source, pause state, identifiers and end or error handlers.
+  a source, pause state, identifiers and end or error handlers by default.
   Publish a paused track unless playback is explicit. Deliver source
   and pause changes even when [no pixels change](../engine/core-engine/src/terminal_companion/tests/carried.rs).
   Check the mounted node, generation and source before dispatch.
@@ -488,6 +497,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     Deliver the first completion to the window even while minimized.
     [Check](../host/windows/tests/player/turn.rs) replacement followed by
     replay of the original track and a duplicate completion.
+  - With `Sources::MEDIA_VOLUME`, admit `volume` and `muted` on audio and
+    video. Clamp volume to 0 through 1. Publish zero while muted and
+    preserve the authored level. Send changes even when no pixels
+    change. Apply the latest level on the worker before play, resume
+    and release of the video mute after the dimension check. Keep the
+    load, clock and pause state through level changes. Leave the system
+    mixer alone. [Check](../host/windows/tests/player/turn.rs) a mute
+    during opening and late validation of a replaced video.
   - A presenter with `Sources::MEDIA_TIME` can also admit `timeupdate`
     and `durationchange` on the selected media elements. Register for
     position and duration changes on the playback session before setting
@@ -688,6 +705,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     before calculation. [Check](../host/windows/tests/sheet/app.rs)
     overlapping fills on both axes, a full grid, export, reopening,
     the length limit at Z and undo.
+  - Keep every fill in the undo history. During replay of the applied
+    prefix, skip a fill if the next fill or clear covers its entire
+    rectangle and either clears it or fills in the same direction.
+    Intervening pastes supply their own text. A fill in the other
+    direction can read the earlier result along its starting edge.
+    [Check both directions and undo at 128 edits](../host/windows/tests/sheet/history.rs).
   - In a settled sheet, **Edit** or F2 loads the active cell's source
     into the draft and puts the caret at the end. Require a single
     cell and room for another revision. Preserve a different nonempty
@@ -5768,11 +5791,29 @@ Markdown file of at most 16 MiB without nulls, or a new path. Reject
 another editor holding the same sidecar lock. Load the field before
 its first frame and retain its mount across saves.
 
+Treat one leading UTF-8 byte order mark as part of the file encoding.
+Keep it out of the editor and preserve it on save, Save As and recovery.
+Compare the complete file for conflicts and count the mark toward the
+byte limit. If the body starts with a literal U+FEFF, write a mark
+before it even when the original had none. In that case remove the
+extra mark when the body no longer starts with U+FEFF.
+[Check first-heading navigation, recovery and reopening](../host/windows/form/tests/document.rs).
+
 Attach the native File menu only to a window with a document. Measure
 the client area after attaching it. Give the field and its text service
 first refusal on keys. For Open or Ctrl+O, start the same executable
-without paths. Its picker runs independently so the current window can
-keep saving and handling errors. Save queues the same operation as Ctrl+S.
+without paths. For New or Ctrl+N, start it with only `--new`. Both
+pickers run independently so the current window can keep saving and
+handling errors. Cancel leaves the current document untouched.
+
+New takes one unused name. On the document worker, share the
+[creation path](../host/windows/form/src/document.rs) with Save As.
+Acquire the lease, flush and publish an empty file without replacement,
+verify its contents and keep the lease for editing. Refuse an occupied
+name. Leave the new file in place even if the user types nothing.
+[Check creation and a collision](../host/windows/form/tests/document.rs).
+
+Save queues the same operation as Ctrl+S.
 Close and Ctrl+W follow the window close path. [Check the menu, queued
 edit and held close key](../host/windows/form/tests/desktop/actions.rs).
 

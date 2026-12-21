@@ -89,7 +89,8 @@ struct MacInspectorReader {
     let next = min(limit, held.distance)
     guard previous != nil || next != held.expected else { return nil }
     let y = previous ?? clip.scrollPosition.y
-    guard matches(clip, min(abs(y - held.expected), abs(y - limit))) else {
+    guard !scroll.isLiveScrolling, matches(clip, min(abs(y - held.expected), abs(y - limit)))
+    else {
       self.held = nil
       return nil
     }

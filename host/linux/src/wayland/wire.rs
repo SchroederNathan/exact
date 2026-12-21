@@ -1,9 +1,20 @@
 //! Protocol events common to the panel and desktop windows. Each presenter
-//! supplies its own Surface and Input, with separate keyboard and frame policies.
-use super::*;
+//! supplies its own Output and Input, with separate keyboard and frame policies.
+use super::{Buffers, Input, Output};
 use std::io::Read;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+pub(super) use std::time::{Duration, Instant};
+pub(super) use wayland_client::globals::{registry_queue_init, GlobalListContents};
+pub(super) use wayland_client::protocol::{
+    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
+    wl_shm_pool, wl_surface, wl_touch,
+};
+pub(super) use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle, WEnum};
+pub(super) use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
+};
+pub(super) use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 /// The pointer's first button (`BTN_LEFT` in `linux/input-event-codes.h`).
 const BUTTON: u32 = 0x110;
@@ -32,7 +43,69 @@ pub(super) fn lost(error: impl std::fmt::Display) -> String {
     format!("the Wayland display was lost: {error}")
 }
 
+pub(super) struct Surface {
+    pub(super) surface: wl_surface::WlSurface,
+    pub(super) shm: wl_shm::WlShm,
+    pub(super) output: Output,
+    pub(super) buffers: Option<Buffers>,
+    /// Pair the proposed size with its configure event before applying it.
+    pub(super) asked: Option<(u32, u32)>,
+    pub(super) configured: bool,
+    /// A `xdg_surface::Configure` was acknowledged and needs a `wl_surface.commit()`.
+    pub(super) pending_configure: bool,
+    pub(super) input: Vec<Input>,
+    /// The seat's devices, each while the seat has one.
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    mouse: Option<wl_pointer::WlPointer>,
+    touch: Option<wl_touch::WlTouch>,
+    /// Where the pointer is on the surface.
+    pub(super) pointer: (f32, f32),
+    /// What gives the pointer its image, where the compositor has it.
+    shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+    cursor: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
+    /// The key held down, by its code, and when it next repeats.
+    pub(super) held: Option<(u32, Instant)>,
+    /// The compositor's repeat: how long a key is held before its first, and between each.
+    pub(super) repeat: Option<(Duration, Duration)>,
+    pub(super) closed: bool,
+}
+
 impl Surface {
+    pub(super) fn open(
+        name: &str,
+        surface: wl_surface::WlSurface,
+        shm: wl_shm::WlShm,
+        base: xdg_wm_base::XdgWmBase,
+        shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+        output: Output,
+        handle: &QueueHandle<Self>,
+    ) -> Self {
+        let shell = base.get_xdg_surface(&surface, handle, ());
+        let window = shell.get_toplevel(handle, ());
+        window.set_title(name.into());
+        window.set_app_id(name.into());
+        surface.commit();
+        Self {
+            surface,
+            shm,
+            output,
+            buffers: None,
+            asked: None,
+            configured: false,
+            pending_configure: false,
+            input: Vec::new(),
+            keyboard: None,
+            mouse: None,
+            touch: None,
+            pointer: (0.0, 0.0),
+            shapes,
+            cursor: None,
+            held: None,
+            repeat: None,
+            closed: false,
+        }
+    }
+
     pub(super) fn wait(
         &mut self,
         queue: &mut wayland_client::EventQueue<Self>,
@@ -219,4 +292,60 @@ dispatch!(wl_touch::WlTouch, (), |state, _, event, _| {
         wl_touch::Event::Cancel => Input::TouchCancel,
         _ => return,
     });
+});
+
+dispatch!(xdg_surface::XdgSurface, (), |state, shell, event, _| {
+    if let xdg_surface::Event::Configure { serial } = event {
+        shell.ack_configure(serial);
+        if let Some((resize, (w, h))) = Input::RESIZE.zip(state.asked) {
+            state.asked = None;
+            state.input.push(resize(w, h));
+        }
+        state.configured = true;
+        state.pending_configure = true;
+    }
+});
+
+dispatch!(xdg_toplevel::XdgToplevel, (), |state, _, event, _| {
+    // The panel keeps its size unless the compositor specifies both axes.
+    let min = i32::from(Input::RESIZE.is_none());
+    match event {
+        xdg_toplevel::Event::Configure { width, height, .. } if width >= min && height >= min => {
+            state.asked = Some((width as u32, height as u32));
+        }
+        xdg_toplevel::Event::Close => state.closed = true,
+        _ => {}
+    }
+});
+
+dispatch!(wl_keyboard::WlKeyboard, (), |state, _, event, _| {
+    match event {
+        wl_keyboard::Event::Key {
+            key: code,
+            state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+            ..
+        } => {
+            state.input.push(Input::KeyDown(code));
+            // A modifier does not repeat, and does not end the repeat of the key held.
+            if Input::repeats(code) {
+                let first = state.repeat.map(|(first, _)| first);
+                state.held = first.map(|first| (code, Instant::now() + first));
+            }
+        }
+        wl_keyboard::Event::Key { key: code, .. } => {
+            state.held = state.held.filter(|(key, _)| *key != code);
+            if let Some(release) = Input::KEY_UP {
+                state.input.push(release(code));
+            }
+        }
+        // A rate of none turns repeat off.
+        wl_keyboard::Event::RepeatInfo { rate, delay } => {
+            state.repeat = crate::wayland::repeat_info(rate, delay, &mut state.held);
+        }
+        wl_keyboard::Event::Leave { .. } => {
+            state.held = None;
+            state.input.push(Input::KEYBOARD_LEFT);
+        }
+        other => state.keyboard_event(other),
+    }
 });

@@ -165,10 +165,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
         setAppScrollActive(session, isLiveScrolling)
       }
       rowImages?.active = isLiveScrolling
-      if isLiveScrolling {
-        inspectorReader = MacInspectorReader()
-        stripReader.cancel()
-      } else {
+      if !isLiveScrolling {
         wheelLive = false
         pendingRest = nil
         settleTimer?.invalidate()
@@ -1314,7 +1311,10 @@ extension SessionView {
     // Clip scaling can leave subpixel roundoff at the constrained edge.
     if abs(delta) > 1e-7 && !scroll.adjustingGeometry && scroll.movedGeneration == nil {
       scroll.movedGeneration = node.generation
-      if !axis.across && !scroll.isLiveScrolling {
+      // A live scroll can start and finish entirely in the elastic range.
+      if axis.across {
+        if scroll.isLiveScrolling { scroll.stripReader.cancel() }
+      } else {
         scroll.inspectorReader.moved(scroll.contentView)
       }
     }

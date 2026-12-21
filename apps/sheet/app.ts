@@ -145,6 +145,22 @@ function byteLength(text: string): number {
 
 type Edit = { row: number, column: number, text: string, fill: string, height: number, width: number }
 
+// Pastes supply their own text. Stop at the next fill or clear because a
+// fill can copy earlier results beyond the rectangle that gets replaced.
+function replacedFill(fill: Edit, edits: readonly Edit[], index: number): boolean {
+  for (let i = index + 1; i < edits.length; i++) {
+    const next = edits.at(i)!
+    if (!next.fill || next.fill === "expand") continue
+    // A covering fill in the same direction reads a leading edge that
+    // the earlier fill left untouched.
+    return (next.fill === "clear" || next.fill === fill.fill) &&
+      next.row <= fill.row && next.column <= fill.column &&
+      next.row + next.height >= fill.row + fill.height &&
+      next.column + next.width >= fill.column + fill.width
+  }
+  return false
+}
+
 function shifted(source: string, down: number, right: number): string {
   if ((!down && !right) || !source.trim().startsWith("=")) return source
   return source.replace(/(^|[=+\-*\/:( ])(\$?)([a-zA-Z])(\$?)([1-9][0-9]{0,2})\b/g,
@@ -236,7 +252,8 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
   const fills = new Map<number, { source: string, down: number, right: number }>()
   // Later pastes can widen a table without moving an earlier fill.
   const stride = letters.length
-  for (const edit of edits) {
+  for (let index = 0; index < edits.length; index++) {
+    const edit = edits.at(index)!
     if (edit.fill && edit.fill !== "expand") {
       const across = edit.fill === "right"
       if ((!across && edit.fill !== "down" && edit.fill !== "clear") ||
@@ -252,6 +269,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
         }
         continue
       }
+      if (replacedFill(edit, edits, index)) continue
       const count = across ? edit.height : edit.width
       const length = across ? edit.width : edit.height
       for (let i = 0; i < count; i++) {

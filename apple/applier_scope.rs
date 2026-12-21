@@ -38,6 +38,7 @@ const NON_APPLIER: &[&str] = &[
     "SessionChain.swift",
     "NativeChain.swift",
     "ViewGeometry.swift",
+    "ScrollGeometry.swift",
     "FoldHost.swift",
     "FoldHinge.swift",
     "FoldContinuous.swift",

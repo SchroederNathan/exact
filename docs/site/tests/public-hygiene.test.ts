@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { join, resolve } from 'node:path';
 import { sections } from '../constants/navigation.ts';
+import citations from './llp-citations.json';
 import {
   AUTO_GENERATED_MAIN_SOURCES,
   LEGACY_LEAK_CEILING,
@@ -10,6 +11,7 @@ import {
   exceededCeilingProblems,
   findHygieneProblems,
   hasPublishedBanner,
+  staleCeilingProblems,
   stripPublishedBanner,
   validatePublishedNavSource,
 } from '../tools/public-hygiene.ts';
@@ -102,16 +104,76 @@ describe('public-hygiene helpers', () => {
     ]);
   });
 
-  test('enforces legacy ceilings per problem kind so removing one LLP cannot hide a new checkbox', () => {
+  test('guides and tool output agree on which design references are internal', () => {
+    for (const [text, internal] of citations as [string, boolean][]) {
+      const problems = findHygieneProblems(text, '@main/game/GUIDE.md');
+      expect(problems.map(p => p.kind), text).toEqual(internal ? ['llp-citation'] : []);
+    }
+  });
+
+  test('enforces legacy ceilings per problem kind and flags stale or zero ceilings', () => {
     const swapped = '# Guide\n\n- [ ] New checkbox replacing an old LLP\n';
     const problems = findHygieneProblems(swapped, '@main/game/GUIDE.md');
     const exceeded = exceededCeilingProblems(problems, { 'llp-citation': 4 });
     expect(exceeded.map(e => [e.kind, e.count, e.allowed])).toEqual([['todo-checkbox', 1, 0]]);
+    expect(staleCeilingProblems(problems, { 'llp-citation': 4, 'internal-harness': 0 })).toEqual([
+      { kind: 'llp-citation', count: 0, allowed: 4 },
+      { kind: 'internal-harness', count: 0, allowed: 0 },
+    ]);
   });
 
-  test('still checks unchecked checklists on governance reference pages while skipping governs LLP docs', () => {
-    const generated = '# CLI\n\nMentions LLP 1172.025 and owners.toml.\n\n- [ ] Stray task\n';
-    expect(findHygieneProblems(generated, '@main/cli/REFERENCE.md').map(p => p.kind)).toEqual(['todo-checkbox']);
+  test('CLI reference exempts only the governs section and cannot be bypassed from fenced code', () => {
+    const generated = [
+      '# exact: command reference',
+      '',
+      '## Help and feedback',
+      '',
+      '### `governs`',
+      '',
+      'Reads `llp/` and `owners.toml` (LLP 1172.025 B3).',
+      '',
+      '- [ ] Stray task inside governs',
+      '',
+      '### `fmt`',
+      '',
+      '```text',
+      '### `governs`',
+      'Formats files (LLP 1209.009 D3).',
+      'Run EXACT_BLESS.',
+      '```',
+    ].join('\n');
+    expect(findHygieneProblems(generated, '@main/cli/REFERENCE.md').map(p => [p.kind, p.line])).toEqual([
+      ['todo-checkbox', 9],
+      ['llp-citation', 15],
+      ['internal-harness', 16],
+    ]);
+  });
+
+  test('diagnostic reference exempts governs.* sections and indented compiler reports, checking other rules', () => {
+    const generated = [
+      '# Diagnostic reference',
+      '',
+      '## Command line',
+      '',
+      '### `governs.ungoverned`',
+      '',
+      '```text',
+      '# LLP 1177: exact3',
+      'Uses `owners.toml` and `llp/AGENTS.md` (LLP 1172.025 B3).',
+      '```',
+      '',
+      '### `check.finding`',
+      '',
+      '```text',
+      'Reports compiler findings (LLP 1223.003 D2).',
+      'Its record:',
+      '  error[check.finding] finding: error',
+      '    [lower-unknown-attr] message (LLP 1005 §3)',
+      '```',
+    ].join('\n');
+    expect(findHygieneProblems(generated, '@main/diag/REFERENCE.md').map(p => [p.kind, p.line])).toEqual([
+      ['llp-citation', 15],
+    ]);
   });
 
   test('the compiler reference allows design citations in reports and checks the surrounding guide', () => {
@@ -179,5 +241,25 @@ describe('published Exact Docs hygiene', () => {
       }
     }
     expect(failures).toEqual([]);
+  });
+
+  test('LEGACY_LEAK_CEILING has no stale, zero, or orphaned ceilings', () => {
+    const publishedBySource = new Map(publishedPages.map(page => [page.source, page]));
+    const stale: string[] = [];
+    for (const [source, ceilings] of Object.entries(LEGACY_LEAK_CEILING)) {
+      const page = publishedBySource.get(source);
+      if (!page) {
+        stale.push(`${source}: not a published page in navigation.ts; remove it from LEGACY_LEAK_CEILING`);
+        continue;
+      }
+      const content = readFileSync(resolveNavFile(source), 'utf8');
+      const problems = findHygieneProblems(content, source);
+      for (const item of staleCeilingProblems(problems, ceilings)) {
+        stale.push(
+          `${source} (${page.path}): ${item.kind} ceiling is ${item.allowed}, actual is ${item.count}; lower or remove it in LEGACY_LEAK_CEILING`,
+        );
+      }
+    }
+    expect(stale).toEqual([]);
   });
 });

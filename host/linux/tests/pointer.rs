@@ -554,3 +554,48 @@ fn split_button_names_and_bounds_follow_reading_order() {
         ]
     );
 }
+
+#[test]
+fn split_collapsed_placeholder_skips_tab_and_enter() {
+    let mut host = split();
+    host.resize((599, 200)).unwrap();
+    host.frame().unwrap();
+    for key in ["Tab", "Tab", "Enter"] {
+        host.stroke(key, Default::default(), false).unwrap();
+        host.frame().unwrap();
+    }
+    assert_eq!(host.url(), "/item");
+    assert_eq!(shown(&host, "close"), Rect::snap(0., 0., 599., 44.));
+}
+
+#[test]
+fn split_placeholder_loses_focus_and_keeps_its_state_while_collapsed() {
+    let mut host = split();
+    let add = host.find("add").unwrap();
+    let scroll = host.find("port").unwrap();
+    click_on(&mut host, "add");
+    assert_eq!(host.focus(), Some(add));
+
+    host.resize((599, 200)).unwrap();
+    host.frame().unwrap();
+    let scene = host.snapshot();
+    assert!(scene.inert(add));
+    assert!(!scene.reading_order().contains(&scroll));
+    assert_eq!(host.focus(), None);
+    let shown = host.presented().unwrap();
+    assert!(shown.controls.iter().all(|c| c.node != add));
+    assert!(shown.scrollers.is_empty());
+    host.set_focus(Some(add));
+    assert_eq!(host.focus(), None);
+    host.wheel(400., 80., 30.).unwrap();
+    host.press(add).unwrap();
+    host.frame().unwrap();
+
+    host.resize((667, 200)).unwrap();
+    host.frame().unwrap();
+    assert_eq!(text(&host, "total"), "Total 1");
+    assert_eq!(port(&host, "port").offset, 0.);
+    assert!(host.snapshot().reading_order().contains(&add));
+    click_on(&mut host, "add");
+    assert_eq!(text(&host, "total"), "Total 2");
+}

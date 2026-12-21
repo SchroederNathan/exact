@@ -215,7 +215,6 @@ fn unsigned_bundle(
     frameworks: &[PathBuf],
     verify: fn(&Path, bool) -> bool,
 ) -> std::io::Result<bool> {
-    let nested = [".app", ".appex", ".xpc", ".dylib", ".plugin"];
     let mut pending = vec![root.to_owned()];
     let mut code = std::collections::BTreeSet::from([root.join(executable)]);
     for path in frameworks {
@@ -226,12 +225,8 @@ fn unsigned_bundle(
             let entry = entry?;
             let kind = entry.file_type()?;
             let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name == "_codesignature"
-                || name == "coderesources"
-                || name == "embedded.mobileprovision"
-                || nested.iter().any(|s| name.ends_with(s))
-                || name.ends_with(".framework") && !frameworks.iter().any(|p| root.join(p) == path)
+            if exact_apple_stamp::fs_confined::reserved_ios_entry(&entry.file_name())
+                && !frameworks.iter().any(|p| root.join(p) == path)
             {
                 return Ok(false);
             }

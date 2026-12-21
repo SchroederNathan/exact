@@ -1,8 +1,11 @@
 //! Static and live attribute rows share their element scope and value printer.
+use crate::control_emission::{choose, pick};
 use crate::events::Template;
 use crate::expr::{lower, Scope};
 use crate::plan::Plan;
+use crate::sanitize::UrlSink;
 use exact_kernel_style::{PropId, PropValue};
+use std::fmt::{Display, Write};
 
 #[path = "destructive.rs"]
 pub(crate) mod destructive;
@@ -632,6 +635,17 @@ pub(crate) fn attribute(
     attribute_with_plan(None, id, value, tag, namespace, ids)
 }
 
+pub(crate) fn html_attribute(name: &str, text: &str) -> String {
+    format!(" {name}=\"{}\"", super::escape(text))
+}
+
+fn inert(id: PropId) -> bool {
+    matches!(
+        disposition(id),
+        Disposition::Elsewhere(_) | Disposition::Inert(_)
+    )
+}
+
 fn attribute_with_plan(
     plan: Option<&Plan>,
     id: PropId,
@@ -671,10 +685,8 @@ fn attribute_with_plan(
         }
         return Ok(out);
     }
-    if matches!(
-        disposition(id),
-        Disposition::Elsewhere(_) | Disposition::Inert(_)
-    ) || id == PropId::ScrollDocument && value.as_bool() == Some(false)
+    if inert(id)
+        || id == PropId::ScrollDocument && value.as_bool() == Some(false)
         || id == PropId::BackgroundMaterial
             && matches!(value.as_str(), Some("glass" | "sidebar" | "none"))
     {
@@ -699,30 +711,60 @@ fn attribute_with_plan(
         _ => value.as_str().ok_or_else(bad)?.to_string(),
     };
     references(id, printer, &text, ids)?;
-    if printer == Printer::Image {
-        image_url(&text)?;
-    } else if printer == Printer::Media {
-        media_url(&text)?;
-    } else if printer == Printer::Href {
-        let sink = if namespace == super::nodes::SVG {
-            crate::sanitize::UrlSink::SvgHref
-        } else {
-            crate::sanitize::UrlSink::Href
-        };
-        href_url_for(&text, sink)?;
+    let text = printer.static_text(plan, text, namespace)?;
+    Ok(html_attribute(name, &text))
+}
+
+impl Printer {
+    pub(crate) fn live_text(
+        self,
+        plan: &Plan,
+        value: &str,
+        namespace: &str,
+    ) -> Result<String, String> {
+        if !matches!(self, Self::Tokens | Self::Image | Self::Media | Self::Href) {
+            return Ok(value.into());
+        }
+        if let Ok(text) = serde_json::from_str::<String>(value) {
+            let text = self.static_text(Some(plan), text, namespace)?;
+            return Ok(crate::resource::quote(&text));
+        }
+        Ok(match self {
+            Self::Tokens => format!("String({value}).trim().split(/\\s+/).join(' ')"),
+            Self::Image => plan.facts.live_rows.borrow_mut().image(value),
+            Self::Media => plan.facts.live_rows.borrow_mut().media(value),
+            Self::Href => plan.facts.live_rows.borrow_mut().href(value),
+            _ => unreachable!(),
+        })
     }
-    let text = if matches!(printer, Printer::Image | Printer::Media) {
-        plan.map_or_else(
-            || crate::assets::url(&text),
-            |p| crate::assets::url_for(p, &text),
-        )
-        .into_owned()
-    } else if printer == Printer::Tokens {
-        text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
-    } else {
-        text
-    };
-    Ok(format!(" {name}=\"{}\"", super::escape(&text)))
+
+    fn static_text(
+        self,
+        plan: Option<&Plan>,
+        text: String,
+        namespace: &str,
+    ) -> Result<String, String> {
+        match self {
+            Self::Tokens => return Ok(text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")),
+            Self::Href => {
+                let sink = if namespace == super::nodes::SVG {
+                    UrlSink::SvgHref
+                } else {
+                    UrlSink::Href
+                };
+                browser_url(&text, sink)?;
+                return Ok(text);
+            }
+            Self::Image => image_url(&text)?,
+            Self::Media => media_url(&text)?,
+            _ => return Ok(text),
+        }
+        let url = match plan {
+            Some(plan) => crate::assets::url_for(plan, &text),
+            None => crate::assets::url(&text),
+        };
+        Ok(url.into_owned())
+    }
 }
 
 fn references(id: PropId, printer: Printer, text: &str, ids: &[String]) -> Result<(), String> {
@@ -750,11 +792,7 @@ fn expression(
     tag: &str,
     namespace: &str,
 ) -> Result<String, String> {
-    if matches!(
-        disposition(id),
-        Disposition::Elsewhere(_) | Disposition::Inert(_)
-    ) || id == PropId::ScrollDocument && value == "false"
-    {
+    if inert(id) || id == PropId::ScrollDocument && value == "false" {
         return Ok("...{}".into());
     }
     if id == PropId::Href && namespace == super::nodes::HTML && crate::routes::enabled(plan) {
@@ -806,40 +844,8 @@ fn expression(
             "false" => no.into(),
             _ => format!("({value}?{yes}:{no})"),
         }
-    } else if printer == Printer::Tokens {
-        match serde_json::from_str::<String>(value) {
-            Ok(text) => {
-                crate::resource::quote(&text.split_ascii_whitespace().collect::<Vec<_>>().join(" "))
-            }
-            Err(_) => format!("String({value}).trim().split(/\\s+/).join(' ')"),
-        }
-    } else if matches!(printer, Printer::Image | Printer::Media) {
-        match serde_json::from_str::<String>(value) {
-            Ok(source) => {
-                match printer {
-                    Printer::Image => image_url(&source)?,
-                    _ => media_url(&source)?,
-                }
-                crate::resource::quote(&crate::assets::url_for(plan, &source))
-            }
-            Err(_) if printer == Printer::Image => plan.facts.live_rows.borrow_mut().image(value),
-            Err(_) => plan.facts.live_rows.borrow_mut().media(value),
-        }
-    } else if printer == Printer::Href {
-        let sink = if namespace == super::nodes::SVG {
-            crate::sanitize::UrlSink::SvgHref
-        } else {
-            crate::sanitize::UrlSink::Href
-        };
-        match serde_json::from_str::<String>(value) {
-            Ok(target) => {
-                href_url_for(&target, sink)?;
-                crate::resource::quote(&target)
-            }
-            Err(_) => plan.facts.live_rows.borrow_mut().href(value),
-        }
     } else {
-        value.into()
+        printer.live_text(plan, value, namespace)?
     };
     let name = if name.contains('-') {
         format!("'{name}'")
@@ -855,40 +861,38 @@ pub(crate) fn image_url(source: &str) -> Result<(), String> {
     if source.starts_with("symbol:") {
         return Err(format!("imageSource {source} has no licensed web symbol asset; supply licensed application SVG art or a browser image URL"));
     }
-    match crate::sanitize::admit_url_scheme(source, crate::sanitize::UrlSink::ImageSrc, &[]) {
-        Ok(()) => Ok(()),
-        Err(crate::sanitize::UrlRefusal::ControlCharacter) => {
-            Err("imageSource contains control characters; use a browser URL".into())
-        }
-        Err(_) => Err(format!("imageSource scheme in {source:?} is refused; use http, https, a raster base64 data:image/* URL, or a relative browser URL")),
-    }
+    browser_url(source, UrlSink::ImageSrc)
 }
 
 pub(crate) fn media_url(source: &str) -> Result<(), String> {
-    match crate::sanitize::admit_url_scheme(source, crate::sanitize::UrlSink::MediaSrc, &[]) {
-        Ok(()) => Ok(()),
-        Err(crate::sanitize::UrlRefusal::ControlCharacter) => {
-            Err("media src contains control characters; use a browser URL".into())
-        }
-        Err(_) => Err(format!(
-            "media src scheme in {source:?} is refused; use http, https or a relative browser URL"
-        )),
-    }
+    browser_url(source, UrlSink::MediaSrc)
 }
 
 pub(crate) fn href_url(source: &str) -> Result<(), String> {
-    href_url_for(source, crate::sanitize::UrlSink::Href)
+    browser_url(source, UrlSink::Href)
 }
 
-pub(crate) fn href_url_for(source: &str, sink: crate::sanitize::UrlSink) -> Result<(), String> {
-    match crate::sanitize::admit_url_scheme(source, sink, &[]) {
-        Ok(()) => Ok(()),
-        Err(crate::sanitize::UrlRefusal::ControlCharacter) => {
-            Err("href contains control characters; use a browser URL".into())
+fn browser_url(source: &str, sink: UrlSink) -> Result<(), String> {
+    crate::sanitize::admit_url_scheme(source, sink, &[]).map_err(|why| {
+        let (name, allowed) = match sink {
+            UrlSink::ImageSrc => (
+                "imageSource",
+                "http, https, a raster base64 data:image/* URL, or a relative browser URL",
+            ),
+            UrlSink::MediaSrc => ("media src", "http, https or a relative browser URL"),
+            UrlSink::Href | UrlSink::SvgHref => {
+                ("href", "http, https, mailto, tel or a relative browser URL")
+            }
+        };
+        match why {
+            crate::sanitize::UrlRefusal::ControlCharacter => {
+                format!("{name} contains control characters; use a browser URL")
+            }
+            _ => format!("{name} scheme in {source:?} is refused; use {allowed}"),
         }
-        Err(_) => Err(format!("href scheme in {source:?} is refused; use http, https, mailto, tel or a relative browser URL")),
-    }
+    })
 }
+
 pub(crate) fn binding(
     plan: &exact_plan::Plan,
     site: usize,
@@ -921,11 +925,7 @@ pub(crate) fn exact_link_window(target: &str) -> Option<&'static str> {
 /// Ensures `noopener` is present in an anchor `rel` token list without duplicating
 /// or clobbering authored tokens (`LLP 1212.002` D3).
 pub(crate) fn merge_noopener(rel: Option<&str>) -> String {
-    let mut tokens: Vec<&str> = rel
-        .unwrap_or("")
-        .split_ascii_whitespace()
-        .filter(|t| !t.is_empty())
-        .collect();
+    let mut tokens: Vec<_> = rel.unwrap_or_default().split_ascii_whitespace().collect();
     if !tokens.iter().any(|t| t.eq_ignore_ascii_case("noopener")) {
         tokens.push("noopener");
     }
@@ -938,10 +938,7 @@ pub(crate) fn has_prop(plan: &Plan, site: usize, id: PropId) -> bool {
 
 pub(crate) fn hidden(plan: &Plan, site: usize) -> Option<bool> {
     let binding = binding(plan, site, PropId::AccessibilityElementsHidden)?;
-    match crate::expr::constant(plan, binding.expr, &Scope::default())? {
-        exact_plan::Value::Bool(hidden) => Some(hidden),
-        _ => None,
-    }
+    crate::expr::constant(plan, binding.expr, &Scope::default())?.as_bool()
 }
 
 /// Per-site attributes share the same declaration and value printer. References
@@ -976,20 +973,17 @@ pub(crate) fn expression_scoped(
     if tag == "a" && ns == super::nodes::HTML {
         let target_lit = direct(plan, site, PropId::Target);
         let has_rel = has_prop(plan, site, PropId::Rel);
+        let window = target_lit.and_then(exact_link_window);
+        let blank =
+            window.is_some() || target_lit.is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
         if id == PropId::Target {
-            if let Some(mode) = target_lit.and_then(exact_link_window) {
-                return Ok(if has_rel {
-                    format!("target:'_blank','data-route-window':'{mode}'")
-                } else {
-                    format!("target:'_blank',rel:'noopener','data-route-window':'{mode}'")
-                });
-            }
-            if target_lit.is_some_and(|t| t.eq_ignore_ascii_case("_blank")) {
-                return Ok(if has_rel {
-                    "target:'_blank'".into()
-                } else {
-                    "target:'_blank',rel:'noopener'".into()
-                });
+            if blank {
+                let rel = pick(!has_rel, ",rel:'noopener'");
+                let mut target = format!("target:'_blank'{rel}");
+                if let Some(mode) = window {
+                    write!(target, ",'data-route-window':'{mode}'").unwrap();
+                }
+                return Ok(target);
             }
             if !has_rel && target_lit.is_none() {
                 let v = retained()?;
@@ -998,10 +992,7 @@ pub(crate) fn expression_scoped(
                 ));
             }
         }
-        if id == PropId::Rel
-            && target_lit
-                .is_some_and(|t| t.eq_ignore_ascii_case("_blank") || exact_link_window(t).is_some())
-        {
+        if id == PropId::Rel && blank {
             return match serde_json::from_str::<String>(value) {
                 Ok(raw) => Ok(format!(
                     "rel:{}",
@@ -1072,10 +1063,7 @@ pub(crate) fn expression_scoped(
     {
         return Ok("...{}".into());
     }
-    let value = if matches!(
-        disposition(id),
-        Disposition::Elsewhere(_) | Disposition::Inert(_)
-    ) {
+    let value = if inert(id) {
         value.to_owned()
     } else {
         retained()?
@@ -1100,18 +1088,9 @@ pub(crate) fn expression_scoped(
         }
     }
     if id == PropId::ImageSource {
-        let loading = match default_loading(plan, site) {
-            Some("eager") => "loading:'eager',",
-            Some("lazy") => "loading:'lazy',",
-            _ => "",
-        };
-        let dims = crate::img_dims::js_attrs(plan, site, tag);
-        let decoding = if has_prop(plan, site, PropId::Decoding) {
-            ""
-        } else {
-            "decoding:'async',"
-        };
-        out = format!("{loading}{decoding}{dims}{out}");
+        out = image_attributes(plan, site, tag, &out, |out, name, value| {
+            write!(out, "{name}:'{value}',").unwrap()
+        });
     }
     if id == PropId::AccessibilityLabel && tag == "img" {
         out = out.replacen("'aria-label':", "alt:", 1);
@@ -1130,16 +1109,29 @@ pub(crate) fn expression_scoped(
     }
     Ok(out)
 }
-/// Shared default `loading` hint for both static HTML and live VDOM JS (`LLP 1240.006` D2, `P11`):
-/// explicit `loading` wins; otherwise literal `fetchpriority="high"` defaults to `"eager"`, else `"lazy"`.
-pub(crate) fn default_loading(plan: &Plan, site: usize) -> Option<&'static str> {
-    if has_prop(plan, site, PropId::Loading) {
-        None
-    } else if literal(plan, site, PropId::Fetchpriority).as_deref() == Some("high") {
-        Some("eager")
-    } else {
-        Some("lazy")
+
+// An explicit loading hint wins. High priority defaults to eager loading (LLP 1240.006 D2).
+fn image_attributes(
+    plan: &Plan,
+    site: usize,
+    tag: &str,
+    source: &str,
+    attr: impl Fn(&mut String, &str, &dyn Display),
+) -> String {
+    let mut out = String::with_capacity(source.len() + 64);
+    if !has_prop(plan, site, PropId::Loading) {
+        let high = literal(plan, site, PropId::Fetchpriority).as_deref() == Some("high");
+        attr(&mut out, "loading", &choose(high, "eager", "lazy"));
     }
+    if !has_prop(plan, site, PropId::Decoding) {
+        attr(&mut out, "decoding", &"async");
+    }
+    if let Some(image) = crate::img_dims::resolve(plan, site, tag) {
+        attr(&mut out, "width", &image.dims.0);
+        attr(&mut out, "height", &image.dims.1);
+    }
+    out.push_str(source);
+    out
 }
 
 /// Record up to 2 visible literal `fetchpriority="high"` raster image URLs for `<link rel="preload">`.
@@ -1321,7 +1313,7 @@ pub(crate) fn attribute_at(
     let site = site.0 as usize;
     if let Disposition::GroupedRow(name) = disposition(id) {
         return Ok(crate::grouped::row(plan, site, value.as_bool())?
-            .map(|text| format!(" {name}=\"{}\"", super::escape(&text)))
+            .map(|text| html_attribute(name, &text))
             .unwrap_or_default());
     }
     if id == PropId::ImageSource && node.style.mask.has(exact_kernel_style::StyleId::TintColor) {
@@ -1358,29 +1350,17 @@ pub(crate) fn attribute_at(
             return Err(format!("property {} needs one id", id.name()));
         }
         if plan.facts.mounted_refs {
-            return Ok(format!(
-                " data-exact-ref-{name}=\"{}\"",
-                super::escape(text)
-            ));
+            return Ok(html_attribute(&format!("data-exact-ref-{name}"), text));
         }
         let resolved = text
             .split_ascii_whitespace()
             .map(|name| target_id(idref::reference_target(plan, site, id, name)?, name))
             .collect::<Result<Vec<_>, _>>()?;
-        return Ok(format!(
-            " {name}=\"{}\"",
-            super::escape(&resolved.join(" "))
-        ));
+        return Ok(html_attribute(name, &resolved.join(" ")));
     }
     if id == PropId::Id && idref::repeated_id(plan, site).is_some() {
-        return Ok(format!(
-            " id=\"{}\"",
-            super::escape(&format!(
-                "{}@{:?}",
-                value.as_str().ok_or("id needs text")?,
-                node.id
-            ))
-        ));
+        let name = value.as_str().ok_or("id needs text")?;
+        return Ok(html_attribute("id", &format!("{name}@{:?}", node.id)));
     }
     if id == PropId::AlertPart {
         if value.as_str() == Some("actions") || node.props.str(PropId::Id).is_some() {
@@ -1403,25 +1383,13 @@ pub(crate) fn attribute_at(
     if id == PropId::AccessibilityRole && value.as_str() == Some("alertdialog") {
         for (attr, target) in alert_targets(plan, site)? {
             let name = idref::alert_id(plan, target)?;
-            out.push_str(&format!(
-                " {attr}=\"{}\"",
-                super::escape(&target_id(target, &name)?)
-            ));
+            out.push_str(&html_attribute(attr, &target_id(target, &name)?));
         }
     }
     if id == PropId::ImageSource {
-        let loading = match default_loading(plan, site) {
-            Some("eager") => " loading=\"eager\"",
-            Some("lazy") => " loading=\"lazy\"",
-            _ => "",
-        };
-        let dims = crate::img_dims::html_attrs(plan, site, tag);
-        let decoding = if has_prop(plan, site, PropId::Decoding) {
-            ""
-        } else {
-            " decoding=\"async\""
-        };
-        out = format!("{loading}{decoding}{dims}{out}");
+        out = image_attributes(plan, site, tag, &out, |out, name, value| {
+            write!(out, r#" {name}="{value}""#).unwrap()
+        });
     }
     if id == PropId::AccessibilityLabel && tag == "img" {
         out = out.replacen(" aria-label=", " alt=", 1);

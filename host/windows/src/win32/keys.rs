@@ -2,10 +2,9 @@ use crate::Held;
 use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::WM_SYSKEYDOWN};
 
 pub fn name(message: u32, key: u16, held: Held) -> Option<&'static str> {
+    let navigation = held.alt && matches!(key, VK_LEFT | VK_RIGHT | VK_UP);
     Some(match key {
-        VK_LEFT if held.alt => "ArrowLeft",
-        VK_UP if held.alt => "ArrowUp",
-        _ if message == WM_SYSKEYDOWN => return None,
+        _ if message == WM_SYSKEYDOWN && !navigation => return None,
         #[cfg(feature = "range-text")]
         VK_F2 => "F2",
         VK_F5 => "F5",
@@ -27,6 +26,7 @@ pub fn name(message: u32, key: u16, held: Held) -> Option<&'static str> {
         VK_NEXT => "PageDown",
         VK_PRIOR => "PageUp",
         VK_BROWSER_BACK => "BrowserBack",
+        VK_BROWSER_FORWARD => "BrowserForward",
         _ => return None,
     })
 }

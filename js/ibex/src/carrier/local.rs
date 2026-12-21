@@ -399,6 +399,101 @@ fn thrown(vm: &mut Vm, e: JsValue, config: &crate::EngineConfig) -> RuntimeFault
     exc_fault(config, facts)
 }
 
+// Only the hostless runner supplies immediate replies. Keep the adapter out
+// of mobile builds so it cannot affect code generation for native providers.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod immediate {
+    use super::*;
+
+    // Match every request as it arrives. The enclosing promise can settle before
+    // the next poll, so only delivery can wait for the pump.
+    struct Immediate<F> {
+        host: Rc<RefCell<Host>>,
+        answer: Rc<F>,
+        ready: std::collections::VecDeque<(u64, Result<Vec<u8>, String>)>,
+    }
+
+    impl<F: Fn(LocalRequest) -> Result<Vec<u8>, String>> TurnHost for Immediate<F> {
+        fn request(&mut self, op: &str, text: &str) -> Result<String, String> {
+            let mut host = self.host.borrow_mut();
+            if op == "poll" {
+                if let Some((id, answer)) = self.ready.pop_front() {
+                    host.complete(id, answer)?;
+                }
+            }
+            let reply = host.request(op, text)?;
+            if let Some(request) = host.requests.pop() {
+                self.ready.push_back((request.id, (self.answer)(request)));
+            }
+            Ok(reply)
+        }
+    }
+
+    impl IbexAppCarrier {
+        fn invoke_immediate(
+            &mut self,
+            source: &str,
+            args: &[u8],
+            answer: Rc<impl Fn(LocalRequest) -> Result<Vec<u8>, String> + 'static>,
+        ) -> Result<Vec<u8>, RuntimeFault> {
+            let turn = crate::TurnCall {
+                host: Rc::new(RefCell::new(Immediate {
+                    host: Host::open(self)?,
+                    answer,
+                    ready: Default::default(),
+                })),
+                pump: "__exactLocalPump".into(),
+                entropy_seed: None,
+            };
+            let signature = self.local_signature(source, args)?.clone();
+            let _bound = self
+                .engine
+                .turn_host
+                .as_ref()
+                .unwrap()
+                .bind(turn.host.clone());
+            self.engine.replace_retired_runtime();
+            self.engine
+                .exec_rooted(
+                    crate::ModuleRef::Carrier(&self.bytecode),
+                    source,
+                    crate::ArgsInput::ValidatedBytes(args),
+                    Some(&signature),
+                    |_| Ok(Vec::new()),
+                    Some(&turn),
+                    None,
+                )
+                .map(|outcome| outcome.value_bytes)
+        }
+    }
+
+    impl crate::IbexCarrierWorker {
+        /// Run a worker whose local operations can all be answered at issue time.
+        pub fn start_with_local_replies(
+            plan_bytes: Vec<u8>,
+            ibc_bytes: Vec<u8>,
+            config: crate::EngineConfig,
+            thread_name: &str,
+            answer: impl Fn(LocalRequest) -> Result<Vec<u8>, String> + Send + 'static,
+        ) -> Result<Self, String> {
+            Self::spawn(
+                plan_bytes,
+                ibc_bytes,
+                config,
+                thread_name,
+                move |mut carrier| {
+                    carrier.engine = carrier.engine.with_turn_host();
+                    let answer = Rc::new(answer);
+                    move |source: &str, args: &[u8]| {
+                        let result = carrier.invoke_immediate(source, args, answer.clone());
+                        Reply::Called(result.map_err(|fault| fault.to_call_failure(source)))
+                    }
+                },
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

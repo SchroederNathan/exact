@@ -627,10 +627,14 @@ fn seeded_back_returns_to_the_parent_page_and_name_search() {
     assert_eq!(click(&mut app, "next").as_deref(), Some("Trip 000"));
     assert_eq!(click(&mut app, "previous").as_deref(), Some("Trip West"));
     assert_eq!(click(&mut app, "open-0").as_deref(), Some("Coast"));
+    fs::write(root.path().join("Trip West/Walk.md"), "Trip").unwrap();
     click(&mut app, "order");
     assert_eq!(click(&mut app, "back").as_deref(), Some("Trip West"));
     assert_eq!(app.host.text("term").as_deref(), Some("Trip"));
+    assert_eq!(click(&mut app, "forward").as_deref(), Some("Coast"));
+    assert_eq!(click(&mut app, "back").as_deref(), Some("Trip West"));
     assert_eq!(click(&mut app, "order").as_deref(), Some("Trip 000"));
+    assert!(app.host.find("forward").is_none());
     assert_eq!(click(&mut app, "next").as_deref(), Some("Trip West"));
     assert_eq!(click(&mut app, "open-0").as_deref(), Some("Coast"));
     let location = app.host.find("location").unwrap();
@@ -650,7 +654,32 @@ fn seeded_back_returns_to_the_parent_page_and_name_search() {
     assert_eq!(click(&mut app, "back").as_deref(), Some("Trip West"));
     assert_eq!(app.host.text("term").as_deref(), Some("Trip"));
     assert!(app.host.find("back").is_none());
+    app.dispatch(Input::Stroke("ArrowRight", alt, true), show)
+        .unwrap();
+    assert_eq!(settle(&mut app).as_deref(), Some("Trip West"));
+    app.dispatch(Input::Stroke("ArrowRight", alt, false), show)
+        .unwrap();
+    assert_eq!(settle(&mut app).as_deref(), Some("Coast"));
+    app.dispatch(
+        Input::Stroke("BrowserForward", Held::default(), false),
+        show,
+    )
+    .unwrap();
+    assert_eq!(settle(&mut app).as_deref(), Some("map"));
+    assert!(app.host.find("forward").is_none());
+    assert_eq!(click(&mut app, "back").as_deref(), Some("Coast"));
+    fs::rename(root.path().join("Trip West/Coast"), root.path().join("Old")).unwrap();
+    fs::write(root.path().join("Trip West/Coast"), "").unwrap();
+    assert_eq!(click(&mut app, "refresh").as_deref(), Some("Coast"));
+    assert!(app.host.find("forward").is_none());
+    assert_eq!(click(&mut app, "find-text").as_deref(), Some("Walk.md"));
+    assert_eq!(click(&mut app, "back").as_deref(), Some("Trip West"));
+    assert_eq!(app.host.text("term").as_deref(), Some("Trip"));
+    assert_eq!(click(&mut app, "forward").as_deref(), Some("Coast"));
+    assert!(app.host.find("term").is_none());
+    assert_eq!(click(&mut app, "back").as_deref(), Some("Trip West"));
     click(&mut app, "open-0");
+    assert!(app.host.find("forward").is_none());
     let edit = draft.replace(0..4, "map").unwrap().unwrap();
     app.deliver(app.targets().edit(edit), show).unwrap();
     fs::remove_file(root.path().join("Trip 000")).unwrap();

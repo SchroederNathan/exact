@@ -166,13 +166,7 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
             include_str!("host-edit-layout.js"),
         );
     }
-    let mut compact = String::with_capacity(runtime.len());
-    runtime
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with("//"))
-        .for_each(|l| compact.push_str(l));
-    Ok(compact)
+    Ok(crate::events::compact_script(&runtime))
 }
 
 const STYLE_LOOKUP: &str = "const nodes=[...r.querySelectorAll('[data-site]')],number=n=>nodes.indexOf(n),numeric=/^(?:node )?([0-9]+)$/.exec(id);\n    const first=numeric&&Number(numeric[1])<=0xffffffff?nodes[Number(numeric[1])]:this.node(id);";

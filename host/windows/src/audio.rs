@@ -132,6 +132,8 @@ pub struct State {
     sent: Clock,
     seeks: Seeks,
     pub video: bool,
+    validated: bool,
+    volume: Option<f64>,
     pub minimized: bool,
     picture: Option<display::Picture>,
     readers: Option<Arc<()>>,
@@ -140,6 +142,21 @@ pub struct State {
 }
 
 impl State {
+    pub fn update_playback(&mut self, next: Option<&AudioTrack>, volume: Option<f64>) -> bool {
+        let changed = self.volume != volume;
+        self.volume = volume;
+        self.update(next) || changed
+    }
+
+    pub fn playback(&self, load: u64) -> Option<(bool, Option<f64>, bool)> {
+        let track = self.track.as_ref()?;
+        (load == self.load && !self.finished).then_some((track.paused, self.volume, self.validated))
+    }
+
+    pub fn validated(&mut self, load: u64) -> bool {
+        self.video && self.playback(load).is_some() && !std::mem::replace(&mut self.validated, true)
+    }
+
     pub fn update(&mut self, next: Option<&AudioTrack>) -> bool {
         if self.track.as_ref() == next {
             return false;
@@ -153,6 +170,7 @@ impl State {
         if !same || self.finished {
             self.readers = None;
             self.load += 1;
+            self.validated = false;
             self.finished = false;
             self.event = None;
             self.latest = Clock::default();

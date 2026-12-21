@@ -26,6 +26,8 @@ component Player:
   state mode = "off"
   state playback = 0
   state paused = true
+  state level = 100
+  state muted = false
   state notice = "Ready"
   state elapsed = 0
   state duration = 0
@@ -37,6 +39,10 @@ component Player:
   derive total = duration > 0 ? clock(duration) : "–:––"
   derive cursor = requested >= 0 ? requested : elapsed
   derive time = `${clock(duration > 0 ? min(cursor, duration) : cursor)} / ${total}`
+  action setLevel(percent: number):
+    level = percent
+  action toggleMute:
+    muted = !muted
   action resetSeek:
     requested = -1
     seeking = -1
@@ -136,14 +142,14 @@ component Player:
         if track.format == "MP4":
           column height=222 flex-shrink=0 width="100%" background-color="#101819":
             for load in [playback] key=load:
-              video track.id id="clip" paused=paused timeupdate=progress durationchange=onDuration ended=finish error=reject testId="video" width="100%" height=190 object-fit="contain"
+              video track.id id="clip" paused=paused volume=(level / 100) muted=muted timeupdate=progress durationchange=onDuration ended=finish error=reject testId="video" width="100%" height=190 object-fit="contain"
             row align-items="center" height=32 padding-left=12 padding-right=12 gap=10:
               text track.title color="#ffffff" font-size=16 font-weight=600 white-space="nowrap" text-overflow="ellipsis" overflow="hidden" flex=1 min-width=0 testId="title"
               text (paused ? notice : "Now playing") color="#99e0ce" font-size=14 testId="status"
               text time color="#ffffff" font-size=14 testId="time"
         else:
           for load in [playback] key=load:
-            audio track.id id="song" paused=paused timeupdate=progress durationchange=onDuration ended=finish error=reject testId="audio"
+            audio track.id id="song" paused=paused volume=(level / 100) muted=muted timeupdate=progress durationchange=onDuration ended=finish error=reject testId="audio"
           row align-items="center" gap=16 height=140 flex-shrink=0 padding=18 box-sizing="border-box" border-radius=12 background-color="#153431":
             row height=94 width=94 flex-shrink=0 align-items="center" justify-content="center" gap=4 background-color="#f2ab70" border-radius=6:
               column height=16 width=6 border-radius=3 background-color="#642b3d"
@@ -159,7 +165,11 @@ component Player:
               row align-items="center" gap=8:
                 text `${track.format}    /    Track ${position + 1} of ${tracks.length}` color="#c2d8d3" font-size=14 flex=1 min-width=0
                 text time color="#ffffff" font-size=15 font-weight=600 testId="time"
-        input type="range" min=0 max=max(1, duration) step=1 value=cursor change=jump disabled=(!seekable) aria-label="Playback position in seconds" testId="timeline" width="100%" height=28 flex-shrink=0
+        row align-items="center" gap=8 height=28 flex-shrink=0:
+          input type="range" min=0 max=max(1, duration) step=1 value=cursor change=jump disabled=(!seekable) aria-label="Playback position in seconds" testId="timeline" flex=1 min-width=0 height=28
+          button (muted ? "Unmute" : "Mute") press=toggleMute aria-keyshortcuts="Control+M" testId="mute" width=74 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=6 color=(muted ? "light-dark(#ffffff, #132e29)" : "light-dark(#193e39, #cdf7ea)") background-color=(muted ? "light-dark(#066755, #8ce2c7)" : "light-dark(#e1ebe7, #29433f)")
+          input type="range" min=0 max=100 step=1 value=level change=setLevel aria-label="Volume percent" testId="volume" width=104 height=28
+          text `${level}%` testId="percent" width=42 text-align="right" color="light-dark(#193e39, #cdf7ea)" font-size=14
         row align-items="center" justify-content="center" gap=12 height=44 flex-shrink=0:
           if seekable:
             button "−10 s" press=skip(-10) aria-label="Back ten seconds" aria-keyshortcuts="ArrowLeft" testId="back10" width=72 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"

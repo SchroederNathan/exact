@@ -83,7 +83,7 @@ impl ItemStore {
         self.index.get(id).map(|&idx| &self.dense[idx as usize])
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "linux", target_os = "windows", target_os = "macos"))]
     #[inline]
     pub(crate) fn get_mut(&mut self, id: &u32) -> Option<&mut Item> {
         self.index.get(id).map(|&idx| &mut self.dense[idx as usize])

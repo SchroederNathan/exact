@@ -1,7 +1,7 @@
 use super::*;
 use exact_windows_form::Form;
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, Instant},
 };
 use windows_core::HSTRING;
@@ -13,6 +13,7 @@ pub(super) unsafe fn menu(hwnd: HWND, markdown: bool) -> Result<()> {
     let bar = Owned::new(CreateMenu()?);
     let file = Owned::new(CreatePopupMenu()?);
     for (key, label) in [
+        (VK_N, w!("&New…\tCtrl+N")),
         (VK_O, w!("&Open…\tCtrl+O")),
         (VK_S, w!("&Save\tCtrl+S")),
         (SAVE_AS, w!("Save &As…\tCtrl+Shift+S")),
@@ -83,7 +84,7 @@ impl Window {
         }
         let key = VIRTUAL_KEY(msg.wParam.0 as u16);
         let key = match (key, GetKeyState(VK_SHIFT.0.into()) < 0) {
-            (VK_O | VK_W | VK_H | VK_PRIOR | VK_NEXT, false) => key,
+            (VK_N | VK_O | VK_W | VK_H | VK_PRIOR | VK_NEXT, false) => key,
             (VK_S, true) => SAVE_AS,
             _ => return Ok(false),
         };
@@ -135,10 +136,15 @@ impl Window {
                     find::Action::Replace,
                 )?;
             }
-        } else if key == VK_O && field.prepare_command(self)? && !self.closing() {
+        } else if matches!(key, VK_N | VK_O) && field.prepare_command(self)? && !self.closing() {
             // An independent picker leaves the current window's save and recovery loop live.
-            let open =
-                std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
+            let open = std::env::current_exe().and_then(|exe| {
+                let mut command = std::process::Command::new(exe);
+                if key == VK_N {
+                    command.arg("--new");
+                }
+                command.spawn()
+            });
             if let Err(error) = open {
                 MessageBoxW(
                     Some(self.hwnd),
@@ -216,15 +222,22 @@ enum Kind {
 }
 
 impl Saves {
-    pub fn open(form: &mut Form, file: Option<PathBuf>) -> std::result::Result<Self, String> {
+    pub fn open(
+        form: &mut Form,
+        file: Option<crate::files::Document>,
+    ) -> std::result::Result<Self, String> {
         let mut saves = Self {
             name: None,
             deadline: None,
             failed: false,
             notice: None,
         };
-        if let Some(path) = file {
-            form.bind_document(&path)?;
+        if let Some(crate::files::Document { path, create }) = file {
+            if create {
+                form.create_document(&path)?;
+            } else {
+                form.bind_document(&path)?;
+            }
             saves.name = Some(path.file_name().unwrap().to_string_lossy().into_owned());
             saves.report(None, Kind::Save);
         }

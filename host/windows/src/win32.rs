@@ -907,8 +907,9 @@ fn engine<C: crate::Sources>(
                     pending = rx.try_recv().ok();
                 }
                 let idle = C::MEDIA_TIME && pending.is_none() && !display.host.pointer_pressed();
+                let volume = track.and_then(|t| companion.audio_volume.get(&t.node).copied());
                 if let (Some(track), Some(event)) =
-                    (track, player.update(track, video, minimized, idle))
+                    (track, player.update(track, volume, video, minimized, idle))
                 {
                     display.host.audio_event(&track.clone(), event)?;
                     pending.get_or_insert_with(|| targets.capture(Input::Tick));

@@ -1470,18 +1470,12 @@ fn seeded_control_shortcuts_forward_every_letter_on_the_display() {
         control: true,
         ..Held::default()
     };
-    assert_eq!(keys::name(WM_KEYDOWN, VK_D, ctrl), Some("d"));
     for key in VK_A..=VK_Z {
         let letter = char::from(key as u8).to_ascii_lowercase().to_string();
-        assert_eq!(keys::name(WM_KEYDOWN, key, ctrl), Some(letter.as_str()));
-        let with_shift = Held {
-            shift: true,
-            ..ctrl
-        };
-        assert_eq!(
-            keys::name(WM_KEYDOWN, key, with_shift),
-            Some(letter.as_str())
-        );
+        for shift in [false, true] {
+            let held = Held { shift, ..ctrl };
+            assert_eq!(keys::name(WM_KEYDOWN, key, held), Some(letter.as_str()));
+        }
         assert_eq!(keys::name(WM_KEYDOWN, key, Held::default()), None);
         let alt_gr = Held { alt: true, ..ctrl };
         assert_eq!(keys::name(WM_KEYDOWN, key, alt_gr), None);
@@ -1492,8 +1486,11 @@ fn seeded_control_shortcuts_forward_every_letter_on_the_display() {
         ..Held::default()
     };
     assert_eq!(keys::name(WM_SYSKEYDOWN, VK_LEFT, alt), Some("ArrowLeft"));
-    assert_eq!(
-        keys::name(WM_KEYDOWN, VK_BROWSER_BACK, ctrl),
-        Some("BrowserBack")
-    );
+    assert_eq!(keys::name(WM_SYSKEYDOWN, VK_RIGHT, alt), Some("ArrowRight"));
+    for (key, name) in [
+        (VK_BROWSER_BACK, "BrowserBack"),
+        (VK_BROWSER_FORWARD, "BrowserForward"),
+    ] {
+        assert_eq!(keys::name(WM_KEYDOWN, key, ctrl), Some(name));
+    }
 }

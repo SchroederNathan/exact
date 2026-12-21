@@ -819,7 +819,7 @@ final class SessionView: SessionViewBase {
     guard let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
       throw CocoaError(.fileWriteUnknown)
     }
-    content.cacheDisplay(in: content.bounds, to: rep)
+    cacheMacDisplay(self, content, rep)
     guard let png = rep.representation(using: .png, properties: [:]) else {
       throw CocoaError(.fileWriteUnknown)
     }
@@ -899,7 +899,7 @@ final class SessionView: SessionViewBase {
           case "blur":
             _ = window?.makeFirstResponder(self)
             deliverMacNodeFocus(id, focused: false)
-          case "request-close": requestCloseAppDialog(self, id)
+          case "request-close": return requestCloseAppDialog(self, id)
           case "select", "range":
             guard let view = views[id], let value else { return false }
             return op == "select"
