@@ -124,6 +124,17 @@ static void omit_node(uint32_t *ids, size_t *count, uint32_t id) {
     abort();
 }
 
+void test_scene_move(uint32_t id, uint32_t parent) {
+    if (id >= MAX_NODES || parent >= MAX_NODES) abort();
+    FakeNode *child = &g_scene.nodes[id];
+    if (child->parent < 0 || child->parent >= MAX_NODES) abort();
+    FakeNode *from = &g_scene.nodes[child->parent], *to = &g_scene.nodes[parent];
+    if (!child->present || !from->present || !to->present || to->children_count >= 8) abort();
+    omit_node(from->children, &from->children_count, id);
+    child->parent = parent;
+    to->children[to->children_count++] = id;
+}
+
 void test_scene_remove_leaf(uint32_t id) {
     if (id >= MAX_NODES || !g_scene.nodes[id].present || g_scene.nodes[id].children_count) abort();
     int64_t parent = g_scene.nodes[id].parent;
@@ -375,6 +386,8 @@ func test_scene_set_node(
   _ x: Float, _ y: Float, _ w: Float, _ h: Float,
   _ parent: Int64, _ role: UInt32, _ text: UnsafePointer<CChar>?
 )
+@_silgen_name("test_scene_move")
+func test_scene_move(_ id: UInt32, _ parent: UInt32)
 @_silgen_name("test_scene_remove_leaf")
 func test_scene_remove_leaf(_ id: UInt32)
 @_silgen_name("test_scene_set_inert")
@@ -436,9 +449,9 @@ struct RowRasterHostSimTests {
   @MainActor
   static func checkDeferredRows(_ view: SessionView, _ scroll: UIScrollView) {
     let scene = view.snapshot!
-    func apply(_ ids: Set<UInt32>, removing: [UInt32] = []) -> Set<UInt32> {
+    func apply(_ ids: Set<UInt32>, removing: [UInt32] = [], moving: [UInt32] = []) -> Set<UInt32> {
       var touched = ids, gates = ids
-      var geometry = [UInt32](), replaced = [UInt32](), reordered = [UInt32](), moved = [UInt32]()
+      var geometry = moving, replaced = [UInt32](), reordered = [UInt32](), moved = moving
       for id in removing { test_scene_remove_leaf(id) }
       RowRasterHost.prepareApply(view, snapshot: scene, touched: &touched, gates: &gates,
         geometry: &geometry, replaced: &replaced, reordered: &reordered, moved: &moved, removed: removing)
@@ -615,6 +628,33 @@ struct RowRasterHostSimTests {
     check(view.views[57] != nil
       && scroll.hitTest(CGPoint(x: atRow.midX, y: atRow.midY), with: nil) === view.views[57],
       "the earlier sibling intercepted a restored control")
+
+    test_scene_set_side_flags(61, false, false)
+    let other = TestScroll(frame: scroll.bounds)
+    other.tag = 56
+    other.contentSize = scroll.contentSize
+    setNode(56, kind: .box, flags: SceneFlag.scrolls, frame: other.frame, parent: 1)
+    view.views[56] = other
+    let moved = deferRows([60])
+    scroll.contentOffset.y = 5000
+    _ = apply([])
+    test_scene_move(60, 56)
+    check(apply([], moving: [60]).isEmpty, "a deferred move mounted native views")
+    scroll.contentOffset.y = 590
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    check(moved.activeTiles[60] == nil, "the old scroll still owns the row")
+    other.contentOffset.y = 590
+    RowRasterHost.materializeApproachingRows(view, scroll: other)
+    check(moved.activeTiles[60]?.view.superview === other, "the destination scroll left a moved row blank")
+    test_scene_move(60, 1)
+    check(apply([], moving: [60]) == [60, 61, 62, 57] && moved.activeTiles[60] == nil,
+      "a row leaving the list did not return to native views")
+    test_scene_move(60, 2)
+    let pending = deferRows([60])
+    test_scene_move(60, 1)
+    check(apply([], moving: [60]) == [60, 61, 62, 57] && pending.activeTiles.isEmpty,
+      "a pending row leaving the list lost its native descendants")
+    view.views[56] = nil
   }
 
   @MainActor

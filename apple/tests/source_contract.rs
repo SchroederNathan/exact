@@ -1124,7 +1124,7 @@ fn worker_coretext_measurer_whitespace_enum_matches_kernel_schema() {
 #[test]
 fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     // 1. RowRasterHost: idle trait refresh, full trait signature, draft key separation,
-    // pending removedSet check, clip painting, overflow guard, and explicit RTL left align.
+    // pending subtree invalidation, clip painting, overflow guard, and explicit RTL left align.
     let raster = include_str!("../row-raster/RowRasterHost.swift");
     let painter = include_str!("../row-raster/RowRasterPainter.swift");
     let applier = include_str!("../swift/Applier.swift");
@@ -1135,7 +1135,9 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(raster.contains("traits.layoutDirection.rawValue"));
     assert!(raster.contains("traits.displayGamut.rawValue"));
     assert!(raster.contains("private static func clampedPixelDimension("));
-    assert!(raster.contains("pending.subtree.contains(where: { removedSet.contains($0) })"));
+    assert!(raster.contains("let displaced = Set(removed).union(moved)"));
+    assert!(raster.contains("!displaced.isDisjoint(with: pending.subtree)"));
+    assert!(raster.contains("!displaced.isDisjoint(with: tile.subtree)"));
     assert!(raster.contains("guard !token.isCancelled, self.inFlightTokens[rowId] === token"));
     assert!(raster.contains("self.shelf.envEpoch == expectedEpoch"));
     assert!(raster.contains("private func draftKey(for snap: RowRasterSnapshot) -> RowRasterKey"));

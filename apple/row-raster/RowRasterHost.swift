@@ -151,9 +151,7 @@ final class RowRasterHost {
     }
   }
 
-  /// Fail-closed visibility proximity guard (`LLP 1250.002` D2): tracks instantaneous scroll
-  /// velocity and synchronously materializes approaching off-screen rows before they enter the
-  /// visible rect (zero blank frames guaranteed).
+  /// Use scroll velocity to materialize deferred rows as they approach the viewport.
   static func materializeApproachingRows(_ view: SessionView, scroll: UIScrollView) {
     guard let host = attached(to: view) else { return }
     let sid = UInt32(clamping: scroll.tag)
@@ -313,7 +311,7 @@ final class RowRasterHost {
   ) {
     let host = ensure(on: view)
     let (skipped, restored) = host.prepareApply(
-      view: view, snapshot: snapshot, touched: touched, removed: removed)
+      view: view, snapshot: snapshot, touched: touched, moved: moved, removed: removed)
     // A surviving row can retire an old tile and claim a new one in this revision.
     if !restored.isEmpty {
       touched.formUnion(restored)
@@ -547,32 +545,29 @@ final class RowRasterHost {
     view: SessionView,
     snapshot: Snapshot,
     touched: Set<UInt32>,
+    moved: [UInt32],
     removed: [UInt32]
   ) -> (skipped: Set<UInt32>, restored: [UInt32]) {
     let envChanged = syncTraitEnvironment(view)
     var skipped = Set<UInt32>()
     var restored: [UInt32] = []
 
-    // Retire tiles and pending rows whose row or descendant was removed.
-    let removedSet = Set(removed)
+    // A moved subtree can leave its scroll view without a presentation change.
+    let displaced = Set(removed).union(moved)
     if !accessElements.isEmpty && snapshot.header.whole != 0 {
       accessElements = accessElements.filter {
         snapshot.node($0.key)?.generation == $0.value.generation
       }
     }
     for (rowId, tile) in activeTiles {
-      if removedSet.contains(rowId) || snapshot.node(rowId) == nil
-        || tile.subtree.contains(where: { removedSet.contains($0) })
-      {
+      if snapshot.node(rowId) == nil || !displaced.isDisjoint(with: tile.subtree) {
         let oldSubtree = retireTile(rowId)
         for id in oldSubtree where snapshot.node(id) != nil { restored.append(id) }
       }
     }
     if !pendingOffscreenRows.isEmpty {
       for (rowId, pending) in Array(pendingOffscreenRows) {
-        if removedSet.contains(rowId) || snapshot.node(rowId) == nil
-          || pending.subtree.contains(where: { removedSet.contains($0) })
-        {
+        if snapshot.node(rowId) == nil || !displaced.isDisjoint(with: pending.subtree) {
           for id in retireTile(rowId) where snapshot.node(id) != nil { restored.append(id) }
         }
       }
@@ -611,11 +606,10 @@ final class RowRasterHost {
       }
     }
 
-    // Collect ONLY candidate list rows affected by this revision (or all active tiles on envEpoch change, P1).
     var candidateRows = Set<UInt32>()
     var rowMemo: [UInt32: UInt32] = [:]
     rowMemo.reserveCapacity(min(touched.count, 1024))
-    for id in touched {
+    for id in moved.isEmpty ? touched : touched.union(moved) {
       if let (rowId, _) = enclosingListRow(id, in: snapshot, view: view, memo: &rowMemo) {
         candidateRows.insert(rowId)
       }
@@ -661,10 +655,7 @@ final class RowRasterHost {
           warmAssets: true)
         skipped.formUnion(captured.subtree)
       } else {
-        // Check if this cold row sits well inside the off-screen overscan band: if so,
-        // reserve off-main pre-paint and skip native view/UILabel allocation entirely!
-        // Fail-closed: if it approaches the viewport before completion, `materializeApproaching`
-        // renders it synchronously before presentation (zero blank frames).
+        // An approaching row can render synchronously if its worker is still pending.
         let scrollId = snapshot.parent(rowId)
         let scroll = scrollId >= 0 ? (view.views[UInt32(scrollId)] as? UIScrollView) : nil
         let offscreen = isFarOffscreen(rowFrame: rowNode.frame, scroll: scroll)
