@@ -409,6 +409,59 @@ fn blur_checks_enum_membership_in_every_caller() {
 }
 
 #[test]
+fn a_blur_guard_checks_enum_members_in_list_and_option_arguments() {
+    let list = r#"column:
+      for name, i in value key=i:
+        text query filter=(name.trim().isEmpty() ? "none" : "blur(2px)")"#;
+    let option = r#"column:
+      match value:
+        some(name):
+          text query filter=(name.trim().isEmpty() ? "none" : "blur(2px)")
+        none:
+          text "Clear""#;
+    for second in ["[]", r#"[" ", "Lake"]"#] {
+        check_blur_prop(
+            r#"enum<"Lake", " ">[]"#,
+            [r#"["Lake"]"#, second, r#"["Lake", "Moon"]"#],
+            list,
+        );
+    }
+    for second in ["none", r#"some(" ")"#] {
+        check_blur_prop(
+            r#"enum<"Lake", " ">?"#,
+            [r#"some("Lake")"#, second, r#"some("Moon")"#],
+            option,
+        );
+    }
+}
+
+#[test]
+fn a_blur_guard_checks_both_branches_of_an_enum_argument() {
+    let mut p = contract::compile_at_tier(
+        r#"component App:
+  state query: enum<"Lake", " "> = "Lake"
+  state other: enum<"Lake", " "> = " "
+  state invalid: enum<"Lake", "Moon"> = "Lake"
+  state shown = true
+  action pick(next: enum<"Lake", " ">):
+    query = next
+  view:
+    column:
+      Panel(value=" ")
+      Panel(value=shown ? query : other)
+component Panel(value: enum<"Lake", " ">):
+  view:
+    text "Lake" filter=(value.trim().isEmpty() ? "none" : "blur(2px)")
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    check_filter_mount(&p, true);
+    p.slots[1].ty = p.slots[2].ty;
+    check_filter_mount(&p, false);
+}
+
+#[test]
 fn blur_accepts_a_checked_enum_across_callers_and_rows() {
     let ty = r#"enum<"Lake", " ">"#;
     let p = contract::compile_at_tier(

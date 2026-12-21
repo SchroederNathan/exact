@@ -14,6 +14,14 @@ struct Checked<'a> {
     scope: Option<&'a DisplayScope<'a>>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Operand {
+    kind: Kind,
+    // Only a literal or a compatible type proves membership. A call such
+    // as trim can produce a string outside the argument's declared set.
+    member: bool,
+}
+
 enum Goal {
     Choice,
     Input(TypesId, bool),
@@ -118,13 +126,17 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
         }
         Some(ty)
     };
-    let mut stack = Vec::new();
-    let mut joins: BTreeMap<usize, (Vec<Kind>, u64)> = BTreeMap::new();
+    let constraint = expected
+        .map(|ty| plan.type_(ty).elem.unwrap_or(ty))
+        .filter(|&ty| {
+            FILTER && plan.type_(ty).kind == Kind::String && !plan.type_(ty).fields.is_empty()
+        });
+    let mut stack: Vec<Operand> = Vec::new();
+    let mut joins: BTreeMap<usize, (Vec<Operand>, u64)> = BTreeMap::new();
     // Short-circuit guards save their left Boolean until the deciding arm
     // uses or drops it. Both paths must return to the same local scope.
     let mut locals = 0u64;
     let mut falls_through = true;
-    let mut direct = None;
     let mut callback_end = 0;
     let mut ops = exact_plan::bytecode::instructions_of(plan.code_at(b.expr)).peekable();
     while let Some(step) = ops.next() {
@@ -140,7 +152,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
             return None;
         }
         let arg = step.args[0];
-        let direct_input = direct.take();
+        let mut member = false;
         let mut operand_kind = |mut ty| {
             let mut row = plan.type_(ty);
             while row.kind == Kind::Record
@@ -159,10 +171,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                     break;
                 }
             }
-            direct = (step.pc == 0).then_some(ty);
+            member =
+                row.kind == Kind::String && constraint.is_some_and(|to| enum_fits(plan, ty, to));
             match row.kind {
                 Kind::List | Kind::Record if positions => {}
-                Kind::List if FILTER && expected.is_some_and(|to| list_fits(plan, ty, to)) => {}
+                Kind::List | Kind::Option
+                    if FILTER && expected.is_some_and(|to| container_fits(plan, ty, to)) => {}
                 Kind::Record | Kind::List | Kind::Option if Some(ty) != expected => return None,
                 _ => {}
             }
@@ -170,7 +184,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
         };
         let kind = match step.op {
             Op::Bool => Kind::Bool,
-            Op::Str => Kind::String,
+            Op::Str => {
+                member = constraint
+                    .is_some_and(|ty| enum_member(plan, ty, exact_plan::StrId(arg as u32)));
+                Kind::String
+            }
             Op::Number if f64::from_bits(arg).is_finite() => Kind::Number,
             Op::LoadSlot | Op::LoadDerive => {
                 operand_kind(checked_input(checked, arm, step.op, arg as u32)?)?
@@ -211,7 +229,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                     operand_kind,
                 )?
             }
-            Op::BindLocal if stack.pop()? == Kind::Bool => {
+            Op::BindLocal if stack.pop()?.kind == Kind::Bool => {
                 locals += 1;
                 continue;
             }
@@ -229,7 +247,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 stack.truncate(stack.len().checked_sub(arg as usize)?);
                 Kind::List
             }
-            Op::Map | Op::Filter if positions && stack.last() == Some(&Kind::List) => {
+            Op::Map | Op::Filter if positions && stack.last()?.kind == Kind::List => {
                 // The callback runs in a separate frame and cannot supply the outer result.
                 callback_end = arg as usize;
                 continue;
@@ -237,14 +255,16 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
             Op::Call if positions => {
                 let call = Stdlib::from_wire(arg as u8)?;
                 let start = stack.len().checked_sub(call.arity())?;
-                let output = match (call, &stack[start..]) {
-                    (
-                        Stdlib::Slice,
-                        [kind @ (Kind::List | Kind::String), Kind::Number, Kind::Number],
-                    ) => *kind,
-                    (Stdlib::Flat, [Kind::List])
-                    | (Stdlib::Concat, [Kind::List, Kind::List])
-                    | (Stdlib::SortBy, [Kind::List, Kind::List, Kind::Bool]) => Kind::List,
+                let args = &stack[start..];
+                let kinds = |types: &[Kind]| args.iter().map(|v| v.kind).eq(types.iter().copied());
+                let output = match call {
+                    Stdlib::Slice if kinds(&[Kind::String, Kind::Number, Kind::Number]) => {
+                        Kind::String
+                    }
+                    Stdlib::Slice if kinds(&[Kind::List, Kind::Number, Kind::Number]) => Kind::List,
+                    Stdlib::Flat if kinds(&[Kind::List]) => Kind::List,
+                    Stdlib::Concat if kinds(&[Kind::List, Kind::List]) => Kind::List,
+                    Stdlib::SortBy if kinds(&[Kind::List, Kind::List, Kind::Bool]) => Kind::List,
                     _ => match call.returns() {
                         "number" => Kind::Number,
                         "string" => Kind::String,
@@ -262,7 +282,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 } else {
                     Kind::Number
                 };
-                if stack.pop()? != expected || stack.pop()? != expected {
+                if stack.pop()?.kind != expected || stack.pop()?.kind != expected {
                     return None;
                 }
                 expected
@@ -280,8 +300,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 if stack.len() as u64 != count
                     || plan.list_length_violation(ty, stack.len()).is_some()
                     || !matches!(item.kind, Kind::Bool | Kind::Number | Kind::String)
-                    || !item.fields.is_empty()
-                    || stack.iter().any(|k| *k != item.kind)
+                    || !FILTER && !item.fields.is_empty()
+                    || stack
+                        .iter()
+                        .any(|v| v.kind != item.kind || !item.fields.is_empty() && !v.member)
                 {
                     return None;
                 }
@@ -289,7 +311,9 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 row.kind
             }
             Op::Call
-                if SELECT & crate::GUARD_CALLS != 0 && calls && stack.pop()? == Kind::String =>
+                if SELECT & crate::GUARD_CALLS != 0
+                    && calls
+                    && stack.pop()?.kind == Kind::String =>
             {
                 match super::guard_call(b, step.op, arg)? {
                     Stdlib::Trim => Kind::String,
@@ -297,11 +321,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                     _ => return None,
                 }
             }
-            Op::Neg if stack.last() == Some(&Kind::Number) => continue,
-            Op::Not if stack.last() == Some(&Kind::Bool) => continue,
+            Op::Neg if stack.last()?.kind == Kind::Number => continue,
+            Op::Not if stack.last()?.kind == Kind::Bool => continue,
             Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
-                let right = stack.pop()?;
-                if stack.pop()? != right
+                let right = stack.pop()?.kind;
+                if stack.pop()?.kind != right
                     || (right == Kind::Bool && !matches!(step.op, Op::Eq | Op::Ne))
                 {
                     return None;
@@ -312,7 +336,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 // A short-circuit expression on the right of a comparison
                 // leaves its left operand on the stack across both jumps.
                 falls_through = step.op == Op::JumpIfFalse;
-                if falls_through && stack.pop()? != Kind::Bool {
+                if falls_through && stack.pop()?.kind != Kind::Bool {
                     return None;
                 }
                 if stack.len() > super::MAX_CHOICE_DEPTH
@@ -325,7 +349,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 continue;
             }
             Op::Return => {
-                let [kind] = stack.as_slice() else {
+                let [value] = stack.as_slice() else {
                     return None;
                 };
                 if locals != 0 || !joins.is_empty() || ops.next().is_some() {
@@ -333,19 +357,16 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 }
                 if let Some(ty) = expected {
                     let row = plan.type_(ty);
-                    if row.kind != *kind {
+                    if row.kind != value.kind {
                         return None;
                     }
-                    if *kind == Kind::String
-                        && !row.fields.is_empty()
-                        && !(FILTER && direct_input.is_some_and(|src| enum_fits(plan, src, ty)))
-                    {
+                    if value.kind == Kind::String && !row.fields.is_empty() && !value.member {
                         super::binding_closed_values_with::<SELECT>(plan, b, true, |v| {
                             v.conforms(plan, ty).then_some(())
                         })?;
                     }
                 }
-                return (!positions || *kind == Kind::List).then_some(*kind);
+                return (!positions || value.kind == Kind::List).then_some(value.kind);
             }
             _ => return None,
         };
@@ -357,30 +378,37 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
             Kind::List | Kind::Option if stack.is_empty() && expected.is_some() => {}
             _ => return None,
         }
-        stack.push(kind);
+        stack.push(Operand { kind, member });
     }
     None
 }
 
-fn list_fits(p: &Plan, source: TypesId, target: TypesId) -> bool {
-    let to = p.type_(target);
-    to.kind == Kind::List
-        && p.type_(source).elem == to.elem
+fn container_fits(p: &Plan, source: TypesId, target: TypesId) -> bool {
+    let (from, to) = (p.type_(source), p.type_(target));
+    let (Some(a), Some(b)) = (from.elem, to.elem) else {
+        return false;
+    };
+    from.kind == to.kind
+        && (a == b
+            || p.type_(a).kind == Kind::String
+                && p.type_(b).kind == Kind::String
+                && enum_fits(p, a, b))
         && p.list_maximum(target)
             .is_none_or(|limit| p.list_maximum(source).is_some_and(|max| max <= limit))
 }
 
+fn enum_member(p: &Plan, ty: TypesId, member: exact_plan::StrId) -> bool {
+    p.type_(ty)
+        .fields
+        .iter()
+        .any(|f| p.str(p.field(f).name) == p.str(member))
+}
+
 fn enum_fits(p: &Plan, source: TypesId, target: TypesId) -> bool {
-    if source == target {
-        return true;
-    }
     let from = p.type_(source).fields;
-    let to = p.type_(target).fields;
-    !from.is_empty()
-        && from.iter().all(|f| {
-            let name = p.str(p.field(f).name);
-            to.iter().any(|g| p.str(p.field(g).name) == name)
-        })
+    source == target
+        || p.type_(target).fields.is_empty()
+        || !from.is_empty() && from.iter().all(|f| enum_member(p, target, p.field(f).name))
 }
 
 // Selection only needs to know what a successfully settled subject can publish.
