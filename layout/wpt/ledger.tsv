@@ -4,7 +4,7 @@ css/css-align	107	68	0	39	0	0	6cdd202537a6f05c7bab8810f7bedac6e282fc33c5fc059732
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-flexbox	235	159	0	76	0	0	e43f6df05f52fbb30d2d500c62d5a661e05b41d231688e00d974c83dbd3a1d66
-css/css-grid	574	279	0	295	0	0	c921867c12243e179d1acb20ecb1b7a53d0cce18fb05e5809fa6e1c00fdcb0a6
+css/css-grid	574	280	0	294	0	0	371e64d59aaa663bee48a88f730ef0c850a239271832d662ea7e33162b7e94b9
 css/css-position	4	1	0	3	0	0	32f03aa1089c341498d8c3c3664d7c2c04216540139f2e035b047630fd4996ff
 css/css-sizing	100	64	0	36	0	0	ad6f9811660857cf15b404d0f506d6ebbc884092cf4de030c10e4284b12205bf
 css/css-values	10	10	0	0	0	0	b23db708af6f80c59de0914dd23f4820a591c038caf3e9546cabbf1a2af2d9b8
@@ -461,6 +461,7 @@ css/css-grid/grid-definition/grid-auto-fill-rows-001.html
 css/css-grid/grid-definition/grid-auto-fit-rows-001.html
 css/css-grid/grid-definition/grid-auto-repeat-intrinsic-001.html
 css/css-grid/grid-definition/grid-auto-repeat-min-max-size-001.html
+css/css-grid/grid-definition/grid-auto-repeat-min-size-003.html
 css/css-grid/grid-definition/grid-change-auto-repeat-tracks.html
 css/css-grid/grid-definition/grid-change-intrinsic-size-with-auto-repeat-tracks-001.html
 css/css-grid/grid-definition/grid-percentage-rows-indefinite-height-002.html
