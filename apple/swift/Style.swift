@@ -424,9 +424,7 @@ extension SessionView {
     inkCache[k] = c
     return c
   }
-  // UIKit samples the front content at zero for its scroll edges. Positive
-  // depths cover the edge, and moving the entire stack below zero changes
-  // its material. Translate each scroll's ranks by the highest positive one.
+  // Keep the front content at depth zero so UIKit can sample it for the scroll edge.
   func preparePaintOrder(_ snapshot: Snapshot, changed: Set<Int64>?) -> Set<Int64> {
     var stacked = Set<Int64>()
     if #available(iOS 26.0, *) {
@@ -459,9 +457,7 @@ extension SessionView {
     return stacked
   }
 
-  // A transparent positioned wrapper can share its parent's UIKit container.
-  // Follow only the same viewless chain as placement. Its first rank applies
-  // to an unranked child. A mounted parent starts a new sibling list.
+  // Unranked children inherit the nearest positioned wrapper up to their paint container.
   func mountedRank(_ id: UInt32, _ snapshot: Snapshot) -> CGFloat {
     guard !paintOrderNodes.isEmpty else { return 0 }
     var node = id
@@ -470,13 +466,10 @@ extension SessionView {
       if rank == nil, paintOrderNodes.contains(node) {
         rank = CGFloat((snapshot.row(node, .paintorder) as ExactScenePaintOrder?)?.rank ?? 0)
       }
-      guard let parent = UInt32(exactly: snapshot.parent(node)) else { return rank ?? 0 }
-      if let owner = views[parent] {
-        let z = rank ?? 0
-        guard let scroll = owner as? SceneScroll else { return z }
-        return z - scroll.topPaintRank
-      }
-      if isRasterRow(self, parent) { return rank ?? 0 }
+      let z = rank ?? 0
+      guard let parent = UInt32(exactly: snapshot.parent(node)) else { return z }
+      if let owner = views[parent] { return z - ((owner as? SceneScroll)?.topPaintRank ?? 0) }
+      if isRasterRow(self, parent) { return z }
       node = parent
     }
   }
