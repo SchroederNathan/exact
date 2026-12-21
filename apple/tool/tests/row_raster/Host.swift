@@ -575,9 +575,14 @@ struct RowRasterHostSimTests {
     setNode(61, kind: .nativeview, frame: overlap, parent: 60)
     setNode(55, kind: .text, frame: overlap, parent: 60, role: .text, text: "Photo")
     scroll.cachedImages[61] = image
-    let photos = deferRows([60])
-    scroll.contentOffset.y = 590
-    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    func showPhotos(_ cache: [UInt32: CGImage] = [:]) -> RowRasterHost {
+      let host = deferRows([60])
+      scroll.cachedImages = cache
+      scroll.contentOffset.y = 590
+      RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+      return host
+    }
+    let photos = showPhotos(scroll.cachedImages)
     check(
       waitUntil { photos.shelf.inFlightCount == 0 }
         && photos.activeTiles[60]?.decodedImages[61] != nil,
@@ -630,9 +635,7 @@ struct RowRasterHostSimTests {
         scroll.warmRequests == (mixed ? [62, 61] : [61]) && images.deferredAssetRepaints.isEmpty,
         "a visible row did not request each image exactly once")
     }
-    let mixed = deferRows([60])
-    scroll.contentOffset.y = 590
-    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    let mixed = showPhotos()
     check(waitUntil { mixed.shelf.inFlightCount == 0 }, "the mixed row never finished")
     func capture() -> RowRasterHost.CapturedRow? {
       mixed.captureRowIfEligible(
@@ -644,7 +647,9 @@ struct RowRasterHostSimTests {
     }
     let rejected = RowRasterReply.failure(URLError(.badServerResponse))
     let loaded = RowRasterReply.success((image, overlap.size))
+    scroll.remoteBackoff = true
     scroll.warmReplies[61]?(rejected)
+    scroll.remoteBackoff = false
     check(
       mixed.warmingAssets[60]?[61] == nil && mixed.warmingAssets[60]?[62] != nil,
       "a failed photo did not release just its own ticket")
@@ -665,13 +670,19 @@ struct RowRasterHostSimTests {
     guard let reply = scroll.warmReplies[61] else {
       return check(false, "expected a photo request")
     }
-    reply(rejected)
+    reply(.failure(URLError(.cannotDecodeContentData)))
     check(
       waitUntil { mixed.warmingAssets[60] == nil } && scroll.warmRequests.count == 2,
       "a failed photo request remained active or retried immediately")
-    mixed.repaintTileAfterWarm(
-      rowId: 60, nodeGeneration: row.generation, view: view,
-      scene: scene, scale: mixed.currentScale(view))
+    func retryDecode() {
+      mixed.repaintTileAfterWarm(
+        rowId: 60, nodeGeneration: row.generation, view: view,
+        scene: scene, scale: mixed.currentScale(view))
+    }
+    retryDecode()
+    check(scroll.warmRequests.count == 2, "a corrupt photo retried on the next redraw")
+    mixed.activeTiles[60]?.view.failedImages[61]?.retryAfter = CACurrentMediaTime() - 1
+    retryDecode()
     check(
       scroll.warmRequests.count == 3 && scroll.warmRequests.last == 61,
       "a failed photo blocked a later redraw")
@@ -689,10 +700,7 @@ struct RowRasterHostSimTests {
     scroll.warmReplies.removeAll()
     scroll.cachedImages.removeAll()
     scroll.warmRequests.removeAll()
-    let cachedPair = deferRows([60])
-    scroll.cachedImages = [61: image, 62: image]
-    scroll.contentOffset.y = 590
-    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    let cachedPair = showPhotos([61: image, 62: image])
     check(
       scroll.warmRequests.count <= 1 && cachedPair.deferredAssetRepaints.isEmpty,
       "a synchronous hit requested an already resolved sibling")
@@ -701,9 +709,7 @@ struct RowRasterHostSimTests {
         && cachedPair.warmingAssets.isEmpty, "both cached images must reach the same tile")
     scroll.cachedImages.removeAll()
     scroll.warmRequests.removeAll()
-    let refused = deferRows([60])
-    scroll.contentOffset.y = 590
-    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    let refused = showPhotos()
     check(
       waitUntil { refused.shelf.inFlightCount == 0 } && refused.warmingAssets[60]?.count == 2,
       "expected both image requests to start")
@@ -744,9 +750,7 @@ struct RowRasterHostSimTests {
       "a cancelled icon was reported as missing or blocked its replacement")
     scroll.source = "replacement"
     scroll.warmReplies.removeAll()
-    let paired = deferRows([60])
-    scroll.contentOffset.y = 590
-    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    let paired = showPhotos()
     let budget = paired.shelf
     check(
       waitUntil { budget.inFlightCount == 0 } && paired.warmingAssets[60]?.count == 2,
@@ -903,7 +907,6 @@ struct RowRasterHostSimTests {
       41, kind: .text, frame: CGRect(x: 16, y: 236, width: 358, height: 24),
       parent: 40, role: .text, text: "Link Row"
     )
-    // Verify raw table IDs match our C stub constants (17 = href, 33 = gesture? check via fallback).
     test_scene_set_side_flags(41, true, false)
 
     setNode(50, kind: .box, frame: CGRect(x: 0, y: 288, width: 390, height: 72), parent: 2)
@@ -935,8 +938,7 @@ struct RowRasterHostSimTests {
     window.addSubview(view)
     view.take()
 
-    // Immediately after Revision 1 apply (before frame-commit acknowledgement & before async raster):
-    // all rows have complete native projections!
+    // Native views cover the interval before the first workers finish.
     check(view.views[11] is UILabel, "row 10 text must be native before async raster finishes")
     check(view.views[21] is UILabel, "row 20 text must be native before async raster finishes")
     check(view.views[31] is UILabel, "row 30 editable text must be native")
@@ -957,7 +959,6 @@ struct RowRasterHostSimTests {
       "revision 1 must ack, got calls=\(test_scene_ack_calls()) rev=\(test_scene_last_ack_revision())"
     )
 
-    // 1. Fail-closed eligibility: rows 10 & 20 rasterized; rows 30, 40, 50 stayed native!
     let tiles = collectRasterHostViews(in: view)
     check(tiles.count == 2, "expected exactly 2 rasterized rows (10 & 20), got \(tiles.count)")
     check(
@@ -970,7 +971,6 @@ struct RowRasterHostSimTests {
     check(view.views[41] is UILabel, "disqualified side-table row 40 MUST stay native")
     check(view.views[51] is UILabel, "disqualified side-table row 50 MUST stay native")
 
-    // 2. Non-interactive static tile vs interactive pressable card tile.
     let staticTile = tiles.first { abs($0.frame.minY - 0) < 1 }
     let pressableTile = tiles.first { abs($0.frame.minY - 72) < 1 }
     check(staticTile != nil && pressableTile != nil, "expected tiles at y=0 and y=72")
@@ -1097,7 +1097,6 @@ struct RowRasterHostSimTests {
         automation.contains { ($0 as? UIAccessibilityElement)?.accessibilityIdentifier == "21" },
         "automation must still expose the button's text node")
 
-      // 4. Synchronous stale-tile native restore BEFORE revision acknowledgement when Row 10 mutates!
       setNode(
         11, gen: 1, kind: .text, frame: CGRect(x: 16, y: 20, width: 358, height: 24),
         parent: 10, role: .text, text: "Updated Row Title"
@@ -1108,8 +1107,6 @@ struct RowRasterHostSimTests {
       }
       view.take()
 
-      // IMMEDIATELY upon view.take() returning — BEFORE frame-commit acknowledgement (ack_calls still 1)!
-      // Row 10 MUST be restored natively with zero blank frame!
       check(
         test_scene_ack_calls() == 1,
         "stale native restore must happen strictly BEFORE revision 2 acknowledgement")
@@ -1484,7 +1481,6 @@ struct RowRasterHostSimTests {
       view.views[2] = saved
     #endif
 
-    // 5. Dispose tears down RowRasterHost cleanly.
     view.dispose()
     check(RowRasterHost.attached(to: view) == nil, "SessionView.dispose must detach RowRasterHost")
     check(

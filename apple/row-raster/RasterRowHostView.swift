@@ -16,7 +16,7 @@ private let rasterDisabledActions: [String: CAAction] = [
 
 /// Host view mounting a pre-rasterized list row `CGImage` (`LLP 1238.000` D3, `LLP 1250.002`).
 final class RasterRowHostView: UIView {
-  var failedImages: [UInt32: RowRasterPendingAsset] = [:]
+  var failedImages: [UInt32: (asset: RowRasterPendingAsset, retryAfter: CFTimeInterval)] = [:]
   private var hitRects: [RowRasterHitRect] = []
   private var onTap: ((RowRasterHitRect) -> Void)?
   private var tapRecognizer: UITapGestureRecognizer?
@@ -249,9 +249,11 @@ extension RowRasterHost {
     var tickets: [UInt32: WarmTicket] = [:]
     var starts: [WarmTicket] = []
     for asset in orderedAssets {
-      // A bundled source is immutable. Remote retry timing belongs to the image loader.
-      if failed[asset.nodeId] == asset && (asset.kind == 1 || rowRasterBackedOff(view, asset)) {
-        tile?.failedImages[asset.nodeId] = asset
+      if let failure = failed[asset.nodeId], failure.asset == asset,
+        asset.kind == 1 || failure.retryAfter > CACurrentMediaTime()
+          || rowRasterBackedOff(view, asset)
+      {
+        tile?.failedImages[asset.nodeId] = failure
         continue
       }
       if let held = previous[asset.nodeId], held.generation == nodeGeneration,
@@ -289,7 +291,9 @@ extension RowRasterHost {
         else { return }
         if case .failure(let error) = reply {
           guard (error as? URLError)?.code != .cancelled else { return }
-          tile.view.failedImages[asset.nodeId] = asset
+          // A corrupt HTTP 200 has no loader backoff. Limit retries to its first retry interval.
+          let localDelay = asset.kind == 0 && !rowRasterBackedOff(view, asset)
+          tile.view.failedImages[asset.nodeId] = (asset, localDelay ? CACurrentMediaTime() + 2 : 0)
           rowRasterReportFailure(view, asset, error)
           return
         }
