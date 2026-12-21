@@ -270,6 +270,17 @@ mod seeds {
             same("control", control.clone(), "pass"),
             same("constructed-columns", columns.clone(), "pass"),
             Seed {
+                edit: Some((
+                    "min-height:min-content!important;",
+                    "min-height:min-content!important;width:bogus!important;",
+                )),
+                ..same("dropped-column-width", columns.clone(), "reading-differs")
+            },
+            Seed {
+                edit: Some(("<style>body>", "<style>body>:nth-child(X){}body>")),
+                ..same("dropped-column-rule", columns.clone(), "reading-differs")
+            },
+            Seed {
                 name: "constructed-column-minimum",
                 original: columns.clone(),
                 believed: columns,
