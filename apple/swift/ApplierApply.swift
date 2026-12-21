@@ -700,11 +700,11 @@ extension SessionView {
       syncAccess(view, id, n, snapshot, inert: inertValue)
       vectorAccessibilitySeed(view)
     }
-    // Pane selection determines the reader whose insets and scroll writes follow.
-    #if NAV_CHROME
-      syncRouteBarSettings(self, revision, navChanged)
-    #endif
-    syncArrangements(self, revision, &paneChanges)
+    syncArrangements(self, revision, &paneChanges) {
+      #if NAV_CHROME
+        syncRouteBarSettings(self, revision, navChanged)
+      #endif
+    }
     #if NAV_CHROME
       let coverage =
         whole
@@ -1428,7 +1428,9 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 private func stripBacking(_: some UIView, _ frame: CGRect) -> CGRect { frame }
 private func syncRouteBarSettings(_: some UIView, _: Revision, _: Bool) {}
 private func coveredSearchRoots(_: UIView) -> Set<UInt32>? { nil }
-private func syncArrangements(_: some UIView, _: Revision, _: inout Set<UInt32>) {}
+private func syncArrangements(
+  _: some UIView, _: Revision, _: inout Set<UInt32>, _ routeBars: () -> Void
+) { routeBars() }
 private func arrangedParent(_: some UIView, _: UInt32) -> UIView? { nil }
 private func applySystemBars(_: some UIView, _: Revision) {}
 private func syncControllerMargins(_: some UIView, _: Revision, _: Bool) {}

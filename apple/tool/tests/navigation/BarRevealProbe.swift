@@ -304,6 +304,47 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
       "the incoming pane lost its vertical write")
     nav.onReveal = nil
     host.onProjection = nil
+    let second = UIView(frame: page.view.bounds)
+    page.view.addSubview(second)
+    host.views[16] = second
+    scene.parents[16] = 20
+    let other = panes(
+      #"{"pane-layout":"vertical","title-display":"large","content-scroll":"secondary","bar-minimization":"on-scroll-down"}"#,
+      at: 16)
+    reset()
+    publish(false, scroll: 0, bindings: [other], removed: [15])
+    check(
+      page.contentScrollView(for: .top) === host.views[19]
+        && page.navigationItem.largeTitleDisplayMode == .always,
+      "outgoing panes cleared the new bar owner")
+    publish(false, entries: [.init(visit: 5, node: 50, outlet: 1, column: 1)], scroll: 0)
+    check(
+      page.navigationItem.navigationBarMinimization.minimizationBehavior == .onScrollDown,
+      "a sibling push replaced the pane settings")
+    publish(
+      false, scroll: 0,
+      bindings: [
+        panes(
+          #"{"pane-layout":"vertical","title-display":"large","content-scroll":"secondary"}"#,
+          at: 16)
+      ])
+    check(
+      page.navigationItem.navigationBarMinimization.minimizationBehavior == .never,
+      "clearing the pane override lost the route settings")
+    reset()
+    publish(false, scroll: 0, bindings: [primary], removed: [16])
+    check(
+      page.contentScrollView(for: .top) === list
+        && page.navigationItem.largeTitleDisplayMode == .never,
+      "returning panes lost their bar owner")
+    let route = ExactSceneNativeViewData(
+      node: 20, payload: "navigation-bar\0" + #"{"bar-minimization":"on-scroll-up"}"#)
+    reset()
+    publish(false, bindings: [route], removed: [15])
+    check(
+      page.navigationItem.navigationBarMinimization.minimizationBehavior == .onScrollUp,
+      "retiring panes restored stale route settings")
+    second.removeFromSuperview()
     closeArrangements(host)
     host.views[15] = nil
     host.views[12] = nil

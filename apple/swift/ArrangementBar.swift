@@ -24,8 +24,10 @@ final class ArrangementBar {
       default: item.largeTitleDisplayMode = .automatic
       }
     }
-    if next.minimization != settings?.minimization || next.adjustment != settings?.adjustment {
+    if next.minimization != nil || next.adjustment != nil {
       next.apply(to: item)
+    } else if let original, settings?.minimization != nil || settings?.adjustment != nil {
+      item.navigationBarMinimization = original.1
     }
     let scroll: UIScrollView?
     switch next.scroll {
@@ -52,6 +54,13 @@ final class ArrangementBar {
 
 struct NavigationBarSettings: Decodable {
   let layout, title, minimization, adjustment, scroll: String?
+
+  static func read(_ hatch: String, from payload: String) -> Self? {
+    let prefix = hatch + "\0"
+    guard payload.hasPrefix(prefix) else { return nil }
+    return try? JSONDecoder().decode(
+      Self.self, from: Data(payload.utf8.dropFirst(prefix.utf8.count)))
+  }
 
   enum CodingKeys: String, CodingKey {
     case layout = "pane-layout"

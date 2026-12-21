@@ -38,10 +38,11 @@ func arrangementOwnsBar(_ host: SessionView, _ controller: UIViewController) -> 
 }
 
 @MainActor
-func syncArrangements(_ host: SessionView, _ revision: Revision, _ changes: inout Set<UInt32>) {
-  if #available(iOS 27.1, *), let scene = host.snapshot {
-    Arrangements.sync(host, scene, revision, &changes)
-  }
+func syncArrangements(
+  _ host: SessionView, _ revision: Revision, _ changes: inout Set<UInt32>, _ routeBars: () -> Void
+) {
+  guard #available(iOS 27.1, *), let scene = host.snapshot else { return routeBars() }
+  Arrangements.sync(host, scene, revision, &changes, routeBars)
 }
 
 @available(iOS 27.1, *)
@@ -86,17 +87,11 @@ private final class Arrangements {
   func covered() -> Set<UInt32> {
     var hidden = Set<UInt32>()
     for pair in pairs.values {
-      let container = pair.controller.viewIfLoaded
-      guard let container, container.window != nil else { continue }
+      guard let container = pair.controller.viewIfLoaded, container.window != nil else { continue }
       func path(_ pane: MeasuredPane) -> [UIView] {
-        var views: [UIView] = []
-        var current = pane.viewIfLoaded
-        while let view = current, view !== container {
-          guard !view.isHidden, view.alpha > 0.01 else { return [] }
-          views.append(view)
-          current = view.superview
-        }
-        return current === container ? views : []
+        guard let root = pane.viewIfLoaded, root.isDescendant(of: container) else { return [] }
+        let views = sequence(first: root, next: \.superview).prefix { $0 !== container }
+        return views.allSatisfy { !$0.isHidden && $0.alpha > 0.01 } ? Array(views) : []
       }
       let first = path(pair.panes[0])
       let second = path(pair.panes[1])
@@ -119,15 +114,17 @@ private final class Arrangements {
   }
 
   static func sync(
-    _ host: SessionView, _ scene: Snapshot, _ revision: Revision, _ changes: inout Set<UInt32>
+    _ host: SessionView, _ scene: Snapshot, _ revision: Revision, _ changes: inout Set<UInt32>,
+    _ routeBars: () -> Void
   ) {
     let current = installed(host)
-    guard current != nil || !revision.native_views.isEmpty else { return }
+    guard current != nil || !revision.native_views.isEmpty else { return routeBars() }
     let state = current ?? Arrangements()
     if current == nil {
       objc_setAssociatedObject(host, key, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
     let changed = Set(revision.native_views.map(\.node))
+    var bars: [(Pair, NavigationBarSettings)] = []
     for id in Set(state.pairs.keys).union(state.pending.keys).union(changed) {
       let pair = state.pairs[id]
       let waiting = state.pending.removeValue(forKey: id)
@@ -135,8 +132,10 @@ private final class Arrangements {
       let settings = changed.contains(id) ? readSettings(scene, id) : pair?.bar.settings ?? waiting
       let children = scene.children(id)
       guard binding != nil, let settings, let layout = settings.layout, children.count == 2,
+        let first = scene.node(children[0]), let second = scene.node(children[1]),
         children.allSatisfy({ host.views[$0] is UIScrollView }),
-        let entry = entry(host, scene, id),
+        let entry = sequence(first: id, next: { UInt32(exactly: scene.parent($0)) })
+          .lazy.compactMap({ host.entryByNode[$0] }).first,
         let owner = host.controllers[entry.visit],
         let (target, frame) = host.views[id].map({ ($0, $0.bounds) }) ?? host.placement(id)
       else {
@@ -147,22 +146,16 @@ private final class Arrangements {
       if let pair,
         pair.controller.parent !== owner
           || !children.elementsEqual(pair.panes.map(\.node))
-          || pair.panes.contains(where: { scene.node($0.node)?.generation != $0.generation })
+          || pair.panes[0].generation != first.generation
+          || pair.panes[1].generation != second.generation
       {
         state.remove(host, id, pair, &changes)
       }
       if state.pairs[id] == nil || changed.contains(id) { changes.insert(entry.node) }
       if state.pairs[id] == nil {
-        let panes = children.compactMap { child in
-          scene.node(child).map { MeasuredPane(host, arrangedParent, root: $0) }
-        }
-        guard panes.count == 2 else {
-          state.pending[id] = settings
-          continue
-        }
-        let pair = Pair(panes)
+        let pair = Pair([first, second].map { MeasuredPane(host, arrangedParent, root: $0) })
         state.pairs[id] = pair
-        for pane in panes { state.roots[pane.node] = pane }
+        for pane in pair.panes { state.roots[pane.node] = pane }
         owner.addChild(pair.controller)
       }
       guard let pair = state.pairs[id] else { continue }
@@ -188,31 +181,33 @@ private final class Arrangements {
         controller.didMove(toParent: owner)
         for child in children { host.mount(child, ordering: false) }
       }
+      if pair.bar.settings?.title != nil, settings.title == nil || changed.contains(entry.node) {
+        pair.bar.release(owner)
+      }
+      pair.ownerNode = entry.node
+      bars.append((pair, settings))
+    }
+    // Releasing a pane restores the route's old settings and clears its reader.
+    // Finish every release before applying route changes and claiming a new reader.
+    routeBars()
+    for (pair, settings) in bars {
+      guard let owner = pair.controller.parent else { continue }
       pair.bar.apply(
         settings, to: owner,
-        primary: host.views[children[0]] as? UIScrollView,
-        secondary: host.views[children[1]] as? UIScrollView)
-      pair.ownerNode = entry.node
-      syncBlankLargeTitle(host, owner, entry.node)
+        primary: host.views[pair.panes[0].node] as? UIScrollView,
+        secondary: host.views[pair.panes[1].node] as? UIScrollView)
+      syncBlankLargeTitle(host, owner, pair.ownerNode)
     }
     if state.pairs.isEmpty && state.pending.isEmpty {
       objc_setAssociatedObject(host, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
   }
 
-  static func entry(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> ExactSceneEntry? {
-    sequence(first: id) { UInt32(exactly: scene.parent($0)) }
-      .lazy.compactMap { host.entryByNode[$0] }.first
-  }
-
   static func readSettings(_ scene: Snapshot, _ id: UInt32) -> NavigationBarSettings? {
     let payload = stringBytes {
       exact_snapshot_side_text(scene.raw, SceneTable.nativeviewdata.rawValue, UInt64(id), $0)
     }
-    let prefix = "arranged-panes\0"
-    guard payload.hasPrefix(prefix) else { return nil }
-    let data = Data(payload.dropFirst(prefix.count).utf8)
-    return try? JSONDecoder().decode(NavigationBarSettings.self, from: data)
+    return NavigationBarSettings.read("arranged-panes", from: payload)
   }
 
   private func remove(_ host: SessionView, _ id: UInt32, _ pair: Pair, _ changes: inout Set<UInt32>)
