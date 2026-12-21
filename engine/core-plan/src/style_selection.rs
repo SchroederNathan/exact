@@ -171,8 +171,7 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
                 return Some(false);
             }
             let kind = NodeType::from_wire(node.node_type);
-            let uikit_control =
-                self.host == UIKit && support::UIKIT_NONE.contains(&(node.node_type, b.id));
+            let uikit_control = self.host == UIKit && support::uikit_none(node.node_type, b.id);
             if outline_binding(b) {
                 return Some(
                     self.host == AppKit
