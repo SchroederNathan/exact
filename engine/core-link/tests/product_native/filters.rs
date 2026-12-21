@@ -189,7 +189,7 @@ fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
     assert!(!links.contains("style_in_scope"));
     let calls = source.replace(r#"query == " ""#, "query.trim().isEmpty()");
     let both = emit(&calls).unwrap();
-    assert!(both.contains("root_style_in_scope::<true>"));
+    assert!(both.contains("style_in_scope::<false, true, false>"));
     let equal = source
         .replace(r#"query == " ""#, "1 + 1 == 2")
         .replace("blur(4px)", "none");
@@ -209,14 +209,14 @@ fn row_inputs_are_linked_only_for_products_with_regions() {
         let p = contract::compile(src).unwrap();
         exact_core_link::emit_uikit(&p, false, false, true, false).unwrap()
     };
-    assert!(emit(source).contains("root_style_in_scope::<false>"));
+    assert!(emit(source).contains("style_in_scope::<false, false, false>"));
     let keyed = source
         .replace(
             "      text",
             "      for place, i in places key=place:\n        text",
         )
         .replace("query.trim()", "i == 0 && query.trim()");
-    assert!(emit(&keyed).contains("::style_in_scope::<false, false>"));
+    assert!(emit(&keyed).contains("::style_in_scope::<false, false, true>"));
 }
 
 #[test]
@@ -240,7 +240,7 @@ component Panel:
     .unwrap();
     assert!(plan.slots[0].owner.is_some());
     let generated = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
-    assert!(generated.contains("style_in_scope::<true, false>"));
+    assert!(generated.contains("style_in_scope::<true, false, true>"));
     let mut links = exact_core_link::dynamic(StyleColumn::Ios);
     links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
     assert!(links.admit(&plan).unwrap().missing.is_empty());
@@ -260,7 +260,7 @@ component Panel:
     assert!(exact_core_link::emit_uikit(&orphan, false, false, true, false).is_err());
 
     const NO_FRAMES: StyleUnit = StyleUnit {
-        display_scope: Some(style_in_scope::<false, false>),
+        display_scope: Some(style_in_scope::<false, false, true>),
         ..*exact_core_link::dynamic(StyleColumn::Ios).styles.unwrap()
     };
     links.styles = Some(&NO_FRAMES);

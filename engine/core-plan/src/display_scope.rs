@@ -382,30 +382,16 @@ fn input_order(p: &Plan, inputs: &[Argument]) -> Vec<usize> {
     order.resolvable()
 }
 
-/// Only products with a filter that calls a text function need its type check.
-pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool>(
-    scope: &mut DisplayScope<'_>,
-    node: &exact_plan::NodesRow,
-    binding: &BindingsRow,
-) -> bool {
-    style_guard::<COMPONENTS, DISPLAY, true>(scope, node, binding)
-}
-
-/// A product without regions needs no list subject or match payload reader.
-pub fn root_style_in_scope<const DISPLAY: bool>(
-    scope: &mut DisplayScope<'_>,
-    node: &exact_plan::NodesRow,
-    binding: &BindingsRow,
-) -> bool {
-    scope.plan.regions.is_empty() && style_guard::<false, DISPLAY, false>(scope, node, binding)
-}
-
-fn style_guard<const COMPONENTS: bool, const DISPLAY: bool, const FRAMES: bool>(
+/// Products without regions omit the list subject and match payload readers.
+pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool, const FRAMES: bool>(
     scope: &mut DisplayScope<'_>,
     node: &exact_plan::NodesRow,
     binding: &BindingsRow,
 ) -> bool {
     use crate::{vocab::StyleId, BindingKey};
+    if !FRAMES && !scope.plan.regions.is_empty() {
+        return false;
+    }
     if binding.is_style(StyleId::Filter) {
         inputs_in_scope::<COMPONENTS>(scope, node, binding)
             && crate::code::filter_choice::<COMPONENTS, FRAMES>(scope, node.arm, binding)
