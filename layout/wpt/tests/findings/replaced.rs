@@ -366,6 +366,90 @@ fn an_overflowing_word_wraps_before_a_tab_or_hanging_run() {
 }
 
 #[test]
+fn a_single_kept_space_can_fit_with_its_own_closing_margin() {
+    for (before, space, left, extra, height) in [
+        ("AA X", " ", 0, "", 10),
+        ("AA ", "X ", 0, "", 20),
+        ("AA X", "  ", 0, "", 20),
+        ("AA X", " ", 10, "", 20),
+        ("AA XX", " ", 0, "", 20),
+        ("AA X", " ", 0, "overflow-wrap:anywhere", 20),
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="width:40px;font:10px/1 Ahem;white-space:break-spaces;{extra}"
+            data-expected-height="{height}">{before}<span style="margin-left:{left}px;margin-right:-40px">{space}</span>Y<canvas
+            style="width:10px;height:6px"></canvas></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn an_opening_edge_wraps_only_after_a_fitting_word() {
+    for (prefix, margin, height, x, y) in [
+        (
+            r#"AAA<span style="margin-left:30px"> XX</span>"#,
+            25,
+            30,
+            10,
+            22,
+        ),
+        (
+            r#"AAA<span style="margin-left:20px"> XX</span>"#,
+            15,
+            30,
+            25,
+            22,
+        ),
+        (
+            r#"<span style="margin-right:-30px">XXXXX</span>"#,
+            40,
+            20,
+            10,
+            12,
+        ),
+        (
+            r#"<span style="margin-right:-30px">XXXXX</span>X"#,
+            40,
+            20,
+            10,
+            12,
+        ),
+        (
+            r#"<span style="margin-right:-30px">XXXX</span>"#,
+            40,
+            30,
+            0,
+            22,
+        ),
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;width:40px;font:10px/1 Ahem"
+            data-expected-height="{height}">{prefix}<span style="margin-left:{margin}px"> Y</span><canvas
+            style="width:10px;height:6px" data-offset-x="{x}" data-offset-y="{y}"></canvas></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn a_later_tab_cannot_change_a_break_before_a_newline() {
+    let hanging = format!(
+        r#"{AHEM}<div id="t" style="width:40px;font:10px/1 Ahem;white-space:pre-wrap"
+        data-expected-height="40">AA <span style="margin-right:30px">X</span><span
+        style="margin-right:-40px"> </span>Y&#10;X&#9;Y</div>"#
+    );
+    admit(&hanging, READY);
+    let opening = format!(
+        r#"{AHEM}<div id="t" style="position:relative;width:40px;font:10px/1 Ahem;white-space:pre-line"
+        data-expected-height="30">AAA<span style="margin-left:20px"> Y</span><canvas
+        style="width:10px;height:6px" data-offset-x="30" data-offset-y="12"></canvas>&#10;<span
+        style="white-space:pre">X&#9;Y</span></div>"#
+    );
+    admit(&opening, READY);
+}
+
+#[test]
 fn a_kept_space_must_fit_before_the_inline_end_margin() {
     let page = format!(
         r#"{AHEM}<style>canvas {{height:6px}}</style>

@@ -243,33 +243,13 @@ impl PreparedRef<'_> {
         raw: BreakPoint,
         start: usize,
         width: f64,
-        can_rewind: bool,
     ) -> Option<BreakPoint> {
         let b = self.filter_break(raw, self.filter)?;
-        if self.filter != BreakFilter::Layout
-            || b.kind != BreakKind::Soft
-            || self.edge_prefix().is_empty() && !self.flow.has_place
-        {
+        if self.filter != BreakFilter::Layout || !self.flow.has_place || b.kind != BreakKind::Soft {
             return Some(b);
         }
         let cells = &self.flow.cells;
         let end = self.flow.index(b.byte());
-        let start = self.trim_start_at(start);
-        // Without an earlier break, a fitting word can leave the opening
-        // edge and its collapsible space for the next line.
-        if !can_rewind && end > start + 1 && end < cells.len() && self.tabs().is_empty() {
-            let space = end - 1;
-            let open = self.edge_width_at(space).0;
-            let before = self.prefix[space] - self.prefix[start];
-            if open > 0.
-                && self.collapsible_space(space)
-                && self.flow.same_text_item(space, end)
-                && fits(before - self.edge_width_at(space - 1).1.max(0.), width)
-                && !fits(before + open, width)
-            {
-                return Some(BreakPoint::new(self.flow.byte(space), b.kind));
-            }
-        }
         // A new inline takes its empty first child with the place that
         // follows it. If the separator itself overflowed, the child stays
         // on the preceding line. A final collapsible space disappears.
@@ -334,6 +314,62 @@ impl PreparedRef<'_> {
             && fits(before + open + close, width)
     }
 
+    /// A trailing space may hang or disappear while its opening decoration
+    /// still needs room. A separate bidi run can also wrap at its closing edge.
+    pub(super) fn inline_edge_overflows(
+        self,
+        can_rewind: bool,
+        end: usize,
+        used: f64,
+        width: f64,
+    ) -> bool {
+        let cells = &self.flow.cells;
+        let i = self.trim_end_at(end);
+        if i == 0 || i >= end || !matches!(cells[i].ch(), ' ' | '\t') {
+            return false;
+        }
+        let (open, close) = self.edge_width_at(i);
+        let through = used + (self.prefix[i + 1] - self.prefix[i]);
+        let separate = || cells[i].ch() == ' ' && self.bidi.level(i) != self.bidi.level(i - 1);
+        match whitespace::phase_two(self.styles[self.flow.style(i)].white_space) {
+            whitespace::Trailing::Remove => {
+                can_rewind && used + open > width && used + self.removed_edges(i..end) > width
+                    || i + 1 == end
+                        && cells.get(end).is_some_and(|c| c.is_atomic())
+                        && through > width
+                        && through - close <= width
+                        && separate()
+            }
+            whitespace::Trailing::Hang => {
+                if through + self.removed_edges(i + 1..end) <= width {
+                    return false;
+                }
+                // An overflowing opening edge can separate two inline boxes
+                // even when the spaces on both sides of the boundary hang.
+                let continues = self
+                    .itemization
+                    .context(i)
+                    .is_some_and(|owner| self.itemization.boxes[owner].cells.end > end);
+                let sibling = i + 1 < end
+                    && self.hangs_at(i + 1)
+                    && self
+                        .itemization
+                        .context(i + 1)
+                        .is_some_and(|owner| self.itemization.boxes[owner].cells.start == i + 1);
+                used + open > width
+                    && self.hanging_boundary(end)
+                    && (can_rewind || continues || sibling)
+                    || can_rewind
+                        && i + 2 < end
+                        && cells[i + 1].is_empty_inline()
+                        && cells[end - 1].ch() == ' '
+                        && through <= width
+                        && separate()
+            }
+            whitespace::Trailing::Keep => false,
+        }
+    }
+
     /// Only line fitting can let decoration overflow. Both intrinsic
     /// measurements count the full signed edge even at a soft break.
     pub(super) fn overflow_edges(&self, start: usize, end: usize, soft: bool) -> f64 {
@@ -350,7 +386,7 @@ impl PreparedRef<'_> {
             // A negative margin can offset the previous closing edge.
             // Hanging spaces still advance, collapsed spaces do not.
             let close = self.edge_width_at(start - 1).1.max(0.);
-            if hanging && self.tabs().is_empty() {
+            if hanging && !self.has_tab(start..end) {
                 return total - (self.prefix[end] - self.prefix[start]).clamp(-close, 0.);
             }
             if end == start + 1 && self.collapsible_space(start) {
@@ -476,6 +512,11 @@ impl PreparedCore {
         i
     }
 
+    pub(super) fn kept_space(&self, i: usize) -> bool {
+        self.flow.cells.get(i).is_some_and(|c| c.ch() == ' ')
+            && self.styles[self.flow.style(i)].white_space == WhiteSpace::BreakSpaces
+    }
+
     pub(super) fn collapsible_space(&self, i: usize) -> bool {
         self.flow.cells.get(i).is_some_and(|c| c.ch() == ' ')
             && whitespace::collapses(self.styles[self.flow.style(i)].white_space)
@@ -548,6 +589,11 @@ impl PreparedCore {
     pub(crate) fn box_fonts(&self) -> &[FontMetrics] {
         self.rare_slice(|r| &r.box_fonts)
     }
+    pub(super) fn has_tab(&self, range: Range<usize>) -> bool {
+        let tabs = self.tabs();
+        tabs.get(tabs.partition_point(|t| t.0 < range.start))
+            .is_some_and(|t| t.0 < range.end)
+    }
     pub(super) fn tabs(&self) -> &[(usize, TabStop)] {
         self.rare_slice(|r| &r.tabs)
     }
@@ -598,9 +644,7 @@ impl PreparedCore {
         }
         let i = place.checked_sub(1)?;
         let space = i.checked_sub(usize::from(cells[i].is_closing_edge()))?;
-        (cells[space].ch() == ' '
-            && self.styles[self.flow.style(space)].white_space == WhiteSpace::BreakSpaces)
-            .then_some(space)
+        self.kept_space(space).then_some(space)
     }
 
     pub(super) fn follows_word(&self, at: usize) -> bool {
@@ -610,8 +654,7 @@ impl PreparedCore {
     pub(super) fn empty_after_kept_space(&self, i: usize) -> bool {
         i > 0
             && self.flow.cells.get(i).is_some_and(|c| c.is_empty_inline())
-            && self.flow.cells[i - 1].ch() == ' '
-            && self.styles[self.flow.style(i - 1)].white_space == WhiteSpace::BreakSpaces
+            && self.kept_space(i - 1)
     }
 
     pub(super) fn empty_after_place(&self, i: usize) -> bool {

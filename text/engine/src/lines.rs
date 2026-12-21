@@ -613,6 +613,7 @@ struct Hanging {
 pub(super) struct Measure {
     start: usize,
     hanging: Option<Hanging>,
+    word_overflow: bool,
     settled: usize,
     next_tab: usize,
     next_edge: usize,
@@ -683,59 +684,6 @@ fn wrap_before_newline(
             && p.styles[p.flow.style(end - 2)].white_space == WhiteSpace::BreakSpaces
             && p.bidi.level(end - 2) != p.bidi.level(end - 3)
             && fits(used - (p.prefix[end - 1] - p.prefix[end - 2]), width)
-    }
-}
-
-/// A trailing space may hang or disappear while its opening decoration
-/// still needs room. A separate bidi run can also wrap at its closing edge.
-fn inline_edge_overflows(
-    can_rewind: bool,
-    p: PreparedRef<'_>,
-    end: usize,
-    used: f64,
-    width: f64,
-) -> bool {
-    let cells = &p.flow.cells;
-    let i = p.trim_end_at(end);
-    if i == 0 || i >= end || !matches!(cells[i].ch(), ' ' | '\t') {
-        return false;
-    }
-    let (open, close) = p.edge_width_at(i);
-    let through = used + (p.prefix[i + 1] - p.prefix[i]);
-    let separate = || cells[i].ch() == ' ' && p.bidi.level(i) != p.bidi.level(i - 1);
-    match whitespace::phase_two(p.styles[p.flow.style(i)].white_space) {
-        whitespace::Trailing::Remove => {
-            can_rewind && used + open > width && used + p.removed_edges(i..end) > width
-                || i + 1 == end
-                    && cells.get(end).is_some_and(|c| c.is_atomic())
-                    && through > width
-                    && through - close <= width
-                    && separate()
-        }
-        whitespace::Trailing::Hang => {
-            if through + p.removed_edges(i + 1..end) <= width {
-                return false;
-            }
-            // An overflowing opening edge can separate two inline boxes
-            // even when the spaces on both sides of the boundary hang.
-            let continues = p
-                .itemization
-                .context(i)
-                .is_some_and(|owner| p.itemization.boxes[owner].cells.end > end);
-            let sibling = i + 1 < end
-                && p.hangs_at(i + 1)
-                && p.itemization
-                    .context(i + 1)
-                    .is_some_and(|owner| p.itemization.boxes[owner].cells.start == i + 1);
-            used + open > width && p.hanging_boundary(end) && (can_rewind || continues || sibling)
-                || can_rewind
-                    && i + 2 < end
-                    && cells[i + 1].is_empty_inline()
-                    && cells[end - 1].ch() == ' '
-                    && through <= width
-                    && separate()
-        }
-        whitespace::Trailing::Keep => false,
     }
 }
 
@@ -869,6 +817,7 @@ impl Measure {
         Self {
             start: first,
             hanging: None,
+            word_overflow: false,
             settled: first,
             next_edge: if p.filter == BreakFilter::Layout && p.has_negative_edges {
                 inline_edges.partition_point(|e| e.byte <= p.flow.byte(first))
@@ -1043,6 +992,101 @@ struct Scan {
     seen: [bool; 2],
 }
 impl Scan {
+    fn fit_edges(
+        &mut self,
+        p: PreparedRef<'_>,
+        mut b: BreakPoint,
+        mut end: usize,
+        soft: bool,
+        budget: &mut Budget,
+    ) -> Poll<Option<(BreakPoint, usize)>> {
+        let (m, width, rewind) = (&mut self.measure, self.width, self.seen[0]);
+        // Text must fit before a negative edge pulls the pen back.
+        // A space trimmed at this break counts again at the next one.
+        while let Some(edge) = p.itemization.edges.get(m.next_edge) {
+            if edge.byte > b.byte() || soft && edge.byte == b.byte() && p.trim_end_at(end) < end {
+                break;
+            }
+            // A later tab or hanging run would replace the pen position
+            // that determines whether the word fits at this edge.
+            let at = p.flow.index(edge.byte);
+            let visible = at.min(p.trim_end_at(end));
+            if m.advance_tabs(p, visible, budget).is_none() || !budget.charge(1) {
+                return Poll::Pending;
+            }
+            m.next_edge += 1;
+            if edge.width < 0. {
+                let trimmed = p.trim_end_at(at);
+                let pen = |j: usize| m.x - m.origin + (p.prefix[j] - p.prefix[m.settled]);
+                let (open, close) = p.edge_width_at(trimmed);
+                let opening = pen(trimmed) + open;
+                if !edge.start
+                    && rewind
+                    && visible == at
+                    && at == trimmed + 1
+                    && trimmed > m.settled
+                    && p.trims_between_edges(trimmed, pen(trimmed), width)
+                {
+                    m.x = m.origin + opening + close;
+                    m.settled = at;
+                    continue;
+                }
+                // A space whose opening already overflows is tried
+                // with both edges. Otherwise it must fit before closing.
+                let i = if edge.start || !fits(opening, width) {
+                    trimmed
+                } else {
+                    visible
+                };
+                let cells = &p.flow.cells;
+                if i > m.settled && cells[i - 1].is_text() && cells[at - 1].is_text() {
+                    // A closing edge can cancel the next opening
+                    // edge at this boundary after the word fits.
+                    let last = i - 1;
+                    let separate = last > m.settled
+                        && p.kept_space(last)
+                        && (!p.flow.same_text_item(last - 1, last)
+                            || p.bidi.level(last - 1) != p.bidi.level(last))
+                        && !p.emergency_at(last);
+                    let before = if separate {
+                        pen(last) + p.edge_width_at(last).0
+                    } else {
+                        pen(i) - p.edge_width_at(last).1
+                    };
+                    if !fits(before, width) {
+                        if rewind {
+                            return Poll::Ready(None);
+                        }
+                        m.word_overflow = true;
+                    }
+                }
+            }
+        }
+        // A fitting first word can leave an opening margin on the next
+        // line. Include the opening edges of any trimmed leading spaces.
+        if !rewind
+            && !m.word_overflow
+            && b.kind == BreakKind::Soft
+            && end > self.leading.max(m.start) + 1
+            && end < p.flow.cells.len()
+        {
+            let space = end - 1;
+            let open = p.edge_width_at(space).0;
+            let before = m.x - m.origin + (p.prefix[space] - p.prefix[m.settled]);
+            if open > 0.
+                && p.collapsible_space(space)
+                && p.flow.same_text_item(space, end)
+                && fits(before - p.edge_width_at(space - 1).1, width)
+                && !fits(before + open, width)
+                && !p.has_tab(m.start..space)
+            {
+                end = space;
+                b = BreakPoint::new(p.flow.byte(end), b.kind);
+            }
+        }
+        Poll::Ready(Some((b, end)))
+    }
+
     /// Painting retains the choices for refitting. A glyphless walk needs
     /// only the last choice and whether an earlier one exists.
     fn collect(
@@ -1057,9 +1101,7 @@ impl Scan {
                 return Poll::Pending;
             }
             let i = self.next;
-            let Some(mut b) =
-                p.line_break(p.breaks[i], self.measure.start, self.width, self.seen[0])
-            else {
+            let Some(b) = p.line_break(p.breaks[i], self.measure.start, self.width) else {
                 self.next += 1;
                 continue;
             };
@@ -1072,63 +1114,22 @@ impl Scan {
                 }
                 self.measuring = Some(end);
             }
-            // Text must fit before a negative edge pulls the pen back.
-            // A space trimmed at this break counts again at the next one.
-            let m = &mut self.measure;
-            while let Some(edge) = p.itemization.edges.get(m.next_edge) {
-                if edge.byte > b.byte() || soft && edge.byte == b.byte() && p.trim_end_at(end) < end
-                {
-                    break;
-                }
-                // A later tab or hanging run would replace the pen position
-                // that determines whether the word fits at this edge.
-                let at = p.flow.index(edge.byte);
-                let visible = at.min(p.trim_end_at(end));
-                if m.advance_tabs(p, visible, budget).is_none() || !budget.charge(1) {
-                    return Poll::Pending;
-                }
-                m.next_edge += 1;
-                if edge.width < 0. && self.seen[0] {
-                    let trimmed = p.trim_end_at(at);
-                    let pen = |j: usize| m.x - m.origin + (p.prefix[j] - p.prefix[m.settled]);
-                    let (open, close) = p.edge_width_at(trimmed);
-                    let opening = pen(trimmed) + open;
-                    if !edge.start
-                        && visible == at
-                        && at == trimmed + 1
-                        && trimmed > m.settled
-                        && p.trims_between_edges(trimmed, pen(trimmed), self.width)
-                    {
-                        m.x = m.origin + opening + close;
-                        m.settled = at;
-                        continue;
-                    }
-                    // A space whose opening already overflows is tried
-                    // with both edges. Otherwise it must fit before closing.
-                    let i = if edge.start || !fits(opening, self.width) {
-                        trimmed
-                    } else {
-                        visible
-                    };
-                    let cells = &p.flow.cells;
-                    if i > m.settled && cells[i - 1].is_text() && cells[at - 1].is_text() {
-                        // A closing edge can cancel the next opening
-                        // edge at this boundary after the word fits.
-                        let before = pen(i) - p.edge_width_at(i - 1).1;
-                        if !fits(before, self.width) {
-                            return Poll::Ready(());
-                        }
-                    }
-                }
-            }
-            let Some(used) = m.through(p, end, soft, Some(self.width), budget) else {
+            let (mut b, end) = if p.filter != BreakFilter::Layout || p.itemization.edges.is_empty()
+            {
+                (b, end)
+            } else if let Some(pair) = core::task::ready!(self.fit_edges(p, b, end, soft, budget)) {
+                pair
+            } else {
+                return Poll::Ready(());
+            };
+            let Some(used) = self.measure.through(p, end, soft, Some(self.width), budget) else {
                 return Poll::Pending;
             };
             let mut fits_line = fits(used, self.width);
             if fits_line && soft && !p.plain_measure {
                 let width = self.width + FIT_ALLOWANCE;
                 let rewind = self.seen[0];
-                let overflows = || inline_edge_overflows(rewind, p, end, used, width);
+                let overflows = || p.inline_edge_overflows(rewind, end, used, width);
                 #[cfg(test)]
                 work.edge_check(overflows);
                 fits_line = !overflows();
