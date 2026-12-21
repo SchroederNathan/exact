@@ -79,7 +79,7 @@ pub fn emit_apple_with_sites(
     host: AdmissionHost,
     scene_admission: Option<bool>,
     development: bool,
-    paint_gaps: &mut Vec<BindingsId>,
+    paint_gaps: &mut Vec<exact_core_plan::AdmissionSite>,
 ) -> Result<(String, u32), String> {
     paint_gaps.clear();
     emit_for_with_sites(
@@ -349,16 +349,41 @@ pub(super) fn supports_open_paint(
 
 pub const UIKIT_PAINT_REPAIR: &str = r#"Choose supported literal values in every branch. For example, use color-scheme=(scheme == "dark" ? "dark" : "light")."#;
 
-pub(super) fn paint_refusal(p: &Plan, gaps: &[BindingsId]) -> String {
-    let fields: std::collections::BTreeSet<_> = gaps
-        .iter()
-        .filter_map(|&id| {
-            exact_kernel_style::StyleId::from_bit(p.binding(id).id.into())
+pub(super) fn paint_binding(
+    p: &Plan,
+    site: exact_core_plan::AdmissionSite,
+) -> Option<exact_plan::BindingsRow> {
+    use exact_core_plan::AdmissionSite::{Binding, NodeBinding};
+    match site {
+        Binding(id) | NodeBinding(_, id) => Some(p.binding(id)),
+        _ => None,
+    }
+}
+
+pub fn uikit_paint_repair(binding: &exact_plan::BindingsRow) -> &'static str {
+    use exact_core_plan::BindingKey;
+    if binding.is_style(exact_kernel_style::StyleId::Filter) {
+        r#"Choose none or a literal blur between 0px and 64px. Use a string in scope, as in filter=(query.trim().isEmpty() ? "none" : "blur(4px)")."#
+    } else {
+        UIKIT_PAINT_REPAIR
+    }
+}
+
+pub(super) fn paint_refusal(p: &Plan, gaps: &[exact_core_plan::AdmissionSite]) -> String {
+    let mut bindings = gaps.iter().filter_map(|&site| paint_binding(p, site));
+    let fields: BTreeSet<_> = bindings
+        .clone()
+        .filter_map(|binding| {
+            exact_kernel_style::StyleId::from_bit(binding.id.into())
                 .map(|style| style.name().replace('_', "-"))
         })
         .collect();
+    let repair = match bindings.next() {
+        Some(first) if fields.len() == 1 => uikit_paint_repair(&first),
+        _ => "Choose supported literal values in every branch.",
+    };
     format!(
-        "The specialized iOS product has no paint reader for {}. {UIKIT_PAINT_REPAIR}",
+        "The specialized iOS product has no paint reader for {}. {repair}",
         fields.into_iter().collect::<Vec<_>>().join(", ")
     )
 }

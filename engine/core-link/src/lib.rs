@@ -7,8 +7,8 @@ use exact_core::layout_seam::Constraints;
 use exact_core_plan::{
     binding_closed_values, grid_column_count, grid_guard_in_scope, grid_template_id,
     grid_templates, native_tables::NativeTables, paint, parse_scalar_open, style_operand,
-    theme_fixed_literal, Admission, AdmissionHost, Declaration, Direction, GridLink, Links,
-    Session, StyleColumn, StyleUnit, StyleValue, COMPONENTS, HIDDEN_TEXT, ROUTES, THEME,
+    theme_fixed_literal, Admission, AdmissionHost, AdmissionSite, Declaration, Direction, GridLink,
+    Links, Session, StyleColumn, StyleUnit, StyleValue, COMPONENTS, HIDDEN_TEXT, ROUTES, THEME,
 };
 use exact_plan::{Plan, Value};
 use std::{collections::BTreeSet, fmt::Write};
@@ -29,8 +29,8 @@ pub use native::{
     admit_ios, admit_ios_account, android_presenter_refusals, app_clipboard_writer,
     check_android_commands, clipboard_writer, emit_appkit, emit_appkit_development,
     emit_apple_with_sites, emit_module_development, emit_native, emit_native_with_colours,
-    emit_uikit, emit_uikit_development, enable_plan_updates, AndroidPresenterRefusal,
-    UIKIT_PAINT_REPAIR,
+    emit_uikit, emit_uikit_development, enable_plan_updates, uikit_paint_repair,
+    AndroidPresenterRefusal, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod post_stream;
@@ -488,7 +488,7 @@ fn emit_for_with_sites(
     native_target: Option<NativeTarget>,
     literal_colours: bool,
     module_development: bool,
-    paint_gaps: &mut Vec<exact_plan::BindingsId>,
+    sites: &mut Vec<AdmissionSite>,
 ) -> Result<(String, bool, u32), String> {
     let target = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
     let host = target.presenter();
@@ -512,26 +512,21 @@ fn emit_for_with_sites(
     let providers = native::provider_mask(host, p);
     base_links.property_mask |= providers;
     let admission = base_links.admit_on(target, p, |site, key| {
-        use exact_core_plan::{
-            AdmissionSite::{Binding, NodeBinding},
-            BindingKey,
-        };
-        let (Binding(id) | NodeBinding(_, id)) = site else {
-            return;
-        };
+        use exact_core_plan::BindingKey;
         if host == AdmissionHost::UIKit
             && key == "style-binding.computed"
-            && p.binding(id).is_style(exact_kernel_style::StyleId::Filter)
+            && native::paint_binding(p, site)
+                .is_some_and(|b| b.is_style(exact_kernel_style::StyleId::Filter))
         {
-            paint_gaps.push(id);
+            sites.push(site);
         }
     })?;
     // A partial set of paint sites would hide the other admission findings.
-    if !paint_gaps.is_empty()
+    if !sites.is_empty()
         && (admission.missing.len() != 1
-            || admission.missing.get("style-binding.computed") != Some(&paint_gaps.len()))
+            || admission.missing.get("style-binding.computed") != Some(&sites.len()))
     {
-        paint_gaps.clear();
+        sites.clear();
     }
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     let used = &admission.used;
@@ -656,11 +651,11 @@ fn emit_for_with_sites(
         terminal_surface,
         style_links,
         host,
-        paint_gaps,
+        sites,
     )
     .unwrap_or_else(|| "None".into());
-    if host == AdmissionHost::UIKit && !paint_gaps.is_empty() {
-        return Err(native::paint_refusal(p, paint_gaps));
+    if host == AdmissionHost::UIKit && !sites.is_empty() {
+        return Err(native::paint_refusal(p, sites));
     }
     let mut data = "None".to_owned();
     if uses_data {
@@ -869,7 +864,7 @@ fn style_entries(
     terminal_surface: bool,
     base_links: Links,
     host: AdmissionHost,
-    paint_gaps: &mut Vec<exact_plan::BindingsId>,
+    paint_gaps: &mut Vec<AdmissionSite>,
 ) -> Option<String> {
     use exact_kernel_style::StyleId;
     use paint::PaintField as F;
@@ -1196,7 +1191,7 @@ fn style_entries(
                     );
                     open_scalar = true;
                 } else if paint {
-                    paint_gaps.push(exact_plan::BindingsId(index as u32));
+                    paint_gaps.push(AdmissionSite::Binding(exact_plan::BindingsId(index as u32)));
                 } else if style_operand(id).is_some_and(exact_core_plan::open_style_supported) {
                     computed = true;
                     open_scalar = true;

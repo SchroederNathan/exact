@@ -83,18 +83,15 @@ pub(crate) use link::emit_uikit as ios_links;
 
 pub(crate) fn paint_sites(
     plan: &Plan,
-    gaps: &[exact_plan::BindingsId],
+    gaps: &[exact_core_plan::AdmissionSite],
 ) -> Vec<(NodesId, exact_plan::BindingsId)> {
+    use exact_core_plan::AdmissionSite::{Binding, NodeBinding};
     let gaps: BTreeSet<_> = gaps.iter().copied().collect();
     plan.nodes
         .iter()
         .enumerate()
-        .flat_map(|(i, node)| {
-            node.bindings
-                .iter()
-                .filter(|id| gaps.contains(id))
-                .map(move |id| (NodesId(i as u32), id))
-        })
+        .flat_map(|(i, node)| node.bindings.iter().map(move |id| (NodesId(i as u32), id)))
+        .filter(|&(node, id)| gaps.contains(&Binding(id)) || gaps.contains(&NodeBinding(node, id)))
         .collect()
 }
 
@@ -462,7 +459,7 @@ pub fn check_ios_plan(
                     range: None,
                     key: Some("style-binding.computed".into()),
                     message: err.clone(),
-                    guidance: Some(link::UIKIT_PAINT_REPAIR.into()),
+                    guidance: Some(link::uikit_paint_repair(&plan.binding(id)).into()),
                     nodes: vec![node],
                     binding: Some(id),
                 });

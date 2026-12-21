@@ -486,7 +486,8 @@ impl Selected {
                                     end,
                                 ));
                         finding.actual = Some("style-binding.computed".into());
-                        finding.expected = Some(exact_core_link::UIKIT_PAINT_REPAIR.into());
+                        finding.expected =
+                            Some(exact_core_link::uikit_paint_repair(&binding).into());
                         findings.push(finding);
                     }
                     if !findings.is_empty() {
@@ -960,7 +961,7 @@ impl CoreArchivePlan {
         tier2: bool,
         scene_admission: Option<bool>,
         development: bool,
-        gaps: &mut Vec<exact_plan::BindingsId>,
+        gaps: &mut Vec<exact_core_plan::AdmissionSite>,
     ) -> std::result::Result<String, String> {
         use exact_core_plan::AdmissionHost::{AppKit, UIKit};
         let (links, mask) = exact_core_link::emit_apple_with_sites(
