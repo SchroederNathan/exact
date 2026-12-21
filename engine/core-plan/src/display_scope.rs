@@ -341,7 +341,7 @@ pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool>(
 ) -> bool {
     use crate::{vocab::StyleId, BindingKey};
     if binding.is_style(StyleId::Filter) {
-        crate::code::scalar_choice::<{ crate::GUARD_CALLS }>(scope.plan, node.arm, binding, true)
+        crate::code::filter_choice::<COMPONENTS>(scope.plan, node.arm, binding)
     } else {
         DISPLAY && display_in_scope::<COMPONENTS>(scope, node, binding)
     }

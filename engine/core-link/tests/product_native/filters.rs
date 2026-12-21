@@ -91,6 +91,39 @@ fn blur_guards_choose_only_supported_filter_literals() {
 }
 
 #[test]
+fn a_blur_guard_reads_a_component_slot_only_with_its_frame_reader() {
+    use exact_core_plan::{style_in_scope, StyleColumn, StyleUnit};
+
+    let plan = contract::compile_at_tier(
+        r#"component App:
+  view:
+    column:
+      Panel()
+      Panel()
+component Panel:
+  state query = "Lake"
+  view:
+    text "Lake" filter=(query.trim().isEmpty() ? "none" : "blur(4px)")
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    assert!(plan.slots[0].owner.is_some());
+    let generated = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+    assert!(generated.contains("style_in_scope::<true, false>"));
+    let mut links = exact_core_link::dynamic(StyleColumn::Ios);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    assert!(links.admit(&plan).unwrap().missing.is_empty());
+    const NO_FRAMES: StyleUnit = StyleUnit {
+        display_scope: Some(style_in_scope::<false, false>),
+        ..*exact_core_link::dynamic(StyleColumn::Ios).styles.unwrap()
+    };
+    links.styles = Some(&NO_FRAMES);
+    let gaps = links.admit(&plan).unwrap().missing;
+    assert_eq!(gaps.get("style-binding.computed"), Some(&1), "{gaps:?}");
+}
+
+#[test]
 fn preview_can_evaluate_blur_conditions_outside_the_text_reader() {
     use exact_core_plan::{native_tables::NativeTables, StyleColumn};
 
