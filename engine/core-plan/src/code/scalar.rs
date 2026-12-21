@@ -17,6 +17,7 @@ struct Checked<'a> {
 #[derive(Clone, Copy, PartialEq)]
 struct Operand {
     kind: Kind,
+    payload: Option<TypesId>,
     // Only a literal or a compatible type proves membership. A call such
     // as trim can produce a string outside the argument's declared set.
     member: bool,
@@ -25,8 +26,8 @@ struct Operand {
 enum Goal {
     Choice,
     Input(TypesId, bool),
-    // Only the list shape reaches a row index. Its item type is immaterial.
-    Positions(bool),
+    // The subject must produce a list. Its intermediate derives can be scalars.
+    Producer(Kind, bool),
 }
 
 pub(crate) fn boolean_choice<const COMPONENTS: bool>(
@@ -82,11 +83,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && calls;
     // Capturing a Boolean here keeps list operations linked in products without regions.
-    let positions = || FILTER && FRAMES && matches!(goal, Goal::Positions(_));
+    let producer = || FILTER && FRAMES && matches!(goal, Goal::Producer(..));
     let (expected, mounted) = match goal {
         Goal::Choice => (None, FILTER),
         Goal::Input(ty, mounted) => (Some(ty), FILTER && mounted),
-        Goal::Positions(mounted) => (None, mounted),
+        Goal::Producer(_, mounted) => (None, mounted),
     };
     let scope = checked.scope;
     let child = |checked: &mut Checked<'_>, owner, expr, goal| {
@@ -101,13 +102,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             return Some(ty);
         }
         let index = id as usize + if slot { plan.derives.len() } else { 0 };
-        let list = index_only && plan.type_(ty).kind == Kind::List;
-        if !checked.seen.insert((index, depth, mounted, list)) {
+        if !checked.seen.insert((index, depth, mounted, index_only)) {
             return Some(ty);
         }
         let mut check_value = |owner, expr, at_mount| {
-            let goal = if list {
-                Goal::Positions(at_mount)
+            let goal = if index_only {
+                Goal::Producer(plan.type_(ty).kind, at_mount)
             } else {
                 Goal::Input(ty, at_mount)
             };
@@ -136,10 +136,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         let right = stack.pop()?.kind;
         (stack.pop()?.kind == right).then_some(right)
     };
-    let mut joins: BTreeMap<usize, (Vec<Operand>, u64)> = BTreeMap::new();
+    let mut joins: BTreeMap<usize, (Vec<Operand>, Vec<Operand>)> = BTreeMap::new();
     // Short-circuit guards save their left Boolean until the deciding arm
     // uses or drops it. Both paths must return to the same local scope.
-    let mut locals = 0u64;
+    let mut locals = Vec::new();
     let mut falls_through = true;
     let mut callback_end = 0;
     let mut ops = exact_plan::bytecode::instructions_of(plan.code_at(b.expr)).peekable();
@@ -152,11 +152,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         if !falls_through {
             (stack, locals) = incoming?;
             falls_through = true;
-        } else if incoming.is_some_and(|(other, depth)| other != stack || depth != locals) {
+        } else if incoming.is_some_and(|(other, saved)| other != stack || saved != locals) {
             return None;
         }
         let arg = step.args[0];
         let mut member = false;
+        let mut payload = None;
         let mut operand_kind = |mut ty| {
             let mut row = plan.type_(ty);
             while row.kind == Kind::Record
@@ -178,7 +179,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             member =
                 row.kind == Kind::String && constraint.is_some_and(|to| enum_fits(plan, ty, to));
             match row.kind {
-                Kind::List | Kind::Record if positions() => {}
+                Kind::Option if producer() => payload = row.elem,
+                Kind::List | Kind::Record if producer() => {}
                 Kind::List | Kind::Option
                     if FILTER && expected.is_some_and(|to| container_fits(plan, ty, to)) => {}
                 Kind::Record | Kind::List | Kind::Option if Some(ty) != expected => return None,
@@ -195,10 +197,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             }
             Op::Number if f64::from_bits(arg).is_finite() => Kind::Number,
             Op::LoadSlot | Op::LoadDerive => {
-                let ty = checked_input(checked, arm, step.op, arg as u32, positions())?;
+                let ty = checked_input(checked, arm, step.op, arg as u32, producer())?;
                 operand_kind(ty)?
             }
-            Op::LoadResource if positions() => operand_kind(plan.resources.get(arg as usize)?.ty)?,
+            Op::LoadResource if producer() => operand_kind(plan.resources.get(arg as usize)?.ty)?,
             Op::LoadResource if SELECT & super::VIEWPORT_GUARD != 0 && rotation => {
                 let resource = plan.resources.get(arg as usize)?;
                 let row = plan.type_(resource.ty);
@@ -213,36 +215,45 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                     return None;
                 }
                 if FILTER && step.op == Op::LoadIndex {
-                    child(checked, source.arm, source.subject, Goal::Positions(true))?;
+                    let goal = Goal::Producer(Kind::List, true);
+                    child(checked, source.arm, source.subject, goal)?;
                 }
                 // An outer item can supply a field of the list being counted.
                 let input = |arm, op, id| checked_input(checked, arm, op, id, false);
                 frame_input(plan, source, step.op, input, operand_kind)?
             }
-            Op::BindLocal if stack.pop()?.kind == Kind::Bool => {
-                locals += 1;
+            Op::BindLocal if producer() || stack.last()?.kind == Kind::Bool => {
+                locals.push(stack.pop()?);
                 continue;
             }
-            Op::LoadLocal if arg < locals => Kind::Bool,
+            Op::LoadLocal => {
+                stack.push(*locals.get(arg as usize)?);
+                continue;
+            }
             Op::DropLocal => {
-                locals = locals.checked_sub(1)?;
+                locals.pop()?;
                 continue;
             }
-            Op::Record if positions() => {
+            Op::Unwrap if producer() => operand_kind(stack.pop()?.payload?)?,
+            Op::Pop if producer() => {
+                stack.pop()?;
+                continue;
+            }
+            Op::Record if producer() => {
                 let fields = plan.type_(TypesId(arg as u32)).fields;
                 stack.truncate(stack.len().checked_sub(fields.len as usize)?);
                 Kind::Record
             }
-            Op::List if positions() => {
+            Op::List if producer() => {
                 stack.truncate(stack.len().checked_sub(arg as usize)?);
                 Kind::List
             }
-            Op::Map | Op::Filter if positions() && stack.last()?.kind == Kind::List => {
+            Op::Map | Op::Filter if producer() && stack.last()?.kind == Kind::List => {
                 // The callback runs in a separate frame and cannot supply the outer result.
                 callback_end = arg as usize;
                 continue;
             }
-            Op::Call if positions() => {
+            Op::Call if producer() => {
                 let call = Stdlib::from_wire(arg as u8)?;
                 let start = stack.len().checked_sub(call.arity())?;
                 let args = &stack[start..];
@@ -266,9 +277,9 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 stack.truncate(start);
                 output
             }
-            Op::Concat if positions() && pair(&mut stack)? == Kind::String => Kind::String,
+            Op::Concat if producer() && pair(&mut stack)? == Kind::String => Kind::String,
             Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem
-                if positions() && pair(&mut stack)? == Kind::Number =>
+                if producer() && pair(&mut stack)? == Kind::Number =>
             {
                 Kind::Number
             }
@@ -306,17 +317,20 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             Op::Not if stack.last()?.kind == Kind::Bool => continue,
             Op::Eq | Op::Ne if pair(&mut stack).is_some() => Kind::Bool,
             Op::Lt | Op::Le | Op::Gt | Op::Ge if pair(&mut stack)? != Kind::Bool => Kind::Bool,
-            Op::JumpIfFalse | Op::Jump => {
+            Op::JumpIfFalse | Op::JumpIfNone | Op::Jump => {
                 // A short-circuit expression on the right of a comparison
                 // leaves its left operand on the stack across both jumps.
-                falls_through = step.op == Op::JumpIfFalse;
-                if falls_through && stack.pop()?.kind != Kind::Bool {
+                falls_through = step.op != Op::Jump;
+                if step.op == Op::JumpIfFalse && stack.pop()?.kind != Kind::Bool
+                    || step.op == Op::JumpIfNone
+                        && (!producer() || stack.last()?.kind != Kind::Option)
+                {
                     return None;
                 }
-                if stack.len() > super::MAX_CHOICE_DEPTH
+                if stack.len() + locals.len() > super::MAX_CHOICE_DEPTH
                     || joins
-                        .insert(arg as usize, (stack.clone(), locals))
-                        .is_some_and(|(other, depth)| other != stack || depth != locals)
+                        .insert(arg as usize, (stack.clone(), locals.clone()))
+                        .is_some_and(|(other, saved)| other != stack || saved != locals)
                 {
                     return None;
                 }
@@ -326,8 +340,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 let [value] = stack.as_slice() else {
                     return None;
                 };
-                if locals != 0 || !joins.is_empty() || ops.next().is_some() {
+                if !locals.is_empty() || !joins.is_empty() || ops.next().is_some() {
                     return None;
+                }
+                if let Goal::Producer(kind, _) = goal {
+                    return (value.kind == kind).then_some(kind);
                 }
                 if let Some(ty) = expected {
                     let row = plan.type_(ty);
@@ -344,19 +361,23 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                         })?;
                     }
                 }
-                return (!positions() || value.kind == Kind::List).then_some(value.kind);
+                return Some(value.kind);
             }
             _ => return None,
         };
         // A list producer can transform a list before supplying an index.
         match kind {
             Kind::Bool | Kind::Number | Kind::String => {}
-            Kind::List | Kind::Record if positions() => {}
+            _ if producer() => {}
             Kind::Record if FILTER && stack.is_empty() && expected.is_some() => {}
             Kind::List | Kind::Option if stack.is_empty() && expected.is_some() => {}
             _ => return None,
         }
-        stack.push(Operand { kind, member });
+        stack.push(Operand {
+            kind,
+            member,
+            payload,
+        });
     }
     None
 }

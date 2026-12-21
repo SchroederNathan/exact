@@ -556,7 +556,10 @@ fn an_index_guard_can_count_computed_lists() {
     for subject in [
         r#"data.filter(name => name != "")"#,
         "data.slice(0, data.length)",
+        "sortBy(data, name => name)",
         "range(data.length + 1)",
+        "range(count + 1)",
+        "match maybe { case some(rows) => rows, case none => data }",
         "[query.trim()]",
         r#"query.trim().split(" ")"#,
         r#"[Entry(name="Lake")]"#,
@@ -566,6 +569,8 @@ fn an_index_guard_can_count_computed_lists() {
 component App:
   state data: string[] = ["Lake", "Rock"]
   state query = " "
+  state maybe: string[]? = some(["Lake"])
+  derive count = data.length
   derive names = {subject}
   view:
     column:
