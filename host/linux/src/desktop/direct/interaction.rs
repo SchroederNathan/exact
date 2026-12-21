@@ -6,6 +6,8 @@ use unicode_segmentation::GraphemeCursor;
 pub(super) enum Hit {
     Control(Target),
     Row(Target, usize),
+    #[cfg(feature = "wayland-routes")]
+    Back(u64),
 }
 
 pub(super) struct Placed {
@@ -85,6 +87,11 @@ fn mounted(controls: &[Control], owner: Target) -> impl Iterator<Item = (i32, Ta
         .map(|pair| (pair[0].rect.y, pair[1].target))
 }
 
+#[cfg(feature = "wayland-routes")]
+pub(super) fn current_back(current: Option<u64>, visit: u64) -> bool {
+    current == Some(visit)
+}
+
 impl Model {
     pub fn accept(&mut self, mut frame: Frame) {
         // The only template the plan reader admits is a root list. Refuse
@@ -131,6 +138,8 @@ impl Model {
         let retained = |hit: &Hit| match hit {
             Hit::Control(t) => available(*t).is_some(),
             Hit::Row(..) => true,
+            #[cfg(feature = "wayland-routes")]
+            Hit::Back(visit) => current_back(self.frame.back, *visit),
         };
         self.focused = self.focused.filter(retained);
         self.held = self.held.filter(retained);
@@ -198,7 +207,8 @@ impl Model {
                 };
                 pos
             } else {
-                (0, 0, Rect::new(0, 0, w as i32, h as i32))
+                let y = self.bar_height();
+                (0, y, Rect::new(0, y, w as i32, h as i32 - y))
             };
             let mut r = c.rect;
             r.x += x;
@@ -219,6 +229,11 @@ impl Model {
         (self.offsets.get(&t).copied().unwrap_or(0.) + 1e-8) as i32
     }
     fn pick(&self, x: f32, y: f32) -> Option<Hit> {
+        if let Some((hit, rect)) = self.back_button() {
+            if inside(rect, x, y) {
+                return Some(hit);
+            }
+        }
         for p in self.placed.iter().rev() {
             let c = &self.frame.controls[p.index];
             if !inside(p.clip, x, y) || !c.enabled || c.passive {
@@ -277,6 +292,12 @@ impl Model {
     }
     pub fn activate(&mut self, hit: Hit) {
         match hit {
+            #[cfg(feature = "wayland-routes")]
+            Hit::Back(visit) => {
+                if current_back(self.frame.back, visit) {
+                    let _ = self.input.send(Action::Back(visit));
+                }
+            }
             Hit::Row(owner, i) => self.row_press(owner, i, true),
             Hit::Control(t) => {
                 if let Some(e) = self.editor.as_ref().filter(|e| e.target == t) {
@@ -549,6 +570,7 @@ impl Model {
                     && matches!(c.kind, Kind::Button | Kind::Field | Kind::Pressable))
                 .then_some(Hit::Control(c.target))
             })
+            .chain(self.back_button().map(|(hit, _)| hit))
             .collect();
         let n = items.len();
         if n == 0 {
@@ -594,9 +616,18 @@ impl Model {
             parent = owner.parent;
         }
     }
-    pub fn key(&mut self, code: u32) {
+    pub fn key(&mut self, code: u32, _repeat: bool) {
         let Some(map) = &self.keyboard else { return };
         let k = map.translate(code);
+        #[cfg(feature = "wayland-routes")]
+        if self.routed && k.symbol == 0xff51 && !k.control && !k.shift && map.alt_only() {
+            if !_repeat && self.editor.as_ref().is_none_or(|e| e.mark.is_none()) {
+                if let Some((hit, _)) = self.back_button() {
+                    self.activate(hit);
+                }
+            }
+            return;
+        }
         if let Some(e) = self.editor.as_mut() {
             if e.mark.is_some() {
                 if matches!(k.symbol, 0xff0d | 0xff8d) {

@@ -1,6 +1,6 @@
 use exact_android_tool::{
-    build, build_game, generate_world_table, parse_verify_hybrid_args, preflight,
-    stage_android_native_views, verify_hybrid_apk, Baker, Product, Result,
+    build, build_game, generate_world_table, parse_verify_hybrid_args, preflight, stage_hybrid,
+    verify_hybrid_apk, Baker, Product, Result,
 };
 use std::path::Path;
 use std::process::ExitCode;
@@ -82,8 +82,9 @@ fn run() -> Result<()> {
                 .map_err(|e| format!("read plan {}: {e}", Path::new(plan_file).display()))?;
             let plan = exact_plan::Plan::decode(&bytes)
                 .map_err(|e| format!("decode plan {}: {e}", Path::new(plan_file).display()))?;
-            let count = stage_android_native_views(&plan, Path::new(app_dir), Path::new(out_dir))?;
+            let (count, min_sdk) = stage_hybrid(&plan, Path::new(app_dir), Path::new(out_dir))?;
             println!("staged_native_views={count}");
+            println!("min_sdk={min_sdk}");
         }
         #[cfg(windows)]
         [command, stage, app] if command == "package-hybrid" => {

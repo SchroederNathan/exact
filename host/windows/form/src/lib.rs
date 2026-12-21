@@ -8,6 +8,8 @@ mod document;
 mod edits;
 pub use admit::{AppPlan, FormPlan};
 use display::{Host, Painted, Rect};
+#[cfg(feature = "note-search")]
+pub use document::SelectedNote;
 #[cfg(feature = "documents")]
 pub use document::LIMIT as DOCUMENT_BYTES;
 use exact_scene::{flag, Font, Kind, Text, TextColour};

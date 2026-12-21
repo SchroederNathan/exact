@@ -43,6 +43,11 @@ pub(super) fn lost(error: impl std::fmt::Display) -> String {
     format!("the Wayland display was lost: {error}")
 }
 
+pub(super) struct Identity<'a> {
+    pub title: &'a str,
+    pub app_id: &'a str,
+}
+
 pub(super) struct Surface {
     pub(super) surface: wl_surface::WlSurface,
     pub(super) shm: wl_shm::WlShm,
@@ -72,7 +77,7 @@ pub(super) struct Surface {
 
 impl Surface {
     pub(super) fn open(
-        name: &str,
+        identity: Identity<'_>,
         surface: wl_surface::WlSurface,
         shm: wl_shm::WlShm,
         base: xdg_wm_base::XdgWmBase,
@@ -82,8 +87,8 @@ impl Surface {
     ) -> Self {
         let shell = base.get_xdg_surface(&surface, handle, ());
         let window = shell.get_toplevel(handle, ());
-        window.set_title(name.into());
-        window.set_app_id(name.into());
+        window.set_title(identity.title.into());
+        window.set_app_id(identity.app_id.into());
         surface.commit();
         Self {
             surface,

@@ -1368,7 +1368,7 @@ class ExactCanvasView(
         return super.onTouchEvent(event)
     }
 
-    private fun hitTest(xDp: Float, yDp: Float): CanvasHitResult =
+    internal fun hitTest(xDp: Float, yDp: Float): CanvasHitResult =
         hitTestScene(
             scene,
             renderRootOverride,

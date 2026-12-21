@@ -189,6 +189,8 @@ Run `exact check ios` or `exact check macos` first. For the unsigned device buil
 
 For a release app or a client that publishes a stream to Contract, keep the client in an instance property of an [app-owned Swift module](../../@main/modules/AUTHORING.md). Exact creates one instance per session on first use. A second session starts fresh, even in the same process.
 
+On macOS, two windows can [share a Swift store](platforms/macos.md#share-a-swift-store-across-mac-windows). Open one SQLiteData database per login and keep each window’s subscription on its own module.
+
 A standalone [iOS account app](sign-in.md#keep-records-per-account) can run TypeScript and display images. It starts a fresh runtime at each login. Keep private records in the account collection. The Swift counter below uses an app-owned module in an ordinary standalone app.
 
 Try it with a counter. Put these five files in a new app directory.

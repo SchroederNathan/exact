@@ -78,6 +78,7 @@ final class SessionView: UIView {
   var editable = true
   var fieldValues = [UInt32: String]()
   var edits = [String]()
+  weak var selectionSource: UITextField?
   var cancellations = 0
   var snapshot: Snapshot?
   var session: UnsafeMutableRawPointer?
@@ -151,6 +152,8 @@ func exact_session_native_decision(
   _ ptr: UnsafeMutableRawPointer, _ answer: inout ExactSceneNativeDecision
 ) -> Bool { false }
 
+@MainActor func selectionObserver(_ field: UITextField) -> SessionView? { searchFieldOwner(field) }
+
 extension SessionView: UITextFieldDelegate {
   func remove(_ id: UInt32) { views.removeValue(forKey: id) }
   func testIdentifier(_ id: UInt32) -> String { "search" }
@@ -160,7 +163,8 @@ extension SessionView: UITextFieldDelegate {
   func fieldFace(_ id: UInt32) {}
   func textInputDidBegin(_ input: UITextField) {}
   func textInputDidEnd(_ input: UITextField) {}
-  func textFieldDidChangeSelection(_ field: UITextField) {}
+  func textInputDidChangeSelection(_ field: UITextField) {}
+  func observe(_ field: UITextField) { selectionSource = field }
   func edit(_ field: UITextField) {
     edits.append(field.text ?? "")
     fieldValues[UInt32(field.tag)] = field.text
@@ -186,6 +190,8 @@ func checkSearchClear() {
   let controller = source.navigationItem.searchController!
   let bar = controller.searchBar
   let field = bar.searchTextField
+  field.delegate?.textFieldDidChangeSelection?(field)
+  precondition(host.selectionSource === field, "header search lost the selection callback")
   let events = bar.delegate!
   // Moving the sheet between stops must update the retained native editor.
   for disabled in [true, false] {

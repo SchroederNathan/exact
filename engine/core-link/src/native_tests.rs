@@ -305,3 +305,60 @@ fn runtime_translations_select_the_place_without_a_data_source() {
         assert_eq!(exact_origin_state::time::reads_wall_clock(&plan), localized);
     }
 }
+
+#[test]
+fn grouped_link_badges_resolve_default_and_supplied_fills() {
+    use exact_kernel_style::style::roles;
+    use AdmissionHost::{AndroidCanvas, AndroidHybrid, AppKit, UIKit};
+
+    let source = r#"use Badge from "exact:content"
+
+component Inbox:
+  view:
+    list listStyle="inset-grouped":
+      section:
+        link href="/inbox":
+          text "Inbox" flex=1 min-width=0
+          Badge(label="128", tint=none)
+          image "symbol:forward-chevron"
+        link href="/sent":
+          text "Sent" flex=1 min-width=0
+          Badge(label="0", tint=some("-exact-system-green"))
+          image "symbol:forward-chevron"
+"#;
+    let plan = contract::compile_path_source(std::path::Path::new("app.contract"), source).unwrap();
+    let mut missing = Vec::new();
+    for (label, host) in [
+        ("iOS", UIKit),
+        ("macOS", AppKit),
+        ("Android", AndroidCanvas),
+        ("hybrid", AndroidHybrid),
+    ] {
+        let apple = matches!(host, UIKit | AppKit);
+        let target = NativeTarget {
+            host,
+            scene_admission: apple.then_some(true),
+        };
+        let (links, _) = emit_for(&plan, false, true, false, Some(target), apple, false).unwrap();
+        // Orange occurs only in the test for a light fill.
+        assert!(!links.contains("-exact-system-orange"));
+        for name in ["-exact-tertiary-fill", "-exact-system-green"] {
+            let id = roles::role(name).unwrap();
+            let op = if apple {
+                let role = roles::role_of(id).unwrap();
+                format!("background({:?})", [role.light, role.dark])
+            } else {
+                format!(
+                    "role(exact_core_plan::paint::PaintField::Background, {})",
+                    id + 1
+                )
+            };
+            let arm =
+                format!("Some({name:?}) => Some(Paint(exact_core_plan::paint::PaintOp::{op}))");
+            if !links.contains(&arm) {
+                missing.push((label, name));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:?}");
+}

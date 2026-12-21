@@ -150,6 +150,61 @@ fn the_scene_runner_needs_a_presenter_for_computed_outlines() {
 }
 
 #[test]
+fn apple_shares_refuse_literal_paths_at_the_file_entry() {
+    let path = std::path::Path::new("app.contract");
+    let source = r##"component App:
+  state file = "app:/data/notes.txt"
+  action send:
+    share(text="Notes", files=["app:/data/notes.txt"])
+    share(files=["#card", file, "app:/cache/export.txt"])
+    share(files=[`app:/data/notes.txt`])
+  view:
+    button "Share" id="card" press=send
+"##;
+    let (plan, map) = contract::compile_path_source_mapped(path, source).unwrap();
+    let mut session = contract::CompileSession::new();
+    session.set_contract_overlay(path, source);
+    for host in ["ios", "macos"] {
+        let errors = session
+            .check_target(path, Some(host), &mut Default::default())
+            .err()
+            .expect("a share with a literal file path cannot run");
+        let build = contract::check_plan_target(&plan, host, Some(&map), path).unwrap_err();
+        assert_eq!(errors, build);
+        assert_eq!(errors.len(), 3);
+        for (error, line) in errors.iter().zip(4..=6) {
+            assert_eq!(error.span.line, line);
+            let text = source.lines().nth(line as usize - 1).unwrap();
+            let start = error.span.col as usize - 1;
+            let entry = &text[start..error.span.end_col as usize - 1];
+            assert!(
+                entry.starts_with("\"app:/") || entry.starts_with("`app:/"),
+                "{entry}"
+            );
+            for word in [
+                host,
+                "cannot share files yet",
+                "canShareFiles",
+                "text",
+                "picture",
+            ] {
+                assert!(error.message.contains(word), "{error}");
+            }
+        }
+    }
+    let fixed = source
+        .replace(r#", files=["app:/data/notes.txt"]"#, "")
+        .replace(r#", "app:/cache/export.txt""#, "")
+        .replace("`app:/data/notes.txt`", "`${file}`");
+    session.set_contract_overlay(path, fixed);
+    for host in ["ios", "macos"] {
+        session
+            .check_target(path, Some(host), &mut Default::default())
+            .unwrap();
+    }
+}
+
+#[test]
 fn backdrop_requires_a_dialog_and_a_host_that_paints_it() {
     let path = std::path::Path::new("app.contract");
     let source = r#"style Editor:

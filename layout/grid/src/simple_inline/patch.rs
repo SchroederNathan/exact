@@ -46,14 +46,15 @@ fn place_items_into(
     dirty: &[usize],
     cells: &mut [ItemCell],
 ) -> Option<(usize, [Option<usize>; MAX_SIMPLE_COLS])> {
-    let mut max_row = 0usize;
+    let mut last_dense = (0, 0, 0);
     let mut clean_col_sample = [None; MAX_SIMPLE_COLS];
     let (mut cur_row, mut cur_col, mut first_open) = (0usize, 0usize, 0usize);
     let mut occ = [0u32; MAX_DENSE_ROWS];
     let full_mask = u32::MAX >> (32 - ncols);
     for (i, &ch) in kids.iter().enumerate() {
         let cs = tree.style(ch);
-        if cs.display == Display::None || cs.order != 0 {
+        // A clean wrapper affects baseline export even when only its siblings need layout.
+        if cs.display == Display::None || cs.order != 0 || cs.grid_container.projected_subgrid {
             return None;
         }
         let (r0, r1, c0, c1) = if !is_dense {
@@ -97,9 +98,10 @@ fn place_items_into(
                     }
                 }
             }
-            placed?
+            let (r0, r1, c0, c1) = placed?;
+            last_dense = last_dense.max((r1, c0, i));
+            (r0, r1, c0, c1)
         };
-        max_row = max_row.max(r1 - 1);
         if c1 - c0 == 1 && clean_col_sample[c0].is_none() && !dirty.contains(&i) {
             clean_col_sample[c0] = Some(i);
         }
@@ -110,7 +112,12 @@ fn place_items_into(
             col_end: c1 as u8,
         };
     }
-    Some((max_row, clean_col_sample))
+    let last_item = if is_dense {
+        last_dense.2
+    } else {
+        kids.len() - 1
+    };
+    Some((last_item, clean_col_sample))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -403,9 +410,10 @@ fn try_patch_prev_grid_inner(
     }
 
     let mut cells_buf = SmallBuf::<ItemCell, 64>::from_elem(ItemCell::default(), kids.len());
-    let (max_row, clean_col_sample) =
+    let (last_item, clean_col_sample) =
         place_items_into(tree, kids, ncols, is_dense, dirty, &mut cells_buf)?;
     let cells: &[ItemCell] = &cells_buf;
+    let max_row = usize::from(cells[last_item].row_end) - 1;
     let cols = &mut col_tracks[..ncols];
     verify_columns(
         ctx,
@@ -447,6 +455,7 @@ fn try_patch_prev_grid_inner(
         dirty,
         dirty_flags: &dirty_flags[..dirty_len],
         max_row,
+        last_item,
         row_gap,
         old_size,
         old_bl,
@@ -624,6 +633,7 @@ fn patch_single_sparse_row(
                 }
             }
         } else if target_row == env.max_row
+            && target_row + 1 >= env.s.grid.rows.len()
             && (env.relaxed_block_fixed
                 || (env.geom.basis[1].is_none()
                     && env.geom.limits[1][0] == LayoutUnit::ZERO
@@ -720,7 +730,7 @@ fn patch_single_sparse_row(
     }
 
     let mut touched = 0u32;
-    let mut bl_changed = dy != LayoutUnit::ZERO;
+    let mut baselines = env.old_bl;
     let count = if dy == LayoutUnit::ZERO {
         dirty.len()
     } else {
@@ -735,24 +745,21 @@ fn patch_single_sparse_row(
         let cinfo = tree.node_info(kids[j]);
         let flags = env.item_eligible(kids[j], &cinfo)?;
         let old_p = *list.get(j)?;
-        let (old_sz_c, old_bl_c) = arena.with(old_p.fragment, |f| (f.size, f.baselines));
         let pb = prebuilts.slots[j - row_lo].take();
-        let (cid, f_sz, f_ov, f_bls, new_off, child_run, reused_p) = env.finalize_item(
+        let (cid, _, f_ov, _, new_off, child_run, reused_p) = env.finalize_item(
             j,
             &cinfo,
             flags,
             (row_y, new_row_h),
             old_p.fragment,
             pb,
+            &mut baselines,
             cold,
             budget,
         )?;
         if !rect_fits_in_box(f_ov, new_off, new_size) {
             arena.release(cid);
             return None;
-        }
-        if f_sz.height != old_sz_c.height || f_bls != old_bl_c || new_off.y != old_p.offset.y {
-            bl_changed = true;
         }
         env.commit_child(
             &mut list,
@@ -771,54 +778,14 @@ fn patch_single_sparse_row(
 
     if dy != LayoutUnit::ZERO {
         list.shift_y_from(arena, row_hi, dy);
-    }
-
-    let mut first_bl = env.old_bl.first;
-    let mut last_bl = if dy != LayoutUnit::ZERO && target_row < env.max_row {
-        env.old_bl.last.map(|v| v + dy)
-    } else {
-        env.old_bl.last
-    };
-    if bl_changed && (target_row == 0 || target_row == env.max_row) {
-        let mut f_best: Option<(usize, LayoutUnit)> = None;
-        let mut l_best: Option<(usize, LayoutUnit)> = None;
-        for j in row_lo..row_hi {
-            let p = list.get(j)?;
-            let (sz, bls) = arena.with(p.fragment, |f| (f.size, f.baselines));
-            let jinfo = tree.node_info(kids[j]);
-            let (ax, cw) = env.col_area_x(cells[j]);
-            let (_, oy) = env.expected_offset(
-                jinfo.style,
-                jinfo.children.is_empty() && jinfo.has_leaf,
-                [(ax, cw), (row_y, new_row_h)],
-                sz,
-            )?;
-            let own_f = unit(oy + i64::from(bls.first.unwrap_or(sz.height).raw()));
-            let own_l = unit(oy + i64::from(bls.last.or(bls.first).unwrap_or(sz.height).raw()));
-            let col_s = usize::from(cells[j].col_start);
-            if f_best.is_none_or(|(c, _)| col_s < c) {
-                f_best = Some((col_s, own_f));
-            }
-            if l_best.is_none_or(|(c, _)| col_s >= c) {
-                l_best = Some((col_s, own_l));
-            }
-        }
-        if target_row == 0 {
-            first_bl = f_best.map(|(_, v)| v);
-        }
-        if target_row == env.max_row {
-            last_bl = l_best.map(|(_, v)| v);
+        if target_row < env.max_row {
+            baselines.last = baselines.last.map(|v| v + dy);
         }
     }
-
-    let bls = Baselines {
-        first: first_bl,
-        last: last_bl,
-    };
     Some(env.finish_fragment(
         new_size,
         list,
-        bls,
+        baselines,
         dy != LayoutUnit::ZERO,
         touched,
         cold,
@@ -842,7 +809,7 @@ fn patch_in_place_multi<F: Fn(usize) -> Option<Track>>(
     let (arena, tree, kids, cells, dirty) =
         (env.ctx.arena, env.ctx.tree, env.kids, env.cells, env.dirty);
     let mut touched = 0u32;
-
+    let mut baselines = env.old_bl;
     for (k, &di) in dirty.iter().enumerate() {
         let cell = cells[di];
         let ch = kids[di];
@@ -950,6 +917,7 @@ fn patch_in_place_multi<F: Fn(usize) -> Option<Track>>(
             (area_y, old_row_h),
             old_p.fragment,
             pb.slots[0].take(),
+            &mut baselines,
             cold,
             budget,
         )?;
@@ -976,5 +944,5 @@ fn patch_in_place_multi<F: Fn(usize) -> Option<Track>>(
         touched += 1;
     }
 
-    Some(env.finish_fragment(env.old_size, list, env.old_bl, false, touched, cold, budget))
+    Some(env.finish_fragment(env.old_size, list, baselines, false, touched, cold, budget))
 }

@@ -265,6 +265,7 @@ fn build_macho64_with_sig(
     let mut out = vec![0u8; 32 + sizeofcmds as usize];
     out[0..4].copy_from_slice(&0xFEED_FACFu32.to_le_bytes()); // CFFA EDFE on disk
     out[4..8].copy_from_slice(&cputype.to_le_bytes());
+    out[12..16].copy_from_slice(&2u32.to_le_bytes()); // MH_EXECUTE
     out[16..20].copy_from_slice(&ncmds.to_le_bytes());
     out[20..24].copy_from_slice(&sizeofcmds.to_le_bytes());
     let mut pos = 32;
@@ -619,7 +620,7 @@ fn seeded_ios_dev_and_sim_hosts_enforce_platform_unsigned_and_cross_host_install
     fs::create_dir_all(dev_stage.join("apple/dev-device/App.app")).unwrap();
     fs::write(
         dev_stage.join("apple/manifest.json"),
-        "{\"schema_version\":1}\n",
+        r#"{"schema_version":1,"hosts":[{"bundle_dir":"apple/dev-device/App.app","executable_name":"App"}]}"#,
     )
     .unwrap();
     fs::write(dev_stage.join("apple/dev-device/ledger.json"), "{}\n").unwrap();
@@ -666,7 +667,7 @@ fn seeded_ios_dev_and_sim_hosts_enforce_platform_unsigned_and_cross_host_install
     fs::create_dir_all(sim_stage.join("apple/dev-sim/App.app")).unwrap();
     fs::write(
         sim_stage.join("apple/manifest.json"),
-        "{\"schema_version\":1}\n",
+        r#"{"schema_version":1,"hosts":[{"bundle_dir":"apple/dev-sim/App.app","executable_name":"App"}]}"#,
     )
     .unwrap();
     fs::write(sim_stage.join("apple/dev-sim/App.app/App"), &sim_unsigned).unwrap();
@@ -818,7 +819,10 @@ fn seeded_ios_module_kit_checks_inventory_and_target_without_replacing_the_host(
         let root = tmp.path().join(target);
         let kit = root.join("apple/modules");
         fs::create_dir_all(&kit).unwrap();
-        let host = root.join("apple/Hello");
+        let bundle = root.join("apple/Hello.app");
+        fs::create_dir(&bundle).unwrap();
+        let host = bundle.join("Hello");
+        let executable = build_macho64(0x0100_000C, Some(platform));
         let manifest = root.join("apple/manifest.json");
         let commit = "c".repeat(40);
         fs::write(
@@ -827,7 +831,7 @@ fn seeded_ios_module_kit_checks_inventory_and_target_without_replacing_the_host(
         )
         .unwrap();
         let good = object(platform, false);
-        fs::write(&host, &good).unwrap();
+        fs::write(&host, &executable).unwrap();
         let valid = build_bsd_archive(&[("first.o", &good), ("second.o", &good)]);
         let mut files = BTreeMap::new();
         files.insert("ExactHost.o".to_string(), good.clone());
@@ -884,6 +888,12 @@ fn seeded_ios_module_kit_checks_inventory_and_target_without_replacing_the_host(
             let refusal = verify().expect_err(seed);
             assert_eq!(refusal.code, "toolchain.payload-invalid", "{seed}");
         };
+        refuse("a complete module kit with no listed template");
+        let listed = serde_json::json!({
+            "commit": commit, "target": target,
+            "hosts": [{"bundle_dir": "apple/Hello.app", "executable_name": "Hello"}]
+        });
+        fs::write(&manifest, listed.to_string()).unwrap();
         verify().expect("complete SDK kit and host");
         // Device Rust archives can target iOS 10.0 with LC_VERSION_MIN_IPHONEOS.
         let mut legacy = good[..48].to_vec();
@@ -898,9 +908,10 @@ fn seeded_ios_module_kit_checks_inventory_and_target_without_replacing_the_host(
             refuse("device-only deployment command in a simulator archive");
         }
         replace("libExactSession.a", &files["libExactSession.a"]);
+        legacy[12..16].copy_from_slice(&2u32.to_le_bytes());
         fs::write(&host, &legacy).unwrap();
         refuse("legacy command in the prebuilt executable");
-        fs::write(&host, &good).unwrap();
+        fs::write(&host, &executable).unwrap();
         fs::remove_file(&index).unwrap();
         refuse("missing index");
         for (key, wrong) in [
@@ -917,7 +928,7 @@ fn seeded_ios_module_kit_checks_inventory_and_target_without_replacing_the_host(
         fs::write(&index, record.to_string()).unwrap();
         fs::remove_file(&host).unwrap();
         refuse("the kit cannot replace the executable");
-        fs::write(&host, &good).unwrap();
+        fs::write(&host, &executable).unwrap();
         let outside = root.join("apple/ExactModules.swiftmodule");
         fs::write(&outside, &files["ExactModules.swiftmodule"]).unwrap();
         refuse("Swift module outside the kit");

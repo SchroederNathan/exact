@@ -188,15 +188,18 @@ pub(super) fn new_window(name: &str) -> gtk4::Window {
 // GTK needs the title bar before the window is realized. A later route
 // or dialog can need Back even if the first frame does not.
 pub(super) fn system_titlebar(plan: &exact_plan::Plan) -> bool {
-    plan.router.is_none()
-        && !plan.bindings.iter().any(|binding| {
-            binding.kind == exact_plan::BindingKind::Prop
-                && binding.id == exact_core_plan::vocab::PropId::SemanticTag as u16
-                && exact_core_plan::literal_value(plan, &binding)
-                    .as_ref()
-                    .and_then(|value| value.as_str())
-                    .is_none_or(|tag| tag == "dialog")
-        })
+    plan.router.is_none() && !may_show_dialog(plan)
+}
+
+pub(super) fn may_show_dialog(plan: &exact_plan::Plan) -> bool {
+    plan.bindings.iter().any(|binding| {
+        binding.kind == exact_plan::BindingKind::Prop
+            && binding.id == exact_core_plan::vocab::PropId::SemanticTag as u16
+            && exact_core_plan::literal_value(plan, &binding)
+                .as_ref()
+                .and_then(|value| value.as_str())
+                .is_none_or(|tag| tag == "dialog")
+    })
 }
 
 pub(super) fn back_button(

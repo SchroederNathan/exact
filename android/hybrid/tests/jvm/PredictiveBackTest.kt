@@ -435,7 +435,7 @@ object PredictiveBackTest {
         val w = 360f * density
         val h = 420f * density
 
-        val bottom = ExactDialogHost.computeSheetFrame(
+        val bottom = computeSheetPredictiveBackFrame(
             rawProgress = 1f,
             swipeEdge = ExactPredictiveBack.EDGE_LEFT,
             cardWidthPx = w,
@@ -451,7 +451,7 @@ object PredictiveBackTest {
         requireApprox(48f * density, bottom.tyPx, 1e-3f, "bottom sheet downward shift")
         requireApprox(0.45f * 0.65f, bottom.dimAmount, 1e-4f, "bottom sheet reduced dim")
 
-        val centered = ExactDialogHost.computeSheetFrame(
+        val centered = computeSheetPredictiveBackFrame(
             rawProgress = 1f,
             swipeEdge = ExactPredictiveBack.EDGE_RIGHT,
             cardWidthPx = w,
@@ -459,6 +459,11 @@ object PredictiveBackTest {
             density = density,
             centered = true,
         )
+        requireApprox(0.45f * 0.65f, centered.dimAmount, 1e-4f, "centered modal reduced dim")
+        val popover = computeSheetPredictiveBackFrame(
+            1f, ExactPredictiveBack.EDGE_RIGHT, w, h, density, centered = true, popover = true,
+        )
+        requireApprox(0f, popover.dimAmount, 1e-5f, "popover Back leaves the page undimmed")
         requireApprox(w * 0.5f, centered.pivotXPx, 1e-3f, "centered modal pivotX")
         requireApprox(h * 0.5f, centered.pivotYPx, 1e-3f, "centered modal pivotY")
         requireApprox(0.92f, centered.scaleX, 1e-4f, "centered modal scaleX")

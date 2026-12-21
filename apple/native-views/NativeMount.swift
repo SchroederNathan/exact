@@ -131,13 +131,12 @@ final class NativeMount {
       teardown()
       return
     }
-    let jsonSlice = sep.map { payload[payload.utf8.index(after: $0)...] }
+    let jsonSlice = sep.map { payload[payload.utf8.index(after: $0)...] } ?? "{}"
     let host = AppModuleHost.owned(by: owner)
     let unchanged =
       self.host === host && self.node == node && self.generation == generation && tag == name
-    let sameProps = jsonSlice.map { $0 == propsJSON } ?? (propsJSON == "{}")
-    if unchanged && instance != nil && sameProps { return }
-    let json = jsonSlice.map(String.init) ?? "{}"
+    if unchanged && instance != nil && jsonSlice.utf8.elementsEqual(propsJSON.utf8) { return }
+    let json = String(jsonSlice)
     var props = Self.decodeProps(json)
     let identifier = props.removeValue(forKey: "@exact:id")
     if let instance, unchanged, self.identifier == identifier {

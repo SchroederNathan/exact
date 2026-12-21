@@ -22,6 +22,17 @@ fn ring(ctx: &Canvas, r: Rect) -> Result<(), String> {
     path(ctx, Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2));
     ctx.stroke().map_err(|e| e.to_string())
 }
+// Balance the opposite inset when there is room to keep the title centered.
+#[cfg(feature = "wayland-routes")]
+fn header_title(bar: Rect, back: i32) -> Rect {
+    let width = if bar.w >= 3 * back {
+        bar.w - 2 * back
+    } else {
+        bar.w - back
+    };
+    Rect::new(back, 0, width, bar.h)
+}
+
 fn layout(ctx: &Canvas) -> pango::Layout {
     let layout = create_layout(ctx);
     layout.set_font_description(Some(&pango::FontDescription::from_string("Sans 10")));
@@ -474,10 +485,41 @@ impl Model {
             w as i32 * 4,
         )
         .map_err(|e| e.to_string())?;
-        ctx.set_source_surface(image, 0., 0.)
+        ctx.set_source_surface(image, 0., f64::from(self.bar_height()))
             .map_err(|e| e.to_string())?;
         ctx.paint().map_err(|e| e.to_string())
     }
+    #[cfg(feature = "wayland-routes")]
+    fn draw_header(&self, ctx: &Canvas) -> Result<(), String> {
+        let w = self.viewport.0 as i32;
+        let h = self.bar_height();
+        let bar = Rect::new(0, 0, w, h);
+        fill(ctx, bar, 0xf1f2f4ff)?;
+        let label = layout(ctx);
+        let draw = |text: &str, r: Rect| {
+            ctx.save().map_err(|e| e.to_string())?;
+            path(ctx, r);
+            ctx.clip();
+            label.set_width(r.w.saturating_mul(pango::SCALE));
+            label.set_text(text);
+            caption(ctx, &label, r);
+            ctx.restore().map_err(|e| e.to_string())
+        };
+        let mut title = bar;
+        if let Some((hit, rect)) = self.back_button() {
+            fill(ctx, rect, 0xe0e6efff)?;
+            draw("Back", rect)?;
+            if self.focused == Some(hit) {
+                ring(ctx, rect)?;
+            }
+            title = header_title(bar, rect.w);
+        }
+        if !title.is_empty() {
+            draw(self.frame.title.as_deref().unwrap_or(&self.name), title)?;
+        }
+        Ok(())
+    }
+
     fn draw(&self, ctx: &Canvas, covered: bool, overlap: Option<(i32, i32)>) -> Result<(), String> {
         if let Some(first) = &self.first {
             color(ctx, 0xffffffff);
@@ -497,6 +539,10 @@ impl Model {
         }
         if !covered {
             self.base(ctx)?;
+        }
+        #[cfg(feature = "wayland-routes")]
+        if self.routed {
+            self.draw_header(ctx)?;
         }
         self.fields.borrow_mut().clear();
         for p in &self.placed {

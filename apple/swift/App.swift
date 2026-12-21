@@ -432,14 +432,13 @@ class ScreenController: LaunchScreen {
       #if NAVIGATION
         // A sheet can leave its presenter interactive. Use the mounted visit's
         // published state, including any blocking sheet below an undimmed one.
-        lazy var entries = self.snapshot?.entries
         var sheets = [UIView]()
         for (group, nav) in modals.navigation where !nav.isBeingDismissed {
           guard nav.presentingViewController?.presentedViewController === nav else { continue }
           guard let root = nav.viewControllers.first, let sheet = nav.viewIfLoaded,
-            entries?.first(where: {
-              $0.modal_group == group && controllers[$0.visit] === root
-            })?.presenterLive == true
+            let tag = root.viewIfLoaded?.tag, let node = UInt32(exactly: tag),
+            let entry = entryByNode[node], entry.modal_group == group,
+            controllers[entry.visit] === root, entry.presenterLive
           else { return nil }
           sheets.append(sheet)
         }

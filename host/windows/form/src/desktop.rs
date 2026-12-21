@@ -295,6 +295,8 @@ struct Window {
     document: bool,
     #[cfg(feature = "documents")]
     picker: save::Picker,
+    #[cfg(feature = "note-search")]
+    initial_caret: Cell<Option<usize>>,
     #[cfg(feature = "documents")]
     outline: RefCell<Option<Rc<outline::Browser>>>,
     #[cfg(feature = "documents")]
@@ -436,6 +438,8 @@ impl Window {
             document,
             #[cfg(feature = "documents")]
             picker: Default::default(),
+            #[cfg(feature = "note-search")]
+            initial_caret: Cell::default(),
             #[cfg(feature = "documents")]
             outline: RefCell::default(),
             #[cfg(feature = "documents")]
@@ -718,6 +722,10 @@ impl Window {
             } else if clipped {
                 // Resizing the page need not move the field.
                 field.invalidate(WM_SIZE)?;
+            }
+            #[cfg(feature = "note-search")]
+            if let Some(at) = self.initial_caret.take() {
+                save::jump(field, at)?;
             }
         }
         for (button, face) in children.buttons.iter().zip(page.buttons) {
@@ -1164,6 +1172,10 @@ pub(super) unsafe fn run(
         #[cfg(feature = "documents")]
         file.is_some(),
     ));
+    #[cfg(feature = "note-search")]
+    if let Some(crate::files::Document::Selected(_, at)) = &file {
+        window.initial_caret.set(Some(*at));
+    }
     mount(&window, &plan).map_err(|e| e.to_string())?;
     let view = Viewport::read(hwnd).map_err(|e| e.to_string())?;
     let worker = thread::Builder::new()

@@ -146,8 +146,8 @@ pub(crate) use swift_hooks::is_gesture_commit;
 pub use swift_hooks::window_hooks::{emit_fold_hooks, SCROLL_EDGE_HOOKS};
 pub use swift_hooks::{
     emit_image_loader_hooks, emit_row_raster_list_links, scene_catalogue, standalone_search_hooks,
-    TEXT_INPUT_ALIGNMENT, TEXT_INPUT_DIRECTION, TEXT_INPUT_HINTS, TIER2_TEXT_C_HEADER,
-    TRANSFORM_FRAME_VIEW_HOOK, WORKER_ENGINE_C_HEADER,
+    text_input_hints, HEADER_SELECTION, TEXT_INPUT_ALIGNMENT, TEXT_INPUT_DIRECTION,
+    TIER2_TEXT_C_HEADER, TRANSFORM_FRAME_VIEW_HOOK, WORKER_ENGINE_C_HEADER,
 };
 pub use swift_link::compile_macos_release;
 pub mod resident;
@@ -404,9 +404,15 @@ fn build_at(
         )
         .map_err(|message| Failure::finding(message.to_string(), &fix))?;
         if resident.is_none() {
-            origin::admit_engine(&compiled.0, origin.as_ref()).map_err(|e| {
-                Failure::finding(format!("iOS core engine cannot admit plan: {e}"), &fix)
-            })?;
+            let mut gaps = Vec::new();
+            if let Err(reason) =
+                origin::admit_engine_with_sites(&compiled.0, origin.as_ref(), &mut gaps)
+            {
+                let failure = crate::admit::paint_failure(&compiled.0, &compiled.1, &gaps, &reason);
+                return Err(failure.unwrap_or_else(|| {
+                    Failure::finding(format!("iOS core engine cannot admit plan: {reason}"), &fix)
+                }));
+            }
         }
         let vector_data = (!has_canvas
             && (resident.is_some() || exact_apple_stamp::vectors::needed(&compiled.0)))
@@ -648,20 +654,17 @@ fn build_at(
         hooks.padded_fields = hooks.field && enabled(selection::field_insets);
         let textarea = hooks.field && enabled(selection::textarea);
         hooks.growing_textarea = textarea && enabled(selection::growing_textarea);
-        hooks.textarea_selection = textarea && enabled(selection::textarea_selection);
-        own.config.selection_events = hooks.textarea_selection;
+        hooks.field_selection = hooks.field && enabled(selection::field_selection);
+        own.config.selection_events = hooks.field_selection;
         flags.field_policy = enabled(selection::field_policy);
         let resident_submit = is_resident && !canvas;
-        let field_submit = resident_submit
-            || canvas_config.map_or_else(
-                || selection::field_submit(&plan),
-                |canvas| canvas.field_submit,
-            );
+        let field_submit;
         if let Some(canvas) = canvas_config {
             flags.accessibility_hidden = canvas.accessibility_hidden;
             flags.status_announcements = canvas.status_announcements;
             flags.authored_inert = canvas.authored_inert;
             flags.prompt_fields = canvas.prompt_fields;
+            field_submit = canvas.field_submit;
             flags.field_change = canvas.field_change;
             hooks.field_keys = canvas.field_keys;
             hooks.hover = canvas.hover;
@@ -670,6 +673,7 @@ fn build_at(
             flags.status_announcements = selection::status_announcements(&plan);
             flags.authored_inert = prebuilt::authored_inert(&plan);
             flags.prompt_fields = hooks.alerts && hooks.field && selection::prompt_fields(&plan);
+            field_submit = resident_submit || selection::field_submit(&plan);
             flags.field_change = is_resident || selection::field_handles(&plan, EventKind::Change);
             hooks.field_keys = is_resident || selection::window_keys(&plan);
             hooks.hover = is_resident || selection::listens(&plan, EventKind::Hover);
@@ -699,7 +703,7 @@ fn build_at(
             hooks.field && origin.is_none(),
             reloadable || canvas_field_events,
             native_interactions
-                || hooks.textarea_selection
+                || hooks.field_selection
                 || hooks.growing_textarea
                 || canvas_field_events
                 || hooks.native_views

@@ -1,8 +1,8 @@
 //! Safe, confined filesystem helpers (`#![forbid(unsafe_code)]`, `O_NOFOLLOW` on Unix).
 
 use crate::StampError;
-pub use exact_toolchain_api::macho::reserved_ios_entry;
-use exact_toolchain_api::macho::{confined, executable_bit, ios_resource, ios_template_entry};
+use exact_toolchain_api::macho::{confined, executable_bit, ios_resource};
+pub use exact_toolchain_api::macho::{ios_template_entry, reserved_ios_entry};
 use std::fmt::Display;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
@@ -14,7 +14,16 @@ fn io_err(op: &str, path: &Path, err: impl Display) -> StampError {
 
 /// Checks every path prefix under `root` up to `rel` is free of symlinks.
 pub fn join_confined(root: &Path, rel: impl AsRef<Path>) -> Result<PathBuf, StampError> {
-    let rel = rel.as_ref();
+    resolve(root, rel.as_ref(), false)
+}
+
+// A case-insensitive lookup can find a different name. Compare the actual entries
+// for manifest inputs. Output paths need not exist yet.
+pub(crate) fn manifest_entry(root: &Path, rel: &str) -> Result<PathBuf, StampError> {
+    resolve(root, Path::new(rel), true)
+}
+
+fn resolve(root: &Path, rel: &Path, exact: bool) -> Result<PathBuf, StampError> {
     let names = confined(rel).ok_or_else(|| {
         StampError::new(
             "stamp.path-escape",
@@ -23,6 +32,16 @@ pub fn join_confined(root: &Path, rel: impl AsRef<Path>) -> Result<PathBuf, Stam
     })?;
     let mut cur = root.to_path_buf();
     for name in &names {
+        if exact
+            && !fs::read_dir(&cur)
+                .map_err(|e| io_err("read_dir", &cur, e))?
+                .any(|entry| entry.is_ok_and(|e| e.file_name() == name))
+        {
+            return Err(StampError::new(
+                "stamp.invalid-path",
+                format!("Match the spelling of `{}` to the host pack", rel.display()),
+            ));
+        }
         cur.push(name);
         if cur.is_symlink() {
             return Err(StampError::new(

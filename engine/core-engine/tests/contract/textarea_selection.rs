@@ -53,8 +53,13 @@ fn select(
 }
 
 #[test]
-fn textarea_selection_reports_source_offsets_only_to_its_editor() {
-    let mut engine = open(EDITOR).unwrap();
+fn field_selection_reports_source_offsets_only_to_its_editor() {
+    check_selection(EDITOR);
+    check_selection(&EDITOR.replace("textarea", "input"));
+}
+
+fn check_selection(source: &str) {
+    let mut engine = open(source).unwrap();
     let mut scene = Snapshot::default();
     show(&mut engine, &mut scene);
     let kids = &scene.item(scene.tables().roots[0]).unwrap().children;
@@ -127,8 +132,7 @@ fn malformed_or_stale_selection_produces_no_revision() {
 
 #[test]
 #[cfg(not(exact_host_appkit))]
-fn selection_requires_multiline_editor() {
-    let input = EDITOR.replace("textarea", "input");
+fn uikit_selection_requires_a_text_editor() {
     let reader = r#"component App:
   state changed = false
   action moved(e: Selection):
@@ -136,8 +140,6 @@ fn selection_requires_multiline_editor() {
   view:
     text "Rain" selectionchange=moved
 "#;
-    for source in [input.as_str(), reader] {
-        let err = open(source).err().expect("unsupported target admitted");
-        assert!(err.contains("handlers.selectionchange-target"), "{err}");
-    }
+    let err = open(reader).err().expect("unsupported target admitted");
+    assert!(err.contains("handlers.selectionchange-target"), "{err}");
 }

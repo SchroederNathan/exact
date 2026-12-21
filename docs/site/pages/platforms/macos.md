@@ -96,6 +96,224 @@ REPORT="$report" bun -e '
 '
 ```
 
+## Share a Swift store across Mac windows
+
+Open the database once per login. Let the application delegate retain it, and give each window’s [Swift module](../../../@main/modules/AUTHORING.md#choose-the-public-interface) its own observation. Closing a window ends just that observation. Signing out ends all observations before releasing the database.
+
+This example simulates a login in an ordinary Mac app. Exact’s [built-in account collection](../sign-in.md#try-sign-in-on-macos) supports one window. No `app.ts` is needed.
+
+### Open one database
+
+Create a macOS framework target named `WordKit` and add [SQLiteData](https://github.com/pointfreeco/sqlite-data) and [GRDB](https://github.com/groue/GRDB.swift) to it. The example uses SQLiteData 1.13.0, GRDB 7.12.1 and a macOS 26 deployment target. Enable **Build Libraries for Distribution** so the app can import the framework through its Swift interface.
+
+Exact supplies the app delegate. Use an associated object to give that instance a store. The static key identifies the property and stays the same across logins. Each login gets a fresh store.
+
+```swift WordKit/WordStore.swift
+import AppKit
+internal import GRDB
+internal import SQLiteData
+
+@Table private struct Word {
+  let id: Int
+  var text: String
+}
+
+@MainActor
+public final class WordStore {
+  private static let tag = NSObject()
+  private static let key = UnsafeRawPointer(Unmanaged.passUnretained(tag).toOpaque())
+  public static var current: WordStore? {
+    guard let owner = NSApp.delegate else { return nil }
+    return objc_getAssociatedObject(owner, key) as? WordStore
+  }
+
+  private var db: DatabaseQueue?
+  private var outputs: [UUID: AsyncStream<String>.Continuation] = [:]
+
+  private init() throws {
+    let queue = try DatabaseQueue()
+    var migrations = DatabaseMigrator()
+    migrations.registerMigration("words") { db in
+      try db.execute(sql: "CREATE TABLE words(id INTEGER PRIMARY KEY, text TEXT NOT NULL)")
+    }
+    try migrations.migrate(queue)
+    db = queue
+  }
+
+  public static func signIn() throws {
+    guard let owner = NSApp.delegate, current == nil else { throw CancellationError() }
+    let store = try WordStore()
+    objc_setAssociatedObject(owner, key, store, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+  }
+
+  public func insert(_ word: String) async throws {
+    guard let db else { throw CancellationError() }
+    try await db.write { db in
+      try Word.insert { Word.Draft(text: word) }.execute(db)
+    }
+  }
+
+  public func observe(_ output: AsyncStream<String>.Continuation) {
+    guard let db else { return output.finish() }
+    let id = UUID()
+    outputs[id] = output
+    let token = ValueObservation.tracking { db in
+      try Word.order { $0.id }.select { $0.text }.fetchAll(db).joined(separator: " ")
+    }.start(in: db) { _ in
+      output.yield("Read failed")
+      output.finish()
+    } onChange: { words in
+      output.yield(words.isEmpty ? "No words" : words)
+    }
+    output.onTermination = { [weak self] _ in
+      token.cancel()
+      Task { @MainActor in self?.outputs[id] = nil }
+    }
+  }
+
+  public func signOut() {
+    guard let owner = NSApp.delegate, Self.current === self else { return }
+    for output in outputs.values {
+      output.yield("Signed out")
+      output.finish()
+    }
+    outputs.removeAll()
+    db = nil
+    objc_setAssociatedObject(owner, Self.key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+  }
+}
+```
+
+Build the [dynamic framework](../../../@main/modules/AUTHORING.md#implement-the-same-member-on-each-host) and copy it to `modules/words/macos/Frameworks/macosx/WordKit.framework` in the app directory.
+
+The queue is in memory. For a persistent store, open and migrate the account’s file off the main actor before showing its windows. If you already use SQLiteData, use the same database writer for observations and inserts.
+
+### Give each window one subscription
+
+Add `local/words` to `packages`. The `launch` entry runs the example’s sign-in once before the first window opens.
+
+```json app.json
+{
+  "name": "Words",
+  "app": { "id": "org.example.words", "name": "Words" },
+  "host": { "macos": { "minimumOS": "26.0" } },
+  "packages": ["local/words"],
+  "launch": ["words"]
+}
+```
+
+```swift modules/words/apple/launch/WordsLaunch.swift
+import WordKit
+
+enum WordsLaunch: ExactLaunchPart {
+  static func launch() throws -> () -> Void {
+    try WordStore.signIn()
+    return { WordStore.current?.signOut() }
+  }
+}
+```
+
+```text modules/words/module.contract
+module:
+  async addWord(word: string) -> bool
+  async endLogin() -> bool
+  stream words: string latest-value
+```
+
+Each session captures its store on first use. Looking up the current store again on every write could send a delayed edit to a different account.
+
+```swift modules/words/macos/Words.swift
+import ExactAppModules
+import struct ExactModules.CallContext
+import WordKit
+
+final class WordsModule: ExactModule {
+  private weak var store = WordStore.current
+  private var output: AsyncStream<String>.Continuation?
+
+  func words(context: CallContext) -> AsyncStream<String> {
+    output?.finish()
+    return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+      output = continuation
+      guard let store else { return continuation.finish() }
+      store.observe(continuation)
+    }
+  }
+
+  func addWord(context: CallContext, args: LocalWords_AddWordArgs) async throws -> Bool {
+    guard let store else { throw CancellationError() }
+    try await store.insert(args.word)
+    return true
+  }
+
+  func endLogin(context: CallContext, args: LocalWords_EndLoginArgs) async throws -> Bool {
+    guard let store else { throw CancellationError() }
+    store.signOut()
+    return true
+  }
+
+  override func destroy() {
+    output?.finish()
+    output = nil
+  }
+}
+```
+
+Use one `words()` resource per window. Each observation reads the current rows first, so a reopened window sees edits made while it was closed. A new subscription replaces the previous one in that window.
+
+When the resource stops, `onTermination` cancels its observation. The UUID keeps late cleanup from removing a replacement. Closing the session calls `destroy()`, which finishes only that window’s stream.
+
+```contract app.contract
+use words, addWord, endLogin from "local/words"
+
+routes nav:
+  home "/"
+  other "/other"
+
+component App:
+  resource list = words() as shape string
+  mutation added as shape bool
+  mutation ended as shape bool
+  action addOak:
+    send added = addWord(word="oak")
+  action addElm:
+    send added = addWord(word="elm")
+  action fresh:
+    openWindow(path("other"), reuse=false)
+  action signOut:
+    send ended = endLogin()
+  view:
+    main width="100%" height="100%":
+      text list testId="value"
+      button "Oak" press=addOak testId="oak"
+      button "Elm" press=addElm testId="elm"
+      button "Open" press=fresh testId="open"
+      button "Sign out" press=signOut testId="sign-out"
+      if failed(added) || failed(ended):
+        text "Action failed" testId="failed"
+```
+
+### Check the window lifetimes
+
+[Build the app](#build-the-app) and open `.exact/build/macos/Words.app`. To count observations, set breakpoints at `ValueObservation.tracking` and `token.cancel()`.
+
+1. In window A, press **Open** to create B. Both show **No words**. There are two observations.
+2. Press **Oak** in A. Both show **oak**.
+3. Close A. Only B’s observation remains. Press **Elm** in B, then **Open**. Both windows show **oak elm**, with one observation each.
+4. Press **Sign out**. Both show **Signed out** and the observation count falls to zero. An old window can no longer write.
+
+In a real app, call `WordStore.signIn()` after successful authentication. On sign-out, call `signOut()` on that store, clear any private state in the UI and close the old account’s windows before the next login. Finishing a stream alone can leave its last value on screen.
+
+## Export a prepared file
+
+`exact check macos` refuses both `saveFile` (copy an existing file) and `showSaveFilePicker` (choose a destination). For **Save As**, use the [deck module and Contract button](ios.md#export-a-prepared-file) and implement `exportDeck` in `modules/deck/macos/Deck.swift`.
+
+Use `self.context.present` to [show an `NSSavePanel` as a sheet](https://developer.apple.com/documentation/appkit/nssavepanel/beginsheetmodal%28for%3Acompletionhandler%3A%29) on the active window. Set `nameFieldStringValue` to `args.suggestedName` before presenting the sheet.
+
+A response of `.OK` confirms only the destination. Copy the ZIP to `panel.url` off the main thread and wait for the write to finish before returning `true` and releasing the prepared file.
+
+Return `false` on `.cancel`. If the destination is missing or the write fails, throw an error so Contract sees `failed(copied)`. Keep the prepared ZIP in both cases so the user can retry.
+
 ## Known limits
 
 - Only Macs with Apple silicon. There is no Intel build.

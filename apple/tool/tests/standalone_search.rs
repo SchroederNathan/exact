@@ -193,6 +193,7 @@ final class Snapshot {
 }
 
 final class SessionView: UIView {
+  let textAreaSelections = TextAreaSelections()
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
   var postedTexts: [(UInt32, String)] = []
   var snapshot: Snapshot? = Snapshot()

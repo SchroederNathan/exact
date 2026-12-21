@@ -1446,45 +1446,32 @@ component App
 - Nothing moves the traffic lights or sets the row's height: the title bar is AppKit's.
 - More: docs/contract-grammar.md (lengths).
 
-## share: the share sheet, with a link, words, a file or a picture of an element
+## share: share text, a link or a picture of an element
 names: share-sheet, sharesheet, UIActivityViewController, NSSharingServicePicker, navigator.share, Share.share, Sharing.shareAsync, shareAsync, share-card, share-image, share-png
 
-`share(title=, text=, url=, files=)` opens the system share sheet with the Web Share API's
-arguments. Each `text`, `url` and file is its own item: the sheet's header counts them ("1
-Link and 1 Image") and every target receives all of them. Pass what the button names: a
-Share Card button the picture alone, a Share Link button the `url`. A `files` entry `"#id"`
-is a PNG of that element as drawn now, named by `title` (else by the id), so `title` names
-the file a person receives; `title` is otherwise the subject Mail takes.
+`share(title=, text=, url=, files=)` opens the system share sheet. Pass
+`text=` for a message or `url=` for a link. On iOS and macOS, each
+`"#id"` in `files=` shares a picture of that element as it appears on
+screen. The web rejects `files=`.
 
 ```contract
-type Page = {
-  canSharePictures: bool,
-}
-
-component App
-  state name = "untitled"
-  resource page = exactPage() as shape Page
-  action shareCard
-    share(title=`sample-${name}`, files=["#card"])
-  action shareLink
-    share(url=`https://example.com/p/${name}`)
-  view
-    column padding=16 gap=12
-      column id="card" padding=16 border-radius=12 background-color="#111111"
-        text name color="#ffffff"
-      if page.canSharePictures
-        button press=shareCard testId="share-card"
-          text "Share Card"
-      button press=shareLink testId="share-link"
-        text "Share Link"
+component App:
+  action shareCard:
+    share(title="Sample", files=["#card"])
+  action shareLink:
+    share(url="https://example.com/sample")
+  view:
+    column padding=16 gap=12:
+      column id="card" padding=16:
+        text "Sample"
+      button "Share Card" press=shareCard
+      button "Share Link" press=shareLink
 ```
 
-- The PNG above is `sample-untitled.png`, the one item in the sheet, as a ported app's
-  `Sharing.shareAsync(file)` shares it.
-- A picture is iOS's and the Mac's; the web refuses one by name, so offer it where
-  `exactPage().canSharePictures` holds. An `app:/` file needs the `fs.read` grant
-  (`contract vocab files-and-grants`).
-- More: docs/contract-grammar.md (host commands), LLP 1125 D12.
+On iOS and macOS, `exactPage().canShareFiles` is false even with an
+`fs.read` grant. The host check rejects a literal `app:/` path in
+`files=`. If a computed entry is a path, the host refuses the whole
+request at run time.
 
 ## use: an app in several `.contract` files
 names: import, imports, export, exports, require, include, multiple files, several files, split
