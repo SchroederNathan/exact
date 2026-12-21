@@ -72,7 +72,10 @@ pub fn evaluate_scripted(
         |target: &ElementRef| target.resolve(doc).ok_or_else(|| "script".to_owned());
     let mut dirty = false;
     let mut changed_field = None;
-    let mut removed: &[usize] = &[];
+    // Pending roots belong to the next transaction. The cumulative list only
+    // masks DOM indices after their removal has committed.
+    let mut pending_removals = Vec::new();
+    let mut removed = Vec::new();
     let mut temporary = None;
     let mut total = Reading {
         harness_tests: doc.harness_tests,
@@ -94,13 +97,18 @@ pub fn evaluate_scripted(
         rtl: &mut bool,
         initial_reading: &crate::reading::Styles,
         overrides: &BTreeMap<usize, BTreeMap<String, String>>,
+        removed: &[usize],
     ) -> Result<(), String> {
         let updated = model::convert_with_overrides(doc, path, files, font, overrides, faces)?;
         let resize_only = overrides
             .values()
             .all(|props| props.keys().all(|p| p == "font-size"));
         let elements: BTreeSet<_> = nodes.iter().copied().collect();
+        let removed_keys: BTreeSet<_> = removed.iter().map(|&i| nodes[i]).collect();
         for (i, &key) in nodes.iter().enumerate() {
+            if removed.binary_search(&i).is_ok() {
+                continue;
+            }
             let new_key = updated.nodes[i];
             if resize_only
                 && !initial_reading.replays_resize(&updated.reading, i, overrides.contains_key(&i))
@@ -127,7 +135,16 @@ pub fn evaluate_scripted(
             // and generated boxes must keep their original content and style.
             let old = laid.job.tree();
             let new = updated.tree();
-            if key != new_key || old.children(key) != new.children(key) {
+            let same_children = if removed.is_empty() {
+                old.children(key) == new.children(new_key)
+            } else {
+                old.children(key).iter().copied().eq(new
+                    .children(new_key)
+                    .iter()
+                    .copied()
+                    .filter(|child| !removed_keys.contains(child)))
+            };
+            if key != new_key || !same_children {
                 return Err("script dynamic structure".into());
             }
             for &child in old.children(key) {
@@ -163,6 +180,9 @@ pub fn evaluate_scripted(
         laid.job.set_shaper(Some(Box::new(updated.shaper.clone())));
         laid.job.begin_txn();
         for (i, &key) in nodes.iter().enumerate() {
+            if removed.binary_search(&i).is_ok() {
+                continue;
+            }
             let new_key = updated.nodes[i];
             let new_style = updated.tree().style(new_key).clone();
             if new_style != prev_styles[i] {
@@ -236,6 +256,7 @@ pub fn evaluate_scripted(
                     | ScriptAction::CheckTargets { .. }
             )
         {
+            let mut committed_removals = None;
             if let Some(index) = changed_field.take() {
                 // Fixed field sizing depends on the column count even after a
                 // value edit. Revalidate the measured leaf at the next read.
@@ -253,7 +274,7 @@ pub fn evaluate_scripted(
                 );
                 laid.job.txn_remove_begin(child);
                 while !laid.job.txn_remove_step() {}
-            } else if removed.is_empty() {
+            } else if pending_removals.is_empty() {
                 apply_styles(
                     doc,
                     path,
@@ -267,16 +288,28 @@ pub fn evaluate_scripted(
                     &mut rtl,
                     &initial_reading,
                     &inline_overrides,
+                    &removed,
                 )?;
             } else {
                 laid.job.begin_txn();
-                for &item in removed.iter().rev() {
+                let pending = std::mem::take(&mut pending_removals);
+                for &item in pending.iter().rev() {
                     laid.job.txn_remove_begin(nodes[item]);
                     while !laid.job.txn_remove_step() {}
                 }
+                committed_removals = Some(pending);
             }
             match publish(&mut laid, nodes[0])? {
-                Ok(()) => dirty = false,
+                Ok(()) => {
+                    if let Some(pending) = committed_removals {
+                        for root in pending {
+                            removed.extend(root..root + subtree[root]);
+                        }
+                        removed.sort_unstable();
+                        removed.dedup();
+                    }
+                    dirty = false;
+                }
                 Err(reason) => {
                     return Ok((
                         Outcome::Refused(format!("{reason:?}")),
@@ -317,8 +350,12 @@ pub fn evaluate_scripted(
                 continue;
             }
             ScriptAction::Flex(Edit::Remove(items)) => {
-                removed = items;
-                dirty = true;
+                let before = pending_removals.len();
+                pending_removals.extend(items.iter().copied());
+                pending_removals.sort_unstable();
+                pending_removals.dedup();
+                pending_removals.retain(|item| removed.binary_search(item).is_err());
+                dirty |= pending_removals.len() != before;
                 continue;
             }
             ScriptAction::Flex(Edit::Padding { item, value }) => {
