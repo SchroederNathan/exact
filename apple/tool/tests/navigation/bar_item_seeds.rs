@@ -61,8 +61,8 @@ pub(super) const SEEDS: &[(&str, &str, &str)] = &[
             "inline heading lost its weight",
         ),
         (
-            "projectNativeNavigationItem(self, controller)",
-            "_ = controller",
+            "projectNativeNavigationItem(self, page)",
+            "_ = page",
             "module missed a projected title",
         ),
         (
