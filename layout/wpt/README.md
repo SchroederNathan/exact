@@ -642,6 +642,19 @@ refuse lost matches by name, and the ordinary replay names new matches.
   column before the check. Keep the read, write and load handler
   in both browser documents.
 
+  Two synchronous checks at the end of the body can enclose a
+  `borderWidth` write to every absolute child in a static class query.
+  Both checks select the same relatively positioned flex or block
+  parents. Count both calls and every write toward the 256-action
+  limit. Refuse logical or important border widths, floats, scroll
+  containers and an existing harness log. Keep the paragraph labels
+  and the absolute children's text in browser replay. Check only
+  border-box sizes independent of those lines. With a 32 px stretched
+  flex row, a 50% item remains 16 px tall as an absolute child's
+  border grows from 1 px to 7 px.
+  [CSS Flexbox §4.1](https://www.w3.org/TR/css-flexbox-1/#abspos-items) ·
+  [CSS Grid §11](https://www.w3.org/TR/css-grid-2/#algo-overview)
+
   After a body offset read, a script can remove the final item from
   each checked flex container. Walk one live class collection from
   last to first. Reject global bindings that discard or coerce the

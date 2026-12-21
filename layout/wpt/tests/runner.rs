@@ -337,6 +337,16 @@ pub fn evaluate_scripted(
                     .extend(items.iter().copied().filter(|item| !removed.contains(item)));
                 continue;
             }
+            ScriptAction::Flex(Edit::Borders { items, value }) => {
+                for &item in items {
+                    inline_overrides
+                        .entry(item)
+                        .or_default()
+                        .insert("border-width".into(), value.clone());
+                }
+                styles_dirty = true;
+                continue;
+            }
             ScriptAction::Flex(Edit::Padding { item, value }) => {
                 inline_overrides
                     .entry(*item)

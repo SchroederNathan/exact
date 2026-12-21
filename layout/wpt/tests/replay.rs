@@ -193,6 +193,7 @@ mod seeds {
         let scripted = |body: &str| format!("<!doctype html>{HARNESS}{body}");
         let field = scripted(crate::findings::flex_text_fields::CHANGE);
         let auto_height = scripted(crate::findings::flex_relayout::AUTO);
+        let absolute = scripted(crate::findings::flex_relayout::ABSOLUTE);
         let empty_grid = scripted(crate::findings::grid_position::EMPTY);
         let lists = scripted(crate::findings::containment::LISTS);
         let graphic = simple(
@@ -269,6 +270,11 @@ mod seeds {
                 ..same("lost-input-value", field, "reading-differs")
             },
             same("remove-flex-items", scripted(crate::findings::flex_relayout::REMOVE), "pass"),
+            same("absolute-border", absolute.clone(), "pass"),
+            Seed {
+                edit: Some((r#"borderWidth = "7px""#, r#"borderWidth = "6px""#)),
+                ..same("stale-absolute-border", absolute, "reading-differs")
+            },
             same("flex-auto-height", auto_height.clone(), "pass"),
             Seed {
                 edit: Some(("body.fit>.frame{height:auto!important}", "")),
