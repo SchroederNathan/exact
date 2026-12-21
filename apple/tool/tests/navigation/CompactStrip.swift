@@ -13,8 +13,19 @@ private final class RevealingList: UIScrollView {
 }
 
 extension FoldHostProbeMain {
+  private static func mountForReveal(_ host: SessionView) -> UIWindow {
+    let window = UIWindow(frame: host.bounds)
+    let controller = UIViewController()
+    controller.view = host
+    window.rootViewController = controller
+    window.isHidden = false
+    return window
+  }
+
   static func checkBarReveal() {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let window = mountForReveal(host)
+    defer { window.isHidden = true }
     let page = SceneContent(frame: host.bounds)
     page.tag = 73
     host.addSubview(page)
@@ -43,9 +54,23 @@ extension FoldHostProbeMain {
     list.isHidden = true
     check(!reveal(), "a hidden reader joined a bar reveal")
     list.isHidden = false
+    page.isHidden = true
+    check(!reveal(), "a hidden ancestor joined a bar reveal")
+    page.isHidden = false
+    host.snapshot?.covered = 11
+    check(!reveal(), "an incoming cover let a reader animate")
+    host.snapshot?.covered = nil
     list.removeFromSuperview()
     check(!reveal(), "a detached reader joined a bar reveal")
+    let other = SceneContent(frame: page.frame)
+    other.tag = 74
+    host.addSubview(other)
+    other.addSubview(list)
+    check(!reveal(), "the old page took a reparented reader")
     page.addSubview(list)
+    list.tag = 12
+    check(!reveal(), "the new generation used the old reader")
+    list.tag = 11
     for motion in [ResizingStrip.Motion.tracking, .dragging, .decelerating] {
       list.motion = motion
       check(!reveal(), "a bar reveal took a moving reader")
@@ -54,6 +79,9 @@ extension FoldHostProbeMain {
     list.refreshControl = ActiveRefresh()
     check(!reveal(), "a bar reveal took over a refresh")
     list.refreshControl = nil
+    host.snapshot?.refreshing = .init(node: 11, flags: 3)
+    check(!reveal(), "a bar reveal ran ahead of a pending refresh")
+    host.snapshot?.refreshing?.flags = 2
     list.contentOffset.y = 60
     check(!reveal(), "a bar reveal moved an interior reader")
     list.contentOffset.y = -18
@@ -78,7 +106,8 @@ extension FoldHostProbeMain {
     let repeated = ScrollPositionWrites(Revision(scroll_positions: [row]), scene)
     check(reveal(repeated), "a repeated position blocked a bar reveal")
     check(list.contentInsetAdjustmentBehavior == .automatic, "bar reveal missed native adjustment")
-    check(!reveal() && list.contentOffset.y == -16, "a repeated reveal moved the reader")
+    let current = list.contentOffset
+    check(!reveal() && list.contentOffset == current, "a repeated reveal moved the reader")
     for route: UInt32 in [73, 71] {
       for reports in [false, true] {
         reconcileReveal(route, reports)
@@ -88,6 +117,8 @@ extension FoldHostProbeMain {
 
   private static func reconcileReveal(_ route: UInt32, _ reports: Bool) {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let window = mountForReveal(host)
+    defer { window.isHidden = true }
     let page = SceneContent(frame: host.bounds)
     page.tag = Int(route)
     host.addSubview(page)

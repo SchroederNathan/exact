@@ -276,14 +276,18 @@ extension SessionView {
           return row.node
         }
         + removedNodes(.chrome)
-      if prevAnim, !navChanged, !insetBarChanges.isEmpty {
+      if prevAnim, !whole, !insetBarChanges.isEmpty {
+        let prior = navChanged ? entryGroups() : nil
         revealBar = { nav, entry in
-          let page = self.controllers[entry.visit]
+          let page = self.settledTop(nav)
           let reader = page?.contentScrollView(for: .top)
+          let previous = prior?[entry.outlet]?.last { $0.column == entry.column }
           let animate =
-            insetBarChanges.contains(entry.node) && page === nav.topViewController
-            && page === nav.visibleViewController && nav.transitionCoordinator == nil
+            insetBarChanges.contains(entry.node) && page === self.controllers[entry.visit]
+            && (!navChanged || previous?.visit == entry.visit)
             && shouldAnimateTransition(true, in: page?.viewIfLoaded)
+            && !snapshot.inert(entry.node) && self.modalEntryGroups().isEmpty
+            && self.hostViewController()?.presentedViewController == nil
             && !barReaders.contains(where: { $0.1 === reader })
             && self.prepareBarReveal(entry.node, reader, writes, &positions)
           withAnimationsEnabled(animate) {

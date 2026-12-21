@@ -26,6 +26,28 @@ fn compile_sim_swift(sdk: &str, files: &[&Path], defines: &[&str], out: &Path) -
     run_swift(&args, out.parent().unwrap_or_else(|| Path::new("."))).map(|_| ())
 }
 
+// Drive the real applier and chrome with the navigation stack and reader held by the probe.
+fn reveal_sources(tmp: &Path) -> Result<[PathBuf; 3]> {
+    let applier = include_str!("../../../swift/Applier.swift");
+    let nav = include_str!("../../../swift/Navigation.swift");
+    let helpers = super::applier_helpers::extract_applier_animation_helpers(applier);
+    let host = &nav[nav.find("  func hostViewController(").unwrap()
+        ..nav.find("  func modalEntryController(").unwrap()];
+    let top = &nav[nav.find("  func settledTop(").unwrap()..nav.find("  func stagePop(").unwrap()];
+    let path = tmp.join("RevealHelpers.swift");
+    fs::write(
+        &path,
+        format!("{helpers}\nextension SessionView {{\n{host}{top}}}\n"),
+    )
+    .map_err(|e| e.to_string())?;
+    let probes = root().join("apple/tool/tests/navigation");
+    Ok([
+        path,
+        probes.join("BackTransition.swift"),
+        probes.join("BarRevealProbe.swift"),
+    ])
+}
+
 #[test]
 #[ignore = "exercises passive header readout lifecycle, announcements, pruning, bar layout, and W1 seeds on an iOS simulator"]
 fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
@@ -72,6 +94,18 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
     compile_sim_swift(&sdk, &refs, &base_defines, &bin)?;
     compile_sim_swift(&sdk, &refs, &hidden_defines, &bin_hidden)?;
     compile_sim_swift(&sdk, &refs, &status_defines, &bin_status)?;
+    let reveal_defines = [
+        "NAVIGATION",
+        "NAV_CHROME",
+        "ACCESSIBILITY",
+        "VIEWPORT",
+        "SCROLL",
+    ];
+    let extra = reveal_sources(tmp.path())?;
+    let mut reveal = refs.clone();
+    reveal.extend(extra.iter().map(PathBuf::as_path));
+    let bin_reveal = tmp.path().join("bar_reveal");
+    compile_sim_swift(&sdk, &reveal, &reveal_defines, &bin_reveal)?;
 
     // Also confirm a non-status navigation build (without ChromeReadout.swift) compiles cleanly.
     let no_readout_refs: Vec<&Path> = files
@@ -83,8 +117,24 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
     let no_readout_bin = tmp.path().join("no_readout_compile_check");
     compile_sim_swift(&sdk, &no_readout_refs, &base_defines, &no_readout_bin)?;
 
-    // mode: 0=base, 1=hidden, 2=status
+    // mode: 0=base, 1=hidden, 2=status, 3=bar reveal
     let seeds: &[(&str, usize, u8, &str, &str, &str)] = &[
+        (
+            "unrelated-column",
+            0,
+            3,
+            "prevAnim, !whole, !insetBarChanges.isEmpty",
+            "prevAnim, !navChanged, !insetBarChanges.isEmpty",
+            "another column blocked the page reveal",
+        ),
+        (
+            "covered-bar",
+            0,
+            3,
+            "!snapshot.inert(entry.node) && self.modalEntryGroups().isEmpty",
+            "self.modalEntryGroups().isEmpty",
+            "a covered page animated its bar",
+        ),
         (
             "reparent-owned-readout",
             0,
@@ -230,11 +280,15 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
         fs::write(&seed_path, src.replacen(old, new, 1)).map_err(|e| e.to_string())?;
         let mut seed_files = files.clone();
         seed_files[file_idx] = seed_path;
-        let seed_refs: Vec<&Path> = seed_files.iter().map(PathBuf::as_path).collect();
+        let mut seed_refs: Vec<&Path> = seed_files.iter().map(PathBuf::as_path).collect();
+        if mode == 3 {
+            seed_refs.extend(extra.iter().map(PathBuf::as_path));
+        }
         let mutant = tmp.path().join(format!("readout_applier_{name}"));
         let defines: &[&str] = match mode {
             1 => &hidden_defines,
             2 => &status_defines,
+            3 => &reveal_defines,
             _ => &base_defines,
         };
         compile_sim_swift(&sdk, &seed_refs, defines, &mutant)?;
@@ -247,6 +301,7 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
         ("base", &bin),
         ("hidden", &bin_hidden),
         ("status", &bin_status),
+        ("bar reveal", &bin_reveal),
     ] {
         let stdout = spawn(binary)?;
         assert!(

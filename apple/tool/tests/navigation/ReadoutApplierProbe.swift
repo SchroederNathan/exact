@@ -17,6 +17,7 @@ enum SceneTable: UInt32 {
   case label = 7
   case authored = 8
   case nativeviewdata = 9
+  case scrollextent = 10
 }
 enum SceneKind: UInt32 {
   case box = 0
@@ -390,6 +391,9 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
 }
 
 final class SessionView: UIView {
+  #if VIEWPORT
+    var scrollInsets = ViewportScrollInsets()
+  #endif
   var onProjection: ((UIViewController) -> Void)?
   var onAppearance: (() -> Void)?
   var finishedLayout = false
@@ -430,7 +434,9 @@ final class SessionView: UIView {
   var objectIDs: [UInt32] { Array(views.keys) }
   var active = true
   func entryGroups() -> [UInt32: [ExactSceneEntry]] { active ? [1: snapshot?.entries ?? []] : [:] }
-  func modalEntryGroups() -> [(group: UInt32, entries: [ExactSceneEntry])] { [] }
+  func modalEntryGroups() -> [(group: UInt32, entries: [ExactSceneEntry])] {
+    snapshot?.hasModal == true ? [(9, [])] : []
+  }
   func splitColumnNav(_ outlet: UInt32, _ column: UInt32) -> UINavigationController? { nil }
   func entryContent(_ entry: ExactSceneEntry) -> CGRect { .zero }
   func finishPendingPops() {}
@@ -496,6 +502,9 @@ struct ReadoutApplierProbeMain {
     var failures: [String] = []
     func check(_ ok: Bool, _ msg: String) { if !ok { failures.append(msg) } }
 
+    #if VIEWPORT
+      checkBarPublication(check)
+    #endif
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let host = SessionView(frame: window.bounds)
     window.addSubview(host)

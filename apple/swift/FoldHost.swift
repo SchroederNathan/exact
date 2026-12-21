@@ -344,18 +344,10 @@ final class FoldHost {
     return Self.shouldAnimate(from: previous, to: sample)
   }
 
-  private static func isVisibleInWindow(_ view: UIView) -> Bool {
-    guard view.window != nil else { return false }
-    var cur: UIView? = view
-    while let v = cur {
-      if v.isHidden || v.alpha <= 0 { return false }
-      cur = v.superview
-    }
-    return true
-  }
-
   private func eligibleDuration(_ view: SessionView, enabled: Bool) -> TimeInterval? {
-    guard enabled, Self.isVisibleInWindow(view), !UIAccessibility.isReduceMotionEnabled,
+    guard enabled, view.window != nil, !UIAccessibility.isReduceMotionEnabled,
+      sequence(first: view as UIView, next: \.superview).allSatisfy({ !$0.isHidden && $0.alpha > 0 }
+      ),
       #available(iOS 27.1, *)
     else { return nil }
     let duration = CATransaction.animationDuration()

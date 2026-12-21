@@ -189,6 +189,7 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
         r.join("apple/swift/Chrome.swift"),
         r.join("apple/swift/ModalPresent.swift"),
         r.join("apple/tool/tests/navigation/PrePushAndInsetProbe.swift"),
+        r.join("apple/tool/tests/navigation/BackTransition.swift"),
     ];
     let defines = ["NAV_CHROME", "BACK_GUARDS", "NATIVE_HINTS", "VIEWPORT"];
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;

@@ -1,0 +1,145 @@
+import UIKit
+
+// The fold probe checks the inset math. Here the boundary records the reader
+// selected by Chrome before UIKit starts the transition.
+struct ViewportScrollInsets {
+  var cover = true
+  var routes: [UInt32: UInt32?] = [:]
+  var prepared: [UIScrollView] = []
+  struct Position {
+    let top: Bool
+    @MainActor init(_ scroll: UIScrollView, sameChildren: Bool = false) {
+      top = scroll.contentOffset.y + scroll.adjustedContentInset.top <= 0.5
+    }
+  }
+}
+
+func usesScrollPadding(_: SessionView) -> Bool { false }
+
+extension SessionView {
+  func applyViewportFit(cover: Bool, revision: Revision) {}
+  func preGrowScrollExtents(
+    _ revision: Revision, frames: Set<UInt32>, scrolls: inout Set<UInt32>,
+    resize: (UIScrollView, UInt32, CGSize) -> Void
+  ) {}
+  func syncScrollExtents(
+    _ scrolls: Set<UInt32>, snapshot: Snapshot, resize: (UIScrollView, UInt32, CGSize) -> Void
+  ) {}
+  func recordScrollFrame(
+    _ id: UInt32, _ scroll: UIScrollView, _ positions: inout [UInt32: ViewportScrollInsets.Position]
+  ) {}
+  func retireScrollInset(_ id: UInt32, _ scroll: UIView?, keepingDisplay: Bool) {}
+  func restoreBarReader(_ scroll: UIScrollView, _ prior: ViewportScrollInsets.Position) {}
+  func applyScrollInsets(
+    cover: Bool, barChanges: [UInt32], positions: [UInt32: ViewportScrollInsets.Position],
+    checkRoutes: Bool
+  ) {}
+  var viewportCover: Bool { true }
+  func prepareBarReveal(
+    _ route: UInt32, _ reader: UIScrollView?, _ writes: ScrollPositionWrites,
+    _ positions: inout [UInt32: ViewportScrollInsets.Position]
+  ) -> Bool {
+    guard let reader, snapshot?.chromes[route]?.bar == 1 else { return false }
+    scrollInsets.prepared.append(reader)
+    return true
+  }
+}
+
+private final class RevealNavigation: UINavigationController {
+  var transition: BackTransition?
+  override var transitionCoordinator: UIViewControllerTransitionCoordinator? { transition }
+  var reveals: [Bool] = []
+  override func setNavigationBarHidden(_ hidden: Bool, animated: Bool) {
+    if !hidden { reveals.append(animated && UIView.areAnimationsEnabled) }
+    super.setNavigationBarHidden(hidden, animated: false)
+  }
+}
+
+@MainActor
+func checkBarPublication(_ check: (Bool, String) -> Void) {
+  let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+  let host = SessionView(frame: window.bounds)
+  let root = UIViewController()
+  root.view = host
+  window.rootViewController = root
+  window.isHidden = false
+  defer { window.isHidden = true }
+
+  let page = UIViewController()
+  let nav = RevealNavigation(rootViewController: page)
+  root.addChild(nav)
+  host.addSubview(nav.view)
+  nav.didMove(toParent: root)
+  nav.view.frame = host.bounds
+  let list = UIScrollView(frame: page.view.bounds)
+  list.contentSize.height = 1800
+  list.contentInsetAdjustmentBehavior = .never
+  page.view.addSubview(list)
+  let scene = Snapshot()
+  host.snapshot = scene
+  let home = ExactSceneEntry(visit: 1, node: 20, outlet: 1)
+  scene.entries = [home]
+  host.controllers[1] = page
+  host.navigation[1] = nav
+  host.views[11] = list
+  host.scrollInsets.routes[11] = 20
+  window.layoutIfNeeded()
+  var revision: UInt64 = 1
+  func publish(_ hidden: Bool, entries: [ExactSceneEntry] = [], covered: Bool = false) {
+    let update = SceneRevision()
+    update.header = .init(revision: revision, whole: 0, roots: 0)
+    revision += 1
+    update.chrome = [.init(node: 20, bar: hidden ? 2 : 1, scroll: 11)]
+    update.entries = entries
+    update.nextCoveredRoutes = covered ? [20] : []
+    _ = try! host.apply(update)
+    check(nav.isNavigationBarHidden == hidden, "page bar visibility")
+  }
+  func reset() {
+    publish(true)
+    host.scrollInsets.prepared.removeAll()
+    nav.reveals.removeAll()
+    list.contentOffset = .zero
+  }
+  func expect(_ animate: Bool, _ message: String) {
+    check(nav.reveals == [animate], message)
+    check(host.scrollInsets.prepared == (animate ? [list] : []), "wrong reveal owner: " + message)
+  }
+  reset()
+  publish(false)
+  publish(false)
+  expect(true, "expected one reveal for a retained page")
+  reset()
+  publish(false, entries: [.init(visit: 2, node: 30, outlet: 1, column: 1)])
+  expect(true, "another column blocked the page reveal")
+  reset()
+  UIView.performWithoutAnimation { publish(false) }
+  expect(false, "a disabled animation started a reveal")
+  reset()
+  publish(false, covered: true)
+  expect(false, "a covered page animated its bar")
+  reset()
+  scene.hasModal = true
+  publish(false)
+  expect(false, "a presenting modal let the page animate")
+  scene.hasModal = false
+  reset()
+  nav.view.isHidden = true
+  publish(false)
+  expect(false, "a hidden stack animated its bar")
+  nav.view.isHidden = false
+  reset()
+  list.contentOffset.y = 60
+  publish(false)
+  expect(false, "a bar reveal displaced a reader")
+  reset()
+  let old = ExactSceneEntry(visit: 3, node: 30, outlet: 1)
+  scene.entries.append(old)
+  publish(false, entries: [home])
+  expect(false, "a returning visit joined the page reveal")
+  reset()
+  nav.transition = BackTransition(from: UIViewController(), to: page, interactive: true)
+  publish(false)
+  expect(false, "the page joined a pending transition")
+  nav.transition = nil
+}

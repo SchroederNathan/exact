@@ -1,7 +1,7 @@
 import UIKit
 
 enum ProbeTable { case viewmargins }
-enum SceneTable: UInt32 { case controllermargins, scrollposition }
+enum SceneTable: UInt32 { case controllermargins, scrollposition, refresh }
 struct Revision {
   var scroll_positions: [ExactSceneScrollPosition] = []
   var nodes = [Node]()
@@ -14,6 +14,12 @@ struct ProbeSnapshot {
   var header = ExactSceneHeader()
   var generation: UInt32 = 2
   var minimum: ExactSceneControllerMargins?
+  var refreshing: ExactSceneRefresh?
+  var covered: UInt32?
+  func inert(_ id: UInt32) -> Bool { id == covered }
+  func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneRefresh? {
+    table == .refresh && id == refreshing?.node ? refreshing : nil
+  }
   func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneControllerMargins? {
     id == minimum?.node ? minimum : nil
   }

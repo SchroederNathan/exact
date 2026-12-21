@@ -458,12 +458,17 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         _ positions: inout [UInt32: ViewportScrollInsets.Position]
       ) -> Bool {
         guard scrollInsets.cover, let bar = chrome(route), bar.bar != 2,
-          let scroll = reader, !scroll.isHidden, scroll.canRestoreReader,
+          let scroll = reader, scroll.window != nil, scroll.canRestoreReader,
+          sequence(first: scroll as UIView, next: \.superview).allSatisfy({
+            !$0.isHidden && $0.alpha > 0
+          }),
           !scroll.isZooming, scroll.refreshControl?.isRefreshing != true,
           scroll.contentInsetAdjustmentBehavior == .never,
           abs(scroll.contentOffset.y + scroll.adjustedContentInset.top)
             <= ViewportScrollInsets.Position.edgeTolerance,
           let id = UInt32(exactly: scroll.tag), views[id] === scroll,
+          let snapshot, !snapshot.inert(id), positions[id]?.top != false,
+          ((snapshot.row(id, .refresh) as ExactSceneRefresh?)?.flags ?? 0) & 1 == 0,
           scrollInsets.routes[id] == .some(route), scrollInsets.mounted[id] == nil,
           scrollRoute(scroll.superview) == route,
           scrollInsets.applied[id]?.policy == nil, scrollPolicyHook(self, id) == nil,

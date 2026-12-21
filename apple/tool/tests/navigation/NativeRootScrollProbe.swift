@@ -295,6 +295,7 @@ struct NativeRootScrollProbeMain {
     host.applyNavigationChrome(changed: true, coverage: [], revealBar: reveal)
     host.applyNavigationChrome(changed: true, coverage: [], revealBar: reveal)
     check(reveals == 1 && !nav.isNavigationBarHidden, "missed a single page bar reveal")
+    check(!modalNav.isNavigationBarHidden, "the modal bar stayed hidden")
     check(
       routeVC.contentScrollView(for: .top) === explicit,
       "explicit navigationScroll must override nativeRootScrollView")
