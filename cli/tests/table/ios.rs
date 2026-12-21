@@ -47,6 +47,25 @@ fn ios_locates_a_refused_filter_and_accepts_the_suggested_blur() {
         .expected
         .as_deref()
         .is_some_and(|s| s.contains(repair)));
+    for condition in [
+        r#"query.trim().isEmpty() ? "none" : query.trim()"#,
+        r#"names.isEmpty() ? "none" : "blur(2px)""#,
+    ] {
+        let two = source.replace("  view:", "  state names: string[] = []\n  view:");
+        let out = check(&format!(
+            "{two}      if false:\n        text \"Peak\" filter=({condition})\n"
+        ));
+        assert_eq!(
+            finding_sites(&out, key),
+            [("app.contract", 6), ("app.contract", 8)]
+        );
+        assert!(finding(&out, key)
+            .unwrap()
+            .expected
+            .as_deref()
+            .unwrap()
+            .contains(repair));
+    }
 }
 
 #[test]
