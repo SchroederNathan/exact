@@ -107,30 +107,88 @@ fn constructed_columns_require_a_complete_template_and_one_final_check() {
 
 #[test]
 fn bound_the_product_before_expanding_column_lists() {
-    let cases = |n| {
-        let list = vec!["'auto'"; n].join(",");
-        let code = COLUMNS.replace(r#""min-content", "max-content""#, &list);
+    let cases = |rows, count| {
+        let code = COLUMNS
+            .replace(
+                r#""column", "column-reverse""#,
+                &vec!["'column'"; rows].join(","),
+            )
+            .replace(
+                r#""min-content", "max-content""#,
+                &vec!["'auto'"; count].join(","),
+            );
         format!("<script>{code}</script>")
     };
-    refuse("", &cases(1), "script");
-    let run = fixture("<body>", &cases(128), HARNESS);
+    refuse("", &cases(2, 1), "script");
+    let run = fixture("<body>", &cases(8, 32), HARNESS);
     assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
     assert_eq!(run.reading.harness_tests, 256);
-    refuse("<body>", &cases(129), "script");
+    refuse("<body>", &cases(2, 129), "script");
 
-    let five = cases(128).replace("46", "68").replace("44", "66").replace(
-        "const last",
-        r#"const extra = first.cloneNode();
-            extra.textContent = "C";
+    let five = |rows, count| {
+        cases(rows, count)
+            .replace("46", "68")
+            .replace("44", "66")
+            .replace("\"A\"", "\"1\"")
+            .replace("\"B\"", "\"2\"")
+            .replace(
+                "const last",
+                r#"const extra = first.cloneNode();
+            extra.textContent = "3";
             group.appendChild(extra);
             const last"#,
+            )
+    };
+    // Five rows of 51 columns and one break each make 1,280 elements.
+    let full = fixture("<body>", &five(5, 51), HARNESS);
+    assert!(
+        matches!(full.outcome, Outcome::Matched),
+        "{:?}",
+        full.outcome
     );
-    let no_breaks = five.replace(
-        r#"document.body.appendChild(document.createElement("br"));"#,
-        "",
+    assert_eq!(full.reading.harness_tests, 255);
+    refuse("<body>", &five(2, 128), "script");
+}
+
+#[test]
+fn inline_columns_need_room_for_their_widest_item_and_each_border() {
+    let check = "<script>checkLayout('.stack')</script>";
+    let column = r#"<div class="stack" style="display:inline-flex;flex-direction:column;min-height:310px"
+        data-expected-height="310"><div style="display:flex;flex-direction:column"><div>0</div></div></div>"#;
+    admit(&column.repeat(98), check);
+    refuse(&column.repeat(99), check, "font");
+    refuse(&format!("{column} ").repeat(98), check, "font");
+    let wide = column.replace(">0<", ">W<");
+    refuse(&wide.repeat(60), check, "font");
+    let borders = wide
+        .replace(
+            "flex-direction:column",
+            "flex-direction:column;border-inline:128px solid",
+        )
+        .replace("<div>W", r#"<div style="border-inline:128px solid">W"#);
+    admit(&borders, check);
+    let wider = borders.replacen("128px", "129px", 1);
+    refuse(&wider, check, "font");
+    refuse(&wider.replace(">W<", ">W</div><div>0<"), check, "font");
+}
+
+#[test]
+fn a_break_requires_a_preceding_inline_column_on_the_same_line() {
+    let column = r#"<div id="t" style="display:inline-flex;flex-direction:column;min-height:575px"
+        data-expected-height="575"><div style="display:flex;flex-direction:column"><div>W</div></div></div>"#;
+    admit(&format!("{column}<br>"), CHECK);
+    refuse(&format!("<br>{column}"), CHECK, "font");
+    refuse(&format!("{column}<br><br>"), CHECK, "font");
+    let block = r#"<div id="t" style="display:flex;flex-direction:column;min-height:575px"
+        data-expected-height="575"><div>W</div></div>"#;
+    admit(block, CHECK);
+    refuse(&format!("{block}<br>"), CHECK, "font");
+    let stacked = COLUMNS.replace(
+        "document.body.appendChild(stack);",
+        r#"document.body.appendChild(stack);
+           document.body.appendChild(document.createElement("br"));"#,
     );
-    admit("<body>", &no_breaks);
-    refuse("<body>", &five, "script");
+    refuse("<body>", &format!("<script>{stacked}</script>"), "script");
 }
 
 #[test]

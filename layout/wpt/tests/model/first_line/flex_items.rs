@@ -25,6 +25,13 @@ fn single_column(column: &BoxStyle) -> bool {
     ) && column.flex_wrap == FlexWrap::Nowrap
 }
 
+fn body_width(body: &BoxStyle) -> Option<LayoutUnit> {
+    let [_, LengthValue::Px(right), _, LengthValue::Px(left)] = body.margin else {
+        return None;
+    };
+    Some(parity::unit(VIEWPORT[0] - left - right))
+}
+
 // A stretched item has the column's full content width even when its
 // main size shrinks. A block that requests alignment can shrink to fit.
 fn column_width(column: &BoxStyle, body: &BoxStyle) -> Option<LayoutUnit> {
@@ -39,14 +46,7 @@ fn column_width(column: &BoxStyle, body: &BoxStyle) -> Option<LayoutUnit> {
     }
     match column.size[0] {
         LengthValue::Px(px) if column.box_sizing == BoxSizing::ContentBox => Some(parity::unit(px)),
-        LengthValue::Auto => {
-            let [_, LengthValue::Px(right), _, LengthValue::Px(left)] = body.margin else {
-                return None;
-            };
-            Some(
-                parity::unit(VIEWPORT[0] - left - right) - column.border.left - column.border.right,
-            )
-        }
+        LengthValue::Auto => Some(body_width(body)? - column.border.left - column.border.right),
         _ => None,
     }
 }
@@ -109,17 +109,15 @@ fn paragraph(
     Some(())
 }
 
-// A single character cannot wrap, even when the outer column shrinks
-// to fit. With no ratio or percentage edges its advance cannot affect
-// the main size of either column.
+// A single character cannot wrap inside its item, but whole columns can
+// wrap in the body. Use the width bound only to exclude that line break.
 fn nested_column(
     doc: &Document<'_>,
     styles: &[Resolved],
     computed: &[parity::Computed],
     outer: usize,
     result: &mut Formatted,
-    axes: &mut [Option<usize>],
-) -> Option<()> {
+) -> Option<LayoutUnit> {
     let inner = crate::model::flow::only_child(doc, outer)?;
     let automatic = |i: usize| {
         let s = &computed[i].style;
@@ -134,7 +132,9 @@ fn nested_column(
             && s.overflow == [Overflow::Visible; 2]
             && computed[i].text.white_space == WhiteSpace::Normal
     };
-    if computed[inner].style.display != Display::Flex {
+    if computed[outer].style.display != Display::InlineFlex
+        || computed[inner].style.display != Display::Flex
+    {
         return None;
     }
     for i in [outer, inner] {
@@ -145,8 +145,12 @@ fn nested_column(
         {
             return None;
         }
-        axes[i] = Some(1);
     }
+    let borders = |i: usize| {
+        let b = computed[i].style.border;
+        b.left + b.right
+    };
+    let mut width = LayoutUnit::ZERO;
     for i in element_children(&doc.elements[inner])? {
         let [Child::Text(text)] = doc.elements[i].children.as_slice() else {
             return None;
@@ -154,16 +158,63 @@ fn nested_column(
         if !automatic(i)
             || computed[i].style.display != Display::Block
             || !regular_serif(&styles[i])
-            || !matches!(text.as_bytes(), [ch] if ch.is_ascii_alphanumeric())
         {
             return None;
         }
-        axes[i] = Some(1);
+        let bound = match text.as_bytes() {
+            [b'0'..=b'9'] => 8.,
+            [ch] if ch.is_ascii_alphabetic() => 16.,
+            _ => return None,
+        };
+        width = width.max(borders(i) + parity::unit(bound));
         result
             .lines
             .insert(i, metrics(&styles[i], LineStyle::default()).ok()?);
     }
-    Some(())
+    (width > LayoutUnit::ZERO).then(|| width + borders(inner) + borders(outer))
+}
+
+fn column_lines(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+    body: usize,
+) -> Option<Formatted> {
+    let available = body_width(&computed[body].style)?;
+    let mut result = Formatted::default();
+    let mut used = LayoutUnit::ZERO;
+    let mut gap = LayoutUnit::ZERO;
+    for child in &doc.elements[body].children {
+        let i = match child {
+            Child::Element(i) => *i,
+            Child::Text(t) if css_whitespace(t) => {
+                if used > LayoutUnit::ZERO {
+                    gap = parity::unit(4.);
+                }
+                continue;
+            }
+            Child::Text(_) => return None,
+        };
+        let node = &doc.elements[i];
+        if metadata(&node.name) || (is_log(node) && result.lines.is_empty()) {
+            continue;
+        }
+        if node.name == "br" && styles[i].unstyled && node.attrs.is_empty() {
+            // The block separator omits the line box of a standalone break.
+            if used == LayoutUnit::ZERO {
+                return None;
+            }
+            used = LayoutUnit::ZERO;
+        } else {
+            used = used + gap + nested_column(doc, styles, computed, i, &mut result)?;
+            if used > available {
+                return None;
+            }
+        }
+        gap = LayoutUnit::ZERO;
+    }
+    crate::compare::only_box_sizes(doc, |i, axis| axis == 1 && doc.elements[i].name == "div")
+        .then_some(result)
 }
 
 pub(super) fn prepare(
@@ -175,14 +226,17 @@ pub(super) fn prepare(
     if !styles.iter().any(|s| flex(s.display)) {
         return None;
     }
+    if computed
+        .iter()
+        .any(|c| c.style.display == Display::InlineFlex && single_column(&c.style))
+    {
+        return column_lines(doc, styles, computed, body);
+    }
     let mut result = Formatted::default();
     let mut axes = vec![None; styles.len()];
     for i in element_children(&doc.elements[body])? {
         let node = &doc.elements[i];
         if is_log(node) || metadata(&node.name) {
-            continue;
-        }
-        if node.name == "br" && styles[i].unstyled && node.attrs.is_empty() {
             continue;
         }
         if node.name == "p" {
@@ -196,10 +250,6 @@ pub(super) fn prepare(
             || computed[i].text.white_space != WhiteSpace::Normal
         {
             return None;
-        }
-        if parent.display == Display::InlineFlex && single_column(parent) {
-            nested_column(doc, styles, computed, i, &mut result, &mut axes)?;
-            continue;
         }
         let items = element_children(node)?;
         let (axis, available) = match parent.display {

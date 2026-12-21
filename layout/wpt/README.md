@@ -885,8 +885,13 @@ refuse lost matches by name, and the ordinary replay names new matches.
   An inline flex column can contain a second flex column. Both use
   automatic sizes and a single flex line. Each inner item holds one
   ASCII letter or digit in regular 16 px serif. It cannot wrap, so its
-  advance can affect the width but the line height alone supplies its
-  block contribution. Check only border-box and client heights. With
+  line height alone supplies its block contribution. Whole columns can
+  wrap in the body. Require each row to fit using the widest item in
+  each column, all horizontal borders and 4 px per collapsed space.
+  In the pinned face a digit occupies 8 px and 16 px bounds each letter.
+  Use these bounds only to exclude wrapping. A single unstyled `br` may
+  end a row. A standalone break would add an unmeasured line box.
+  Check only border-box and client heights. With
   1 px borders, a 6 px basis limited by an 18 px line and a 27 px basis
   give the inner column a 49 px intrinsic minimum. A zero minimum lets
   the column shrink to its zero basis.
@@ -895,7 +900,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
   loops over literal strings. Each combination fills one template of
   locally declared `div` elements. A shallow clone copies the inline
   style and height expectations, leaving out text and descendants.
-  An append consumes the detached child. A loop can append a `br`
+  An append consumes the detached child. One loop can append a `br`
   after each group. Allow up to eight lists, 256 combinations and 16
   elements per template. The expanded tree may contain at most 1,280
   new elements, counting each break at its own loop depth. Require an

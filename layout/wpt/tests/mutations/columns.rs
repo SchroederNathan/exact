@@ -241,11 +241,13 @@ fn columns(source: &str) -> Option<(Html, Selectors)> {
     }
     let root = template(&mut input, &axes, &mut names)?;
     let mut elements = names.len() - axes.len();
+    let mut has_break = false;
     for axis in axes.iter_mut().rev() {
-        if input.eat("document.body.appendChild(document.createElement(") {
+        if !has_break && input.eat("document.body.appendChild(document.createElement(") {
             input.exact_literal("br")?;
             input.expect("));")?;
             axis.line_break = true;
+            has_break = true;
             elements += 1;
         }
         elements *= axis.values.len();
