@@ -1063,7 +1063,10 @@ impl<'a> Document<'a> {
             // An unused font sheet need not load its face. Only request
             // verification for visible text inside a flex container.
             let (hidden, flex, ahem) = node.parent.map_or((false, false, false), |p| scopes[p]);
-            let hidden = hidden || metadata(&node.name) || rule.get("display") == Some("none");
+            let hidden = hidden
+                || metadata(&node.name)
+                || crate::replaced::is_replaced_tag(&node.name)
+                || rule.get("display") == Some("none");
             let flex = flex || matches!(rule.get("display"), Some("flex" | "inline-flex"));
             let ahem = rule
                 .get("font-family")

@@ -655,8 +655,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   the check.
 
   Check the face at load for visible Ahem text in a flex container.
-  An empty flex box does not need to load the face. Require one call,
-  stable selectors and no existing harness log. Check in-flow flex
+  Empty boxes and fallback text inside replaced elements do not require
+  a face load. Require one call, stable selectors and no existing harness
+  log. Check in-flow flex
   containers and their items. In a vertical column, the first baselines
   of two horizontal items with 30 px and 20 px Ahem differ by 8 px.
   The pinned browser truncates the face size to hundredths of a pixel,

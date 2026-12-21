@@ -249,6 +249,10 @@ fn a_flex_box_without_visible_ahem_text_keeps_its_normal_font_policy() {
         "<div></div>",
         "<div style=\"display:none\">X</div>",
         "<div style=\"display:none\"><span>X</span></div>",
+        r#"<canvas width="20" height="20">Fallback</canvas>"#,
+        r#"<video style="width:20px;height:20px">Fallback</video>"#,
+        r#"<svg width="20" height="20">Fallback</svg>"#,
+        r#"<svg width="20" height="20"><desc>Fallback</desc></svg>"#,
     ] {
         let page = format!(
             r#"{AHEM}<body onload="checkLayout('#t')">
@@ -260,6 +264,11 @@ fn a_flex_box_without_visible_ahem_text_keeps_its_normal_font_policy() {
             "{content} produced {:?}",
             run.outcome
         );
+        let outside = page.replace(
+            r#"<div id="t" "#,
+            r#"<div id="t" style="height:20px" data-expected-height="20"></div><div "#,
+        );
+        admit(&outside, "");
     }
 }
 
