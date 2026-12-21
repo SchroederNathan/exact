@@ -81,7 +81,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
     }
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && calls;
-    let positions = FILTER && FRAMES && matches!(goal, Goal::Positions(_));
+    // Capturing a Boolean here keeps list operations linked in products without regions.
+    let positions = || FILTER && FRAMES && matches!(goal, Goal::Positions(_));
     let (expected, mounted) = match goal {
         Goal::Choice => (None, FILTER),
         Goal::Input(ty, mounted) => (Some(ty), FILTER && mounted),
@@ -100,7 +101,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             return Some(ty);
         }
         let index = id as usize + if slot { plan.derives.len() } else { 0 };
-        let list = positions && plan.type_(ty).kind == Kind::List;
+        let list = positions() && plan.type_(ty).kind == Kind::List;
         if !checked.seen.insert((index, depth, mounted, list)) {
             return Some(ty);
         }
@@ -177,7 +178,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             member =
                 row.kind == Kind::String && constraint.is_some_and(|to| enum_fits(plan, ty, to));
             match row.kind {
-                Kind::List | Kind::Record if positions => {}
+                Kind::List | Kind::Record if positions() => {}
                 Kind::List | Kind::Option
                     if FILTER && expected.is_some_and(|to| container_fits(plan, ty, to)) => {}
                 Kind::Record | Kind::List | Kind::Option if Some(ty) != expected => return None,
@@ -196,7 +197,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             Op::LoadSlot | Op::LoadDerive => {
                 operand_kind(checked_input(checked, arm, step.op, arg as u32)?)?
             }
-            Op::LoadResource if positions => operand_kind(plan.resources.get(arg as usize)?.ty)?,
+            Op::LoadResource if positions() => operand_kind(plan.resources.get(arg as usize)?.ty)?,
             Op::LoadResource if SELECT & super::VIEWPORT_GUARD != 0 && rotation => {
                 let resource = plan.resources.get(arg as usize)?;
                 let row = plan.type_(resource.ty);
@@ -225,21 +226,21 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 locals = locals.checked_sub(1)?;
                 continue;
             }
-            Op::Record if positions => {
+            Op::Record if positions() => {
                 let fields = plan.type_(TypesId(arg as u32)).fields;
                 stack.truncate(stack.len().checked_sub(fields.len as usize)?);
                 Kind::Record
             }
-            Op::List if positions => {
+            Op::List if positions() => {
                 stack.truncate(stack.len().checked_sub(arg as usize)?);
                 Kind::List
             }
-            Op::Map | Op::Filter if positions && stack.last()?.kind == Kind::List => {
+            Op::Map | Op::Filter if positions() && stack.last()?.kind == Kind::List => {
                 // The callback runs in a separate frame and cannot supply the outer result.
                 callback_end = arg as usize;
                 continue;
             }
-            Op::Call if positions => {
+            Op::Call if positions() => {
                 let call = Stdlib::from_wire(arg as u8)?;
                 let start = stack.len().checked_sub(call.arity())?;
                 let args = &stack[start..];
@@ -263,9 +264,9 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 stack.truncate(start);
                 output
             }
-            Op::Concat if positions && pair(&mut stack)? == Kind::String => Kind::String,
+            Op::Concat if positions() && pair(&mut stack)? == Kind::String => Kind::String,
             Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem
-                if positions && pair(&mut stack)? == Kind::Number =>
+                if positions() && pair(&mut stack)? == Kind::Number =>
             {
                 Kind::Number
             }
@@ -337,14 +338,14 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                         })?;
                     }
                 }
-                return (!positions || value.kind == Kind::List).then_some(value.kind);
+                return (!positions() || value.kind == Kind::List).then_some(value.kind);
             }
             _ => return None,
         };
         // A list producer can transform a list before supplying an index.
         match kind {
             Kind::Bool | Kind::Number | Kind::String => {}
-            Kind::List | Kind::Record if positions => {}
+            Kind::List | Kind::Record if positions() => {}
             Kind::Record if FILTER && stack.is_empty() && expected.is_some() => {}
             Kind::List | Kind::Option if stack.is_empty() && expected.is_some() => {}
             _ => return None,
