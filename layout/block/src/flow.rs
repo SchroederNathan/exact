@@ -547,6 +547,13 @@ impl Child {
             self.l + start
         }
     }
+    // Clearance starts a new margin group. Keep any extra distance the
+    // preceding margin already put between the content and the cleared edge.
+    fn separate_margin(&mut self, start: U) {
+        let advance = (sum(self.space.margin_strut) - start).max(Z);
+        self.space.margin_origin = self.space.margin_origin + advance;
+        self.space.margin_strut = margin(MarginStrut::default(), start);
+    }
     // A child's start margin can include descendants. Test it before
     // adding the child's end margin or the next sibling's start margin.
     fn resolve_clearance(
@@ -569,8 +576,7 @@ impl Child {
                 return None;
             }
             self.clearance = Some(edge - y);
-            self.space.margin_origin = y + self.base + (sum(self.strut) - start_margin).max(Z);
-            self.space.margin_strut = margin(MarginStrut::default(), start_margin);
+            self.separate_margin(start_margin);
             return (self.space.margin_strut != self.strut).then_some(Stage::Layout);
         }
         let start = f.space.margin_origin;
@@ -579,7 +585,9 @@ impl Child {
             let moving = f.extras().adjoining_floats & FLOAT_SIDES != 0;
             let anchored = moving && !f.margin_probe() && sum(f.leading) != Z;
             let fixed = f.space.adjoining_floats & CLEARED_START != 0;
-            let top = if empty || !self.space.leading_margin_only {
+            // During a leading-margin measurement the parent's own
+            // position is provisional. It cannot limit a descendant's top.
+            let top = if empty || f.margin_probe() || !self.space.leading_margin_only {
                 start + lead
             } else {
                 y.min(start + lead.max(sum(self.strut)))
@@ -715,6 +723,9 @@ impl Child {
                 self.space.leading_margin_only = y < at.y && self.margin_probes < f.rects().len();
                 self.previous_origin = Some(at.y);
                 self.margin_probes += 1;
+            }
+            if self_collapsing && self.clearance.is_some() && !self.space.leading_margin_only {
+                self.separate_margin(lm.block_start);
             }
             self.space.bfc_offset = Some(point(origin.x + self.x, y));
             self.stage = Stage::Layout;
@@ -863,14 +874,13 @@ impl Child {
                         }
                     }
                     if let Some(bottom) = bottom {
-                        // A float that moves with this edge needs the full
-                        // collapsed margin before it can constrain descendants.
-                        if !self.bfc && (!f.adjoins || ex.adjoining_floats & FLOAT_SIDES == 0) {
-                            self.space.clearance_floor =
-                                self.space.clearance_floor.max(Some(bottom));
-                        }
                         // Even a zero-height float moves with its adjoining margin.
                         self.separates = local || !self.bfc && !f.adjoins;
+                        // Defer the floor only while a float on the other
+                        // side can still move with the adjoining margins.
+                        if !self.bfc && (self.separates || ex.adjoining_floats & FLOAT_SIDES == 0) {
+                            self.space.clearance_floor = Some(bottom);
+                        }
                         // Once the parent's start clears its float, a child
                         // with a negative margin tests its own clearance.
                         let parent_fits = f
@@ -992,23 +1002,19 @@ impl Child {
                 self.offer_width(s, ctx.tree.style(ctx.node), width);
                 self.x = self.l + low;
                 if !self.bfc {
+                    self.space.margin_strut = self.strut;
                     if !f.rects().is_empty() && has_children(ctx, self.node) {
                         self.space.exclusions = f.exclusion_id(ctx);
                         self.space.leading_margin_only = true;
                         let sides = f.extras().adjoining_floats;
                         if !f.adjoins {
-                            let mut start = origin.y + self.base;
-                            if self.clearance.is_some() {
-                                start = start + (sum(self.strut) - lm.block_start).min(Z);
-                            }
-                            self.space.margin_origin = start;
+                            self.space.margin_origin = origin.y + self.base;
                         } else if self.clearance.is_none() {
                             self.space.margin_origin = f.space.margin_origin;
                             self.space.adjoining_floats = sides;
                         } else {
-                            // An inherited float keeps the earlier margin origin.
-                            // Clearing a moving float fixes the edge for the
-                            // whole adjoining chain, including empty descendants.
+                            // Clearing a moving float fixes the edge for
+                            // the whole chain, including empty descendants.
                             self.space.margin_origin = f.space.margin_origin.min(origin.y);
                             self.space.adjoining_floats = if sides & FLOAT_SIDES != 0 {
                                 CLEARED_START
@@ -1020,12 +1026,9 @@ impl Child {
                             self.space.bfc_offset =
                                 Some(point(origin.x + self.x, origin.y + self.y));
                         }
+                    } else if self.clearance.is_some() {
+                        self.space.margin_strut = margin(MarginStrut::default(), lm.block_start);
                     }
-                    self.space.margin_strut = if self.clearance.is_some() {
-                        margin(MarginStrut::default(), lm.block_start)
-                    } else {
-                        self.strut
-                    };
                 }
                 self.stage = Stage::Layout
             }

@@ -57,6 +57,39 @@ fn an_inline_margin_can_take_a_zero_width_box_past_an_overflowing_float() {
 }
 
 #[test]
+fn a_flow_root_must_fit_across_a_zero_height_float_edge() {
+    // The extra right floats share an edge and promote the exclusion index.
+    for count in [1, 16] {
+        for (height, width, y, x) in [(5., 70., -5, 0), (6., 40., -5, 30), (6., 41., 30, 0)] {
+            for budget in [1, u32::MAX] {
+                let mut tree = SimpleTree::default();
+                let root = tree.insert(None, block());
+                tree.insert(Some(root), float(30., 30., FloatSide::Left));
+                let mut prior = sized(100., 10.);
+                prior.margin[2] = LengthValue::Px(20.);
+                tree.insert(Some(root), prior);
+                let group = tree.insert(Some(root), block());
+                for _ in 0..count {
+                    tree.insert(Some(group), float(30., 0., FloatSide::Right));
+                }
+                let mut item = sized(width, height);
+                item.display = Display::FlowRoot;
+                item.margin[0] = LengthValue::Px(-35.);
+                tree.insert(Some(group), item);
+                let mut job = session(tree);
+                let id = run(&mut job, root, 100, budget).root;
+                let (offset, group) = child(&job, id, 2);
+                let item = group.children.get(count).unwrap();
+                assert_eq!(
+                    [offset.y, item.offset.x, item.offset.y],
+                    [px(y), px(x), px(0)]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn only_an_opposite_float_with_width_closes_an_inverted_band() {
     use Direction::{Ltr, Rtl};
     use FloatSide::{Left, Right};
@@ -343,6 +376,68 @@ fn a_negative_preceding_margin_moves_the_origin_of_nested_clearance() {
         assert_eq!(outer.size.height, px(10));
         assert_eq!(child(&job, root, 3).0.y, px(83));
         assert_eq!(job.arena().get(root).size.height, px(93));
+    }
+}
+
+#[test]
+fn successive_clearances_measure_both_margin_extremes_before_separating() {
+    for (before, [outer, middle, top], expected) in [
+        (0., [-20., 0., 34.], [60, 0, 100]),
+        (0., [-20., 0., 35.], [65, 0, 65]),
+        (-10., [0., -20., 34.], [60, 0, 100]),
+        (-10., [0., -20., 35.], [65, 0, 65]),
+        (0., [20., 0., 14.], [65, 21, 86]),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            tree.insert(Some(root), float(30., 60., FloatSide::Left));
+            let mut prior = sized(100., 45.);
+            prior.margin[2] = LengthValue::Px(before);
+            tree.insert(Some(root), prior);
+            let mut parent = root;
+            for (start, end) in [(outer, 0.), (middle, 40.), (top, -20.)] {
+                let mut empty = block();
+                empty.clear = ClearSide::Left;
+                empty.margin[0] = LengthValue::Px(start);
+                empty.margin[2] = LengthValue::Px(end);
+                parent = tree.insert(Some(parent), empty);
+            }
+            tree.insert(Some(root), sized(100., 10.));
+            let mut job = session(tree);
+            let id = run(&mut job, root, 100, budget).root;
+            let (offset, outer) = child(&job, id, 2);
+            let next = child(&job, id, 3).0.y;
+            assert_eq!([offset.y, outer.size.height, next], expected.map(px));
+        }
+    }
+}
+
+#[test]
+fn leading_content_can_take_a_cleared_parent_past_the_opposite_float() {
+    for (prior, top, y) in [(10., 34., 10), (10., 35., 45), (5., 40., 45)] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            tree.insert(Some(root), float(30., 10., FloatSide::Left));
+            tree.insert(Some(root), float(30., 45., FloatSide::Right));
+            tree.insert(Some(root), sized(100., prior));
+            let mut outer = block();
+            outer.clear = ClearSide::Left;
+            let outer = tree.insert(Some(root), outer);
+            let mut inner = block();
+            inner.clear = ClearSide::Right;
+            let inner = tree.insert(Some(outer), inner);
+            let mut leaf = sized(100., 10.);
+            leaf.margin[0] = LengthValue::Px(top);
+            tree.insert(Some(inner), leaf);
+            let mut job = session(tree);
+            let root = run(&mut job, root, 100, budget).root;
+            let (offset, outer) = child(&job, root, 3);
+            assert_eq!(offset.y, px(y));
+            assert_eq!(outer.children.get(0).unwrap().offset.y, px(45 - y));
+            assert_eq!(outer.size.height, px(55 - y));
+        }
     }
 }
 
