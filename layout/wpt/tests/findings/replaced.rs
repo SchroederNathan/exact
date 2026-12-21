@@ -206,6 +206,31 @@ fn a_negative_inline_start_can_keep_an_oversized_atomic_on_the_line() {
 }
 
 #[test]
+fn adjacent_inline_edges_can_cancel_after_the_word_fits() {
+    for (word, height) in [("X", 10), ("XX", 20)] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="width:40px;font:10px/1 Ahem"
+            data-expected-height="{height}">AA <span style="padding-right:30px">{word}</span><span
+            style="margin-left:-40px">Y</span></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn an_opening_edge_must_fit_before_the_atomic_it_contains() {
+    for (margin, height, left, top) in [(10, 10, 40, 2), (11, 20, 11, 12)] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;width:40px;font:10px/1 Ahem"
+            data-expected-height="{height}">AA <span style="margin-left:{margin}px"><canvas
+            style="width:50px;height:6px" data-offset-x="{left}" data-offset-y="{top}"></canvas></span><span
+            style="margin-left:-100px">X</span></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn a_negative_start_cannot_recover_an_earlier_overflowing_separator() {
     for (word, height, left, top) in [("XXX", 10, 40, 2), ("XXXX", 20, 0, 12)] {
         let page = format!(

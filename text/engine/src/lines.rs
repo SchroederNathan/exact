@@ -765,7 +765,7 @@ pub(super) enum CandidateAction {
 
 /// Single shared candidate-decision rule used by both `LineJob::candidate` and
 /// `PreparedCore`'s glyphless line walker (`P11`, `LLP 1186.004` D2).
-#[inline(always)]
+#[inline]
 pub(super) fn classify_candidate(
     p: PreparedRef<'_>,
     line: Range<usize>,
@@ -833,9 +833,11 @@ pub(super) fn classify_candidate(
                 p.flow.atomic(cut).map_or(0., |a| a.width.to_f64())
             };
             stop = !fits(used + advance, width);
-            // A separator trimmed at the earlier break now takes up space.
+            // Both the preceding separator and an enclosing inline's
+            // opening edge must fit before the atomic arrives.
             let before = used - (p.prefix[cut] - p.prefix[cut - 1]);
-            if !stop && has_any && fits(before, width) {
+            let open = p.edge_width_at(cut - 1).0;
+            if !stop && has_any && fits(before + open.max(0.), width) {
                 return CandidateAction::Skip;
             }
         }
@@ -1053,23 +1055,20 @@ impl Scan {
             if !self.measuring && !budget.charge(1) {
                 return Poll::Pending;
             }
-            let raw_b = p.breaks[self.next];
-            let Some(b) = p.line_break(raw_b, self.measure.start, self.width) else {
+            let i = self.next;
+            let Some(b) = p.line_break(p.breaks[i], self.measure.start, self.width) else {
                 self.next += 1;
                 continue;
             };
             let end = p.flow.index(b.byte());
-            let i = self.next;
+            let soft = matches!(b.kind, BreakKind::Soft | BreakKind::Emergency);
             if !self.measuring {
-                if (end <= self.leading && matches!(b.kind, BreakKind::Emergency | BreakKind::Soft))
-                    || !p.allowed_with(&b, p.settings.joining)
-                {
+                if end <= self.leading && soft || !p.allowed_with(&b, p.settings.joining) {
                     self.next += 1;
                     continue;
                 }
                 self.measuring = true;
             }
-            let soft = matches!(b.kind, BreakKind::Soft | BreakKind::Emergency);
             let Some(used) = self.measure.through(p, end, soft, Some(self.width), budget) else {
                 return Poll::Pending;
             };
@@ -1099,7 +1098,9 @@ impl Scan {
                     };
                     let cells = &p.flow.cells;
                     if i > m.settled && cells[i - 1].is_text() && cells[at - 1].is_text() {
-                        let before = pen(i) - p.edge_width_at(i - 1).1.min(0.);
+                        // A closing edge can cancel the next opening
+                        // edge at this boundary after the word fits.
+                        let before = pen(i) - p.edge_width_at(i - 1).1;
                         if !fits(before, self.width) {
                             return Poll::Ready(false);
                         }
