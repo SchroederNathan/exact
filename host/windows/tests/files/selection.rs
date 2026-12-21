@@ -48,6 +48,112 @@ fn key(app: &mut Display<DirectoryCalls>, name: &'static str, held: Held) {
 }
 
 #[test]
+fn seeded_return_to_the_same_photo_group_restores_pixels() {
+    let (root, mut app, _, wait) = listing(&["frame.png".into()]);
+    let red = sample_pixels(1, 1, &[255, 0, 0, 255]);
+    fs::write(root.path().join("frame.png"), red).unwrap();
+    press(&mut app, "photos");
+    settle(&mut app, &wait);
+    let middle = |app: &Display<DirectoryCalls>| {
+        let page = app.host.presented().unwrap();
+        let tile = app.host.find("tile-0").unwrap();
+        let rect = page.controls.iter().find(|c| c.node == tile).unwrap().rect;
+        page.frame
+            .pixel(rect.x + rect.w / 2, rect.y + rect.h / 2)
+            .unwrap()
+    };
+    let first = middle(&app);
+    assert_eq!(first, 0xffff0000);
+    press(&mut app, "preview");
+    settle(&mut app, &wait);
+    press(&mut app, "expand");
+    key(&mut app, "Escape", Held::default());
+    key(&mut app, "Escape", Held::default());
+    settle(&mut app, &wait);
+    assert_eq!(middle(&app), first);
+}
+
+#[test]
+fn seeded_large_local_photo_keeps_the_camera_orientation_and_the_embedded_limit() {
+    use image::{codecs::jpeg::JpegEncoder, ExtendedColorType, ImageEncoder};
+    let mut jpeg = Vec::new();
+    let mut encoder = JpegEncoder::new(&mut jpeg);
+    // Little-endian TIFF with a single 90° clockwise orientation.
+    encoder
+        .set_exif_metadata(vec![
+            73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+        ])
+        .unwrap();
+    let mut bands = vec![20; 4096 * 1025];
+    bands[4096 * 512..].fill(210);
+    encoder
+        .write_image(&bands, 4096, 1025, ExtendedColorType::L8)
+        .unwrap();
+    assert!(exact_linux_api::raster(&jpeg).is_err());
+    assert!(PicturePreview::default().publish(&jpeg).is_err());
+    #[cfg(feature = "embedded-pictures")]
+    {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let encoded = STANDARD.encode(&jpeg);
+        assert!(encoded.len() < 1 << 20);
+        assert!(PicturePreview::local_files().embedded(&encoded).is_err());
+    }
+    let reduced = |bytes: &[u8]| exact_linux_api::Raster::reduced_jpeg(bytes, 192);
+    assert!(reduced(&jpeg[..jpeg.len() - 2]).is_none());
+    let mut invalid = jpeg.clone();
+    let frame = invalid.windows(2).position(|p| p == [0xff, 0xc0]).unwrap();
+    invalid[frame + 1] = 0xc2;
+    assert!(reduced(&invalid).is_none(), "progressive frame");
+    invalid[frame + 1] = 0xc0;
+    invalid[frame + 5..frame + 7].copy_from_slice(&4097u16.to_be_bytes());
+    assert!(reduced(&invalid).is_none(), "more than 16 Mi-pixels");
+    let (root, mut app, _, wait) = listing(&["rotated.jpg".into()]);
+    let file = root.path().join("rotated.jpg");
+    fs::write(&file, &jpeg).unwrap();
+    press(&mut app, "photos");
+    settle(&mut app, &wait);
+    assert!(app.host.find("thumb-0").is_some());
+    press(&mut app, "tile-0");
+    press(&mut app, "preview");
+    settle(&mut app, &wait);
+    assert_eq!(app.host.text("dimensions").as_deref(), Some("1025 × 4096"));
+    key(
+        &mut app,
+        "Enter",
+        Held {
+            control: true,
+            ..Held::default()
+        },
+    );
+    let frame = &app.host.presented().unwrap().frame;
+    assert!(frame.pixel(300, 240).unwrap() & 255 > 190);
+    assert!(frame.pixel(340, 240).unwrap() & 255 < 40);
+}
+
+#[test]
+fn seeded_expanded_photo_blends_neighbouring_columns() {
+    let (root, mut app, _, wait) = listing(&["bands.png".into()]);
+    let png = sample_pixels(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]);
+    fs::write(root.path().join("bands.png"), png).unwrap();
+    key(&mut app, "Home", Held::default());
+    press(&mut app, "preview");
+    settle(&mut app, &wait);
+    key(
+        &mut app,
+        "Enter",
+        Held {
+            control: true,
+            ..Held::default()
+        },
+    );
+    let frame = &app.host.presented().unwrap().frame;
+    let middle = frame.pixel(320, 240).unwrap();
+    assert_eq!(middle & 0xff00_ff00, 0xff00_0000);
+    assert!((124..=131).contains(&(middle >> 16 & 255)), "{middle:x}");
+    assert!((124..=131).contains(&(middle & 255)), "{middle:x}");
+}
+
+#[test]
 fn seeded_expanded_photo_keeps_the_snapshot_and_returns_to_the_right_view() {
     let names = [
         "1.png", "2.png", "3.png", "4.png", "5.png", "5.txt", "6.png",

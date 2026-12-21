@@ -908,8 +908,8 @@
         "shrinks-to-outlet"
       ],
       "infrastructure": false,
-      "find": "    let whole = c.view.bounds\n    // The viewport pays only the platform's insets. An authored outlet may occupy\n",
-      "replace": "    let whole = c.view.bounds\n    if seeded(\"shrinks-to-outlet\") { return c.view.convert(content, to: self) }\n    // The viewport pays only the platform's insets. An authored outlet may occupy\n"
+      "find": "    let content = chromeRect(e)\n",
+      "replace": "    let content = chromeRect(e)\n    if seeded(\"shrinks-to-outlet\") { return c.view.convert(content, to: self) }\n"
     },
     {
       "file": "Chrome.swift",
@@ -2028,8 +2028,8 @@
         "repeats-cover-read"
       ],
       "infrastructure": false,
-      "find": "            let cover = readCover()\n          #else\n",
-      "replace": "            let cover = readCover()\n            if countCoverWork && seeded(\"repeats-cover-read\") { _ = readCover() }\n          #else\n"
+      "find": "          let cover = readCover()\n",
+      "replace": "          let cover = readCover()\n          #if DEVELOPMENT && OBSERVATION\n            if countCoverWork && seeded(\"repeats-cover-read\") { _ = readCover() }\n          #endif\n"
     },
     {
       "file": "Navigation.swift",
@@ -2480,8 +2480,8 @@
         "safe-area-zero"
       ],
       "infrastructure": false,
-      "find": "    let changed = size != viewport || font != self.font || insets != viewportInsets\n    let sample = ExactSafeAreaInsets(\n      top: Float(insets.top), right: Float(insets.right),\n      bottom: Float(insets.bottom), left: Float(insets.left))\n    func send() -> Int32? {\n",
-      "replace": "    let changed = size != viewport || font != self.font || insets != viewportInsets\n    var sent = seeded(\"safe-area-zero\") ? UIEdgeInsets.zero : insets\n    #if DEVELOPMENT\n      if seeded(\"safe-area-invalid\"), !publish { sent.top = -1 }\n      if seeded(\"safe-area-mixed-rotation\"), publish,\n        (size.width > size.height) != (viewport.width > viewport.height)\n      {\n        sent = viewportInsets\n      }\n    #endif\n    let sample = ExactSafeAreaInsets(\n      top: Float(sent.top), right: Float(sent.right),\n      bottom: Float(sent.bottom), left: Float(sent.left))\n    func send() -> Int32? {\n"
+      "find": "    let changed = size != viewport || font != self.font || insets != viewportInsets\n    let sample = ExactSafeAreaInsets(\n      top: Float(insets.top), right: Float(insets.right),\n      bottom: Float(insets.bottom), left: Float(insets.left))\n    #if DEVELOPMENT\n",
+      "replace": "    let changed = size != viewport || font != self.font || insets != viewportInsets\n    var sent = seeded(\"safe-area-zero\") ? UIEdgeInsets.zero : insets\n    #if DEVELOPMENT\n      if seeded(\"safe-area-invalid\"), !publish { sent.top = -1 }\n      if seeded(\"safe-area-mixed-rotation\"), publish,\n        (size.width > size.height) != (viewport.width > viewport.height)\n      {\n        sent = viewportInsets\n      }\n    #endif\n    let sample = ExactSafeAreaInsets(\n      top: Float(sent.top), right: Float(sent.right),\n      bottom: Float(sent.bottom), left: Float(sent.left))\n    #if DEVELOPMENT\n"
     },
     {
       "file": "Viewport.swift",
@@ -2489,8 +2489,8 @@
         "safe-area-duplicate"
       ],
       "infrastructure": false,
-      "find": "    guard let result = send() else { return nil }\n    guard result >= 0 else { return sessionError() }\n",
-      "replace": "    guard let result = send() else { return nil }\n    #if DEVELOPMENT\n      if seeded(\"safe-area-duplicate\") && result > 0 {\n        _ = send()\n      }\n    #endif\n    guard result >= 0 else { return sessionError() }\n"
+      "find": "    guard let result = response else { return nil }\n    guard result >= 0 else { return sessionError() }\n",
+      "replace": "    guard let result = response else { return nil }\n    #if DEVELOPMENT\n      if seeded(\"safe-area-duplicate\") && result > 0 {\n        if changed { operationWork[\"viewport-updates\", default: 0] += 1 }\n        _ = sendViewportSample(self, session, size, font, sample, changed)\n      }\n    #endif\n    guard result >= 0 else { return sessionError() }\n"
     },
     {
       "file": "Wake.swift",

@@ -111,7 +111,7 @@ component Files:
   derive hitCount = hits == 1 ? "1 hit" : `${hits} hits`
   derive start = max(0, photoPage - 1) * 4
   derive group = pictures.slice(start, start + 4)
-  resource tiles = thumbnails(group.map(item => item.id)) when showing && group.length > 0 as shape string[] else empty()
+  resource tiles = thumbnails(group.map(item => item.id)) when showing && !viewing && group.length > 0 as shape string[] else empty()
   resource content = fileText(reading) when reading != "" && !picture as shape string
   resource photo = filePicture(reading) when reading != "" && picture as shape Photo
   task returned when returning && !pending(listing) && !failed(listing) && !overview && revealKey != "" key=revision:
@@ -404,7 +404,7 @@ component Files:
           if pending(photo):
             text "Opening image…" color="#cedee6"
           elif failed(photo):
-            text "Cannot show this image. Choose a still PNG, JPEG or WebP up to 8 MiB and 4 megapixels." color="#ffb7a0" testId="preview-error"
+            text "Cannot show this image. Try a smaller still PNG, JPEG or WebP up to 8 MiB." color="#ffb7a0" testId="preview-error"
           else:
             image photo.source width="100%" flex=1 min-height=0 object-fit="contain" aria-label=selected.name testId="photo"
         row height=34 flex-shrink=0 gap=8 align-items="center":
@@ -491,7 +491,7 @@ component Files:
                   text "Opening image…" color="light-dark(#49616b, #adc7d3)"
                 else:
                   if failed(photo):
-                    text "Choose a still PNG, JPEG or WebP up to 8 MiB and 4 megapixels." color="light-dark(#88391c, #ffb7a0)" testId="preview-error"
+                    text "Try a smaller still PNG, JPEG or WebP up to 8 MiB." color="light-dark(#88391c, #ffb7a0)" testId="preview-error"
                   else:
                     image photo.source width="100%" flex=1 min-height=0 object-fit="contain" aria-label=selected.name testId="photo"
             if reading == selected.id && !picture:

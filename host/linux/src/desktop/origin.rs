@@ -364,6 +364,7 @@ impl Display {
         Surface {
             #[cfg(feature = "commands")]
             collection_modal: Some(self.modal_serial),
+            sampling: Default::default(),
             view: View {
                 snapshot: &self.scene,
                 companion: &self.companion,

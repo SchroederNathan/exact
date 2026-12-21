@@ -3507,6 +3507,7 @@
     {
       "name": "Shortcut",
       "rows": "shortcuts",
+      "standalone": "shortcuts",
       "feature": "native",
       "presented": true,
       "key": [
@@ -5653,6 +5654,7 @@
   },
   "audio_version_bit": 65536,
   "hatches_version_bit": 131072,
+  "shortcuts_version_bit": 262144,
   "native_version": 295,
   "admission_version": 296,
   "field_traits": {

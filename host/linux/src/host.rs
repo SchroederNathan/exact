@@ -285,6 +285,7 @@ pub struct Host<
     search: Search,
     /// The app's pictures, and the one it last gave for each image source.
     pictures: Option<Pictures>,
+    pub(crate) sampling: crate::frame::Sampling,
     given: HashMap<String, Picture>,
     /// The system's keyboard, where the system has one.
     keyboard: Option<Keyboard>,
@@ -1100,6 +1101,7 @@ where
     /// given for its source. An app that draws (a graph, a camera's frame) wakes the loop
     /// when it has a new picture, and the session asks for it as it settles.
     pub fn pictures_with(&mut self, pictures: Pictures) {
+        self.sampling = crate::frame::Sampling::Nearest;
         self.pictures = Some(pictures);
         self.refresh();
     }

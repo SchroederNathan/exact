@@ -48,11 +48,7 @@ macro_rules! bindings {
 pub(crate) use bindings;
 
 pub(crate) fn optional(enabled: bool, source: &str) -> &str {
-    if enabled {
-        source
-    } else {
-        ""
-    }
+    enabled.then_some(source).unwrap_or_default()
 }
 
 /// Emit `Links.h` and `Links.swift` matching `selected`'s exact single archive and ABI prefix.
@@ -106,16 +102,12 @@ func workerTextFrame(
     updates::emit(&mut swift, delivery, ibex, framed);
     crate::launch::emit(&selected.launch, &mut swift);
     let settings = selected.archive_plan.root_settings && !selected.origin;
-    if settings {
-        header.push_str("void exact_mac_prepare_probe_settings(void);\n");
-    }
+    swift_sources!(header; settings => ["void exact_mac_prepare_probe_settings(void);\n"]);
     swift_sources!(swift; settings => [include_str!("../swift/ProbeSettings.swift")]
         else "@inline(__always) func macProbeSettingsError(_ view: SessionView) -> String? { nil }\n");
     if selected.worlds {
         header.push_str("#include \"exact_world.h\"\n");
-        if selected.archive_plan.development {
-            header.push_str("#include \"exact_world_snapshot.h\"\n");
-        }
+        swift_sources!(header; selected.archive_plan.development => ["#include \"exact_world_snapshot.h\"\n"]);
         if let Some(captured) = selected.captured {
             captured.emit_worlds(&mut header, &mut swift);
         } else {
@@ -126,15 +118,10 @@ func workerTextFrame(
         }
     }
     if selected.archive_plan.tier2 {
-        header.push_str(if selected.worker_engine {
-            "const void *exact_worker_font_ref(void *, uint32_t, uint32_t);\n"
-        } else {
-            TIER2_TEXT_C_HEADER
-        });
+        swift_sources!(header; selected.worker_engine => ["const void *exact_worker_font_ref(void *, uint32_t, uint32_t);\n"]
+            else TIER2_TEXT_C_HEADER);
     }
-    if selected.transport {
-        header.push_str("#include \"Carrier.h\"\n");
-    }
+    swift_sources!(header; selected.transport => ["#include \"Carrier.h\"\n"]);
 
     crate::calls::emit(selected, &mut header, &mut swift);
     emit_session_and_input_links(selected, &mut header, &mut swift);
@@ -157,15 +144,13 @@ func workerTextFrame(
              @inline(__always) func macEditsMarkdown(_ editor: NSTextView?) -> Bool { false }\n",
         );
     }
-    if selected.field && selected.worker_engine {
-        header.push_str("bool exact_worker_field_settled(void *, uint32_t, uint32_t);\n");
-        swift.push_str(r#"@MainActor func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool {
+    if selected.field {
+        swift_sources!(header; selected.worker_engine => ["bool exact_worker_field_settled(void *, uint32_t, uint32_t);\n"]);
+        swift_sources!(swift; selected.worker_engine => [r#"@MainActor func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool {
   guard let session = host.session else { return false }
   return exact_worker_field_settled(session, node.node, node.generation)
 }
-"#);
-    } else if selected.field {
-        swift.push_str("@inline(__always) func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool { true }\n");
+"#] else "@inline(__always) func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool { true }\n");
     }
     crate::links_desktop::emit_selection(selected, &mut swift);
     swift_sources!(swift; selected.growing_textarea => [include_str!("../swift/GrowingEditor.swift")]);
@@ -255,7 +240,7 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
                     "void *, uint64_t, uint32_t, ExactNavigationClearance *" => "let exact_session_navigation_clearance";
             }
         } else {
-            let suffix = if commands { "_dialogs" } else { "" };
+            let suffix = optional(commands, "_dialogs");
             let entry = format!("{prefix}{create}{suffix}");
             header.push_str(&format!(
                 "void *{entry}(const uint8_t *, size_t, uint64_t, float, float, float, {measure}, void *);\n"

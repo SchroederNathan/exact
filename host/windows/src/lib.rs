@@ -974,7 +974,7 @@ impl<C: Sources> Display<C> {
             )?;
             #[cfg(feature = "picture-preview")]
             if let Some(preview) = pictures {
-                host.pictures_with(Box::new(move |key| preview.take(key)));
+                host.smooth_pictures_with(Box::new(move |key| preview.take(key)));
             }
             #[cfg(feature = "loopback")]
             if !program.app.plan().fetches.is_empty() {

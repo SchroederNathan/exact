@@ -339,12 +339,7 @@ pub(crate) fn run_on_by<G: Game>(
     offscreen: &mut dyn FnMut([u32; 2]) -> Result<Box<dyn Display>, String>,
 ) -> Result<(World, Drawn), String> {
     let (display, events) = window.unzip();
-    let lines = command
-        .input
-        .as_deref()
-        .map(read_script)
-        .transpose()?
-        .unwrap_or_default();
+    let lines = command.input.as_deref().map_or(Ok(vec![]), read_script)?;
     #[cfg(debug_assertions)]
     if !command.capture_at.is_empty() && options.start.keeps_saves() {
         return Err("a persistent game can start each shot from a different save; fix: omit --grouped or use an inspect example without a store".into());
@@ -510,8 +505,9 @@ pub(crate) fn run_on_by<G: Game>(
         }
         // An earlier shot leaves the remaining events for the shots after it.
         if let Some((at, _)) = lines.next_if(|_| stop == end) {
+            let ticks = lines.next_back().map_or(at, |(last, _)| last) - start;
             return Err(format!(
-                "script tick {at} is past the run's end at {end}; fix: raise --ticks"
+                "script tick {at} is past the run's end at {end}; fix: raise --ticks to {ticks}"
             ));
         }
         let (picture, render_workload) = draw(&mut world, 1.0, true, frames)?;

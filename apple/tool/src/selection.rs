@@ -403,6 +403,10 @@ pub fn native_hints(plan: &Plan) -> bool {
     shared_native_hints(plan) || exact_core_link::plan_paints_accent(plan)
 }
 
+pub(crate) fn shortcuts(plan: &Plan) -> bool {
+    native_property(plan, &[PropId::AccessibilityKeyShortcuts])
+}
+
 pub fn shared_native_hints(plan: &Plan) -> bool {
     let mut tabs = plan.routes.iter().filter(|route| route.tab);
     tabs.nth(1).is_some()
@@ -753,16 +757,18 @@ pub fn status_role(plan: &Plan) -> bool {
     property_values(plan, PropId::AccessibilityRole).any(|code| names_role(plan, code, &["status"]))
 }
 
+fn appearance_none(plan: &Plan, node: &NodesRow) -> bool {
+    node_styles(plan, node)
+        .any(|b| b.is_style(StyleId::Appearance) && literal_string(plan, b.expr) == Some("none"))
+}
+
 pub(crate) fn radio_segments(plan: &Plan) -> bool {
     use exact_scene::Role;
     let has = |role: Role| {
         plan.nodes.iter().any(|node| {
             crate::admit::last_prop(plan, &node, PropId::AccessibilityRole)
                 .is_some_and(|b| names_role(plan, b.expr, &[role.name()]))
-                && !node_styles(plan, &node).any(|b| {
-                    b.id == StyleId::Appearance as u16
-                        && literal_string(plan, b.expr) == Some("none")
-                })
+                && !appearance_none(plan, &node)
                 && (role == Role::Radiogroup
                     || native_kind(plan, &node) == Some(exact_scene_images::Kind::Button))
         })
@@ -947,15 +953,6 @@ pub fn pinned_headers(plan: &Plan) -> bool {
     })
 }
 
-fn in_header(mounts: &Mounts, node: &NodesRow) -> bool {
-    let plan = mounts.plan();
-    mounts.ancestors(node).into_iter().any(|parent| {
-        node_props(plan, &plan.node(parent)).any(|b| {
-            b.is_prop(PropId::SemanticTag) && literal_string(plan, b.expr) == Some("header")
-        })
-    })
-}
-
 pub(crate) fn may_return_word(plan: &Plan, binding: &exact_plan::BindingsRow, word: &str) -> bool {
     use exact_apple_stamp::popovers::all_closed_words;
     use exact_plan::{Opcode::*, StrId};
@@ -983,25 +980,48 @@ pub(crate) fn may_return_word(plan: &Plan, binding: &exact_plan::BindingsRow, wo
 pub(crate) fn prominent_header_button(plan: &Plan) -> bool {
     use exact_apple_stamp::popovers::last_prop;
 
+    let styled = plan.nodes.iter().filter(|node| {
+        last_prop(plan, node, PropId::ButtonStyle)
+            .is_some_and(|style| may_return_word(plan, &style, "bordered-prominent"))
+    });
+    in_header(plan, styled, false)
+}
+
+fn projects_bar(plan: &Plan, header: &NodesRow) -> bool {
+    !appearance_none(plan, header)
+        && !header.parent.is_some_and(|route| {
+            node_props(plan, &plan.node(route)).any(|b| {
+                b.is_prop(PropId::NavigationBar) && literal_string(plan, b.expr) == Some("none")
+            })
+        })
+}
+
+fn in_header(plan: &Plan, mut nodes: impl Iterator<Item = NodesRow>, bar: bool) -> bool {
     let mut cache = ComponentCache::default();
     let mounts = Mounts::new(plan, &mut cache);
-    plan.nodes.iter().any(|node| {
-        last_prop(plan, &node, PropId::ButtonStyle).is_some_and(|style| {
-            in_header(&mounts, &node) && may_return_word(plan, &style, "bordered-prominent")
+    nodes.any(|node| {
+        mounts.ancestors(&node).into_iter().any(|parent| {
+            let header = plan.node(parent);
+            node_props(plan, &header).any(|b| {
+                b.is_prop(PropId::SemanticTag) && literal_string(plan, b.expr) == Some("header")
+            }) && (!bar || projects_bar(plan, &header))
         })
     })
 }
 
 pub fn header_search(plan: &Plan) -> bool {
-    let mut cache = ComponentCache::default();
-    let mounts = Mounts::new(plan, &mut cache);
-    plan.router.is_some()
-        && fields::inputs(plan).any(|node| {
-            node_props(plan, &node).any(|b| {
-                b.id == PropId::Type as u16
-                    && literal_string(plan, b.expr).is_none_or(|value| value == "search")
-            }) && in_header(&mounts, &node)
+    let search = fields::inputs(plan).filter(|node| {
+        node_props(plan, node).any(|b| {
+            b.id == PropId::Type as u16
+                && literal_string(plan, b.expr).is_none_or(|value| value == "search")
         })
+    });
+    plan.router.is_some() && in_header(plan, search, false)
+}
+
+pub fn header_shortcuts(plan: &Plan) -> bool {
+    let bound = |node: &NodesRow| has_prop(plan, node, PropId::AccessibilityKeyShortcuts);
+    plan.router.is_some() && in_header(plan, plan.nodes.iter().filter(bound), true)
 }
 
 pub fn navigation_chrome(plan: &Plan) -> bool {

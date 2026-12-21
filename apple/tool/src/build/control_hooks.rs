@@ -78,17 +78,13 @@ impl SwiftHooks {
     control.setTitleTextAttributes([.foregroundColor: ink], for: .selected)
   "#;
             }
-            out.when(
-                self.scroll_touch,
-                "extension RadioSegments: SceneTapTarget {}\n",
-            );
-        } else {
-            out.push_str(
-                r#"struct RadioGroups {
+        }
+        swift_sources! { out;
+            self.radio_segments && self.scroll_touch => ["extension RadioSegments: SceneTapTarget {}\n"];
+            !self.radio_segments => [r#"struct RadioGroups {
   @inline(__always) func dispose() {}
 }
-"#,
-            );
+"#];
         }
         if self.select_control {
             let deliver = if self.captured_shown || self.canvas_field_events {
@@ -178,15 +174,13 @@ impl SwiftHooks {
                 );
             }
             out.push_str("}\n");
-            if self.search_field {
-                types.when(self.alerts, "    if view.adoptedPromptFields.contains(node.node), let prompt = view.views[node.node] { return type(of: prompt) }\n");
-                out.when(
-                    !self.padded_fields,
-                    "extension SessionView { typealias PlatformSearchField = UISearchTextField }\n",
-                );
-                types.push_str("    return singleLineFieldType(view, node)\n");
-            } else {
-                types.push_str("    return (view.views[node.node] as? UITextField).map { Swift.type(of: $0) } ?? SessionView.PlatformTextField.self\n");
+            swift_sources! { out;
+                self.search_field && !self.padded_fields => ["extension SessionView { typealias PlatformSearchField = UISearchTextField }\n"];
+            }
+            swift_sources! { types;
+                self.search_field && self.alerts => ["    if view.adoptedPromptFields.contains(node.node), let prompt = view.views[node.node] { return type(of: prompt) }\n"];
+                self.search_field => ["    return singleLineFieldType(view, node)\n"]
+                    else "    return (view.views[node.node] as? UITextField).map { Swift.type(of: $0) } ?? SessionView.PlatformTextField.self\n";
             }
         }
         if !types.is_empty() {

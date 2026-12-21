@@ -37,6 +37,7 @@ struct MacKeyChord: Hashable {
   var belongsToEditor: Bool {
     modifiers.intersection([.command, .control]).isEmpty
       || (modifiers == [.command, .option] && key == "V")
+      || macEditorArrow(self)
       || (modifiers == .command
         && (key == "a" || key == "c" || key == "v" || key == "x" || key == "z" || key == "Z"))
   }
@@ -544,7 +545,7 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
       return false
     }
     for id in nodes {
-      guard let node = snapshot.node(id), !snapshot.inert(id),
+      guard let node = snapshot.node(id), !snapshot.inert(id) || macBarShortcut(snapshot, node),
         (node.flags & SceneFlag.disabled) == 0
       else { continue }
       if host.performAccessiblePress(id, shortcut: host.isWindowKey) { return true }
@@ -650,6 +651,7 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
       guard let main = NSApp.mainMenu, item.menu?.supermenu === main,
         host.hasCommandLayout(node, in: snapshot)
       else { return false }
+      if macBarShortcut(snapshot, node) { return true }
     }
     return (node.flags & SceneFlag.disabled) == 0 && !snapshot.inert(id)
   }

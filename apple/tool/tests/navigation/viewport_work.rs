@@ -697,6 +697,12 @@ fn check_guide(index: usize, scroll: &super::Value, guide: &super::Value) {
     );
 }
 
+fn presenter_text(depth: usize, edges: [f64; 4]) -> String {
+    let [top, right, bottom, left] = edges.map(f64::round);
+    let owner = if depth == 1 { "Outer" } else { "Inner" };
+    format!("{owner} presenter {top} {right} {bottom} {left}")
+}
+
 #[test]
 #[ignore = "compare each Duo Lab sheet to its UIKit presenter and layout guide"]
 fn duo_nested_sheets_follow_the_immediate_presenter() -> Result<()> {
@@ -710,12 +716,19 @@ fn duo_nested_sheets_follow_the_immediate_presenter() -> Result<()> {
     let outer = "sheet-nested-outer-scroll";
     let inner = "sheet-nested-inner-scroll";
     let press = |index: usize, id: &str| json!({"press": taps[index], "check-safe-frame": id});
+    let adjust = |value: &str| {
+        json!({
+            "outer-insets": value,
+            "check-safe-frame": inner,
+            "check-presenter": "sheet-nested-inner-presenter",
+        })
+    };
     let steps = [
         press(0, outer),
         press(1, inner),
-        json!({"outer-insets": "17", "check-safe-frame":inner}),
-        json!({"outer-insets": "0", "check-safe-frame":inner}),
-        json!({"outer-insets":"17", "check-safe-frame":inner}),
+        adjust("17"),
+        adjust("0"),
+        adjust("17"),
         press(2, outer),
         json!({"outer-insets":"0", "check-safe-frame":outer}),
         press(3, "sheet-nested-scroll"),
@@ -754,14 +767,7 @@ fn duo_nested_sheets_follow_the_immediate_presenter() -> Result<()> {
             &state["sheetContentFrame"],
         );
         let edges: [f64; 4] = serde_json::from_value(state["presenterInsets"].clone()).unwrap();
-        let expected = format!(
-            "{} presenter {} {} {} {}",
-            if depth == 1 { "Outer" } else { "Inner" },
-            edges[0].round(),
-            edges[1].round(),
-            edges[2].round(),
-            edges[3].round()
-        );
+        let expected = presenter_text(depth, edges);
         assert!(
             labels.iter().any(|l| l["shown"] == true
                 && l["text"]
@@ -772,6 +778,31 @@ fn duo_nested_sheets_follow_the_immediate_presenter() -> Result<()> {
         assert!(!labels
             .iter()
             .any(|l| l["text"] == "differs" || l["text"] == "Waiting for measurements"));
+    }
+    for index in 2..=4 {
+        let samples = states[index]["presenterFrames"]
+            .as_array()
+            .expect("missing presenter frames");
+        assert!(
+            !samples.is_empty(),
+            "step {index} never sampled the presenter"
+        );
+        for sample in samples {
+            let edges: [f64; 4] = serde_json::from_value(sample["insets"].clone()).unwrap();
+            let expected = presenter_text(2, edges);
+            assert!(
+                sample["text"]
+                    .as_str()
+                    .unwrap()
+                    .split_whitespace()
+                    .eq(expected.split_whitespace()),
+                "step {index} expected {expected} after commit, observed {sample}"
+            );
+        }
+        assert_eq!(
+            samples.last().unwrap()["insets"],
+            states[index + 1]["presenterInsets"]
+        );
     }
     for (edge, growth) in [(0, 17.), (2, 34.)] {
         let inset = |step: usize| states[step]["presenterInsets"][edge].as_f64().unwrap();

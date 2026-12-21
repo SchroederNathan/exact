@@ -86,7 +86,7 @@ struct MacScrollGeometry {
     if let Some(prefix) = list_placement_prefix(selected) {
         let worker = selected.worker_engine;
         let result = if worker { "bool" } else { "void" };
-        let discard = if worker { "_ = " } else { "" };
+        let discard = optional(worker, "_ = ");
         header.push_str(&format!(
             "size_t {prefix}list_rows(void *, uint32_t, double *);\n\
              bool {prefix}placed(void *, uint64_t, uint32_t, const ExactSceneTarget *, uint32_t, uint32_t, uint32_t, double, double, bool);\n\
@@ -341,15 +341,11 @@ fn emit_host_init_and_window_links(selected: &SelectedPlan, swift: &mut String) 
         let mask = exact_scene::state::SELECTED | exact_scene::state::PRESSED;
         writeln!(swift, "let macTableSelectionMask: UInt32 = {mask}").unwrap();
     }
-    let key_view = if selected.field {
-        "(host.views[id] as? SceneTextAreaScroll)?.textArea"
-    } else {
-        "nil"
-    };
+    let editor = "(host.views[id] as? SceneTextAreaScroll)?.textArea";
+    let key_view = if selected.field { editor } else { "nil" };
     swift_sources!(swift; selected.workspace => [r#"@MainActor func workspaceKeyView(_ host: SessionView, _ id: UInt32) -> NSView? {
-  (host.workspaceStorage as? MacWorkspace)?.keyView(id) ?? (host.views[id] as? SceneTextAreaScroll)?.textArea
-}
-"#] else &format!("@inline(__always) func workspaceKeyView(_ host: SessionView, _ id: UInt32) -> NSView? {{ {key_view} }}\n"));
+  (host.workspaceStorage as? MacWorkspace)?.keyView(id) ?? "#, editor, "\n}\n"]
+        else &format!("@inline(__always) func workspaceKeyView(_ host: SessionView, _ id: UInt32) -> NSView? {{ {key_view} }}\n"));
     swift_sources!(swift; !selected.field => [r#"@inline(__always) func addMacPlainPaste(to menu: NSMenu) {}
 @inline(__always) func macWorkspaceComposing(_ host: SessionView) -> Bool { false }
 @inline(__always) func finishAppFieldComposition(_ host: SessionView) -> Bool { false }
@@ -694,18 +690,17 @@ func followAppHref(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> B
 }
 
 fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
-    swift_sources!(swift; selected.status_items => [
-        include_str!("../swift/StatusItems.swift"),
-        if selected.archive_plan.images {
-            include_str!("../swift/StatusImages.swift")
-        } else {
-            "@inline(__always) func macStatusImage(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> NSImage? { nil }\n"
-        }
-    ] else r#"@inline(__always) func hasMacStatusItems(_ host: SessionView) -> Bool { false }
+    swift_sources!(swift; selected.menu_shortcuts => [include_str!("../swift/MenuShortcuts.swift")]);
+    swift_sources!(swift; selected.status_items => [include_str!("../swift/StatusItems.swift")] else r#"@inline(__always) func hasMacStatusItems(_ host: SessionView) -> Bool { false }
 @inline(__always) func macStatusButton(_ host: SessionView, _ id: UInt32) -> NSStatusBarButton? { nil }
 @inline(__always) func retireMacStatusItems(_ host: SessionView) {}
 "#);
-    swift_sources!(swift; selected.native_hints && (selected.has_menu_host() || selected.nav_chrome) => [r#"private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
+    if selected.status_items {
+        swift_sources!(swift; selected.archive_plan.images => [include_str!("../swift/StatusImages.swift")]
+            else "@inline(__always) func macStatusImage(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> NSImage? { nil }\n");
+    }
+    let menus = selected.native_hints && selected.has_menu_host();
+    swift_sources!(swift; menus || (selected.native_hints && selected.nav_chrome) => [r#"private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
   var bytes = ArraySlice(raw.utf8)
   func nextPart() -> String {
     guard let colon = bytes.firstIndex(of: 58),
@@ -720,14 +715,11 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
   return (nextPart(), nextPart(), nextPart())
 }
 "#]);
-    swift_sources!(swift; selected.native_hints && selected.has_menu_host() => [
-        if selected.dock {
-            include_str!("../swift/Dock.swift")
-        } else {
-            r#"@inline(__always) func activateMacDock(_ controller: MacMainMenuController, _ owner: MacMenuHost) {}
-"#
-        },
-        r#"@MainActor func activateAppWindowMenus(_ host: SessionView) {
+    if menus {
+        swift_sources!(swift; selected.dock => [include_str!("../swift/Dock.swift")]
+            else "@inline(__always) func activateMacDock(_ controller: MacMainMenuController, _ owner: MacMenuHost) {}\n");
+    }
+    swift_sources!(swift; menus => [r#"@MainActor func activateAppWindowMenus(_ host: SessionView) {
   guard let menuHost = host.menuHostStorage as? MacMenuHost,
     let delegate = NSApp?.delegate as? ExactMacAppDelegate
   else { return }
@@ -763,7 +755,9 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
     let menu: ExactSceneMenuCommand? = snapshot.row(id, .menucommand)
     let shortcut: ExactSceneShortcut? = snapshot.row(id, .shortcut)
     guard menu != nil || shortcut != nil, let node = snapshot.node(id) else { return nil }
-    let enabled = (node.flags & SceneFlag.disabled) == 0 && !snapshot.inert(id)
+    let enabled = (node.flags & SceneFlag.disabled) == 0 && "#,
+        if selected.menu_shortcuts { "(!snapshot.inert(id) || macBarShortcut(snapshot, node))" } else { "!snapshot.inert(id)" },
+        r#"
       && ((menu?.flags ?? 0) & 1) == 0 && host.hasCommandLayout(node, in: snapshot)
     let spec = menu.map { _ in decodeLenPrefixed3(snapshot.sideText(id, .menucommand)) }
     let keys = shortcut.map { _ in snapshot.sideText(id, .shortcut) } ?? spec?.1 ?? ""
@@ -1063,17 +1057,11 @@ func isAppToolbarChromeNode(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   @inline(__always) func remove(_ id: UInt32) {}
 }
 "#);
-    if selected.button_face && selected.native_hints {
-        swift.push_str(
-            "func macButtonFaceSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacButtonFaceSpec? {\n\
-             guard let row: ExactSceneButtonFace = snapshot.row(id, .buttonface) else { return nil }\n\
-             return MacButtonFaceSpec(style: row.style, controlSize: row.control_size, imagePlacement: row.image_placement, textAlign: row.text_align, lineBreak: row.line_break)\n\
-             }\n",
-        );
-    } else {
-        swift.push_str(
-            "@inline(__always) func macButtonFaceSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacButtonFaceSpec? { nil }\n",
-        );
+    hooks! { swift, selected.button_face && selected.native_hints;
+        "macButtonFaceSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacButtonFaceSpec?" => [r#"{
+guard let row: ExactSceneButtonFace = snapshot.row(id, .buttonface) else { return nil }
+return MacButtonFaceSpec(style: row.style, controlSize: row.control_size, imagePlacement: row.image_placement, textAlign: row.text_align, lineBreak: row.line_break)
+}"#], "nil";
     }
     if selected.material && selected.native_hints {
         emit_materials(swift);

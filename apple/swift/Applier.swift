@@ -358,6 +358,8 @@ final class SessionView: UIView {
     @inline(__always) func keepsDepartingAttachment(_ layer: CALayer) -> Bool { false }
   #endif
   #if VIEWPORT
+    var acknowledgeViewport: SceneAckHandler?
+    var resizingWindow = false
     var rotatingFrom: CGSize?
     var viewportInsets = UIEdgeInsets.zero, viewportUpdatePending = false
 
@@ -579,9 +581,7 @@ final class SessionView: UIView {
       #endif
       if snapshot?.header.revision != 0 { presentDocumentTitle() }
       #if NAVIGATION
-        var responder: UIResponder? = next
-        while responder != nil && !(responder is UIViewController) { responder = responder?.next }
-        if let owner = responder as? UIViewController {
+        if let owner = hostViewController() {
           for nav in navigation.values where nav.parent == nil {
             owner.addChild(nav)
             nav.didMove(toParent: owner)
@@ -812,6 +812,7 @@ final class SessionView: UIView {
     radioGroups.dispose()
     acknowledgement.map(CFRunLoopObserverInvalidate)
     (acknowledgement, snapshot) = (nil, nil)
+    setViewportAck(self, nil)
     settleBarSelection(self, false)
     fieldCompletionAcknowledged(false)
     #if DIALOG_COMMANDS
@@ -911,9 +912,7 @@ final class SessionView: UIView {
       windowHost = nil
       navigation.values.forEach {
         $0.delegate = nil
-        $0.willMove(toParent: nil)
-        $0.view.removeFromSuperview()
-        $0.removeFromParent()
+        detachStack($0)
       }
       (navigation, controllers, pendingPops, pendingModalPops) = ([:], [:], [:], [])
       (pendingBarHidden, pendingModalBarHidden) = ([:], [:])
@@ -1056,6 +1055,8 @@ private func closeWorkerHost(_: some UIView) {}
 private func closeHapticCommands(_: some UIView) {}
 private func updateHapticWindow(_: some UIView) {}
 private func closeFoldHost(_: some UIView) {}
+typealias SceneAckHandler = (CFRunLoopObserver?, CFRunLoopActivity) -> Void
+func setViewportAck(_: some UIView, _: SceneAckHandler?) {}
 private func disposeAccess(_: some UIView) {}
 private func disposeVideoViews(_: some UIView) {}
 private func beginHatchDispose(_: some UIView) -> Bool { true }

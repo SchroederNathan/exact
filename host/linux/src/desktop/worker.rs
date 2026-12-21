@@ -700,13 +700,10 @@ fn project<const MOTION: bool>(
     let batch = !rows.is_empty() && rows.len() <= MAX_MOVING && ground.is_none();
     let mut staged = paint::paint_with::<true>(
         &host.view,
+        host.sampling,
         host.nav,
         palette,
-        Some(ground.unwrap_or_else(|| crate::Frame {
-            width: host.view.size.0,
-            height: host.view.size.1,
-            pixels: vec![crate::frame::opaque(palette.canvas())],
-        })),
+        Some(ground.unwrap_or_else(|| host.ground(palette))),
         Vec::new(),
         &mut paint::Scoped(|id, kind, rect, palette| {
             positions.is_none() && native(id, kind, rect, palette)

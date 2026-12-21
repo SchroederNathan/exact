@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn only_shortcuts_and_reloadable_windows_link_key_commands() {
+    let app = |attr| {
+        contract::compile(&format!(
+            "component App:\n  state count = 0\n  action share:\n    count = count + 1\n  view:\n    button \"Share\" {attr} press=share\n"
+        )).unwrap()
+    };
+    let plain = app("");
+    let keys = app(r#"aria-keyshortcuts="Meta+Shift+S""#);
+    let links = |plan: &exact_plan::Plan, navigation, reloadable| {
+        let mut hooks = super::super::SwiftHooks::default();
+        hooks.configure_window_hosts(plan, navigation, false, false, false, reloadable);
+        let mut source = String::new();
+        hooks.emit(&mut source);
+        source.contains("override var keyCommands")
+    };
+    assert!(!crate::selection::native_hints(&keys));
+    assert!(!crate::selection::window_keys(&keys));
+    for navigation in [false, true] {
+        assert!(!links(&plain, navigation, false));
+        assert!(links(&keys, navigation, false));
+        assert!(links(&plain, navigation, true));
+    }
+}
+
+#[test]
 fn select_chrome_extras_links_readouts_only_for_status_or_reloadable_chrome_plans() {
     use super::super::SwiftHooks;
 

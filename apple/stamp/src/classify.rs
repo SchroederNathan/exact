@@ -509,6 +509,10 @@ fn classify_native_key(
     let (kind, detail) = match key {
         "rust" if manifest.rust_mode("ios", true).ok() == Some("off") => return,
         "worlds" if value.as_object().is_some_and(|m| m.is_empty()) => return,
+        "worlds" if value.is_object() => (
+            "world_unlinked",
+            "build a standalone app on macOS to link the Rust game crates in `worlds`".into(),
+        ),
         "link" | "modules" | "launch" | "widgets" | "live_activities" | "shortcuts"
         | "file_handlers" | "protocol_handlers" | "data" | "background_tasks"
             if list.is_some_and(Vec::is_empty) =>

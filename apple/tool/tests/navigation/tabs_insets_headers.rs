@@ -182,6 +182,8 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
         r.join("apple/swift/Chrome.swift"),
         r.join("apple/swift/ModalPresent.swift"),
         r.join("apple/tool/tests/navigation/PrePushAndInsetProbe.swift"),
+        r.join("apple/tool/tests/navigation/BackTransition.swift"),
+        r.join("apple/swift/SplitHost.swift"),
         animation,
     ];
     let defines = ["NAV_CHROME", "BACK_GUARDS", "NATIVE_HINTS", "VIEWPORT"];
@@ -190,6 +192,24 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
     compile_sim_swift(&sdk, &refs, &defines, &bin)?;
 
     let seeds = [
+        (
+            "fixed-split-bar",
+            "resizingColumns(view),",
+            "true,",
+            "fixed split push changed detail placement",
+        ),
+        (
+            "resized-split-bar",
+            "resizingColumns(view),",
+            "false,",
+            "resized detail kept the empty stack's bar",
+        ),
+        (
+            "clipped-detail",
+            "whole.intersection(window.union(content))",
+            "whole.union(window.intersection(content))",
+            "detail clipping reduced the window width",
+        ),
         (
             "drop-pre-push-items",
             "applyChromeBarItems(destination, routeNode: entry.node, chrome: row, in: snapshot)",
@@ -425,10 +445,13 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "containersOnly layout must skip non-container outlet relayout",
         ),
     ];
+    let split_src = fs::read_to_string(&files[5]).map_err(|e| e.to_string())?;
     let mut mutants = Vec::new();
     for (name, old, new, failure) in seeds {
         let (index, source) = if chrome_src.contains(old) {
             (1, &chrome_src)
+        } else if split_src.contains(old) {
+            (5, &split_src)
         } else {
             (0, &nav_src)
         };

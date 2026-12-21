@@ -151,7 +151,7 @@ extension FoldHostProbeMain {
     page.setNeedsLayout()
     page.layoutIfNeeded()
     check(probe_owner_calls() == settled, "unchanged sheet layout reentered the session")
-    host.acknowledgement = 1
+    host.acknowledgement = pendingObserver()
     page.bounds.size.width -= 10
     page.setNeedsLayout()
     page.layoutIfNeeded()
@@ -210,6 +210,32 @@ extension FoldHostProbeMain {
     page.setNeedsLayout()
     page.layoutIfNeeded()
     check(probe_owner_calls() == beforeLayout + 1, "viewport swallowed the next sheet layout")
+
+    // The presenter can change while the child and window stay still.
+    host.modals.boundsUpdatePending = false
+    parent.frame.size.width = 220
+    let prior = probe_owner_calls()
+    let takes = host.takes
+    parent.overrideSafeAreaInsets.bottom = 68
+    host.nextTake = {
+      check(probe_owner_calls() == prior + 1, "presenter published before its child")
+      check(
+        probe_band(2).relation == 1 && probe_band(2).insets.bottom == 68,
+        "sheet kept its previous presenter inset")
+    }
+    host.reportContentOwner(
+      parent, rect: parent.bounds, node: 8, generation: 2,
+      session: host.session!)
+    check(host.takes == takes + 1, "nested sheet repeated the presenter publication")
+
+    let other = UIViewController()
+    let sibling = UIView(frame: parent.bounds)
+    other.view = sibling
+    host.addSubview(sibling)
+    host.reportContentOwner(
+      sibling, rect: sibling.bounds, node: 8, generation: 2, session: host.session!)
+    check(host.takes == takes + 2, "missing unrelated owner update")
+    check(probe_owner_calls() == prior + 1, "unrelated owner resampled the sheet")
     host.modals.navigation.removeAll()
     page.host = nil
   }

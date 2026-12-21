@@ -1346,6 +1346,7 @@ fn build_window_fixture(
         (selected.scroll, "ScrollReports"),
         (selected.scroll, "RowRecycle"),
         (menus, "Menus"),
+        (menus && !selected.menu_shortcuts, "NoMenuShortcuts"),
         (selected.field, "DragDrop"),
         (selected.field, "Field"),
         (selected.recipient_fields, "Recipients"),

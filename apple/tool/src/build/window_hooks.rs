@@ -582,9 +582,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         policy.view_margins || reloaded_margins => [include_str!("../../../swift/ViewMargins.swift")];
         policy.view_geometry && !hooks.canvas => [include_str!("../../../swift/ViewGeometry.swift")];
         policy.keyboard_tracking => [include_str!("../../../swift/KeyboardEdges.swift")];
-    }
-    if policy.keyboard_guide {
-        out.push_str(
+        policy.keyboard_guide => [
             r#"@MainActor func followsKeyboardGuide(_ screen: ScreenController) -> Bool { true }
 @MainActor func readKeyboardGuide(_ view: UIView, _ band: inout ExactNativeBand) {
   guard let (kind, frame) = KeyboardHost.keyboardGuide(in: view) else { return }
@@ -594,20 +592,15 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     x: Float(frame.minX), y: Float(frame.minY),
     width: Float(frame.width), height: Float(frame.height))
 "#,
-        );
-        out.when(
-            policy.keyboard_tracking,
-            "  KeyboardEdges.read(view, into: &band)\n",
-        );
-        out.push_str(
+            super::swift(policy.keyboard_tracking, "  KeyboardEdges.read(view, into: &band)\n", ""),
             r#"}
 @MainActor func keyboardGuideMoved(_ screen: ScreenController) {
   for view in screen.sessions {
     view.scheduleViewportUpdate()
 "#,
-        );
-        out.when(hooks.window_host, "    refreshMountedOwners(view)\n");
-        out.push_str("  }\n}\n");
+            super::swift(hooks.window_host, "    refreshMountedOwners(view)\n", ""),
+            "  }\n}\n"
+        ];
     }
     if policy.samples_bands() {
         if policy.reloadable {
@@ -679,18 +672,9 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 "#);
     }
     let mounted = hooks.window_host || hooks.alerts;
-    let flag = |out: &mut String, selected, name: &str| {
-        if selected {
-            writeln!(
-                out,
-                "@MainActor func {name}(_ view: SessionView) -> Bool {{ true }}"
-            )
-            .unwrap();
-        }
-    };
-    if hooks.live_routes() {
-        out.push_str(
-            r#"@MainActor func usesLoadedOwners(_ view: SessionView, routed: Bool = false) -> Bool {
+    let live = hooks.live_routes();
+    swift_sources! { out;
+        live => [r#"@MainActor func usesLoadedOwners(_ view: SessionView, routed: Bool = false) -> Bool {
   if readsNativeHierarchy(view, routed: routed) { return true }
   guard let routes = loadedRoutes(view) else { return false }
   return !routes.fitted.isEmpty || (routes.insets.controller && (!routed || routes.insets.routed))
@@ -698,32 +682,18 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 @MainActor func usesOwnerRegions(_ view: SessionView) -> Bool {
   loadedRoutes(view)?.insets.regions == true
 }
-"#,
-        );
-        out.push_str("@MainActor func usesOwnerViewport(_ view: SessionView) -> Bool { usesLoadedOwners(view, routed: true) }\n");
-    } else {
-        flag(
-            out,
-            owner && hooks.window_host && policy.routed,
-            "usesOwnerViewport",
-        );
-    }
-    flag(
-        out,
-        hooks.fold_env && policy.document_regions,
-        "usesDocumentRegions",
-    );
-    if !hooks.live_routes() {
-        flag(out, policy.regions && mounted, "usesOwnerRegions");
-    }
-    if owner && hooks.window_host {
-        out.push_str("@MainActor func refreshMountedOwners(_ view: SessionView) {\n");
-        out.when(
-            live_only,
-            "  guard usesLoadedOwners(view) else { return }\n",
-        );
-        out.when(arranged, "  reportArrangedOwners(view)\n");
-        out.push_str(
+@MainActor func usesOwnerViewport(_ view: SessionView) -> Bool { usesLoadedOwners(view, routed: true) }
+"#];
+        !live && owner && hooks.window_host && policy.routed =>
+            ["@MainActor func usesOwnerViewport(_ view: SessionView) -> Bool { true }\n"];
+        hooks.fold_env && policy.document_regions =>
+            ["@MainActor func usesDocumentRegions(_ view: SessionView) -> Bool { true }\n"];
+        !live && policy.regions && mounted =>
+            ["@MainActor func usesOwnerRegions(_ view: SessionView) -> Bool { true }\n"];
+        owner && hooks.window_host => [
+            "@MainActor func refreshMountedOwners(_ view: SessionView) {\n",
+            super::swift(live_only, "  guard usesLoadedOwners(view) else { return }\n", ""),
+            super::swift(arranged, "  reportArrangedOwners(view)\n", ""),
             r#"  reportSearchOwners(view)
   for controller in view.controllers.values {
     if let content = controller.viewIfLoaded as? SceneContent, content.window != nil {
@@ -731,63 +701,47 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     }
   }
 }
-"#,
-        );
-    }
-    flag(out, policy.owner_keyboard && mounted, "usesOwnerKeyboard");
-    if policy.owner_keyboard && hooks.window_host {
-        out.push_str(
-            r#"@MainActor func refreshOwnerKeyboards(_ view: SessionView) {
+"#
+        ];
+        policy.owner_keyboard && mounted =>
+            ["@MainActor func usesOwnerKeyboard(_ view: SessionView) -> Bool { true }\n"];
+        policy.owner_keyboard && hooks.window_host => [r#"@MainActor func refreshOwnerKeyboards(_ view: SessionView) {
   refreshMountedOwners(view)
 }
-"#,
-        );
+"#];
+        policy.keep_height => ["@MainActor func keepsViewportHeight(_ view: SessionView) -> Bool { true }\n"];
+        hooks.snap => [include_str!("../../../swift/SnapAreas.swift")];
     }
-    flag(out, policy.keep_height, "keepsViewportHeight");
-    out.when(hooks.snap, include_str!("../../../swift/SnapAreas.swift"));
-    let needs_credit = hooks.live_routes()
+    let needs_credit = live
         || (hooks.gestures && policy.reorder_credit)
         || ((hooks.snap || hooks.field) && policy.scroll_credit)
         || (policy.element_scroll && (policy.inset_padding || policy.scroll_credit));
-    if needs_credit && hooks.scroll && hooks.viewport {
-        out.push_str(
-            r#"struct ReorderClearance: Equatable { let edges: UIEdgeInsets }
+    let viewport = hooks.scroll && hooks.viewport;
+    let credit = needs_credit && viewport;
+    let reader =
+        hooks.gestures || policy.element_scroll || hooks.snap || (hooks.field && hooks.scroll);
+    swift_sources! { out;
+        credit => [r#"struct ReorderClearance: Equatable { let edges: UIEdgeInsets }
 @MainActor func reorderCredit(_ view: SessionView, _ id: UInt32) -> UIEdgeInsets {
   view.scrollInsets.applied[id]?.reorder.edges ?? .zero
 }
-"#,
-        );
-    } else {
-        swift_sources! { out;
-            hooks.scroll && hooks.viewport => ["struct ReorderClearance: Equatable { @inline(__always) init(edges: UIEdgeInsets) {} }\n"];
-            hooks.gestures || policy.element_scroll || hooks.snap || (hooks.field && hooks.scroll) => ["@inline(__always) func reorderCredit(_ view: SessionView, _ id: UInt32) -> UIEdgeInsets { .zero }\n"];
-        }
+"#];
+        !credit && viewport => ["struct ReorderClearance: Equatable { @inline(__always) init(edges: UIEdgeInsets) {} }\n"];
+        !credit && reader => ["@inline(__always) func reorderCredit(_ view: SessionView, _ id: UInt32) -> UIEdgeInsets { .zero }\n"];
     }
-    if (policy.inset_padding || hooks.live_routes()) && hooks.scroll && hooks.viewport {
-        for (selected, name) in [
-            (!owner, "refreshScrollTerms"),
-            (
-                policy.dynamic_inset_padding && !hooks.live_routes(),
-                "refreshUnpublishedPadding",
-            ),
-        ] {
-            if selected {
-                writeln!(out, "@MainActor func {name}(_ view: SessionView) {{\n  view.applyScrollInsets(cover: view.viewportCover, barChanges: [])\n}}").unwrap();
-            }
-        }
-        if hooks.live_routes() {
-            out.push_str(
-                r#"@MainActor func usesScrollPadding(_ view: SessionView) -> Bool {
+    if (policy.inset_padding || live) && viewport {
+        let apply = "(_ view: SessionView) {\n  view.applyScrollInsets(cover: view.viewportCover, barChanges: [])\n}\n";
+        swift_sources! { out;
+            !owner => ["@MainActor func refreshScrollTerms", apply];
+            policy.dynamic_inset_padding && !live => ["@MainActor func refreshUnpublishedPadding", apply];
+            live => [r#"@MainActor func usesScrollPadding(_ view: SessionView) -> Bool {
   loadedRoutes(view)?.insets.padding == true
 }
 @MainActor func refreshUnpublishedPadding(_ view: SessionView) {
   guard loadedRoutes(view)?.insets.dynamic_padding == true else { return }
   view.applyScrollInsets(cover: view.viewportCover, barChanges: [])
 }
-"#,
-            );
-        } else {
-            flag(out, true, "usesScrollPadding");
+"#] else "@MainActor func usesScrollPadding(_ view: SessionView) -> Bool { true }\n";
         }
         out.push_str(r#"@MainActor func stripBacking(_ view: UIView, _ frame: CGRect) -> CGRect {
   (view as? ViewportScroll)?.stripFrame(frame) ?? frame
@@ -803,24 +757,18 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 }
 "#);
     }
-    if hooks.scroll
-        && hooks.viewport
-        && (policy.scroll_policy || hooks.resident || hooks.development)
-        && !hooks.canvas
-    {
-        out.push_str(include_str!("../../../swift/ScrollPolicy.swift"));
-        if policy.scroll_content_inset || hooks.resident || hooks.development {
-            out.push_str(
-                r#"@MainActor func appliedScrollMarginWidth(_ view: SessionView, _ id: UInt32) -> CGFloat {
+    let universal = hooks.resident || hooks.development;
+    let scroll_policy = viewport && !hooks.canvas && (policy.scroll_policy || universal);
+    swift_sources! { out;
+        scroll_policy => [include_str!("../../../swift/ScrollPolicy.swift")];
+        scroll_policy && (policy.scroll_content_inset || universal) => [r#"@MainActor func appliedScrollMarginWidth(_ view: SessionView, _ id: UInt32) -> CGFloat {
   guard let margin = view.scrollInsets.applied[id]?.policy?.content else { return 0 }
   return margin.left + margin.right
 }
-"#,
-            );
-        }
+"#];
     }
     if owner && hooks.scroll {
-        let active = if live_only && hooks.live_routes() {
+        let active = if live_only && live {
             "usesLoadedOwners(view)"
         } else if live_only {
             "readsNativeHierarchy(view)"

@@ -3847,6 +3847,7 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [27, "Opt local file previews and thumbnail groups into reduced JPEG decoding while keeping the ordinary limit on embedded pictures (LLP 1197 D1)."],
   [5, "Give Player a window-local seed to shuffle the complete selection in Contract (LLP 1197 D1)."],
   [9, "Share the app colour preference, title bar and native field colours across Windows hosts (LLP 1197 D5)."],
   [36, "Return an explicit choice from a packaged picker after its window closes successfully (LLP 1197 D1)."],
@@ -3953,6 +3954,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [102, "Filter scaled stills inside the shared picture clip for Files and Chat without allocating another raster (LLP 1231 D9, LLP 1197 D1)."],
   [82, "Move a focused row one position in the shared display after checking the presented handle, list and adjacent gap (LLP 1197 D1, LLP 1215.004 D4)."],
   [28, "Check the grid cursor, shortcuts and pending requests between paired Windows movements in the shared display (LLP 1197 D1)."],
   [16, "Hold the reading line through measurement and correct a keyed scroll once on the shared display (LLP 1197 D1)."],
@@ -4217,6 +4219,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [49, "Reduce large local sequential JPEGs at decode time and keep the original orientation and dimensions (LLP 1197 D1)."],
   [44, "Check one HTTPS origin for Linux account packages and select the shared transport (LLP 1231.000 D24)."],
   [60, "Bind a checked module to the Linux account package (LLP 1231.000 D25)."],
   [56, "Bind device collections to verified application bytecode and a matching presenter (LLP 1231.000 D25)."],

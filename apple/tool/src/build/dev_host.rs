@@ -5,11 +5,40 @@ use exact_apple_stamp::{
     SdkTarget,
 };
 
-fn detect_sdk_metadata(simulator: bool) -> Result<SdkMetadata> {
+fn linked_minimum(build: &str) -> Result<String> {
+    let mut versions = build.lines().filter_map(|line| {
+        let (field, value) = line.trim().split_once(char::is_whitespace)?;
+        (field == "minos").then(|| value.trim())
+    });
+    let version = versions
+        .next()
+        .ok_or("missing host LC_BUILD_VERSION minos")?;
+    reject_if!(versions.next().is_some() => "ambiguous host LC_BUILD_VERSION minos");
+    exact_apple_stamp::plist::validate_apple_version("minos", version)
+        .map_err(|err| err.to_string())?;
+    Ok(version.to_owned())
+}
+
+#[test]
+fn host_floor_comes_from_minos_not_the_sdk() {
+    for version in ["16.0", "17.0", "18.2.1"] {
+        let build = format!("  cmd LC_BUILD_VERSION\n    minos {version}\n      sdk 27.3");
+        assert_eq!(linked_minimum(&build).unwrap(), version);
+    }
+    for invalid in ["sdk 27.3", "minos unknown", "minos 16.0\nminos 17.0"] {
+        assert!(linked_minimum(invalid).is_err());
+    }
+}
+
+fn detect_sdk_metadata(simulator: bool, executable: &Path) -> Result<SdkMetadata> {
     let (_, platform_name, _) = catalogue::names(simulator);
     let query = |flag: &str| run("xcrun", &strings(&["--sdk", platform_name, flag]));
     let platform_version = query("--show-sdk-version")?;
     let build = query("--show-sdk-build-version")?;
+    let load_commands = run(
+        "xcrun",
+        &strings(&["vtool", "-show-build", &executable.to_string_lossy()]),
+    )?;
     let xcode_out = run("xcodebuild", &strings(&["-version"]))?;
     let mut xcode = "1600".to_string();
     let mut xcode_build = "16A242d".to_string();
@@ -34,7 +63,7 @@ fn detect_sdk_metadata(simulator: bool) -> Result<SdkMetadata> {
         build,
         platform_name: platform_name.into(),
         platform_version,
-        minimum_os_version: "16.0".into(),
+        minimum_os_version: linked_minimum(&load_commands)?,
         xcode,
         xcode_build,
     })
@@ -90,7 +119,8 @@ fn emit_pack(
             ],
         )?;
     }
-    let exec_bytes = fs::read(bundle_dst.join(&host.executable_name)).map_err(|e| e.to_string())?;
+    let executable = bundle_dst.join(&host.executable_name);
+    let exec_bytes = fs::read(&executable).map_err(|e| e.to_string())?;
     host.host_bytes = exec_bytes.len() as u64;
     host.executable_sha256 = sha256_hex(&exec_bytes);
     let link_map = fs::read(link_map).map_err(|e| e.to_string())?;
@@ -100,7 +130,7 @@ fn emit_pack(
     host.ledger_path = Some(ledger_rel);
     host.symbols_id = Some(format!("exact-symbols-{}-{commit}.tar.zst", host.id));
     manifest.commit = commit;
-    manifest.sdk = detect_sdk_metadata(simulator)?;
+    manifest.sdk = detect_sdk_metadata(simulator, &executable)?;
     module_pack::pack(out, &manifest, simulator)?;
     let manifest_path = out.join(HOST_MANIFEST_REL_PATH);
     write_pretty(&manifest_path, &manifest)?;

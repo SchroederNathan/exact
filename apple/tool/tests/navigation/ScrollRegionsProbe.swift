@@ -1,6 +1,8 @@
 import Foundation
 import UIKit
 
+typealias SceneAckHandler = (CFRunLoopObserver?, CFRunLoopActivity) -> Void
+
 enum SceneTable: UInt32 { case scrollextent = 9 }
 struct ExactSafeAreaInsets {
   var top: Float = 0, right: Float = 0, bottom: Float = 0, left: Float = 0
@@ -125,9 +127,11 @@ final class SessionView: UIView {
   var scrollInsets = ViewportScrollInsets()
   var viewport = CGSize.zero
   var rotatingFrom: CGSize?
-  var acknowledgement: UInt64?
+  var acknowledgement: CFRunLoopObserver?
+  var acknowledgeViewport: SceneAckHandler?
   var font: Float = 16
   var viewportInsets = UIEdgeInsets.zero
+  var resizingWindow = false
   var viewportUpdatePending = false
   let applyingFieldRevision = false
   var contentRect: CGRect { bounds }
