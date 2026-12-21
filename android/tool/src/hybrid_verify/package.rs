@@ -1,53 +1,42 @@
 use super::*;
 use crate::activity::{manifest_link, write_manifest};
 use crate::build::{align, development_key, io, sign_aligned};
+use crate::sdk::tool_path;
 use exact_core_plan::presentation::literals::text_interface;
 use exact_plan::Plan;
 
 #[cfg(windows)]
 pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
-    package_hybrid_to(stage, app, &stage.join("signed.apk"), None, None)
+    package_hybrid_to(Some(stage), app, &stage.join("signed.apk"), None, None)
 }
 
-/// Relink only when the caller provides fresh assets and the matching Contract plan.
-#[cfg(windows)]
+/// Without a pack, build the host for the checked static plan from this checkout.
 pub fn package_hybrid_to(
-    stage: &Path,
+    stage: Option<&Path>,
     app: &Path,
     output: &Path,
     plan: Option<&Plan>,
     assets: Option<&Path>,
 ) -> Result<HybridSizes> {
-    let sdk = Sdk::for_verification(None)?;
-    package(&sdk, stage, app, output, plan, assets)
-}
-
-fn package(
-    sdk: &Sdk,
-    stage: &Path,
-    app: &Path,
-    output: &Path,
-    plan: Option<&Plan>,
-    assets: Option<&Path>,
-) -> Result<HybridSizes> {
-    let scratch = io(
-        tempfile::tempdir_in(output.parent().ok_or("Missing APK output directory")?),
-        "create APK staging directory",
-    )?;
-    let dir = scratch.path();
+    let (ref sdk, _) = crate::hybrid_sdk(stage.is_none())?;
+    let parent = output.parent().ok_or("Missing APK output directory")?;
+    let scratch = io(tempfile::tempdir_in(parent), "create APK staging directory")?;
+    let dir = &tool_path(scratch.path())?;
     if assets.is_some() {
-        let plan = plan.ok_or("Missing Android plan")?;
-        link(sdk, stage, app, dir, plan)?;
+        check_resource_plan(stage, plan.ok_or("Missing Android plan")?)?;
+        link(sdk, app, dir)?;
     } else {
+        let pack = stage.ok_or("Missing Android stage")?;
         io(
-            fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk")),
+            fs::copy(pack.join("unsigned.apk"), dir.join("unsigned.apk")),
             "copy linked resources",
         )?;
     }
-    assemble(sdk, stage, dir, assets)?;
+    let from_host_jars = assemble(sdk, stage, dir, assets, plan)?;
     let key = dir.join("development.p12");
     development_key(sdk, &key, "365")?;
     let opts = HybridVerifyOptions {
+        from_host_jars,
         apk: sign_aligned(sdk, dir, &key)?,
         app_dir: Some(app.into()),
         unstripped_android: Some(dir.join("host.so")),
@@ -58,10 +47,32 @@ fn package(
     Ok(sizes)
 }
 
-fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Result<()> {
-    io(stage_payload(stage, dir), "stage hybrid APK inputs")?;
+/// Return whether D8 compiled the payload so verification can check unshrunk classes.
+fn assemble(
+    sdk: &Sdk,
+    stage: Option<&Path>,
+    dir: &Path,
+    assets: Option<&Path>,
+    plan: Option<&Plan>,
+) -> Result<bool> {
+    let payload = dir.join("payload");
+    io(fs::create_dir(&payload), "stage hybrid APK inputs")?;
+    let jars = prepare_host(sdk, stage, dir, assets, plan)?;
+    let from_host_jars = jars.is_some();
+    if let Some(jars) = jars {
+        run(
+            sdk.dex(dir, HYBRID_MIN_SDK, "payload").args(jars),
+            "compile Android host DEX",
+        )?;
+    } else {
+        let pack = stage.ok_or("Missing Android DEX stage")?;
+        io(copy_dex(&pack.join("dex"), &payload), "stage Android DEX")?;
+    }
     // aapt -u keeps extra entries and can skip replacements based on timestamps.
+    #[cfg(windows)]
     let aapt = || sdk.command(&sdk.zip);
+    #[cfg(unix)]
+    let aapt = || sdk.command(&sdk.aapt2.with_file_name("aapt"));
     let entries = run(
         aapt().current_dir(dir).args(["list", "unsigned.apk"]),
         "inspect linked resources",
@@ -73,7 +84,7 @@ fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Resul
             ));
         }
     }
-    let library = dir.join("payload").join(HYBRID_LIB);
+    let library = payload.join(HYBRID_LIB);
     crate::build::strip_library(sdk, &dir.join("host.so"), &library)?;
     // Windows AAPT2 -A writes backslashes in nested asset names. Package mode uses slashes.
     run(
@@ -83,21 +94,148 @@ fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Resul
             // Staging already filtered the assets. AAPT defaults also drop _* and CVS directories.
             .args(["--ignore-assets", "!.git"])
             .args(["-F", "unsigned.apk", "payload"])
-            .args(assets),
+            .args(assets.map(tool_path).transpose()?),
         "store DEX and libraries",
     )?;
     check_hybrid_entries(&dir.join("unsigned.apk"))?;
-    align(sdk, dir)
+    align(sdk, dir)?;
+    Ok(from_host_jars)
 }
 
-fn stage_payload(stage: &Path, dir: &Path) -> std::io::Result<()> {
+/// The native library and the DEX inputs must come from the same host.
+fn prepare_host(
+    sdk: &Sdk,
+    stage: Option<&Path>,
+    dir: &Path,
+    assets: Option<&Path>,
+    plan: Option<&Plan>,
+) -> Result<Option<[PathBuf; 2]>> {
+    use crate::windows_host::{compile_rust, KOTLIN};
+    use crate::{host_code, kotlin_lib, HostCode, HOST_JARS, STAGED_HOST};
+    let (src, lib, images) = if let Some(pack) = stage {
+        io(
+            fs::copy(pack.join(STAGED_HOST), dir.join("host.so")),
+            "stage Android library",
+        )?;
+        let absolute = || tool_path(&io(std::path::absolute(pack), "resolve Android host pack")?);
+        match host_code(pack)? {
+            HostCode::Dex => return Ok(None),
+            HostCode::Jars => {
+                let pack = absolute()?;
+                return Ok(Some(HOST_JARS.map(|name| pack.join(name))));
+            }
+            HostCode::Kotlin(lib) => (absolute()?.join("kotlin"), lib, false),
+        }
+    } else {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let src = tool_path(&root.join(KOTLIN))?;
+        let lib = kotlin_lib(&src)?;
+        let images = exact_core_link::plan_uses_images(plan.ok_or("Missing Android plan")?);
+        let input = assets
+            .ok_or("Missing Android assets")?
+            .join("assets/app.plan");
+        compile_rust(&root, sdk, dir, &input, images)?;
+        (src, lib, images)
+    };
+    compile_kotlin(sdk, &src, dir, &tool_path(&lib)?, images).map(Some)
+}
+
+fn kotlin_sources(src: &Path, images: bool) -> Result<Vec<PathBuf>> {
+    let mut sources = Vec::new();
+    let stub = src.join("Tier2HostStub.kt").is_file();
+    for entry in io(fs::read_dir(src), "list Kotlin sources")? {
+        let file = io(entry, "read Kotlin source")?.path();
+        if file.extension().is_some_and(|ext| ext == "kt")
+            && !(stub && file.ends_with("Tier2Shaper.kt"))
+            && file.is_file()
+        {
+            sources.push(file);
+        }
+    }
+    if images {
+        sources.retain(|p| !p.ends_with("ExactSymbolStub.kt") && !p.ends_with("ImageStoreStub.kt"));
+        sources.push(src.join("symbols/ExactSymbolRenderer.kt"));
+        for name in ["AppFiles.kt", "ImageDiskCache.kt", "ImageStore.kt"] {
+            sources.push(src.join("images").join(name));
+        }
+        let hybrid = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hybrid");
+        sources.push(tool_path(&hybrid.join("compile/ImageResultsStub.kt"))?);
+    }
+    sources.sort();
+    Ok(sources)
+}
+
+fn compile_kotlin(
+    sdk: &Sdk,
+    src: &Path,
+    dir: &Path,
+    lib: &Path,
+    images: bool,
+) -> Result<[PathBuf; 2]> {
+    let sources = kotlin_sources(src, images)?;
+    let runtime = lib.join("kotlin-stdlib.jar");
+    let cp = std::env::join_paths([&sdk.jar, &runtime]).map_err(|e| e.to_string())?;
+    let compiler = std::env::join_paths([lib.join("*")]).map_err(|e| e.to_string())?;
+    let jdk = |tool| {
+        sdk.javac
+            .with_file_name(format!("{tool}{}", std::env::consts::EXE_SUFFIX))
+    };
+    run(
+        sdk.command(&jdk("java"))
+            .current_dir(dir)
+            .arg("-cp")
+            .arg(compiler)
+            .args([
+                "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+                "-jvm-target",
+                "17",
+                "-no-stdlib",
+                "-no-reflect",
+                "-classpath",
+            ])
+            .arg(cp)
+            .args(["-d", "classes"])
+            .args(sources),
+        "compile Android host Kotlin",
+    )?;
+    let classes = dir.join("classes/exact/android");
+    for name in compile_only_classes(src) {
+        let file = classes.join(format!("{name}.class"));
+        if io(file.try_exists(), "check Kotlin stub")? {
+            io(fs::remove_file(file), "remove Kotlin stub")?;
+        }
+    }
+    run(
+        sdk.command(&jdk("jar")).current_dir(dir).args([
+            "cf",
+            "app-classes.jar",
+            "-C",
+            "classes",
+            ".",
+        ]),
+        "archive Android host classes",
+    )?;
+    Ok(["app-classes.jar".into(), runtime])
+}
+
+fn compile_only_classes(src: &Path) -> impl Iterator<Item = &'static str> {
+    let placement = src.join("PlacementStub.kt").is_file();
+    let commands =
+        src.join("FieldCommandsStub.kt").is_file() && src.join("ListRevealsStub.kt").is_file();
+    "ImageEventsStubKt images/ImageResultsStubKt SettingsStubKt ScrollSnapStubKt
+        orientation/ScreenActivityStubKt power/WakeActivityStubKt OpenUrlStubKt ExactGradientsStubKt
+        ExactPickerHostStubKt FieldCommandsStubKt SceneOverflowStubKt ListRevealsStubKt PlacementStubKt
+        ExactLocalCallsStubKt ExactWallClockStubKt ExactPageStubKt ExactNativeViewHostStubKt GrowingFieldStubKt"
+        .split_whitespace()
+        .chain(placement.then_some("PlacementStub"))
+        .chain(placement.then_some("PlacementNative"))
+        .chain(commands.then_some("SceneCommandsKt"))
+}
+
+fn copy_dex(source: &Path, payload: &Path) -> std::io::Result<()> {
     use std::io::Error;
-    let payload = dir.join("payload");
-    fs::create_dir(&payload)?;
-    fs::copy(stage.join(crate::STAGED_HOST), dir.join("host.so"))?;
     let mut dex = Vec::new();
-    let source = stage.join("dex");
-    for file in fs::read_dir(&source)? {
+    for file in fs::read_dir(source)? {
         let name = file?.file_name();
         if let Some(name) = name.to_str().filter(|n| n.ends_with(".dex")) {
             let index =
@@ -112,8 +250,7 @@ fn stage_payload(stage: &Path, dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn link(sdk: &Sdk, stage: &Path, app: &Path, dir: &Path, plan: &Plan) -> Result<()> {
-    check_resource_plan(stage, plan)?;
+fn link(sdk: &Sdk, app: &Path, dir: &Path) -> Result<()> {
     let opts = HybridVerifyOptions {
         app_dir: Some(app.into()),
         ..Default::default()
@@ -131,11 +268,12 @@ fn link(sdk: &Sdk, stage: &Path, app: &Path, dir: &Path, plan: &Plan) -> Result<
     run(&mut manifest_link(sdk, dir), "link Android resources").map(drop)
 }
 
-pub fn check_resource_plan(stage: &Path, plan: &Plan) -> Result<()> {
-    let bytes = io(
-        fs::read(stage.join("unsigned.apk")),
-        "read Android host pack",
-    )?;
+pub fn check_resource_plan(stage: Option<&Path>, plan: &Plan) -> Result<()> {
+    let Some(stage) = stage else {
+        return crate::windows_host::check_source_plan(plan);
+    };
+    let archive = stage.join("unsigned.apk");
+    let bytes = io(fs::read(archive), "read Android host pack")?;
     check_plan(&bytes, plan)
 }
 

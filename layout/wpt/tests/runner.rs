@@ -69,6 +69,7 @@ pub fn evaluate_scripted(
     let mut dirty = false;
     let mut changed_field = None;
     let mut removed: &[usize] = &[];
+    let mut temporary = None;
     let mut total = Reading {
         harness_tests: doc.harness_tests,
         calls: doc.calls,
@@ -237,6 +238,17 @@ pub fn evaluate_scripted(
                 laid.job.begin_txn();
                 laid.job
                     .txn_set_leaf(nodes[index], Some(std::rc::Rc::new(metrics)));
+            } else if let Some((grid, size)) = temporary.take() {
+                laid.job.begin_txn();
+                let child = laid.job.txn_insert(
+                    Some(grid),
+                    BoxStyle {
+                        size,
+                        ..Default::default()
+                    },
+                );
+                laid.job.txn_remove_begin(child);
+                while !laid.job.txn_remove_step() {}
             } else if removed.is_empty() {
                 apply_styles(
                     doc,
@@ -273,6 +285,19 @@ pub fn evaluate_scripted(
         let indices = match action {
             ScriptAction::SetInputValue(index) => {
                 changed_field = Some(*index);
+                dirty = true;
+                continue;
+            }
+            ScriptAction::TemporaryGridItem { grid, size } => {
+                let key = nodes[*grid];
+                let tree = laid.job.tree();
+                if hidden[*grid]
+                    || !crate::model_names::grid(tree.style(key).display)
+                    || !tree.children(key).is_empty()
+                {
+                    return Err("script".into());
+                }
+                temporary = Some((key, size.map(LengthValue::Px)));
                 dirty = true;
                 continue;
             }

@@ -91,7 +91,6 @@ private struct ChromeBarItemKey: Equatable {
   let group: UInt32?
   let id, generation, flags: UInt32
   let spec: String
-  let testId: String?
   let readout: WeakViewRef?
 }
 
@@ -493,9 +492,12 @@ extension SessionView {
   var projectedBarItems: [UInt32: UIBarButtonItem] {
     ChromeBarCache.attached(to: self)?.itemsByNode ?? [:]
   }
+  private func barIdentifier(_ value: String?) -> String? {
+    value?.isEmpty == false ? value : nil
+  }
   func updateChromeBarItemTestIdentifier(_ id: UInt32, _ identifier: String?) {
     guard let cache = ChromeBarCache.attached(to: self) else { return }
-    let next = identifier.flatMap { $0.isEmpty ? nil : $0 }
+    let next = barIdentifier(identifier)
     if let item = cache.itemsByNode[id], item.accessibilityIdentifier != next {
       item.accessibilityIdentifier = next
     }
@@ -516,7 +518,7 @@ extension SessionView {
       if let backNode = chrome?.back, cache.backByNode[backNode]?.controller === controller,
         let node = s.node(backNode)
       {
-        let identifier = testIdentifier(backNode).flatMap { $0.isEmpty ? nil : $0 }
+        let identifier = barIdentifier(testIdentifier(backNode))
         let disabled = node.flags & SceneFlag.disabled != 0
         if disabled || identifier != nil {
           backKey = ChromeBackKey(id: backNode, testId: identifier, disabled: disabled)
@@ -545,7 +547,6 @@ extension SessionView {
         let key = ChromeBarItemKey(
           group: group, id: id, generation: node.generation, flags: row.flags,
           spec: readout ? decodeChromeItemSpec(raw).2 : raw,
-          testId: testIdentifier(id).flatMap { $0.isEmpty ? nil : $0 },
           readout: readout ? WeakViewRef(view: views[id]) : nil)
         rows.append((row.ordinal, key))
       }
@@ -600,7 +601,8 @@ extension SessionView {
         #endif
         projectChromeBadge(self, id, barButton)
       }
-      barButton.accessibilityIdentifier = item.testId
+      // Identifiers can arrive after projection. Only Back changes its button when one arrives.
+      barButton.accessibilityIdentifier = barIdentifier(testIdentifier(id))
       barButton.owner = controller
       cache.itemsByNode[id] = barButton
       return barButton

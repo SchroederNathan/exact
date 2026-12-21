@@ -43,6 +43,8 @@ Set `"web_mounted_references": true` in the manifest if an invoker, ARIA referen
 
 ## Dismiss a dialog
 
+Name the dialog so a screen reader announces its purpose when it opens. For a visible heading, give the heading `id="dialog-title"` and the dialog `aria-labelledby="dialog-title"`. Otherwise set `aria-label` on the dialog. The browser also accepts `title` as a fallback name. Both `aria-label` and `title` can read state.
+
 Bind `close=dismissed` on the `dialog` to handle Escape, light dismissal with `closedby="any"`, and a native `command="close"` button. To keep the modal open, bind `cancel` and call `preventDefault()` in that action. After a successful save, call `close("dialog-id")` from the mutation’s completion action. If two dialogs share a selection slot, clear it in the close handler only when it still identifies that dialog.
 
 ## Ask before leaving a page

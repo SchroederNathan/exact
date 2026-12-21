@@ -2,6 +2,8 @@
 //! Exhaustive matches require a disposition for each new Opcode and Stdlib row.
 //! expr_tests.rs checks these against the runner and web/tests/expr-chrome.json.
 
+use crate::control_emission::choose;
+use crate::diagnostic::reject_if;
 use crate::plan::Plan;
 use crate::projection::props::idref::IdText;
 use crate::resource::{guarded, quote, slots, transactional};
@@ -189,6 +191,7 @@ pub(crate) struct Scope {
     pub alternatives: bool,
     pub(crate) lazy_conditions: bool,
     pub(crate) string_choices: bool,
+    pub(crate) validate_only: bool,
     pub(crate) optional_style: bool,
     pub(crate) finite_items: bool,
     credential_alternatives: Option<fn(&str) -> bool>,
@@ -547,9 +550,7 @@ fn lower_checked(
                 let statement_branch = join.value.is_none();
                 match join.value {
                     Some(mut yes) => {
-                        if stack.len() != base + 1 {
-                            return Err("resource branch result shape".into());
-                        }
+                        reject_if(stack.len() != base + 1, "resource branch result shape")?;
                         let mut no = pop(&mut stack)?;
                         let arms =
                             yes_statements.len() + no_statements.len() + condition.printed_len();
@@ -600,9 +601,7 @@ fn lower_checked(
                 let (_, caller, call, start) = callbacks.pop().unwrap();
                 let body = pop(&mut stack)?;
                 let at = locals.len() - 2;
-                if !stack.is_empty() {
-                    return Err("callback result".into());
-                }
+                reject_if(!stack.is_empty(), "callback result")?;
                 locals.truncate(at);
                 stack = caller;
                 let result = if !scope.page
@@ -808,7 +807,8 @@ fn lower_checked(
                     Some(Entry {
                         option,
                         unbounded_text: plan.type_(slot.ty).kind == TypeKind::String,
-                        slot: (option || scope.swatch.is_some()).then_some(id),
+                        slot: (option || scope.swatch.is_some() || scope.validate_only)
+                            .then_some(id),
                         ..entry(value, false)
                     })
                 }
@@ -1250,11 +1250,7 @@ fn lower_checked(
                     })
                 }
                 Opcode::MoreResource | Opcode::RetryResource => {
-                    let demand = if i.op == Opcode::MoreResource {
-                        "more"
-                    } else {
-                        "retry"
-                    };
+                    let demand = choose(i.op == Opcode::MoreResource, "more", "retry");
                     statements.push_str(&format!("pageDemand({id},'{demand}');"));
                     None
                 }

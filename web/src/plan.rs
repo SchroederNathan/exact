@@ -9,7 +9,8 @@ use exact_kernel_style::{PropId, StyleId};
 use exact_location::url::web_path_key;
 use exact_plan::{
     bytecode::Instruction, ActionsId, ArmsId, BindingKind, BindingsRow, Code, HandlersId,
-    HandlersRow, NodesRow, Opcode, Plan as RawPlan, RegionKind, RegionsId, StrId, TimersRow, Value,
+    HandlersRow, NodesId, NodesRow, Opcode, Plan as RawPlan, RegionKind, RegionsId, StrId,
+    TimersRow, Value,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -18,6 +19,23 @@ use std::{
     rc::Rc,
     sync::{Arc, OnceLock},
 };
+
+pub(crate) fn descendants(
+    plan: &Plan,
+    parent: Option<NodesId>,
+    arm: Option<exact_plan::ArmsId>,
+    depth: u32,
+    has_fact: &impl Fn(&NodesRow, u32) -> bool,
+) -> bool {
+    plan.nodes_at(parent, arm).any(|(id, node)| {
+        has_fact(&node, depth) || descendants(plan, Some(NodesId(id as u32)), arm, depth, has_fact)
+    }) || plan.regions_at(parent, arm).any(|(_, region)| {
+        region
+            .arms
+            .iter()
+            .any(|arm| descendants(plan, None, Some(arm), depth + 1, has_fact))
+    })
+}
 
 pub(crate) fn first_prop(plan: &RawPlan, node: &NodesRow, id: PropId) -> Option<BindingsRow> {
     first_binding(plan, node, BindingKind::Prop, id as u16)
@@ -208,6 +226,7 @@ pub(crate) struct Facts {
     pub(crate) development: bool,
     pub(crate) test_hooks: bool,
     pub(crate) id_declarations: OnceCell<crate::projection::props::idref::Declarations>,
+    pub(crate) grouped_parts: OnceCell<BTreeMap<usize, crate::grouped::Part>>,
     dialog_arguments: Cell<Option<Box<Facts>>>,
     pub(crate) dialog_copies: OnceCell<Arc<[crate::projection::props::idref::ComponentCopy]>>,
     pub(crate) part_rules: RefCell<BTreeSet<String>>,
@@ -266,6 +285,7 @@ pub(crate) struct Facts {
     /// Guard membership is invariant across route documents.
     pub(crate) name_guards: std::rc::Rc<OnceCell<crate::regions::NameGuards>>,
     pub(crate) route_handlers: OnceCell<usize>,
+    pub(crate) excluded_def_arms: OnceCell<BTreeSet<ArmsId>>,
     /// A route-name-only guard's selected arm; URL parameters stay live.
     pub(crate) route_arms: Option<std::collections::BTreeMap<u32, usize>>,
     /// A cold document needs URL reads, but has not activated the navigation session.
@@ -1013,6 +1033,12 @@ impl<'p> Plan<'p> {
         let (nodes, regions, _, _) = self.children_all(parent, arm);
         (nodes, regions)
     }
+
+    pub(crate) fn empty_arm(&self, arm: ArmsId) -> bool {
+        let (nodes, regions, uses, slots) = self.children_all(None, Some(arm));
+        nodes.is_empty() && regions.is_empty() && uses.is_empty() && slots.is_empty()
+    }
+
     pub(crate) fn uses_at(
         &self,
         parent: Option<exact_plan::NodesId>,

@@ -222,9 +222,9 @@ component App:
         column:
           button "First" press=reveal("first", next + i)
           button "Second" press=reveal("second", next + i)
-          dialog id="first":
+          dialog id="first" aria-label="First":
             text "First"
-          dialog id="second":
+          dialog id="second" aria-label="Second":
             text "Second"
 "#;
     let (_temp, request) = crate::regressions_tests::fixture(source);

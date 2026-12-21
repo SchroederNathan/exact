@@ -477,6 +477,16 @@ struct ImageLoadMain {
     check(host.eventLog.count == 2, "source change to heart must fire load once, got \(host.eventLog.count)")
 
     // 3. A missing symbol is a failure. An explicit clear is silent.
+    snap.setSource(1, kind: 2, source: "")
+    host.imageFace(1)
+    snap.fonts[1] = heavy
+    host.imageFace(1)
+    snap.fonts[1] = nil
+    pump()
+    check(v1.image == nil, "empty symbol kept the previous glyph")
+    check(host.sizeReports.last!.first! == (1, 0, 0, ""), "empty symbol kept its natural size")
+    check(host.eventLog.count == 2, "empty symbol fired an image event")
+
     snap.setSource(1, kind: 2, source: "exact.nonexistent.symbol.zzzz")
     host.imageFace(1)
     check(host.eventLog.count == 2, "error must be deferred")
@@ -1015,6 +1025,11 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
     assert!(
         res.status.success() && stdout.contains("IMAGE_LOAD_RUNTIME_PASSED"),
         "image_load test failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("unknown system symbol exact.nonexistent.symbol.zzzz")
+            && !stderr.contains("unknown system symbol ;"),
+        "only nonempty missing symbols should be refused:\n{stderr}"
     );
 
     let res_no_hook = run(&bin_no_hook);

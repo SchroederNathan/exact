@@ -1,5 +1,6 @@
 //! Local Exact Updates publication (LLP 1265.006 D4).
 use super::*;
+use exact_delivery::prepare::PlanCheck;
 
 fn refused(message: impl Into<String>) -> Outcome {
     Outcome::refused(vec![Diagnostic::new(
@@ -11,12 +12,12 @@ fn refused(message: impl Into<String>) -> Outcome {
 }
 
 #[cfg(not(unix))]
-pub(super) fn run(_: &Request) -> Outcome {
+pub(super) fn run(_: &Request, _: Option<&dyn PlanCheck>) -> Outcome {
     refused("Local release sets require a Unix filesystem.")
 }
 
 #[cfg(unix)]
-pub(super) fn run(request: &Request) -> Outcome {
+pub(super) fn run(request: &Request, ios: Option<&dyn PlanCheck>) -> Outcome {
     let (Some(set), Some(root)) = (request.path("set"), request.string("out")) else {
         return refused("Supply --set and --out for a local origin.");
     };
@@ -43,6 +44,7 @@ pub(super) fn run(request: &Request) -> Outcome {
         &request.cwd.join(root),
         request.string("fleet-sha256"),
         expect,
+        ios,
     );
     let r = match result {
         Ok(r) => r,

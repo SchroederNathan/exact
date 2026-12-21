@@ -129,10 +129,9 @@ macro_rules! admission {
             out.push_str("];\n");
             writeln!(out, "pub(crate) const APPKIT_SELECTION: &[&str] = &{:?};", &[$($selection),*]).unwrap();
             unread(&mut out, &[$(StyleId::$unread),*], &[$(StyleId::$none),*]);
-            let uikit_none: &[(u8, u16)] = &[
-                $($( (NodeType::$uikit_node as u8, StyleId::$none as u16), )?)*
-            ];
-            writeln!(out, "pub(crate) const UIKIT_NONE: &[(u8, u16)] = &{uikit_none:?};").unwrap();
+            out.push_str("pub(crate) fn uikit_none(node: u8, style: u16) -> bool { match style {\n");
+            $($(writeln!(out, "{} => node == {},", StyleId::$none as u16, NodeType::$uikit_node as u8).unwrap();)?)*
+            out.push_str("_ => false, } }\n");
             out.push_str("pub(crate) const GUARD_CALLS: &[(u16, exact_plan::Stdlib)] = &[\n");
             $(writeln!(out, "({}, exact_plan::Stdlib::{}),", StyleId::$guarded as u16, stringify!($call)).unwrap();)*
             out.push_str("];\n");

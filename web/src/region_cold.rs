@@ -1,6 +1,7 @@
 //! The cold activation and its handoff to the continuation.
-use super::{codes, handlers, top};
+use super::{codes, handlers};
 use super::{literal, Document};
+use crate::control_emission::pick;
 use crate::events::Template;
 use crate::routes::codec::{emit_codec, CodecSpec, RouteSpec};
 use crate::{active, census::Census, plan::Plan, projection, resource};
@@ -15,7 +16,7 @@ pub(super) fn digest(path: &str) -> &str {
     path.trim_start_matches("regions/").trim_end_matches(".js")
 }
 
-pub(super) fn sri(path: &str) -> String {
+pub(crate) fn sri(path: &str) -> String {
     format!(
         "sha256-{}=",
         digest(path).replace('-', "+").replace('_', "/")
@@ -57,12 +58,27 @@ pub(super) fn module(
     format!("{continuation}{url}export {{{URL_BINDINGS}}};const regionIntegrity={integrity};{verify}{open}")
 }
 
-pub(super) struct Map {
-    pub(super) markup: String,
-    pub(super) digest: String,
+pub(super) fn integrity<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+) -> std::collections::BTreeMap<String, String> {
+    paths
+        .into_iter()
+        .map(|path| (format!("/{path}"), format!("sha256-{}", digest(path))))
+        .collect()
+}
+
+pub(crate) struct Map {
+    pub(crate) markup: String,
+    digest: String,
 }
 
 impl Map {
+    pub(crate) fn for_integrity(
+        integrity: &std::collections::BTreeMap<String, String>,
+    ) -> Option<Self> {
+        (!integrity.is_empty()).then(|| Self::new(integrity, None))
+    }
+
     pub(super) fn new(integrity: impl serde::Serialize, url_module: Option<&str>) -> Self {
         let mut imports = serde_json::json!({"regions/": "/regions/"});
         if let Some(module) = url_module {
@@ -77,7 +93,7 @@ impl Map {
         Self { markup, digest }
     }
 
-    pub(super) fn attach(&self, maps: &mut crate::chunk_api::ImportMap, file: &str, start: usize) {
+    pub(crate) fn attach(&self, maps: &mut crate::chunk_api::ImportMap, file: &str, start: usize) {
         maps.insert(
             file.to_owned(),
             (start..start + self.markup.len(), self.digest.clone()),
@@ -192,7 +208,7 @@ pub(super) fn attach_stack(
         let bound = parents.iter().any(|&i| captured(plan, i));
         code.push_str("{const stack=regionState.stack,leaf=stack[0];");
         if bound {
-            code.extend(include_str!("route-ancestor.js").lines().map(str::trim));
+            code.push_script(include_str!("route-ancestor.js"));
             code.push_str(
                 "const params=Object.fromEntries(paramNames.map((n,i)=>[n,leaf[4][i]]));",
             );
@@ -298,16 +314,12 @@ pub(super) fn capture(plan: &Plan) -> Result<String, String> {
     )?;
     let capture = select_template(&capture, "tabs", tabs);
     script.push_str(include_str!("route-path.js").trim());
-    script.extend(capture.lines().map(str::trim));
+    script.push_script(&capture);
     Ok(script)
 }
 
 pub(super) fn cold_entry(press: bool) -> &'static str {
-    if press {
-        ""
-    } else {
-        ",entry:location.pathname+location.search"
-    }
+    pick(!press, ",entry:location.pathname+location.search")
 }
 
 #[derive(Default)]
@@ -443,20 +455,10 @@ pub(super) fn dynamic(
             prelude
         }
     } else {
-        let mut entry = String::new();
-        exact_data_seam::encoding::value_json(
-            &top(runner.ok_or("Missing cold route settlement")?)?,
-            &mut entry,
-        );
-        let entry = crate::sanitize::escape_inline_script(&entry);
-        if census.literal_regions {
-            format!(
-                "{}const routeEntry={entry};routeEntry[2]=coldAddress.url;const routeTop=()=>routeEntry;let nav;",
-                literal::opening(plan)
-            )
-        } else {
-            format!("const routeEntry={entry};const routeTop=()=>routeEntry;let nav;")
-        }
+        super::fixed_entry(
+            runner.ok_or("Missing cold route settlement")?,
+            census.literal_regions.then(|| literal::opening(plan)),
+        )?
     };
     prelude.push_str(&crate::admission::clock::cold_origin(plan, timers));
     let reached = active::walk(&cold_plan, lowered)
@@ -523,11 +525,7 @@ pub(super) fn dynamic(
         retire.push_str("r.removeEventListener('submit',regionState.submit);");
     }
     let entry = cold_entry(press);
-    let opening = if module_url {
-        ""
-    } else {
-        crate::expr::SCRIPT_START
-    };
+    let opening = pick(!module_url, crate::expr::SCRIPT_START);
     let script = ColdScript {
         reads_url,
         code: format!("{opening}const regionState={{slots:[]{entry}}};{body}{bridge}regionState.retire=()=>{{{retire}}};"),

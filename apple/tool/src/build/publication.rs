@@ -86,11 +86,8 @@ pub(super) fn add_launch_sources(
         sources.push(root().join("apple/development/LaunchObservation.swift"));
     }
     if let Some(audit) = audit_launch {
-        if !options.simulator || !launch_marks {
-            return Err(
-                "a launch audit requires a simulator development app with transport".into(),
-            );
-        }
+        reject_if!(!options.simulator || !launch_marks =>
+            "a launch audit requires a simulator development app with transport");
         sources.push(audit.to_path_buf());
     }
     Ok(())
@@ -219,14 +216,6 @@ pub(super) fn supports_multiple_scenes(plan: &exact_plan::Plan) -> bool {
         .any(|b| b.kind == exact_plan::BindingKind::Prop && b.id == target_prop)
 }
 
-#[cfg(test)]
-pub(super) fn plist(identifier: &str, images: bool) -> String {
-    plist_for_world(identifier, images, false)
-}
-#[cfg(test)]
-pub(super) fn plist_for_world(identifier: &str, images: bool, high_refresh: bool) -> String {
-    plist_with_network(identifier, "Hello", images, high_refresh, false)
-}
 /// Derive a per-app RFC-3986 URL scheme from its bundle identifier so multiple
 /// installed `exact3` iOS apps do not collide on the global `exact3://` scheme
 /// when opened by external launchers.
@@ -255,27 +244,6 @@ pub(super) fn app_url_scheme(identifier: &str) -> String {
     } else {
         scheme
     }
-}
-
-#[cfg(test)]
-pub(super) fn plist_with_network(
-    identifier: &str,
-    name: &str,
-    images: bool,
-    high_refresh: bool,
-    multiple_scenes: bool,
-) -> String {
-    let opts = plist_options(
-        identifier,
-        name,
-        images,
-        high_refresh,
-        multiple_scenes,
-        Vec::new(),
-        &contract::Manifest::default(),
-    )
-    .unwrap();
-    exact_apple_stamp::plist::render_info_plist(&opts)
 }
 
 #[derive(Clone)]
@@ -386,9 +354,7 @@ pub(super) fn worlds(
         .as_object()
         .ok_or("worlds must be an object mapping canvas surface names to world package names")?;
     for (surface, pkg) in map {
-        if surface.trim().is_empty() {
-            return Err("worlds surface name must not be empty".into());
-        }
+        reject_if!(surface.trim().is_empty() => "worlds surface name must not be empty");
         let crate_name = pkg
             .as_str()
             .filter(|s| !s.trim().is_empty())
@@ -424,9 +390,13 @@ pub fn outcome(product: &Product) -> Result<Outcome> {
     ] {
         outcome.artifacts.push(artifact(&path)?);
     }
-    let plan = product.bundle.join("hello.plan");
-    if plan.exists() {
-        outcome.artifacts.push(artifact(&plan)?);
+    for path in [
+        product.bundle.join("hello.plan"),
+        product.bundle.with_file_name(delivery::EXPRESSION_RECORD),
+    ] {
+        if path.exists() {
+            outcome.artifacts.push(artifact(&path)?);
+        }
     }
     Ok(outcome)
 }
@@ -491,12 +461,9 @@ pub(super) fn record_product(
             .ok_or("missing executable name")?,
     );
     let attributed = product.ledger.values().sum::<u64>();
-    if attributed != product.bundle_bytes {
-        return Err(Failure::Internal(format!(
-            "the ledger attributes {attributed} of the bundle's {} bytes",
-            product.bundle_bytes
-        )));
-    }
+    reject_if!(attributed != product.bundle_bytes =>
+        "the ledger attributes {attributed} of the bundle's {} bytes",
+        product.bundle_bytes);
     let mut receipt = serde_json::to_value(&product).unwrap();
     receipt["signed"] = device.is_none().into();
     if let Some(entitlements) = device {
@@ -640,18 +607,7 @@ pub(super) fn check_executable_markers(
                 "the {flavor} {platform} executable lacks {marker:?}, so its absence elsewhere proves nothing; name a marker the instrument links"
             )
         };
-        return Err(Failure::finding(
-            message,
-            &[
-                "cargo",
-                "run",
-                "-p",
-                "exact-apple-tool",
-                "--",
-                "build",
-                platform,
-            ],
-        ));
+        return Err(Failure::finding(message, &build_fix(platform)));
     }
     Ok(())
 }
@@ -659,9 +615,7 @@ pub(super) fn check_executable_markers(
 /// Recreate the bundle to drop removed providers and all standalone icons
 /// from the previous catalog, including sizes the new build no longer uses.
 pub(super) fn prepare_bundle(bundle: &Path) -> Result<()> {
-    if bundle.is_symlink() {
-        return Err("product bundle cannot be a symlink".into());
-    }
+    reject_if!(bundle.is_symlink() => "product bundle cannot be a symlink");
     if bundle.join("ExactModules.json").is_file()
         || bundle.join("Frameworks").is_dir()
         || bundle.join("Assets.car").is_file()

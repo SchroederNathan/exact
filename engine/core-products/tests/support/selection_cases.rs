@@ -12,7 +12,7 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
     active = !active
   view:
     column:
-      button "Toggle" press=toggle testId="apply"
+      button "Toggle" press=toggle user-select="none" testId="apply"
       column user-select="text" testId="owner":
         text "Body"
         for name in ["Caption", "Credit"] key=name:
@@ -659,6 +659,31 @@ component App:
           text "Reserved" font-size=16 height=24 visibility="hidden"
       button "Toggle" testId="apply" press=toggle
 "#,
+        " visibility=\"hidden\"",
+        "",
+    ),
+    (
+        "hidden-slot-text",
+        r##"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    scroll height=40:
+      column:
+        Panel():
+          if shown:
+            for i in range(2) key=i:
+              text "Reserved" font-size=16 height=24 aria-label="Private" background-color="#ffcccc" visibility="hidden"
+          button "Toggle" testId="apply" press=toggle
+        Panel():
+          text "Footer"
+component Panel:
+  slot
+  view:
+    column:
+      children
+"##,
         " visibility=\"hidden\"",
         "",
     ),

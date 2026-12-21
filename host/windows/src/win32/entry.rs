@@ -1,5 +1,5 @@
-//! Keep the live draft on the window thread. Only the last presented
-//! bounds, colours and focus cross back from the engine.
+//! Keep the live draft on the window thread. Apply a replacement only
+//! with its presented field and the draft revision its action saw.
 use super::{Display, Input, Message, Port};
 use crate::field::{Control, Face, FieldHost};
 use exact_windows_editor::{
@@ -22,6 +22,8 @@ struct Placement {
     version: u64,
     focused: bool,
     height: i32,
+    #[cfg(feature = "range-text")]
+    replacement: Option<(u64, Box<display::TextReplacement>)>,
 }
 
 #[derive(Default)]
@@ -32,18 +34,24 @@ pub(crate) struct Pending {
 
 pub(super) fn publish<C: crate::Sources>(
     handle: usize,
-    display: &Display<C>,
+    display: &mut Display<C>,
 ) -> std::result::Result<(), String> {
     let Some((mut face, version)) = display.input_face() else {
         return Err("the native input must remain in the display".into());
     };
     let focused = display.host.focus() == Some(face.field.node);
+    #[cfg(feature = "range-text")]
+    let replacement = display.take_replacement();
+    #[cfg(feature = "range-text")]
+    let unchanged = replacement.is_none();
+    #[cfg(not(feature = "range-text"))]
+    let unchanged = true;
     let size = display.view.shown;
     face.area = display::frame::Grid::new(display.host.size(), size).rect(face.area);
     let notify = {
         let mut pending = display.view.targets.field.lock().unwrap();
         let key = (version, focused, face.colors);
-        if pending.last == Some(key) {
+        if unchanged && pending.last == Some(key) {
             return Ok(());
         }
         pending.last = Some(key);
@@ -54,6 +62,8 @@ pub(super) fn publish<C: crate::Sources>(
                 version,
                 focused,
                 height: size.1 as i32,
+                #[cfg(feature = "range-text")]
+                replacement,
             })
             .is_none()
     };
@@ -147,6 +157,10 @@ impl FieldHost for Port {
     }
 
     fn edit(&self, edit: Edit) -> Result<()> {
+        #[cfg(feature = "before-unload")]
+        if let Some(guard) = &self.guard {
+            guard.revision.set(edit.revision);
+        }
         self.post_field(self.targets.edit(edit))
     }
 
@@ -174,6 +188,8 @@ impl FieldHost for Port {
             version,
             focused,
             height,
+            #[cfg(feature = "range-text")]
+            replacement,
         }) = pending
         else {
             return Ok(());
@@ -221,6 +237,16 @@ impl FieldHost for Port {
             control.invalidate(WM_SIZE)?;
         }
         let parent = HWND(self.hwnd);
+        #[cfg(feature = "range-text")]
+        let focused = match replacement {
+            Some((revision, edit)) if GetFocus() == parent || GetFocus() == hwnd => {
+                if !control.replace_range(self, revision, &edit)? {
+                    return Ok(());
+                }
+                true
+            }
+            _ => focused,
+        };
         if focused && GetFocus() == parent {
             let _ = SetFocus(Some(hwnd));
         } else if !focused && GetFocus() == hwnd {

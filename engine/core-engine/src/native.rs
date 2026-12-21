@@ -1,5 +1,5 @@
 //! Native scene readers consume the same published properties as the other hosts.
-use super::publication::{insert, side};
+use super::publication::{hidden_label, insert, side};
 use exact_core::{
     scene_delta::{columns::Value, Properties, ReaderProjection, StringProperty, Text},
     scene_names::{HostRow, NodeNumbers, PublishedRows},
@@ -55,10 +55,22 @@ pub(super) struct Navigation {
     column_routes: Box<[u32]>,
     pub(super) nodes: BTreeMap<u32, NavNode>,
     pub(super) routes: BTreeMap<u32, NavRoute>,
-    names: BTreeMap<String, BTreeSet<u32>>,
+    names: NamedNodes,
     pub(super) last_pushed: BTreeSet<u64>,
     pub(super) watched_names: BTreeSet<String>,
     drawn_bars: bool,
+}
+
+type NamedNodes = BTreeMap<String, BTreeSet<u32>>;
+
+fn remove_named_node(names: &mut NamedNodes, name: Option<String>, node: u32) {
+    let Some(name) = name else { return };
+    if let Some(nodes) = names.get_mut(&name) {
+        nodes.remove(&node);
+        if nodes.is_empty() {
+            names.remove(&name);
+        }
+    }
 }
 
 struct RouteTree<'a>(&'a BTreeMap<u32, NavNode>, Option<&'a str>);
@@ -95,7 +107,7 @@ impl Navigation {
     pub fn extract(
         node: u32,
         row: &exact_core::scene_delta::TextNode,
-        site: Site,
+        (kind, site): (Kind, Site),
         plan: &exact_plan::Plan,
         children: Option<Vec<u32>>,
     ) -> Result<NavUpdate, String> {
@@ -121,7 +133,11 @@ impl Navigation {
             matches!(c.get(PropId::Popovertarget as u16), Some(Value::Str(s)) if !s.with_str(str::is_empty))
                 || matches!(c.get(PropId::Commandfor as u16), Some(Value::Str(s)) if !s.with_str(str::is_empty))
         });
-        let node_type = NodeType::from_wire(site.node_type).expect("admitted node kind");
+        let node_type = if hidden_label(kind, site) {
+            NodeType::View
+        } else {
+            NodeType::from_wire(site.node_type).expect("admitted node kind")
+        };
         let facts = fact::from_attrs(fact::BarAttrs {
             node_type: Some(node_type),
             role: role.as_deref(),
@@ -143,14 +159,10 @@ impl Navigation {
         let key = owned(StringProperty::NavigationKey)?;
         let scroll_selector = owned(StringProperty::NavigationScroll)?;
         let route = if key.is_some() || bar.is_some() || scroll_selector.is_some() {
-            let mode = Properties::navigation_mode(bar.as_deref().unwrap_or("auto")).map_err(
-                |e| match bar.as_deref() {
-                    Some(mode) if Properties::navigation_mode(mode).is_err() => {
-                        format!("navigationBar `{mode}` is unknown; use auto, none or transparent")
-                    }
-                    _ => format!("{e:?}"),
-                },
-            )?;
+            let mode = bar.as_deref().unwrap_or("auto");
+            let mode = Properties::navigation_mode(mode).map_err(|_| {
+                format!("navigationBar `{mode}` is unknown; use auto, none or transparent")
+            })?;
             let back = owned(StringProperty::NavigationBack)?;
             Some(NavRoute {
                 node,
@@ -184,7 +196,7 @@ impl Navigation {
     pub fn node(
         &mut self,
         host: &HostRow,
-        site: Site,
+        site: (Kind, Site),
         plan: &exact_plan::Plan,
     ) -> Result<(), String> {
         let update = Self::extract(
@@ -199,56 +211,28 @@ impl Navigation {
     }
 
     pub fn apply(&mut self, node: u32, update: NavUpdate) {
-        let old_name = self.nodes.get(&node).and_then(|n| n.props.name.clone());
-        if old_name != update.props.name {
-            if let Some(old) = old_name {
-                if let Some(set) = self.names.get_mut(&old) {
-                    set.remove(&node);
-                    if set.is_empty() {
-                        self.names.remove(&old);
-                    }
-                }
-            }
+        let held = self.nodes.entry(node).or_default();
+        if held.props.name != update.props.name {
+            remove_named_node(&mut self.names, held.props.name.take(), node);
             if let Some(name) = &update.props.name {
                 self.names.entry(name.clone()).or_default().insert(node);
             }
         }
-        let children = match update.children {
-            Some(children) => children,
-            None => self
-                .nodes
-                .get(&node)
-                .map_or_else(Vec::new, |n| n.children.clone()),
-        };
-        self.nodes.insert(
-            node,
-            NavNode {
-                props: update.props,
-                children,
-            },
-        );
-        match update.route {
-            Some(route) => {
-                self.routes.insert(node, route);
-            }
-            None => {
-                self.routes.remove(&node);
-            }
+        held.props = update.props;
+        if let Some(children) = update.children {
+            held.children = children;
+        }
+        if let Some(route) = update.route {
+            self.routes.insert(node, route);
+        } else {
+            self.routes.remove(&node);
         }
     }
 
     pub fn remove(&mut self, node: u32) {
         self.routes.remove(&node);
-        if let Some(old) = self.nodes.remove(&node) {
-            if let Some(name) = old.props.name {
-                if let Some(set) = self.names.get_mut(&name) {
-                    set.remove(&node);
-                    if set.is_empty() {
-                        self.names.remove(&name);
-                    }
-                }
-            }
-        }
+        let name = self.nodes.remove(&node).and_then(|n| n.props.name);
+        remove_named_node(&mut self.names, name, node);
     }
 
     pub fn publish(
@@ -724,7 +708,7 @@ pub(super) struct Dialogs {
     roots: BTreeMap<u32, DialogRoot>,
     ids: BTreeMap<u32, String>,
     /// Each authored id's nodes; a close command resolves to the first.
-    targets: BTreeMap<String, BTreeSet<u32>>,
+    targets: NamedNodes,
     parts: BTreeMap<u32, (Properties, bool)>,
 }
 
@@ -859,14 +843,7 @@ impl Dialogs {
     pub fn remove(&mut self, node: u32) {
         self.roots.remove(&node);
         self.parts.remove(&node);
-        if let Some(id) = self.ids.remove(&node) {
-            if let Some(nodes) = self.targets.get_mut(&id) {
-                nodes.remove(&node);
-                if nodes.is_empty() {
-                    self.targets.remove(&id);
-                }
-            }
-        }
+        remove_named_node(&mut self.targets, self.ids.remove(&node), node);
     }
 
     fn context_menu(&self, node: u32, props: &Properties) -> Option<exact_scene::ContextMenu> {

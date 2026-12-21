@@ -135,9 +135,8 @@ fn locked_packages(
             field(table, "version")?,
             field(table, "source")?,
         );
-        if locked.insert(key, &*table).is_some() {
-            return Err("archive Cargo.lock repeats a package identity".into());
-        }
+        reject_if!(locked.insert(key, &*table).is_some() =>
+            "archive Cargo.lock repeats a package identity");
     }
     let mut identities = HashMap::with_capacity(used.len());
     let (mut buf, mut serialized) = (toml::ser::Buffer::new(), String::with_capacity(256));
@@ -303,9 +302,7 @@ impl Snapshot {
         if let Some((args, before)) = &self.listing {
             let after = run("git", args)?;
             self.verify_manifests(&after)?;
-            if after != *before {
-                return Err("the archive source list changed; rerun its publisher".into());
-            }
+            reject_if!(after != *before => "the archive source list changed; rerun its publisher");
         }
         self.verify_library_directories(self.library_directories.keys())?;
         self.verify_files(self.files.keys())
@@ -333,9 +330,8 @@ impl Snapshot {
             seen.insert(m);
             self.manifests.contains(m)
         });
-        if !same || seen.len() != self.manifests.len() {
-            return Err("the archive manifest list changed; rerun its publisher".into());
-        }
+        reject_if!(!same || seen.len() != self.manifests.len() =>
+            "the archive manifest list changed; rerun its publisher");
         Ok(())
     }
 
@@ -834,10 +830,10 @@ impl Inputs {
         if let Some((args, before)) = &pkg.listing {
             let files = run("git", args)?;
             self.snapshot.verify_manifests(&files)?;
-            if scope_sources(&files, &self.source_roots, &self.source_owners, &pkg.roots) != *before
-            {
-                return Err("the archive source list changed; rerun its publisher".into());
-            }
+            let current =
+                scope_sources(&files, &self.source_roots, &self.source_owners, &pkg.roots);
+            reject_if!(current != *before =>
+                "the archive source list changed; rerun its publisher");
         }
         let libs = self
             .host_library_directory

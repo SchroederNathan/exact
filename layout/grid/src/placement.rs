@@ -324,19 +324,18 @@ impl GridPlacement {
         [start, end]: [GridLine; 2],
     ) -> [Option<i64>; 2] {
         use GridLine::*;
-        let line = |line| line_index(line, self.explicit[axis]);
-        let [start, end] = match (start, end) {
-            (Line(a), Line(b)) => {
-                let [a, b] = [line(a), line(b)];
-                [Some(a.min(b)), (a != b).then_some(a.max(b))]
+        let explicit = self.explicit[axis];
+        let lines = match (start, end) {
+            (Line(a), Auto) => [Some(line_index(a, explicit)), None],
+            (Auto, Line(b)) => [None, Some(line_index(b, explicit))],
+            _ => {
+                // Coincident lines span one track. Only an edge outside
+                // the finished grid falls back to its padding edge.
+                let (start, span) = placement([start, end], explicit);
+                [start, start.map(|n| n + span)]
             }
-            (Line(a), Span(n)) => [Some(line(a)), Some(line(a) + i64::from(n.max(1)))],
-            (Span(n), Line(b)) => [Some(line(b) - i64::from(n.max(1))), Some(line(b))],
-            (Line(a), Auto) => [Some(line(a)), None],
-            (Auto, Line(b)) => [None, Some(line(b))],
-            _ => [None; 2],
         };
-        [start, end].map(|line| line.filter(|v| (self.first[axis]..=self.end[axis]).contains(v)))
+        lines.map(|line| line.filter(|v| (self.first[axis]..=self.end[axis]).contains(v)))
     }
 
     /// Column and row line pairs for in-flow items in order-modified document order.

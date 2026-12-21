@@ -307,16 +307,9 @@ pub type RegionOccurrences =
 pub type RegionOccurrence =
     fn(
         &dyn core::any::Any,
-        &Plan,
-        u32,
-        &str,
-        &exact_core::keyed::instances::Context<exact_plan::Value>,
+        &exact_core_regions::template::Occurrence<'_>,
         &mut dyn exact_core_eval::Scope,
-        &exact_core::keyed::instances::Instances<exact_plan::Value>,
-        &exact_core::keyed::instances::LocalWrites<exact_plan::Value>,
         &mut exact_core::keyed::instances::Instances<exact_plan::Value>,
-        &exact_core_regions::template::Keyed,
-        usize,
         &mut exact_core_regions::template::Hook<'_>,
     ) -> Result<exact_core_regions::template::Rendered, exact_core_eval::Trap>;
 
@@ -375,10 +368,7 @@ pub const REGIONS: regions::RegionLinks = regions::RegionLinks {
     interval: exact_core_regions::template::interval,
     lower: regions::lower::<REGION_ROWS>,
     render: |program, p, scope, live, locals, hook| {
-        let forest: &exact_core_regions::template::Forest = program
-            .downcast_ref()
-            .ok_or(exact_core_eval::Trap::Malformed { pc: 0 })?;
-        forest.render(p, scope, live, locals, hook)
+        forest(program)?.render(p, scope, live, locals, hook)
     },
     descriptions: None,
     kept: None,
@@ -391,21 +381,8 @@ pub const KEYED_REGIONS: regions::RegionLinks = regions::RegionLinks {
         occurrences: |program, p, region, scope, kept| {
             forest(program)?.occurrences(region, p, scope, kept)
         },
-        occurrence: |program,
-                     p,
-                     region,
-                     path,
-                     context,
-                     scope,
-                     previous,
-                     writes,
-                     live,
-                     keyed,
-                     index,
-                     hook| {
-            forest(program)?.occurrence(
-                region, path, context, p, scope, previous, writes, live, keyed, index, hook,
-            )
+        occurrence: |program, row, scope, live, hook| {
+            forest(program)?.occurrence(row, scope, live, hook)
         },
     }),
     ..REGIONS

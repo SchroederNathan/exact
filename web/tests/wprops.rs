@@ -64,7 +64,8 @@ fn wprops_publication() {
 }
 #[test]
 fn wprops_symbol_refusal_names_missing_licensed_art() {
-    let (_, result) = build("component Symbols\n  view\n    image \"symbol:sf/flag.checkered\"\n");
+    let (_, result) =
+        build("component Symbols\n  view\n    image \"symbol:sf/flag.checkered\" alt=\"Finish\"\n");
     assert_ne!(result.exit_code, 0);
     let licensed = format!("{:?}", result.findings).contains("licensed");
     assert_eq!(
@@ -240,13 +241,17 @@ component App:
     n = 75
   view:
     column width=viewport.width:
-      image choose(n) width=100 height=30 testId="art"
+      image choose(n) alt="Sky" width=100 height=30 testId="art"
       button "Grow" press=grow
 "#,
     );
     let (temp, result) = publish(temp, false);
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+    // The standalone icon needs only the original two-argument helper.
+    let start = html.find("function $symbolRow(").unwrap();
+    let helper = html[start..].split_once("\n}\n").unwrap().0;
+    assert!(helper.len() + 3 <= 679, "{helper}");
     for path in ["M2 2H22V22H2Z", "M12 2L22 22H2Z"] {
         assert!(html.contains(path), "{path}");
     }
@@ -322,7 +327,7 @@ component App:
     role = "refresh"
   view:
     column width=viewport.width:
-      image choose(n) width=100 height=30 testId="art"
+      image choose(n) alt="Sky" width=100 height=30 testId="art"
       image `symbol:${role}` alt="symbol:trash"
       text "else patch(node,row.children);"
       button "Grow" press=grow
@@ -462,7 +467,7 @@ fn wprops_repeated_alerts_publish() {
 }
 #[test]
 fn wprops_raster_tint_keeps_its_named_mask_dependency() {
-    for source in ["component Raster\n  view\n    image \"/first.svg\" width=40 height=20 -exact-tint-color=\"#ff0000\"\n".to_string(),include_str!("../../apps/web-fixture/wprops/images.contract").replace("alt=\"Product\"","alt=\"Product\" -exact-tint-color=\"#ff0000\"")] {
+    for source in ["component Raster\n  view\n    image \"/first.svg\" alt=\"Photo\" width=40 height=20 -exact-tint-color=\"#ff0000\"\n".to_string(),include_str!("../../apps/web-fixture/wprops/images.contract").replace("alt=\"Product\"","alt=\"Product\" -exact-tint-color=\"#ff0000\"")] {
         let (_,result)=build(&source);
         assert_ne!(result.exit_code,0);
         assert!(format!("{:?}",result.findings).contains("template image mask"));
@@ -602,7 +607,7 @@ fn wprops_prose_projects_in_both_publications() {
 #[test]
 #[ignore = "hourly: wprops literal marker text does not link image code"]
 fn wprops_literal_marker_text_does_not_link_image_code() {
-    for image in ["", "      image \"/first.svg\"\n"] {
+    for image in ["", "      image \"/first.svg\" alt=\"\"\n"] {
         let source = include_str!("../../apps/web-fixture/wprops/references.contract");
         let anchor = "\n    column:\n";
         assert_eq!(source.matches(anchor).count(), 1);

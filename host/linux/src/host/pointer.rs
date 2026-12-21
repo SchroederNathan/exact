@@ -118,7 +118,7 @@ where
                         break;
                     }
                 }
-                self.scroll_to(node, next, most);
+                self.user_scroll(node, next, most);
             }
         }
         self.settle()
@@ -191,13 +191,12 @@ where
         self.slop = slop;
     }
 
-    /// The topmost control the presented frame shows at a point.
+    /// A disabled control still shields the controls below it.
     fn hit(&self, x: f32, y: f32) -> Option<u32> {
         let (x, y) = (x.floor() as i32, y.floor() as i32);
-        let controls = &self.presented.as_ref()?.controls;
-        let mut over = controls.iter().rev();
-        let shown = over.find(|control| control.rect.intersect(control.clip).contains(x, y));
-        shown.map(|control| control.node)
+        let mut controls = self.presented()?.controls.iter();
+        let hit = controls.rfind(|c| !c.pointer_ignored && c.rect.intersect(c.clip).contains(x, y));
+        hit.map(|c| c.node)
     }
 
     /// The scroll target and whether it is the only port at the point. At an edge only

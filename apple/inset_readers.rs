@@ -1,4 +1,5 @@
 //! One selection for a fixed plan at build time and a reusable host at load time.
+use exact_core_plan::{node_bindings, BindingKey};
 use exact_plan::bytecode::instructions_of;
 use exact_schema::{PropId, StyleId};
 
@@ -9,21 +10,47 @@ pub struct InsetReaders {
     pub controller: bool,
     pub regions: bool,
     pub padding: bool,
-    pub safe_padding: bool,
+    pub scroll_credit: bool,
     pub dynamic_padding: bool,
 }
 
 pub fn inset_readers(plan: &exact_plan::Plan) -> InsetReaders {
     use StyleId::{PaddingBottom, PaddingLeft, PaddingRight, PaddingTop};
     let mut result = InsetReaders {
-        routed: plan.router.is_some()
-            && plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Prop && b.id == PropId::NavigationBack as u16
-            }),
         controller: geometry_observations(plan, false),
         regions: geometry_observations(plan, true),
         ..Default::default()
     };
+    for binding in plan.bindings.iter() {
+        if binding.kind != exact_plan::BindingKind::Prop {
+            continue;
+        }
+        result.routed |= plan.router.is_some() && binding.is_prop(PropId::NavigationBack);
+        if exact_schema::safe_area::SCROLL_PROPERTIES
+            .iter()
+            .any(|&key| binding.is_prop(key))
+        {
+            result.controller = true;
+            result.scroll_credit |= binding.is_prop(PropId::ScrollContentInset);
+        }
+    }
+    // A transparent bar clears only its own named scroller, even without CSS padding.
+    if result.routed
+        && plan.nodes.iter().any(|node| {
+            let mut clear = false;
+            let mut scroll = false;
+            for b in node_bindings(plan, &node) {
+                if b.is_prop(PropId::NavigationBar) {
+                    clear = b.direct_text(plan).is_none_or(|s| s == "transparent");
+                }
+                scroll |= b.is_prop(PropId::NavigationScroll);
+            }
+            clear && scroll
+        })
+    {
+        result.controller = true;
+        result.scroll_credit = true;
+    }
     style_reads(plan, |id, code, text| {
         let region = exact_kernel_style::style::env::reads_local_region(text);
         let local =
@@ -36,7 +63,7 @@ pub fn inset_readers(plan: &exact_plan::Plan) -> InsetReaders {
                 StyleId::from_bit(id.into()),
                 Some(PaddingTop | PaddingBottom | PaddingLeft | PaddingRight)
             ) {
-                result.safe_padding = true;
+                result.scroll_credit = true;
                 result.dynamic_padding |=
                     exact_core_plan::native_tables::literal_string(plan, code).is_none();
             }

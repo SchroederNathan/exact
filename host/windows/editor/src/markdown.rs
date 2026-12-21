@@ -16,6 +16,10 @@ pub enum Format {
     Strike,
     Task,
     ToggleTask,
+    Heading(u8),
+    Bullet,
+    Ordered,
+    Quote,
 }
 
 #[cfg(windows)]
@@ -57,6 +61,11 @@ fn lines(text: &Rope, range: Range<usize>) -> RopeSlice<'_> {
 }
 
 impl Index {
+    fn in_code_or_table(&self, row: usize) -> bool {
+        matches!(self.blocks.char(row), BODY | FENCE | ROW | RULE)
+            || self.blocks.get_char(row + 1) == Some(RULE)
+    }
+
     fn splice(&mut self, at: Range<usize>, blocks: &str, groups: &str) {
         let start = at.start;
         self.blocks.remove(at.clone());
@@ -307,15 +316,13 @@ impl Document {
 
     /// A complete list continuation or exit. Other positions use a literal break.
     pub fn list_break(&self) -> Option<(Range<usize>, String)> {
-        let blocks = &self.markdown.as_ref()?.blocks;
+        let index = self.markdown.as_ref()?;
         if self.marked.is_some() || !self.selection.is_empty() {
             return None;
         }
         let caret = self.selection.start;
         let row = self.text.char_to_line(self.text.utf16_cu_to_char(caret));
-        if matches!(blocks.char(row), BODY | FENCE | ROW | RULE)
-            || blocks.get_char(row + 1) == Some(RULE)
-        {
+        if index.in_code_or_table(row) {
             return None;
         }
         // Limit parsing before copying. A contiguous list can span the file.
@@ -360,6 +367,63 @@ pub struct Markdown {
 }
 
 impl Markdown {
+    /// Find the next or previous heading's text in UTF-16 units.
+    /// Wrap once, skipping the line containing the caret.
+    pub fn heading_from(&self, caret: usize, back: bool) -> Option<usize> {
+        let text = &self.text;
+        let row = text.char_to_line(text.try_utf16_cu_to_char(caret).ok()?);
+        let before = 0..row;
+        let after = row + 1..text.len_lines();
+        let ranges = if back {
+            [before, after]
+        } else {
+            [after, before]
+        };
+        for range in ranges {
+            let part = lines(text, range.clone());
+            let (chunks, mut offset) = if back {
+                (
+                    part.chunks_at_byte(part.len_bytes()).0.reversed(),
+                    text.line_to_byte(range.end),
+                )
+            } else {
+                (part.chunks(), text.line_to_byte(range.start))
+            };
+            for chunk in chunks {
+                if back {
+                    offset -= chunk.len();
+                }
+                // Only look up lines with a possible opening hash.
+                let candidate = |(i, _): (usize, &str)| {
+                    if i > 0 && !matches!(chunk.as_bytes()[i - 1], b' ' | b'\n') {
+                        return None;
+                    }
+                    let at = offset + i;
+                    let n = text.byte_to_line(at);
+                    if at - text.line_to_byte(n) > 3 || self.index.in_code_or_table(n) {
+                        return None;
+                    }
+                    let line = crate::content(text.line(n));
+                    let (_, marker) = md::heading(&line.to_string())?;
+                    Some(text.char_to_utf16_cu(text.line_to_char(n)) + marker)
+                };
+                let mut hashes = chunk.match_indices('#');
+                let found = if back {
+                    hashes.rev().find_map(candidate)
+                } else {
+                    hashes.find_map(candidate)
+                };
+                if found.is_some() {
+                    return found;
+                }
+                if !back {
+                    offset += chunk.len();
+                }
+            }
+        }
+        None
+    }
+
     // Parse from a known restart. Fold the two delimiters and the text
     // between them into one undoable splice, leaving both margins intact.
     #[cfg(windows)]
@@ -380,6 +444,10 @@ impl Markdown {
             Format::Strike => md::Command::Strike,
             Format::Task => md::Command::Task,
             Format::ToggleTask => md::Command::ToggleTask,
+            Format::Heading(level) => md::Command::Heading(level),
+            Format::Bullet => md::Command::Bullet,
+            Format::Ordered => md::Command::Ordered,
+            Format::Quote => md::Command::Quote,
         };
         let local = md::Range::new((at.start - base) as u32, (at.end - base) as u32);
         let edit = md::edit(&source, local, command);

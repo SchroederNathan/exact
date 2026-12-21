@@ -597,3 +597,22 @@ fn a_stationary_drag_reuses_the_preview_path() {
     assert_eq!(ALLOCATIONS.with(|c| c.replace(None)), Some(0));
     engine.end_drag(drag).unwrap();
 }
+
+#[test]
+fn windows_reuse_validation_only_for_the_decoded_table_mask() {
+    use exact_core_engine::ExactApp;
+    use exact_plan::{input::PlanInput, table_id};
+
+    let bytes = contract::compile(PLAIN).unwrap().encode();
+    let decoded = PlanInput::decode::<{ table_id::ALL_MASK }>(&bytes).unwrap();
+    let app = ExactApp::new(decoded);
+    for _ in 0..2 {
+        let window = app.plan_input();
+        assert!(std::sync::Arc::ptr_eq(app.plan(), window.plan()));
+        // A fresh validation allocates the site depth table even on a small plan.
+        ALLOCATIONS.set(Some(0));
+        window.view().validated::<{ table_id::ALL_MASK }>().unwrap();
+        assert_eq!(ALLOCATIONS.take(), Some(0));
+        assert!(window.view().validated::<0>().is_err());
+    }
+}

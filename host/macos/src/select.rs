@@ -24,6 +24,7 @@ macro_rules! selection_flags {
         #[derive(Clone, Debug, Default)]
         pub struct SelectedPlan {
             pub archive_plan: CoreArchivePlan,
+            release_links: Option<Result<String, String>>,
             pub(crate) account: Option<exact_apple_tool::build::account_origin::Account>,
             pub worker_font_weights: Vec<u32>,
             pub image_events: exact_apple_tool::build::ImageEvents,
@@ -114,6 +115,7 @@ selection_flags! {
         markdown_runs: true,
         geometry_observers: true,
         host_requires_std: true,
+        paint_order: true,
         ibex_carrier: false,
         app_modules: false,
         app_module_views: false,
@@ -130,7 +132,7 @@ selection_flags! {
         file_picker: false,
         bound_path: true,
         date_picker: true,
-        select_control: false,
+        select_control: true,
         switch_control: false,
         grouped_rows: false,
         wall_clock: true,
@@ -262,6 +264,19 @@ selection_flags! {
 }
 
 impl SelectedPlan {
+    pub(crate) fn core_links(&mut self, plan: &Plan, development: bool) -> Result<String, String> {
+        if let Some(links) = self.release_links.take() {
+            return links;
+        }
+        self.archive_plan.emit_links(
+            plan,
+            self.tier2,
+            self.native_hints.then_some(self.scene_admission),
+            development,
+            &mut Vec::new(),
+        )
+    }
+
     pub(crate) fn mac_prefix(&self) -> &'static str {
         if self.worker_engine {
             "exact_worker_"
@@ -543,6 +558,7 @@ pub(crate) fn select_with_modules(
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
         bound_path,
         date_picker: selection::date_picker(plan, false, false),
+        select_control: exact_core_link::plan_uses_select(plan),
         wall_clock: selection::reads_wall_clock(plan),
         bundle_version: exact_core_plan::host_facts::reads_bundle_version(plan),
         root_settings: plan.root_settings_required(),
@@ -557,6 +573,11 @@ pub(crate) fn select_with_modules(
         ..Default::default()
     };
 
+    // Only a candidate for the minimal archive needs its engine links before
+    // Swift selects the session constructor. Keep them for the archive build.
+    if s.archive_plan.uses_no_std() {
+        s.release_links = Some(s.core_links(plan, false));
+    }
     s.no_std = s.archive_plan.uses_no_std();
     // Every selected entry must accept a WorkerSession. Companions with
     // direct engine access stay on the ordinary captured session.
@@ -597,10 +618,7 @@ pub(crate) fn select_with_modules(
     s.scroll_indicators = selection::scroll_indicators(plan);
     s.scroll_positions = has_props(&[PropId::ScrollLeft, PropId::ScrollTop]);
     s.pinned_headers = s.scroll && selection::pinned_headers(plan);
-    s.grouped_rows = plan
-        .bindings
-        .iter()
-        .any(|b| exact_core_plan::presentation::grouped_row(&b));
+    s.grouped_rows = exact_core_plan::presentation::has_grouped_rows(plan);
     s.native_chain = selection::native_chain(plan);
     s.opening_cover = s.worker_engine
         && s.viewport

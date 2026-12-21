@@ -189,6 +189,7 @@ These are the system interface's own rules, from its guide to writing an app (`d
   each visible column maps directly to its source column.
 
 - **D10. A keyboard to type on.**
+  - Recognize `BrowserBack` in button shortcuts. Keep that key distinct from `Alt+ArrowLeft`. Both navigate back if no menu or handler takes the key.
   - Recognize the [media key names](https://www.w3.org/TR/uievents-key/#keys-multimedia) `MediaPlay`, `MediaPause`, `MediaPlayPause`, `MediaTrackNext` and `MediaTrackPrevious` in button shortcuts. A platform can send them through the desktop keyboard path (LLP 1197 D1).
   - A platform that owns live editing can read `TerminalNodeMeta` through the desktop host and supply the resulting draft with `Host::enter`. Keep native editing keys out of the shared typing path while that field has focus (LLP 1197 D2).
   - A session says which keys its display's keyboard is: a keyboard to type on, which is how it boots, or a keypad (D4). Both arrive as Linux key codes.
@@ -205,7 +206,7 @@ These are the system interface's own rules, from its guide to writing an app (`d
   - Finish pending labels before marking focus in the rounded clip. Invert built-in faces. For an authored face, ask the native painter to mark focus. Its default is inversion. The Windows display draws a border (LLP 1197 D1).
   - The checks are exact2's keyboard and shortcut cases (`1231/typing`). The same key codes on a keypad type nothing, which is the seeded case.
 - **D11. A pointer and a finger.**
-  - Both are aimed at the frame presented, as keys are (D2): the topmost control the frame shows at a point takes them, and behind an open dialog nothing does.
+  - Aim clicks and taps at the presented frame (D2). Search controls from front to back at the point of contact. Skip controls whose computed `pointer-events` is `none` without changing keyboard order. A child can restore pointer input with `auto`. A disabled control still blocks the one below it. Nothing behind an open dialog takes input.
   - The pointer's button going down moves the focus to the control under it, or from everything when there is none; a disabled control leaves the focus where it is. The control is pressed when the button comes up still on it. Moving focus by pointer or touch requests a frame only if it changes the visible focus ring or caret. Other pending frame requests stand.
   - A finger is a tap while it stays within the slop of where it came down, 8 pixels, which is Android's. A tap focuses and presses at its lift, and a drift that leaves the control inside the slop is still that control's tap. Past the slop the finger pans: the chosen scroller follows the finger from there, and the lift presses nothing.
   - For a wheel turn or the start of a pan, take the topmost scrollport at the pointer or where the finger came down. If it cannot move that way, try its ancestors from nearest to farthest. An overlapping sibling behind it never takes the movement (`wheel_pan_and_keys_chain_to_ancestors_not_overlapping_siblings`).

@@ -344,6 +344,18 @@ fn bar_identifiers() -> (Probe, Probe) {
         &[
             Mutation {
                 file: "Chrome.swift",
+                anchor: "if buttons[item.id] == item { continue }",
+                replacement: "if buttons[item.id] == item && (!$active || itemsByNode[item.id]?.accessibilityIdentifier == nil) { continue }",
+                failure: "the first edit after identifier delivery interrupted the pending Done press",
+            },
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "let prior = old.signature",
+                replacement: "let prior = old.signature\n      if $active && prior.trailing.first?.generation != next?.trailing.first?.generation { return false }",
+                failure: "a pending press crossed generations",
+            },
+            Mutation {
+                file: "Chrome.swift",
                 anchor: "backButton.accessibilityIdentifier = back.testId",
                 replacement: "if !$active { backButton.accessibilityIdentifier = back.testId }",
                 failure: "native Back item must bind authored-back; got nil",

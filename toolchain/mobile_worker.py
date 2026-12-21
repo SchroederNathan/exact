@@ -93,7 +93,7 @@ def android(app, work, dest, meta, icon):
     module(raw, work, dest, meta, icon)
 
 
-def device_product(app, work, meta):
+def device_product(app, work, dest, meta):
     symbols = work / "App.app.dSYM"
     env = dict(os.environ, EXACT_DEVICE_DSYM=str(symbols),
                EXACT_DEVICE_ICON_OWNER="xcode" if meta["product"] == "ios" else "linker",
@@ -107,8 +107,16 @@ def device_product(app, work, meta):
     if result.returncode:
         sys.stderr.buffer.write(result.stdout)
         raise ValueError("the device host did not produce a payload")
-    product = Path(json.loads(result.stdout)["result"]["bundle"])
+    receipt = json.loads(result.stdout)
+    product = Path(receipt["result"]["bundle"])
     release.inventory(product)
+    record = product.with_name("linked-expressions.json")
+    for artifact in receipt["artifacts"]:
+        if ROOT / artifact["path"] == record:
+            archived = dest / record.name
+            shutil.copyfile(record, archived)
+            check(artifact["revision"] == "sha256:" + release.sha(archived),
+                  "expression record differs from the build receipt")
     copied = work / "Payload" / product.name
     shutil.copytree(product, copied)
     info = copied / "Info.plist"
@@ -132,7 +140,7 @@ def device_product(app, work, meta):
 
 
 def ios_payload(app, work, dest, meta):
-    copied, symbols = device_product(app, work, meta)
+    copied, symbols = device_product(app, work, dest, meta)
     with ZipFile(dest / "symbols.zip", "x") as archive:
         for name in release.inventory(symbols):
             add_bytes(archive, f"{symbols.name}/{name}", (symbols / name).read_bytes())
@@ -254,7 +262,7 @@ def prepare(args):
         if args.kind == "android":
             android(app, Path(tmp), dest, meta, args.icon)
         elif args.kind == "ios":
-            copied, symbols = device_product(app, Path(tmp), meta)
+            copied, symbols = device_product(app, Path(tmp), dest, meta)
             package_device(copied, symbols, Path(tmp), dest, meta, args.icon, args.privacy)
         elif args.kind == "ios-payload":
             ios_payload(app, Path(tmp), dest, meta)

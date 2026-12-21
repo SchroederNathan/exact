@@ -100,9 +100,9 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Result<String, String> {
     if !plan.facts.media.enabled() {
         return Ok(runtime);
     }
-    runtime.patch(
+    runtime.after(
         "addEventListener('pagehide',event=>{if(event.persisted)return;hidden=true;",
-        "addEventListener('pagehide',event=>{if(event.persisted)return;hidden=true;mediaDestroyAll();",
+        "mediaDestroyAll();",
     )?;
     Ok(runtime)
 }

@@ -1134,6 +1134,7 @@ fn ios_style_findings_locate_only_refused_declarations() {
       text "Selectable" user-select="text"
       button "Act" user-select="none"
       button "Second" user-select="text"
+      input aria-label="Name" user-select="none"
 "#;
     let (out, _) = run("exact check ios", &[("app.contract", app)]);
     let finding = out
@@ -1150,8 +1151,8 @@ fn ios_style_findings_locate_only_refused_declarations() {
     assert_eq!(
         locations,
         [
-            (6, b"user-select".as_slice()),
-            (7, b"user-select".as_slice())
+            (7, b"user-select".as_slice()),
+            (8, b"user-select".as_slice())
         ]
     );
 }

@@ -26,6 +26,11 @@ pub const STYLE_CHANGE_HELPER_SUFFIX: &str = "support/style-change.js";
 pub enum ScriptAction {
     Flex(flex::Edit),
     SetInputValue(usize),
+    /// Append and remove one new grid item with no intervening layout read.
+    TemporaryGridItem {
+        grid: usize,
+        size: [f32; 2],
+    },
     /// Set inline CSS property `prop` (kebab-case) to `value` on element `target`.
     SetStyle {
         target: ElementRef,
@@ -534,7 +539,9 @@ pub fn parse_script(
     if allow_style_change || !stable_targets(doc) {
         return Err("script".into());
     }
-    grid::parse(source, entry, doc).ok_or_else(|| "script".into())
+    grid::parse(source, entry, doc)
+        .or_else(|| grid::temporary_item(source, entry?, doc))
+        .ok_or_else(|| "script".into())
 }
 
 /// Extract a single parameterless named function definition `function name() { body }`

@@ -41,9 +41,8 @@ fn detect_sdk_metadata(simulator: bool) -> Result<SdkMetadata> {
 }
 
 fn validate_commit(commit: &str) -> Result<String> {
-    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!("invalid 40-hex commit {commit:?}").into());
-    }
+    reject_if!(commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        "invalid 40-hex commit {commit:?}");
     Ok(commit.to_ascii_lowercase())
 }
 

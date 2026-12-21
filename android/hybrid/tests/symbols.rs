@@ -350,3 +350,16 @@ fn history_draws_from_a_literal_and_a_bound_source() {
         }
     }
 }
+
+#[test]
+fn a_small_view_box_still_draws_a_triangle() {
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fine-symbol/app.contract");
+    let plan = contract::compile_path(&file).unwrap();
+    let icon = exact_core_plan::icons::icon_of(&plan, &plan.icons[0]).unwrap();
+    let payload = exact_android::symbols::encode_symbol(&icon.form()).unwrap();
+    assert_eq!(
+        payload,
+        "exact-vec:0,0,0.0004,0.0004,1:M0.0002,0;L0.0004,0.0004;L0,0.0004;Z;"
+    );
+}

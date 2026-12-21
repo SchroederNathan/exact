@@ -511,6 +511,7 @@ pub(crate) fn node_styles(
 /// Collected from cold elements and live templates for one publication.
 #[derive(Default)]
 pub(crate) struct LayoutDefaults {
+    pub(crate) markdown: crate::markup::Markers,
     heading: bool,
     button: bool,
     rule: bool,
@@ -545,25 +546,33 @@ impl LayoutDefaults {
     }
 
     pub fn css(&self) -> String {
-        let heading = if self.heading {
-            ":where([data-exact-layout=h]){margin-block:0}"
+        let mut css = String::new();
+        if self.heading {
+            css.push_str(":where([data-exact-layout=h]){margin-block:0}");
+        }
+        if self.button {
+            css.push_str(":where([data-exact-layout=b]){box-sizing:content-box}");
+        }
+        if self.rule {
+            css.push_str(":where([data-exact-layout=r]){width:100%}");
+        }
+        if self.markdown.outside {
+            css.push_str("[data-exact-layout=m]>li::marker{font-variant-numeric:inherit;color:color-mix(in srgb,currentColor 62%,transparent)}");
+        }
+        // An outside marker stays at the margin when the line is centred.
+        // Hang one marker on the line, sharing the item's existing counter.
+        if self.markdown.inside {
+            css.push_str(
+            "[data-exact-layout=i]{text-indent:-40px}\
+             [data-exact-layout=i]::marker{content:none}\
+             [data-exact-layout=i]>span:first-child{display:inline-block;text-align:end;width:40px;white-space:pre;text-indent:0;opacity:.62}\
+             [data-exact-layout=i]>span>[role=none]{display:inline list-item;counter-increment:list-item 0;list-style-position:inside}\
+             [data-exact-layout=i]>span>[role=none]::marker{font-variant-numeric:inherit}");
+        }
+        if css.is_empty() {
+            css
         } else {
-            ""
-        };
-        let button = if self.button {
-            ":where([data-exact-layout=b]){box-sizing:content-box}"
-        } else {
-            ""
-        };
-        let rule = if self.rule {
-            ":where([data-exact-layout=r]){width:100%}"
-        } else {
-            ""
-        };
-        if self.heading || self.button || self.rule {
-            format!("@layer{{{heading}{button}{rule}}}")
-        } else {
-            String::new()
+            format!("@layer{{{css}}}")
         }
     }
 }
@@ -649,6 +658,8 @@ pub(crate) enum Disposition {
     Print(Printer),
     /// Printing it would not reproduce what it does; the reason says what does.
     Behaviour(&'static str),
+    /// Accepted on ordinary elements without playback during the beta.
+    IgnoredMotion,
     /// Part of the declaration printed by another row.
     MergedInto(StyleId),
     /// Not printed yet; the reason says what printing it waits on.
@@ -691,7 +702,8 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::PositionArea => Print(Keyword),
         S::PositionTryFallbacks => Print(Text),
         S::Transition | S::Animation => Print(Text),
-        S::ExitAnimation | S::LayoutTransition | S::DragTimeline | S::TranslateVelocity => Behaviour(MOTION),
+        S::ExitAnimation | S::LayoutTransition => IgnoredMotion,
+        S::DragTimeline | S::TranslateVelocity => Behaviour(MOTION),
         S::PressScale | S::PressOpacity | S::PressOpacityTo | S::PressBackgroundColor | S::PressColor | S::PressCursor => Behaviour(PRESS),
         S::PressHaptic => Print(Keyword),
         S::HoverEffect | S::ScrollEdgeEffect | S::ScrollEdgeEffectHidden | S::SmartInvert | S::ContentTransition | S::GlassTint | S::TintAdjustment
@@ -818,13 +830,14 @@ pub(crate) fn unsupported(id: StyleId) -> String {
 }
 
 /// Row `id` of `style` as one declaration, `name:value;`. `plan` resolves a
-/// font stack. A row the table does not print is refused by name.
+/// font stack. Unsupported rows are refused by name.
 pub(crate) fn declaration(
     style: &StyleProps,
     id: StyleId,
     plan: &crate::plan::Plan,
 ) -> Result<String, String> {
-    if matches!(disposition(id), Disposition::MergedInto(_)) {
+    use Disposition::{IgnoredMotion, MergedInto};
+    if matches!(disposition(id), MergedInto(_) | IgnoredMotion) {
         return Ok(String::new());
     }
     let Disposition::Print(printer) = disposition(id) else {

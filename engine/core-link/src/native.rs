@@ -71,32 +71,31 @@ apple_emitter!(emit_uikit_development, UIKit, true);
 apple_emitter!(emit_appkit, AppKit, false);
 apple_emitter!(emit_appkit_development, AppKit, true);
 
-/// Emit the selected archive links and identify paint bindings that lack a reader.
-pub fn emit_uikit_with_sites(
+/// Return the generated links and their property mask for archive selection.
+pub fn emit_apple_with_sites(
     p: &Plan,
     with_images: bool,
     tier2: bool,
-    native: bool,
-    scene_admission: bool,
+    host: AdmissionHost,
+    scene_admission: Option<bool>,
     development: bool,
     paint_gaps: &mut Vec<BindingsId>,
-) -> Result<String, String> {
-    let target = Some(NativeTarget {
-        scene_admission: native.then_some(scene_admission),
-        host: AdmissionHost::UIKit,
-    });
+) -> Result<(String, u32), String> {
     paint_gaps.clear();
     emit_for_with_sites(
         p,
         false,
         with_images,
         tier2,
-        target,
+        Some(NativeTarget {
+            scene_admission,
+            host,
+        }),
         true,
         development,
         paint_gaps,
     )
-    .map(|(src, _)| src)
+    .map(|(src, _, mask)| (src, mask))
 }
 
 /// Android supplies its native selection via the tool's own build configuration.
@@ -330,6 +329,7 @@ pub(super) fn emit_for(
         development,
         &mut Vec::new(),
     )
+    .map(|(src, data, _)| (src, data))
 }
 
 pub(super) fn supports_open_paint(
@@ -393,6 +393,9 @@ pub fn check_android_commands(
     });
     check
 }
+
+const REFRESH_REPAIR: &str =
+    "Remove `refresh` and `refreshing`. Use a button to run the refresh action.";
 
 /// Android check and the APK linker must reject the same missing presenters.
 pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPresenterRefusal> {
@@ -469,7 +472,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
             Gap::PullToRefresh => (
                 "host.android.pull-to-refresh".into(),
                 "Android has no pull-to-refresh control for a `scroll` or `list`.".into(),
-                "Remove `refresh` and `refreshing`. Use a button to run the refresh action.".into(),
+                REFRESH_REPAIR.into(),
             ),
         };
         AndroidPresenterRefusal { key, message, repair, sites }
@@ -500,7 +503,9 @@ pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Resu
     } else if scene || host == Some(AdmissionHost::UIKit) {
         return Ok(());
     } else if super::plan_uses_refresh(p) {
-        "pull-to-refresh (`refresh=` / `refreshing=`) requires a native Table::Refresh presenter"
+        return Err(format!(
+            "pull-to-refresh requires a native Table::Refresh presenter. {REFRESH_REPAIR}"
+        ));
     } else if super::plan_uses_press_feedback(p) {
         "press feedback (`-exact-press-opacity` / `:active` press styles) requires a native target with `Table::PressFeedback`; fix: target iOS or remove press-feedback styles"
     } else if super::plan_uses_animations(p) {

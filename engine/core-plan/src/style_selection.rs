@@ -1,6 +1,6 @@
 use crate::sites::{node_bindings, BindingKey};
 use crate::vocab::{NodeType, PropId, StyleId};
-use crate::{support, AdmissionHost};
+use crate::{support, AdmissionHost, Mounts};
 use alloc::{format, string::String, vec, vec::Vec};
 use exact_core::layout_seam::eligibility::BoxSummary;
 use exact_plan::{BindingKind, BindingsId, BindingsRow, NodesRow, Plan};
@@ -133,32 +133,41 @@ pub(super) fn opt_out_row(style: u16) -> bool {
     support::unread_style::<{ support::PLAIN_TEXT_NONE }>(style)
 }
 
-/// Check selection and outline opt-outs for one host. Repeated declarations
-/// share a theme lookup per plan and a focus check per node.
+/// Share theme and component lookups across the style checks for one host.
 pub struct StyleOptOuts<'p, const SELECT: u32> {
-    plan: &'p Plan,
+    pub mounts: Mounts<'p, SELECT>,
     host: AdmissionHost,
     pub(super) preview: bool,
     unthemed: core::cell::OnceCell<bool>,
 }
 
 impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
-    pub fn new(plan: &'p Plan, host: AdmissionHost) -> Self {
+    pub fn new(mounts: Mounts<'p, SELECT>, host: AdmissionHost) -> Self {
         Self {
-            plan,
+            mounts,
             host,
             preview: false,
             unthemed: Default::default(),
         }
     }
 
+    /// A paragraph can draw its descendants' glyphs. Only an independent label
+    /// can suppress its drawing and accessibility rows at its own site.
+    pub fn hidden_label(&self, node: &NodesRow) -> bool {
+        crate::visibility::passive_hidden_text(self.mounts.plan, node)
+            && self.mounts.independent(node)
+    }
+
     /// `Some(true)` means the host already honours the opt-out. For `Some(false)`,
     /// admission must find a presenter or refuse the value. Unselected and
     /// unrelated rows return `None`.
-    pub fn for_node(&self, node: NodesRow) -> impl Fn(&BindingsRow) -> Option<bool> + '_ {
+    pub fn for_node(
+        &self,
+        node: NodesRow,
+    ) -> impl Fn(&BindingsRow) -> Option<bool> + use<'_, 'p, SELECT> {
         use AdmissionHost::{AppKit, UIKit};
         use NodeType::{Image, List, Pressable, ScrollView, Text, View};
-        let p = self.plan;
+        let p = self.mounts.plan;
         let passive = core::cell::LazyCell::new(move || passive(p, &node));
         move |b| {
             if b.kind != BindingKind::Style
@@ -171,18 +180,19 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
                 return Some(false);
             }
             let kind = NodeType::from_wire(node.node_type);
+            let uikit_control = self.host == UIKit && support::uikit_none(node.node_type, b.id);
             if outline_binding(b) {
-                return Some(match self.host {
-                    AppKit => true,
-                    UIKit if support::UIKIT_NONE.contains(&(node.node_type, b.id)) => true,
-                    _ => matches!(kind, Some(Text | View)) && *passive,
-                });
+                return Some(
+                    self.host == AppKit
+                        || uikit_control
+                        || matches!(kind, Some(Text | View)) && *passive,
+                );
             }
             let excluded = match (self.preview || self.host == AppKit, kind) {
                 (true, Some(View | Text | Image | ScrollView | List | Pressable)) => true,
-                (_, Some(Text)) => *passive && !grouped_inline_run(p, &node),
+                (_, Some(Text)) => *passive && !grouped_inline_run(&self.mounts, &node),
                 (_, Some(View)) => *passive,
-                _ => false,
+                _ => uikit_control,
             };
             Some(excluded && !requests_text_selection(p, &node))
         }
@@ -191,9 +201,11 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
 
 // UIKit collects a whole paragraph as one label. An exclusion on a run
 // cannot remove its substring from that label's selection document.
-fn grouped_inline_run(p: &Plan, node: &NodesRow) -> bool {
+fn grouped_inline_run<const SELECT: u32>(mounts: &Mounts<'_, SELECT>, node: &NodesRow) -> bool {
+    let p = mounts.plan;
     use NodeType::{Control, List, Pressable, ScrollView, TextInput, View};
-    let boundary = |n: &NodesRow| {
+    let boundary = |id, _, _| {
+        let n = &p.node(id);
         selection_boundary(p, n).is_some()
             || match NodeType::from_wire(n.node_type) {
                 Some(View) => crate::sites::press_handler(p, n),
@@ -201,7 +213,9 @@ fn grouped_inline_run(p: &Plan, node: &NodesRow) -> bool {
                 _ => false,
             }
     };
-    crate::sites::ancestors_until(p, node.parent, node.arm, Some(NodeType::Text), boundary)
+    let text = |id| p.node(id).node_type == NodeType::Text as u8;
+    mounts
+        .ancestors_until(node.parent, node.arm, Some(&text), boundary)
         .into_iter()
         .any(|at| selection_boundary(p, &p.node(at)) == Some(true))
 }
@@ -210,13 +224,17 @@ fn passive(p: &Plan, node: &NodesRow) -> bool {
     node.handlers
         .iter()
         .all(|h| p.handler(h).event == exact_plan::EventKind::Selectionchange)
-        && !node_bindings(p, node).any(|b| {
-            b.kind == BindingKind::Prop
-                && matches!(
-                    PropId::from_wire(b.id),
-                    Some(PropId::TabIndex | PropId::Href | PropId::Focusable | PropId::Autofocus)
-                )
-        })
+        && !binds_focus_or_link(p, node)
+}
+
+pub fn binds_focus_or_link(p: &Plan, node: &NodesRow) -> bool {
+    node_bindings(p, node).any(|prop| {
+        prop.kind == BindingKind::Prop
+            && matches!(
+                PropId::from_wire(prop.id),
+                Some(PropId::TabIndex | PropId::Href | PropId::Focusable | PropId::Autofocus)
+            )
+    })
 }
 
 pub fn selection_binding(p: &Plan, b: &BindingsRow) -> bool {
@@ -264,9 +282,7 @@ pub fn selectable_group(p: &Plan, id: exact_plan::NodesId, b: &BindingsRow) -> b
         && node.node_type == NodeType::View as u8
         && passive(p, &node)
         && (p.nodes.iter().any(|n| n.parent == Some(id))
-            || p.regions.iter().any(|r| r.parent == Some(id))
-            || p.component_uses.iter().any(|r| r.parent == Some(id))
-            || p.component_slots.iter().any(|r| r.parent == Some(id)))
+            || crate::sites::mount_parents(p).any(|parent| parent == id))
 }
 
 /// Explicit exclusions and inner groups stop traversal. A selectable

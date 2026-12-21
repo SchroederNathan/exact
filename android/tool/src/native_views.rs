@@ -84,7 +84,7 @@ fn codec(t: &TypeRef, value: Option<&str>, depth: usize) -> String {
     }
 }
 
-fn bindings(schema: &ModuleSchema, names: &BTreeSet<&str>) -> Result<String> {
+fn bindings(schema: &ModuleSchema, names: &BTreeSet<String>) -> Result<String> {
     let pkg = package(&schema.package_id)?;
     let mut src = format!("package {pkg}\n\nimport exact.android.ExactModuleContext\nimport exact.android.ExactCommand\nimport exact.android.app.Arguments\nimport exact.android.app.Answer\n\n");
     for shape in &schema.shapes {
@@ -157,10 +157,7 @@ fn bindings(schema: &ModuleSchema, names: &BTreeSet<&str>) -> Result<String> {
             });
             (fields, TypeRef::Unit)
         } else {
-            return Err(format!(
-                "{} has no Android operation {name}",
-                schema.package_id
-            ));
+            bail!("{} has no Android operation {name}", schema.package_id);
         };
         src.push_str(&format!(
             "        \"{name}\" -> {{\n            args.start({})\n",
@@ -291,7 +288,7 @@ pub fn stage_android_native_views(
             continue;
         }
         if ext != id {
-            return Err(format!("invalid local Android binding for {id}"));
+            bail!("invalid local Android binding for {id}");
         }
         let mut schema = local::load(&root, id, Target::Android)?;
         let module = root.join("modules").join(local::slug(id)?);
@@ -353,8 +350,7 @@ pub fn stage_android_native_views(
             destroy.push_str(&format!("            if (m{idx}.isInitialized()) runCatching {{ m{idx}.value.destroy() }}\n"));
         }
         if !operations.is_empty() {
-            let names = operations.iter().map(String::as_str).collect();
-            let src = bindings(&schema, &names)?;
+            let src = bindings(&schema, &operations)?;
             write(dir, &format!("bindings_{idx}.kt"), &src)?;
             calls.push_str(&format!(
                 "        \"{id}\" -> {pkg}.invokeExact(context, operation, arguments, command) {{ bytes, latest -> emitSample(context, bytes, latest) }}\n"

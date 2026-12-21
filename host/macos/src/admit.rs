@@ -11,6 +11,13 @@ use exact_plan::{BindingsRow, EventKind, Plan};
 use std::collections::BTreeSet;
 use std::path::Path;
 
+/// Check the complete AppKit presentation, including uses outside the candidate subtree.
+pub fn select_scroll_views(plan: &mut Plan, map: &contract::SourceMap) {
+    map.select_native_scroll_views(plan, "macos", |p, linked| {
+        check_macos_plan(p, map.compiled_app_root(), Some(map), false, linked)
+    });
+}
+
 /// One structured macOS target admission refusal with actionable guidance.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MacosAdmissionRefusal {

@@ -9,6 +9,37 @@ const FIELD: Field = Field {
 };
 
 #[test]
+fn seeded_heading_navigation_wraps_at_the_active_line_and_tracks_edits() {
+    let source = format!(
+        "# 🦊\r\n{}~~~\n# Code\n~~~\n\nItem | Count\n--- | ---\n# Row | 2\n\n    # Indent\n#tag\n> # Quoted\n####### Limit\n   ######\t  茶\nend",
+        "🌲 trail\n".repeat(500)
+    );
+    let position = |word| source[..source.find(word).unwrap()].encode_utf16().count();
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let last = position("茶");
+    let layout = doc.markdown().unwrap();
+    assert_eq!(layout.heading_from(0, false), Some(last));
+    assert_eq!(layout.heading_from(4, true), Some(last));
+    assert_eq!(layout.heading_from(last, false), Some(2));
+    assert_eq!(layout.heading_from(last, true), Some(2));
+    assert_eq!(layout.heading_from(doc.units(), true), Some(last));
+    assert_eq!(layout.heading_from(position("Row"), true), Some(2));
+    assert_eq!(layout.heading_from(doc.units() + 1, true), None);
+    doc.replace(0..1, "x").unwrap();
+    let single = doc.markdown().unwrap();
+    assert_eq!(single.heading_from(0, false), Some(last));
+    assert_eq!(single.heading_from(last, true), None);
+    doc.replace(position("~~~")..position("~~~") + 3, "")
+        .unwrap();
+    let changed = doc.markdown().unwrap();
+    assert_eq!(changed.heading_from(0, false), Some(position("Code") - 3));
+    assert_eq!(
+        changed.heading_from(doc.units(), true),
+        Some(position("Code") - 3)
+    );
+}
+
+#[test]
 fn seeded_enter_continues_only_the_current_complete_item() {
     let at_end = |text: &str| {
         let mut doc = Document::new(FIELD, 1, text).unwrap().with_markdown();

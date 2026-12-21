@@ -61,7 +61,7 @@ pub(crate) struct CodecSpec {
 
 #[derive(Clone, Default)]
 pub(crate) struct Options {
-    pub(crate) external_paths: Vec<String>,
+    pub(crate) external_paths: contract_syntax::ExternalPaths,
     pub(crate) client_shell: bool,
     preserve_query_order: bool,
     pub(crate) reserve_literals: bool,

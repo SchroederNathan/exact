@@ -241,3 +241,48 @@ component Panel(shown: bool)
     assert_eq!(errors[0].span.line, 10);
     assert!(errors[0].message.contains("::backdrop"));
 }
+
+#[test]
+fn labelled_controls_follow_their_row_titles() {
+    use exact_engine_api::{Engine, Event, Verdict, Viewport};
+    use exact_scene::{Acknowledgement, Snapshot};
+
+    let source = include_str!("../../../semantics/corpus/views/labelled-controls.contract");
+    let plan = contract::compile(source).unwrap();
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let mut engine = exact_runner::from_plan_viewport(plan, 1, viewport).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let first = engine.take_revision().unwrap().unwrap();
+    scene.apply(&first).unwrap();
+    let tree = engine.style_snapshot().unwrap();
+    let node = |id: &str| tree.find_by_test_id(id).unwrap();
+    let check = |scene: &Snapshot, switch: &str, field: &str| {
+        for (id, expected) in [
+            ("switch", switch),
+            ("menu", "Units"),
+            ("edit", "Notifications"),
+            ("field", field),
+            ("slider", "Volume"),
+        ] {
+            assert_eq!(scene.name(node(id)).as_deref(), Some(expected), "{id}");
+        }
+    };
+    check(&scene, "Reminders", "Name Profile");
+
+    let h = first.header;
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    let edit = Event::Press { node: node("edit") };
+    assert_eq!(engine.post(edit), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let update = engine.take_revision().unwrap().unwrap();
+    scene.apply(&update).unwrap();
+    check(&scene, "Daily reminders", "Name");
+}

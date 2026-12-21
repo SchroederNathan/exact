@@ -513,7 +513,7 @@ fn refused_web_styles_point_to_each_attribute_across_components() {
 component App:
   view:
     column:
-      text "Café" testId="first" -exact-press-opacity=0.5 -exact-layout-transition="500ms ease-in-out"
+      text "Café" testId="first" -exact-press-opacity=0.5 -exact-translate-velocity="10 0"
       Other()
 "#;
     let other = r#"component Other:
@@ -547,8 +547,8 @@ component App:
         assert_eq!(
             actual,
             [
-                ("app.contract", "-exact-layout-transition"),
                 ("app.contract", "-exact-press-opacity"),
+                ("app.contract", "-exact-translate-velocity"),
                 ("other.contract", "-exact-press-opacity"),
             ]
         );

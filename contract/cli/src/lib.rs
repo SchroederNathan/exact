@@ -71,6 +71,8 @@ pub mod previews;
 pub use previews::{previews_path_json, verify_previews_path_json};
 mod fact_enums;
 mod map;
+mod scrolling;
+pub use scrolling::target_links;
 mod midi;
 mod module_events;
 mod module_rust;
@@ -128,9 +130,9 @@ pub use contract_types::strings::Strings;
 /// crate its grants for the compatibility id (`Caltrain.grants()`).
 pub use exact_data_seam::DataSource;
 pub use manifest::{
-    external_paths, reserved_literals_refusal, web_auth, Activity, AuthManifest, CapturedManifest,
-    Configuration, EventStream, Manifest, Parameter, WebAuth, Widget, WEB_FIX,
-    WEB_OUTPUT_DIRECTORIES, WEB_PATHS,
+    admit_external_paths, external_paths, reserved_literals_refusal, web_auth, Activity,
+    AuthManifest, CapturedManifest, Configuration, EventStream, Manifest, Parameter, WebAuth,
+    Widget, WEB_FIX, WEB_OUTPUT_DIRECTORIES, WEB_PATHS,
 };
 pub use map::{
     compile_path_mapped_inline, compile_path_mapped_with_omissions,

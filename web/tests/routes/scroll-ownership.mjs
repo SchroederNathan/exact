@@ -1090,7 +1090,7 @@ export function scrollOwnershipTests({test, afterAll}) {
             '      text "arrival?undefined:routeURL(raw,true) /*continuation{*/" testId="authored-markers"\n');
         } else if (fixture.startsWith('bound-offset-')) {
           const source = readFileSync(join(import.meta.dir, 'scroll-ownership', departures + '.contract'), 'utf8');
-          const dialog = fixture === 'bound-offset-dialog' ? `      dialog testId="notice":
+          const dialog = fixture === 'bound-offset-dialog' ? `      dialog aria-label="Notice" testId="notice":
         scroll width=160 height=80 scrollLeft=120 testId="strip":
           view width=800 min-width=800 height=40
 ` : '';

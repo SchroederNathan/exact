@@ -67,6 +67,7 @@ css/css-align/abspos/stretch-intrinsic-size-vrl-htb.html	pass	12	1
 css/css-align/abspos/stretch-intrinsic-size-vrl-vrl.html	pass	12	1
 css/css-align/abspos/table-align-self-stretch.html	pass	8	1
 css/css-align/abspos/table-justify-self-stretch.html	pass	8	1
+css/css-align/baseline-rules/synthesized-baseline-inline-block-001.html	pass	3	1
 css/css-align/blocks/align-content-block-float-001.html	pass	4	1
 css/css-align/blocks/justify-self-htb-ltr-htb.html	pass	16	1
 css/css-align/blocks/justify-self-htb-ltr-vlr.html	pass	16	1
@@ -260,6 +261,8 @@ css/css-flexbox/table-with-percent-intrinsic-width.html	pass	2	1
 css/css-flexbox/text-as-flexitem-size-001.html	pass	18	1
 css/css-flexbox/total-min-max-violation-zero.html	pass	2	1
 css/css-grid/abspos/absolute-positioning-definite-sizes-001.html	pass	1	1
+css/css-grid/abspos/empty-grid-001.html	pass	9	1
+css/css-grid/abspos/grid-container-min-max-height-abspos-descendant-001.html	pass	3	1
 css/css-grid/abspos/grid-positioned-items-and-autofit-tracks-001.html	pass	1	1
 css/css-grid/abspos/grid-positioned-items-and-autofit-tracks-002.html	pass	1	1
 css/css-grid/abspos/grid-positioned-items-and-autofit-tracks-003.html	pass	1	1
@@ -396,6 +399,7 @@ css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-012.html	
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-001.html	pass	4	1
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-002.html	pass	4	1
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-003.html	pass	4	1
+css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-004.html	pass	1	1
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-005.html	pass	4	1
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-006.html	pass	4	1
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-007.html	pass	4	1
@@ -472,6 +476,7 @@ css/css-grid/grid-items/grid-item-min-contribution-behaves-as-auto-001.html	pass
 css/css-grid/grid-items/grid-item-min-contribution-fit-content-001.html	fails	1	1
 css/css-grid/grid-items/grid-item-min-max-width-contribution-001.html	pass	2	1
 css/css-grid/grid-items/grid-item-minimum-size-single-axis-scroll-container.html	pass	4	1
+css/css-grid/grid-items/grid-items-percentage-paddings-015.html	pass	1	1
 css/css-grid/grid-items/grid-items-percentage-paddings-margins-track-change-001.html	pass	1	1
 css/css-grid/grid-model/compute-intrinsic-widths-scrollbar-001.html	pass	2	1
 css/css-grid/grid-model/fixed-width-intrinsic-width-should-exclude-scrollbar-001.html	pass	2	1
