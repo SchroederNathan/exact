@@ -127,7 +127,12 @@ private final class Arrangements {
     let routes = changed.union(revision.removedNodes(.nativeviewdata))
     var bars: [(Pair, NavigationBarSettings)] = []
     var claimed = Set<UInt64>()
-    for id in changed { state.bindings[id] = readSettings(scene, id) }
+    for id in changed {
+      let payload = stringBytes {
+        exact_snapshot_side_text(scene.raw, SceneTable.nativeviewdata.rawValue, UInt64(id), $0)
+      }
+      state.bindings[id] = NavigationBarSettings.read("arranged-panes", from: payload)
+    }
     let candidates = Set(state.pairs.keys).union(state.bindings.keys)
     for id in candidates.sorted(by: { (scene.place($0) ?? .max) < (scene.place($1) ?? .max) }) {
       let pair = state.pairs[id]
@@ -184,9 +189,8 @@ private final class Arrangements {
         for child in children { host.mount(child, ordering: false) }
       }
       if settings.title != nil, !claimed.insert(entry.visit).inserted { settings.title = nil }
-      if settings.title == nil || routes.contains(entry.node) || revision.header.whole != 0 {
-        pair.bar.release(owner)
-      }
+      let reset = pair.ownerNode != entry.node || revision.header.whole != 0
+      if reset || settings.title == nil || routes.contains(entry.node) { pair.bar.release(owner) }
       pair.ownerNode = entry.node
       bars.append((pair, settings))
     }
@@ -202,13 +206,6 @@ private final class Arrangements {
       syncBlankLargeTitle(host, owner, pair.ownerNode)
     }
     if state.bindings.isEmpty { state.close(host) }
-  }
-
-  static func readSettings(_ scene: Snapshot, _ id: UInt32) -> NavigationBarSettings? {
-    let payload = stringBytes {
-      exact_snapshot_side_text(scene.raw, SceneTable.nativeviewdata.rawValue, UInt64(id), $0)
-    }
-    return NavigationBarSettings.read("arranged-panes", from: payload)
   }
 
   private func remove(_ host: SessionView, _ id: UInt32, _ pair: Pair, _ changes: inout Set<UInt32>)

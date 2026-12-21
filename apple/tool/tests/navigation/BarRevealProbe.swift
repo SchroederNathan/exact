@@ -543,6 +543,39 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
     check(
       baseline.minimizationBehavior == .never && baseline.safeAreaAdjustment == .automatic,
       "a shared bar leaked an outgoing override into the route")
+    recover([route, pair])
+    publish(false, scroll: 0, bindings: [.init(node: 20, payload: "other\0{}")])
+    check(
+      page.navigationItem.navigationBarMinimization.minimizationBehavior == .automatic,
+      "a replacement hatch inherited the previous route settings")
+    recover([route, pair])
+    let retag = SceneRevision()
+    retag.header = .init(revision: revision, whole: 0, roots: 1)
+    revision += 1
+    retag.entries = [.init(visit: 1, node: 90, outlet: 1)]
+    retag.nodes = [.init(node: 90, children_offset: 1, children_count: 2, width: 390, height: 844)]
+    retag.children = [90, 80, 70]
+    retag.nodeChildren = [90: [80, 70]]
+    retag.chrome = [.init(node: 90)]
+    retag.removals = [
+      .init(table: SceneTable.node.rawValue, key: (1 << 32) | 20),
+      .init(table: SceneTable.chrome.rawValue, key: 20),
+      .init(table: SceneTable.nativeviewdata.rawValue, key: 20),
+    ]
+    _ = try! host.apply(retag)
+    let rebound = page.navigationItem.navigationBarMinimization
+    check(
+      page.contentScrollView(for: .top) === reader && rebound.minimizationBehavior == .automatic
+        && rebound.safeAreaAdjustment == .enabled,
+      "a retained visit kept bar settings from its previous root")
+    recover([])
+    var custom = page.navigationItem.navigationBarMinimization
+    custom.safeAreaAdjustment = .disabled
+    page.navigationItem.navigationBarMinimization = custom
+    recover([])
+    check(
+      page.navigationItem.navigationBarMinimization == custom,
+      "recovery reset a navigation item without a route binding")
     closeArrangements(host)
   }
 }

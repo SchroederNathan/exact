@@ -309,6 +309,9 @@ final class Snapshot {
       kids.removeAll()
       parents.removeAll()
       chromes.removeAll()
+      for id in bindings.keys {
+        store.texts[(UInt64(SceneTable.nativeviewdata.rawValue) << 32) | UInt64(id)] = nil
+      }
       bindings.removeAll()
       positions.removeAll()
       chromeItems.removeAll()
@@ -327,7 +330,9 @@ final class Snapshot {
       case SceneTable.entry.rawValue:
         entries.removeAll { $0.visit == r.key }
       case SceneTable.chrome.rawValue: chromes.removeValue(forKey: id)
-      case SceneTable.nativeviewdata.rawValue: bindings.removeValue(forKey: id)
+      case SceneTable.nativeviewdata.rawValue:
+        bindings.removeValue(forKey: id)
+        store.texts[(UInt64(r.table) << 32) | UInt64(id)] = nil
       case SceneTable.scrollposition.rawValue: positions.removeValue(forKey: id)
       case SceneTable.chromeitem.rawValue: chromeItems.removeValue(forKey: id)
       case SceneTable.covered.rawValue: covered.removeValue(forKey: id)
