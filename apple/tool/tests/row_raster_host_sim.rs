@@ -409,6 +409,18 @@ struct RowRasterHostSimTests {
       }
       return ready()
     }
+    func startFling(_ from: CGFloat, _ to: CGFloat) -> RowRasterHost {
+      RowRasterHost.detach(from: view)
+      let host = RowRasterHost.ensure(on: view)
+      let time = CACurrentMediaTime()
+      RowRasterHost.setScrollerActive(view, scrollId: 2, active: true)
+      scroll.contentOffset.y = from
+      RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: time)
+      scroll.contentOffset.y = to
+      RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: time + 0.001)
+      check(host.currentScrollVelocity(2) >= 20_000, "expected a draft-speed scroll")
+      return host
+    }
     func updateText(_ text: String) -> RowRasterKey? {
       setNode(61, kind: .text, frame: overlap, parent: 60, role: .text, text: text)
       return active.captureRowIfEligible(
@@ -488,6 +500,30 @@ struct RowRasterHostSimTests {
     check(apply([2, 61]) == [2, 60, 61, 62, 57] && formerList.activeTiles[60] == nil,
       "a former scroll container kept its tile")
     setNode(2, kind: .box, flags: SceneFlag.scrolls, frame: scroll.frame, parent: 1)
+
+    let late = startFling(240, 300)
+    check(apply([60]).isEmpty && late.shelf.inFlightCount == 1, "expected an offscreen draft worker")
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
+    check(waitUntil { late.shelf.inFlightCount == 0 }, "late worker did not finish")
+    scroll.contentOffset.y = 590
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    check(late.activeTiles[60]?.view.layer.contentsScale == late.currentScale(view),
+      "a draft completed after idle and stayed blurry on reveal")
+
+    view.views[56] = other
+    test_scene_move(59, 56)
+    other.contentOffset.y = 590
+    let split = startFling(530, 590)
+    check(apply([59, 60]).isEmpty && split.activeTiles[60]?.view.layer.contentsScale == 1
+      && split.activeTiles[59]?.view.layer.contentsScale == split.currentScale(view),
+      "two panes shared the first row's scroll velocity")
+    RowRasterHost.setScrollerActive(view, scrollId: 56, active: true)
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
+    check(waitUntil { split.activeTiles[60]?.view.layer.contentsScale == split.currentScale(view) }
+      && split.shelf.isScrolling, "a drag in the other pane blocked the resting row upgrade")
+    RowRasterHost.setScrollerActive(view, scrollId: 56, active: false)
+    test_scene_move(59, 2)
+    view.views[56] = nil
 
     setNode(61, kind: .nativeview, frame: overlap, parent: 60)
     setNode(55, kind: .text, frame: overlap, parent: 60, role: .text, text: "Photo")

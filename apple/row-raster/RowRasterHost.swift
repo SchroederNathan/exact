@@ -155,9 +155,10 @@ final class RowRasterHost {
     host.shelf.isScrolling = anyActive
     if !anyActive {
       host.shelf.trimRestingTo(targetBytes: host.shelf.maxBytes / 4)
-      host.upgradeDraftTilesIfNeeded(view: view)
     }
-    if !active, !host.deferredAssetRepaints.isEmpty,
+    guard !active else { return }
+    host.upgradeDraftTilesIfNeeded(view: view, scrollId: scrollId)
+    if !host.deferredAssetRepaints.isEmpty,
       let scroll = view.views[scrollId] as? UIScrollView
     {
       host.flushDeferredAssetRepaints(view: view, scroll: scroll)
@@ -250,28 +251,18 @@ final class RowRasterHost {
     }
   }
 
-  private func renderOrCached(
-    _ snap: RowRasterSnapshot, fast: Bool
-  ) -> (image: CGImage, scale: CGFloat, key: RowRasterKey, fromCache: Bool)? {
-    if let cached = shelf.cachedImage(for: snap.key) {
-      return (cached, snap.scale, snap.key, true)
-    }
-    if fast && snap.scale > 1.0 {
-      let lowKey = draftKey(for: snap)
-      let lowSnap = RowRasterSnapshot(
-        key: lowKey, sizePt: snap.sizePt, scale: 1.0, isOpaque: snap.isOpaque, items: snap.items)
-      guard let img = RowRasterPainter.render(lowSnap, cache: renderCache) else { return nil }
-      return (img, 1.0, lowKey, false)
-    }
-    guard let img = RowRasterPainter.render(snap, cache: renderCache) else { return nil }
-    return (img, snap.scale, snap.key, false)
+  private func draft(_ snap: RowRasterSnapshot) -> RowRasterSnapshot {
+    RowRasterSnapshot(
+      key: draftKey(for: snap), sizePt: snap.sizePt, scale: 1, isOpaque: snap.isOpaque,
+      items: snap.items)
   }
 
-  private func upgradeDraftTilesIfNeeded(view: SessionView) {
+  private func upgradeDraftTilesIfNeeded(view: SessionView, scrollId: UInt32) {
     guard let scene = view.snapshot else { return }
     let targetScale = currentScale(view)
     guard targetScale > 1.0 else { return }
     for (rowId, tile) in activeTiles where tile.view.layer.contentsScale < targetScale {
+      guard scene.parent(rowId) == Int64(scrollId) else { continue }
       repaintTileAfterWarm(
         rowId: rowId, nodeGeneration: tile.nodeGeneration, view: view, scene: scene,
         scale: targetScale)
@@ -418,12 +409,42 @@ final class RowRasterHost {
     max(1, view.window?.windowScene?.screen.scale ?? UIScreen.main.scale)
   }
 
-  private func renderBatchParallel(
-    _ snapshots: [RowRasterSnapshot],
-    fastVelocity: Bool
-  ) -> [CGImage?] {
+  private typealias VisibleRow = (rowId: UInt32, generation: UInt32, captured: CapturedRow)
+
+  private func renderVisibleRows(
+    _ rows: [VisibleRow], view: SessionView, scene: Snapshot, finish: (VisibleRow, Bool) -> Void
+  ) {
+    guard !rows.isEmpty else { return }
+    // A single publication can expose rows from panes moving at different speeds.
+    let snapshots = rows.map { item -> RowRasterSnapshot in
+      inFlightTokens.removeValue(forKey: item.rowId)?.cancel()
+      let snap = item.captured.snapshot
+      guard snap.scale > 1, let parent = UInt32(exactly: scene.parent(item.rowId)),
+        isExtremeScrollVelocity(parent)
+      else { return snap }
+      return draft(snap)
+    }
+    let images = renderBatchParallel(snapshots)
+    for (index, row) in rows.enumerated() {
+      guard let image = images[index] else {
+        finish(row, false)
+        continue
+      }
+      let snap = snapshots[index]
+      let full = snap.scale == row.captured.snapshot.scale
+      if full { shelf.storeRendered(key: snap.key, image: image) }
+      installCapturedTile(
+        rowId: row.rowId, nodeGeneration: row.generation, snapshotKey: snap.key,
+        image: image, scale: snap.scale, captured: row.captured, view: view,
+        scene: scene, warmAssets: full)
+      finish(row, true)
+    }
+  }
+
+  private func renderBatchParallel(_ snapshots: [RowRasterSnapshot]) -> [CGImage?] {
     let count = snapshots.count
     let cache = renderCache
+    if count == 1 { return [RowRasterPainter.render(snapshots[0], cache: cache)] }
     let imgs = UnsafeMutablePointer<CGImage?>.allocate(capacity: count)
     imgs.initialize(repeating: nil, count: count)
     defer {
@@ -431,15 +452,7 @@ final class RowRasterHost {
       imgs.deallocate()
     }
     DispatchQueue.concurrentPerform(iterations: count) { i in
-      let snap = snapshots[i]
-      if fastVelocity && snap.scale > 1.0 {
-        let lowSnap = RowRasterSnapshot(
-          key: draftKey(for: snap), sizePt: snap.sizePt, scale: 1.0,
-          isOpaque: snap.isOpaque, items: snap.items)
-        imgs[i] = RowRasterPainter.render(lowSnap, cache: cache)
-      } else {
-        imgs[i] = RowRasterPainter.render(snap, cache: cache)
-      }
+      imgs[i] = RowRasterPainter.render(snapshots[i], cache: cache)
     }
     return (0..<count).map { imgs[$0] }
   }
@@ -481,8 +494,7 @@ final class RowRasterHost {
     _ urgent: [UInt32], scrollId: UInt32, view: SessionView, scene: Snapshot
   ) {
     guard !urgent.isEmpty else { return }
-    let fast = isExtremeScrollVelocity(scrollId)
-    var batch: [(rowId: UInt32, generation: UInt32, captured: CapturedRow)] = []
+    var batch: [VisibleRow] = []
     for rowId in urgent {
       guard let pending = pendingOffscreenRows[rowId], let node = scene.node(rowId),
         node.generation == pending.nodeGeneration, scene.parent(rowId) == Int64(scrollId)
@@ -495,7 +507,6 @@ final class RowRasterHost {
         restoreNativeRow(rowId, view: view, scene: scene)
         continue
       }
-      inFlightTokens.removeValue(forKey: rowId)?.cancel()
       let snap = captured.snapshot
       if let cached = shelf.cachedImage(for: snap.key) {
         installCapturedTile(
@@ -514,34 +525,8 @@ final class RowRasterHost {
         orderTiles(scrollId, scroll, view: view, scene: scene)
       }
     }
-    if batch.count == 1 {
-      let (rowId, generation, captured) = batch[0]
-      guard let rendered = renderOrCached(captured.snapshot, fast: fast) else {
-        return restoreNativeRow(rowId, view: view, scene: scene)
-      }
-      if !rendered.fromCache && rendered.scale == captured.snapshot.scale {
-        shelf.storeRendered(key: captured.snapshot.key, image: rendered.image)
-      }
-      installCapturedTile(
-        rowId: rowId, nodeGeneration: generation, snapshotKey: rendered.key,
-        image: rendered.image, scale: rendered.scale, captured: captured, view: view,
-        scene: scene, warmAssets: rendered.scale == captured.snapshot.scale)
-      return
-    }
-    let images = renderBatchParallel(batch.map { $0.captured.snapshot }, fastVelocity: fast)
-    for (index, item) in batch.enumerated() {
-      guard let image = images[index] else {
-        restoreNativeRow(item.rowId, view: view, scene: scene)
-        continue
-      }
-      let snap = item.captured.snapshot
-      let draft = fast && snap.scale > 1.0
-      if !draft { shelf.storeRendered(key: snap.key, image: image) }
-      installCapturedTile(
-        rowId: item.rowId, nodeGeneration: item.generation,
-        snapshotKey: draft ? draftKey(for: snap) : snap.key,
-        image: image, scale: draft ? 1.0 : snap.scale, captured: item.captured,
-        view: view, scene: scene, warmAssets: !draft)
+    renderVisibleRows(batch, view: view, scene: scene) { row, installed in
+      if !installed { restoreNativeRow(row.rowId, view: view, scene: scene) }
     }
   }
 
@@ -649,7 +634,7 @@ final class RowRasterHost {
     guard !candidateRows.isEmpty else { return (skipped, restored) }
 
     // A discontinuous jump can expose several uncached rows in one publication.
-    var jumpVisibleBatch: [(rowId: UInt32, nodeGen: UInt32, captured: CapturedRow)] = []
+    var jumpVisibleBatch: [VisibleRow] = []
     for rowId in candidateRows {
       guard let rowNode = snapshot.node(rowId) else {
         _ = retireTile(rowId)
@@ -720,42 +705,11 @@ final class RowRasterHost {
         }
       }
     }
-    if jumpVisibleBatch.count >= 2 {
-      let count = jumpVisibleBatch.count
-      for i in 0..<count { inFlightTokens.removeValue(forKey: jumpVisibleBatch[i].rowId)?.cancel() }
-      let scrollParent = snapshot.parent(jumpVisibleBatch[0].rowId)
-      let fast = scrollParent >= 0 && isExtremeScrollVelocity(UInt32(scrollParent))
-      let results = renderBatchParallel(
-        jumpVisibleBatch.map { $0.captured.snapshot }, fastVelocity: fast)
-      for i in 0..<count {
-        guard let img = results[i] else { continue }
-        let item = jumpVisibleBatch[i]
-        let tileScale: CGFloat = fast ? 1.0 : scale
-        let tileKey =
-          fast && scale > 1.0 ? draftKey(for: item.captured.snapshot) : item.captured.snapshot.key
-        if !fast { shelf.storeRendered(key: item.captured.snapshot.key, image: img) }
-        installCapturedTile(
-          rowId: item.rowId, nodeGeneration: item.nodeGen, snapshotKey: tileKey, image: img,
-          scale: tileScale, captured: item.captured, view: view, scene: snapshot, warmAssets: !fast)
-        skipped.formUnion(item.captured.subtree)
-      }
-    } else if jumpVisibleBatch.count == 1 {
-      let item = jumpVisibleBatch[0]
-      let fast =
-        snapshot.parent(item.rowId) >= 0
-        && isExtremeScrollVelocity(UInt32(snapshot.parent(item.rowId)))
-      if let rendered = renderOrCached(item.captured.snapshot, fast: fast) {
-        inFlightTokens.removeValue(forKey: item.rowId)?.cancel()
-        if !rendered.fromCache && rendered.scale == scale {
-          shelf.storeRendered(key: item.captured.snapshot.key, image: rendered.image)
-        }
-        installCapturedTile(
-          rowId: item.rowId, nodeGeneration: item.nodeGen, snapshotKey: rendered.key,
-          image: rendered.image, scale: rendered.scale, captured: item.captured, view: view,
-          scene: snapshot, warmAssets: rendered.scale == scale)
-        skipped.formUnion(item.captured.subtree)
-      } else if !shelf.isScrolling {
-        _ = enqueueRaster(rowId: item.rowId, nodeGeneration: item.nodeGen, captured: item.captured)
+    renderVisibleRows(jumpVisibleBatch, view: view, scene: snapshot) { row, installed in
+      if installed {
+        skipped.formUnion(row.captured.subtree)
+      } else if !shelf.isScrolling && jumpVisibleBatch.count == 1 {
+        enqueueRaster(rowId: row.rowId, nodeGeneration: row.generation, captured: row.captured)
       }
     }
     return (skipped, restored)
@@ -1337,20 +1291,7 @@ final class RowRasterHost {
     let fastOffscreen =
       activeTiles[rowId] == nil && captured.snapshot.scale > 1
       && isExtremeScrollVelocity(scrollParent)
-    let renderScale = fastOffscreen ? 1 : captured.snapshot.scale
-    let renderSnap: RowRasterSnapshot
-    if fastOffscreen {
-      let lowKey = draftKey(for: captured.snapshot)
-      renderSnap = RowRasterSnapshot(
-        key: lowKey,
-        sizePt: captured.snapshot.sizePt,
-        scale: renderScale,
-        isOpaque: captured.snapshot.isOpaque,
-        items: captured.snapshot.items
-      )
-    } else {
-      renderSnap = captured.snapshot
-    }
+    let renderSnap = fastOffscreen ? draft(captured.snapshot) : captured.snapshot
     var admission = shelf.reserve(
       node: rowId,
       nodeGeneration: nodeGeneration,
@@ -1411,6 +1352,8 @@ final class RowRasterHost {
         else { return }
         let result: CapturedRow
         if let pending = self.pendingOffscreenRows[rowId] {
+          // A draft arriving after the stop callback missed the upgrade pass.
+          if fastOffscreen && !self.isExtremeScrollVelocity(scrollParent) { return }
           guard pending.nodeGeneration == nodeGeneration,
             pending.captured?.snapshot.key == captured.snapshot.key
           else { return }
@@ -1438,7 +1381,7 @@ final class RowRasterHost {
         }
         self.installCapturedTile(
           rowId: rowId, nodeGeneration: nodeGeneration, snapshotKey: renderSnap.key,
-          image: image, scale: renderScale, captured: result, view: owner, scene: scene,
+          image: image, scale: renderSnap.scale, captured: result, view: owner, scene: scene,
           warmAssets: !fastOffscreen)
       }
     }
