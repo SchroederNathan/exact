@@ -44,6 +44,7 @@ final class RowRasterHost {
   private var pendingOffscreenRows: [UInt32: PendingRow] = [:]
   var deferredAssetRepaints: [UInt32: (scrollId: UInt32, nodeGeneration: UInt32)] = [:]
   private var inFlightTokens: [UInt32: RasterCancelToken] = [:]
+  private var uncachedScrollRedraw = false
   struct WarmTicket {
     let generation: UInt32
     let request: RowRasterPendingAsset
@@ -1345,11 +1346,17 @@ final class RowRasterHost {
       )
     }
     let stamp: RowRasterStamp?
+    let scrollPressure = admission == .refusedBudgetDuringScroll
     switch admission {
     case .admitted(let reservation):
       stamp = reservation
-    case .refusedPinnedBudget:
+    case .refusedBudgetDuringScroll, .refusedPinnedBudget:
       guard activeTiles[rowId] != nil else { return false }
+      // Allow one replacement outside the shelf during a drag, never speculative work.
+      if scrollPressure {
+        guard !uncachedScrollRedraw else { return false }
+        uncachedScrollRedraw = true
+      }
       stamp = nil
     default:
       return false
@@ -1363,6 +1370,7 @@ final class RowRasterHost {
       let image = token.isCancelled ? nil : RowRasterPainter.render(renderSnap, cache: cache)
       DispatchQueue.main.async {
         guard let self else { return }
+        if scrollPressure { self.uncachedScrollRedraw = false }
         let current = self.inFlightTokens[rowId] === token
         if current { self.inFlightTokens.removeValue(forKey: rowId) }
         let scene = self.owner?.snapshot

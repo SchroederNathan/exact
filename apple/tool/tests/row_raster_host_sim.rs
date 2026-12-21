@@ -419,8 +419,10 @@ struct RowRasterHostSimTests {
     RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
     shelf.trimRestingTo(targetBytes: 0)
     // Occupy the remaining budget with a reservation, without allocating a large image.
-    let pressure = RowRasterKey(contentDigest: 42, envEpoch: shelf.envEpoch, widthPx: 4,
-      heightPx: Int32((shelf.maxBytes - shelf.totalChargedBytes) / 16))
+    var pressure: RowRasterKey {
+      RowRasterKey(contentDigest: 42, envEpoch: shelf.envEpoch, widthPx: 4,
+        heightPx: Int32((shelf.maxBytes - shelf.totalChargedBytes) / 16))
+    }
     guard case .admitted(let charge) = shelf.reserve(node: 20, nodeGeneration: 1, key: pressure),
       let readyKey = updateText("Photo ready"),
       case .refusedPinnedBudget = shelf.reserve(node: 60, nodeGeneration: 1, key: readyKey)
@@ -430,6 +432,20 @@ struct RowRasterHostSimTests {
     check(waitUntil { active.activeTiles[60]?.key == readyKey },
       "a pinned shelf dropped the active image repaint")
     shelf.finishWorker(stamp: charge, image: nil, currentNodeGeneration: 1)
+
+    shelf.trimRestingTo(targetBytes: 0)
+    guard case .admitted(let busy) = shelf.reserve(node: 20, nodeGeneration: 1, key: pressure),
+      let scrollingKey = updateText("New while full")
+    else { return check(false, "expected a full shelf during the drag") }
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: true)
+    check(shelf.reserve(node: 60, nodeGeneration: 1, key: scrollingKey) == .refusedBudgetDuringScroll,
+      "the shelf must reject ordinary work under scroll pressure")
+    check(apply([61]).isEmpty && waitUntil { active.activeTiles[60]?.key == scrollingKey },
+      "scroll pressure displaced a visible tile instead of redrawing it")
+    check(shelf.cachedImage(for: scrollingKey) == nil && shelf.inFlightCount == 1,
+      "an uncached redraw consumed a second reservation")
+    shelf.finishWorker(stamp: busy, image: nil, currentNodeGeneration: 1)
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
 
     _ = updateText("Resting redraw")
     let native = apply([61])
