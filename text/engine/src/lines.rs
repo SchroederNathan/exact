@@ -519,7 +519,7 @@ impl Prepared {
             filter,
             ..self.as_ref()
         };
-        let fast_ok = p.plain_measure() && !p.flow.has_paint_positions;
+        let fast_ok = p.plain_measure && !p.flow.has_paint_positions;
         let caps = shaper.capabilities();
         let mut width: f64 = 0.;
         let mut start = 0;
@@ -613,7 +613,6 @@ struct Hanging {
 pub(super) struct Measure {
     start: usize,
     hanging: Option<Hanging>,
-    plain: bool,
     settled: usize,
     next_tab: usize,
     next_edge: usize,
@@ -867,7 +866,6 @@ impl Measure {
         Self {
             start: first,
             hanging: None,
-            plain: p.plain_measure(),
             settled: first,
             next_edge: if p.filter == BreakFilter::Layout && p.has_negative_edges {
                 inline_edges.partition_point(|e| e.byte <= p.flow.byte(first))
@@ -953,7 +951,7 @@ impl Measure {
         {
             fit_end = p.measured_end(fit_end, end);
         }
-        if self.plain {
+        if p.plain_measure {
             return Some((self.origin + (p.prefix[fit_end] - p.prefix[self.start])) - self.origin);
         }
         // A following collapsible space starts a new run. Until the
@@ -1123,7 +1121,7 @@ impl Scan {
                 return Poll::Pending;
             };
             let mut fits_line = fits(used, self.width);
-            if fits_line && soft && !self.measure.plain {
+            if fits_line && soft && !p.plain_measure {
                 let width = self.width + FIT_ALLOWANCE;
                 let rewind = self.seen[0];
                 let overflows = || inline_edge_overflows(rewind, p, end, used, width);
@@ -1133,7 +1131,7 @@ impl Scan {
             }
             // A plain soft break has no inline edges or out-of-flow
             // positions that could override the prefix fit.
-            let action = if b.kind == BreakKind::Soft && self.measure.plain && fits_line {
+            let action = if b.kind == BreakKind::Soft && p.plain_measure && fits_line {
                 CandidateAction::Push {
                     stop: false,
                     wrap_newline: false,

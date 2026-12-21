@@ -126,6 +126,8 @@ pub struct PreparedCore {
     /// True iff at least one run belongs to a cursive joining script (`Arabic`, etc.).
     pub(crate) has_joining_runs: bool,
     pub(super) has_negative_edges: bool,
+    /// Prefix differences suffice for measuring line candidates.
+    pub(super) plain_measure: bool,
     pub(crate) estimated_heap_bytes: u32,
     pub tab_size: f64,
     pub(super) prefix: Vec<f64>,
@@ -172,16 +174,6 @@ impl PreparedCore {
         hyphens.get(at).filter(|h| {
             start <= h.cell && (h.cell + 1 < end || end == self.flow.cells.len() && h.end == end)
         })
-    }
-
-    /// The line scanner can use prefix differences without inspecting boxes.
-    #[inline]
-    pub(super) fn plain_measure(&self) -> bool {
-        self.tabs().is_empty()
-            && self.edge_prefix().is_empty()
-            && self.spaced_hyphens().is_empty()
-            && !self.flow.has_place
-            && self.itemization.boxes.is_empty()
     }
 
     /// True iff no flow cell can produce tabs, empty-inline flags, or atomic/place entries.

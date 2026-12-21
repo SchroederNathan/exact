@@ -730,6 +730,11 @@ impl Prepared {
                 cache.run.level.0 == resolved_default_base
                     && (idx == 0 || runs[idx - 1].run.bytes.end == cache.run.bytes.start)
             });
+        let plain_measure = itemization.boxes.is_empty()
+            && tabs.is_empty()
+            && edge_prefix.is_empty()
+            && spaced_hyphens.is_empty()
+            && !flow.has_place;
         let simple_header = flow.cells.is_empty()
             || (shaper_caps.unsafe_to_break
                 && shaper_caps.unsafe_to_concat
@@ -738,11 +743,7 @@ impl Prepared {
                 && resolved_default_base <= 1
                 && (resolved_default_base == 0 || (0..cells).all(|i| merged.level(i) == Some(1)))
                 && bases.is_empty()
-                && itemization.boxes.is_empty()
-                && tabs.is_empty()
-                && edge_prefix.is_empty()
-                && spaced_hyphens.is_empty()
-                && !flow.has_place
+                && plain_measure
                 && !flow.has_paint_positions
                 && shape_failure.is_none()
                 && runs_contiguous_same_level
@@ -850,6 +851,7 @@ impl Prepared {
             plain_prefix_header: simple_header,
             has_joining_runs,
             has_negative_edges,
+            plain_measure,
             estimated_heap_bytes,
             tab_size: settings.tab_size,
             prefix,
