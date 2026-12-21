@@ -159,25 +159,26 @@ fn the_blur_guard_follows_keyed_labels_across_remounts() {
         .unwrap();
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
-        for (press, radius) in [
-            (None, Some(4.)),
-            (Some("change"), Some(0.)),
+        for (press, radii) in [
+            (None, Some([4., 0., 0., 0.])),
+            (Some("swap"), Some([0., 4., 0., 0.])),
+            (Some("change"), Some([0., 0., 0., 3.])),
             (Some("toggle"), None),
             (Some("change"), None),
-            (Some("toggle"), Some(4.)),
+            (Some("toggle"), Some([0., 4., 0., 0.])),
         ] {
+            let keys = |engine: &mut _| ["Lake", "Peak"].map(|name| find(engine, name));
+            let before = (press == Some("swap")).then(|| keys(&mut engine));
             if let Some(id) = press {
                 let node = find(&mut engine, id);
                 assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
                 assert_eq!(engine.run(), Verdict::Accepted);
             }
             drain_scene(&mut engine, &mut scene);
-            for (name, expected) in [
-                ("Lake", radius),
-                ("Peak", radius.map(|_| 0.)),
-                ("Fixed", radius.map(|_| 0.)),
-                ("Live", radius.map(|r| if r == 0. { 3. } else { 0. })),
-            ] {
+            if let Some(before) = before {
+                assert_eq!(keys(&mut engine), before);
+            }
+            for (i, name) in ["Lake", "Peak", "Fixed", "Live"].into_iter().enumerate() {
                 let q = Question::Find {
                     test_id: name.into(),
                 };
@@ -191,7 +192,7 @@ fn the_blur_guard_follows_keyed_labels_across_remounts() {
                         .0
                         .radius
                 });
-                assert_eq!(actual, expected, "{name} after {press:?}");
+                assert_eq!(actual, radii.map(|r| r[i]), "{name} after {press:?}");
             }
         }
     }

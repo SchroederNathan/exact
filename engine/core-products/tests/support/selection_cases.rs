@@ -28,20 +28,25 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
         r#"component App:
   state query = " "
   state shown = true
-  derive effect = query.trim().isEmpty() ? "blur(4px)" : "none"
+  state names = ["Lake", "Peak"]
+  derive live = query
+  action swap:
+    names = ["Peak", "Lake"]
   action change:
     query = query == " " ? "Lake" : " "
   action toggle:
     shown = !shown
   view:
     column:
+      let effect = query.trim().isEmpty() ? "blur(4px)" : "none"
+      button "Swap" press=swap testId="swap"
       button "Change" press=change testId="change"
       button "Toggle" press=toggle testId="toggle"
       if shown:
-        for name in ["Lake", "Peak"] key=name:
-          text name testId=name filter=(name == "Lake" ? effect : "none")
+        for name, i in names key=name:
+          text name testId=name filter=(i == 0 ? effect : "none")
         Panel(label="Fixed", query=" ")
-        Panel(label="Live", query=query)
+        Panel(label="Live", query=live)
 component Panel(label: string, query: string):
   derive effect = query.trim().isEmpty() ? "none" : "blur(3px)"
   view:
