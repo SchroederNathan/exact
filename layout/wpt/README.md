@@ -1412,8 +1412,11 @@ origins remain unsupported.
 [CSS Overflow 3 §2.2](https://www.w3.org/TR/css-overflow-3/#scrollable) ·
 [§3.3](https://www.w3.org/TR/css-overflow-3/#overflow-propagation)
 
-The pinned profile reserves no space for scrollbars. On Linux, the launcher
-passes `--hide-scrollbars` to reproduce the geometry of overlay scrollbars.
+The pinned profile reserves no space for scrollbars. On macOS the launcher
+selects `OverlayScrollbar:mode/overlay` in Chrome so the current pointing
+device cannot change the gutter. Hiding classic scrollbars on macOS still
+leaves a 30 px deduction for a stable root gutter on both edges. On Linux
+the launcher passes `--hide-scrollbars`.
 The live replay checks forced scrollbars on the root and the body. Even with
 `scrollbar-gutter: stable both-edges` on the root, `100vw` by `100vh` remains
 800 by 600 px. Thin overlay scrollbars also leave both client dimensions
