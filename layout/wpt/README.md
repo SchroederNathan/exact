@@ -147,9 +147,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   dimension attributes or authored ratio. Keep the attribute absent in
   the reading. Require static in-flow images whose sizes and any limits
   resolve to pixels. Their horizontal block or flow root must have a
-  known pixel width and may have automatic height. On a 40 px line, a
-  50 px image and a 10 px image with a −20 px start margin fit together.
-  At −19 px the second image wraps.
+  pixel width with no intrinsic width limits. Its height may be automatic.
+  On a 40 px line, a 50 px image and a 10 px image with a −20 px start
+  margin fit together. At −19 px the second image wraps.
   [CSS 2 §10.3.2](https://www.w3.org/TR/CSS22/visudet.html#inline-replaced-width)
 
   Check these lines in standards mode without scripted edits. Use

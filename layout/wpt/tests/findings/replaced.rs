@@ -414,6 +414,8 @@ fn css_dimensions_place_an_inline_image_without_a_source() {
         page.replace("width:5ch", "width:5ch;position:absolute"),
         page.replace("width:5ch", "width:5ch;float:left"),
         page.replace("width:4ch", "width:auto"),
+        page.replace("width:4ch", "width:4ch;min-width:max-content"),
+        page.replace("width:4ch", "width:4ch;max-width:min-content"),
         page.replace("width:4ch", "width:4ch;display:grid"),
         page.replace("width:4ch", "width:4ch;display:flex"),
     ] {

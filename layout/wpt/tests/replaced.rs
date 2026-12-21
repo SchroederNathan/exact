@@ -54,6 +54,7 @@ fn definite_image<'a>(
     }
     if missing_src {
         return style.display == Display::Inline
+            && !parent.has_intrinsic_bounds(0)
             && (parent.size[1] == LengthValue::Auto || parent.size[1].is_nonneg_finite_px());
     }
     // Intrinsic bounds and flex sizing can measure the image before
