@@ -90,6 +90,8 @@ final class RasterRowHostView: UIView {
   }
 }
 
+typealias RowRasterReply = Result<(CGImage?, CGSize), Error>
+
 extension RowRasterHost {
   final class WarmTicket {
     let generation: UInt32
@@ -275,7 +277,7 @@ extension RowRasterHost {
       let asset = ticket.request
       guard warmingAssets[rowId]?[asset.nodeId] === ticket else { continue }
       ticket.handle = rowRasterWarmAsset(view, asset, onScreen: onScreen) {
-        [weak self, weak view, weak ticket] cgImage in
+        [weak self, weak view, weak ticket] reply in
         guard let self, let ticket, self.warmingAssets[rowId]?[asset.nodeId] === ticket else {
           return
         }
@@ -285,14 +287,20 @@ extension RowRasterHost {
           let rowNode = scene.node(rowId), rowNode.generation == nodeGeneration,
           let tile = self.activeTiles[rowId], tile.nodeGeneration == nodeGeneration
         else { return }
-        guard let cgImage else {
+        if case .failure(let error) = reply {
+          guard (error as? URLError)?.code != .cancelled else { return }
           tile.view.failedImages[asset.nodeId] = asset
+          rowRasterReportFailure(view, asset, error)
           return
         }
+        guard case .success((let cgImage?, let natural)) = reply else { return }
         // The loader may evict the image before the worker paints the row.
         self.warmDecodedImages[rowId, default: [:]][asset.nodeId] =
           RowRasterDecodedAsset(request: asset, image: cgImage)
-        self.reportedNaturalSizes[asset.nodeId] = asset
+        if self.reportedNaturalSizes[asset.nodeId] != asset {
+          self.reportedNaturalSizes[asset.nodeId] = asset
+          rowRasterReportNaturalSize(view, asset, natural)
+        }
         // A decoded image can paint ahead of the tighter remote fetch window.
         let scrollId = scene.parent(rowId)
         if scrollId >= 0, let scroll = view.views[UInt32(scrollId)] as? UIScrollView,
@@ -331,8 +339,11 @@ extension RowRasterHost {
 private func rowRasterBackedOff<T: UIView>(_: T, _: RowRasterPendingAsset) -> Bool { false }
 
 @inline(__always)
+private func rowRasterReportFailure<T: UIView>(_: T, _: RowRasterPendingAsset, _: Error) {}
+
+@inline(__always)
 private func rowRasterWarmAsset<T: UIView>(
-  _: T, _: RowRasterPendingAsset, onScreen _: Bool, _: @escaping (CGImage?) -> Void
+  _: T, _: RowRasterPendingAsset, onScreen _: Bool, _: @escaping (RowRasterReply) -> Void
 ) -> (NSString, UUID)? { nil }
 
 @inline(__always)

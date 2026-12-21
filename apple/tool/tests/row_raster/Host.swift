@@ -19,7 +19,9 @@ func test_resting_offset() -> Double
 final class TestScroll: CompletionScroll {
   var cachedImages: [UInt32: CGImage] = [:]
   var warmRequests: [UInt32] = []
-  var warmReplies: [UInt32: (CGImage?) -> Void] = [:]
+  var warmReplies: [UInt32: (RowRasterReply) -> Void] = [:]
+  var imageErrors = 0
+  var imageSizes = 0
   var imageReads = 0
   var remoteBackoff = false
   var source = "image"
@@ -123,14 +125,23 @@ func rowRasterBackedOff(_ view: SessionView, _ asset: RowRasterPendingAsset) -> 
   asset.kind == 0 && (view.views[2] as? TestScroll)?.remoteBackoff == true
 }
 
+func rowRasterReportFailure(_ view: SessionView, _ asset: RowRasterPendingAsset, _ error: Error) {
+  (view.views[2] as? TestScroll)?.imageErrors += 1
+}
+
+func rowRasterReportNaturalSize(_ view: SessionView, _ asset: RowRasterPendingAsset, _ size: CGSize)
+{
+  (view.views[2] as? TestScroll)?.imageSizes += 1
+}
+
 func rowRasterWarmAsset(
   _ view: SessionView, _ asset: RowRasterPendingAsset, onScreen: Bool,
-  _ done: @escaping (CGImage?) -> Void
+  _ done: @escaping (RowRasterReply) -> Void
 ) -> (NSString, UUID)? {
   guard let scroll = view.views[2] as? TestScroll else { return nil }
   scroll.warmRequests.append(asset.nodeId)
   if let image = scroll.cachedImages[asset.nodeId] {
-    done(image)
+    done(.success((image, asset.pixels)))
     return nil
   }
   scroll.warmReplies[asset.nodeId] = done
@@ -631,7 +642,9 @@ struct RowRasterHostSimTests {
     guard let pending = capture(), pending.pendingAssets.count == 2 else {
       return check(false, "expected two uncached images")
     }
-    scroll.warmReplies[61]?(nil)
+    let rejected = RowRasterReply.failure(URLError(.badServerResponse))
+    let loaded = RowRasterReply.success((image, overlap.size))
+    scroll.warmReplies[61]?(rejected)
     check(
       mixed.warmingAssets[60]?[61] == nil && mixed.warmingAssets[60]?[62] != nil,
       "a failed photo did not release just its own ticket")
@@ -652,7 +665,7 @@ struct RowRasterHostSimTests {
     guard let reply = scroll.warmReplies[61] else {
       return check(false, "expected a photo request")
     }
-    reply(nil)
+    reply(rejected)
     check(
       waitUntil { mixed.warmingAssets[60] == nil } && scroll.warmRequests.count == 2,
       "a failed photo request remained active or retried immediately")
@@ -662,11 +675,14 @@ struct RowRasterHostSimTests {
     check(
       scroll.warmRequests.count == 3 && scroll.warmRequests.last == 61,
       "a failed photo blocked a later redraw")
-    reply(image)
+    let counts = (scroll.imageErrors, scroll.imageSizes)
+    reply(loaded)
+    reply(rejected)
+    check(counts == (scroll.imageErrors, scroll.imageSizes), "a stale reply reported an image")
     check(
       mixed.warmDecodedImages[60]?[61] == nil && mixed.warmingAssets[60]?[61] != nil,
       "an obsolete callback replaced the new photo request")
-    scroll.warmReplies[61]?(image)
+    scroll.warmReplies[61]?(loaded)
     check(
       waitUntil { mixed.warmingAssets.isEmpty && mixed.activeTiles[60]?.decodedImages[61] != nil },
       "the replacement photo never reached the row")
@@ -692,8 +708,8 @@ struct RowRasterHostSimTests {
       waitUntil { refused.shelf.inFlightCount == 0 } && refused.warmingAssets[60]?.count == 2,
       "expected both image requests to start")
     scroll.remoteBackoff = true
-    scroll.warmReplies[61]?(nil)
-    scroll.warmReplies[62]?(nil)
+    scroll.warmReplies[61]?(rejected)
+    scroll.warmReplies[62]?(rejected)
     func retryPhotos() {
       refused.repaintTileAfterWarm(
         rowId: 60, nodeGeneration: row.generation,
@@ -714,12 +730,18 @@ struct RowRasterHostSimTests {
       waitUntil { refused.warmingAssets[60]?.count == 2 }
         && scroll.warmRequests.suffix(2).sorted() == [61, 62],
       "replacement sources inherited failures")
-    scroll.warmReplies[61]?(nil)
-    scroll.warmReplies[62]?(nil)
+    scroll.warmReplies[61]?(rejected)
+    scroll.warmReplies[62]?(rejected)
     changeAppearance(refused)
     check(
       scroll.warmRequests.count == 7 && refused.warmingAssets[60]?.count == 2,
       "a changed appearance inherited image failures")
+    let errors = scroll.imageErrors
+    scroll.warmReplies[62]?(.failure(URLError(.cancelled)))
+    retryPhotos()
+    check(
+      scroll.imageErrors == errors && refused.warmingAssets[60]?[62] != nil,
+      "a cancelled icon was reported as missing or blocked its replacement")
     scroll.source = "replacement"
     scroll.warmReplies.removeAll()
     let paired = deferRows([60])
@@ -737,8 +759,8 @@ struct RowRasterHostSimTests {
       let tile = paired.activeTiles[60]?.view
     else { return check(false, "expected a pinned shelf") }
     RowRasterHost.setScrollerActive(view, scrollId: 2, active: true)
-    scroll.warmReplies[61]?(image)
-    scroll.warmReplies[62]?(image)
+    scroll.warmReplies[61]?(loaded)
+    scroll.warmReplies[62]?(loaded)
     check(
       paired.deferredAssetRepaints[60]?.wait == .raster,
       "the second image must wait for the active redraw")

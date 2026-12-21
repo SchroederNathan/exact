@@ -205,21 +205,14 @@ pub(super) fn emit_row_raster_hooks(
              \x20 guard view.imageLoader.backoffEnabled, let url = URL(string: asset.name) else { return false }\n\
              \x20 return view.imageLoader.failureBackoff.remainingSeconds(for: url, now: ProcessInfo.processInfo.systemUptime) != nil\n\
              }\n\
-             func rowRasterWarmAsset(_ view: SessionView, _ asset: RowRasterPendingAsset, onScreen: Bool, _ done: @escaping (CGImage?) -> Void) -> (NSString, UUID)? {\n\
+             func rowRasterReportFailure(_ view: SessionView, _ asset: RowRasterPendingAsset, _ error: Error) {\n\
+             \x20 view.reportImageFailure(id: asset.nodeId, generation: asset.nodeGeneration, kind: asset.kind, source: asset.name)\n\
+             \x20 NSLog(\"Exact refused image: %@; check the source and response\", error.localizedDescription)\n\
+             }\n\
+             func rowRasterWarmAsset(_ view: SessionView, _ asset: RowRasterPendingAsset, onScreen: Bool, _ done: @escaping (RowRasterReply) -> Void) -> (NSString, UUID)? {\n\
              \x20 let priority: ImagePriority = onScreen ? .visible : .lookahead\n\
-             \x20 let finish: (Result<LoadedImage, Error>) -> Void = { [weak view] result in\n\
-             \x20   switch result {\n\
-             \x20   case .success(let loaded):\n\
-             \x20     view?.reportNaturalImageSize(id: asset.nodeId, generation: asset.nodeGeneration, kind: asset.kind, source: asset.name, size: loaded.natural)\n\
-             \x20     done(loaded.image.cgImage)\n\
-             \x20   case .failure(let error):\n\
-             \x20     let cancelled = (error as? URLError)?.code == .cancelled || (error as NSError).code == NSURLErrorCancelled\n\
-             \x20     if !cancelled {\n\
-             \x20       view?.reportImageFailure(id: asset.nodeId, generation: asset.nodeGeneration, kind: asset.kind, source: asset.name)\n\
-             \x20       NSLog(\"Exact refused image: %@; check the source and response\", error.localizedDescription)\n\
-             \x20     }\n\
-             \x20     done(nil)\n\
-             \x20   }\n\
+             \x20 let finish: (Result<LoadedImage, Error>) -> Void = { result in\n\
+             \x20   done(result.map { ($0.image.cgImage, $0.natural) })\n\
              \x20 }\n\
              \x20 if asset.kind == 0, let url = URL(string: asset.name) {\n\
              \x20   return view.imageLoader.loadRemoteForRaster(url, pixels: asset.pixels, fit: asset.fit, scale: asset.scale, priority: priority, done: finish)\n\
@@ -385,7 +378,10 @@ mod tests {
         assert!(full.contains("view.imageLoader.failureBackoff.remainingSeconds(for: url"));
         assert!(full.contains("rowRasterUpdateAssetPriority("));
         assert!(full.contains("Exact refused image:"));
-        assert!(full.contains("error.localizedDescription)\n      }\n      done(nil)"));
+        let (_, warm) = full.split_once("func rowRasterWarmAsset(").unwrap();
+        let (warm, _) = warm.split_once("\n}\n").unwrap();
+        assert!(warm.contains("done(result.map { ($0.image.cgImage, $0.natural) })"));
+        assert!(!warm.contains("reportImageFailure") && !warm.contains("reportNaturalImageSize"));
 
         let mut heading_no_styles = String::new();
         SwiftHooks {

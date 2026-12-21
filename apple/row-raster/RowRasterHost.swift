@@ -1414,7 +1414,7 @@ private func rowRasterCachedAsset<T: UIView>(
 ) -> (CGImage, CGSize)? { nil }
 
 @inline(__always)
-private func rowRasterReportNaturalSize<T: UIView>(
+func rowRasterReportNaturalSize<T: UIView>(
   _: T, _: RowRasterPendingAsset, _: CGSize
 ) {}
 
