@@ -313,6 +313,13 @@ final class RowRasterHost {
     let host = ensure(on: view)
     let (skipped, restored) = host.prepareApply(
       view: view, snapshot: snapshot, touched: touched, removed: removed)
+    // A surviving row can retire an old tile and claim a new one in this revision.
+    if !restored.isEmpty {
+      touched.formUnion(restored)
+      gates.formUnion(restored)
+      geometry.append(contentsOf: restored)
+      replaced.append(contentsOf: restored)
+    }
     if !skipped.isEmpty {
       touched.subtract(skipped)
       gates.subtract(skipped)
@@ -320,11 +327,6 @@ final class RowRasterHost {
       replaced.removeAll { skipped.contains($0) }
       reordered.removeAll { skipped.contains($0) }
       moved.removeAll { skipped.contains($0) }
-    }
-    if !restored.isEmpty {
-      touched.formUnion(restored)
-      geometry.append(contentsOf: restored)
-      replaced.append(contentsOf: restored)
     }
   }
 

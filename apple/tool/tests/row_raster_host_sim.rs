@@ -114,6 +114,26 @@ void test_scene_set_node(
     }
 }
 
+static void omit_node(uint32_t *ids, size_t *count, uint32_t id) {
+    for (size_t i = 0; i < *count; ++i) {
+        if (ids[i] != id) continue;
+        memmove(ids + i, ids + i + 1, (*count - i - 1) * sizeof(*ids));
+        --*count;
+        return;
+    }
+    abort();
+}
+
+void test_scene_remove_leaf(uint32_t id) {
+    if (id >= MAX_NODES || !g_scene.nodes[id].present || g_scene.nodes[id].children_count) abort();
+    int64_t parent = g_scene.nodes[id].parent;
+    if (parent < 0 || parent >= MAX_NODES) abort();
+    FakeNode *p = &g_scene.nodes[parent];
+    omit_node(p->children, &p->children_count, id);
+    omit_node(g_scene.order, &g_scene.order_count, id);
+    g_scene.nodes[id].present = 0;
+}
+
 void test_scene_set_inert(uint32_t id, bool inert) {
     if (id < MAX_NODES) g_scene.nodes[id].inert = inert;
 }
@@ -355,6 +375,8 @@ func test_scene_set_node(
   _ x: Float, _ y: Float, _ w: Float, _ h: Float,
   _ parent: Int64, _ role: UInt32, _ text: UnsafePointer<CChar>?
 )
+@_silgen_name("test_scene_remove_leaf")
+func test_scene_remove_leaf(_ id: UInt32)
 @_silgen_name("test_scene_set_inert")
 func test_scene_set_inert(_ id: UInt32, _ inert: Bool)
 @_silgen_name("test_scene_set_side_flags")
@@ -414,11 +436,17 @@ struct RowRasterHostSimTests {
   @MainActor
   static func checkDeferredRows(_ view: SessionView, _ scroll: UIScrollView) {
     let scene = view.snapshot!
-    func apply(_ ids: Set<UInt32>) -> Set<UInt32> {
+    func apply(_ ids: Set<UInt32>, removing: [UInt32] = []) -> Set<UInt32> {
       var touched = ids, gates = ids
       var geometry = [UInt32](), replaced = [UInt32](), reordered = [UInt32](), moved = [UInt32]()
+      for id in removing { test_scene_remove_leaf(id) }
       RowRasterHost.prepareApply(view, snapshot: scene, touched: &touched, gates: &gates,
-        geometry: &geometry, replaced: &replaced, reordered: &reordered, moved: &moved, removed: [])
+        geometry: &geometry, replaced: &replaced, reordered: &reordered, moved: &moved, removed: removing)
+      if !removing.isEmpty {
+        check(touched.isEmpty && gates.isEmpty && geometry.isEmpty && replaced.isEmpty,
+          "a row selected for rasterization also scheduled native descendants")
+      }
+      check(gates == touched, "native row restoration skipped interaction checks")
       return touched
     }
     // Stay on the main thread until the rows return, before a worker can install a tile.
@@ -488,6 +516,21 @@ struct RowRasterHostSimTests {
       && view.views[15]?.accessibilityElementsHidden == true,
       "native row restoration exposed an inert control")
     test_scene_set_side_flags(11, false, false)
+
+    setNode(60, kind: .box, frame: CGRect(x: 0, y: 620, width: 390, height: 72),
+      parent: 2, role: .listitem)
+    for id: UInt32 in [61, 62, 63] {
+      setNode(id, kind: .text, frame: overlap, parent: 60, role: .text, text: "Item \(id)")
+    }
+    scroll.bounds.size.height = 180
+    let partial = deferRows([60])
+    _ = apply([60], removing: [62])
+    check(partial.activeTiles.isEmpty, "an offscreen row should remain deferred")
+    scroll.contentOffset.y = 590
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    check(partial.activeTiles[60]?.subtree == [60, 61, 63], "stale deferred children")
+    _ = apply([60], removing: [63])
+    check(partial.activeTiles[60]?.subtree == [60, 61], "stale tiled children")
   }
 
   @MainActor
