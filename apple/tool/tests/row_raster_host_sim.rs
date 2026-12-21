@@ -44,6 +44,7 @@ func test_resting_offset() -> Double
 final class TestScroll: CompletionScroll {
   var cachedImages: [UInt32: CGImage] = [:]
   var warmRequests: [UInt32] = []
+  var warmReplies: [UInt32: (CGImage?) -> Void] = [:]
   var source = "image"
   override var animatingOffset: Bool { requestedAnimation }
   var simulatedTrack = false
@@ -140,6 +141,11 @@ func rowRasterWarmAsset(
 ) -> (NSString, UUID)? {
   guard let scroll = view.views[2] as? TestScroll else { return nil }
   scroll.warmRequests.append(asset.nodeId)
+  if let image = scroll.cachedImages[asset.nodeId] {
+    done(image)
+    return nil
+  }
+  scroll.warmReplies[asset.nodeId] = done
   return (asset.name as NSString, UUID())
 }
 
@@ -522,6 +528,48 @@ struct RowRasterHostSimTests {
       check(scroll.warmRequests == (mixed ? [62, 61] : [61]) && images.deferredAssetRepaints.isEmpty,
         "a visible row did not request each image exactly once")
     }
+    let mixed = deferRows([60])
+    scroll.contentOffset.y = 590
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    check(waitUntil { mixed.shelf.inFlightCount == 0 }, "the mixed row never finished")
+    func capture() -> RowRasterHost.CapturedRow? {
+      mixed.captureRowIfEligible(rowId: 60, rowNode: row, view: view, snapshot: scene,
+        scale: mixed.currentScale(view))
+    }
+    guard let pending = capture(), pending.pendingAssets.count == 2 else {
+      return check(false, "expected two uncached images")
+    }
+    scroll.warmReplies[61]?(nil)
+    check(mixed.warmingAssets[60]?[61] == nil && mixed.warmingAssets[60]?[62] != nil,
+      "a failed photo did not release just its own ticket")
+    mixed.cancelWarmAssets(60, view: view)
+    scroll.warmRequests.removeAll()
+    scroll.cachedImages[62] = image
+    guard let ready = capture(), let local = RowRasterPainter.render(ready.snapshot) else {
+      return check(false, "expected a cached icon beside a remote photo")
+    }
+    mixed.shelf.storeRendered(key: ready.snapshot.key, image: local)
+    mixed.scheduleAssetWarm(rowId: 60, nodeGeneration: row.generation,
+      pendingAssets: pending.pendingAssets, view: view)
+    check(waitUntil { mixed.activeTiles[60]?.key == ready.snapshot.key }
+      && scroll.warmRequests.sorted() == [61, 62],
+      "a synchronous icon hit duplicated the remote request")
+    guard let reply = scroll.warmReplies[61] else { return check(false, "expected a photo request") }
+    reply(nil)
+    check(waitUntil { mixed.warmingAssets[60] == nil } && scroll.warmRequests.count == 2,
+      "a failed photo request remained active or retried immediately")
+    mixed.repaintTileAfterWarm(rowId: 60, nodeGeneration: row.generation, view: view,
+      scene: scene, scale: mixed.currentScale(view))
+    check(scroll.warmRequests.count == 3 && scroll.warmRequests.last == 61,
+      "a failed photo blocked a later redraw")
+    reply(image)
+    check(mixed.warmDecodedImages[60]?[61] == nil && mixed.warmingAssets[60]?[61] != nil,
+      "an obsolete callback replaced the new photo request")
+    scroll.warmReplies[61]?(image)
+    check(waitUntil { mixed.warmingAssets.isEmpty && mixed.activeTiles[60]?.decodedImages[61] != nil },
+      "the replacement photo never reached the row")
+    scroll.warmReplies.removeAll()
+    scroll.cachedImages.removeAll()
   }
 
   @MainActor

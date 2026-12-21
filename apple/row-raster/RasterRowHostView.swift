@@ -89,11 +89,24 @@ final class RasterRowHostView: UIView {
 }
 
 extension RowRasterHost {
+  final class WarmTicket {
+    let generation: UInt32
+    let request: RowRasterPendingAsset
+    var handle: (NSString, UUID)?
+
+    init(_ generation: UInt32, _ request: RowRasterPendingAsset) {
+      self.generation = generation
+      self.request = request
+    }
+
+    func cancel(_ view: SessionView) {
+      if let (key, ticket) = handle { rowRasterCancelAsset(view, key, ticket) }
+    }
+  }
+
   func cancelWarmAssets(_ rowId: UInt32, view: SessionView) {
     guard let tickets = warmingAssets.removeValue(forKey: rowId) else { return }
-    for held in tickets.values {
-      rowRasterCancelAsset(view, held.key, held.ticket)
-    }
+    for held in tickets.values { held.cancel(view) }
   }
 
   func rebalanceWarmAssetPriorities(view: SessionView, scroll: UIScrollView) {
@@ -108,7 +121,9 @@ extension RowRasterHost {
       }
       let onScreen = rowNode.frame.maxY >= visMin && rowNode.frame.minY <= visMax
       for held in tickets.values {
-        rowRasterUpdateAssetPriority(view, held.key, held.ticket, onScreen: onScreen)
+        if let (key, ticket) = held.handle {
+          rowRasterUpdateAssetPriority(view, key, ticket, onScreen: onScreen)
+        }
       }
     }
   }
@@ -218,6 +233,7 @@ extension RowRasterHost {
     // A row can have a local decode in flight while a remote image waits for visibility.
     var previous = warmingAssets.removeValue(forKey: rowId) ?? [:]
     var tickets: [UInt32: WarmTicket] = [:]
+    var starts: [WarmTicket] = []
     for asset in orderedAssets {
       if let held = previous[asset.nodeId], held.generation == nodeGeneration,
         held.request == asset
@@ -229,19 +245,31 @@ extension RowRasterHost {
         deferredRemote = true
         continue
       }
-      let handle = rowRasterWarmAsset(view, asset, onScreen: onScreen) {
-        [weak self, weak view] cgImage in
-        guard let self, let view, let scene = view.snapshot,
+      let ticket = WarmTicket(nodeGeneration, asset)
+      tickets[asset.nodeId] = ticket
+      starts.append(ticket)
+    }
+    // A bundled cache hit can repaint immediately. Publish the whole batch first.
+    if !tickets.isEmpty { warmingAssets[rowId] = tickets }
+    for held in previous.values { held.cancel(view) }
+    for ticket in starts {
+      let asset = ticket.request
+      guard warmingAssets[rowId]?[asset.nodeId] === ticket else { continue }
+      ticket.handle = rowRasterWarmAsset(view, asset, onScreen: onScreen) {
+        [weak self, weak view, weak ticket] cgImage in
+        guard let self, let ticket, self.warmingAssets[rowId]?[asset.nodeId] === ticket else {
+          return
+        }
+        self.warmingAssets[rowId]?.removeValue(forKey: asset.nodeId)
+        if self.warmingAssets[rowId]?.isEmpty == true { self.warmingAssets[rowId] = nil }
+        guard let cgImage, let view, let scene = view.snapshot,
           let rowNode = scene.node(rowId), rowNode.generation == nodeGeneration,
           self.activeTiles[rowId]?.nodeGeneration == nodeGeneration
         else { return }
-        // Retain the decoded CGImage on the row even if `ImageLoader.decoded` skipped caching
-        // (e.g., > decodedLimit) or later evicted it under memory pressure.
-        if let cgImage {
-          self.warmDecodedImages[rowId, default: [:]][asset.nodeId] =
-            RowRasterDecodedAsset(request: asset, image: cgImage)
-          self.reportedNaturalSizes[asset.nodeId] = asset
-        }
+        // The loader may evict the image before the worker paints the row.
+        self.warmDecodedImages[rowId, default: [:]][asset.nodeId] =
+          RowRasterDecodedAsset(request: asset, image: cgImage)
+        self.reportedNaturalSizes[asset.nodeId] = asset
         // Defer repaint if the row is currently more than half a viewport away (avoiding
         // off-screen double-rasterization at 96k pt/s), but record it so scrolling back into
         // view paints the completed image rather than stranding the placeholder.
@@ -266,15 +294,7 @@ extension RowRasterHost {
           self.deferredAssetRepaints[rowId] = (UInt32(scrollId), nodeGeneration)
         }
       }
-      if let (key, ticket) = handle {
-        tickets[asset.nodeId] = WarmTicket(
-          generation: nodeGeneration, request: asset, key: key, ticket: ticket)
-      }
     }
-    for held in previous.values {
-      rowRasterCancelAsset(view, held.key, held.ticket)
-    }
-    if !tickets.isEmpty { warmingAssets[rowId] = tickets }
     if deferredRemote, let scene = view.snapshot {
       let scrollId = scene.parent(rowId)
       if scrollId >= 0 {

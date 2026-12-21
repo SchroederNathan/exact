@@ -45,12 +45,6 @@ final class RowRasterHost {
   var deferredAssetRepaints: [UInt32: (scrollId: UInt32, nodeGeneration: UInt32)] = [:]
   private var inFlightTokens: [UInt32: RasterCancelToken] = [:]
   private var uncachedScrollRedraw = false
-  struct WarmTicket {
-    let generation: UInt32
-    let request: RowRasterPendingAsset
-    let key: NSString
-    let ticket: UUID
-  }
   var warmingAssets: [UInt32: [UInt32: WarmTicket]] = [:]
   var warmDecodedImages: [UInt32: [UInt32: RowRasterDecodedAsset]] = [:]
   var reportedNaturalSizes: [UInt32: RowRasterPendingAsset] = [:]

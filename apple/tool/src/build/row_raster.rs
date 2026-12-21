@@ -212,6 +212,7 @@ pub(super) fn emit_row_raster_hooks(
              \x20       view?.reportImageFailure(id: asset.nodeId, generation: asset.nodeGeneration, kind: asset.kind, source: asset.name)\n\
              \x20       NSLog(\"Exact refused image: %@; check the source and response\", error.localizedDescription)\n\
              \x20     }\n\
+             \x20     done(nil)\n\
              \x20   }\n\
              \x20 }\n\
              \x20 if asset.kind == 0, let url = URL(string: asset.name) {\n\
@@ -372,6 +373,7 @@ mod tests {
         assert!(full.contains("rowRasterReportNaturalSize("));
         assert!(full.contains("rowRasterUpdateAssetPriority("));
         assert!(full.contains("Exact refused image:"));
+        assert!(full.contains("error.localizedDescription)\n      }\n      done(nil)"));
 
         let mut heading_no_styles = String::new();
         SwiftHooks {
