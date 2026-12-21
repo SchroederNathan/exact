@@ -1,7 +1,7 @@
-check = "cargo test -p exact-apple-tool --lib --test simulator --test text_styles ink::ink_styles_are_admitted_for_every_interface_value -- build::catalogue::tests:: build::images::tests:: build::launch_link_tests:: selection::tests:: tests::build_request_checks_the_plan_before_prebuilding fixtures::schema::every_published_field_has_operations_or_a_named_reason paragraph::paragraph_styles_are_admitted_for_every_css_whitespace_mode spacing::letter_spacing_admits_numeric_pixels_and_names_other_forms spacing::spacing_frontend_names_the_property_for_an_unknown_keyword"
-measured_ms = 2266
-budget_ms = 4600
-readings_ms = [2266, 1871, 1900, 1896, 1890]
+check = "cargo test -p exact-apple-tool --lib --test simulator --test text_styles ink::ink_styles_are_admitted_for_every_interface_value -- build::catalogue::tests:: build::delivery::tests::expression_record build::images::tests:: build::launch_link_tests:: selection::tests:: tests::build_request_checks_the_plan_before_prebuilding fixtures::schema::every_published_field_has_operations_or_a_named_reason paragraph::paragraph_styles_are_admitted_for_every_css_whitespace_mode spacing::letter_spacing_admits_numeric_pixels_and_names_other_forms spacing::spacing_frontend_names_the_property_for_an_unknown_keyword"
+measured_ms = 2031
+budget_ms = 4100
+readings_ms = [2031, 2030, 1989, 2016, 1996]
 
 gate = true
 platform = "macos"
@@ -17,18 +17,7 @@ paths = [
     "apple/src/snapshot.rs",
     "apple/tool/Cargo.toml",
     "apple/tool/src",
-    "apple/tool/tests/navigation/painted_toggle.contract",
-    "apple/tool/tests/navigation/route_free_viewport.contract",
-    "apple/tool/tests/navigation/tab_roots.contract",
-    "apple/tool/tests/scene_admission/app.contract",
-    "apple/tool/tests/scene_admission/image-button.contract",
-    "apple/tool/tests/simulator.rs",
-    "apple/tool/tests/simulator/fixtures.rs",
-    "apple/tool/tests/simulator/schema.rs",
-    "apple/tool/tests/text_styles.rs",
-    "apple/tool/tests/typography/ink.rs",
-    "apple/tool/tests/typography/paragraph.rs",
-    "apple/tool/tests/typography/spacing.rs",
+    "apple/tool/tests",
     "apps/apple-images",
     "apps/caltrain",
     "apps/frame",
@@ -36,9 +25,10 @@ paths = [
     "apps/notes",
     "apps/product-tabs",
     "delivery/tests/common",
+    "engine/core-link",
     "kernel/tables/schema.json",
     "scene/tables/scene.json",
     "toolchain/device",
 ]
 
-reason = "Plan and manifest refusals, catalogue stamps, store admission and recovery, and field, style and link-selection audits run in three hostless harnesses. The complete default tool suite runs hourly."
+reason = "Plan and manifest refusals, catalogue stamps, store admission and recovery, and field, style and link-selection audits run in three hostless harnesses. The expression record must match the generated evaluator. The complete default tool suite runs hourly."

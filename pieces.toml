@@ -1528,6 +1528,8 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [22, "Resolve a literal scroll option on the displayed revision (LLP 1172.002.001 D4)."],
+  [402, "Resolve a declared POST against its plan and admit ordered records on its live mutation (LLP 1016.000 D5)."],
   [22, "Route the mounted account’s gesture and panel callbacks through the origin engine alongside native button overrides (LLP 1172.026.006 §8)."],
   [24, "Bind the host row inset to implicit cell and section padding while preserving fixed card margins (LLP 1263.004 D5)."],
   [38, "Use the mounted dialog as its solver viewport while preserving explicit dimensions and intrinsic height (LLP 1245.000 S3)."],
@@ -3704,6 +3706,7 @@ seeded = "cargo test -p exact-windows-form seeded_"
 interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
+  [24, "Move the document caret to headings from Search and the keyboard (LLP 1197 D2)."],
   [35, "Route supplied Windows plans to the checked display or native form before opening a window (LLP 1197 D1 and D2)."],
   [81, "Submit single-line input in edit order and reject writes to any live field (LLP 1197 D2)."],
   [287, "Route native button presses through the form edit queue and preserve reading order across fields and buttons (LLP 1197 D2)."],
@@ -3743,6 +3746,8 @@ grow = [
   [69, "Recover a paused draft under a fresh name and move the document lease after checking the new text (LLP 1197 D6)."],
   [80, "Give document windows a native File menu and open notes without interrupting saves in the current window (LLP 1197 D6)."],
   [49, "Offer Format for Markdown documents and bind the choice to the focused selection (LLP 1197 D6)."],
+  [71, "Offer Save As without losing a pending autosave or opening a second picker during recovery (LLP 1197 D6)."],
+  [214, "Share native Find with Replace, confirm bounded whole-note edits and flush the change for autosave (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3762,6 +3767,8 @@ seeded = "cargo test -p exact-windows-editor seeded_"
 interface = "host/windows/editor/src/lib.rs"
 ceiling = 4989
 grow = [
+  [55, "Find unquoted headings in either direction using the live Markdown block index (LLP 1197 D2)."],
+  [8, "Map paragraph styles to the shared Markdown commands (LLP 1197 D2)."],
   [28, "Stop obsolete paragraph measurements during conversion and font lookup and discard late replies (LLP 1197 D2)."],
   [97, "Try Direct2D hardware on live field layouts and recover on the software target before publishing geometry (LLP 1197 D2, D4)."],
   [25, "Keep unchanged paragraphs above a local Windows edit and redraw overlapping ink (LLP 1197 D2)."],
@@ -3822,6 +3829,8 @@ grow = [
   [71, "Apply shared Markdown commands as one reversible Windows edit with the intended selection (LLP 1197 D2)."],
   [4, "Expose task list and completion edits in the Windows Markdown field (LLP 1197 D2)."],
   [40, "Continue one short Markdown list item with a bounded parse and an atomic text store edit (LLP 1197 D2)."],
+  [66, "Apply one UTF-16 replacement to the accepted Windows draft and restore its selection on undo and redo (LLP 1197 D2)."],
+  [46, "Check a Windows edit target and byte limit and select the next original match in the same undo group (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3831,6 +3840,16 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [183, "Keep a Windows display open for an app veto or a newer native draft during close (LLP 1197 D1)."],
+  [16, "Reverse directory names on the worker before paging for Files (LLP 1197 D1)."],
+  [1, "Forward Delete to the existing display shortcut dispatcher (LLP 1197 D1)."],
+  [293, "Read large local media through cancellable streams with independent cursors (LLP 1197 D1)."],
+  [77, "Keep video admission with text export and restrict saved playlists to selected filenames (LLP 1197 D1)."],
+  [50, "Order selected media by exact filename without resolving any playlist entry as a path (LLP 1197 D1)."],
+  [11, "Offer heading levels, lists and quotes on the Markdown document menu (LLP 1197 D2)."],
+  [14, "Check the scroll option and supply the display scale for reader input (LLP 1172.002.001 D4)."],
+  [37, "Check the opt-in stream at build and open, and interrupt a blocked Windows receive on Stop (LLP 1197 D1)."],
+  [80, "Reserve room for live field edits without consuming the places for pointer releases and other input (LLP 1197 D2)."],
   [166, "Compare WARP presentation of the tally with a checked upload and one bounded device reset (LLP 1197 D4)."],
   [46, "Bound spare swap-chain capacity and clip uploads to the live client extent (LLP 1197 D4)."],
   [32, "Keep one bounded retired allocation for the WARP tally (LLP 1197 D4)."],
@@ -3901,6 +3920,12 @@ grow = [
   [163, "Serialize bounded seeks on the current Windows media load and invalidate clock reads and frames across a seek (LLP 1197 D1)."],
   [12, "Check clipboard and chosen-document grants against the packaged manifest of a local form (LLP 1197 D1)."],
   [22, "Share Markdown commands and validate the edit target for both Windows menus (LLP 1197 D6)."],
+  [79, "Search one page of small local text files through the existing directory grant and return bounded excerpts (LLP 1197 D1)."],
+  [92, "Route one setRangeText command to the live Windows field and reject competing requests before launch (LLP 1197 D2)."],
+  [43, "Settle up to eight queued edits of one Windows draft while preserving the next input and its displayed frame (LLP 1197 D1, D2)."],
+  [33, "Bind a verified script worker alongside a local form so Contract can preview a complete document before a save press (LLP 1197 D1)."],
+  [2, "Test the Win32 virtual key mapping at the boundary and forward Control with every letter while preserving AltGr (LLP 1197 D1)."],
+  [115, "Route system track changes to a minimized queue and reject queued skips after restore, stop, failure or close (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -3910,6 +3935,11 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [7, "Settle a beforeunload veto and explicit close on the shared display for Windows (LLP 1197 D1)."],
+  [86, "Follow the measured end of a growing passage until the reader scrolls away (LLP 1172.002.001 D4)."],
+  [300, "Bound loopback POST replies by record and settle a stopped reader on the owning display (LLP 1016.000 D5)."],
+  [28, "Refuse a streamed reply before buffering a single JSON exchange over loopback (LLP 1197 D1)."],
+  [1, "Recognize BrowserBack in desktop button shortcuts (LLP 1231 D10 and LLP 1197 D1)."],
   [71, "Withhold Linux account controls while a partition is unavailable and offer an explicit retry (LLP 1231.000 D23)."],
   [28, "Keep profile reads and renewal with the Linux account and explain keyring recovery (LLP 1231.000 D24)."],
   [185, "Isolate Linux application calls by login on one window worker (LLP 1231.000 D25)."],
@@ -4144,6 +4174,16 @@ grow = [
   [20, "Resolve the named media element for an opted-in desktop fastSeek command (LLP 1197 D1)."],
   [51, "Combine focus feedback with a button action in one frame and bound the wait with a compositor callback (LLP 1231.000 D3)."],
   [78, "Bound accessible list updates during passive scrolling and reconcile pending actions (LLP 1231.000 D3)."],
+  [33, "Resolve an opted-in desktop replacement against the unique editable field in the projected scene (LLP 1197 D2)."],
+  [100, "Place the caret and drag a selection in the displayed single-line field layout (LLP 1231.000 D3)."],
+  [40, "Skip the ground only beneath a full viewport of opaque rows with pixel-aligned edges (LLP 1231.000 D3)."],
+  [433, "Compose single-line edits on Wayland without publishing provisional text (LLP 1231.000 D3)."],
+  [114, "Expose committed field text, caret and selection to assistive clients on Wayland (LLP 1231.000 D3)."],
+  [50, "Translate pointer hits through a provisional Wayland composition before cancelling it (LLP 1231.000 D3)."],
+  [51, "Move and erase by grapheme in a direct Wayland field and check selection boundaries (LLP 1231.000 D3)."],
+  [14, "Refresh the cached text transform after a fractional window resize and check reuse at whole scales (LLP 1231.000 D3)."],
+  [75, "Restore a surviving field after the window regains keyboard focus and expose the window focus to assistive clients (LLP 1231.000 D3)."],
+  [24, "Choose the direct Wayland presenter per window in builds with command support and verify that command windows stay on GTK (LLP 1231.000 D3)."],
 ]
 
 [[piece]]

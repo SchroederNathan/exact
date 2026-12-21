@@ -186,6 +186,20 @@ fn seeded_formatting_is_one_edit_or_leaves_the_field_alone() -> Result<()> {
 }
 
 #[test]
+fn seeded_range_text_preserves_marked_input() -> Result<()> {
+    use exact_windows_editor::tsf::AfterReplacement::End;
+    let mut doc = field().projection("東京").unwrap();
+    doc.mark(Some(0..2)).unwrap();
+    let revision = doc.revision();
+    let store = Store::new(HWND::default(), doc);
+    assert!(!store.replace_range(revision, Some([0, 2]), "x", End)?);
+    assert!(store.is_composing());
+    assert_eq!(store.value()?, "東京");
+    assert!(store.take_edits().is_empty());
+    Ok(())
+}
+
+#[test]
 fn seeded_only_changes_to_the_composition_reach_text_edit() -> Result<()> {
     use exact_windows_editor::tsf::CompositionEvent::*;
     for (selection, replacement, event) in [

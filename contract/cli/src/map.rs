@@ -709,6 +709,29 @@ impl SourceMap {
         Some((self.sources.path(span), span))
     }
 
+    /// Calls of a node's enclosing components, including uses of a shared body.
+    pub fn node_calls<'a>(
+        &'a self,
+        plan: &'a exact_plan::Plan,
+        node: usize,
+    ) -> impl Iterator<Item = (&'a Path, Span)> {
+        let mut site = self.sites.nodes.get(node).map(|n| n.instance);
+        let inline = std::iter::from_fn(move || {
+            let instance = &self.sites.instances[site? as usize];
+            site = instance.parent;
+            instance.span
+        });
+        let shared = self.node_component(node).into_iter().flat_map(move |def| {
+            self.sites
+                .component_uses
+                .iter()
+                .filter_map(move |&(span, id)| (plan.component_use(id).def == def).then_some(span))
+        });
+        inline
+            .chain(shared)
+            .map(|span| (self.sources.path(span), span))
+    }
+
     /// The shared definition holding the plan node, when its component was compiled once.
     pub fn node_component(&self, node: usize) -> Option<exact_plan::ComponentDefsId> {
         self.sites.nodes.get(node)?.component_def

@@ -1,5 +1,6 @@
 //! Publish named TypeScript sources as browser ES modules (LLP 1208 D1/D5).
-use crate::control_emission::pick;
+use crate::control_emission::{choose, optional, pick};
+use crate::diagnostic::reject_if;
 use crate::events::Template;
 use crate::{plan::Plan, resource::quote};
 use exact_js_ts_build::GrantedCapabilities;
@@ -588,11 +589,9 @@ fn transpile_and_admit(
                     }
                 }
                 if mixed {
-                    let js = if values.is_empty() {
-                        String::new()
-                    } else {
+                    let js = optional(!values.is_empty(), || {
                         format!("export {{{}}};", values.join(","))
-                    };
+                    });
                     edits.push((decl.span, js));
                 }
             }
@@ -849,9 +848,7 @@ pub(crate) fn encode_arg(
     value: &str,
     depth: usize,
 ) -> Result<String, String> {
-    if depth > 32 {
-        return Err("JavaScript argument type nests deeper than 32".into());
-    }
+    reject_if(depth > 32, "JavaScript argument type nests deeper than 32")?;
     let row = plan.type_(ty);
     Ok(match row.kind {
         TypeKind::Number | TypeKind::Bool | TypeKind::String | TypeKind::Unit => value.into(),
@@ -943,11 +940,11 @@ pub(crate) fn page_calls(plan: &Plan) -> bool {
 // A rollback can restore a row's request identity. The login generation
 // lives outside the snapshot and still retires that request.
 pub(crate) fn request_id(plan: &Plan) -> &'static str {
-    if crate::admission::auth::declared(plan) {
-        "{gen:accountGen}"
-    } else {
-        "++$appSeq"
-    }
+    choose(
+        crate::admission::auth::declared(plan),
+        "{gen:accountGen}",
+        "++$appSeq",
+    )
 }
 
 /// Emit the `resources[i]` table entry for a resource backed by `app.ts` ESM.
@@ -1039,11 +1036,11 @@ pub(crate) fn runtime(plan: &Plan) -> String {
             ));
         }
     }
-    let loader = if has_provider && !module.asset_path.is_empty() {
-        "$loadLocal"
-    } else {
-        "$appLoad"
-    };
+    let loader = choose(
+        has_provider && !module.asset_path.is_empty(),
+        "$loadLocal",
+        "$appLoad",
+    );
     let release = if page_calls(plan) {
         concat!(
             "const byIndex=new Map(jobs.map(job=>[job[0],job]));",
@@ -1081,11 +1078,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
     } else {
         ("", "", "settle(true,v)", "", "", "")
     };
-    let call = if owned {
-        "$sourceCall(fn,args)"
-    } else {
-        "fn(...args)"
-    };
+    let call = choose(owned, "$sourceCall(fn,args)", "fn(...args)");
     let call = crate::test_hooks::source_call(plan, "fnName", "args", call);
     let immediate = landed.replace("cur.", "row.");
     let id = request_id(plan);
@@ -1219,27 +1212,23 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
             if page_calls(plan) {
                 let args = "entry.request.pageArgs";
                 let original = "mod[source](...entry.request.pageArgs)";
-                let call = if owned {
-                    "$sourceCall(mod[source],entry.request.pageArgs,mod)"
-                } else {
-                    original
-                };
+                let call = choose(
+                    owned,
+                    "$sourceCall(mod[source],entry.request.pageArgs,mod)",
+                    original,
+                );
                 let call = crate::test_hooks::source_call(plan, "source", args, call);
                 runtime.patch(original, &call)?;
             }
             if runtime.contains("async function appMutationStart(") {
                 let original = "call(...args)";
-                let call = if owned {
-                    "$sourceCall(call,args)"
-                } else {
-                    original
-                };
+                let call = choose(owned, "$sourceCall(call,args)", original);
                 let call = crate::test_hooks::source_call(plan, "appSource", "args", call);
                 runtime.patch(original, &call)?;
             }
         }
         if crate::resource::sources::keyed(plan) {
-            runtime.patch("function gates(){", "function gates(){$appPending=[];")?;
+            runtime.after("function gates(){", "$appPending=[];")?;
             if plan.resource_pages.is_empty() {
                 runtime = runtime.replacen(
                     "forced.clear();",
@@ -1247,15 +1236,13 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
                     1,
                 );
             } else {
-                runtime.patch("resources.forEach((f,family)=>{",
-                    concat!(
-                        "resources.forEach((f,family)=>{",
-                        "if(f.appEsm){if(appEsmSync(false,family))changed=true;forced.delete(family);return;}"
-                    ),
+                runtime.after(
+                    "resources.forEach((f,family)=>{",
+                    "if(f.appEsm){if(appEsmSync(false,family))changed=true;forced.delete(family);return;}",
                 )?;
             }
             if runtime.contains("r.entries||r.platform") {
-                runtime.patch("r.entries||r.platform", "r.entries||r.platform||r.appEsm")?;
+                runtime.after("r.entries||r.platform", "||r.appEsm")?;
             }
         } else if crate::mutation::repeat_page_gates(plan) {
             // Settle key changes before release. A prior current() check
@@ -1275,18 +1262,13 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
         } else if runtime.contains("forced.clear();}") {
             runtime = runtime.replacen("forced.clear();}", "appEsmSync();forced.clear();}", 1);
         }
-        runtime.patch("function release(){", "function release(){appEsmRelease();")?;
+        runtime.after("function release(){", "appEsmRelease();")?;
         // Each gate pass starts a fresh queue. A synchronous turn during commit
         // must return the enclosing turn's jobs after releasing its own. A routed
         // blur skips release and joins its jobs to the enclosing turn instead.
-        runtime.patch(
-            "function snapshot(){return {",
-            "function snapshot(){return {jobs:$appPending,",
-        )?;
+        runtime.after("function snapshot(){return {", "jobs:$appPending,")?;
         // Loaded exports can reject even when rollback discards their replies.
-        runtime.patch(
-            "function putBack(saved){",
-            "function putBack(saved){if($appPending.length){Promise.allSettled($appPending.map(([,,,,promise])=>promise));}$appPending=saved.jobs;",
+        runtime.after("function putBack(saved){", "if($appPending.length){Promise.allSettled($appPending.map(([,,,,promise])=>promise));}$appPending=saved.jobs;",
         )?;
     }
     Ok(runtime)

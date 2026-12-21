@@ -1429,9 +1429,12 @@ fn pan_reports_incremental_window_points_and_one_release() {
     let start = src.find("class ScrollPolicyPan:").unwrap();
     let end = src.find("private final class PresentationPolicy").unwrap();
     let gate = src[start..end].trim_end().trim_end_matches("@MainActor");
-    let layout = include_str!("../../transform/LayoutPan.swift");
+    // Let the probe supply location and velocity and observe failure before UIKit resets.
+    let layout = include_str!("../../transform/LayoutPan.swift")
+        .replace("final class LayoutPan:", "class LayoutPan:");
+    let axis = include_str!("../../transform/AxisLayoutPan.swift");
     check_gesture_probe(
-        &format!("@MainActor {gate}\n{layout}"),
+        &format!("@MainActor {gate}\n{layout}\n{axis}"),
         include_str!("gestures/Pan.swift"),
         "incremental pan passed",
     );

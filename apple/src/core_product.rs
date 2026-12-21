@@ -236,11 +236,13 @@ pub(super) fn decode<const TABLES: u128>(
     Ok(input)
 }
 
+pub(super) const INSPECTION_TABLES: u128 = LINKS.inspection_tables::<{ LINKS.selection() }>();
+
 // Styled sessions inspect run tables even in a fixed product. Only styled
 // AppKit list windows cache CoreText answers for the loaded plan.
 pub(super) trait Measurer {
     fn load(bytes: &[u8], check_seek: bool) -> Result<exact_core_plan::PlanInput, String> {
-        decode::<{ LINKS.inspection_tables::<{ LINKS.selection() }>() }>(bytes, check_seek)
+        decode::<INSPECTION_TABLES>(bytes, check_seek)
     }
     fn for_plan(self, plan: &exact_plan::Plan) -> Box<dyn StyledPlatform>;
 }

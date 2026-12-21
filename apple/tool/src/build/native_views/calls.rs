@@ -95,9 +95,9 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
     {
         return;
     }
-    let args = |name: &str| format!("{module}_{}Args", codegen::pascal_slug(name));
     for op in &schema.operations {
-        writeln!(out, "extension {}: Decodable {{}}", args(&op.name)).unwrap();
+        let arg = codegen::args_name(schema, op);
+        writeln!(out, "extension {arg}: Decodable {{}}").unwrap();
     }
     writeln!(out,r#"
 @MainActor public func {module}Invoke(_ instance: ExactModule, _ name: String, _ context: CallContext, _ bytes: Data, _ publish: @MainActor (Data) -> Bool = {{ _ in false }}) async throws -> Data {{
@@ -105,7 +105,7 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
   switch name {{"#).unwrap();
     for op in &schema.operations {
         let name = &op.name;
-        let arg = args(name);
+        let arg = codegen::args_name(schema, op);
         let result = codegen::swift_type(&op.result, false);
         let input = input(schema, &op.args);
         let activation = if op.requires_user_activation {

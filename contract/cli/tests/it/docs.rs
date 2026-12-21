@@ -813,17 +813,32 @@ fn wav() -> Vec<u8> {
 }
 
 #[test]
-fn content_design_readout_has_no_width_ceiling_warning() {
-    let block = blocks()
-        .into_iter()
-        .find(|b| b.doc.ends_with("recipes/content-design.md") && b.info == "contract")
-        .expect("content design readout");
-    let dir = std::env::temp_dir().join(format!("exact-content-design-{}", std::process::id()));
+fn readout_examples_pass_native_admission_without_width_warnings() {
+    let examples = blocks();
+    let dir = std::env::temp_dir().join(format!("exact-readouts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("app.contract");
-    std::fs::write(&path, block.body).unwrap();
-    let (result, warnings) = contract::compile_path_all_warned(&path, false);
+    let results = [
+        "numeric-readout.md",
+        "content-design.md",
+        "timer-that-survives-relaunch.md",
+    ]
+    .map(|recipe| {
+        let block = examples
+            .iter()
+            .find(|b| b.doc.ends_with(recipe) && b.info == "contract")
+            .expect(recipe);
+        std::fs::write(&path, &block.body).unwrap();
+        (recipe, contract::compile_path_all_warned(&path, false))
+    });
     std::fs::remove_dir_all(&dir).unwrap();
-    assert!(result.is_ok(), "{:?}", result.err());
-    assert!(warnings.is_empty(), "{warnings:?}");
+    for (recipe, (result, warnings)) in results {
+        let (plan, _) = result.unwrap();
+        assert!(warnings.is_empty(), "{recipe}: {warnings:?}");
+        for host in ["ios", "macos", "android"] {
+            let (links, target) = contract::target_links(host, &plan);
+            let missing = links.admit_on(target, &plan, |_, _| {}).unwrap().missing;
+            assert!(missing.is_empty(), "{recipe} on {host}: {missing:?}");
+        }
+    }
 }

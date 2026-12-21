@@ -43,9 +43,7 @@ impl Store {
                 .ok_or("cannot locate the Apple catalogue store; set EXACT_APPLE_CATALOGUE_CACHE")?
                 .join("exact3/apple-catalogue-v1")
         };
-        if !root.is_absolute() {
-            return Err("set EXACT_APPLE_CATALOGUE_CACHE to an absolute path".into());
-        }
+        reject_if!(!root.is_absolute() => "set EXACT_APPLE_CATALOGUE_CACHE to an absolute path");
         Ok(Self::new(root, MAX_BYTES))
     }
 

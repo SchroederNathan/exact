@@ -30,5 +30,5 @@ component App:
       text edited.toString() testId="edited"
       text stepped.toString() testId="stepped"
       button "Dialog" press=show
-      dialog id="modal":
+      dialog id="modal" aria-label="Editor":
         button "Inside" press=edit

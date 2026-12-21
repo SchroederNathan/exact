@@ -108,7 +108,7 @@ pub(crate) enum Event {
 
 pub(crate) struct Entry {
     face: Face,
-    accepted: u64,
+    pub(super) accepted: u64,
 }
 
 impl Entry {
@@ -202,6 +202,8 @@ impl Entry {
         if edit.revision != self.accepted + 1 {
             return Err("out of order input edit".into());
         }
+        #[cfg(feature = "range-text")]
+        host.take_replacement();
         let mut units: Vec<_> = host.field_text(field.node).encode_utf16().collect();
         let range = edit.replaced;
         let limit = self.face.max_length.unwrap() as usize;
@@ -237,6 +239,59 @@ impl Targets {
 }
 
 impl<C: Sources> Display<C> {
+    fn plain_edit(&self, message: &Message) -> Option<(u64, u64)> {
+        let Event::Edit(edit) = message.field.as_ref()? else {
+            return None;
+        };
+        let entry = self.view.entry.as_ref()?;
+        (!edit.composing
+            && edit.field == entry.face.field
+            && edit.displayed != 0
+            && edit.displayed <= message.version
+            && self.view.accept(message).is_some())
+        .then_some((edit.displayed, edit.revision))
+    }
+
+    pub(crate) fn sample_edits(
+        &mut self,
+        mut event: Message,
+        pending: &mut Option<Message>,
+        mut poll: impl FnMut() -> Option<Message>,
+    ) -> Result<Message, String> {
+        // Keep each Contract turn. The engine can hold changes behind its
+        // first unshown revision until the presenter acknowledges it.
+        let Some((shown, mut revision)) = self.plain_edit(&event) else {
+            return Ok(event);
+        };
+        for _ in 1..8 {
+            if self.host.unanswered() != 0 || self.host.deadline().is_some() {
+                break;
+            }
+            let Some(after) = revision.checked_add(1) else {
+                break;
+            };
+            let Some(next) = poll() else { break };
+            if next.version != event.version || self.plain_edit(&next) != Some((shown, after)) {
+                *pending = Some(next);
+                break;
+            }
+            self.receive(event)?;
+            event = next;
+            revision = after;
+        }
+        Ok(event)
+    }
+
+    /// Take the request once, with the last draft revision accepted by this window.
+    #[cfg(feature = "range-text")]
+    pub fn take_replacement(&mut self) -> Option<(u64, Box<display::TextReplacement>)> {
+        let (node, edit) = self.host.take_replacement()?;
+        let entry = self.view.entry.as_ref()?;
+        entry
+            .matches(&self.host, node)
+            .then_some((entry.accepted, edit))
+    }
+
     /// Get the input's initial draft and current bounds after presentation.
     pub fn input_face(&self) -> Option<(Face, u64)> {
         let mut face = self.view.entry.as_ref()?.face.clone();

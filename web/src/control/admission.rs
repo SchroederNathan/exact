@@ -1,5 +1,6 @@
 //! Admission to ordered early input: a document whose every control and gesture target is
 //! plain (LLP 1172.011.000 §9). The verdict is a function of the authored plan alone.
+use crate::control_emission::{choose, optional};
 use crate::{active, plan::Plan, projection::props};
 use exact_core_eval::{lower as lower_eval, run as eval_run, Scope, Step, Trap};
 use exact_kernel_style::{NodeType, PropId};
@@ -51,18 +52,10 @@ pub(crate) fn notes<'a>(
     let mut text = String::new();
     for ((class, clause, awaited), files) in rows {
         let (row, fix) = awaited.split_once(": ").unwrap_or((awaited, ""));
-        let fix = if clause == WRITER_ABSENT {
-            REBUILD
-        } else {
-            fix
-        };
+        let fix = choose(clause == WRITER_ABSENT, REBUILD, fix);
         let more = files.len().saturating_sub(3);
         let named = files[..files.len() - more].join(", ");
-        let rest = if more == 0 {
-            String::new()
-        } else {
-            format!(" and {more} more")
-        };
+        let rest = optional(more != 0, || format!(" and {more} more"));
         text.push_str(&format!(
             "\nnote: {row} in {named}{rest} ({class}: {clause}): published without ordered early input; {fix}"
         ));
@@ -218,20 +211,13 @@ fn control(plan: &Plan, site: usize, node: &NodesRow) -> Option<Option<Kind>> {
     if node.node_type != NodeType::Control as u8 {
         return None;
     }
-    match literal_type(plan, site) {
+    match props::direct(plan, site, PropId::Type) {
         Some("button") => None,
         Some("checkbox" | "switch" | "range" | "select" | "date" | "time") => {
             Some(Some(Kind::Choice))
         }
         _ => Some(None),
     }
-}
-
-/// The literal `type` of a native control, read from the plan without lowering: lowering
-/// asks for the verdict.
-fn literal_type<'a>(plan: &'a Plan, site: usize) -> Option<&'a str> {
-    let binding = props::binding(plan, site, PropId::Type)?;
-    crate::plan::literal_string(plan, binding.expr)
 }
 
 fn model(plan: &Plan, site: usize) -> Vec<exact_plan::BindingsRow> {
@@ -248,7 +234,7 @@ fn bound_slot(plan: &Plan, site: usize, binding: &exact_plan::BindingsRow) -> Op
         return Some(slot);
     }
     // A numeric range binds its HTML value through the scalar string conversion.
-    if literal_type(plan, site) != Some("range") {
+    if props::direct(plan, site, PropId::Type) != Some("range") {
         return None;
     }
     let code = active::walk(plan, vec![binding.expr]);
@@ -505,11 +491,7 @@ fn classify(plan: &Plan) -> Admission {
         }
         if reader {
             facts
-                .entry(if kind == Some(Kind::Text) {
-                    "text"
-                } else {
-                    "choice"
-                })
+                .entry(choose(kind == Some(Kind::Text), "text", "choice"))
                 .or_insert(reader_at);
         }
         let slot = match (kind, bound.as_slice()) {
@@ -808,13 +790,10 @@ const AWAITED: &str = "early-control-interference: bind each control's value or 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control_emission::pick;
 
     fn class(routes: bool, state: &str, view: &str) -> &'static str {
-        let routes = if routes {
-            "routes nav\n  home \"/\"\n"
-        } else {
-            ""
-        };
+        let routes = pick(routes, "routes nav\n  home \"/\"\n");
         let source = format!("{routes}component App\n{state}  view\n    column\n{view}");
         let raw = contract::compile(&source).expect(&source);
         for_plan(&Plan::new(&raw)).decision.class

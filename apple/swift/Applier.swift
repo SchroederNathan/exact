@@ -6,7 +6,7 @@ func loadBundledPlan() throws -> Data {
   guard let url = Bundle.main.url(forResource: "hello", withExtension: "plan") else {
     throw NSError(domain: "embed a compiled plan; rebuild the bundle", code: 1)
   }
-  return try Data(contentsOf: url)
+  return try Data(contentsOf: url, options: .mappedIfSafe)
 }
 func clampBaseline(_ baseline: CGFloat, height: Float) -> Float {
   let b = Float(baseline)

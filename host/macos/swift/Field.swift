@@ -981,20 +981,22 @@ extension SessionView {
     return editor.commitDraft(to: self, id: id)
   }
 
-  func deliverFieldSubmit(nodeId: UInt32) {
+  @discardableResult func deliverFieldSubmit(nodeId: UInt32) -> Bool {
     flushPendingFocusOut()
-    // Committing can replace the field. Only submit to the original generation.
+    // Committing can replace the field. Only submit to the original generation. An installed
+    // receiver can accept a post to a target it later drops, so check what it reads first.
     guard let generation = snapshot?.node(nodeId)?.generation,
       commitActiveFieldDraft(for: nodeId),
       let session, let snapshot, let node = snapshot.node(nodeId), node.generation == generation,
-      acceptsMacEditor(node, snapshot)
-    else { return }
+      node.flags & SceneFlag.fieldSubmit != 0, acceptsMacEditor(node, snapshot),
+      snapshot.acceptsTarget(nodeId, generation: generation)
+    else { return false }
     let target = ExactSceneTarget(
       revision: snapshot.header.revision, node: nodeId, generation: node.generation)
-    if postAppFieldSubmit(session, target, snapshot) {
-      activateNativeModules(self)
-      take()
-    }
+    guard postAppFieldSubmit(session, target, snapshot) else { return false }
+    activateNativeModules(self)
+    take()
+    return true
   }
 
   func noteFieldBlur(_ nodeId: UInt32) {

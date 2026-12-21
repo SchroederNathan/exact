@@ -1,6 +1,7 @@
 """Worker and publisher invariants. Run with python3 toolchain/tests/mobile_products.py."""
 import hashlib
 import json
+import plistlib
 import shlex
 from pathlib import Path
 import sys
@@ -509,8 +510,29 @@ class Products(unittest.TestCase):
             self.assertIn(self.app / "app.contract", invocation.call_args.args[0])
             self.assertEqual(invocation.call_args.kwargs["env"].get("EXACT_DEVICE_ICON_OWNER"), "linker")
             with self.assertRaisesRegex(ValueError, "device host"):
-                worker.device_product(self.app, self.root, {"product": "ios"})
+                worker.device_product(self.app, self.root, self.root, {"product": "ios"})
             self.assertEqual(invocation.call_args.kwargs["env"].get("EXACT_DEVICE_ICON_OWNER"), "xcode")
+
+    def test_worker_archives_expression_record_outside_the_payload(self):
+        app = self.root / "build/Shop.app"
+        app.mkdir(parents=True)
+        (app / "Info.plist").write_bytes(plistlib.dumps({}))
+        record = app.with_name("linked-expressions.json")
+        record.write_bytes(b"linked bodies")
+        artifact = {"path": str(record), "revision": "sha256:" + release.sha(record)}
+        receipt = {"result": {"bundle": str(app)}, "artifacts": [artifact]}
+        result = SimpleNamespace(returncode=0, stdout=json.dumps(receipt))
+        meta = dict(product="ios", name="Shop", id="dev.exact.shop", version="1", build="2")
+        with patch("mobile_worker.subprocess.run", return_value=result), \
+             patch.object(release, "apple_product", return_value=("uuid", "plan")), \
+             patch.object(release, "uuid", return_value="uuid"):
+            record.write_bytes(b"edited")
+            with self.assertRaisesRegex(ValueError, "expression record"):
+                worker.device_product(self.app, self.root, self.root, meta)
+            record.write_bytes(b"linked bodies")
+            copied, _ = worker.device_product(self.app, self.root, self.root, meta)
+        self.assertEqual((self.root / record.name).read_bytes(), record.read_bytes())
+        self.assertFalse((copied / record.name).exists())
 
     def test_module_digest_ignores_workspace_and_packaging_time(self):
         variants = []

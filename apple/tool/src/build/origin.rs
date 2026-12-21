@@ -56,9 +56,8 @@ fn check_files(plan: &Plan, dir: &Path) -> std::result::Result<(), String> {
         .find(|(path, _)| path == "module.contract")
         .expect("storage has a contract")
         .1;
-    if !schema.split_whitespace().eq(standard.split_whitespace()) {
-        return Err("Account files require the standard local/storage interface.".into());
-    }
+    reject_if!(!schema.split_whitespace().eq(standard.split_whitespace()) =>
+        "Account files require the standard local/storage interface.");
     Ok(())
 }
 
@@ -113,8 +112,9 @@ pub(super) fn compile_for_build_in(
     contract::check_plan_target(plan, "ios", Some(map), source).map_err(compiler_error)?;
     match compiled {
         PortCompiled::Ordinary(plan, map) => {
-            let plan = fixed_answers(map.compiled_app_root(), plan)
+            let mut plan = fixed_answers(map.compiled_app_root(), plan)
                 .map_err(|why| Failure::finding(why, &["exact", "check", "ios"]))?;
+            crate::admit::select_scroll_views(&mut plan, &map);
             Ok(((plan, map), None))
         }
         PortCompiled::Collection(compiled) => select_collection(source, target, compiled, qualify)
@@ -200,13 +200,10 @@ pub(super) fn select_collection(
 
 impl Origin {
     pub(super) fn check_view(&self, styled: bool, scrolling: bool) -> Result<()> {
-        if !scrolling {
-            return Err("An origin collection requires scroll reports.".into());
-        }
+        reject_if!(!scrolling => "An origin collection requires scroll reports.");
         // AccountOriginStartup passes measureText. OriginStartup needs measureStyledText.
-        if self.account.is_none() && !styled {
-            return Err("Origin qualification requires styled text.".into());
-        }
+        reject_if!(self.account.is_none() && !styled =>
+            "Origin qualification requires styled text.");
         Ok(())
     }
 

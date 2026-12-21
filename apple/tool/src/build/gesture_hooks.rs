@@ -1,6 +1,6 @@
 //! Gesture commit selection and C declarations for the Apple bridge.
 
-use super::SwiftSource;
+use super::{LayoutPan, SwiftSource};
 
 /// C header declarations for the opt-in hybrid gesture bridge (`exact-apple-session --features gestures`).
 pub const GESTURE_BRIDGE_C_HEADER: &str = "\
@@ -86,9 +86,10 @@ pub(super) fn emit_shadow(out: &mut String, hooks: &super::SwiftHooks) {
     out.push_str("}\n");
 }
 
-pub(super) fn emit_pan(out: &mut String, layout_pan: bool) {
+pub(super) fn emit_pan(out: &mut String, layout_pan: LayoutPan) {
+    out.when(layout_pan == LayoutPan::Standard, "extension LayoutPan { @inline(__always) func scrollDirection(_ fallback: CGPoint) -> CGPoint { fallback } }\n");
     out.push_str("@MainActor func makePolicyPan(_ policy: UInt32, in host: SessionView, node: UInt32) -> ScrollPolicyPan {\n");
-    if layout_pan {
+    if layout_pan != LayoutPan::None {
         out.push_str(
             r#"  if policy & 4 != 0, let generation = host.snapshot?.node(node)?.generation {
     return LayoutPan { [weak host] sample in

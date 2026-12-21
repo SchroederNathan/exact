@@ -88,7 +88,7 @@ in_turn = "unavailable"
 status = "absent"
 interim = "absent"
 evidence = "engine/api/src/lib.rs: Reply"
-scope = "Generic stream fulfillment has no message, ordering or end entry. M3 ports its carriers."
+scope = "Generic stream fulfillment has no message, ordering or end entry. LLP 1016.000 D5 carries ordered POST records on a dedicated Core receiver. M3 ports generic carriers."
 finding = []
 
 [[row]]

@@ -120,20 +120,10 @@ fn decode_jpeg(bytes: &[u8]) -> Option<(u32, u32)> {
 /// With `image-orientation: from-image` (CSS Images 3), orientations 5 to 8
 /// exchange the axes. The main image's Exif tag 0x0112 holds one inline SHORT.
 fn exif_orientation(tiff: &[u8]) -> Option<u16> {
-    let little = match tiff.get(..4)? {
-        b"II*\0" => true,
-        b"MM\0*" => false,
+    let (short, long): (fn([u8; 2]) -> u16, fn([u8; 4]) -> u32) = match tiff.get(..4)? {
+        b"II*\0" => (u16::from_le_bytes, u32::from_le_bytes),
+        b"MM\0*" => (u16::from_be_bytes, u32::from_be_bytes),
         _ => return None,
-    };
-    let short = if little {
-        u16::from_le_bytes
-    } else {
-        u16::from_be_bytes
-    };
-    let long = if little {
-        u32::from_le_bytes
-    } else {
-        u32::from_be_bytes
     };
     let offset = long(tiff.get(4..8)?.try_into().ok()?);
     let (count, entries) = tiff.get(offset as usize..)?.split_first_chunk::<2>()?;
@@ -220,21 +210,13 @@ fn parse_svg_px(raw: &str) -> Option<u32> {
     } else {
         s
     };
-    if num.is_empty() || num.starts_with('-') || num.starts_with('+') {
-        return None;
-    }
     if !num.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return None;
     }
     let v: f64 = num.parse().ok()?;
     let rounded = v.round();
-    if !v.is_finite() || v <= 0.0 || rounded < 1.0 || rounded > MAX_DIM as f64 {
-        return None;
-    }
-    if (v - rounded).abs() > 1e-6 {
-        return None;
-    }
-    Some(rounded as u32)
+    ((1.0..=MAX_DIM as f64).contains(&rounded) && (v - rounded).abs() <= 1e-6)
+        .then_some(rounded as u32)
 }
 
 /// Resolve geometry-preserving intrinsic `<img>` dimensions and single-axis `auto` CSS

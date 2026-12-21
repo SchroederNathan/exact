@@ -7,6 +7,8 @@ pub(crate) struct Pending {
     writes: VecDeque<String>,
     #[cfg(feature = "text-export")]
     save: Option<(String, String)>,
+    #[cfg(feature = "player")]
+    pub(crate) playlist: Option<crate::PlaylistNames>,
     #[cfg(feature = "text-export")]
     pub busy: bool,
     #[cfg(feature = "text-export")]
@@ -50,6 +52,11 @@ impl Pending {
     }
 
     #[cfg(feature = "text-export")]
+    pub(crate) fn saving(&self) -> bool {
+        self.busy || self.save.is_some()
+    }
+
+    #[cfg(feature = "text-export")]
     pub fn offer(
         &mut self,
         press: Option<u64>,
@@ -59,13 +66,26 @@ impl Pending {
     ) -> bool {
         if press != Some(self.interval)
             || self.closed
-            || self.busy
-            || self.save.is_some()
-            || extension(name).is_none()
+            || self.saving()
             || text.len() > 64 * 1024
             || text.contains('\0')
-            || !wake()
         {
+            return false;
+        }
+        match extension(name) {
+            None => return false,
+            #[cfg(feature = "player")]
+            Some("m3u8") => {
+                let Some(names) = &self.playlist else {
+                    return false;
+                };
+                if names.order(text).is_none() {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        if !wake() {
             return false;
         }
         self.save = Some((name.into(), text.into()));
@@ -100,9 +120,16 @@ pub fn extension(name: &str) -> Option<&'static str> {
     {
         return None;
     }
-    ["tsv", "txt", "md"]
-        .into_iter()
-        .find(|safe| ext.eq_ignore_ascii_case(safe))
+    [
+        "tsv",
+        "txt",
+        "md",
+        "json",
+        #[cfg(feature = "player")]
+        "m3u8",
+    ]
+    .into_iter()
+    .find(|safe| ext.eq_ignore_ascii_case(safe))
 }
 
 #[cfg(feature = "text-export")]

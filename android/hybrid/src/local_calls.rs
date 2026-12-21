@@ -158,9 +158,10 @@ impl Session {
                 #[cfg(feature = "ibex-carrier")]
                 let reply = if let Some(carrier) = self.ibex.as_mut() {
                     if plan.modules.is_empty() {
-                        carrier.answer(&call)
+                        carrier.answer(&call, call.capability.info().kind())
                     } else {
-                        let script = carrier.start_local_call(&call.source, &call.args);
+                        let script =
+                            carrier.start_local_answer(&call, call.capability.info().kind());
                         let id = self.local_calls.next();
                         let Some(reply) =
                             self.local_calls

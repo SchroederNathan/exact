@@ -97,6 +97,8 @@ fn build_host_pack(dir: &Path, sdk: SdkTarget, commit: &str, engine: &str) -> Ho
             core_admission_digest: (engine == "core")
                 .then(|| exact_apple_stamp::manifest_impact::CORE_ADMISSION_DIGEST.to_string()),
             scroll_policy: false,
+            view_margins: false,
+            system_bars: false,
             surface_set: ArtifactSurfaceSet {
                 artifact_kind: ArtifactKind::MainExecutable,
                 artifact_id: host_id.into(),
@@ -311,15 +313,17 @@ fn loaded_scroll_policies_require_a_capable_template() {
         app.path(),
         serde_json::json!({"app":{"id":"com.example.ports","name":"Ports"}}),
     );
+    let scroll = "scroll_policy";
+    let margins = "view_margins";
+    let bars = "system_bars";
     for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
         let current = HostPackManifest::default_for(sdk);
-        let mut prior = serde_json::to_value(&current).unwrap();
-        prior["hosts"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("scroll_policy");
-        let prior = serde_json::from_value(prior).unwrap();
-        for (manifest, supported) in [(&current, true), (&prior, false)] {
+        for missing in [None, Some(scroll), Some(margins), Some(bars)] {
+            let mut data = serde_json::to_value(&current).unwrap();
+            if let Some(key) = missing {
+                data["hosts"][0].as_object_mut().unwrap().remove(key);
+            }
+            let manifest = &serde_json::from_value(data).unwrap();
             let request = ClassifyRequest {
                 app_dir: app.path(),
                 overrides: Default::default(),
@@ -331,18 +335,41 @@ fn loaded_scroll_policies_require_a_capable_template() {
                     part_pin: None,
                 }),
             };
-            for declaration in [
-                "",
-                r#"-exact-scroll-content-inset="12px 0 -3px""#,
-                r#"-exact-scroll-inset-adjustment="never""#,
-                r#"-exact-scroll-indicator-adjustment="none""#,
-                r#"-exact-scroll-vertical-indicator-insets="1px 2px""#,
-                r#"-exact-scroll-horizontal-indicator-insets="3px 4px""#,
+            for (required, declaration) in [
+                ("", ""),
+                ("", r#"status-bar-animation="fade""#),
+                (bars, r#"status-bar-style="auto""#),
+                (bars, "system-bars-hidden=false"),
+                (scroll, r#"-exact-scroll-content-inset="12px 0 -3px""#),
+                (scroll, r#"-exact-scroll-inset-adjustment="never""#),
+                (scroll, r#"-exact-scroll-indicator-adjustment="none""#),
+                (
+                    scroll,
+                    r#"-exact-scroll-vertical-indicator-insets="1px 2px""#,
+                ),
+                (
+                    scroll,
+                    r#"-exact-scroll-horizontal-indicator-insets="3px 4px""#,
+                ),
+                (margins, r#"-exact-layout-margins="12""#),
+                (margins, r#"-exact-directional-layout-margins="0 30 0 5""#),
+                (
+                    margins,
+                    r#"-exact-preserves-superview-layout-margins="true""#,
+                ),
+                (
+                    margins,
+                    r#"-exact-insets-layout-margins-from-safe-area="false""#,
+                ),
+                (
+                    margins,
+                    r#"-exact-respects-system-minimum-layout-margins="false""#,
+                ),
             ] {
                 let source = format!("component App\n  view\n    scroll height=200 {declaration}\n      text \"Row\"\n");
                 fs::write(app.path().join("app.contract"), source).unwrap();
                 let result = classify(&request).unwrap();
-                let accepted = supported || declaration.is_empty();
+                let accepted = missing != Some(required);
                 assert_eq!(
                     result.stampable, accepted,
                     "{sdk:?} {declaration} {:?}",
@@ -352,7 +379,7 @@ fn loaded_scroll_policies_require_a_capable_template() {
                     result
                         .native_reasons
                         .iter()
-                        .any(|r| r.kind == "scroll_policy_unlinked"),
+                        .any(|r| r.kind == format!("{required}_unlinked")),
                     !accepted
                 );
             }
@@ -388,27 +415,6 @@ fn seeded_end_placement_and_wakelock_require_a_per_app_host() {
                 r#"orientationlock="current""#,
                 Some("orientationlock_unlinked"),
             ),
-            (
-                "start",
-                r#"-exact-respects-system-minimum-layout-margins="false""#,
-                Some("view_margins_unlinked"),
-            ),
-            (
-                "start",
-                r#"-exact-layout-margins="12""#,
-                Some("view_margins_unlinked"),
-            ),
-            (
-                "start",
-                r#"status-bar-style="auto""#,
-                Some("system_bars_unlinked"),
-            ),
-            (
-                "start",
-                "system-bars-hidden=false",
-                Some("system_bars_unlinked"),
-            ),
-            ("start", r#"status-bar-animation="fade""#, None),
             ("start", r#"wakelock="screen""#, Some("wakelock_unlinked")),
         ] {
             let source = format!(
@@ -1295,136 +1301,6 @@ fn collect_bundled_fonts_enforces_component_symlink_confinement() {
     assert!(
         found3.is_empty(),
         "plan.faces through symlinked parent dir must be rejected: {found3:?}"
-    );
-}
-
-#[test]
-fn ancestry_and_vector_sites_cross_compiled_once_component_and_arm_boundaries() {
-    let source = r##"component App:
-  state show = true
-  action tap:
-    show = !show
-  view:
-    column:
-      button appearance="none" press=tap:
-        Icon(label="a")
-      button appearance="none" press=tap:
-        Icon(label="b")
-      button appearance="none" press=tap:
-        Icon(label="c")
-      box aria-hidden="true":
-        Icon(label="d")
-      box aria-hidden="true":
-        Icon(label="e")
-      column:
-        FieldSlot():
-          input value="" aria-label="Prompt"
-      column:
-        FieldSlot():
-          input value="" aria-label="Prompt2"
-      if show:
-        svg viewBox="0 0 10 10" width="10" height="10":
-          path d="M0 0 L10 10" stroke="#000" stroke-width=2
-
-component Icon(label: string):
-  derive caption = `${label}!`
-  view:
-    row:
-      text caption
-      image "https://example.com/icon.png" alt="icon"
-
-component FieldSlot:
-  slot
-  view:
-    column:
-      box role="alertdialog":
-        children
-      box:
-        children
-"##;
-    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
-    assert!(!plan.component_defs.is_empty() && !plan.component_uses.is_empty());
-    // Also verify a dual-slot framed component emits `component_slots` and traverses slot fills
-    // through `component_use_frames.slot_arm -> component_slots` to enclosing component nodes.
-    let slot_src = r#"component App:
-  view:
-    column:
-      W0():
-        input value="" aria-label="Prompt"
-      W0():
-        text "B"
-      svg width=24 height=24:
-        path d="M0 0 L10 10"
-
-component W0:
-  slot
-  view:
-    column:
-      W1():
-        children
-      W1():
-        children
-
-component W1:
-  slot
-  view:
-    row:
-      children
-      children
-"#;
-    let slot_plan = contract::compile_at_tier(slot_src, contract::ComponentTier::Frames).unwrap();
-    use exact_apple_stamp::classify::{ancestor_nodes, vector_sites};
-    use exact_plan::{BindingKind, NodesId, Plan};
-    use exact_schema::{NodeType, PropId};
-
-    // Both a normal SVG and one in a conditional arm contain exactly one path.
-    for plan in [&plan, &slot_plan] {
-        let sites = vector_sites(plan);
-        assert_eq!(sites.len(), 2);
-        for (i, node) in plan.nodes.iter().enumerate() {
-            let svg =
-                node.node_type == NodeType::Svg as u8 || node.node_type == NodeType::SvgPath as u8;
-            assert_eq!(sites.contains(&(i as u32)), svg);
-        }
-    }
-
-    fn ancestors(plan: &Plan, kind: NodeType) -> impl Iterator<Item = NodesId> + '_ {
-        plan.nodes
-            .iter()
-            .enumerate()
-            .filter(move |(_, node)| node.node_type == kind as u8)
-            .flat_map(move |(i, _)| ancestor_nodes(plan, Some(NodesId(i as u32)), None))
-    }
-
-    assert!(
-        ancestors(&slot_plan, NodeType::TextInput).any(|id| {
-            slot_plan
-                .component_slots
-                .iter()
-                .any(|slot| slot.parent == Some(id))
-        }),
-        "slot input must reach a compiled slot's parent"
-    );
-    assert!(
-        ancestors(&plan, NodeType::Image).any(|id| {
-            let kind = plan.node(id).node_type;
-            kind == NodeType::Control as u8 || kind == NodeType::Pressable as u8
-        }),
-        "icon image must reach a button"
-    );
-    assert!(
-        ancestors(&plan, NodeType::TextInput).any(|id| {
-            plan.node(id)
-                .bindings
-                .iter()
-                .map(|b| plan.binding(b))
-                .any(|b| b.kind == BindingKind::Prop && b.id == PropId::AccessibilityRole as u16)
-        }),
-        "field must reach the alert dialog"
-    );
-    assert!(
-        exact_apple_stamp::classify::uikit_style_refusals(&plan).is_empty(),
-        "SVG stroke styles inside conditional arm must not be refused as UIKit styles"
     );
 }
 

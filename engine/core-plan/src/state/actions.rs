@@ -87,6 +87,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .map(drop)
     }
 
+    pub fn action_at(
+        &mut self,
+        id: ActionsId,
+        params: &[Value],
+        now: Option<f64>,
+    ) -> Result<(), ActionError> {
+        self.sampled(now, ActionError::UnknownAction(id), |s| {
+            s.action(id, params)
+        })
+    }
+
     /// Sample live time for a multi-argument event delivery (`LLP 1215.003` D3).
     pub fn dispatch_at_args(
         &mut self,

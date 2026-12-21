@@ -111,7 +111,7 @@ pub(super) fn emit_sheet_options(out: &mut String, hooks: &super::SwiftHooks) {
         );
     }
     if hooks.selected_stop || hooks.route_grabber {
-        out.push_str(r#"@MainActor func pendingSheetStops(_ view: SessionView, _ revision: Revision) -> (() -> Void)? {
+        out.push_str(r#"@MainActor func pendingSheetStops(_ view: SessionView, _ revision: Revision) -> ((SessionView) -> Void)? {
   guard !revision.chrome.isEmpty, !view.modals.navigation.isEmpty else { return nil }
   let changes = revision.chrome.compactMap { row -> (node: UInt32, stop: Bool, grabber: Bool)? in
     guard let old: ExactSceneChrome = view.snapshot?.row(row.node, .chrome) else { return nil }
@@ -121,7 +121,7 @@ pub(super) fn emit_sheet_options(out: &mut String, hooks: &super::SwiftHooks) {
     return stop || grabber ? (row.node, stop, grabber) : nil
   }
   guard !changes.isEmpty else { return nil }
-  return {
+  return { view in
     for item in view.modalEntryGroups() {
       guard let root = item.entries.first, let change = changes.first(where: { $0.node == root.node }),
         view.routeDetents[root.route] == nil, let nav = view.modals.navigation[item.group],

@@ -52,6 +52,7 @@ toml = "1"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+exact-core = { path = "../../engine/core" }
 exact-trust = { path = "../../trust" }
 exact-js-ibex-compile = { path = "../../js/ibex-compile" }
 exact-collection-api = { path = "../../store/collection-api" }

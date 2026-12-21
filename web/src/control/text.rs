@@ -1,6 +1,8 @@
 //! Single-line controls share the offered-change path when a change is awaited.
 //! An input reader can settle directly against its last published string.
 use super::{compact_parts, facts::tested, owned, pick, Hooks, RowHooks};
+use crate::control_emission::optional;
+use crate::events::Template;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Reader {
@@ -142,12 +144,10 @@ impl Hooks {
         // A field enters the ordered replay when it has a reader and can act.
         let sampled = tested(&[(!all_read, "read"), (closed.is_some(), &open)], "&&", "");
         if early && adopting {
-            runtime.extend(
-                include_str!("text-adopt.js")
+            runtime.push_script(
+                &include_str!("text-adopt.js")
                     .replace("/*control.accepted*/", self.accepted_input())
-                    .replace("/*control.live*/", live)
-                    .lines()
-                    .map(str::trim),
+                    .replace("/*control.live*/", live),
             );
         }
         if self.text_node.is_some() {
@@ -167,11 +167,9 @@ impl Hooks {
                     ),
                     (
                         "samples",
-                        &if early && self.presses {
+                        &optional(early && self.presses, || {
                             format!("if(early){{const read=n._input;{sampled}readers.set(n,{{p,run:(refused,p)=>textEarly(n,p,read,refused)}});}}")
-                        } else {
-                            String::new()
-                        },
+                        }),
                     ),
                     ("deliver", deliver),
                 ],
@@ -219,13 +217,11 @@ impl Hooks {
             let or_disabled = pick(closed.is_some(), "||disabled");
             let sampled = [(!all_read, "read"), (closed.is_some(), "!disabled")];
             let sampled = tested(&sampled, "&&", "");
-            let samples = if self.presses {
+            let samples = optional(self.presses, || {
                 format!(
                     "{sampled}readers.set(n,{{p,run:(refused,p)=>textEarly(n,p,read,refused)}});"
                 )
-            } else {
-                String::new()
-            };
+            });
             let queue = self.stage();
             let (list, drain) = self.local_queue();
             script.push_str(&format!(

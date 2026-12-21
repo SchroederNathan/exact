@@ -83,7 +83,7 @@ component Shop:
           column navigationKey=`${e.id}` testId="framed-pane":
             for row in range(128) key=row:
               text `${row}`
-      dialog:
+      dialog aria-label="Suggestions":
         text "Suggestions"
 "#,
     )

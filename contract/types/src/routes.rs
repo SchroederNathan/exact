@@ -12,7 +12,7 @@ mod guards;
 #[path = "routes_sheets.rs"]
 mod sheets;
 pub(super) use guards::check_route_guards;
-pub use guards::{external_link, under_prefix};
+pub use guards::{external_conflict, external_link, host_serves, under_prefix};
 #[path = "routes_pages.rs"]
 mod pages;
 pub(super) use pages::pages_source;
@@ -106,6 +106,22 @@ pub fn check_table(file: &File, table: &exact_route::Table) -> Result<(), TypeEr
             message,
             routes.rows.get(e.route).map_or(routes.span, |r| r.span),
         );
+    }
+    // A route with `pages=` claims the pages of its list, which the pass with
+    // evaluated domains supplies.
+    if let Some(paths) = file
+        .vnext()
+        .map(|v| &v.external_paths)
+        .filter(|p| !p.is_empty())
+    {
+        for (row, route) in routes.rows.iter().zip(&table.routes) {
+            let values = route.allowed_values.as_deref();
+            let pages = row.fields.iter().any(|f| f.name == "pages");
+            let conflict = || guards::external_conflict(paths, &row.pattern, false, values, true);
+            if let Some(message) = pages.then(conflict).flatten() {
+                return err("route-pattern", message, row.span);
+            }
+        }
     }
     Ok(())
 }

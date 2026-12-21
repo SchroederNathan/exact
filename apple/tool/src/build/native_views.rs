@@ -73,12 +73,9 @@ pub fn discover_swift_sources(app_dir: &Path) -> Result<Vec<PathBuf>, String> {
     let base = mod_dir
         .canonicalize()
         .map_err(|e| format!("cannot open modules/apple: {e}"))?;
-    if base == app_canon || !base.starts_with(&app_canon) {
-        return Err("modules/apple escapes the app directory".into());
-    }
-    if !base.is_dir() {
-        return Err("modules/apple must be a directory".into());
-    }
+    reject_if!(base == app_canon || !base.starts_with(&app_canon) =>
+        "modules/apple escapes the app directory");
+    reject_if!(!base.is_dir() => "modules/apple must be a directory");
     let mut out = Vec::new();
     walk_swift(&base, &base, &mut BTreeSet::new(), &mut out)?;
     out.sort();
@@ -91,12 +88,9 @@ fn walk_swift(
     seen: &mut BTreeSet<PathBuf>,
     out: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
-    if !seen.insert(dir.to_path_buf()) {
-        return Err(format!(
-            "remove the cycle or duplicate directory in modules/apple at {}",
-            dir.display()
-        ));
-    }
+    reject_if!(!seen.insert(dir.to_path_buf()) =>
+        "remove the cycle or duplicate directory in modules/apple at {}",
+        dir.display());
     let entries = fs::read_dir(dir)
         .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
         .collect::<Result<Vec<_>, _>>()
@@ -110,19 +104,13 @@ fn walk_swift(
         let canon = path
             .canonicalize()
             .map_err(|e| format!("cannot resolve {}: {e}", path.display()))?;
-        if !canon.starts_with(base) {
-            return Err(format!(
-                "modules/apple file {} escapes modules/apple",
-                path.display()
-            ));
-        }
+        reject_if!(!canon.starts_with(base) =>
+            "modules/apple file {} escapes modules/apple",
+            path.display());
         if path.is_symlink() {
-            if seen.contains(&canon) {
-                return Err(format!(
-                    "remove the directory cycle in modules/apple at {}",
-                    path.display()
-                ));
-            }
+            reject_if!(seen.contains(&canon) =>
+                "remove the directory cycle in modules/apple at {}",
+                path.display());
             return Err(format!(
                 "native Swift source {} may not be a symlink",
                 path.display()
@@ -150,15 +138,10 @@ pub(super) fn configure(
     if !packages.selected() {
         return Ok(());
     }
-    if canvas {
-        return Err(
-            "plans combining Canvas and app-owned native views are not yet supported on Apple"
-                .into(),
-        );
-    }
-    if resident {
-        return Err("resident iOS sessions cannot link app-owned Swift native views; build a standalone iOS app instead".into());
-    }
+    reject_if!(canvas =>
+        "plans combining Canvas and app-owned native views are not yet supported on Apple");
+    reject_if!(resident =>
+        "resident iOS sessions cannot link app-owned Swift native views; build a standalone iOS app instead");
     Ok(())
 }
 

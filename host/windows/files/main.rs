@@ -37,6 +37,8 @@ struct Entry {
     folder: bool,
     file: bool,
     size: u64,
+    line: usize,
+    excerpt: String,
 }
 
 struct Page {
@@ -46,6 +48,7 @@ struct Page {
     page: usize,
     total: usize,
     more: bool,
+    skipped: usize,
     entries: Vec<Entry>,
 }
 
@@ -63,6 +66,8 @@ impl Page {
                     Value::Bool(entry.file),
                     Value::Number(entry.size as f64),
                     Value::Number(index as f64),
+                    Value::Number(entry.line as f64),
+                    entry.excerpt.into(),
                 ])
             })
             .collect();
@@ -73,6 +78,7 @@ impl Page {
             Value::Number(self.page as f64),
             Value::Number(self.total as f64),
             Value::Bool(self.more),
+            Value::Number(self.skipped as f64),
             Value::list(rows),
         ])
     }
@@ -118,7 +124,14 @@ impl Folder {
         run_with_context(&context, op, "doc:/1", None, None).map_err(|e| e.to_string())
     }
 
-    fn read(&mut self, id: &str, page: usize, term: &str) -> Result<Page, String> {
+    fn read(
+        &mut self,
+        id: &str,
+        page: usize,
+        term: &str,
+        contents: bool,
+        descending: bool,
+    ) -> Result<Page, String> {
         let relative = if id.is_empty() {
             ""
         } else {
@@ -130,11 +143,22 @@ impl Folder {
         let FsResult::Names(mut names) = self.query(FsOp::ReadDir, relative, None)? else {
             return Err("Expected directory names.".into());
         };
-        if !term.is_empty() {
-            let needle = term.to_lowercase();
+        let needle = term.to_lowercase();
+        if contents {
+            if needle.trim().is_empty() {
+                return Err("Enter text to find.".into());
+            }
+            names.retain(|name| {
+                let lower = name.to_ascii_lowercase();
+                lower.ends_with(".md") || lower.ends_with(".txt")
+            });
+        } else if !term.is_empty() {
             names.retain(|name| name.to_lowercase().contains(&needle));
         }
         names.sort_by_cached_key(|s| s.to_lowercase());
+        if descending {
+            names.reverse();
+        }
         let total = names.len();
         let page = page.min(total.saturating_sub(1) / PAGE);
         let start = page * PAGE;
@@ -155,6 +179,7 @@ impl Folder {
             location.push_str(&relative.replace('/', "  /  "));
         }
         let mut entries = Vec::new();
+        let mut skipped = 0;
         for name in names.into_iter().skip(start).take(PAGE) {
             let child = if relative.is_empty() {
                 name.clone()
@@ -164,6 +189,22 @@ impl Folder {
             let (folder, file, size) = match self.query(FsOp::Stat, &child, None) {
                 Ok(FsResult::Stat(s)) => (s.is_directory, s.is_file, s.size),
                 _ => (false, false, 0),
+            };
+            let (line, excerpt) = if contents {
+                if !file || size > TEXT_BYTES as u64 {
+                    skipped += 1;
+                    continue;
+                }
+                let Ok(text) = self.read_text(&child) else {
+                    skipped += 1;
+                    continue;
+                };
+                let Some(hit) = first_hit(&text, &needle) else {
+                    continue;
+                };
+                hit
+            } else {
+                (0, String::new())
             };
             let key = format!("{prefix}-{}", entries.len());
             if folder {
@@ -177,6 +218,8 @@ impl Folder {
                 folder,
                 file,
                 size,
+                line,
+                excerpt,
             });
         }
         self.ids = ids;
@@ -188,12 +231,17 @@ impl Folder {
             page,
             total,
             more: start + PAGE < total,
+            skipped,
             entries,
         })
     }
 
     fn bytes(&self, id: &str, limit: usize) -> Result<Vec<u8>, String> {
         let child = self.files.get(id).ok_or("Select a file on this page.")?;
+        self.read_bytes(child, limit)
+    }
+
+    fn read_bytes(&self, child: &str, limit: usize) -> Result<Vec<u8>, String> {
         let FsResult::Bytes(bytes) = self.query(FsOp::ReadFile, child, Some(limit))? else {
             return Err("Expected a file.".into());
         };
@@ -204,8 +252,13 @@ impl Folder {
     }
 
     fn text(&self, id: &str) -> Result<String, String> {
-        let text =
-            String::from_utf8(self.bytes(id, TEXT_BYTES)?).map_err(|_| "Expected UTF-8 text.")?;
+        let child = self.files.get(id).ok_or("Select a file on this page.")?;
+        self.read_text(child)
+    }
+
+    fn read_text(&self, child: &str) -> Result<String, String> {
+        let text = String::from_utf8(self.read_bytes(child, TEXT_BYTES)?)
+            .map_err(|_| "Expected UTF-8 text.")?;
         if text
             .chars()
             .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
@@ -231,9 +284,9 @@ impl Folder {
             .spawn(move || {
                 for (request, answer) in recv {
                     let result = match request {
-                        Request::Folder(key, page, term) => {
-                            self.read(&key, page, &term).map(Page::value)
-                        }
+                        Request::Folder(key, page, term, contents, descending) => self
+                            .read(&key, page, &term, contents, descending)
+                            .map(Page::value),
                         Request::Text(key) => self.text(&key).map(Value::from),
                         Request::Picture(key) => self.picture(&key, &preview),
                         Request::Thumbnails(keys) => {
@@ -248,8 +301,47 @@ impl Folder {
     }
 }
 
+fn first_hit(text: &str, needle: &str) -> Option<(usize, String)> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    for (index, line) in text.lines().enumerate() {
+        let lower = line.to_lowercase();
+        let Some(at) = lower.find(needle) else {
+            continue;
+        };
+        if line.chars().nth(160).is_none() {
+            return Some((index + 1, line.to_owned()));
+        }
+        // Lowercasing can expand a character. Count the original characters
+        // before the hit so the excerpt preserves the spelling in the file.
+        let mut before = lower[..at].chars().count();
+        let offset = line
+            .chars()
+            .take_while(|c| {
+                let length = c.to_lowercase().len();
+                if before < length {
+                    return false;
+                }
+                before -= length;
+                true
+            })
+            .count()
+            .saturating_sub(16);
+        let mut chars = line.chars().skip(offset);
+        let mut excerpt = String::new();
+        if offset > 0 {
+            excerpt.push('…');
+        }
+        excerpt.extend(chars.by_ref().take(160));
+        if chars.next().is_some() {
+            excerpt.push('…');
+        }
+        return Some((index + 1, excerpt));
+    }
+    None
+}
+
 enum Request {
-    Folder(String, usize, String),
+    Folder(String, usize, String, bool, bool),
     Text(String),
     Picture(String),
     Thumbnails(Vec<String>),
@@ -287,13 +379,21 @@ impl Calls for DirectoryCalls {
     fn call(&mut self, name: &str, args: &[Value], answer: Answer) {
         let key = args.first().and_then(Value::as_str);
         let request = match (name, key, args) {
-            ("folder", Some(key), [_, Value::Number(page), term, Value::Number(_)])
-                if *page >= 0. && page.fract() == 0. =>
-            {
+            (
+                "folder",
+                Some(key),
+                [_, Value::Number(page), term, Value::Bool(contents), Value::Bool(descending), Value::Number(_)],
+            ) if *page >= 0. && page.fract() == 0. => {
                 let Some(term) = term.as_str().filter(|s| s.encode_utf16().count() <= 128) else {
                     return answer.give(Err("Expected a folder search term.".into()));
                 };
-                Request::Folder(key.to_owned(), *page as usize, term.to_owned())
+                Request::Folder(
+                    key.to_owned(),
+                    *page as usize,
+                    term.to_owned(),
+                    *contents,
+                    *descending,
+                )
             }
             ("fileText", Some(key), [_]) => Request::Text(key.to_owned()),
             ("filePicture", Some(key), [_]) => Request::Picture(key.to_owned()),

@@ -26,7 +26,7 @@ pub(crate) fn tokens<'a>(plan: &'a Plan, id: u32) -> impl Iterator<Item = &'a st
     })
 }
 
-fn literals(plan: &Plan, id: u32) -> Literals {
+pub(crate) fn literals(plan: &Plan, id: u32) -> Literals {
     plan.facts
         .color_literals
         .borrow_mut()

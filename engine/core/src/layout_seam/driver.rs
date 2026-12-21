@@ -382,6 +382,11 @@ pub trait LayoutDriver: core::any::Any {
     fn set_button_symbol(&mut self, _id: SlotId, _source: &str) -> Result<bool, CoreFault> {
         Ok(false)
     }
+    /// Whether the last cell measurement confirmed that the caption has no glyph.
+    #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_canvas_images)))]
+    fn button_symbol_missing(&self, _id: SlotId) -> bool {
+        false
+    }
     /// Update or clear a replaced box's host-reported natural size in points.
     fn set_intrinsic_size(
         &mut self,

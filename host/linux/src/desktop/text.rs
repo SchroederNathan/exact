@@ -21,6 +21,22 @@ pub(super) struct Run {
 }
 
 impl Run {
+    #[cfg(feature = "wayland-desktop")]
+    pub(super) fn plain_ink(self) -> Option<u32> {
+        let ink = self.ink.unwrap_or(0x202020ff);
+        (self.face.spacing == 0. && self.decoration == 0 && ink & 255 == 255).then_some(ink)
+    }
+
+    #[cfg(feature = "wayland-desktop")]
+    pub(super) fn opening(size: u32, ink: u32) -> Self {
+        let mut run = Self {
+            ink: Some(ink),
+            ..Self::default()
+        };
+        run.face.size = size as f32;
+        run.whole()
+    }
+
     pub(super) fn whole(mut self) -> Self {
         self.end = u32::MAX;
         self

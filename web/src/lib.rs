@@ -1119,6 +1119,7 @@ fn prepare_inner(
     if style_candidate && snapshot.is_none() && !base_live && !census.live_style {
         admission::admit_static(&plan, map, &app, census)?;
     }
+    admission::images(&plan, map, &app, census);
     if census.refusals.is_empty() {
         census.finish(&plan, base_live || census.live_style)?;
     }
@@ -1128,6 +1129,9 @@ fn prepare_inner(
         warnings.push(control::readonly_diagnostic(ranges.range(site, &app).ok()));
     }
     warnings.extend(type_warning);
+    if census.refusals.is_empty() {
+        warnings.extend(motion::check_ignored(&plan, map, census));
+    }
     if census.emitted_live && (options.development || routes::enabled(&plan)) {
         warnings.extend(routes::kept_values_note(&plan, map, &app));
     }
@@ -1135,16 +1139,12 @@ fn prepare_inner(
         delivery::attach_prepared(canonical, &mut files);
     }
     // Include generated sidecars and assets in the final overlap check.
-    for prefix in &plan.facts.route_options.external_paths {
-        let mut names = files
-            .keys()
-            .chain(collected.fingerprints.values().map(|fp| &fp.published_path));
-        if let Some(file) = names.find(|f| contract_types::routes::under_prefix(f, &prefix[1..])) {
-            return Err(invalid(
-                format!("web_routes.external_paths covers /{file}"),
-                "Remove the overlapping prefix from app.json",
-            ));
-        }
+    let names = files
+        .keys()
+        .chain(collected.fingerprints.values().map(|fp| &fp.published_path));
+    let paths = &plan.facts.route_options.external_paths;
+    if let Some(refusal) = output::external_collision(paths, names) {
+        return Err(refusal);
     }
     OpenStage::Publish.report(options, census)?;
     let lowering_witness = Some(witness::build_witness_for_files(&compiled, &files, &hash));
@@ -1182,6 +1182,8 @@ pub(crate) mod census_tests;
 #[cfg(test)]
 pub(crate) mod expr_tests;
 #[cfg(test)]
+pub(crate) mod external_paths_tests;
+#[cfg(test)]
 pub(crate) mod regressions_tests;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -1193,3 +1195,5 @@ pub(crate) mod route_tests;
 mod agent_manifest_tests;
 #[cfg(test)]
 mod mode_census_tests;
+#[cfg(test)]
+mod motion_tests;

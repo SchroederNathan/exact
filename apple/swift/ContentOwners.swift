@@ -7,6 +7,7 @@ import UIKit
 private final class OwnerReport {
   static let key = unsafeBitCast(OwnerReport.self, to: UnsafeRawPointer.self)
   weak var host: SessionView?
+  var lastSize: CGSize?
   var pending: (node: UInt32, generation: UInt32, visit: UInt64, route: UInt32)?
 
   func deliver(_ content: SceneContent) {
@@ -20,6 +21,7 @@ private final class OwnerReport {
       current.route == mount.route, acceptsOwner(host, current.route),
       host.snapshot?.node(mount.node)?.generation == mount.generation
     else { return }
+    if current.modal_group != 0 { lastSize = content.bounds.size }
     host.reportContentOwner(
       content, rect: host.entryContent(current), node: mount.node, generation: mount.generation,
       session: session)
@@ -45,6 +47,10 @@ private final class OwnerReport {
     && UIView.inheritedAnimationDuration > 0
 }
 
+@MainActor func animatingSheetResize(_ host: SessionView) -> Bool {
+  host.modals.resizingSheet && UIView.inheritedAnimationDuration > 0
+}
+
 @MainActor func flushWindowOwner(_ host: SessionView) {
   guard resizingWindowOwner(host), host.navigation.count == 1,
     let nav = host.navigation.values.first, nav.viewIfLoaded?.superview === host,
@@ -54,14 +60,14 @@ private final class OwnerReport {
   OwnerReport.forContent(content).deliver(content)
 }
 
-@MainActor func flushPushLayout(_ host: SessionView, _ revision: Revision) -> Bool {
+@MainActor func flushOwnerLayout(_ host: SessionView, _ revision: Revision) -> Bool {
   for entry in revision.entries {
     guard let page = host.controllers[entry.visit], host.isPushing(page),
       let content = page.viewIfLoaded as? SceneContent
     else { continue }
     OwnerReport.forContent(content).deliver(content)
   }
-  return host.pendingPushOwner != nil
+  return host.pendingPushOwner != nil || host.modals.resizingSheet
 }
 
 @MainActor func refreshPresentedRoute(_ host: SessionView, _ nav: UINavigationController) {
@@ -82,6 +88,21 @@ extension SessionView {
     let idle = report.pending == nil
     report.host = self
     report.pending = (node, generation, entry.visit, entry.route)
+    // A moving sheet supplies its bounds during layout, including the spring
+    // after release. Insets alone can arrive before the new bounds.
+    if entry.modal_group != 0, let old = report.lastSize, old != content.bounds.size,
+      acknowledgement == nil, !installing, !modals.resizingSheet,
+      let page = content.next as? UIViewController, page.inPresentedSheet,
+      let nav = page.navigationController, nav.topViewController === page,
+      nav.presentedViewController == nil, !nav.isBeingPresented, !nav.isBeingDismissed,
+      nav.transitionCoordinator == nil,
+      let sheet = nav.presentationController as? UISheetPresentationController,
+      sheet.detents.count > 1
+    {
+      modals.resizingSheet = true
+      defer { modals.resizingSheet = false }
+      return report.deliver(content)
+    }
     guard idle else { return }
     DispatchQueue.main.async { [weak content] in
       guard let content else { return }

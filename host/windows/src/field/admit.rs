@@ -271,8 +271,20 @@ pub fn check_writers(
     slots: &BTreeSet<SlotsId>,
 ) -> Result<(), String> {
     for id in actions {
+        #[cfg(feature = "range-text")]
+        let (mut replaces, mut focuses) = (false, false);
         for op in exact_plan::bytecode::instructions(plan.code(plan.action(id).body)) {
             let op = op.map_err(|_| "invalid field action")?;
+            #[cfg(feature = "range-text")]
+            if op.op == Opcode::Command {
+                let name = plan.str(exact_plan::StrId(op.args[0] as u32));
+                let repeated = replaces && name == "setRangeText";
+                focuses |= name == "focus";
+                replaces |= name == "setRangeText";
+                if repeated || focuses && replaces {
+                    return Err("use one setRangeText per action and omit focus. The edit focuses the field".into());
+                }
+            }
             if op.op == Opcode::StoreSlot && slots.contains(&SlotsId(op.args[0] as u32)) {
                 return Err("submit and other actions cannot change a live field".into());
             }

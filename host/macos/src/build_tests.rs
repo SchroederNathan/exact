@@ -601,6 +601,7 @@ fn missing_native_features_prevent_reuse() {
     assert!(!host.archive_plan.delivery_check);
     assert!(host.archive_plan.appkit_host);
     assert!(host.capabilities().contains("core.bound_path"));
+    assert!(host.capabilities().contains("core.select_control"));
     assert!(host.capabilities().contains("vector_metrics"));
     let mut app = host.clone();
     app.dialog_commands = false;

@@ -2,7 +2,7 @@ mod margins;
 
 use crate::{
     document::{js_space, Document, DomNode},
-    model::{display_name, Case, LaidOut},
+    model::{display_name, grid_area_parent, Case, LaidOut},
     mutations::{ElementRef, ScriptAction},
 };
 use exact_layout::*;
@@ -476,17 +476,16 @@ impl Checks {
             }
             let style = tree.style(nodes[index]);
             let mut assertions = Vec::new();
-            let serializable_edge = |value: LengthValue| {
-                integer_px(value)
-                    || (value.is_percentage()
-                        && !hidden[index]
-                        && matches!(style.position, Position::Static | Position::Relative)
-                        && node.parent.is_some_and(|p| {
-                            matches!(
-                                tree.style(nodes[p]).display,
-                                Display::Grid | Display::InlineGrid
-                            )
-                        }))
+            let serializable_edge = |value: LengthValue, metric| {
+                if !value.is_percentage() || hidden[index] {
+                    return integer_px(value);
+                }
+                let eligible = matches!(style.position, Position::Static | Position::Relative)
+                    || (style.position == Position::Absolute
+                        && matches!(metric, Metric::Padding(_)));
+                eligible
+                    && grid_area_parent(doc, index, style.position, |p| tree.style(nodes[p]))
+                        .is_some()
             };
             for (attribute, metric) in ATTRIBUTES {
                 let raw = overrides
@@ -512,11 +511,11 @@ impl Checks {
                 if let Metric::Margin(side) = metric {
                     let margin = style.margin[side];
                     let automatic = margin == LengthValue::Auto && !hidden[index];
-                    if !automatic && !serializable_edge(margin) {
+                    if !automatic && !serializable_edge(margin, metric) {
                         return Err("margin serialization".into());
                     }
                 }
-                if matches!(metric, Metric::Padding(side) if !serializable_edge(style.padding[side]))
+                if matches!(metric, Metric::Padding(side) if !serializable_edge(style.padding[side], metric))
                 {
                     return Err("padding serialization".into());
                 }

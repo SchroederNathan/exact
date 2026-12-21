@@ -90,6 +90,26 @@ export function probe() { return typeof fetch; }"#,
             "{name}"
         );
     }
+    app.write("http.ts", r#"export { fetch } from "exact:http";"#);
+    for module in ["exact:http", "./http"] {
+        app.write(
+            "app.ts",
+            &format!(
+                r#"export const grants = "net.fetch https://api.example.test";
+import {{ fetch }} from "{module}";
+export function probe() {{ return typeof fetch; }}"#
+            ),
+        );
+        let report = contract::check_path(&path);
+        assert!(report.ok, "{:?}", report.diagnostics);
+        assert!(
+            !report
+                .diagnostics
+                .iter()
+                .any(|d| d.error.id == "grant-stateless-fetch"),
+            "{module}"
+        );
+    }
 }
 
 #[test]

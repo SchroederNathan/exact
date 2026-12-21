@@ -1,5 +1,5 @@
 //! The request started by the document is handed to the first accepted turn.
-use crate::control_emission::pick;
+use crate::control_emission::{choose, optional, pick};
 use crate::events::Template;
 use crate::{mutation, plan::Plan, regions, resource::quote, resource::sources};
 use exact_core_engine::DevStyleSnapshot;
@@ -222,18 +222,16 @@ pub(crate) fn document(
         compares,
         eager,
     )?;
-    let (dev_cold, caught) = if plan.facts.development {
-        ("||globalThis.exactSessionCold", "work.caught++")
-    } else {
-        ("", "")
-    };
+    let (dev_cold, caught) = pick(
+        plan.facts.development,
+        ("||globalThis.exactSessionCold", "work.caught++"),
+    );
     // The launch script encodes arguments and shares its encoder, where the route table's URL
     // reading has none.
-    let encoder = if super::prelude_encodes(plan) {
-        ""
-    } else {
-        super::ROUTE_ENCODER.trim_end()
-    };
+    let encoder = pick(
+        !super::prelude_encodes(plan),
+        super::ROUTE_ENCODER.trim_end(),
+    );
     let definitions = super::url_prelude(plan) + encoder;
     let options = request_options(",referrer");
     let send = if eager {
@@ -247,13 +245,11 @@ pub(crate) fn document(
         format!("function fetchRequest(request,controller,forced,referrer){{{options}{send}}}");
     let formatters = formatters.join(",");
     let name = quote(name);
-    let top = if reads_route {
+    let top = optional(reads_route, || {
         format!(
             "const top=[,{name},entry.url,,paramNames.map(n=>entry.params[n])],routeTop=()=>top;"
         )
-    } else {
-        String::new()
-    };
+    });
     let helpers = if needs_request_helpers {
         format!("{}{}", helpers, sources::REQUEST_HELPERS)
     } else {
@@ -648,16 +644,8 @@ pub(crate) fn startup_activation(
 
 fn startup_carrier(sender: &str, launch: bool, transport: Transport) -> String {
     // A replacement keeps the entry's key: `take` adopts only at the URL the launch read.
-    let take = if transport.keyed {
-        LAUNCH_TAKE_KEYED
-    } else {
-        LAUNCH_TAKE
-    };
-    let claim = if launch {
-        format!("launch?.attach();{take}")
-    } else {
-        String::new()
-    };
+    let take = choose(transport.keyed, LAUNCH_TAKE_KEYED, LAUNCH_TAKE);
+    let claim = optional(launch, || format!("launch?.attach();{take}"));
     let held = if launch { ",held" } else { "" };
     let mutation = pick(transport.mutations, "||entry.mutation!==undefined");
     let accepts = if transport.development {

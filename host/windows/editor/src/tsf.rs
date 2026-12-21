@@ -89,6 +89,13 @@ enum Reveal {
     Text(usize, bool),
 }
 
+pub enum AfterReplacement {
+    Preserve,
+    Select,
+    Start,
+    End,
+}
+
 #[derive(PartialEq)]
 pub struct EditTarget {
     revision: u64,
@@ -377,6 +384,119 @@ impl Store {
     /// A service can move the caret and put it back before a paste returns.
     pub fn edit_target(&self) -> Option<EditTarget> {
         self.unlocked_target().filter(|t| t.composition.is_none())
+    }
+
+    /// Apply a command from the owner of this exact draft. A refused
+    /// command must not move the selection or split a typing group.
+    pub fn replace_range(
+        &self,
+        revision: u64,
+        offsets: Option<[u32; 2]>,
+        text: &str,
+        mode: AfterReplacement,
+    ) -> Result<bool> {
+        let Some(target) = self.edit_target() else {
+            return Ok(false);
+        };
+        if target.revision != revision {
+            return Ok(false);
+        }
+        let old = &target.selection;
+        let doc = self.document.borrow();
+        let range = match offsets {
+            Some([a, b]) if a <= b => (a as usize).min(doc.units())..(b as usize).min(doc.units()),
+            Some(_) => return Ok(false),
+            None => old.clone(),
+        };
+        let inserted = text.encode_utf16().count();
+        if doc.chars(&range).is_err() || !doc.fits(range.len(), inserted) {
+            return Ok(false);
+        }
+        drop(doc);
+        let start = range.start;
+        let end = start + inserted;
+        let shift = |offset, inside| {
+            if offset > range.end {
+                offset - range.end + end
+            } else if offset > start {
+                inside
+            } else {
+                offset
+            }
+        };
+        let selection = match mode {
+            AfterReplacement::Preserve => shift(old.start, start)..shift(old.end, end),
+            AfterReplacement::Select => start..end,
+            AfterReplacement::Start => start..start,
+            AfterReplacement::End => end..end,
+        };
+        self.commit_replacement(&target, range, text, selection)
+    }
+
+    /// Replace a range in the captured draft and select another original
+    /// range, if supplied. Both ranges use UTF-16 offsets before the edit.
+    pub fn replace_at(
+        &self,
+        target: &EditTarget,
+        range: Range<usize>,
+        text: &str,
+        following: Option<Range<usize>>,
+        max_bytes: usize,
+    ) -> Result<bool> {
+        if self.edit_target().as_ref() != Some(target) {
+            return Ok(false);
+        }
+        let doc = self.document.borrow();
+        let Ok(chars) = doc.chars(&range) else {
+            return Ok(false);
+        };
+        let inserted = text.encode_utf16().count();
+        let kept = doc.text.len_bytes() - doc.text.slice(chars).len_bytes();
+        if !doc.fits(range.len(), inserted) || kept + text.len() > max_bytes {
+            return Ok(false);
+        }
+        let end = range.start + inserted;
+        let shift = |at| at - range.end + end;
+        let selection = match following {
+            None => end..end,
+            Some(next) if doc.chars(&next).is_err() => return Ok(false),
+            Some(next) if next.end <= range.start => next,
+            Some(next) if next.start >= range.end => shift(next.start)..shift(next.end),
+            Some(_) => return Ok(false),
+        };
+        drop(doc);
+        self.commit_replacement(target, range, text, selection)
+    }
+
+    fn commit_replacement(
+        &self,
+        target: &EditTarget,
+        range: Range<usize>,
+        text: &str,
+        selection: Range<usize>,
+    ) -> Result<bool> {
+        if self.read_only
+            || self.append_start.get().is_some()
+            || self.rejecting.get()
+            || text.contains(['\0', '\r'])
+            || (!self.multiline && text.contains('\n'))
+        {
+            return Ok(false);
+        }
+        self.enable_history();
+        self.service_write(|| {
+            let mut change = None;
+            self.with_service_history(|| {
+                change = self.replace(range, text, Kind::Atomic)?;
+                self.set_selection(selection, caret())
+            })?;
+            let changed = self.document.borrow().revision() != target.revision;
+            self.notify(
+                change.filter(|_| changed),
+                self.selection() != target.selection,
+            )
+        })?;
+        Ok(true)
     }
 
     fn unlocked_target(&self) -> Option<EditTarget> {

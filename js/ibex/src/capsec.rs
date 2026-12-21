@@ -628,6 +628,20 @@ impl CapSecResolver {
         self
     }
 
+    /// Like [`Self::with_http`], but a request leaves only while `armed` is set. The host sets
+    /// it for the duration of a declared operation, so evaluating the module or calling any
+    /// other export sends nothing.
+    pub fn with_gated_http(
+        mut self,
+        backend: Arc<dyn HttpTransport>,
+        armed: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.http = Some(Arc::new(
+            ExactHttpCarrier::new(self.session.clone(), backend).gated(armed),
+        ));
+        self
+    }
+
     pub fn with_native_modules(mut self, backend: Arc<dyn NativeModuleDispatcher>) -> Self {
         self.native_modules = Some(Arc::new(ExactNativeModuleCarrier::new(
             self.session.clone(),

@@ -1,5 +1,6 @@
 //! Native adoption on pages with interfering control bindings.
 use super::{pick, Hooks};
+use crate::control_emission::optional;
 
 // Firefox can restore fields during parsing without an input event. Capture
 // edits before the first field and release the listener at activation.
@@ -67,11 +68,9 @@ impl Hooks {
             self.checked || self.range || self.calendar || self.select,
             "if(n._control!==2){controlPublish(n,value,shape);continue;}",
         );
-        let unread = if self.unread_row {
+        let unread = optional(self.unread_row, || {
             format!("if(!n._input&&!n._change){{if({bound_val}cur!==value)controlRepair(n,true);continue;}}")
-        } else {
-            String::new()
-        };
+        });
         let editable_guard = pick(
             self.editable,
             "if(!n._input&&!n._change&&!n.readOnly)continue;",

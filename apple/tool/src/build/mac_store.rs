@@ -24,12 +24,8 @@ impl Package {
     pub fn resolve(dir: &Path, package: &str) -> Result<Self> {
         let dir = dir.canonicalize().map_err(|e| e.to_string())?;
         let manifest = dir.join("Cargo.toml");
-        if !manifest.is_file() {
-            return Err(format!(
-                "Add Cargo.toml with a library package {package} beside store.rs."
-            )
-            .into());
-        }
+        reject_if!(!manifest.is_file() =>
+            "Add Cargo.toml with a library package {package} beside store.rs.");
         let args = strings(&[
             "metadata",
             "--format-version=1",

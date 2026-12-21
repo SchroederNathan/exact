@@ -465,6 +465,9 @@ fn subtree_static_pure(plan: &Plan, id: usize, allow_local_item: bool) -> bool {
     }
     if crate::list_window::pitch(plan, node_id).is_some()
         || crate::mode::has_pin(plan, node_id)
+        || crate::projection::props::artwork::role_inputs(plan, node_id)
+            .next()
+            .is_some()
         || crate::routes::split::pane(plan, id)
         || crate::resource::navigation_shell(plan, node_id)
     {
