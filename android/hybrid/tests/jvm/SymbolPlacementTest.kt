@@ -6,14 +6,23 @@ import exact.android.images.preferredPngTarget
 private fun testPngTargets() {
     val limit = 12 * 1024 * 1024
     val thumbnail = 236 * 512 * 4
-    fun target(w: Int, h: Int, x: Int, y: Int, bytes: Int = limit) =
-        preferredPngTarget(w, h, x, y, bytes)
+    fun target(w: Int, h: Int, x: Int, y: Int, bytes: Int = limit, fit: Int = FIT_CONTAIN) =
+        preferredPngTarget(w, h, x, y, bytes, fit)
     requireHybridEquals(236 to 512, target(402, 874, 224, 488, thumbnail), "round on the long side")
     requireHybridEquals(512 to 236, target(874, 402, 488, 224), "landscape")
     requireHybridEquals(402 to 874, target(402, 874, 398, 864), "preserve near-natural image")
     requireHybridEquals(null, target(402, 874, 236, 512), "already aligned")
     requireHybridEquals(null, target(402, 874, 224, 488, thumbnail - 1), "respect byte ceiling")
     requireHybridEquals(null, target(1024, 1024, 32, 32), "tiny thumbnails stay small")
+    val coverBytes = 118 * 256 * 4
+    requireHybridEquals(118 to 256, target(402, 874, 96, 209, coverBytes, FIT_COVER), "portrait cover")
+    requireHybridEquals(256 to 118, target(874, 402, 209, 96, fit = FIT_COVER), "landscape cover")
+    requireHybridEquals(null, target(402, 874, 96, 209, coverBytes - 1, FIT_COVER), "cover byte limit")
+    requireHybridEquals(null, target(402, 874, 96, 209), "contain keeps its smaller decode")
+    requireHybridEquals(null, target(1024, 1024, 96, 96, fit = FIT_COVER), "excess growth")
+    requireHybridEquals(null, target(80, 900, 20, 220, fit = FIT_COVER), "narrow strip")
+    requireHybridEquals(null, target(1024, 1024, 224, 224, fit = FIT_COVER), "larger surface")
+    requireHybridEquals(104 to 226, target(104, 226, 96, 209, fit = FIT_COVER), "clip to natural size")
     val huge = Int.MAX_VALUE
     requireHybridEquals(null, target(huge, huge, huge - 1, huge - 1), "avoid integer overflow")
 }

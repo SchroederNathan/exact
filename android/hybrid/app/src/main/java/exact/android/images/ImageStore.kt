@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.LruCache
 import android.util.Size
+import exact.android.FIT_COVER
 import exact.android.FIT_NONE
 import exact.android.HTTP_FAIL_CATEGORY_CANCELLED
 import exact.android.HTTP_PRIORITY_HIGH
@@ -62,7 +63,7 @@ private fun cacheKey(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int): 
 // The painted host rounds PNG requests to 128 pixels on the long side.
 // Keep small thumbnails cheap and preserve the existing low-RAM threshold.
 internal fun preferredPngTarget(
-    nw: Int, nh: Int, tw: Int, th: Int, maxBytes: Int,
+    nw: Int, nh: Int, tw: Int, th: Int, maxBytes: Int, fit: Int,
 ): Pair<Int, Int>? {
     val longest = maxOf(nw, nh).toLong()
     val wanted = maxOf(tw, th)
@@ -73,8 +74,12 @@ internal fun preferredPngTarget(
     val h = axis(nh)
     val pixels = w.toLong() * h
     val old = tw.toLong() * th
-    // Allow at most an eighth more decoded pixels, within the RGBA cache budget.
-    if (pixels > maxBytes / 4L || pixels - old > old / 8L) return null
+    if (pixels > maxBytes / 4L) return null
+    // A center crop discards much of the decoded image. For covers up to 128 KiB
+    // allow a quarter more linear detail, without inflating tiny icons or strips.
+    val cover = fit == FIT_COVER && minOf(tw, th) >= 64 &&
+        pixels <= 32 * 1024 && side * 4 <= wanted * 5L
+    if (!cover && pixels - old > old / 8L) return null
     return w to h
 }
 
@@ -672,7 +677,7 @@ class ImageStore(
                         val tw = ceil(nw * scale).toInt().coerceAtLeast(1)
                         val th = ceil(nh * scale).toInt().coerceAtLeast(1)
                         val png = if (info.mimeType == "image/png") {
-                            preferredPngTarget(nw, nh, tw, th, maxRamBytes)
+                            preferredPngTarget(nw, nh, tw, th, maxRamBytes, fit)
                         } else null
                         val width = png?.first ?: tw
                         val height = png?.second ?: th
