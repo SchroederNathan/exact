@@ -161,28 +161,36 @@ fn clearance_distinguishes_a_negative_margin_on_the_block_from_one_inside_it() {
 
 #[test]
 fn a_local_float_preserves_the_origin_of_an_incoming_margin() {
-    for (local, margin, top, height) in [(false, 8, -10, 0), (true, 8, 0, 3), (true, 0, -2, 1)] {
+    for (local, margin, start, end, origin, top, height) in [
+        (None, 8., -20., 0., 40, -10, 0),
+        (Some(17.), 8., -20., 0., 40, 0, 3),
+        (Some(0.), 8., -20., 0., 40, 0, 3),
+        (Some(17.), 0., -20., 0., 32, -2, 1),
+        (Some(17.), 8., -10., -15., 25, 0, 3),
+        (Some(17.), -8., 10., -15., 27, 0, 3),
+    ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, block());
         tree.insert(Some(root), float(30., 30., FloatSide::Left));
         let mut preceding = sized(100., 32.);
-        preceding.margin[2] = LengthValue::Px(margin as f32);
+        preceding.margin[2] = LengthValue::Px(margin);
         tree.insert(Some(root), preceding);
         let parent = tree.insert(Some(root), block());
-        if local {
-            tree.insert(Some(parent), float(30., 17., FloatSide::Right));
+        if let Some(size) = local {
+            tree.insert(Some(parent), float(30., size, FloatSide::Right));
         }
         let mut empty = block();
         empty.clear = ClearSide::Left;
-        empty.margin[0] = LengthValue::Px(-20.);
+        empty.margin[0] = LengthValue::Px(start);
+        empty.margin[2] = LengthValue::Px(end);
         tree.insert(Some(parent), empty);
         tree.insert(Some(parent), sized(100., 3.));
         let mut job = session(tree);
         let root = run(&mut job, root, 100, 1).root;
         let (offset, parent) = child(&job, root, 2);
-        assert_eq!(offset.y, px(32 + margin));
+        assert_eq!(offset.y, px(origin));
         assert_eq!(parent.size.height, px(height));
-        let cleared = parent.children.get(usize::from(local)).unwrap();
+        let cleared = parent.children.get(usize::from(local.is_some())).unwrap();
         assert_eq!(cleared.offset.y, px(top));
     }
 }
@@ -226,6 +234,38 @@ fn clearing_a_zero_height_float_still_separates_the_leading_margin() {
                 item.offset.y
             };
             assert_eq!(top, px(y));
+        }
+    }
+}
+
+#[test]
+fn only_empty_blocks_can_collapse_through_a_float_on_the_other_side() {
+    for (clear, height, y, next) in [
+        (ClearSide::Left, 0., 0, 0),
+        (ClearSide::Both, 0., 13, 34),
+        (ClearSide::Left, 5., 13, 40),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            tree.insert(Some(root), float(31., 32., FloatSide::Left));
+            let mut first = sized(100., 12.);
+            first.margin[2] = LengthValue::Px(7.);
+            tree.insert(Some(root), first);
+            let parent = tree.insert(Some(root), block());
+            tree.insert(Some(parent), float(24., 11., FloatSide::Right));
+            let mut item = sized(100., height);
+            item.clear = clear;
+            item.margin[0] = LengthValue::Px(1.);
+            item.margin[2] = LengthValue::Px(22.);
+            tree.insert(Some(parent), item);
+            tree.insert(Some(parent), sized(100., 4.));
+            let mut job = session(tree);
+            let id = run(&mut job, root, 100, budget).root;
+            let (offset, parent) = child(&job, id, 2);
+            assert_eq!(offset.y, px(19));
+            assert_eq!(parent.children.get(1).unwrap().offset.y, px(y));
+            assert_eq!(parent.children.get(2).unwrap().offset.y, px(next));
         }
     }
 }

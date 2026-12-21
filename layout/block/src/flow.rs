@@ -613,7 +613,9 @@ impl Child {
                 Some(edge) => self.bfc && !self.separates && self.y == edge,
                 None => self.y == self.base || f.hypothetical(),
             };
-        let mut offset = if self.bfc || f.adjoins {
+        let mut offset = if f.adjoins && self_collapsing && !self.separates {
+            self.base
+        } else if self.bfc || f.adjoins {
             self.y
         } else if let Some(at) = placed {
             at.y - origin.y
@@ -793,13 +795,17 @@ impl Child {
                         }
                     }
                     let mut top = origin.y + self.y;
-                    let adjoining = f.adjoins
-                        && !self.bfc
-                        && (ex.float_bottom == Z || f.space.margin_strut == MarginStrut::default());
-                    if let Some(test) = f.space.clearance_test.filter(|_| adjoining) {
-                        // Only this block's negative margins can move its
-                        // tested edge across the final collapsed position.
-                        top = test.clamp(top + lm.block_start.min(Z), top - lm.block_end.min(Z));
+                    let anchored = f.adjoins
+                        && ex.adjoining_floats != [false; 2]
+                        && f.space.margin_strut != MarginStrut::default();
+                    if let Some(test) = f.space.clearance_test.filter(|_| f.adjoins && !self.bfc) {
+                        // A local float can anchor the incoming start margin.
+                        // The end margin joins only after the clearance test.
+                        if test > top {
+                            top = test.min(top - lm.block_end.min(Z));
+                        } else if !anchored {
+                            top = test.max(top + lm.block_start.min(Z));
+                        }
                     }
                     // A float tied to the same margin would move with it,
                     // even if the float has zero height.
@@ -808,7 +814,7 @@ impl Child {
                         .map(|b| b - origin.y);
                     // Test the hypothetical top before an empty child's
                     // bottom margin can carry it past the float.
-                    self.separates = if self.bfc {
+                    self.separates = if self.bfc || anchored && !f.margin_probe() {
                         local
                     } else {
                         bottom.is_some()
