@@ -526,12 +526,7 @@ pub(super) fn check_source(
                     ),
                     (true, _, _) => None,
                     (_, "ios", "style-binding.computed") => {
-                        let ids = sites.get(k)?;
-                        (ids.len() == missing[k]
-                            && ids
-                                .iter()
-                                .all(|&site| exact_core_link::uikit_filter_site(&plan, site)))
-                        .then(|| exact_core_link::UIKIT_FILTER_REPAIR.into())
+                        exact_core_link::uikit_filter_repair(&plan, missing[k], sites.get(k)?)
                     }
                     (_, "android", "command.openURL.reply") => {
                         android_url.as_ref().map(|(_, message)| message.clone())

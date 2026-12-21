@@ -321,19 +321,22 @@ pub(super) fn admit_product(
         links.property_mask |= exact_core_plan::IMAGES;
     }
     let uikit = host == AdmissionHost::UIKit;
-    let mut filters = Vec::new();
+    let mut computed = Vec::new();
     let admission = links.admit_on(target, plan, |site, key| {
-        if uikit && key == "style-binding.computed" && uikit_filter_site(plan, site) {
-            filters.push(site);
+        if uikit && key == "style-binding.computed" {
+            computed.push(site);
         }
     })?;
     // A partial set of paint sites would hide the other admission findings.
-    if !filters.is_empty()
-        && admission.missing.len() == 1
-        && admission.missing.get("style-binding.computed") == Some(&filters.len())
-    {
-        *sites = filters;
-        return Err(paint_refusal(plan, sites));
+    if uikit && admission.missing.len() == 1 {
+        if let Some(repair) = admission
+            .missing
+            .get("style-binding.computed")
+            .and_then(|&count| uikit_filter_repair(plan, count, &computed))
+        {
+            *sites = computed;
+            return Err(paint_message(StyleId::Filter.name(), &repair));
+        }
     }
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     Ok((admission, providers))
@@ -387,8 +390,17 @@ fn paint_binding(p: &Plan, site: AdmissionSite) -> Option<BindingsRow> {
     }
 }
 
-pub fn uikit_filter_site(p: &Plan, site: AdmissionSite) -> bool {
-    paint_binding(p, site).is_some_and(|b| b.is_style(StyleId::Filter))
+/// A grouped diagnostic can suggest a blur only if it covers filters alone.
+pub fn uikit_filter_repair<'a>(
+    p: &Plan,
+    count: usize,
+    sites: impl IntoIterator<Item = &'a AdmissionSite, IntoIter: ExactSizeIterator>,
+) -> Option<String> {
+    let mut sites = sites.into_iter();
+    (count > 0
+        && sites.len() == count
+        && sites.all(|&site| paint_binding(p, site).is_some_and(|b| b.is_style(StyleId::Filter))))
+    .then(|| UIKIT_FILTER_REPAIR.into())
 }
 
 pub fn uikit_paint_repair(binding: &BindingsRow) -> &'static str {
@@ -409,10 +421,11 @@ pub(super) fn paint_refusal(p: &Plan, gaps: &[AdmissionSite]) -> String {
         Some(first) if fields.len() == 1 => uikit_paint_repair(&first),
         _ => "Choose supported literal values in every branch.",
     };
-    format!(
-        "The specialized iOS product has no paint reader for {}. {repair}",
-        fields.into_iter().collect::<Vec<_>>().join(", ")
-    )
+    paint_message(&fields.into_iter().collect::<Vec<_>>().join(", "), repair)
+}
+
+fn paint_message(fields: &str, repair: &str) -> String {
+    format!("The specialized iOS product has no paint reader for {fields}. {repair}")
 }
 
 pub struct AndroidPresenterRefusal {

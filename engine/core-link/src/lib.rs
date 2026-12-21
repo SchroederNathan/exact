@@ -30,7 +30,7 @@ pub use native::{
     app_clipboard_writer, check_android_commands, clipboard_writer, emit_appkit,
     emit_appkit_development, emit_apple_with_sites, emit_module_development, emit_native,
     emit_native_with_colours, emit_uikit, emit_uikit_development, enable_plan_updates,
-    uikit_filter_site, uikit_paint_repair, AndroidPresenterRefusal, UIKIT_FILTER_REPAIR,
+    uikit_filter_repair, uikit_paint_repair, AndroidPresenterRefusal, UIKIT_FILTER_REPAIR,
     UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
