@@ -297,6 +297,7 @@ final class RowRasterHost {
         rowId: rowId, nodeGeneration: rowNode.generation, snapshotKey: captured.snapshot.key,
         image: image, scale: scale, captured: captured, view: view, scene: scene, warmAssets: true)
     }
+    host.materializeVisible(view: view, scene: scene)
   }
 
   static func prepareApply(
@@ -331,7 +332,9 @@ final class RowRasterHost {
   }
 
   static func finishApply(_ view: SessionView, snapshot: Snapshot) {
-    attached(to: view)?.repositionActiveTiles(view: view, snapshot: snapshot)
+    guard let host = attached(to: view) else { return }
+    host.repositionActiveTiles(view: view, snapshot: snapshot)
+    host.materializeVisible(view: view, scene: snapshot)
   }
 
   // UIKit can query an element after releasing the array that exposed it.
@@ -437,6 +440,21 @@ final class RowRasterHost {
     return (0..<count).map { imgs[$0] }
   }
 
+  // A taller viewport can expose deferred rows without a scroll callback.
+  private func materializeVisible(view: SessionView, scene: Snapshot) {
+    guard !pendingOffscreenRows.isEmpty else { return }
+    var visible: [UInt32: [UInt32]] = [:]
+    for (rowId, pending) in pendingOffscreenRows {
+      guard let scroll = view.views[pending.scrollId] as? UIScrollView,
+        scroll.bounds.intersects(pending.frame)
+      else { continue }
+      visible[pending.scrollId, default: []].append(rowId)
+    }
+    for (scrollId, rows) in visible {
+      materialize(rows, scrollId: scrollId, view: view, scene: scene)
+    }
+  }
+
   private func materializeApproaching(view: SessionView, scroll: UIScrollView) {
     guard let scene = view.snapshot else { return }
     let scrollId = UInt32(clamping: scroll.tag)
@@ -452,6 +470,12 @@ final class RowRasterHost {
         urgent.append(rowId)
       }
     }
+    materialize(urgent, scrollId: scrollId, view: view, scene: scene)
+  }
+
+  private func materialize(
+    _ urgent: [UInt32], scrollId: UInt32, view: SessionView, scene: Snapshot
+  ) {
     guard !urgent.isEmpty else { return }
     let fast = isExtremeScrollVelocity(scrollId)
     var batch: [(rowId: UInt32, generation: UInt32, captured: CapturedRow)] = []

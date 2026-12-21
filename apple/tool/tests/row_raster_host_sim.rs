@@ -531,6 +531,25 @@ struct RowRasterHostSimTests {
     check(partial.activeTiles[60]?.subtree == [60, 61, 63], "stale deferred children")
     _ = apply([60], removing: [63])
     check(partial.activeTiles[60]?.subtree == [60, 61], "stale tiled children")
+
+    let growing = deferRows([20, 60])
+    changeAppearance(growing)
+    RowRasterHost.finishApply(view, snapshot: scene)
+    check(growing.activeTiles.isEmpty, "offscreen rows were drawn before the viewport grew")
+    scroll.bounds.size.height = 460
+    check(scroll.contentOffset.y == 300, "the growing viewport must keep its scroll origin")
+    RowRasterHost.finishApply(view, snapshot: scene)
+    check(growing.activeTiles[60]?.key.envEpoch == growing.shelf.envEpoch
+      && growing.activeTiles[20] == nil,
+      "viewport growth left a newly visible row blank")
+
+    scroll.bounds.size.height = 180
+    let changing = deferRows([20, 60])
+    scroll.bounds.size.height = 460
+    changeAppearance(changing)
+    check(changing.activeTiles[60]?.key.envEpoch == changing.shelf.envEpoch
+      && changing.activeTiles[20] == nil,
+      "the trait callback missed a newly visible row")
   }
 
   @MainActor
