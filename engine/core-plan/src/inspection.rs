@@ -627,11 +627,13 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     if let Some(gap) = environment_gap.filter(|_| closed) {
                         emit(gap);
                     }
-                    // A controls host cannot supply guard calls that it masks.
+                    // A dynamic binder can know calls that the entry does not link.
+                    let filter = b.is_style(StyleId::Filter);
                     let masked = SELECT & GUARD_CALLS != 0
                         && links.property_mask & GUARD_CALLS == 0
-                        && style == Some(P::DISPLAY)
+                        && (style == Some(P::DISPLAY) || filter)
                         && computed::needs_guard_calls(p, &b);
+                    let paint_ready = paint && (SELECT & GUARD_CALLS != 0 || closed || !filter);
                     c.computed = !masked
                         && !edge_missing
                         && (!block || (!other_display && block_guard.is_some()))
@@ -639,7 +641,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         && SELECT & BOUND_STYLE != 0
                         && (style.is_some_and(|prop| {
                             closed || crate::computed::open_style_supported(prop)
-                        }) || paint)
+                        }) || paint_ready)
                         && styles.and_then(|unit| unit.prepare(p, &b, paint)).is_some();
                     has_computed |= c.computed;
                     if c.computed && block {
@@ -861,10 +863,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     .1
                     .and_then(|_| opt_out(b))
             };
-            for id in n.bindings.iter().filter(|id| {
-                let b = p.binding(*id);
-                b.is_style(StyleId::Filter)
-            }) {
+            let filter = |id: &BindingsId| p.binding(*id).is_style(StyleId::Filter);
+            for id in n.bindings.iter().filter(filter) {
                 if !is_leaf(i)
                     || (n.node_type != NodeType::Image as u8
                         && !sites::foreground_text(p, node_id, &linked))

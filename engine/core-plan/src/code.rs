@@ -340,7 +340,7 @@ const MAX_CHOICE_DEPTH: usize = 32;
 
 mod domain {
     use super::{node_bindings, BindingKey, Scan};
-    use crate::direct;
+    use crate::{direct, vocab::StyleId};
     use alloc::collections::BTreeSet;
     use alloc::vec::Vec;
     use exact_plan::{BindingsRow, Opcode, Plan, SlotsId, Value};
@@ -666,11 +666,13 @@ mod domain {
             }
             let mut values = Vec::new();
             branch::<SELECT>(p, b, &steps, ret, &mut values, &mut BTreeSet::new(), 0)?;
-            let repeated_policy = b.kind == exact_plan::BindingKind::Style
-                && (b.id == crate::vocab::StyleId::SafeArea as u16 && steps.len() > 1
-                    || b.id == crate::vocab::StyleId::Transition as u16);
-            let single = allow_identical_arms || crate::paint::rotates(b) || super::press_cue(b);
-            if values.len() < 2 && !single && !repeated_policy {
+            let single = allow_identical_arms
+                || crate::paint::rotates(b)
+                || b.is_style(StyleId::PressHaptic)
+                || b.is_style(StyleId::Transition)
+                || steps.len() > 1
+                    && (b.is_style(StyleId::SafeArea) || b.is_style(StyleId::Filter));
+            if values.len() < 2 && !single {
                 return None;
             }
             return values.into_iter().try_for_each(add);
@@ -1376,10 +1378,6 @@ pub fn has_press_action(plan: &exact_plan::Plan, node: &exact_plan::NodesRow) ->
         || node_bindings(plan, node).any(|b| b.is_prop(crate::vocab::PropId::Href))
 }
 
-fn press_cue(binding: &exact_plan::BindingsRow) -> bool {
-    binding.is_style(crate::vocab::StyleId::PressHaptic)
-}
-
 /// A host needs a press cue if any reachable value can request feedback.
 pub fn active_press_cue(plan: &Plan, binding: &BindingsRow) -> bool {
     selected_press_cue::<{ crate::GUARD_CALLS }>(plan, binding, u32::MAX)
@@ -1387,7 +1385,7 @@ pub fn active_press_cue(plan: &Plan, binding: &BindingsRow) -> bool {
 
 pub(crate) fn selected_press_cue<const SELECT: u32>(p: &Plan, b: &BindingsRow, mask: u32) -> bool {
     let silent = |v: exact_plan::Value| (v.as_str() == Some("none")).then_some(());
-    press_cue(b)
+    b.is_style(crate::vocab::StyleId::PressHaptic)
         && match SELECT & mask & crate::GUARD_CALLS {
             0 => domain::values::<0>(p, b, true, true, silent),
             _ => domain::values::<SELECT>(p, b, true, true, silent),

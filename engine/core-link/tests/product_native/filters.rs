@@ -52,6 +52,45 @@ fn uikit_blurs_standalone_text_and_refuses_other_filter_surfaces() {
 }
 
 #[test]
+fn blur_guards_choose_only_supported_filter_literals() {
+    let source = r#"component App:
+  state query = " "
+  view:
+    text "Lake" filter=(query.trim().isEmpty() ? "none" : "blur(64px)")
+"#;
+    let emit = |src: &str| {
+        let plan = contract::compile(src).unwrap();
+        exact_core_link::emit_uikit(&plan, false, false, true, false)
+    };
+    for guard in [
+        "query.isEmpty()",
+        r#"query.trim() == """#,
+        "query.trim().isEmpty()",
+    ] {
+        let links = emit(&source.replace("query.trim().isEmpty()", guard)).unwrap();
+        assert_eq!(links.matches("PaintOp::foreground_blur(").count(), 2);
+    }
+    for refused in [
+        source.replace(r#""blur(64px)""#, "query.trim()"),
+        source.replace("query.trim().isEmpty()", r#"query.includes("a")"#),
+        source.replace("blur(64px)", "blur(65px)"),
+        source.replace("blur(64px)", "brightness(2)"),
+    ] {
+        assert!(emit(&refused).is_err(), "{refused}");
+    }
+    for value in ["none", "blur(0px)", "blur(64px)"] {
+        let same = source.replace("blur(64px)", value).replace("none", value);
+        assert_eq!(
+            emit(&same)
+                .unwrap()
+                .matches("PaintOp::foreground_blur(")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn foreground_blur_preserves_passive_label_styles() {
     let emit = |styles: &str| {
         let source = format!(
