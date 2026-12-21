@@ -256,6 +256,41 @@ fn consecutive_clearances_keep_the_margin_through_the_empty_block() {
 }
 
 #[test]
+fn an_adjoining_float_keeps_the_descendant_margin_in_the_clearance_test() {
+    for (local, origin, y, inner_y, height) in [
+        (None, 30, 0, -5, 5),
+        (Some(0.), 10, 15, 0, 25),
+        (Some(5.), 10, 15, 0, 25),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            tree.insert(Some(root), float(20., 25., FloatSide::Left));
+            tree.insert(Some(root), sized(100., 10.));
+            let parent = tree.insert(Some(root), block());
+            if let Some(size) = local {
+                tree.insert(Some(parent), float(20., size, FloatSide::Right));
+            }
+            let mut clear = block();
+            clear.clear = ClearSide::Left;
+            clear.margin[0] = LengthValue::Px(20.);
+            let clear = tree.insert(Some(parent), clear);
+            let mut inner = sized(100., 10.);
+            inner.margin[0] = LengthValue::Px(-15.);
+            tree.insert(Some(clear), inner);
+            let mut job = session(tree);
+            let root = run(&mut job, root, 100, budget).root;
+            let (offset, parent) = child(&job, root, 2);
+            assert_eq!(offset.y, px(origin), "local {local:?}");
+            assert_eq!(parent.size.height, px(height));
+            let cleared = parent.children.iter().last().unwrap();
+            assert_eq!(cleared.offset.y, px(y));
+            assert_eq!(child(&job, cleared.fragment, 0).0.y, px(inner_y));
+        }
+    }
+}
+
+#[test]
 fn a_clearing_block_past_the_float_still_limits_its_descendant() {
     for (border, height, end) in [(0, 5., 0), (1, 0., -14)] {
         for budget in [1, u32::MAX] {

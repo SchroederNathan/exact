@@ -835,7 +835,9 @@ impl Child {
                         }
                     }
                     if let Some(bottom) = bottom {
-                        if !self.bfc {
+                        // A float that moves with this edge needs the full
+                        // collapsed margin before it can constrain descendants.
+                        if !self.bfc && (!f.adjoins || ex.adjoining_floats == 0) {
                             self.space.clearance_floor =
                                 self.space.clearance_floor.max(Some(bottom));
                         }
