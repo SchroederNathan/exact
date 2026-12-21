@@ -286,8 +286,7 @@ pub type RunLink = fn(
 ) -> Result<exact_plan::Value, exact_core_eval::Trap>;
 pub type RegionShape = fn(
     &Plan,
-    crate::AdmissionHost,
-    Option<&StyleUnit>,
+    Option<&(crate::AdmissionHost, StyleUnit)>,
     Option<&'static crate::ColumnLink>,
 ) -> Result<(), &'static str>;
 
