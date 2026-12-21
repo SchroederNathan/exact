@@ -586,11 +586,11 @@ impl Child {
         if let Some(next) = self.next {
             let start = f.metrics.start.x;
             let end = start + f.metrics.inner(0).unwrap_or(U::MAX);
+            let inverted = self.r < self.l;
             if child_inline > self.band_capacity(lm)
                 || !self.float
-                    && ((self.l > start && x < self.l.min(self.r))
-                        || (self.r < end || self.r < self.l)
-                            && x + child_inline > self.r.max(self.l))
+                    && ((self.l > start || inverted) && x < self.l.min(self.r)
+                        || (self.r < end || inverted) && x + child_inline > self.r.max(self.l))
             {
                 self.required = self.required.max(child_inline);
                 self.y = next;

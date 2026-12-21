@@ -26,6 +26,37 @@ fn a_zero_width_box_needs_one_inline_position_throughout_its_height() {
 }
 
 #[test]
+fn an_inline_margin_can_take_a_zero_width_box_past_an_overflowing_float() {
+    for (direction, side, start) in [
+        (Direction::Ltr, FloatSide::Left, 3),
+        (Direction::Rtl, FloatSide::Right, 1),
+    ] {
+        for (margin, top) in [(51, 0), (52, 30)] {
+            for budget in [1, u32::MAX] {
+                let mut tree = SimpleTree::default();
+                let mut parent = block();
+                parent.writing.direction = direction;
+                let root = tree.insert(None, parent);
+                tree.insert(Some(root), float(51., 30., side));
+                let mut item = sized(0., 10.);
+                item.display = Display::FlowRoot;
+                item.margin[start] = LengthValue::Px(margin as f32);
+                tree.insert(Some(root), item);
+                let mut job = session(tree);
+                let root = run(&mut job, root, 50, budget).root;
+                let (offset, _) = child(&job, root, 1);
+                let x = if direction == Direction::Ltr {
+                    margin
+                } else {
+                    50 - margin
+                };
+                assert_eq!([offset.x, offset.y], [px(x), px(top)], "{direction:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn only_an_opposite_float_with_width_closes_an_inverted_band() {
     use Direction::{Ltr, Rtl};
     use FloatSide::{Left, Right};
