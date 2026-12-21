@@ -241,11 +241,8 @@ pub(super) struct Inputs {
 }
 
 impl Inputs {
-    fn calls(&self, owner: ArmsId) -> BodyCalls {
-        self.calls
-            .get(owner.0 as usize)
-            .copied()
-            .unwrap_or_default()
+    fn unframed(&self, owner: ArmsId) -> bool {
+        self.calls.get(owner.0 as usize).is_some_and(|c| c.unframed)
     }
 }
 
@@ -262,6 +259,11 @@ type Argument = (Option<ArmsId>, exact_plan::Code);
 fn caller_inputs(p: &Plan, inputs: &mut Inputs) {
     inputs.fills.regions = p.component_regions();
     inputs.calls.resize(p.arms.len(), BodyCalls::default());
+    for def in &p.component_defs {
+        for prop in def.props.iter() {
+            inputs.arguments.entry(prop.0 as usize).or_default();
+        }
+    }
     for (caller, scope) in p.component_uses.iter().zip(component_scopes(p)) {
         if let Some(fill) = scope.slot_arm {
             inputs.fills.add(p, fill, caller.arm);
@@ -398,10 +400,8 @@ impl DisplayScope<'_> {
             let owner = match step.op {
                 Opcode::LoadSlot => {
                     let slot = &p.slots[index];
-                    if slot.owner.is_some()
-                        && inputs.ready[p.derives.len() + index] & UNAVAILABLE != 0
-                    {
-                        ready |= UNAVAILABLE;
+                    if slot.owner.is_some() {
+                        ready |= inputs.ready[p.derives.len() + index];
                     }
                     ready |= u8::from(slot.late) * LATE;
                     slot.owner
@@ -442,7 +442,7 @@ impl DisplayScope<'_> {
             if let Some(owner) = owner {
                 let visible = if COMPONENTS {
                     let derive = (step.op == Opcode::LoadDerive).then(|| inputs.ready[index]);
-                    (derive.is_some() || !inputs.calls(owner).unframed)
+                    (derive.is_some() || !inputs.unframed(owner))
                         && guard_frames::<true, true>(
                             p,
                             Some(&inputs.fills),
@@ -477,45 +477,31 @@ impl DisplayScope<'_> {
             .then(|| input_order(p, &inputs));
         let slots = if ordered.is_some() { p.slots.len() } else { 0 };
         inputs.ready = vec![UNAVAILABLE; p.derives.len() + slots];
-        let mut blocked = vec![false; if slots == 0 { 0 } else { p.arms.len() }];
+        let mut blocked = vec![0; if slots == 0 { 0 } else { p.arms.len() }];
         for &i in ordered.as_deref().unwrap_or(self.order) {
+            let read = |arm, expr| self.reads::<COMPONENTS>(arm, expr, &inputs);
             let Some(row) = p.derives.get(i) else {
+                // The ordinary order also includes resources. Only the extended
+                // order contains slots, which capture their initializer's value.
                 if ordered.is_some() {
                     let slot = &p.slots[i - p.derives.len()];
                     if let Some(arm) = slot.owner {
                         let failed = &mut blocked[arm.0 as usize];
-                        if *failed
-                            || self.reads::<COMPONENTS>(slot.owner, slot.init, &inputs)
-                                & UNAVAILABLE
-                                != 0
-                        {
-                            *failed = true;
-                            continue;
-                        }
+                        *failed |= read(slot.owner, slot.init) & UNAVAILABLE;
+                        inputs.ready[i] = *failed;
                     }
-                    // A captured value no longer needs the initializer's frame.
-                    inputs.ready[i] = 0;
                 }
                 continue;
             };
-            let args = if COMPONENTS {
-                inputs.arguments.get(&i)
-            } else {
-                None
-            };
-            // Every caller must supply the prop before its body can read it.
-            if components
-                && row.owner.is_some_and(|id| {
-                    args.is_none_or(|args| args.len() != inputs.calls(id).count)
-                        && p.component_prop(i as u32).is_some()
-                })
-            {
-                continue;
-            }
-            if let Some(args) = args {
-                let mut input = args.iter().fold(0, |bits, &(arm, expr)| {
-                    bits | self.reads::<COMPONENTS>(arm, expr, &inputs)
-                });
+            if let Some(args) = components.then(|| inputs.arguments.get(&i)).flatten() {
+                // A shared body needs an argument from every caller.
+                let Some(owner) = row.owner else { continue };
+                if args.is_empty() || args.len() != inputs.calls[owner.0 as usize].count {
+                    continue;
+                }
+                let mut input = args
+                    .iter()
+                    .fold(0, |bits, &(arm, expr)| bits | read(arm, expr));
                 // A fill reads the argument's value without entering its caller's frame.
                 if input & CALLER_ONLY != 0 {
                     input = (input | LATE) & !CALLER_ONLY;
@@ -523,9 +509,9 @@ impl DisplayScope<'_> {
                 inputs.ready[i] = input;
                 continue;
             }
-            let mut input = self.reads::<COMPONENTS>(row.owner, row.body, &inputs);
+            let mut input = read(row.owner, row.body);
             if input == 0 || reads_at_use(p, row) {
-                if COMPONENTS && row.owner.is_some_and(|id| inputs.calls(id).unframed) {
+                if COMPONENTS && row.owner.is_some_and(|id| inputs.unframed(id)) {
                     input |= CALLER_ONLY;
                 }
                 inputs.ready[i] = input;
