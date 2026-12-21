@@ -890,8 +890,7 @@ impl PaintJob {
             let cell = p.flow.cells[i];
             if !matches!(self.b.kind, BreakKind::Soft | BreakKind::Emergency)
                 || !cell.is_text()
-                || cell.ch() != ' '
-                || p.styles[p.flow.style(i)].white_space != WhiteSpace::BreakSpaces
+                || !p.kept_space(i)
                 || !p.settings.applies(PlaceRule::BreakSpacesLevel)
             {
                 return false;
@@ -902,7 +901,8 @@ impl PaintJob {
             let bsi = p.break_space_items();
             let at = bsi.partition_point(|item| item.end <= i);
             let item = &bsi[at];
-            let through = self.used + (p.prefix[item.end] - p.prefix[i + 1]);
+            let through = self.used + (p.prefix[item.end] - p.prefix[i + 1])
+                - p.edge_width_at(item.end - 1).1.min(0.);
             if item.end <= i + 1 || fits(through, self.available) {
                 return false;
             }

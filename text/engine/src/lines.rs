@@ -677,13 +677,15 @@ fn wrap_before_newline(
             && newline.is_forced_break()
             && p.styles[p.flow.style(end - 1)].white_space == WhiteSpace::BreakSpaces
             && p.flow.opens_inline_at(newline.byte())
-            && space.ch() == ' '
+            && p.kept_space(end - 2)
             && p.break_space_items()
                 .binary_search_by_key(&(end - 1), |item| item.end)
                 .is_ok()
-            && p.styles[p.flow.style(end - 2)].white_space == WhiteSpace::BreakSpaces
             && p.bidi.level(end - 2) != p.bidi.level(end - 3)
-            && fits(used - (p.prefix[end - 1] - p.prefix[end - 2]), width)
+            && fits(
+                used - p.edge_width_at(end - 1).0.min(0.) - (p.prefix[end - 1] - p.prefix[end - 2]),
+                width,
+            )
     }
 }
 
@@ -711,6 +713,19 @@ fn classify_candidate(
     let [regular, emergency] = scan.seen;
     let has_any = regular || emergency;
     if !has_any && b.kind == BreakKind::Soft && p.joins_continuation(start, end) {
+        return Poll::Ready(CandidateAction::Skip);
+    }
+    // An opening margin can pull the preceding kept space back onto
+    // the line if the next space also fits.
+    if !fits_line
+        && b.kind == BreakKind::Soft
+        && p.filter == BreakFilter::Layout
+        && p.kept_space(end - 1)
+        && p.kept_space(end)
+        && !p.emergency_at(end - 1)
+        && p.edge_width_at(end).0 < 0.
+        && fits(used + (p.prefix[end + 1] - p.prefix[end]), width)
+    {
         return Poll::Ready(CandidateAction::Skip);
     }
     if b.kind == BreakKind::Emergency && !fits_line && p.trims_between_edges(end, used, width) {

@@ -450,6 +450,98 @@ fn a_later_tab_cannot_change_a_break_before_a_newline() {
 }
 
 #[test]
+fn a_kept_space_can_wrap_after_an_atomic_inline() {
+    for (separator, extra, x) in [
+        (" ", "", 20),
+        (
+            r#"<span style="margin-left:10px;margin-right:-30px"> </span>"#,
+            "",
+            0,
+        ),
+        (
+            r#"<span style="margin-right:-10px"> </span>"#,
+            "overflow-wrap:anywhere",
+            10,
+        ),
+    ] {
+        let page = format!(
+            r#"{AHEM}<style>canvas {{width:10px;height:6px}}</style>
+            <div id="t" style="position:relative;width:40px;font:10px/1 Ahem;white-space:break-spaces;{extra}"
+            data-expected-height="20">AA <canvas data-offset-x="30" data-offset-y="2"></canvas>{separator}Y<canvas
+            data-offset-x="{x}" data-offset-y="12"></canvas></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn kept_spaces_can_change_direction_at_the_end_of_a_line() {
+    let end = format!(
+        r#"{AHEM}<div id="t" style="width:40px;font:10px/1 Ahem;direction:rtl;white-space:break-spaces"
+        data-expected-height="10">AA<span style="margin-left:-10px"> X </span></div>"#
+    );
+    admit(&end, READY);
+    let newline = format!(
+        r#"{AHEM}<div id="t" style="width:40px;font:10px/1 Ahem;direction:rtl;white-space:break-spaces"
+        data-expected-height="20">AA X <span style="margin-right:-10px">&#10;</span>Y</div>"#
+    );
+    admit(&newline, READY);
+    let part = format!(
+        r#"{AHEM}<style>canvas {{width:10px;height:6px}}</style>
+        <div id="t" style="position:relative;width:40px;font:10px/1 Ahem;direction:rtl;white-space:break-spaces"
+        data-expected-height="20">AA <canvas data-offset-x="35" data-offset-y="2"></canvas><span
+        style="margin-right:-15px;margin-left:-30px"> X </span>Y<canvas
+        data-offset-x="30" data-offset-y="12"></canvas></div>"#
+    );
+    admit(&part, READY);
+}
+
+#[test]
+fn a_preserved_newline_applies_its_closing_margin_after_the_break() {
+    for (width, tail, margin, x, height) in [
+        (21, " ", 10, 9, 30),
+        (22, " ", 10, 0, 20),
+        (32, " ", 10, 0, 20),
+        (40, " ", 10, 8, 20),
+        (21, " ", -10, 9, 30),
+        (22, " ", -10, 10, 20),
+        (22, " X", -10, 0, 30),
+        (40, " X", 10, 0, 20),
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;width:{width}px;font:10px/1 Ahem;
+            white-space:break-spaces;text-align:right" data-expected-height="{height}"><span
+            style="margin-right:{margin}px"><canvas style="width:12px;height:6px"
+            data-offset-x="{x}" data-offset-y="2"></canvas>{tail}&#10;</span>Y</div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn an_opening_margin_can_fit_two_kept_spaces_together() {
+    for (margin, height, y) in [(-11, 30, 22), (-10, 40, 32)] {
+        let page = format!(
+            r#"{AHEM}<style>canvas {{width:10px;height:6px}}</style>
+            <div id="t" style="position:relative;width:19px;font:10px/1 Ahem;white-space:break-spaces"
+            data-expected-height="{height}"><canvas data-offset-y="2"></canvas> <span
+            style="margin-left:{margin}px"> XX</span><canvas data-offset-y="{y}"></canvas></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn a_negative_opening_edge_on_a_newline_cannot_make_an_oversized_word_fit() {
+    let page = format!(
+        r#"{AHEM}<div id="t" style="width:22px;font:10px/1 Ahem;direction:rtl;white-space:break-spaces"
+        data-expected-height="20">XXX <span style="margin:-10px">&#10;</span><canvas
+        style="width:10px;height:6px"></canvas></div>"#
+    );
+    admit(&page, READY);
+}
+
+#[test]
 fn a_kept_space_must_fit_before_the_inline_end_margin() {
     let page = format!(
         r#"{AHEM}<style>canvas {{height:6px}}</style>

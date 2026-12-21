@@ -380,6 +380,14 @@ impl PreparedRef<'_> {
         let cells = &self.flow.cells;
         let total = edges[end] - edges[start];
         let tail = end - usize::from(cells[end - 1].is_forced_break());
+        // A preserved newline takes its closing edge along after the
+        // preceding content has settled the break.
+        if tail == start
+            && self.preserved_newline(end)
+            && self.styles[self.flow.style(start)].white_space == WhiteSpace::BreakSpaces
+        {
+            return self.edge_width_at(start).1;
+        }
         let hanging = self.hanging_end(start, tail)
             || soft && self.hangs_at(start) && self.hanging_boundary(end);
         if soft && total < 0. && self.follows_word(start) {
