@@ -161,7 +161,7 @@ fn a_trailing_zero_height_row_receives_no_stretched_table_height() {
 }
 
 #[test]
-fn stretched_rows_cannot_share_excess_table_height_across_groups() {
+fn extra_table_height_requires_group_sizing_before_row_sizing() {
     let page = r#"<style>table {border-spacing:0;height:stretch}
             tr {height:stretch} td {padding:0} td div {width:10px;height:0}</style>
         <div style="height:45px"><table id="t" data-expected-height="45">
@@ -169,6 +169,34 @@ fn stretched_rows_cannot_share_excess_table_height_across_groups() {
             <tbody><tr><td><div></div></td></tr><tr><td><div></div></td></tr></tbody>
         </table></div>"#;
     refuse(page, CHECK, "stretched table parts");
+    let plain = page.replace("tr {height:stretch}", "");
+    for sizing in [
+        "height:stretch",
+        "height:45px",
+        "height:100%",
+        "min-height:45px",
+        "min-height:stretch",
+        "width:45px;aspect-ratio:1",
+    ] {
+        refuse(
+            &plain.replace("height:stretch", sizing),
+            CHECK,
+            "table group height",
+        );
+    }
+    let auto = plain.replace("height:stretch", "height:auto");
+    for parent in ["display:flex", "display:grid;align-items:stretch"] {
+        refuse(
+            &auto.replace("height:45px", &format!("height:45px;{parent}")),
+            CHECK,
+            "table group height",
+        );
+    }
+    let natural = auto
+        .replace("height=\"45\"", "height=\"0\"")
+        .replace("height=\"23\"", "height=\"0\"");
+    admit(&natural, CHECK);
+    admit(&natural.replace("height:auto", "min-height:0"), CHECK);
 }
 
 #[test]

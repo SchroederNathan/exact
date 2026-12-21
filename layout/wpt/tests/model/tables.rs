@@ -239,7 +239,6 @@ impl Build<'_, '_, '_> {
                     .into_iter()
                     .all(|v| v == LengthValue::Auto || v.is_nonneg_finite_px()),
                 "table" => {
-                    // The browser distributes extra height among groups before rows.
                     s.size[0] == LengthValue::Auto
                         && (s.size[1] == LengthValue::Auto
                             || (s.size[1].is_stretch()
@@ -632,6 +631,23 @@ impl Build<'_, '_, '_> {
             } else {
                 caption_minimum = caption_minimum.max(self.caption(table, part, line)?);
                 line += 1;
+            }
+        }
+        // The grid shares extra height among rows. A table divides it
+        // among groups first, even if no row or cell requests stretch.
+        if groups.len() > 1 {
+            let style = &self.computed[index].style;
+            let item = self.doc.elements[index].parent.is_some_and(|p| {
+                let display = self.styles[p].display;
+                flex(display) || grid(display)
+            });
+            if item
+                || style.aspect_ratio.is_some()
+                || [style.size[1], style.min_size[1]]
+                    .into_iter()
+                    .any(|v| v != LengthValue::Auto && !v.is_zero_px())
+            {
+                return Err("table group height".into());
             }
         }
         for group in groups {

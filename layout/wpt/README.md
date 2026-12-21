@@ -487,6 +487,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   to border-box sizing, 2 px border spacing and 1 px cell padding.
   One or two whole-pixel lengths set the spacing. The outer spacing
   consumes room inside the content box. Rows and groups span their cells.
+  Tables with multiple groups can use only automatic or zero block
+  sizes and minimums. Exclude a preferred ratio and flex or grid item
+  sizing because these can give the groups extra height to divide.
+
   In horizontal tables, a row group, row or cell can use `height: stretch`
   when each cell holds one empty block with fixed pixel dimensions. The
   grid sizes the rows from their contents. The table needs automatic
