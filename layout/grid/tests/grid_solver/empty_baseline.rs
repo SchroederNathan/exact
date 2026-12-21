@@ -94,6 +94,27 @@ fn projected_subgrid_edges_do_not_supply_the_parents_baselines() {
     }
 }
 
+#[test]
+fn auto_placed_projected_subgrid_keeps_baselines_equal_at_both_budgets() {
+    for budget in [1, u32::MAX] {
+        let style = source(vec![length(45.)], vec![length(30.); 3]);
+        let (mut tree, root, items) = fixture(style, 2);
+        let mut wrapper = source(vec![], vec![]);
+        wrapper.grid_container.projected_subgrid = true;
+        tree.set_style(items[0], wrapper);
+        let mut child = BoxStyle::default();
+        child.grid_item.placement = [place(Some(0), 1), place(Some(1), 1)];
+        child.size[1] = LengthValue::Px(13.);
+        tree.set_style(items[1], child);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, empty_aware_registry());
+        let (id, _, spent) = run(&mut job, root, budget);
+        assert!(spent <= budget);
+        let fragment = job.arena().get(id);
+        assert_eq!(fragment.baselines.first, Some(px(43)));
+        assert_eq!(fragment.baselines.last, Some(px(43)));
+    }
+}
+
 /// W1 verification: empty grid items synthesize a baseline at their border-box
 /// block-end edge (`size[1]`) across contribution (`record_contribution`), shared
 /// row ascent (`record_layout`), and placement (`place_child`), matching Chrome 156

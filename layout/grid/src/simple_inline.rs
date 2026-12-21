@@ -90,6 +90,7 @@ impl ItemSolvers {
             || style.order != 0
             || style.writing != Writing::default()
             || style.block.is_some()
+            || style.grid_container.projected_subgrid
             || style.uses_intrinsic_keyword(0)
             || style.has_intrinsic_bounds(1)
             || info.has_text
