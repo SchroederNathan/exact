@@ -1,5 +1,11 @@
 import UIKit
 
+extension Revision {
+  func removedNodes(_ table: SceneTable) -> [UInt32] {
+    removals.compactMap { $0.table == table.rawValue ? UInt32(exactly: $0.key) : nil }
+  }
+}
+
 extension SessionView {
   private func collectAutofocus<T>(_ node: T, replacing old: T?, into ids: inout [UInt32]) {}
 
@@ -149,11 +155,6 @@ extension SessionView {
       let oldRoots = mountedRoots
     #endif
     let rootsChanged = oldRoots != newRoots
-    func removedNodes(_ table: SceneTable) -> [UInt32] {
-      revision.removals.compactMap {
-        $0.table == table.rawValue ? UInt32(truncatingIfNeeded: $0.key) : nil
-      }
-    }
     func containerID(_ id: UInt32) -> Int64? {
       guard let parent = placement(id)?.0 else { return nil }
       return parent === self ? -1 : Int64(parent.tag)
@@ -204,14 +205,14 @@ extension SessionView {
             return old?.background_light == p.background_light
               && old?.background_dark == p.background_dark ? nil : p.node
           }
-          + removedNodes(.paint)
+          + revision.removedNodes(.paint)
       #endif
     #else
       var containers = Set<Int64>()
       let (entryNodes, navChanged) = (Set<UInt32>(), false)
     #endif
     let writes = ScrollPositionWrites(revision, snapshot, replacing: replaced)
-    let removed = removedNodes(.node)
+    let removed = revision.removedNodes(.node)
     let recycle = prepareRowRecycle(snapshot, revision, removed)
     if rootsChanged { containers.insert(-1) }
     #if SCROLL || NOTES
@@ -277,7 +278,7 @@ extension SessionView {
           }
           return row.node
         }
-        + removedNodes(.chrome)
+        + revision.removedNodes(.chrome)
       if prevAnim, !whole, !insetBarChanges.isEmpty {
         let prior = navChanged ? entryGroups() : nil
         revealBar = { nav, entry in
@@ -387,7 +388,7 @@ extension SessionView {
     #if APPEARANCE
       if whole { paintOrderNodes.removeAll(keepingCapacity: true) }
       for s in revision.stacking { paintOrderNodes.insert(s.node) }
-      let droppedStack = removedNodes(.paintorder)
+      let droppedStack = revision.removedNodes(.paintorder)
       droppedStack.forEach { paintOrderNodes.remove($0) }
       removed.forEach { paintOrderNodes.remove($0) }
       reordered += revision.stacking.map(\.node) + droppedStack
@@ -605,7 +606,7 @@ extension SessionView {
       applyKeyboardLayout(self, enabled: prevAnim && !whole && !navChanged, placeFrames)
     }
     #if SCROLL || NOTES
-      scrolls.formUnion(removedNodes(.scrollextent))
+      scrolls.formUnion(revision.removedNodes(.scrollextent))
       syncScrollExtents(scrolls, snapshot: snapshot, resize: resizeScroll)
     #endif
     let movedSubtrees = snapshot.subtree(movedChildren)
@@ -709,7 +710,7 @@ extension SessionView {
       let coverage =
         whole
         ? Set(views.keys)
-        : Set(replaced + revision.covered.map(\.node) + removedNodes(.covered))
+        : Set(replaced + revision.covered.map(\.node) + revision.removedNodes(.covered))
       func removedTable(_ table: SceneTable) -> Bool {
         revision.removals.contains { $0.table == table.rawValue }
       }

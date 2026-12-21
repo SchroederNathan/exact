@@ -187,11 +187,24 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
     nav.onReveal = {
       applied = page.navigationItem.navigationBarMinimization.minimizationBehavior == .never
     }
-    publish(
-      false,
-      bindings: [.init(node: 20, payload: "navigation-bar\0" + #"{"bar-minimization":"never"}"#)])
+    var defaults = page.navigationItem.navigationBarMinimization
+    defaults.restorationBehavior = .atScrollEdge
+    page.navigationItem.navigationBarMinimization = defaults
+    let route = ExactSceneNativeViewData(
+      node: 20,
+      payload: "navigation-bar\0"
+        + #"{"bar-minimization":"never","safe-area-adjustment":"disabled"}"#)
+    publish(false, bindings: [route])
     check(applied, "the page revealed before its bar settings applied")
     nav.onReveal = nil
+    publish(false, entries: [.init(visit: 6, node: 60, outlet: 1, column: 1)], removed: [20])
+    check(
+      page.navigationItem.navigationBarMinimization == defaults,
+      "removing the route hatch kept a stale bar setting")
+    publish(false, bindings: [route], removed: [20])
+    check(
+      page.navigationItem.navigationBarMinimization.minimizationBehavior == .never,
+      "a route removal overrode its replacement")
   } else {
     print("ROUTE_BAR_REQUIRES_IOS_27")
   }
@@ -321,6 +334,25 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
     check(
       page.navigationItem.navigationBarMinimization.minimizationBehavior == .onScrollDown,
       "a sibling push replaced the pane settings")
+    check(
+      page.navigationItem.navigationBarMinimization.safeAreaAdjustment == .disabled,
+      "a pane lost the route safe area")
+    let automatic = panes(
+      #"{"pane-layout":"vertical","title-display":"large","content-scroll":"secondary","bar-minimization":"automatic","safe-area-adjustment":"automatic"}"#,
+      at: 16)
+    publish(false, scroll: 0, bindings: [automatic])
+    let explicit = page.navigationItem.navigationBarMinimization
+    check(
+      explicit.minimizationBehavior == .automatic && explicit.safeAreaAdjustment == .automatic,
+      "an explicit pane setting inherited the route")
+    let adjustment = panes(
+      #"{"pane-layout":"vertical","title-display":"large","content-scroll":"secondary","safe-area-adjustment":"enabled"}"#,
+      at: 16)
+    publish(false, scroll: 0, bindings: [adjustment])
+    let partial = page.navigationItem.navigationBarMinimization
+    check(
+      partial.minimizationBehavior == .never && partial.safeAreaAdjustment == .enabled,
+      "a pane lost the route minimization")
     publish(
       false, scroll: 0,
       bindings: [
@@ -344,6 +376,26 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
     check(
       page.navigationItem.navigationBarMinimization.minimizationBehavior == .onScrollUp,
       "retiring panes restored stale route settings")
+    publish(false, scroll: 0, bindings: [adjustment])
+    let retained = ExactSceneNativeViewData(
+      node: 20, payload: "navigation-bar\0" + #"{"bar-minimization":"never"}"#)
+    publish(false, scroll: 0, bindings: [retained])
+    publish(false, removed: [16])
+    check(
+      page.navigationItem.navigationBarMinimization.minimizationBehavior == .never,
+      "a later pane teardown lost the updated route")
+    publish(false, scroll: 0, bindings: [adjustment])
+    publish(false, scroll: 0, removed: [20])
+    let inherited = page.navigationItem.navigationBarMinimization
+    check(
+      inherited.minimizationBehavior == .automatic && inherited.safeAreaAdjustment == .enabled,
+      "the pane kept a removed route setting")
+    publish(false, removed: [16])
+    let released = page.navigationItem.navigationBarMinimization
+    check(
+      released.minimizationBehavior == .automatic && released.safeAreaAdjustment == .automatic
+        && released.restorationBehavior == .atScrollEdge,
+      "pane teardown resurrected a removed route")
     second.removeFromSuperview()
     closeArrangements(host)
     host.views[15] = nil

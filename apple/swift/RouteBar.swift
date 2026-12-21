@@ -1,20 +1,21 @@
 import UIKit
 
-// A route's own item follows its visit. The title and the nominated
-// content scroll view stay with the normal navigation projection.
 @MainActor
 func syncRouteBarSettings(_ host: SessionView, _ revision: Revision, _ moved: Bool) {
   guard #available(iOS 27.0, *), let scene = host.snapshot else { return }
-  func apply(_ node: UInt32) {
-    guard let entry = host.entryByNode[node], let controller = host.controllers[entry.visit],
-      let _: ExactSceneNativeViewData = scene.row(node, .nativeviewdata)
-    else { return }
+  let removed = Set(revision.removedNodes(.nativeviewdata))
+  let nodes = moved ? Set(host.entryByNode.keys) : removed.union(revision.native_views.map(\.node))
+  for node in nodes {
+    guard let visit = host.entryByNode[node]?.visit,
+      let item = host.controllers[visit]?.navigationItem
+    else { continue }
+    guard let _: ExactSceneNativeViewData = scene.row(node, .nativeviewdata) else {
+      if removed.contains(node) { NavigationBarSettings().apply(to: item) }
+      continue
+    }
     let payload = stringBytes {
       exact_snapshot_side_text(scene.raw, SceneTable.nativeviewdata.rawValue, UInt64(node), $0)
     }
-    NavigationBarSettings.read("navigation-bar", from: payload)?.apply(
-      to: controller.navigationItem)
+    NavigationBarSettings.read("navigation-bar", from: payload)?.apply(to: item)
   }
-  if moved { return host.entryByNode.keys.forEach(apply) }
-  for row in revision.native_views { apply(row.node) }
 }

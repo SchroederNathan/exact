@@ -24,11 +24,7 @@ final class ArrangementBar {
       default: item.largeTitleDisplayMode = .automatic
       }
     }
-    if next.minimization != nil || next.adjustment != nil {
-      next.apply(to: item)
-    } else if let original, settings?.minimization != nil || settings?.adjustment != nil {
-      item.navigationBarMinimization = original.1
-    }
+    next.apply(to: item, inheriting: original?.1)
     let scroll: UIScrollView?
     switch next.scroll {
     case "primary": scroll = primary
@@ -53,7 +49,7 @@ final class ArrangementBar {
 }
 
 struct NavigationBarSettings: Decodable {
-  let layout, title, minimization, adjustment, scroll: String?
+  var layout, title, minimization, adjustment, scroll: String?
 
   static func read(_ hatch: String, from payload: String) -> Self? {
     let prefix = hatch + "\0"
@@ -71,17 +67,19 @@ struct NavigationBarSettings: Decodable {
   }
 
   @available(iOS 27.0, *)
-  @MainActor func apply(to item: UINavigationItem) {
+  @MainActor func apply(to item: UINavigationItem, inheriting route: UIBarMinimization? = nil) {
     var bar = item.navigationBarMinimization
     switch minimization {
     case "never": bar.minimizationBehavior = .never
     case "on-scroll-down": bar.minimizationBehavior = .onScrollDown
     case "on-scroll-up": bar.minimizationBehavior = .onScrollUp
+    case nil: bar.minimizationBehavior = route?.minimizationBehavior ?? .automatic
     default: bar.minimizationBehavior = .automatic
     }
     switch adjustment {
     case "enabled": bar.safeAreaAdjustment = .enabled
     case "disabled": bar.safeAreaAdjustment = .disabled
+    case nil: bar.safeAreaAdjustment = route?.safeAreaAdjustment ?? .automatic
     default: bar.safeAreaAdjustment = .automatic
     }
     if bar != item.navigationBarMinimization { item.navigationBarMinimization = bar }

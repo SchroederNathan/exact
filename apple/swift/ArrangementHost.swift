@@ -124,6 +124,7 @@ private final class Arrangements {
       objc_setAssociatedObject(host, key, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
     let changed = Set(revision.native_views.map(\.node))
+    let routes = changed.union(revision.removedNodes(.nativeviewdata))
     var bars: [(Pair, NavigationBarSettings)] = []
     for id in Set(state.pairs.keys).union(state.pending.keys).union(changed) {
       let pair = state.pairs[id]
@@ -181,7 +182,7 @@ private final class Arrangements {
         controller.didMove(toParent: owner)
         for child in children { host.mount(child, ordering: false) }
       }
-      if pair.bar.settings?.title != nil, settings.title == nil || changed.contains(entry.node) {
+      if pair.bar.settings?.title != nil, settings.title == nil || routes.contains(entry.node) {
         pair.bar.release(owner)
       }
       pair.ownerNode = entry.node

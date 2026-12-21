@@ -199,6 +199,30 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
             "the page revealed before its bar settings applied",
         ),
         (
+            "route-removal",
+            "RouteBar.swift",
+            Reveal,
+            "removed.contains(node)",
+            "false",
+            "removing the route hatch kept a stale bar setting",
+        ),
+        (
+            "arrangement-inherit",
+            "ArrangementBar.swift",
+            Reveal,
+            "next.apply(to: item, inheriting: original?.1)",
+            "next.apply(to: item)",
+            "a pane lost the route safe area",
+        ),
+        (
+            "arrangement-route-removal",
+            "ArrangementHost.swift",
+            Reveal,
+            "routes.contains(entry.node)",
+            "changed.contains(entry.node)",
+            "pane teardown resurrected a removed route",
+        ),
+        (
             "arrangement-change",
             "ApplierApply.swift",
             Reveal,
@@ -258,8 +282,8 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
             "arrangement-retained-settings",
             "ArrangementBar.swift",
             Reveal,
-            "if next.minimization != nil || next.adjustment != nil",
-            "if next.minimization != settings?.minimization || next.adjustment != settings?.adjustment",
+            "next.apply(to: item, inheriting: original?.1)",
+            "if next.minimization != settings?.minimization || next.adjustment != settings?.adjustment { next.apply(to: item, inheriting: original?.1) }",
             "a sibling push replaced the pane settings",
         ),
         (
@@ -453,7 +477,7 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
         }
     }
     for (name, mutant, failure) in mutants {
-        if (name == "route-settings" && availability.contains("ROUTE_BAR_REQUIRES_IOS_27"))
+        if (name.starts_with("route-") && availability.contains("ROUTE_BAR_REQUIRES_IOS_27"))
             || ((name == "arranged-bar" || name.starts_with("arrangement-"))
                 && availability.contains("BAR_REVEAL_REQUIRES_IOS_27_1"))
         {
