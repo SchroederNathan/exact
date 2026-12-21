@@ -103,4 +103,87 @@ func checkExitSnapshots(
     }
     session.retireMotion(id)
   }
+  checkReleasedTap(session, snap, exitWire)
+}
+
+@MainActor
+private func checkReleasedTap(_ session: SessionView, _ snap: Snapshot, _ wire: String) {
+  let modes = [
+    "tap", "held", "quick", "cancel", "translucent", "offset", "covered", "moving", "rebound",
+  ]
+  for (index, mode) in modes.enumerated() {
+    let root = UInt32(501 + index * 2)
+    let id = root + 1
+    let view = ExitView(frame: CGRect(x: 0, y: 0, width: 56, height: 32))
+    let shade = CALayer()
+    shade.shadowOpacity = 1
+    view.layer.addSublayer(shade)
+    let row = UIView(frame: view.bounds.insetBy(dx: 8, dy: 8))
+    view.addSubview(row)
+    let button = UIControl(frame: row.bounds)
+    button.tag = Int(id)
+    let paint = CALayer()
+    paint.frame = button.frame
+    paint.backgroundColor = UIColor.red.withAlphaComponent(mode == "translucent" ? 0.5 : 1).cgColor
+    paint.cornerRadius = 8
+    row.layer.addSublayer(paint)
+    row.addSubview(button)
+    let ink = CALayer()
+    ink.frame = button.bounds.insetBy(dx: 12, dy: 4)
+    ink.backgroundColor = UIColor.white.cgColor
+    button.layer.addSublayer(ink)
+    session.addSubview(view)
+    session.views[root] = view
+    session.views[id] = button
+    session.layers[id] = paint
+    snap.nodes[root] = ExactSceneNode(node: root, generation: 1, width: 56, height: 32)
+    snap.nodes[id] = ExactSceneNode(node: id, generation: 1, width: 40, height: 16)
+    snap.parents[id] = Int64(root)
+    snap.keyframeAnims[root] = ExactSceneKeyframeAnim(node: root, flags: 2)
+    snap.keyframeWires[root] = Array(wire.utf8)
+    snap.pressFeedback[id] = ExactScenePressFeedback(
+      node: id, opacity: 1, scale: 0.95, bg_light: 0, bg_dark: 0, flags: MotionPressFlag.hasScale)
+    session.syncMotionApply([root, id])
+    triggerEvent(button, .touchDown)
+    if mode != "held" {
+      triggerEvent(button, mode == "cancel" ? .touchCancel : .touchUpInside)
+      // Supply a known release frame without sleeping for the tap threshold.
+      for layer in [button.layer, paint] {
+        let curve = CABasicAnimation(keyPath: "transform")
+        curve.fromValue = NSValue(caTransform3D: CATransform3DMakeScale(0.95, 0.95, 1))
+        curve.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        curve.duration = 0.12
+        if mode == "quick" { curve.fillMode = .backwards }
+        layer.add(curve, forKey: "exact.press.transform")
+      }
+    }
+    if mode == "covered" { view.addSubview(UIView(frame: row.frame)) }
+    if mode == "offset" { paint.position.x += 2 }
+    if mode == "moving" { row.layer.add(CABasicAnimation(keyPath: "position"), forKey: "move") }
+    if mode == "rebound" { session.views[id] = UIControl(frame: button.frame) }
+    snap.nodes[root] = nil
+    snap.nodes[id] = nil
+    session.prepareExitMotion(root)
+    let ghost = session.layer.sublayers!.last!
+    let image = ghost.contents as! CGImage
+    func pixel(_ x: CGFloat, _ y: CGFloat) -> (UInt8, UInt8, UInt8, UInt8) {
+      let scale = ghost.contentsScale
+      let rect = CGRect(x: floor(x * scale), y: floor(y * scale), width: 1, height: 1)
+      return centerPixelRGBA(image.cropping(to: rect)!)
+    }
+    check(view.captures == 1, "the exit must retain the displayed backdrop")
+    let face = pixel(11, 16)
+    let label = pixel(28, 16)
+    if mode == "tap" {
+      check(face.0 > 245 && face.1 < 5, "exit kept the shrunken button")
+      check(label.0 > 245 && label.2 > 245, "exit lost the released button label")
+      check(pixel(8, 8).0 < 5 && pixel(2, 16).1 > 110, "exit lost a corner or its backdrop")
+    } else {
+      check(
+        face.0 < 5 && label.0 < 5 && label.1 > 110, "exit replaced displayed pixels for \(mode)")
+    }
+    session.retireMotion(id)
+    session.retireMotion(root)
+    view.removeFromSuperview()
+  }
 }

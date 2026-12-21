@@ -10,7 +10,8 @@ private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
 
 @inline(__always)
 private func drawDisplayedExit<T: UIView>(
-  _: T, over _: CALayer?, from _: CALayer?, bounds _: CGRect, in _: CGContext
+  _: T, over _: CALayer?, from _: CALayer?, bounds _: CGRect, in _: CGContext,
+  released _: () -> (UIControl, CALayer)?
 ) -> Bool { false }
 
 /// Opt-in native iOS tactile press feedback (`Table::PressFeedback`, `LLP 1061` D1/D7) and
@@ -62,21 +63,8 @@ final class MotionHost: NSObject {
 
   private weak var session: SessionView?
   private var pressStates: [UInt32: PressState] = [:]
+  private var tapped: UInt32?
   private var animStates: [UInt32: AnimState] = [:]
-  private struct ExitLayer {
-    let layer: CALayer
-    weak var predecessor: CALayer?
-
-    // UIKit may reinsert a surviving view above the snapshot during the same apply.
-    // Repair only that inversion so newly presented overlays stay in front.
-    func restoreOrder() {
-      guard let parent = layer.superlayer, let predecessor, predecessor.superlayer === parent,
-        predecessor.zPosition == layer.zPosition, let children = parent.sublayers,
-        let index = children.firstIndex(of: layer), children[index...].contains(predecessor)
-      else { return }
-      parent.insertSublayer(layer, above: predecessor)
-    }
-  }
   private var activeGhosts: [UInt64: ExitLayer] = [:]
   private var nextGhostId: UInt64 = 1
   private var nextRunToken: UInt64 = 1
@@ -305,7 +293,8 @@ final class MotionHost: NSObject {
       let image = renderer.image { ctx in
         if let view, liveOpacity == 1, savedViewOp == 1, !exitHasBg,
           drawDisplayedExit(
-            view, over: paintLayer, from: presented, bounds: bounds, in: ctx.cgContext)
+            view, over: paintLayer, from: presented, bounds: bounds, in: ctx.cgContext,
+            released: { self.releasedButton(on: session) })
         {
           return
         }
@@ -480,6 +469,7 @@ final class MotionHost: NSObject {
 
   func resetRecycled(_ id: UInt32, _ view: UIView, on session: SessionView) {
     self.session = session
+    if tapped == id { tapped = nil }
     if let old = pressStates.removeValue(forKey: id) {
       old.control?.removeTarget(self, action: nil, for: .allEvents)
     }
@@ -562,6 +552,7 @@ final class MotionHost: NSObject {
     state.row = row
     let retained = state.control === control
     if !retained {
+      if tapped == id { tapped = nil }
       state.control?.removeTarget(self, action: nil, for: .allEvents)
       state.control = control
       if let control {
@@ -617,6 +608,7 @@ final class MotionHost: NSObject {
     let id = UInt32(bitPattern: Int32(truncatingIfNeeded: control.tag))
     guard var state = pressStates[id], state.control === control else { return }
     if state.isPressed { return }
+    tapped = nil
     state.pressedAt = CACurrentMediaTime()
     pressStates[id] = state
     applyPressVisual(id, row: state.row, pressed: true, animated: true, on: session)
@@ -631,12 +623,21 @@ final class MotionHost: NSObject {
     guard var state = pressStates[id], state.control === control, let start = state.pressedAt else {
       return
     }
+    tapped = tap ? id : nil
     state.pressedAt = nil
     pressStates[id] = state
     applyPressVisual(
       id, row: state.row, pressed: false,
       animated: control.isEnabled && control.isUserInteractionEnabled,
       tapStart: tap ? start : nil, on: session)
+  }
+
+  private func releasedButton(on session: SessionView) -> (UIControl, CALayer)? {
+    guard let id = tapped, let state = pressStates[id], state.row.flags == MotionPressFlag.hasScale,
+      let button = state.control, button === session.views[id], button.isEnabled,
+      let paint = paintLayerFor(id, on: session), outerShadowLayers(session, id).isEmpty
+    else { return nil }
+    return (button, paint)
   }
 
   private func flushElapsedEnterSpecs(

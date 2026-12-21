@@ -134,6 +134,21 @@ struct MotionPose {
 }
 
 extension MotionHost: AppleKeyframeTracks {
+  struct ExitLayer {
+    let layer: CALayer
+    weak var predecessor: CALayer?
+
+    // UIKit may reinsert a surviving view above the snapshot during the same apply.
+    // Repair only that inversion so newly presented overlays stay in front.
+    func restoreOrder() {
+      guard let parent = layer.superlayer, let predecessor, predecessor.superlayer === parent,
+        predecessor.zPosition == layer.zPosition, let children = parent.sublayers,
+        let index = children.firstIndex(of: layer), children[index...].contains(predecessor)
+      else { return }
+      parent.insertSublayer(layer, above: predecessor)
+    }
+  }
+
   static func animatedKeyPaths(of spec: MotionAnimSpec) -> Set<String> {
     var paths = Set<String>()
     for stop in spec.stops {
