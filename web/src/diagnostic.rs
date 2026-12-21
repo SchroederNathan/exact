@@ -2,48 +2,44 @@ use exact_diag::{Applicability, Class, Diagnostic, Fix, Id, Severity};
 use std::borrow::Cow;
 
 // These rows await admission to the shared diagnostic catalogue (LLP 1172.025 A5).
-pub(crate) const STATIC: Id = Id {
-    name: "web.static-required",
-    class: Class::Finding,
-    severity: Severity::Error,
-    title: "The route needs an active region",
-};
-pub(crate) const REGION_FALLBACK: Id = Id {
-    name: "web.region-fallback",
-    class: Class::Finding,
-    severity: Severity::Warning,
-    title: "The full route session is published",
-};
-pub(crate) const SHARE_TARGET: Id = Id {
-    name: "web.share-target-get",
-    class: Class::Finding,
-    severity: Severity::Warning,
-    title: "The web share target accepts text fields over GET",
-};
-pub(crate) const REPEATED: Id = Id {
-    name: "web.repeated-active-site",
-    class: Class::Finding,
-    severity: Severity::Error,
-    title: "An active plan site needs separate instances",
-};
-pub(crate) const CREDENTIAL_ADDRESS: Id = Id {
-    name: "web.credential-in-address",
-    class: Class::Finding,
-    severity: Severity::Error,
-    title: "A credential value can reach an address",
-};
-pub(crate) const INPUT: Id = Id {
-    name: "web.input-invalid",
-    class: Class::Finding,
-    severity: Severity::Error,
-    title: "The static build input is invalid",
-};
-pub(crate) const URL_CONTINUITY: Id = Id {
-    name: "web.url-continuity",
-    class: Class::Finding,
-    severity: Severity::Error,
-    title: "A previously published static URL was removed without a redirect",
-};
+const fn error(name: &'static str, title: &'static str) -> Id {
+    Id {
+        name,
+        title,
+        class: Class::Finding,
+        severity: Severity::Error,
+    }
+}
+
+const fn warning(name: &'static str, title: &'static str) -> Id {
+    Id {
+        severity: Severity::Warning,
+        ..error(name, title)
+    }
+}
+
+pub(crate) const STATIC: Id = error("web.static-required", "The route needs an active region");
+pub(crate) const REGION_FALLBACK: Id =
+    warning("web.region-fallback", "The full route session is published");
+pub(crate) const SHARE_TARGET: Id = warning(
+    "web.share-target-get",
+    "The web share target accepts text fields over GET",
+);
+pub(crate) const MOTION_IGNORED: Id =
+    warning("web.motion-ignored", "Web motion playback is unavailable");
+pub(crate) const REPEATED: Id = error(
+    "web.repeated-active-site",
+    "An active plan site needs separate instances",
+);
+pub(crate) const CREDENTIAL_ADDRESS: Id = error(
+    "web.credential-in-address",
+    "A credential value can reach an address",
+);
+pub(crate) const INPUT: Id = error("web.input-invalid", "The static build input is invalid");
+pub(crate) const URL_CONTINUITY: Id = error(
+    "web.url-continuity",
+    "A previously published static URL was removed without a redirect",
+);
 pub(crate) const IO: Id = Id {
     name: "web.environment",
     class: Class::Environment,
@@ -56,6 +52,14 @@ pub(crate) const USAGE: Id = Id {
     severity: Severity::Error,
     title: "The static operation needs different arguments",
 };
+
+pub(crate) fn reject_if(invalid: bool, reason: &'static str) -> Result<(), String> {
+    if invalid {
+        Err(reason.into())
+    } else {
+        Ok(())
+    }
+}
 
 pub(crate) fn refusal(id: Id, message: impl Into<String>, fix: impl Into<String>) -> Diagnostic {
     let mut d = Diagnostic::new(id, message)

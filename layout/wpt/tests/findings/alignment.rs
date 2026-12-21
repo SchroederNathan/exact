@@ -1,6 +1,72 @@
 use super::*;
 
 #[test]
+fn a_collapsed_serif_space_can_wrap_a_baseline_aligned_inline_block() {
+    let row = r#"<div id="t" style="position:relative;width:154px"><canvas
+        width="100" height="100"></canvas>
+        <div style="display:inline-block;border:10px solid;padding:15px;margin:20px 0"
+             data-offset-x="104" data-offset-y="30"></div></div>"#;
+    admit(row, CHECK);
+    let short = row.replace("154px", "153px");
+    let run = fixture(&short, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(
+        run.outcome, Outcome::Differs(d) if d.attribute == "data-offset-x" && d.got == "0"
+    ));
+    admit(
+        &short
+            .replace("\"104\"", "\"0\"")
+            .replace("\"30\"", "\"124\""),
+        CHECK,
+    );
+    let adjacent = short.replace("</canvas>\n        ", "</canvas>");
+    admit(&adjacent.replace("\"104\"", "\"100\""), CHECK);
+    refuse(
+        r#"<div id="t" style="position:relative;width:61px">
+           <canvas width="57" height="29" style="margin-left:1px"></canvas>
+           <canvas width="1" height="20" style="margin:0 -4px 4px 2px" data-offset-x="2"></canvas>
+           </div>"#,
+        CHECK,
+        "font",
+    );
+}
+
+#[test]
+fn the_last_line_or_the_margin_edge_sets_the_inline_block_baseline() {
+    let row = r#"<div id="t" style="position:relative;width:164px"><canvas
+        width="100" height="100"></canvas> <div style="display:inline-block;border:5px solid"
+        data-offset-y="5"><div style="display:inline-block;padding:25px;margin:20px 0"
+        data-offset-y="30"></div></div></div>"#;
+    admit(row, CHECK);
+    let block = row
+        .replace("inline-block;padding", "block;padding")
+        .replace("y=\"5\"", "y=\"0\"")
+        .replace("y=\"30\"", "y=\"25\"");
+    admit(&block, CHECK);
+    for change in ["font-size:13px", "font-weight:bold", "overflow:clip"] {
+        let changed = row.replace("5px solid", &format!("5px solid;{change}"));
+        refuse(&changed, CHECK, "font");
+    }
+}
+
+#[test]
+fn a_nested_block_scroll_container_needs_its_own_baseline() {
+    let row = |height, child: &str| {
+        format!(
+            r#"<div id="t" style="position:relative;width:200px" data-expected-height="{height}">
+            <canvas width="100" height="100"></canvas> <div
+            style="display:inline-block;border:5px solid;height:100px">{child}</div></div>"#
+        )
+    };
+    let block = r#"<div style="width:50px;height:20px;overflow:hidden"></div>"#;
+    refuse(&row(185, block), CHECK, "font");
+    let rule = r#"<hr style="width:50px;height:20px;margin:0">"#;
+    refuse(&row(183, rule), CHECK, "font");
+    admit(&row(114, &block.replace("hidden", "clip")), CHECK);
+    let inline = block.replace("width:", "display:inline-block;width:");
+    admit(&row(185, &inline), CHECK);
+}
+
+#[test]
 fn flex_items_blockify_hyphenated_elements_but_keep_their_inline_children() {
     let page = r#"<style>
         flex-stack { display:flex; flex-direction:column; height:120px; line-height:0 }

@@ -65,10 +65,7 @@ pub(crate) fn template(plan: &Plan, mut turn: String) -> Result<String, String> 
     use crate::active::events::replace_once;
     if !plan.resource_pages.is_empty() {
         let active = "row.active={resource:index,request,forced:refresh};";
-        turn.patch(
-            active,
-            &format!("{active}keptHydrate(row.family??index,row,request);"),
-        )?;
+        turn.after(active, "keptHydrate(row.family??index,row,request);")?;
     } else if crate::resource::sources::keyed(plan) {
         turn.patch(
             "row.active=enabled?{resource:index,request:f.request(args),forced:force}:null;",

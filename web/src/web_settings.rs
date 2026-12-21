@@ -1,5 +1,6 @@
 //! Standalone web pages persist root slots by plan digest or a declared settings key.
 use super::{slot_decoder, Plan};
+use crate::control_emission::optional;
 use crate::resource::quote;
 use crate::routes::select_template;
 use serde::Deserialize;
@@ -72,12 +73,10 @@ pub(crate) fn runtime(
             crate::sanitize::escape_inline_script(&serde_json::to_string(&imports).unwrap());
         rows.push(format!("[{index},{key},{decode},{imports}{window}]"));
     }
-    let prefix = if plain > 0 {
+    let prefix = optional(plain > 0, || {
         let digest = crate::web_keep::plan_digest12(plan);
         format!("PERSIST_PRE='exact:persist:v1:{digest}:',")
-    } else {
-        String::new()
-    };
+    });
     // A legacy value has no confirmed owner.
     let script = select_template(include_str!("web-settings.js"), "account", account);
     let script = select_template(&script, "legacy", has_imports && !account);

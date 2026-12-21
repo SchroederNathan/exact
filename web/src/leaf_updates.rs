@@ -209,7 +209,7 @@ const WORK: &[&str] = &[
 fn instrument(source: &str) -> Result<String, String> {
     let mut source = source.to_owned();
     for from in WORK {
-        source.patch(from, &format!("{from}$work.leafWork++;"))?;
+        source.after(from, "$work.leafWork++;")?;
     }
     Ok(source)
 }
@@ -230,16 +230,12 @@ pub(crate) fn runtime(plan: &Plan, bindings: String) -> Result<String, String> {
     if !enabled(plan) {
         return Ok(bindings);
     }
-    let inputs = slots(plan)
-        .iter()
-        .map(|id| {
-            crate::resource::slots(plan)
-                .binary_search(id)
-                .unwrap()
-                .to_string()
-        })
-        .collect::<Vec<_>>()
-        .join(",");
+    let reached = crate::resource::slots(plan);
+    let inputs = crate::resource::comma(
+        slots(plan)
+            .iter()
+            .map(|id| reached.binary_search(id).unwrap()),
+    );
     let source = include_str!("leaf-updates.js");
     let helper = if crate::mode::changing(plan) {
         const UNLINK: &str = "for(const link of leafOwners.get(owner)||[]){leafParents.get(link.value)?.delete(owner);}";

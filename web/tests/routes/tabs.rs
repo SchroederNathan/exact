@@ -1,3 +1,4 @@
+const _: &str = include_str!("../../ratchets/tabs.toml");
 const _: &str = include_str!("../../ratchets/routes_source.toml");
 use super::{generate, recorded};
 const TABS: &str = "apps/web-fixture/tabs";
@@ -300,20 +301,8 @@ fn routes_history_product_hourly_tabs() {
 
 #[test]
 fn routes_tabs_script_cost() {
-    let dir = tempfile::tempdir().unwrap();
-    let site = dir.path().join("site");
-    let r = super::publish(TABS, &site, false);
-    let html = std::fs::read_to_string(site.join("index.html")).unwrap();
-    let script = recorded::inline_scripts(&html);
-    let brotli = super::script_brotli(&script);
-    let limits: toml::Value = recorded::ratchets();
-    println!(
-        "tabs release script: {} raw, {brotli} Brotli; documents: {}",
-        script.len(),
-        r.result["files"]
-    );
-    let sizes = serde_json::json!({"script":script.len(), "script_brotli":brotli});
-    super::check_cost("tabs", &limits["tabs"], &sizes);
+    let limits = recorded::ratchets();
+    super::check_split_cost(TABS, &limits["tabs"]);
     recorded::assert_route_source(&limits);
 }
 #[test]

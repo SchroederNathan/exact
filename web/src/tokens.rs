@@ -1,3 +1,4 @@
+use crate::control_emission::pick;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -6,11 +7,7 @@ use std::{
 
 // Covered rows keep their accepted lexical values. Their fixed style is read at the DOM write.
 pub(crate) fn retained(flat: bool) -> String {
-    let (name, site) = if flat {
-        (" retainedRegion", ",site")
-    } else {
-        ("", "")
-    };
+    let (name, site) = pick(flat, (" retainedRegion", ",site"));
     format!(
         "function{name}(id,key,visible,version,compute,members{site}){{\nreturn region(id,key,visible||(typeof hostReading!=='undefined'&&hostReading&&regionCache.has(id+'|'+key)),version,compute,members{site});\n}}"
     )

@@ -1,7 +1,7 @@
 //! Plan facts shared by cold projection and the browser window.
 use crate::control_emission::{pick, when};
 use crate::events::reach::EdgeMargin;
-use crate::plan::{first_prop, first_style, scalar_literal, Plan};
+use crate::plan::{descendants, first_prop, first_style, scalar_literal, Plan};
 use exact_kernel_style::{Dimension, NodeType, PropId, RowValue, StyleId, StyleProps, StyleValue};
 use exact_plan::{BindingKind, EventKind, NodesId, NodesRow, Opcode, RegionKind, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -322,23 +322,6 @@ pub(crate) fn lazy_parent(
     has_outlet: bool,
 ) -> Option<Window> {
     lazy::lazy_parent(plan, parent, has_outlet)
-}
-
-fn descendants(
-    plan: &Plan,
-    parent: Option<NodesId>,
-    arm: Option<exact_plan::ArmsId>,
-    depth: u32,
-    has_fact: &impl Fn(&NodesRow, u32) -> bool,
-) -> bool {
-    plan.nodes_at(parent, arm).any(|(id, node)| {
-        has_fact(&node, depth) || descendants(plan, Some(NodesId(id as u32)), arm, depth, has_fact)
-    }) || plan.regions_at(parent, arm).any(|(_, region)| {
-        region
-            .arms
-            .iter()
-            .any(|arm| descendants(plan, None, Some(arm), depth + 1, has_fact))
-    })
 }
 
 fn can_pin(plan: &Plan, node: &NodesRow) -> bool {

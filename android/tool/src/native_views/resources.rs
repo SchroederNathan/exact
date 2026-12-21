@@ -22,10 +22,12 @@ impl Resources {
         archive.archive = format!("{owner} -> {}", archive.archive);
         if let Some(first) = self.0.get(&archive.namespace) {
             if first.digest != archive.digest {
-                return Err(format!(
+                bail!(
                     "conflicting Android namespace {} in {} and {}",
-                    archive.namespace, first.archive, archive.archive
-                ));
+                    archive.namespace,
+                    first.archive,
+                    archive.archive
+                );
             }
         } else {
             self.0.insert(archive.namespace.clone(), archive);
@@ -77,7 +79,7 @@ impl Resources {
                         folder.join(file.file_name())
                     };
                     if target.exists() {
-                        return Err(format!("duplicate resource {}", target.display()));
+                        bail!("duplicate resource {}", target.display());
                     }
                     fs::rename(file.path(), target).map_err(io)?;
                 }
@@ -85,8 +87,7 @@ impl Resources {
         }
         let archive = dir.join("resources.zip");
         run(Command::new(&aapt2)
-            .arg("compile")
-            .arg("--dir")
+            .args(["compile", "--dir"])
             .arg(&resources)
             .arg("-o")
             .arg(&archive))?;
@@ -102,8 +103,7 @@ impl Resources {
             .collect::<Vec<_>>()
             .join(":");
         let mut link = Command::new(aapt2);
-        link.arg("link")
-            .arg("-I")
+        link.args(["link", "-I"])
             .arg(android)
             .arg("--manifest")
             .arg(xml)
@@ -151,11 +151,11 @@ fn run(cmd: &mut Command) -> Result<()> {
         .output()
         .map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
     if !output.status.success() {
-        return Err(format!(
+        bail!(
             "{:?}: {}",
             cmd.get_program(),
             String::from_utf8_lossy(&output.stderr)
-        ));
+        );
     }
     Ok(())
 }
@@ -174,27 +174,26 @@ pub(crate) struct Receipt {
 impl Receipt {
     fn preview(bytes: &[u8], release: &[u8]) -> Result<Self> {
         let invalid = "invalid compiled Android resources";
-        let (end, mut index, count) = verify::directory_in_range(bytes, 2, 512).ok_or(invalid)?;
-        let payload = index;
+        let dir = verify::directory_in_range(bytes, 2, 512).ok_or(invalid)?;
         let mut receipt = Self {
             modules: digest(release),
             ..Self::default()
         };
-        for _ in 0..count {
-            let central = &bytes[index..end];
-            if central.len() < 46 || !central.starts_with(b"PK\x01\x02") {
-                return Err(invalid.into());
-            }
-            let (item, length) = verify::entry(bytes, payload, central).ok_or(invalid)?;
+        // The compiler preview reads the declared entries only.
+        for item in dir.entries(bytes, None, invalid).take(dir.count) {
+            let item = item?;
             if item.name != "AndroidManifest.xml" {
                 receipt.record(&item)?;
             }
-            index += length;
         }
         Ok(receipt)
     }
 
     pub(crate) fn record(&mut self, item: &verify::Entry<'_>) -> Result<()> {
+        const EXTENSIONS: &[&str] = &[
+            "png", "jpg", "jpeg", "webp", "gif", "xml", "ttf", "otf", "json", "txt", "ogg", "wav",
+            "mp3",
+        ];
         if item.name != "resources.arsc"
             && !item.name.strip_prefix("res/").is_some_and(|rest| {
                 let Some((folder, file)) = rest.split_once('/') else {
@@ -209,27 +208,13 @@ impl Receipt {
                     && file
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
-                    && matches!(
-                        file.rsplit('.').next(),
-                        Some(
-                            "png"
-                                | "jpg"
-                                | "jpeg"
-                                | "webp"
-                                | "gif"
-                                | "xml"
-                                | "ttf"
-                                | "otf"
-                                | "json"
-                                | "txt"
-                                | "ogg"
-                                | "wav"
-                                | "mp3"
-                        )
-                    )
+                    && file
+                        .rsplit('.')
+                        .next()
+                        .is_some_and(|ext| EXTENSIONS.contains(&ext))
             })
         {
-            return Err(format!("unsupported Android APK resource {}", item.name));
+            bail!("unsupported Android APK resource {}", item.name);
         }
         let value = format!(
             "{}:{}:{}",

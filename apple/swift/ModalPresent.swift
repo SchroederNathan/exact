@@ -154,6 +154,7 @@ import UIKit
   var inspectorFills: (owner: ObjectIdentifier?, route: UInt32, scroll: UInt32) = (nil, 0, 0)
   var reportedBounds: [UInt32: CGSize] = [:]
   var boundsUpdatePending = false
+  var resizingSheet = false
   var dismissalOwners: [UInt32: (visit: UInt64, node: UInt32, generation: UInt32)] = [:]
 
   /// A fullscreen presentation detaches the presenter's view from its window.

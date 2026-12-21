@@ -1,5 +1,6 @@
 use super::*;
 use exact_engine_api::ScrollPosition;
+use unicode_segmentation::GraphemeCursor;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(super) enum Hit {
@@ -20,10 +21,55 @@ pub(super) struct Editor {
     pub value: String,
     pub cursor: usize,
     pub anchor: usize,
+    pub scroll: std::cell::Cell<i32>,
+    pub mark: Option<composition::Mark>,
+    pub reset: bool,
+    pub caret: std::cell::Cell<Rect>,
 }
 
 fn inside(r: Rect, x: f32, y: f32) -> bool {
     x >= r.x as f32 && y >= r.y as f32 && x < (r.x + r.w) as f32 && y < (r.y + r.h) as f32
+}
+
+const HOME: u32 = 0xff50;
+const END: u32 = 0xff57;
+const PAGE_UP: u32 = 0xff55;
+const PAGE_DOWN: u32 = 0xff56;
+
+fn page_rows(
+    key: u32,
+    top: i32,
+    viewport: i32,
+    height: i32,
+    count: usize,
+    focus: Option<usize>,
+) -> Option<(i32, usize)> {
+    let last = count.checked_sub(1)?;
+    let max_top = (count as i32 * height - viewport).max(0);
+    let span = (viewport / height - 1).max(1);
+    let first = if viewport < height {
+        (top / height) as usize
+    } else {
+        (top as usize).div_ceil(height as usize)
+    };
+    let from = focus
+        .filter(|&i| {
+            i < count && i as i32 * height >= top && (i as i32 + 1) * height <= top + viewport
+        })
+        .unwrap_or(first.min(last));
+    let (row, offset) = match key {
+        HOME => return Some((0, 0)),
+        END => return Some((max_top, last)),
+        PAGE_UP => (from.saturating_sub(span as usize), top - span * height),
+        PAGE_DOWN => (
+            (from + span as usize).min(last),
+            top.saturating_add(span * height),
+        ),
+        _ => return None,
+    };
+    let y = row as i32 * height;
+    let reveal = offset.clamp(y - (viewport - height).max(0), y);
+    Some((reveal.clamp(0, max_top), row))
 }
 
 impl Model {
@@ -42,12 +88,31 @@ impl Model {
         let controls = &self.frame.controls;
         self.offsets
             .retain(|t, _| controls.iter().any(|c| c.target == *t && c.port.is_some()));
+        if let Some(e) = &self.suspended {
+            if !controls.iter().any(|c| {
+                c.kind == Kind::Field
+                    && !c.hidden
+                    && c.enabled
+                    && resumable(
+                        e.target,
+                        &e.value,
+                        e.sent,
+                        c.target,
+                        &c.title,
+                        self.frame.edit,
+                    )
+            }) {
+                self.suspended = None;
+            }
+        }
         if let Some(edit) = self.editor.as_mut() {
             if let Some(c) = controls
                 .iter()
                 .find(|c| c.target == edit.target && !c.hidden && c.enabled)
             {
                 if self.frame.edit >= edit.sent && c.title != edit.value {
+                    edit.mark = None;
+                    edit.reset = true;
                     edit.value.clone_from(&c.title);
                     edit.cursor = c.title.len();
                     edit.anchor = edit.cursor;
@@ -251,14 +316,47 @@ impl Model {
             }
         }
     }
-    pub fn focus(&mut self, hit: Option<Hit>) {
-        if self.focused == hit {
+    pub fn window_focus(&mut self, active: bool) {
+        if active == self.window_active {
             return;
         }
-        if let Some(e) = self.editor.take() {
+        self.window_active = active;
+        if let Some(bridge) = &mut self.bridge {
+            bridge.window_focus(active);
+        }
+        if !active {
+            self.held = None;
+            self.suspended = self.change_focus(None).map(|mut e| {
+                e.mark = None;
+                Box::new(e)
+            });
+        } else if let Some(saved) = self.suspended.take() {
+            self.focus(Some(Hit::Control(saved.target)));
+            if let Some(editor) = &mut self.editor {
+                // Keep the new session. No provisional text or callbacks from
+                // the previous input method may reach it.
+                editor.value = saved.value;
+                editor.sent = saved.sent;
+                editor.cursor = saved.cursor;
+                editor.anchor = saved.anchor;
+                editor.scroll = saved.scroll;
+            }
+        }
+    }
+    pub fn focus(&mut self, hit: Option<Hit>) {
+        self.suspended = None;
+        self.change_focus(hit);
+    }
+    fn change_focus(&mut self, hit: Option<Hit>) -> Option<Editor> {
+        if self.focused == hit {
+            return None;
+        }
+        let old = self.editor.take();
+        if let Some(e) = &old {
             let _ = self.input.send(Action::Editor(e.target, e.session, false));
         }
         self.handoff = None;
+        self.passive_scroll = false;
         self.focused = hit;
         self.dirty = self.frame.size != (0, 0);
         if let Some(Hit::Control(t)) = hit {
@@ -278,9 +376,14 @@ impl Model {
                     value: c.title.clone(),
                     cursor,
                     anchor: cursor,
+                    scroll: std::cell::Cell::new(0),
+                    mark: None,
+                    reset: false,
+                    caret: Default::default(),
                 });
             }
         }
+        old
     }
     pub fn thumb_rect(&self, p: &Placed) -> Option<Rect> {
         let c = &self.frame.controls[p.index];
@@ -343,12 +446,13 @@ impl Model {
             let was_dirty = self.dirty;
             let previous = self.focused;
             self.focus(hit);
+            self.point_field(x, false);
             if matches!(hit, Some(Hit::Row(..))) && !matches!(previous, Some(Hit::Control(_))) {
                 // Pointer focus in a compiled list has no focus ring. A duplicate
                 // commit here would postpone a changed selection by one refresh.
                 self.dirty = was_dirty;
                 if previous != hit {
-                    self.publish_access();
+                    self.publish_access(false);
                 }
             }
         } else if let Some(h) = self.held.take().filter(|h| Some(*h) == hit) {
@@ -364,11 +468,24 @@ impl Model {
         let Some(port) = &c.port else { return };
         let maximum = (port.extent.1 - c.rect.h).max(0) as f64;
         let offset = offset.clamp(0., maximum);
+        let from = self.top(t);
         if self.offsets.insert(t, offset) == Some(offset) {
             return;
         }
         self.held = None;
         self.pending = None;
+        if !self.dirty || self.passive_scroll {
+            self.passive_scroll = port
+                .program
+                .as_ref()
+                .is_some_and(|data| match self.focused {
+                    None => true,
+                    Some(Hit::Row(owner, i)) if owner == t => {
+                        data.stays_offscreen(i, from, self.top(t), c.rect.h)
+                    }
+                    _ => false,
+                });
+        }
         self.dirty = true;
         if port.program.is_none() {
             let _ = self
@@ -386,6 +503,44 @@ impl Model {
                 self.scroll_to(c.target, top);
                 break;
             }
+        }
+    }
+    fn page(&mut self, key: u32) {
+        let mut ports = self.placed.iter().filter_map(|p| {
+            let c = &self.frame.controls[p.index];
+            (p.clip.h > 0 && p.clip.w > 0 && c.enabled).then_some((c, c.port.as_ref()?))
+        });
+        let Some((c, port)) = ports.next() else {
+            return;
+        };
+        if ports.next().is_some() {
+            return;
+        }
+        let t = c.target;
+        let top = self.top(t);
+        if let Some(data) = &port.program {
+            let focus = match self.focused {
+                Some(Hit::Row(owner, i)) if owner == t => Some(i),
+                _ => None,
+            };
+            let len = data.rows.len();
+            if let Some((y, i)) = page_rows(key, top, c.rect.h, data.height, len, focus) {
+                self.held = None;
+                self.dirty |= !self.keyboard_focus;
+                self.keyboard_focus = true;
+                self.scroll_to(t, y.into());
+                self.focus(Some(Hit::Row(t, i)));
+            }
+        } else {
+            // Ordinary lists use the same line height as the display font.
+            let step = (c.rect.h - LINE_HEIGHT).max(LINE_HEIGHT);
+            let y = match key {
+                HOME => 0,
+                END => port.extent.1,
+                PAGE_UP => top - step,
+                _ => top.saturating_add(step),
+            };
+            self.scroll_to(t, y.into());
         }
     }
     fn step(&mut self, reverse: bool) {
@@ -476,7 +631,25 @@ impl Model {
     pub fn key(&mut self, code: u32) {
         let Some(map) = &self.keyboard else { return };
         let k = map.translate(code);
+        if let Some(e) = self.editor.as_mut() {
+            if e.mark.is_some() {
+                if matches!(k.symbol, 0xff0d | 0xff8d) {
+                    return;
+                }
+                if k.text.is_some()
+                    || matches!(k.symbol, 0xff08 | 0xffff | 0xff50..=0xff57 | 0xff1b)
+                {
+                    self.dirty |= e.cancel_mark();
+                    if k.symbol == 0xff1b {
+                        return;
+                    }
+                }
+            }
+        }
         match k.symbol {
+            HOME | END | PAGE_UP | PAGE_DOWN if self.editor.is_none() && !k.control && !k.shift => {
+                return self.page(k.symbol);
+            }
             0xff09 | 0xfe20 => return self.step(k.shift || k.symbol == 0xfe20),
             0xff0d | 0xff8d | 0x20 if k.symbol != 0x20 || self.editor.is_none() => {
                 if let Some(h) = self.focused {
@@ -489,14 +662,6 @@ impl Model {
             _ => {}
         }
         let Some(e) = &mut self.editor else { return };
-        let previous = e.value[..e.cursor]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(i, _)| i);
-        let next = e.value[e.cursor..]
-            .chars()
-            .next()
-            .map_or(e.cursor, |c| e.cursor + c.len_utf8());
         self.dirty = true;
         match k.symbol {
             65 | 97 if k.control => {
@@ -504,21 +669,18 @@ impl Model {
                 e.cursor = e.value.len();
                 return;
             }
-            0xff51 | 0xff53 | 0xff50 | 0xff57 => {
-                e.cursor = match k.symbol {
-                    0xff51 => previous,
-                    0xff53 => next,
-                    0xff50 => 0,
-                    _ => e.value.len(),
-                };
+            0xff50 | 0xff57 => {
+                e.cursor = if k.symbol == 0xff50 { 0 } else { e.value.len() };
                 if !k.shift {
-                    e.anchor = e.cursor
+                    e.anchor = e.cursor;
                 }
                 return;
             }
-            0xff08 | 0xffff => {
-                if e.cursor == e.anchor {
-                    e.anchor = if k.symbol == 0xff08 { previous } else { next }
+            0xff51 | 0xff53 | 0xff08 | 0xffff => {
+                (e.anchor, e.cursor) =
+                    key_range(&e.value, e.anchor, e.cursor, k.symbol, k.shift, k.control);
+                if matches!(k.symbol, 0xff51 | 0xff53) || e.anchor == e.cursor {
+                    return;
                 }
             }
             _ if k.control || k.text.is_none() => return,
@@ -532,6 +694,10 @@ impl Model {
             e.cursor += ch.len_utf8();
         }
         e.anchor = e.cursor;
+        self.send_edit();
+    }
+    pub fn send_edit(&mut self) {
+        let Some(e) = &mut self.editor else { return };
         self.serial += 1;
         e.sent = self.serial;
         let _ = self
@@ -539,3 +705,114 @@ impl Model {
             .send(Action::Edit(e.target, e.sent, e.value.clone()));
     }
 }
+
+// A word step first crosses separators, then one run of letters and
+// numbers. Inspect only the clusters between the caret and the stop.
+fn advance(value: &str, point: &mut GraphemeCursor, left: bool, word: bool) -> usize {
+    let mut in_word = false;
+    loop {
+        let edge = point.cur_cursor();
+        let step = if left {
+            point.prev_boundary(value, 0)
+        } else {
+            point.next_boundary(value, 0)
+        };
+        let Some(i) = step.expect("whole text") else {
+            break edge;
+        };
+        if !word {
+            break i;
+        }
+        let cluster = &value[i.min(edge)..i.max(edge)];
+        if cluster.chars().any(char::is_alphanumeric) {
+            in_word = true;
+        } else if in_word {
+            break edge;
+        }
+    }
+}
+
+pub(super) fn word_starts(value: &str, mut chars: usize) -> Vec<u8> {
+    let mut starts = Vec::new();
+    // The reader narrows both start and query offsets to a byte.
+    if chars <= u8::MAX as usize {
+        let mut end = value.len();
+        while end != 0 {
+            let mut point = GraphemeCursor::new(end, value.len(), true);
+            let start = advance(value, &mut point, true, true);
+            if start == 0 {
+                break;
+            }
+            chars -= value[start..end].chars().count();
+            starts.push(chars as u8);
+            end = start;
+        }
+        starts.reverse();
+    }
+    starts
+}
+
+// An input method or an assistive client can place the caret inside a
+// cluster. Honor explicit selections but never split a cluster to erase it.
+fn key_range(
+    value: &str,
+    anchor: usize,
+    cursor: usize,
+    key: u32,
+    shift: bool,
+    control: bool,
+) -> (usize, usize) {
+    let delete = matches!(key, 0xff08 | 0xffff);
+    let rtl = control && !delete && pango::find_base_dir(value) == pango::Direction::Rtl;
+    let left = matches!(key, 0xff51 | 0xff08) ^ rtl;
+    if anchor != cursor {
+        if delete {
+            return (anchor, cursor);
+        }
+        if !shift {
+            let edge = if left {
+                anchor.min(cursor)
+            } else {
+                anchor.max(cursor)
+            };
+            return (edge, edge);
+        }
+    }
+    let mut point = GraphemeCursor::new(cursor, value.len(), true);
+    if (delete || control) && !point.is_boundary(value, 0).expect("whole text") {
+        let before = point
+            .prev_boundary(value, 0)
+            .expect("whole text")
+            .unwrap_or(0);
+        let after = point
+            .next_boundary(value, 0)
+            .expect("whole text")
+            .unwrap_or(value.len());
+        if delete {
+            return (before, after);
+        }
+        point.set_cursor(if left { after } else { before });
+    }
+    let to = advance(value, &mut point, left, control);
+    if delete {
+        (cursor.min(to), cursor.max(to))
+    } else {
+        (if shift { anchor } else { to }, to)
+    }
+}
+
+// A frame that predates the last edit cannot invalidate its value.
+fn resumable(
+    saved: Target,
+    value: &str,
+    sent: u64,
+    current: Target,
+    title: &str,
+    edit: u64,
+) -> bool {
+    saved == current && (edit < sent || title == value)
+}
+
+#[cfg(test)]
+#[path = "interaction_tests.rs"]
+mod tests;

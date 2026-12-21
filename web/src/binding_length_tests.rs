@@ -311,3 +311,143 @@ fn a_string_template_with_many_flags_exceeds_the_work_budget() {
     let (_temp, request) = fixture(&source);
     refused(&request, "expression probe exceeded its work budget");
 }
+
+fn nested_cards(baked: bool, second: &str) -> String {
+    let (input, binding, first) = if baked {
+        (
+            "  resource viewport = exactViewport() as shape Facts\n",
+            "",
+            "viewport.arrangementAvailable",
+        )
+    } else {
+        ("", " width=size", "false")
+    };
+    format!(
+        r#"routes nav:
+  home "/" render=build
+  other "/other" render=build
+
+type Facts = {{ arrangementAvailable: bool }}
+
+component App:
+{input}  state size = 20
+  action grow:
+    size = size + 1
+  view:
+    column:
+      text top(nav).name{binding}
+      if {first}:
+        Frame():
+          button "First fill" press=grow
+      {second}:
+        Frame():
+          button "Second fill" press=grow
+
+component Frame:
+  slot
+  view:
+    column:
+      Card()
+      Card()
+      children
+
+component Card:
+  state picks = 0
+  action pick:
+    picks = picks + 1
+  view:
+    column:
+      text picks.toString()
+      button "Pick" press=pick
+"#
+    )
+}
+
+#[test]
+fn pruned_calls_settle_only_unreachable_factories_and_slot_fills() {
+    for (baked, second, live) in [
+        (false, "if false", 0),
+        (false, "if true", 2),
+        (true, "else", 2),
+    ] {
+        let source = nested_cards(baked, second);
+        let (_temp, mut request) = fixture(&source);
+        request.development = false;
+        let mut census = crate::census::Census::default();
+        let site = crate::prepare_recorded(&request, &mut census).unwrap();
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert_eq!(html.contains("Pick"), live != 0);
+        assert!(!html.contains("First fill"));
+        assert_eq!(html.contains("Second fill"), live != 0);
+        if !baked && live != 0 {
+            use crate::component_factories::component_dom;
+            for (file, name) in [("index.html", "home"), ("other/index.html", "other")] {
+                let html = std::str::from_utf8(&site.files[file]).unwrap();
+                component_dom::run(
+                    &component_dom::extract_scripts(html),
+                    &format!(
+                        r#"
+buttons(root)[0].onclick(ev());
+const actual = walk(root).join(" ");
+if (actual !== "{name} 1 Pick 0 Pick Second fill") throw Error(actual);
+"#
+                    ),
+                );
+            }
+        }
+        // The two cards share one handler. Each fill has its own handler.
+        let count = |class: &str| {
+            census
+                .emitted
+                .iter()
+                .filter(|(key, classes)| key.starts_with("handler ") && classes.contains(class))
+                .count()
+        };
+        assert_eq!(count("script"), live);
+        assert_eq!(count("build"), 3 - live);
+    }
+}
+
+#[test]
+fn each_route_counts_only_the_component_calls_left_after_baking() {
+    let source = nested_cards(true, r#"if top(nav).name == "other""#);
+    let compiled = contract::compile_at_tier(&source, contract::ComponentTier::Frames).unwrap();
+    let plan = Plan::new(&compiled);
+    assert_eq!(plan.component_defs.len(), 2);
+    assert_eq!(plan.baked_arms().len(), 1);
+    assert!(dead_length_arms(&plan).is_empty());
+    for (url, handlers) in [("/", 0), ("/other", 2)] {
+        let mut selected = plan.selection();
+        selected.facts.route_arms =
+            Some(crate::regions::selection(&plan, &plan.boot(url).unwrap()));
+        assert_eq!(crate::regions::handler_count(&selected), handlers, "{url}");
+    }
+}
+
+#[test]
+fn two_live_calls_adopt_their_own_frame_before_the_first_press() {
+    use crate::component_factories::component_dom;
+
+    let source = nested_cards(false, "if true").replacen("if false:", "if true:", 1);
+    let (_temp, mut request) = fixture(&source);
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    component_dom::run(
+        &component_dom::extract_scripts(html),
+        r#"
+// Reopen the rendered document with the definition keys used in cold markup.
+const column = root.firstElementChild;
+const [, first, second] = column.children;
+first.dataset.k = second.dataset.k = 'frame';
+root.appendChild(cur);
+new Function(activation)();
+if (root.firstElementChild !== column || column.children.length !== 3 ||
+    column.children[1] !== first || column.children[2] !== second)
+  throw Error('activation replaced or duplicated a frame');
+buttons(second)[0].onclick(ev());
+if (walk(column).join(' ') !== 'home 0 Pick 0 Pick First fill 1 Pick 0 Pick Second fill')
+  throw Error(walk(column));
+"#,
+    );
+}

@@ -1,5 +1,5 @@
 //! Platform turns retain list regions as DOM ranges; no element wraps their rows.
-use crate::control_emission::pick;
+use crate::control_emission::{optional, pick};
 use crate::events::Template;
 use crate::{expr::Scope, plan::Plan};
 use exact_plan::RegionKind;
@@ -57,11 +57,9 @@ pub(crate) fn region(
     } else {
         "row.inert===true"
     };
-    let top = if crate::routes::split::active(plan, census) {
+    let top = optional(crate::routes::split::active(plan, census), || {
         format!(",top:children.some(row=>{TOP})")
-    } else {
-        String::new()
-    };
+    });
     let (children, metadata) = if plan.facts.compared_rows.borrow().contains_key(&id) {
         (
             format!("compared={rows},children=compared.children"),
@@ -145,9 +143,9 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
                     "next.set(row.key,copy);parent.insertBefore(copy,cursor);continue;}}"
                 ),
             )?;
-            source.patch(
+            source.before(
                 "node._row=row;",
-                "if(fresh&&batch&&!batch.tree){batch.tree=node.cloneNode(true);batch.row=row;}node._row=row;",
+                "if(fresh&&batch&&!batch.tree){batch.tree=node.cloneNode(true);batch.row=row;}",
             )?;
             let fresh = if plan.facts.display_rows.borrow().is_empty() {
                 ""

@@ -128,24 +128,25 @@ fn captured_dialog_links_only_sheet_measurement_without_navigation() {
 
 #[test]
 fn captured_navigation_products_link_window_and_in_app_abi_only_when_selected() {
-    let links = |navigation, styled| {
+    let links = |navigation, styled, live_routes| {
         emit(
             true,
             LinkSelection {
                 native: true,
                 navigation,
+                live_routes,
                 core_in_app: navigation,
                 styled,
                 ..Default::default()
             },
         )
     };
-    let (plain_h, plain_s) = links(false, false);
+    let (plain_h, plain_s) = links(false, false, false);
     assert!(!plain_h.contains("take_window_intent"));
     assert!(!plain_h.contains("update_owner"));
     assert!(!plain_s.contains("exact_session_create_in_app"));
 
-    let (nav_h, nav_s) = links(true, false);
+    let (nav_h, nav_s) = links(true, false, false);
     for sym in [
         "exact_session_target_id",
         "exact_session_set_modal_bounds",
@@ -173,7 +174,16 @@ fn captured_navigation_products_link_window_and_in_app_abi_only_when_selected() 
     assert!(nav_h.contains("exact_clock_shown_create_in_app("));
     assert!(nav_h.contains("exact_clock_shown_take_window_intent("));
 
-    let (styled_h, styled_s) = links(true, true);
+    let (live_h, live_s) = links(true, false, true);
+    for reader in ["inset_readers", "sheet_preferences", "route_stops"] {
+        assert!(!nav_h.contains(reader) && !nav_s.contains(reader));
+        assert!(live_h.contains(&format!("exact_clock_shown_{reader}(")));
+        assert!(live_s.contains(&format!(
+            "let exact_session_{reader} = exact_clock_shown_{reader}"
+        )));
+    }
+
+    let (styled_h, styled_s) = links(true, true, false);
     assert!(styled_s.contains("exact_session_create_styled_in_app"));
     assert!(styled_h.contains("exact_clock_shown_create_styled_in_app("));
 }

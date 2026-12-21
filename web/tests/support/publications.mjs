@@ -153,9 +153,8 @@ component App:
       }
     }
     const serve = regions && !regions.continuation ? null : staticPublication(out);
-    const html = readFile('index.html');
-    return async run => visit(html, run, async path => {
-      if (['/docs/two', '/docs/intro', '/docs'].includes(path)) {
+    return async run => visit(null, run, async path => {
+      if (options.external_exact?.includes(path) || ['/docs/two', '/docs/intro', '/docs'].includes(path)) {
         return new Response('<h1>Sibling</h1>', {headers:{'content-type':'text/html'}});
       }
       if (!serve) {
@@ -174,6 +173,72 @@ component App:
       return new Response(found?.body, {status, headers:{'content-type':type}});
     });
   }
+
+  test('external exact paths leave all three link forms to the browser beside local pages', async () => {
+    const paths = ['/', '/de', '/domain-extensions/statistics'];
+    const links = paths.map((path, i) => `      link href="${path}?a=%20#top":
+        text "Literal ${i}"
+      text "[Markdown ${i}](${path}#top)" markup="markdown"
+`).join('');
+    const site = siblingSite('exact-siblings', `routes nav:
+  lookup "/de/whois-lookup" render=build
+  domain "/domain-extensions/:tld" render=build pages=["com", "org"]
+  redirect "/old" -> lookup
+  notfound render=build
+component App:
+  state dest = "/old"
+  action change(value: string):
+    dest = value
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=follow:
+      h1 top(nav).name
+      input aria-label="Address" value=dest input=change
+      link href=dest:
+        text "Changed"
+      link href="/domain-extensions/com":
+        text "Domain"
+      link href="/old":
+        text "Redirect"
+${links}`, {external_paths:[], external_exact:paths});
+    await site(async (page, url) => {
+      const start = url.origin + '/de/whois-lookup';
+      const requests = [];
+      page.on('request', request => {
+        const {pathname} = new URL(request.url());
+        if (request.resourceType() === 'document' || paths.includes(pathname)) {
+          requests.push([request.resourceType(), pathname]);
+        }
+      });
+      for (const [i, path] of paths.entries()) {
+        for (const [name, suffix] of [
+          [`Literal ${i}`, '?a=%20#top'],
+          ['Changed', '?b=2#next'],
+          [`Markdown ${i}`, '#top'],
+        ]) {
+          requests.length = 0;
+          await page.goto(start);
+          if (name === 'Changed') await page.getByLabel('Address').fill(path + suffix);
+          await page.getByRole('link', {name, exact:true}).click();
+          expect(page.url()).toBe(url.origin + path + suffix);
+          expect(await page.locator('h1').innerText()).toBe('Sibling');
+          expect(requests).toEqual([['document', '/de/whois-lookup'], ['document', path]]);
+        }
+      }
+      await page.goto(start);
+      requests.length = 0;
+      for (const [name, path, heading] of [
+        ['Domain', '/domain-extensions/com', 'domain'],
+        ['Redirect', '/de/whois-lookup', 'lookup'],
+      ]) {
+        await page.getByRole('link', {name, exact:true}).click();
+        await page.getByRole('heading', {name:heading, exact:true}).waitFor();
+        expect(page.url()).toBe(url.origin + path);
+        expect(requests).toEqual([]);
+      }
+    });
+  }, 30000);
 
   const shellSource = `routes nav:
   home "/"

@@ -1246,6 +1246,11 @@ impl LayoutDriver for CoreLayoutDriver {
         self.set_slot_text_runs(id, runs)
     }
 
+    #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_canvas_images)))]
+    fn button_symbol_missing(&self, id: SlotId) -> bool {
+        self.intrinsic.get(&id) == Some(&(0., 0.))
+    }
+
     fn set_intrinsic_size(
         &mut self,
         id: SlotId,

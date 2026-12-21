@@ -74,9 +74,14 @@ final class LayoutPan: ScrollPolicyPan {
     }
   }
 
+  func travel(to point: CGPoint) -> CGPoint? {
+    guard policy & 2 != 0, let contact else { return nil }
+    return CGPoint(x: point.x - contact.x, y: point.y - contact.y)
+  }
+
   override func accepts(_ direction: CGPoint) -> Bool {
     if policy & 3 == 0 { return layoutPanCanBegin(direction, at: touchedView, within: view) }
-    return super.accepts(direction)
+    return super.accepts(scrollDirection(direction))
   }
 
   func gestureRecognizer(

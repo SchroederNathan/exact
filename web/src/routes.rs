@@ -45,12 +45,25 @@ pub(crate) fn local_target<'a>(plan: &Plan, href: Option<&'a str>) -> Option<&'a
         .then(|| raw.split('#').next().unwrap())
 }
 
-/// The prefix table contains only root-relative unreserved segments.
-/// Compare the authored href before either host formats a local URL.
-pub(crate) fn external_test(paths: &[String]) -> Option<String> {
-    (!paths.is_empty()).then(|| format!(
-        r#"(s=>{{const p=s.split(/[?#]/,1)[0];return !/[\\%\x00-\x20\x7f]|\/\.\.?(?:\/|$)/.test(p)&&{}.some(x=>p===x||p.startsWith(x+'/'))}})"#,
-        json!(paths)
+/// Exact entries are already safe by construction. Prefixes also need
+/// to check the rest of the authored path before any URL formatting.
+pub(crate) fn external_test(paths: &contract_syntax::ExternalPaths) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    let mut tests = Vec::new();
+    if !paths.exact.is_empty() {
+        tests.push(format!("{}.includes(p)", json!(paths.exact)));
+    }
+    if !paths.prefixes.is_empty() {
+        tests.push(format!(
+            r#"!/[\\%\x00-\x20\x7f]|\/\.\.?(?:\/|$)/.test(p)&&{}.some(x=>p===x||p.startsWith(x+'/'))"#,
+            json!(paths.prefixes)
+        ));
+    }
+    Some(format!(
+        "(s=>{{const p=s.split(/[?#]/,1)[0];return {}}})",
+        tests.join("||")
     ))
 }
 

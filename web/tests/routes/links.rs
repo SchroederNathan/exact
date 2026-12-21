@@ -17,7 +17,7 @@ fn links_publish_canonical_anchors() {
 }
 #[test]
 fn routed_input_publications_hold_their_byte_ceiling() {
-    let limits: toml::Value = recorded::ratchets();
+    let limits = &recorded::ratchets()["routed_input_pages"];
     for name in ["links", "navigate"] {
         let temp = tempfile::tempdir().unwrap();
         let out = temp.path().join("site");
@@ -30,12 +30,7 @@ fn routed_input_publications_hold_their_byte_ceiling() {
                 fs::metadata(out.join(path)).unwrap().len(),
                 file["raw"].as_u64().unwrap()
             );
-            let sizes = json!({"raw":file["raw"],"brotli":file["brotli"]});
-            super::check_cost(
-                &format!("{name}/{path}"),
-                &limits["routed_input_pages"],
-                &sizes,
-            );
+            super::check_cost(&format!("{name}/{path}"), limits, file);
         }
     }
 }
@@ -265,21 +260,7 @@ fn browser(apps: &[(&str, &str)]) {
 
 #[test]
 fn routed_state_bytes() {
-    let dir = tempfile::tempdir().unwrap();
-    let result = super::publish(generate::GATES, dir.path().join("site"), false);
-    let html = fs::read_to_string(dir.path().join("site/index.html")).unwrap();
-    let script = recorded::inline_scripts(&html);
-    let script_brotli = super::script_brotli(&script);
-    let file = result.result["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["file"] == "index.html")
-        .unwrap();
-    let measured = json!({"raw":file["raw"], "brotli":file["brotli"], "script":script.len(), "script_brotli":script_brotli});
-    println!("ROUTED_STATE_BYTES={measured}");
-    let limits: toml::Value = recorded::ratchets();
-    super::check_cost("gates", &limits["routed_state"], &measured);
+    super::check_split_cost(generate::GATES, &recorded::ratchets()["routed_state"]);
 }
 
 #[test]

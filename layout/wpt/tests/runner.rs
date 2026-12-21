@@ -71,6 +71,7 @@ pub fn evaluate_scripted(
         |target: &ElementRef| target.resolve(doc).ok_or_else(|| "script".to_owned());
     let mut dirty = false;
     let mut removed: &[usize] = &[];
+    let mut temporary = None;
     let mut total = Reading {
         harness_tests: doc.harness_tests,
         calls: doc.calls,
@@ -232,7 +233,18 @@ pub fn evaluate_scripted(
                     | ScriptAction::CheckTargets { .. }
             )
         {
-            if removed.is_empty() {
+            if let Some((grid, size)) = temporary.take() {
+                laid.job.begin_txn();
+                let child = laid.job.txn_insert(
+                    Some(grid),
+                    BoxStyle {
+                        size,
+                        ..Default::default()
+                    },
+                );
+                laid.job.txn_remove_begin(child);
+                while !laid.job.txn_remove_step() {}
+            } else if removed.is_empty() {
                 apply_styles(
                     doc,
                     path,
@@ -266,6 +278,19 @@ pub fn evaluate_scripted(
             }
         }
         let indices = match action {
+            ScriptAction::TemporaryGridItem { grid, size } => {
+                let key = nodes[*grid];
+                let tree = laid.job.tree();
+                if hidden[*grid]
+                    || !crate::model_names::grid(tree.style(key).display)
+                    || !tree.children(key).is_empty()
+                {
+                    return Err("script".into());
+                }
+                temporary = Some((key, size.map(LengthValue::Px)));
+                dirty = true;
+                continue;
+            }
             ScriptAction::Flex(Edit::AutoHeight { blocks, .. }) => {
                 for &block in blocks {
                     inline_overrides

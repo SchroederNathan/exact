@@ -1063,7 +1063,9 @@ final class AppearanceChecks {
     #endif
     for id in snapshot.all {
       let name = snapshot.name(id)
-      let mounted = name == "Clipped content" ? host.views[id]?.layer : host.layers[id]
+      let mounted =
+        name == "Clipped content"
+        ? host.views[id]?.layer : host.layers[id] ?? host.directBoxPaint(id)
       if let layer = mounted,
         !name.isEmpty, layer.superlayer != nil
       {
@@ -1113,6 +1115,10 @@ final class AppearanceChecks {
         let previous = mountedPaintLayers()
         let started = CACurrentMediaTime()
         for id in repeated.prefix(count) {
+          // Exercise layer reuse on repaint even when the style inputs are identical.
+          if let layer = host.layers[id] {
+            host.paintCache.removeValue(forKey: ObjectIdentifier(layer))
+          }
           host.style(id)
           if host.seeded("replaces-mounted-paint-root"), let original = host.layers[id],
             let parent = original.superlayer
@@ -1175,6 +1181,11 @@ final class AppearanceChecks {
 
 #if APPEARANCE
   extension SessionView {
+    func directBoxPaint(_ id: UInt32) -> CALayer? {
+      guard let box = views[id] as? SceneBox, box.layer.backgroundColor != nil else { return nil }
+      return box.layer
+    }
+
     #if DEVELOPMENT
       func paintLayers(_ roots: [CALayer]) -> [CALayer] {
         var pending = roots
@@ -1190,7 +1201,8 @@ final class AppearanceChecks {
       }
 
       func paintCensus(_ roots: [CALayer]) -> [String: Int] {
-        let painted = Set(layers.values.map(ObjectIdentifier.init))
+        var painted = Set(layers.values.map(ObjectIdentifier.init))
+        painted.formUnion(views.keys.compactMap(directBoxPaint).map(ObjectIdentifier.init))
         let clipped = Set(
           views.compactMap { (id, view) -> ObjectIdentifier? in
             let clip: ExactSceneClipRect? = snapshot?.row(id, .cliprect)

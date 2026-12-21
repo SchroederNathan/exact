@@ -15,9 +15,8 @@ impl Selected {
         if !self.config.wakelock && !self.config.orientationlock {
             return Ok(());
         }
-        if prefix == "exact_worker_" {
-            return Err("Screen requests need a main-thread UIKit session. Set apple.workerEngine to false in app.json.".into());
-        }
+        reject_if!(prefix == "exact_worker_" =>
+            "Screen requests need a main-thread UIKit session. Set apple.workerEngine to false in app.json.");
         if self.config.wakelock {
             register(prefix, header, registry);
             let dir = crate::root().join("apple/wakelock");

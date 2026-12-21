@@ -5,7 +5,7 @@ use super::{
     keyed, platform, platforms, topology, value, viewport_placeholder, viewport_size, Checked,
     Plan, VIEWPORT_PLACEHOLDER_REFUSAL,
 };
-use crate::control_emission::pick;
+use crate::control_emission::{choose, pick};
 use crate::events::Template;
 use exact_plan::TypeKind;
 use exact_plan_analysis::viewport_reads::Reads;
@@ -358,11 +358,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
         "Array.isArray(v)&&v.length==={}&&{value_valid}",
         names.len()
     );
-    let inputs = if projected {
-        "(facts=platformFacts)"
-    } else {
-        "()"
-    };
+    let inputs = choose(projected, "(facts=platformFacts)", "()");
     Ok(format!(
         "{{platform:{{read:{inputs}=>[{body}],key:v=>{key},valid:v=>{validation}}},value:{initial},enabled:{enabled},pending:false,failed:false,failure:null,active:null,gate:()=>{gate}}}"
     ))
@@ -382,9 +378,9 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         "resources:resources.map(r=>({...r}))",
         "resources:resources.map(r=>({...r,...(r.platform?{platform:{...r.platform}}:{})}))",
     )?;
-    runtime.patch(
+    runtime.before(
         "if(hidden)return 'OwnerGone';if(entry.status!==",
-        "if(entry.platform)return platformDeliver(entry,reply);if(hidden)return 'OwnerGone';if(entry.status!==",
+        "if(entry.platform)return platformDeliver(entry,reply);",
     )?;
     // Replay the clock and its loaded catalog in one transaction, including on retry.
     let mut gates = String::from("function gates(){platformReplay();");
@@ -393,9 +389,7 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
     }
     runtime.patch("function gates(){", &gates)?;
     if keyed(plan) {
-        runtime.patch(
-            "do{changed=false;",
-            "do{changed=false;for(const i of platformRows){const row=resources[i],before=row.enabled;platformGate(row,forced.has(i));if(row.enabled!==before)changed=true;}",
+        runtime.after("do{changed=false;", "for(const i of platformRows){const row=resources[i],before=row.enabled;platformGate(row,forced.has(i));if(row.enabled!==before)changed=true;}",
         )?;
     }
     let lists = crate::viewport_list::enabled(plan);
@@ -409,10 +403,10 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         runtime.patch("const saved=snapshot();", &save)?;
     }
     if transactional_sample {
-        runtime.patch("commitView();", "commitView();platformTurnFacts=undefined;")?;
-        runtime.patch(
+        runtime.after("commitView();", "platformTurnFacts=undefined;")?;
+        runtime.before(
             "putBack(saved);forced.clear();",
-            "platformTurnFacts=undefined;platformNeedsProjection=savedProjection;putBack(saved);forced.clear();",
+            "platformTurnFacts=undefined;platformNeedsProjection=savedProjection;",
         )?;
         runtime.push_str(
             "let platformNeedsProjection=false,platformSampling=false,platformTurnFacts;\n",
@@ -487,11 +481,11 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         runtime.push_str(")return;platformFacts=facts;");
         runtime.push_if(gated, "platformNeedsProjection=false;");
     }
-    runtime.push_str(if scalar_resize {
-        PLATFORM_SAMPLE_SINGLE
-    } else {
-        PLATFORM_SAMPLE_ROWS
-    });
+    runtime.push_str(choose(
+        scalar_resize,
+        PLATFORM_SAMPLE_SINGLE,
+        PLATFORM_SAMPLE_ROWS,
+    ));
     // A shared carrier publishes a new value only when that row's key changes.
     // Replaying equal comparisons would dirty the row on a sibling's turn.
     runtime.push_if(!projected && !gated, "platformLatest.set(index,value);");
@@ -650,11 +644,11 @@ fn platform_helpers(
         ),
         (
             "/*platform.index-invalid*/",
-            if scalar_resize {
-                "v[0]!==platformRows[0]"
-            } else {
-                "!platformIndices.has(v[0])"
-            },
+            choose(
+                scalar_resize,
+                "v[0]!==platformRows[0]",
+                "!platformIndices.has(v[0])",
+            ),
         ),
         (
             "/*platform.replay*/",

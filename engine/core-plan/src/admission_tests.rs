@@ -5,6 +5,42 @@ use exact_plan::{BindingKind, BindingsId, BindingsRow, NodesId, TypeKind};
 use exact_schema::{NodeType, PropId, StyleId};
 
 #[test]
+fn tier2_and_progress_scan_only_the_binding_body() {
+    let mut plan = contract::compile(
+        r#"component App:
+  state expanded = true
+  derive alignment = expanded ? "justify" : "left"
+  derive amount = (expanded ? some("0.5") : none) ?? "0"
+  view:
+    column:
+      text "Status" text-align=alignment
+      progress value=amount
+"#,
+    )
+    .unwrap();
+    let classify = |p: &Plan| {
+        let missing = DYNAMIC.admit(p).unwrap().missing;
+        (
+            needs_tier2_text(p),
+            missing.contains_key("layout.control-metrics"),
+        )
+    };
+    let mut direct = plan.clone();
+    for b in direct.bindings.to_mut() {
+        if let Some(id) = crate::direct(&plan.code_at(b.expr), Opcode::LoadDerive) {
+            b.expr = plan.derives[id as usize].body;
+        }
+    }
+    assert_eq!(classify(&direct), (true, true));
+    for unsettled in [false, true] {
+        for row in &mut plan.derives {
+            row.unsettled = unsettled;
+        }
+        assert_eq!(classify(&plan), (false, false), "unsettled {unsettled}");
+    }
+}
+
+#[test]
 fn indexed_repeated_bindings_keep_exact_counts_sites_and_fail_closed_verdicts() {
     let seed = hello();
     let style = |id: StyleId, expr: Code, written: bool| BindingsRow {

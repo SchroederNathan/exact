@@ -2,10 +2,9 @@
 use super::Graph;
 use crate::{
     events::{self, Carried, Disposition},
-    mode::dom_parent,
+    mode::ancestry,
     plan::Plan,
     projection::props,
-    routes::split::literal_value,
 };
 use exact_kernel_style::{NodeType, PropId};
 use exact_plan::{Code, EventKind, HandlersRow, NodesId, NodesRow};
@@ -17,29 +16,6 @@ fn parameter(plan: &exact_plan::Plan, handler: &HandlersRow, offset: usize) -> O
     let action = handler.action.0 as usize;
     let parameter = handler.args.len as usize + offset;
     (parameter < plan.actions[action].params.len as usize).then_some((action, parameter))
-}
-
-fn path<'p>(plan: &'p Plan, target: NodesId) -> impl Iterator<Item = NodesId> + 'p {
-    std::iter::successors(Some(target), |&site| {
-        let node = plan.node(site);
-        dom_parent(plan, node.parent, node.arm)
-    })
-}
-
-fn handler<'p>(plan: &'p Plan<'_>, site: NodesId, kind: EventKind) -> Option<Cow<'p, HandlersRow>> {
-    plan.node(site)
-        .handlers
-        .iter()
-        .map(|id| plan.handler(id))
-        .find(|handler| handler.event == kind)
-}
-
-fn bubble<'p>(
-    plan: &'p Plan<'_>,
-    target: NodesId,
-    kind: EventKind,
-) -> Option<(NodesId, Cow<'p, HandlersRow>)> {
-    path(plan, target).find_map(|site| handler(plan, site, kind).map(|handler| (site, handler)))
 }
 
 pub(super) fn has_credential_events(plan: &exact_plan::Plan) -> bool {
@@ -63,7 +39,7 @@ fn receivers<'p, 'k>(
     target: NodesId,
     kinds: &'k [EventKind],
 ) -> impl Iterator<Item = (NodesId, Cow<'p, HandlersRow>)> + use<'p, 'k> {
-    path(plan, target).flat_map(move |site| {
+    ancestry(plan, Some(target)).flat_map(move |site| {
         plan.node(site)
             .handlers
             .iter()
@@ -113,10 +89,6 @@ pub(super) fn seeds(plan: &Plan, fields: Vec<usize>) -> Vec<(usize, Vec<Paramete
     seeds
 }
 
-fn literal<'a>(plan: &'a Plan, site: NodesId, property: PropId) -> Option<&'a str> {
-    literal_value(plan, props::binding(plan, site.0 as usize, property)?.expr)
-}
-
 fn shown_properties(carried: Carried, kind: Option<&str>) -> &'static [PropId] {
     use PropId::*;
     match (carried, kind) {
@@ -134,7 +106,7 @@ fn shown(
     node: &NodesRow,
     options: &[NodesId],
 ) -> Result<(), String> {
-    let kind = literal(plan, target, PropId::Type);
+    let kind = props::direct(plan, target.0 as usize, PropId::Type);
     for event in [EventKind::Input, EventKind::Change] {
         let Disposition::Lowered(row) = events::disposition(event) else {
             continue;
@@ -194,18 +166,19 @@ pub(super) fn attach(graph: &mut Graph, plan: &Plan) -> Result<(), String> {
     let mut navigation = Vec::new();
     for (site, node) in plan.nodes.iter().enumerate() {
         let site = NodesId(site as u32);
-        if literal(plan, site, PropId::SemanticTag) == Some("option") {
-            if let Some(select) = path(plan, site)
+        if props::direct(plan, site.0 as usize, PropId::SemanticTag) == Some("option") {
+            if let Some(select) = ancestry(plan, Some(site))
                 .skip(1)
-                .find(|&site| literal(plan, site, PropId::Type) == Some("select"))
+                .find(|&site| props::direct(plan, site.0 as usize, PropId::Type) == Some("select"))
             {
                 options.entry(select).or_default().push(site);
             }
         }
-        if let Some(handler) = handler(plan, site, EventKind::Navigate) {
+        let handlers = || node.handlers.iter().map(|id| plan.handler(id));
+        if let Some(handler) = handlers().find(|h| h.event == EventKind::Navigate) {
             navigation.extend(parameter(plan, &handler, 0));
         }
-        for handler in node.handlers.iter().map(|id| plan.handler(id)) {
+        for handler in handlers() {
             let Disposition::Lowered(row) = events::disposition(handler.event) else {
                 continue;
             };
@@ -265,7 +238,8 @@ pub(super) fn attach(graph: &mut Graph, plan: &Plan) -> Result<(), String> {
         }
         if !navigation.is_empty() {
             if let Some(href) = props::binding(plan, site, PropId::Href) {
-                if let Some((_, owner)) = bubble(plan, target, EventKind::Navigate) {
+                let mut owners = receivers(plan, target, &[EventKind::Navigate]);
+                if let Some((_, owner)) = owners.next() {
                     if let Some(parameter) = parameter(plan, &owner, 0) {
                         connect(graph, plan, target, href.expr, parameter)?;
                     }

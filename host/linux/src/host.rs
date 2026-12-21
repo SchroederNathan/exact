@@ -24,6 +24,7 @@ use exact_scene::{flag, ClipRect, Kind, Snapshot};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod follow;
 pub mod height;
 mod mount;
 #[cfg(all(target_os = "linux", feature = "signed-live"))]
@@ -175,7 +176,11 @@ pub enum Aimed {
     Edit(exact_core_engine::EditorCommand),
 }
 
-#[cfg(any(feature = "commands", feature = "desktop-audio"))]
+#[cfg(any(
+    feature = "commands",
+    feature = "desktop-audio",
+    feature = "range-text"
+))]
 pub(crate) fn editor_node(scene: &TerminalCompanion, id: &str) -> Option<u32> {
     let mut nodes = scene
         .nodes
@@ -254,6 +259,8 @@ pub struct Host<
     presented: Option<Painted>,
     focus: Option<u32>,
     scroll: HashMap<u32, f32>,
+    #[cfg(feature = "follow-end")]
+    follow: follow::Follow,
     typed: HashMap<u32, String>,
     /// A `keydown` handler called `preventDefault()` in the turn just settled.
     prevented: bool,
@@ -264,6 +271,8 @@ pub struct Host<
     #[cfg(feature = "providers")]
     pub(crate) view_commands: Vec<crate::providers::ViewCommand>,
     native_aim: Option<Vec<(u32, Aimed)>>,
+    #[cfg(feature = "range-text")]
+    replacement: Option<(u32, Box<crate::TextReplacement>)>,
     editor: Option<Editing>,
     blur: Option<Editor>,
     closed: bool,
@@ -298,6 +307,20 @@ pub struct Host<
 impl<C: Calls> Host<C> {
     pub fn loopback_with(&mut self, plan: &Arc<Plan>) -> Result<(), String> {
         self.loopback = Some(Box::new(crate::Loopback::open(plan)?));
+        Ok(())
+    }
+
+    #[cfg(feature = "loopback-stream")]
+    pub fn stream_with(
+        &mut self,
+        stream: crate::PostStream,
+        interrupt: fn(&std::thread::JoinHandle<()>),
+    ) -> Result<(), String> {
+        let local = self
+            .loopback
+            .as_mut()
+            .ok_or("a POST stream needs loopback")?;
+        local.stream = Some(crate::ndjson::Streams::new(stream, interrupt));
         Ok(())
     }
 }
@@ -488,12 +511,20 @@ where
     }
 
     fn settle_from(&mut self, press: bool) -> Result<(), String> {
+        #[cfg(feature = "loopback-stream")]
+        let mut _resume = None;
         for turn in 0..64 {
             self.drain_input();
             // This display never replays old turns. Each can hold a whole field.
             self.engine.forget_turns(self.engine.next_turn_index());
             let calls: Vec<exact_engine_api::Call<Capability>> = self.engine.released_calls();
+            #[cfg(not(feature = "loopback-stream"))]
             let work = self.engine.take_work();
+            #[cfg(feature = "loopback-stream")]
+            let work = match self.loopback.as_mut().and_then(|l| l.stream.as_mut()) {
+                Some(s) => s.release(&mut self.engine),
+                None => self.engine.take_work(),
+            };
             if C::cancellable() {
                 for retired in self.engine.take_cancelled() {
                     self.asked.retain(|key, capability| {
@@ -528,6 +559,12 @@ where
                 calls.is_empty() && work.is_empty() && commands.is_empty() && mail.is_empty();
             for arrived in mail {
                 match arrived {
+                    #[cfg(feature = "loopback-stream")]
+                    Mail::Records(batch) => {
+                        if let Some(s) = self.loopback.as_mut().and_then(|l| l.stream.as_mut()) {
+                            _resume = s.deliver(&mut self.engine, batch);
+                        }
+                    }
                     Mail::Called(call, reply) => {
                         if let Some(capability) = self.asked.remove(&call) {
                             self.engine.deliver(&capability, Reply::Called(reply));
@@ -615,6 +652,8 @@ where
         };
         if let Some((revision, companion)) = taken {
             self.snapshot.apply(&revision)?;
+            #[cfg(feature = "follow-end")]
+            self.place_followers();
             if let Some(companion) = companion {
                 // A later turn can replace a route before GTK paints this revision.
                 #[cfg(all(target_os = "linux", feature = "desktop"))]
@@ -1381,7 +1420,7 @@ where
     /// Move `scroller` by `by` pixels, as far as its content goes.
     fn scroll_node(&mut self, scroller: u32, by: f32) {
         if let Some((_, most)) = self.port(scroller) {
-            self.scroll_to(scroller, self.offset(scroller) + by, most);
+            self.user_scroll(scroller, self.offset(scroller) + by, most);
         }
     }
 
@@ -1399,7 +1438,7 @@ where
                 continue;
             }
             if let Some((next, most)) = self.scroll_step(id, &by) {
-                return self.scroll_to(id, next, most);
+                return self.user_scroll(id, next, most);
             }
         }
     }

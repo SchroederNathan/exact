@@ -8,6 +8,8 @@ mod document;
 mod edits;
 pub use admit::{AppPlan, FormPlan};
 use display::{Host, Painted, Rect};
+#[cfg(feature = "documents")]
+pub use document::LIMIT as DOCUMENT_BYTES;
 use exact_scene::{flag, Font, Kind, Text, TextColour};
 use exact_windows_editor::{Edit, Field};
 use std::sync::Arc;

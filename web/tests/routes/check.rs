@@ -32,9 +32,9 @@ fn run_bun(program: &str, input: &[u8]) -> Vec<u8> {
     result.stdout
 }
 
-fn check_cost(name: &str, limits: &toml::Value, costs: &Value) {
-    for (metric, size) in costs.as_object().unwrap() {
-        let size = size.as_u64().unwrap();
+fn check_cost(name: &str, limits: &toml::Value, file: &Value) {
+    for metric in ["raw", "brotli"] {
+        let size = file[metric].as_u64().unwrap();
         let limit = limits[metric].as_integer().unwrap() as u64;
         let fits = |n| n <= limit;
         assert!(fits(size), "{name} {metric}: {size}/{limit}");
@@ -42,6 +42,38 @@ fn check_cost(name: &str, limits: &toml::Value, costs: &Value) {
             fits(0) && fits(limit) && !fits(limit + 1),
             "{name} {metric} bound"
         );
+    }
+}
+
+fn check_split_cost(app: &str, limits: &toml::Value) {
+    let dir = tempfile::tempdir().unwrap();
+    let site = dir.path().join("site");
+    let built = publish(app, &site, false);
+    let html = std::fs::read_to_string(site.join("index.html")).unwrap();
+    let script = recorded::inline_scripts(&html);
+    let mut imports = script
+        .split("import(\"")
+        .skip(1)
+        .map(|s| s.split_once("\")").unwrap().0);
+    let runtime = imports.next().expect("missing runtime import");
+    let home = imports.next().expect("missing home view import");
+    assert!(imports.next().is_none(), "{app} has an extra entry import");
+    let loader = json!({"raw": script.len(), "brotli": script_brotli(&script)});
+    let mut costs = std::collections::BTreeMap::from([("loader", &loader)]);
+    for file in built.result["files"].as_array().unwrap() {
+        let role = match file["file"].as_str().unwrap() {
+            "index.html" => "document",
+            path if path == runtime => "runtime",
+            path if path == home => "home",
+            path if path.ends_with(".js") => "deferred",
+            _ => continue,
+        };
+        assert_eq!(costs.insert(role, file), None, "duplicate {app}/{role}");
+    }
+    println!("{app} release bytes {}", json!(costs));
+    assert_eq!(costs.len(), limits.as_table().unwrap().len());
+    for (role, file) in costs {
+        check_cost(&format!("{app}/{role}"), &limits[role], file);
     }
 }
 

@@ -1,5 +1,5 @@
 //! Every generated event has a web disposition. Only reached attachment mechanisms ship.
-use crate::control_emission::{pick, RowHooks};
+use crate::control_emission::{choose, optional, pick, RowHooks};
 use exact_plan::{BindingsRow, EventKind, HandlersRow, NodesRow, Plan};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Carried {
@@ -222,12 +222,29 @@ fn unique_hook(source: &str, anchor: &str) -> Result<std::ops::Range<usize>, Str
 
 pub(crate) trait Template {
     fn push_if(&mut self, enabled: bool, fragment: &str);
+    fn push_script(&mut self, script: &str);
     fn patch(&mut self, anchor: &str, replacement: &str) -> Result<(), String>;
+    fn before(&mut self, anchor: &str, code: &str) -> Result<(), String>;
+    fn after(&mut self, anchor: &str, code: &str) -> Result<(), String>;
 }
 
 impl Template for String {
+    fn push_script(&mut self, script: &str) {
+        self.extend(script.lines().map(str::trim));
+    }
+
     fn push_if(&mut self, enabled: bool, fragment: &str) {
         self.push_str(pick(enabled, fragment));
+    }
+
+    fn before(&mut self, anchor: &str, code: &str) -> Result<(), String> {
+        self.insert_str(unique_hook(self, anchor)?.start, code);
+        Ok(())
+    }
+
+    fn after(&mut self, anchor: &str, code: &str) -> Result<(), String> {
+        self.insert_str(unique_hook(self, anchor)?.end, code);
+        Ok(())
     }
 
     fn patch(&mut self, anchor: &str, replacement: &str) -> Result<(), String> {
@@ -244,11 +261,8 @@ pub(crate) fn arguments(
     window: bool,
 ) -> Result<Vec<&'static str>, String> {
     const INPUT_DETAIL: &str = "e.selection??((v,t)=>[e.target.value??t.value,!!(e.target.checked??t.checked),t.selectionStart??0,t.selectionEnd??0,t.selectionDirection??'none',v.inputType??'',v.data??null,!!v.cancelable,!!(v.isComposing||t.composing||t._eventComposing)])(e.raw??e,e.field??e.target)";
-    if count == 1 && matches!(row.carried, Carried::Select | Carried::Selection) {
-        return Ok(vec![INPUT_DETAIL]);
-    }
     let values: &[&str] = match row.carried {
-        Carried::Selection | Carried::Select => &[],
+        Carried::Selection | Carried::Select => &[INPUT_DETAIL],
         Carried::None => &[],
         Carried::Location => &["e.location"],
         Carried::Text => &[crate::control_emission::PAYLOAD, INPUT_DETAIL],
@@ -385,11 +399,7 @@ pub(crate) fn keyboard(kind: EventKind) -> bool {
 /// A held press needs the original click's count, point and modifiers.
 /// Keep the native click shortcut for plans without a press record.
 pub(crate) fn replay_click(mouse: bool) -> &'static str {
-    if mouse {
-        "dispatchEvent(new MouseEvent('click',e))"
-    } else {
-        "click()"
-    }
+    choose(mouse, "dispatchEvent(new MouseEvent('click',e))", "click()")
 }
 
 pub(crate) fn menu_record(plan: &Plan, handler: &HandlersRow) -> bool {
@@ -494,7 +504,7 @@ fn runtime_for(
     }
     removal.push_if(blur, "let retiredBlur;function releaseBlur(){const blur=retiredBlur;retiredBlur=undefined;if(blur)queueMicrotask(blur);}");
     if retire {
-        let focus = if blur {
+        let focus = optional(blur, || {
             let (owner, guard) = if ownership {
                 (",owns=retireOwner()", "owns()&&")
             } else {
@@ -519,9 +529,7 @@ fn runtime_for(
             } else {
                 format!("if(node._retireBlur&&document.activeElement===node){{const blur=node._retireBlur{owner};retiredBlur=()=>{guard}blur.call(node,{{target:node,stopPropagation(){{}}}});}}")
             }
-        } else {
-            String::new()
-        };
+        });
         let release = if pointers { "retirePointer(node);" } else { "" };
         let pointer = match (hover, ownership) {
             (true, true) => "retireHover(node,retireOwner);",

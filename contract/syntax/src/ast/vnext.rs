@@ -166,8 +166,24 @@ pub struct VNextSyntax {
     pub data_decls: Vec<DataDecl>,
     /// Evaluated static route page slugs keyed by route name (`pages=<pure-expr>`, `LLP 1235`).
     pub route_static_pages: BTreeMap<String, Vec<String>>,
-    /// Same-origin prefixes admitted after merging a web entry's source files.
-    pub external_paths: Vec<String>,
+    /// Same-origin links admitted after merging a web entry's source files.
+    pub external_paths: ExternalPaths,
+}
+
+/// Parts of this origin served by other sites.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExternalPaths {
+    /// Whole path prefixes, including their descendants.
+    pub prefixes: Vec<String>,
+    /// Individual paths, including the root when another site serves it.
+    pub exact: Vec<String>,
+}
+
+impl ExternalPaths {
+    /// Whether all root-relative links follow local routing rules.
+    pub fn is_empty(&self) -> bool {
+        self.prefixes.is_empty() && self.exact.is_empty()
+    }
 }
 
 impl VNextSyntax {

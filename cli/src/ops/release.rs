@@ -2,7 +2,8 @@
 //! (`LLP 1209.002` D1–D3, `LLP 1209.004` D1–D2, `LLP 1209.008` D1/D4).
 
 #[cfg(windows)]
-mod android;
+use exact_android_tool::windows_host as android;
+mod expressions;
 #[path = "sets.rs"]
 mod sets;
 #[path = "store.rs"]
@@ -148,8 +149,8 @@ fn plan_host(
         exact_android_tool::hybrid_preflight(from_source).map_err(unavailable)?;
         if let Some(dir) = stage {
             exact_android_tool::check_stage(dir).map_err(unavailable)?;
-        } else if cfg!(windows) {
-            return Err(unavailable("Prepare Android inputs on macOS or Linux. On Windows use exact build android --host-pack STAGE with trusted staged inputs.".into()));
+        } else if cfg!(windows) && !from_source {
+            return Err(unavailable("Use exact build android --host-pack STAGE with trusted staged inputs or build a static app from a Windows source checkout.".into()));
         }
     }
     Ok(mode)
@@ -716,14 +717,10 @@ fn build_mobile(
         if !cfg!(windows) || release || profile != DistributionProfile::Direct {
             return usage("Use an Android host pack only for a Windows development build with the direct profile.");
         }
-        if request.cwd.join("app.ts").exists() {
-            return usage("Android host packs do not support TypeScript builds.");
+        if let Err(reason) = exact_android_tool::check_plain_app(&request.cwd) {
+            return usage(reason);
         }
-        match exact_android_tool::parse_app_worlds(&request.cwd) {
-            Ok(None) => Some(request.cwd.join(dir)),
-            Ok(Some(_)) => return usage("Android host packs do not support embedded worlds."),
-            Err(error) => return usage(error),
-        }
+        Some(request.cwd.join(dir))
     } else {
         None
     };
@@ -787,17 +784,17 @@ fn build_mobile(
     let plan = request.flag("plan");
     let mut blockers = Vec::new();
     let mode = plan_host(platform, stage.as_deref());
+    let mut root = stage;
     #[cfg(windows)]
-    if plan && mode.is_ok() && request.flag("link-resources") {
-        if let Some(dir) = &stage {
-            if let Err(reason) = android::compile(&request.cwd, true)
-                .and_then(|p| exact_android_tool::check_resource_plan(dir, &p))
-            {
+    if local_apk && mode.is_ok() {
+        if release || profile != DistributionProfile::Direct {
+            blockers.push("Windows source builds require the direct development profile.".into());
+        } else if plan && (root.is_none() || request.flag("link-resources")) {
+            if let Err(reason) = android::compile(&request.cwd, root.as_deref(), true) {
                 blockers.push(reason);
             }
         }
     }
-    let mut root = stage;
     if !local_apk {
         let missing = match (platform, profile) {
             (ReleasePlatform::Ios, DistributionProfile::AppStore) => "Supply a prepared device archive with --store-input and its approved digest with --expect.",
@@ -824,7 +821,7 @@ fn build_mobile(
             None
         }
     };
-    if let Some(root) = root.filter(|_| blockers.is_empty() && !plan) {
+    if !plan && blockers.is_empty() {
         return build_android(request, root, release, profile, json!(mode), check.findings)
             .unwrap_or_else(|message| {
                 Outcome::refused(vec![Diagnostic::new(ids::BUILD_ANDROID_REFUSED, message)
@@ -910,7 +907,7 @@ fn installed_builder(
 
 fn build_android(
     request: &Request,
-    root: PathBuf,
+    root: Option<PathBuf>,
     release: bool,
     profile: DistributionProfile,
     mode: serde_json::Value,
@@ -920,24 +917,27 @@ fn build_android(
     if !app.join("app.contract").is_file() {
         return Err("Run exact build android in an app directory with app.contract.".into());
     }
+    let root = root.as_deref();
+    #[cfg(windows)]
+    let relink = root.is_none() || request.flag("link-resources");
+    #[cfg(windows)]
+    let plan = android::compile(app, root, relink)?;
     let out = app.join(request.string("out").unwrap_or(".exact/build/android"));
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let staged = tempfile::tempdir_in(&out).map_err(|e| e.to_string())?;
     let apk = staged.path().join("app.apk");
     #[cfg(windows)]
     {
-        let relink = request.flag("link-resources");
-        let plan = android::compile(app, relink)?;
         let assets = relink
             .then(|| android::stage(app, staged.path(), &plan))
             .transpose()?;
-        exact_android_tool::package_hybrid_to(&root, app, &apk, Some(&plan), assets.as_deref())?;
+        exact_android_tool::package_hybrid_to(root, app, &apk, Some(&plan), assets.as_deref())?;
     }
     #[cfg(unix)]
     {
         let flavor = if release { "release" } else { "host-dev" };
         let built = std::process::Command::new("sh")
-            .current_dir(&root)
+            .current_dir(root.ok_or("Missing Android builder directory")?)
             .arg("android/hybrid/build.sh")
             .arg(app)
             .arg("--out")
@@ -1306,21 +1306,35 @@ fn policy(request: &Request) -> Outcome {
 
 /// Compare before signing or stage the signed pair locally (LLP 1209.002.000 D3).
 pub fn push(request: &Request) -> Outcome {
-    let refuse = |message: String| {
-        Outcome::refused(vec![Diagnostic::new(ids::PUSH_UPDATE_REFUSED, message)
-            .lost("No update was staged or published.")
-            .fix(super::help::step(
-                "push",
-                "Inspect the check and stage inputs",
-            ))])
+    let Some(selected) = request.string("ios-build") else {
+        return compare(request, None);
     };
+    match expressions::Build::load(&request.cwd, selected) {
+        Ok(build) => build.receipt(compare(request, Some(&build))),
+        Err(error) => {
+            expressions::unchecked(refuse(format!("iOS expressions not checked. {error}")))
+        }
+    }
+}
+
+fn refuse(message: String) -> Outcome {
+    Outcome::refused(vec![Diagnostic::new(ids::PUSH_UPDATE_REFUSED, message)
+        .lost("No update was staged or published.")
+        .fix(super::help::step(
+            "push",
+            "Inspect the check and stage inputs",
+        ))])
+}
+
+fn compare(request: &Request, ios: Option<&dyn exact_delivery::prepare::PlanCheck>) -> Outcome {
     if request.path("set").is_some()
         || request.flag("publish")
         || request.string("fleet-sha256").is_some()
     {
-        return sets::run(request);
+        return sets::run(request, ios);
     }
     if request.path("bootstrap").is_none()
+        && ios.is_none()
         && !request.flag("stage")
         && request.string("expect").is_none()
         && request.string("out").is_none()
@@ -1352,11 +1366,12 @@ pub fn push(request: &Request) -> Outcome {
         _ => return refuse("Use --check alone, or --stage with --expect and --out.".into()),
     };
     let mut plan_decoding = "pending";
-    match exact_delivery::prepare::compare_with_linux(
+    match exact_delivery::prepare::compare_with(
         &bootstrap,
         &recovery,
         &candidate,
         stage,
+        ios,
         |app, old, new| {
             exact_linux_api::delivery::package::compare(app, old, new)?;
             plan_decoding = "passed";

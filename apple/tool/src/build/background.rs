@@ -48,45 +48,28 @@ pub(in crate::build) fn prepare(
     if tasks.is_empty() {
         return Ok(tasks);
     }
-    if has_delivery {
-        return Err(
-            "background_tasks cannot be combined with over-the-air delivery; background handlers execute bundled bytecode only".into(),
-        );
-    }
-    let Some(bytes) = ibex_bytes else {
-        return Err(
-            "background_tasks require bundled app bytecode (`app.ts` exporting each declared handler as a zero-argument Contract app source)".into(),
-        );
-    };
+    reject_if!(has_delivery =>
+        "background_tasks cannot be combined with over-the-air delivery; background handlers execute bundled bytecode only");
+    let bytes = ibex_bytes.ok_or(
+        "background_tasks require bundled app bytecode (`app.ts` exporting each declared handler as a zero-argument Contract app source)",
+    )?;
     let app_sources: BTreeSet<&str> = exact_core_plan::app_source_names(plan).collect();
     for task in &tasks {
-        if !app_sources.contains(task.handler.as_str()) {
-            return Err(format!(
-                "background_tasks[{:?}] handler {:?} is not a declared Contract app source; declare a zero-argument app source returning unit, bool, or string",
-                task.id, task.handler
-            )
-            .into());
-        }
+        reject_if!(!app_sources.contains(task.handler.as_str()) =>
+            "background_tasks[{:?}] handler {:?} is not a declared Contract app source; declare a zero-argument app source returning unit, bool, or string",
+            task.id, task.handler);
         let source = plan
             .sources
             .iter()
             .find(|s| plan.str(s.name) == task.handler)
             .expect("app_source_names yields only plan.sources entries");
-        if source.params.len != 0 {
-            return Err(format!(
-                "background_tasks[{:?}] handler {:?} takes {} parameter(s); background handlers must take 0 parameters",
-                task.id, task.handler, source.params.len
-            )
-            .into());
-        }
+        reject_if!(source.params.len != 0 =>
+            "background_tasks[{:?}] handler {:?} takes {} parameter(s); background handlers must take 0 parameters",
+            task.id, task.handler, source.params.len);
         let kind = plan.type_(source.ty).kind;
-        if !matches!(kind, TypeKind::Unit | TypeKind::Bool | TypeKind::String) {
-            return Err(format!(
-                "background_tasks[{:?}] handler {:?} returns {kind:?}; background handlers must return unit, bool, or string",
-                task.id, task.handler
-            )
-            .into());
-        }
+        reject_if!(!matches!(kind, TypeKind::Unit | TypeKind::Bool | TypeKind::String) =>
+            "background_tasks[{:?}] handler {:?} returns {kind:?}; background handlers must return unit, bool, or string",
+            task.id, task.handler);
     }
     let handler_names: BTreeSet<&str> = tasks.iter().map(|t| t.handler.as_str()).collect();
     let other_sources: Vec<String> = app_sources

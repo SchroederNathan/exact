@@ -819,12 +819,18 @@ test('search groups hits by section, each page with its description or matching 
   expect(await page.getByTestId('search-hit-3-page').innerText()).toContain('run exact <verb> --game');
 }));
 
-test('one letter clears suggested pages before Enter can open one', () => withPage({}, async page => {
+test('search suggests guides and agent resources until the first letter', () => withPage({}, async page => {
   await page.clock.install({ time: 0 });
   await visit(page, '/docs');
   await page.getByTestId('search-open').click();
   await page.getByTestId('search-hit-suggested-startHere').waitFor();
-  expect(await page.getByTestId('search-hits').textContent()).toContain('Get started');
+  const hits = page.getByTestId('search-hits');
+  expect(await hits.textContent()).toContain('Get started');
+  const paths = await hits.getByRole('option').evaluateAll(links => links.map(a => a.pathname));
+  const guide = paths.indexOf('/docs/learn/contract-for-humans');
+  expect(paths.slice(guide, guide + 3)).toEqual(['/docs/learn/contract-for-humans', '/docs/packages', '/docs/learn/testing']);
+  expect(await hits.getByText('For AI agents', { exact: true }).isVisible()).toBe(true);
+  expect(paths.at(-1)).toBe('/docs/agents');
   expect(await page.getByTestId('search-dialog').innerText()).toContain('Search by');
   await page.clock.pauseAt(60000);
   const input = page.getByTestId('search-input');
@@ -872,7 +878,11 @@ test("a page offers its tools to a browser's agent, and each tool answers a call
     path: '/docs/start-site', title: 'Build a website', modificationDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
     headings: expect.arrayContaining([{ level: 2, text: 'Routes with parameters' }]) });
   expect((await call('get_site_overview', {})).value).toBe(readFileSync(resolve(dist, 'llms.txt'), 'utf8'));
-  expect(JSON.parse((await call('list_sections', { area: '', section: '' })).value).map(area => area.area)).toEqual(['home', 'learn', 'reference']);
+  expect(JSON.parse((await call('list_sections', { area: '', section: '' })).value)).toEqual([
+    { area: 'home', sections: ['Get started', 'For AI agents'] },
+    { area: 'learn', sections: ['Core', 'Platforms', 'Modules', 'Games', 'Examples', 'Delivery'] },
+    { area: 'reference', sections: ['CLI & config', 'Language & UI', 'Web & games'] },
+  ]);
   expect(JSON.parse((await call('list_sections', { area: 'home', section: 'Get started' })).value)[0]).toEqual({
     section: 'Get started', title: 'Run your first Exact app', path: '/docs/start' });
   expect(await call('get_page_markdown', { path: '/no-such-page', section: '' })).toMatchObject({ outcome: 'failed', message: expect.stringContaining('No page is at /no-such-page') });

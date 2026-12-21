@@ -1,6 +1,114 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
+pub const EXPRESSION_RECORD: &str = "linked-expressions.json";
+
+/// The exact wire keys selected for this executable. Only builds with a
+/// bootstrap can serve as delivery evidence.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkedExpressions<B = Vec<Vec<u8>>> {
+    pub version: u32,
+    pub target: String,
+    pub executable_sha256: String,
+    pub bootstrap_sha256: Option<String>,
+    pub bodies: B,
+}
+
+impl<B> LinkedExpressions<B> {
+    pub fn new(executable: &[u8], bootstrap: Option<&[u8]>, bodies: B) -> Self {
+        let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        Self {
+            version: 1,
+            target: "ios-arm64".into(),
+            executable_sha256: digest(executable),
+            bootstrap_sha256: bootstrap.map(digest),
+            bodies,
+        }
+    }
+}
+
+/// Collect the wire keys for a release after UIKit link generation has succeeded.
+pub fn linked_bodies(
+    plan: &exact_plan::Plan,
+    images: bool,
+) -> std::result::Result<Vec<Vec<u8>>, String> {
+    let usage = exact_core_link::admit_ios(plan, images)?.used;
+    let mut bodies = std::collections::BTreeSet::new();
+    each_expression(plan, &usage, exact_core_link::DYNAMIC.opcodes, |_, key| {
+        bodies.insert(key);
+    });
+    Ok(bodies.into_iter().map(|key| key.to_vec()).collect())
+}
+
+impl LinkedExpressions {
+    /// Count repeated references separately and retain their offsets for diagnostics.
+    pub fn each_missing(
+        &self,
+        plan: &exact_plan::Plan,
+        mut missing: impl FnMut(u32),
+    ) -> std::result::Result<(), String> {
+        use exact_core_plan::AdmissionHost::UIKit;
+        let usage = exact_core_link::DYNAMIC
+            .admit_on(UIKit, plan, |_, _| {})?
+            .used;
+        // A candidate must account for every opcode, including ones the build lacks.
+        each_expression(
+            plan,
+            &usage,
+            |_| true,
+            |offset, key| {
+                if self
+                    .bodies
+                    .binary_search_by(|b| b.as_slice().cmp(&key))
+                    .is_err()
+                {
+                    missing(offset);
+                }
+            },
+        );
+        Ok(())
+    }
+}
+
+fn each_expression<'a>(
+    plan: &'a exact_plan::Plan,
+    usage: &exact_core_plan::Counts,
+    opcodes: fn(&str) -> bool,
+    mut visit: impl FnMut(u32, exact_plan::CodeSlice<'a>),
+) {
+    if exact_core_plan::needs_session(plan, usage, opcodes) {
+        plan.each_code(&mut |row| {
+            if row.len > 0 {
+                visit(row.offset, plan.code_at(row));
+            }
+        });
+    }
+}
+
+pub(super) fn record_expressions(
+    product: &Product,
+    bootstrap: Option<&[u8]>,
+    bodies: Option<&[Vec<u8>]>,
+) -> Result<()> {
+    let path = product.bundle.with_file_name(EXPRESSION_RECORD);
+    let Some(bodies) = bodies else {
+        if path.try_exists().map_err(|e| e.to_string())? {
+            fs::remove_file(path).map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    };
+    let executable = fs::read(&product.executable).map_err(|e| e.to_string())?;
+    let record = LinkedExpressions::new(&executable, bootstrap, bodies);
+    let dir = path.parent().unwrap();
+    let temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    let mut writer = std::io::BufWriter::new(temp);
+    serde_json::to_writer(&mut writer, &record).map_err(|e| e.to_string())?;
+    let temp = writer.into_inner().map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// The C declarations of the delivery link unit, kept beside its source.
 pub(super) const C_HEADER: &str = include_str!("../../../delivery/include/exact_delivery.h");
 
@@ -35,18 +143,11 @@ fn read(app_dir: &Path) -> Result<Option<exact_delivery::DeliveryBootstrap>> {
     if !path.is_file() {
         return Ok(None);
     }
-    let raw = fs::read(&path).map_err(|e| {
-        format!(
-            "read {}: {e}; supply a readable delivery.json",
-            path.display()
-        )
-    })?;
-    let (cfg, _) = exact_delivery::DeliveryBootstrap::parse_and_validate(&raw).map_err(|e| {
-        format!(
-            "invalid {}: {e}; fix the signed root or delivery.json fields",
-            path.display()
-        )
-    })?;
+    let file = path.display();
+    let raw = fs::read(&path)
+        .map_err(|e| format!("read {file}: {e}; supply a readable delivery.json"))?;
+    let (cfg, _) = exact_delivery::DeliveryBootstrap::parse_and_validate(&raw)
+        .map_err(|e| format!("invalid {file}: {e}; fix the signed root or delivery.json fields"))?;
     use exact_module_schema::local::Release;
     if cfg
         .linked_capabilities
@@ -134,9 +235,8 @@ pub(super) fn stage_bundle_assets(
         if let Some(bytes) = bytes {
             fs::write(&path, bytes).map_err(|e| e.to_string())?;
         } else if let Err(error) = fs::remove_file(&path) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!("could not remove stale {name} ({error})").into());
-            }
+            reject_if!(error.kind() != std::io::ErrorKind::NotFound =>
+                "could not remove stale {name} ({error})");
         }
     }
     Ok(())

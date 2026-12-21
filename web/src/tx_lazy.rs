@@ -66,14 +66,18 @@ impl Boot {
         }
     }
 
-    fn nav_span(self) -> Option<NavSpan> {
-        let expr_start = self.root + self.session + self.nav?;
-        Some(NavSpan {
-            expr_start,
-            expr_end: expr_start + self.nav_len,
-            wrapped_shape: self.wrapped_shape,
-            address: self.address,
-        })
+    fn nav_span(self) -> Option<std::ops::Range<usize>> {
+        let start = self.root + self.session + self.nav?;
+        Some(start..start + self.nav_len)
+    }
+
+    fn initializer(self, expr: &str) -> String {
+        let mut init = expr.to_owned();
+        init.replace_range(
+            self.address..self.address + "routeAddress()".len(),
+            "initUrl",
+        );
+        init
     }
 
     pub fn body(self, raw: &str, external: bool) -> Option<String> {
@@ -96,22 +100,17 @@ impl Boot {
         let start = self.root + self.session;
         let end = start + self.session_len;
         if let Some(span) = self.nav_span() {
-            let expr = raw.get(span.expr_start..span.expr_end)?;
-            expr.get(span.address..)?.strip_prefix("routeAddress()")?;
-            let replacement = if external {
-                if span.wrapped_shape {
-                    "routeShape(r._ir(initUrl))"
-                } else {
-                    "r._ir(initUrl)"
-                }
-                .into()
-            } else {
-                span.initializer(raw)
+            let expr = raw.get(span.clone())?;
+            expr.get(self.address..)?.strip_prefix("routeAddress()")?;
+            let replacement = match (external, self.wrapped_shape) {
+                (false, _) => self.initializer(expr),
+                (true, true) => "routeShape(r._ir(initUrl))".into(),
+                (true, false) => "r._ir(initUrl)".into(),
             };
-            let restore =
-                raw.get(span.expr_end..end)?
-                    .replacen("===routeAddress()", "===initUrl", 1);
-            body.replace_range(span.expr_start..end, &(replacement + &restore));
+            let restore = raw
+                .get(span.end..end)?
+                .replacen("===routeAddress()", "===initUrl", 1);
+            body.replace_range(span.start..end, &(replacement + &restore));
         } else if self.session_len != 0 {
             let mut session = raw
                 .get(start..end)?
@@ -151,33 +150,12 @@ fn capture(template: &mut String, event: &str, handler: &str, signature: &str) -
     Some(())
 }
 
-struct NavSpan {
-    expr_start: usize,
-    expr_end: usize,
-    wrapped_shape: bool,
-    address: usize,
-}
-
-impl NavSpan {
-    fn initializer(&self, raw: &str) -> String {
-        let mut expr = raw[self.expr_start..self.expr_end].to_owned();
-        expr.replace_range(
-            self.address..self.address + "routeAddress()".len(),
-            "initUrl",
-        );
-        expr
-    }
-}
-
 struct Candidate {
     file: String,
     script_start: usize,
-    body_start: usize,
-    body_end: usize,
+    body: std::ops::Range<usize>,
     script_end: usize,
-    raw_len: usize,
     raw_hash: [u8; 32],
-    nav_span: Option<NavSpan>,
     is_startup: bool,
     boot: Boot,
 }
@@ -188,9 +166,7 @@ enum BuiltWrap {
         sri: String,
         js_bytes: Vec<u8>,
     },
-    Inline {
-        door_body: String,
-    },
+    Inline(String),
 }
 
 /// Wrap eligible large interactive release documents in an in-memory synchronous Wake-Up Door,
@@ -238,15 +214,14 @@ pub(crate) fn maybe_wrap_documents(
     let kept_prefix = (!crate::web_keep::eligible_indices(plan, census).is_empty())
         .then(|| format!("exact:kept:v1:{}:", crate::web_keep::plan_digest12(plan)));
     let mut built: HashMap<([u8; 32], bool, bool), Option<BuiltWrap>> = HashMap::new();
-    let mut pending: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut emitted_external: BTreeSet<String> = BTreeSet::new();
+    let mut pending = BTreeMap::new();
     for cand in candidates {
         let shared = !cand.is_startup
-            && cand.raw_len >= SHARED_EXTERNAL_MIN_BYTES
+            && cand.body.len() >= SHARED_EXTERNAL_MIN_BYTES
             && shared_counts.get(&cand.raw_hash).copied().unwrap_or(0) >= SHARED_EXTERNAL_MIN_DOCS;
         let external = cand.is_startup || shared;
         let html = std::str::from_utf8(files.get(&cand.file).unwrap()).unwrap();
-        let raw_body = &html[cand.body_start..cand.body_end];
+        let raw_body = &html[cand.body.clone()];
         let key = (cand.raw_hash, cand.is_startup, external);
         let entry = built.entry(key).or_insert_with(|| {
             build_wrap_payload(raw_body, cand.boot, external, kept_prefix.as_deref(), plan)
@@ -260,24 +235,19 @@ pub(crate) fn maybe_wrap_documents(
                 sri,
                 js_bytes,
             } => {
-                let nav_init = cand.nav_span.as_ref().map(|span| {
-                    let expr = span.initializer(raw_body);
-                    let inner = if span.wrapped_shape {
-                        &expr["routeShape(".len()..expr.len() - 1]
-                    } else {
-                        &expr
-                    };
-                    inner.to_owned()
-                });
-                let wrapped = apply_external_wrap(html, &cand, boot_path, sri, nav_init.as_deref());
-                pending.push((cand.file, wrapped.into_bytes()));
-                if emitted_external.insert(boot_path.clone()) {
-                    pending.push((boot_path.clone(), js_bytes.clone()));
-                }
+                let init = cand
+                    .boot
+                    .nav_span()
+                    .map(|span| cand.boot.initializer(&raw_body[span]));
+                let wrapped = apply_external_wrap(html, &cand, boot_path, sri, init.as_deref());
+                pending.insert(cand.file, wrapped.into_bytes());
+                pending
+                    .entry(boot_path.clone())
+                    .or_insert_with(|| js_bytes.clone());
             }
-            BuiltWrap::Inline { door_body } => {
+            BuiltWrap::Inline(door_body) => {
                 let mut out = String::with_capacity(html.len() + 1024);
-                out.push_str(&html[..cand.body_start]);
+                out.push_str(&html[..cand.body.start]);
                 // The cold patch adopts these buttons by position and assigns
                 // their full keys before the first input reaches the app.
                 for &id in &census.shared_buttons {
@@ -287,8 +257,8 @@ pub(crate) fn maybe_wrap_documents(
                     }
                 }
                 out.push_str(door_body);
-                out.push_str(&html[cand.body_end..]);
-                pending.push((cand.file, out.into_bytes()));
+                out.push_str(&html[cand.body.end..]);
+                pending.insert(cand.file, out.into_bytes());
             }
         }
     }
@@ -349,25 +319,21 @@ fn analyze_document(
     {
         return None;
     }
-    let nav_span = boot.nav_span();
     let mut hasher = Sha256::new();
-    if let Some(span) = &nav_span {
-        hasher.update(raw_body.as_bytes().get(..span.expr_start)?);
+    if let Some(span) = boot.nav_span() {
+        hasher.update(raw_body.as_bytes().get(..span.start)?);
         hasher.update(b"\0EXACT_NAV_INIT\0");
-        hasher.update([u8::from(span.wrapped_shape)]);
-        hasher.update(raw_body.as_bytes().get(span.expr_end..)?);
+        hasher.update([u8::from(boot.wrapped_shape)]);
+        hasher.update(raw_body.as_bytes().get(span.end..)?);
     } else {
         hasher.update(raw_body.as_bytes());
     }
     Some(Candidate {
         file: file.to_owned(),
         script_start,
-        body_start,
-        body_end,
+        body: body_start..body_end,
         script_end,
-        raw_len: raw_body.len(),
         raw_hash: hasher.finalize().into(),
-        nav_span,
         boot,
         is_startup,
     })
@@ -442,7 +408,7 @@ for(const it of eq)q.push(it);{kept_wake}if({kept_check}eq.length||dirty.size)wa
         resume,
         plan,
     );
-    Some(BuiltWrap::Inline { door_body })
+    Some(BuiltWrap::Inline(door_body))
 }
 
 fn apply_external_wrap(
@@ -462,7 +428,7 @@ r.addEventListener('input',mk,sig);r.addEventListener('change',mk,sig);";
     use std::fmt::Write;
     let removed = cand.script_end - cand.script_start;
     let mut out = String::with_capacity(html.len() - removed + 920 + nav_init.map_or(0, str::len));
-    let head = &html[..cand.body_start];
+    let head = &html[..cand.body.start];
     if let Some(close) = head.rfind("</head>") {
         out.push_str(&head[..close]);
         write!(out, r#"<link rel="preload" as="script" fetchpriority="high" href="/{boot_path}" integrity="{sri}">"#).unwrap();
@@ -472,9 +438,14 @@ r.addEventListener('input',mk,sig);r.addEventListener('change',mk,sig);";
     }
     out.push_str(capture_door);
     if let Some(init) = nav_init {
+        let init = if cand.boot.wrapped_shape {
+            &init["routeShape(".len()..init.len() - 1]
+        } else {
+            init
+        };
         write!(out, "r._ir=initUrl=>({init});").unwrap();
     }
-    out.push_str(&html[cand.body_end..cand.script_end]);
+    out.push_str(&html[cand.body.end..cand.script_end]);
     write!(
         out,
         r#"<script defer src="/{boot_path}" integrity="{sri}"></script>"#
@@ -491,7 +462,7 @@ pub(crate) fn wrap_document(
 ) -> Option<(String, Option<(String, Vec<u8>)>)> {
     let cand = analyze_document(plan, "", html, false, fixture_boot(html))?;
     let payload = build_wrap_payload(
-        &html[cand.body_start..cand.body_end],
+        &html[cand.body.clone()],
         cand.boot,
         cand.is_startup,
         None,
@@ -506,11 +477,9 @@ pub(crate) fn wrap_document(
             let out = apply_external_wrap(html, &cand, &boot_path, &sri, None);
             Some((out, Some((boot_path, js_bytes))))
         }
-        BuiltWrap::Inline { door_body } => {
-            let mut out = String::with_capacity(html.len() + 1024);
-            out.push_str(&html[..cand.body_start]);
-            out.push_str(&door_body);
-            out.push_str(&html[cand.body_end..]);
+        BuiltWrap::Inline(door_body) => {
+            let mut out = html.to_owned();
+            out.replace_range(cand.body, &door_body);
             Some((out, None))
         }
     }
@@ -607,7 +576,7 @@ on(nv,'currententrychange',e=>{{if(!aw&&e.navigationType==='traverse')wake().ec?
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{build, tests::options};
+    use crate::tests::{options, publish};
 
     #[test]
     fn seeded_tx_lazy_door_wraps_large_cold_patch_and_skips_small_apps() {
@@ -668,20 +637,15 @@ component App
       button testId="btn" press=toggle padding=8 color=(active ? "#ffffff" : "#111111") border-color=(active ? "#b45309" : "#e5ddd0") background-color=(active ? "#b45309" : "#ffffff")
         text "Toggle"
 "##;
-        let dir = std::env::temp_dir().join(format!("exact-tx-style-order-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let out_dir = dir.join("out");
-        std::fs::create_dir_all(&dir).unwrap();
+        let app = tempfile::tempdir().unwrap();
+        let dir = app.path();
         std::fs::write(
             dir.join("app.json"),
             r#"{"app":{"name":"StyleOrder","id":"style.order"}}"#,
         )
         .unwrap();
         std::fs::write(dir.join("app.contract"), src).unwrap();
-        let built = build(&options(&dir, &out_dir));
-        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
-        let html = std::fs::read_to_string(out_dir.join("index.html")).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let html = publish(dir, &dir.join("out"));
         let ssr_pos_bg = html.find("background-color:#ffffffff;").expect("SSR bg");
         let ssr_pos_border = html
             .find("border-top-color:#e5ddd0ff;")
@@ -799,22 +763,22 @@ if(start.router?.stack?.at(-1)?.[2]===routeAddress())nav=routeShape(start.router
             html
         };
 
+        let mut publish = |slugs: &[&str], custom: Option<(&str, &str)>| {
+            let mut files = BTreeMap::new();
+            for (slug, extra) in slugs.iter().map(|&slug| (slug, "")).chain(custom) {
+                let file = format!("docs/{slug}/index.html");
+                let html = make_doc(slug, extra);
+                census.boots.insert(file.clone(), fixture_boot(&html));
+                files.insert(file, html.into_bytes());
+            }
+            let docs = files.keys().cloned().collect();
+            maybe_wrap_documents(&plan, &opts, &census, &docs, &mut files);
+            files
+        };
+
         // 5 sibling pages (>= SHARED_EXTERNAL_MIN_DOCS) sharing >= 48 KB script except nav slug:
         let slugs = ["alpha", "beta", "gamma", "delta", "epsilon"];
-        let mut docs = BTreeSet::new();
-        let mut files = BTreeMap::new();
-        for slug in slugs {
-            let file = format!("docs/{slug}/index.html");
-            docs.insert(file.clone());
-            files.insert(file, make_doc(slug, "").into_bytes());
-        }
-        for (name, bytes) in &files {
-            census.boots.insert(
-                name.clone(),
-                fixture_boot(std::str::from_utf8(bytes).unwrap()),
-            );
-        }
-        maybe_wrap_documents(&plan, &opts, &census, &docs, &mut files);
+        let files = publish(&slugs, None);
         let ext_files: Vec<_> = files
             .keys()
             .filter(|k| k.starts_with("regions/") && k.ends_with(".js"))
@@ -852,45 +816,17 @@ if(start.router?.stack?.at(-1)?.[2]===routeAddress())nav=routeShape(start.router
         }
 
         // Seeded refusal 1 (P9): fewer than 4 documents stay 0-RTT inline (0 external files).
-        let mut small_docs = BTreeSet::new();
-        let mut small_files = BTreeMap::new();
-        for slug in ["one", "two", "three"] {
-            let file = format!("docs/{slug}/index.html");
-            small_docs.insert(file.clone());
-            small_files.insert(file, make_doc(slug, "").into_bytes());
-        }
-        for (name, bytes) in &small_files {
-            census.boots.insert(
-                name.clone(),
-                fixture_boot(std::str::from_utf8(bytes).unwrap()),
-            );
-        }
-        maybe_wrap_documents(&plan, &opts, &census, &small_docs, &mut small_files);
+        let small_files = publish(&["one", "two", "three"], None);
         assert!(
             !small_files.keys().any(|k| k.starts_with("regions/")),
             "sites below SHARED_EXTERNAL_MIN_DOCS must remain 0-RTT inline"
         );
 
         // Seeded refusal 2: a non-nav script difference must never collide with the shared module.
-        let mut mixed_docs = BTreeSet::new();
-        let mut mixed_files = BTreeMap::new();
-        for slug in ["a", "b", "c", "d"] {
-            let file = format!("docs/{slug}/index.html");
-            mixed_docs.insert(file.clone());
-            mixed_files.insert(file, make_doc(slug, "").into_bytes());
-        }
-        mixed_docs.insert("docs/custom/index.html".into());
-        mixed_files.insert(
-            "docs/custom/index.html".into(),
-            make_doc("custom", "const uniqueMarker=1;").into_bytes(),
+        let mixed_files = publish(
+            &["a", "b", "c", "d"],
+            Some(("custom", "const uniqueMarker=1;")),
         );
-        for (name, bytes) in &mixed_files {
-            census.boots.insert(
-                name.clone(),
-                fixture_boot(std::str::from_utf8(bytes).unwrap()),
-            );
-        }
-        maybe_wrap_documents(&plan, &opts, &census, &mixed_docs, &mut mixed_files);
         let custom_html = std::str::from_utf8(&mixed_files["docs/custom/index.html"]).unwrap();
         assert!(
             custom_html.contains("const uniqueMarker=1;")

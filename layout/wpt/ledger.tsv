@@ -1,10 +1,10 @@
 directory	selected	matched	differs	unsupported	refused	trapped	matched-sha256
 css/CSS2	18	16	0	2	0	0	4da0d3b98306be812abaeeab0896f50168465fd744632ceb35340f582fc960d8
-css/css-align	107	68	0	39	0	0	6cdd202537a6f05c7bab8810f7bedac6e282fc33c5fc0597323470cf5dc7047e
+css/css-align	107	69	0	38	0	0	09aa54e22e84d0f5ac9724536b34c9f210b85d2c546baabde6b9c8464b1739fb
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-flexbox	235	159	0	76	0	0	e43f6df05f52fbb30d2d500c62d5a661e05b41d231688e00d974c83dbd3a1d66
-css/css-grid	574	279	0	295	0	0	c921867c12243e179d1acb20ecb1b7a53d0cce18fb05e5809fa6e1c00fdcb0a6
+css/css-grid	574	283	0	291	0	0	681765c29baa9c77805af79c83b6152a6829ddf71bfbcdc0aeaecd3c49b1c815
 css/css-position	4	1	0	3	0	0	32f03aa1089c341498d8c3c3664d7c2c04216540139f2e035b047630fd4996ff
 css/css-sizing	100	66	0	34	0	0	99b177187f12098b28ce7e56982b8ad49b79fc500b65c113d65a203687cf9c55
 css/css-values	10	10	0	0	0	0	b23db708af6f80c59de0914dd23f4820a591c038caf3e9546cabbf1a2af2d9b8
@@ -70,6 +70,7 @@ css/css-align/abspos/stretch-intrinsic-size-vrl-htb.html
 css/css-align/abspos/stretch-intrinsic-size-vrl-vrl.html
 css/css-align/abspos/table-align-self-stretch.html
 css/css-align/abspos/table-justify-self-stretch.html
+css/css-align/baseline-rules/synthesized-baseline-inline-block-001.html
 css/css-align/blocks/align-content-block-float-001.html
 css/css-align/blocks/justify-self-htb-ltr-htb.html
 css/css-align/blocks/justify-self-htb-ltr-vlr.html
@@ -261,6 +262,8 @@ css/css-flexbox/table-with-percent-intrinsic-width.html
 css/css-flexbox/text-as-flexitem-size-001.html
 css/css-flexbox/total-min-max-violation-zero.html
 css/css-grid/abspos/absolute-positioning-definite-sizes-001.html
+css/css-grid/abspos/empty-grid-001.html
+css/css-grid/abspos/grid-container-min-max-height-abspos-descendant-001.html
 css/css-grid/abspos/grid-positioned-items-and-autofit-tracks-001.html
 css/css-grid/abspos/grid-positioned-items-and-autofit-tracks-002.html
 css/css-grid/abspos/grid-positioned-items-and-autofit-tracks-003.html
@@ -397,6 +400,7 @@ css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-012.html
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-001.html
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-002.html
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-003.html
+css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-004.html
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-005.html
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-006.html
 css/css-grid/alignment/grid-self-alignment-positioned-items-with-margin-border-padding-007.html
@@ -471,6 +475,7 @@ css/css-grid/grid-items/grid-item-fixed-max-width-001.html
 css/css-grid/grid-items/grid-item-min-contribution-behaves-as-auto-001.html
 css/css-grid/grid-items/grid-item-min-max-width-contribution-001.html
 css/css-grid/grid-items/grid-item-minimum-size-single-axis-scroll-container.html
+css/css-grid/grid-items/grid-items-percentage-paddings-015.html
 css/css-grid/grid-items/grid-items-percentage-paddings-margins-track-change-001.html
 css/css-grid/grid-model/compute-intrinsic-widths-scrollbar-001.html
 css/css-grid/grid-model/fixed-width-intrinsic-width-should-exclude-scrollbar-001.html

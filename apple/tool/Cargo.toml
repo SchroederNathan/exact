@@ -10,6 +10,7 @@ name = "exact-apple-tool"
 path = "src/main.rs"
 
 [dependencies]
+exact-native-cache = { path = "../../js/native-cache" }
 exact-static-web = { path = "../../web" }
 exact-js-ts-build = { path = "../../js/ts-build" }
 exact-js-ibex = { path = "../../js/ibex" }
@@ -51,6 +52,7 @@ toml = "1"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+exact-core = { path = "../../engine/core" }
 exact-trust = { path = "../../trust" }
 exact-js-ibex-compile = { path = "../../js/ibex-compile" }
 exact-collection-api = { path = "../../store/collection-api" }

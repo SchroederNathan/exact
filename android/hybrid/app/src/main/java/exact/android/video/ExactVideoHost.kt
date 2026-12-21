@@ -1270,7 +1270,10 @@ internal class ExactVideoHost(
             node: SceneNode,
             hiddenReorderRowId: Int = 0,
             transformFor: (Int) -> GestureController.TransformState? = { null },
-        ): VideoProjection? = projectVideoGeometryImpl(scene, node, hiddenReorderRowId, transformFor)
+        ): VideoProjection? {
+            if (node.kind != KIND_VIDEO) return null
+            return projectMediaGeometry(scene, node, hiddenReorderRowId, transformFor)
+        }
 
         fun planPreparedPlayback(
             paused: Boolean,

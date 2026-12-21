@@ -93,6 +93,7 @@ exact-core-regions = { path = "../core-regions" }
 exact-core-eval = { path = "../core-eval" }
 exact-data-seam = { path = "../../data/seam" }
 exact-kernel-style = { path = "../../kernel/style" }
+exact-layout = { path = "../../layout/api" }
 exact-plan-analysis = { path = "../../plan/analysis" }
 contract = { path = "../../contract/cli" }
 contract-difftest = { path = "../../semantics/difftest" }

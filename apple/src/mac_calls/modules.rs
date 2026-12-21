@@ -86,7 +86,8 @@ impl Jobs {
                 .lines()
                 .any(|n| n == call.source)
             {
-                answers.push((call.capability, runtime.call(&call.source, &call.args)));
+                let reply = runtime.call(None, &call.source, &call.args);
+                answers.push((call.capability, reply));
                 continue;
             }
             let Some(ibex) = runtime.ibex.as_ref().ok().and_then(|vm| vm.carrier()) else {
@@ -101,7 +102,7 @@ impl Jobs {
                 answers.extend(self.actor.start(ibex, call, &lease, &self.dispatch));
                 continue;
             }
-            let job = ibex.start_local_call(&call.source, &call.args);
+            let job = ibex.start_local_answer(&call, call.capability.info().kind());
             self.resume(call.capability, job, &mut answers);
         }
         answers

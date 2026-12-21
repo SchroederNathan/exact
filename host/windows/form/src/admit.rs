@@ -83,6 +83,14 @@ impl FormPlan {
         self.url.is_some()
     }
 
+    #[cfg(feature = "documents")]
+    pub fn uses_markdown(&self) -> bool {
+        self.plan
+            .bindings
+            .iter()
+            .any(|binding| binding.kind == BindingKind::Prop && binding.id == PropId::Markup as u16)
+    }
+
     fn admit(plan: Plan, entry: Entry<'_>) -> Result<Self, String> {
         if !plan.component_uses.is_empty() || !plan.surfaces.is_empty() {
             return Err("use a form without embedded components".into());

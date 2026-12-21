@@ -977,6 +977,20 @@ where
         Ok(())
     }
 
+    /// For displays that admit one permanent root listener.
+    pub fn dispatch_before_unload(&mut self) -> Result<bool, String> {
+        let event = exact_plan::EventKind::Beforeunload;
+        let Some(slot) = self.view.sites.roots.iter().copied().find(|&root| {
+            self.session
+                .as_ref()
+                .is_some_and(|s| s.handler(root, event).is_some())
+        }) else {
+            return Ok(false);
+        };
+        self.companion_dispatch_at(slot, event, None, &[])?;
+        Ok(true)
+    }
+
     pub fn terminal_context_menu(&mut self, node: u32) -> Result<(), String> {
         self.companion_event(node, exact_plan::EventKind::Contextmenu, None)
     }

@@ -73,6 +73,8 @@ pub(crate) struct Census {
     pub(crate) session_selection: bool,
     pub emitted_live: bool,
     pub live_style: bool,
+    pub(crate) image_sites: Vec<usize>,
+    pub(crate) decorative_images: BTreeMap<usize, bool>,
     pub refusals: BTreeMap<(String, String, Option<ActionSite>), exact_diag::Diagnostic>,
     pub native: bool,
     pub fragment_mode: Option<String>,
@@ -149,6 +151,7 @@ pub(crate) struct WorkerCensusDelta {
     editable_button_layout: bool,
     emitted_handlers: usize,
     route_selectors: BTreeMap<(String, String), usize>,
+    decorative_images: BTreeMap<usize, bool>,
     refusals: BTreeMap<(String, String, Option<ActionSite>), exact_diag::Diagnostic>,
     emitted: BTreeMap<String, BTreeSet<&'static str>>,
     row_tables: BTreeSet<u32>,
@@ -171,6 +174,16 @@ pub(crate) struct ShadowEdit {
 }
 
 impl Census {
+    pub(crate) fn region_template(&self) -> Self {
+        Self {
+            length_stops: self.length_stops.clone(),
+            row_markup: self.row_markup.clone(),
+            scheme_cookie: self.scheme_cookie.clone(),
+            region_template: true,
+            mixed: true,
+            ..Self::default()
+        }
+    }
     pub(crate) fn defer_activation(&self) -> bool {
         self.inspector_documents > 1 && self.inspector.is_some()
     }
@@ -266,6 +279,7 @@ impl Census {
             editable_button_layout: self.editable_button_layout,
             emitted_handlers: self.emitted_handlers,
             route_selectors: self.route_selectors,
+            decorative_images: self.decorative_images,
             refusals: self.refusals,
             emitted: self.emitted,
             row_tables: self.row_tables,
@@ -295,6 +309,9 @@ impl Census {
         self.editable_button_layout |= other.editable_button_layout;
         self.emitted_handlers += other.emitted_handlers;
         self.route_selectors.extend(other.route_selectors);
+        for (site, hidden) in other.decorative_images {
+            self.record_image(site, hidden);
+        }
         for (k, d) in other.refusals {
             self.refusals.entry(k).or_insert(d);
         }
@@ -325,6 +342,12 @@ impl Census {
             ..Self::default()
         }
     }
+
+    // Every instance across rows and documents must be a hidden symbol.
+    pub(crate) fn record_image(&mut self, site: usize, decorative: bool) {
+        *self.decorative_images.entry(site).or_insert(true) &= decorative;
+    }
+
     pub fn record_refusal(&mut self, site: impl Into<String>, diagnostic: exact_diag::Diagnostic) {
         self.refusals
             .insert((site.into(), diagnostic.message.clone(), None), diagnostic);
@@ -541,28 +564,7 @@ impl Census {
                 .count(),
             false => recorded,
         };
-        let planned = if plan.facts.route_arms.is_some() || !plan.baked_arms().is_empty() {
-            crate::regions::handler_count(plan)
-        } else {
-            plan.handlers.len()
-        };
-        let dead = if crate::bindings::dead_length_arms(plan).is_empty() {
-            0
-        } else {
-            plan.nodes
-                .iter()
-                .filter(|n| {
-                    crate::bindings::dead_length_site(plan, n)
-                        && crate::regions::included(plan, n.parent, n.arm)
-                })
-                .flat_map(|n| n.handlers.iter())
-                .filter(|id| {
-                    plan.facts.cold_region.is_none()
-                        || plan.handler(*id).event != exact_plan::EventKind::Navigate
-                })
-                .count()
-        };
-        let planned = planned - dead;
+        let planned = crate::regions::handler_count(plan);
         if count == recorded && count == planned {
             Ok(())
         } else {
@@ -590,7 +592,7 @@ impl Census {
     }
     pub fn plan(&mut self, plan: &Plan) {
         for node in plan.nodes.iter() {
-            let dead = !plan.baked_site(&node) || crate::bindings::dead_length_site(plan, &node);
+            let dead = !crate::regions::emitted_node(plan, &node);
             for key in node
                 .handlers
                 .iter()

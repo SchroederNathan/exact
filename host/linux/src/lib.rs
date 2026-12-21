@@ -31,6 +31,10 @@ pub mod reads;
 mod reads;
 #[cfg(feature = "loopback")]
 pub use reads::Loopback;
+#[cfg(feature = "loopback-stream")]
+mod ndjson;
+#[cfg(feature = "loopback-stream")]
+pub use exact_core_link::PostStream;
 pub mod remote;
 #[cfg(all(target_os = "linux", feature = "sends"))]
 mod sends;
@@ -42,6 +46,8 @@ pub mod worker;
 pub use answer::{Answer, HttpAnswer, Typed};
 #[cfg(feature = "desktop-audio")]
 pub use exact_core_engine::{AudioEvent, AudioTrack};
+#[cfg(feature = "range-text")]
+pub use exact_core_engine::{ReplacementSelection, TextReplacement};
 pub use frame::{Frame, Picture, Rect};
 pub use host::{After, Calls, Host, Http, Keyboard, Leave, Pictures, Search, TOUCH_SLOP};
 pub use keys::{Held, Key, Keys};

@@ -219,6 +219,9 @@ fn authored_scroll_policy_selects_the_existing_viewport_writer() {
         ("", false),
         (r#"-exact-scroll-inset-adjustment="scrollable-axes""#, true),
         (r#"-exact-scroll-content-inset="12px 0""#, true),
+        (r#"-exact-scroll-indicator-adjustment="none""#, true),
+        (r#"-exact-scroll-vertical-indicator-insets="2px""#, true),
+        (r#"-exact-scroll-horizontal-indicator-insets="3px""#, true),
     ] {
         let plan = contract::compile(&format!(
             "component App\n  view\n    scroll height=120 {declaration}\n      text \"Body\"\n"
@@ -227,6 +230,10 @@ fn authored_scroll_policy_selects_the_existing_viewport_writer() {
         let owner = owner_policy(&plan);
         assert_eq!(owner.scroll_policy, selected);
         assert_eq!(owner.enabled, selected);
+        let loaded = exact_apple_session::inset_readers::inset_readers(&plan);
+        assert_eq!(loaded.controller, selected, "{declaration}");
+        assert!(!loaded.padding && !loaded.regions && !owner.chain);
+        assert_eq!(loaded.scroll_credit, owner.scroll_content_inset);
         let hooks = crate::build::swift_hooks::SwiftHooks {
             owner,
             scroll: true,

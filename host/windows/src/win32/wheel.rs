@@ -1,15 +1,19 @@
-//! Sample queued wheel motion against a single displayed frame (LLP 1197 D1).
+//! Sample queued input against a single displayed frame (LLP 1197 D1).
 use crate::{position, Display, Input, Message};
 
 impl<C: crate::Sources> Display<C> {
-    /// Consume at most 64 turns. Keep the first different message, including
-    /// the identity it had before presenting the scroll.
+    /// Consume at most 64 wheel turns or eight plain edits. Keep the first
+    /// different message with the identity it had at receipt.
     pub fn sample(
         &mut self,
         mut event: Message,
         pending: &mut Option<Message>,
         mut poll: impl FnMut() -> Option<Message>,
     ) -> Result<Message, String> {
+        #[cfg(feature = "fields")]
+        if event.field.is_some() && !self.host.stale() {
+            return self.sample_edits(event, pending, poll);
+        }
         let Some(Input::Wheel(x, y, dy)) = self.view.accept(&event) else {
             return Ok(event);
         };

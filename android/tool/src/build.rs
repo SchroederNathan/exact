@@ -79,11 +79,7 @@ pub(crate) fn build_with(
         Product::Reference if cfg!(windows) => Sdk::for_verification(None)?,
         _ => Sdk::resolve(&workspace, matches!(product, Product::Hello))?,
     };
-    io(fs::create_dir_all(&directory), "create APK build directory")?;
-    let stage = io(
-        tempfile::tempdir_in(&directory),
-        "create APK staging directory",
-    )?;
+    let stage = apk_stage(&directory)?;
     let stage = stage.path();
     let java: Vec<_> = delivery.iter().map(|opted| opted.java.clone()).collect();
     compile_activity(&sdk, stage, product, &java, &modules)?;
@@ -166,19 +162,27 @@ pub(crate) fn align(sdk: &Sdk, stage: &Path) -> Result<()> {
     .map(drop)
 }
 
+pub(crate) fn apk_stage(directory: &Path) -> Result<tempfile::TempDir> {
+    io(fs::create_dir_all(directory), "create APK build directory")?;
+    io(
+        tempfile::tempdir_in(directory),
+        "create APK staging directory",
+    )
+}
+
 pub(crate) fn output_directory(workspace: &Path, directory: &Path) -> Result<PathBuf> {
     if directory.as_os_str().as_encoded_bytes().starts_with(b"-") {
-        return Err(format!(
+        bail!(
             "unsupported option {:?} in the APK build directory position; use a directory path",
             directory
-        ));
+        );
     }
     let resolved = resolve(directory, "resolve APK build directory")?;
     if resolved.starts_with(workspace) && !resolved.starts_with(workspace.join("target")) {
-        return Err(format!(
+        bail!(
             "APK build directory {} is inside the checkout; use target/ or a directory outside the checkout",
             resolved.display()
-        ));
+        );
     }
     // Keep the resolved destination. Java 21 keytool rejects verbatim drive paths.
     #[cfg(windows)]
@@ -199,7 +203,7 @@ pub(crate) fn resolve(path: &Path, step: &str) -> Result<PathBuf> {
         match resolved.symlink_metadata() {
             Ok(_) => resolved = io(resolved.canonicalize(), step)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{step}: {error}")),
+            Err(error) => bail!("{step}: {error}"),
         }
     }
     Ok(resolved)
@@ -226,19 +230,14 @@ fn prepare_hello(
     );
     let admitted = admitted_plan(&messages)?;
     if admitted != staged {
-        return Err(format!(
+        bail!(
             "Hello's library admitted plan {admitted}, but the APK stages plan {staged}; link the staged plan"
-        ));
+        );
     }
     verify::no_driver(&linked_symbols(sdk, &linked)?)?;
     let library = stage.join(LIBRARY);
     strip_library(sdk, &linked, &library)?;
-    let exports = run(
-        sdk.command(&sdk.nm)
-            .args(["--dynamic", "--defined-only", "--format=posix"])
-            .arg(&library),
-        "read stripped release exports",
-    )?;
+    let exports = sdk.dynamic_exports(&library, "read stripped release exports")?;
     verify::exports(&exports, delivery)?;
     Ok(())
 }
@@ -311,12 +310,16 @@ pub(crate) fn admitted_plan(messages: &str) -> Result<String> {
             _ => None,
         })
         .collect();
-    match <[String; 1]>::try_from(digests) {
-        Ok([digest]) => Ok(digest),
-        Err(_) => Err(
-            "Cargo did not report the one plan Hello's build script admitted; link Hello with exact-android-tool"
-                .into(),
-        ),
+    only(
+        digests,
+        "Cargo did not report the one plan Hello's build script admitted; link Hello with exact-android-tool",
+    )
+}
+
+pub(crate) fn only<T>(items: Vec<T>, error: &str) -> Result<T> {
+    match <[T; 1]>::try_from(items) {
+        Ok([item]) => Ok(item),
+        Err(_) => Err(error.into()),
     }
 }
 
@@ -382,10 +385,10 @@ fn link_input(directory: &Path, name: &str, bytes: &[u8], mode: u32) -> Result<P
         || metadata.permissions().mode() & 0o777 != mode
         || io(fs::read(&path), "read the published Android link input")? != bytes
     {
-        return Err(format!(
+        bail!(
             "invalid Android link input {}; remove it and rebuild",
             path.display()
-        ));
+        );
     }
     Ok(path)
 }
@@ -521,10 +524,10 @@ pub(crate) fn cargo_forces_plan(mut cargo: Command) -> Result<bool> {
         "read Cargo's Hello plan setting",
     )?;
     if !output.status.success() {
-        return Err(format!(
+        bail!(
             "read Cargo's Hello plan setting: {}",
             String::from_utf8_lossy(&output.stderr)
-        ));
+        );
     }
     // Other configuration values stay out of the diagnostic.
     let config: serde_json::Value = serde_json::from_slice(&output.stdout)
@@ -581,33 +584,34 @@ pub(crate) fn hello_artifact(
     let manifest = workspace.join(manifest);
     let mut paths = Vec::new();
     for line in messages.lines() {
-        let message: serde_json::Value = serde_json::from_str(line)
+        let row: serde_json::Value = serde_json::from_str(line)
             .map_err(|error| format!("read Cargo's Hello artifact messages: {error}"))?;
-        if message["reason"] != "compiler-artifact"
-            || message["target"]["name"] != "hello_android"
-            || message["manifest_path"].as_str().map(Path::new) != Some(&manifest)
-        {
-            continue;
-        }
         paths.extend(
-            message["filenames"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|file| file.as_str().map(Path::new))
-                .filter(|file| {
-                    file.is_absolute() && file.file_name() == Some("libhello_android.so".as_ref())
-                })
-                .map(Path::to_path_buf),
+            artifact_paths(&row, "hello_android", Some(&manifest))
+                .filter(|file| file.is_absolute())
+                .filter(|file| file.file_name() == Some("libhello_android.so".as_ref()))
+                .map(Path::to_owned),
         );
     }
-    match paths.as_slice() {
-        [library] => Ok(library.clone()),
-        _ => Err(
-            "Cargo did not report exactly one Hello cdylib; build exact-android-hello for Android"
-                .into(),
-        ),
-    }
+    only(
+        paths,
+        "Cargo did not report exactly one Hello cdylib; build exact-android-hello for Android",
+    )
+}
+
+pub(crate) fn artifact_paths<'a>(
+    row: &'a serde_json::Value,
+    target: &str,
+    manifest: Option<&Path>,
+) -> impl Iterator<Item = &'a Path> {
+    let matches = row["reason"] == "compiler-artifact"
+        && row["target"]["name"] == target
+        && manifest.is_none_or(|m| row["manifest_path"].as_str().map(Path::new) == Some(m));
+    let files = matches.then(|| row["filenames"].as_array()).flatten();
+    files
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file.as_str().map(Path::new))
 }
 
 /// Makes a development key valid for `days` in the keystore `key`.

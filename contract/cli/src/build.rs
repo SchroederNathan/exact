@@ -440,7 +440,7 @@ fn build(session: &mut contract::CompileSession, options: &Options) -> ExitCode 
     if errors_only {
         warnings.clear();
     }
-    let (plan, map) = match compiled {
+    let (mut plan, map) = match compiled {
         Ok(_) if !refused.is_empty() => {
             let errors = contract::cap_diagnostics(refused);
             return report_all(session, &errors, &warnings, json, 1);
@@ -476,6 +476,9 @@ fn build(session: &mut contract::CompileSession, options: &Options) -> ExitCode 
     let refresh_local = !stdin && Path::new(&declaration).is_file();
     let has_module = module.exists();
     let source_map = map.as_ref().expect("build captures its source map");
+    if let Some(host @ ("ios" | "macos" | "android")) = target {
+        source_map.select_native_scroll_views(&mut plan, host, |_, _| ());
+    }
     let declarations = if has_module || refresh_local || output.is_some() {
         match source_map.publication_declarations(&plan, has_module || refresh_local, false) {
             Ok(types) => types,

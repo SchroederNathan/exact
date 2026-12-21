@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const LIMIT: u64 = 16 << 20;
+pub const LIMIT: u64 = 16 << 20;
 
 pub(super) struct FileSession {
     path: PathBuf,

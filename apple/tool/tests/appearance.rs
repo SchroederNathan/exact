@@ -1320,6 +1320,7 @@ final class SessionView: UIView {
             source("transform/TransitionTiming.swift"),
             source("transform/TransformHost.swift"),
             source("transform/LayoutPan.swift"),
+            source("transform/AxisLayoutPan.swift"),
             source("swift/GestureScroll.swift"),
             source("tool/tests/appearance/Gradient.swift"),
             source("tool/tests/appearance/TransitionChoices.swift"),

@@ -534,42 +534,60 @@ impl Cascade {
         Ok(matched.then_some(cascade))
     }
 
-    pub fn apply_inline_overrides(
-        &mut self,
-        overrides: &BTreeMap<String, String>,
-    ) -> Result<(), String> {
+    pub fn physical_with_overrides(
+        self,
+        writing: exact_layout::Writing,
+        overrides: Option<&BTreeMap<String, String>>,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let Some(overrides) = overrides else {
+            return Ok(self.physical(writing));
+        };
+        let mut winners = self.physical_winners(writing);
+        let mut rules = BTreeMap::new();
         for (prop, value) in overrides {
             // An empty CSSOM assignment removes the inline declaration. With no
             // original declaration the fresh cascade already has the right value.
             if matches!(prop.as_str(), "grid-template-areas" | "grid-auto-flow")
                 && value.is_empty()
-                && self.get(prop).is_none()
+                && !winners.contains_key(prop)
             {
                 continue;
             }
-            if prop == "box-sizing" && self.winners.get(prop).is_some_and(|(p, _)| p.important) {
+            if prop == "box-sizing" && winners.get(prop).is_some_and(|(p, _)| p.important) {
                 return Err("script".into());
             }
-            let expanded = values::expand(prop, value)?;
-            for (name, new) in &expanded {
-                // The browser reading stores the winning declaration inline,
-                // losing whether an important rule came from a sheet.
-                let old = self.winners.get(name);
-                if old.is_some_and(|(priority, _)| priority.important) {
+            for (name, new) in values::expand(prop, value)? {
+                // The reading freezes inherited writing modes and logical
+                // edges as physical declarations on each element.
+                let remaps = match name.as_str() {
+                    "writing-mode" => values::writing_mode(&new) != Some(writing.mode),
+                    "direction" => {
+                        (new == "rtl") != (writing.direction == exact_layout::Direction::Rtl)
+                    }
+                    _ => false,
+                };
+                if remaps {
+                    return Err("script writing mode".into());
+                }
+                let name = values::physical(&name, writing).unwrap_or(name);
+                let old = winners.remove(&name);
+                // The browser reading drops the winning declaration's priority.
+                if old.as_ref().is_some_and(|(priority, _)| priority.important) {
                     return Err("script priority".into());
                 }
                 // Revalidation reuses the initial tree's calculation table.
                 if new.contains("calc(") || old.is_some_and(|(_, value)| value.contains("calc(")) {
                     return Err("script dynamic calc".into());
                 }
+                // The override map loses the order between writes to different
+                // properties that set the same physical longhand.
+                if rules.insert(name, new).is_some() {
+                    return Err("script".into());
+                }
             }
-            let decl = RawDeclaration {
-                important: false,
-                expanded,
-            };
-            self.add(&[decl], true, (0, 0, 0));
         }
-        Ok(())
+        rules.extend(winners.into_iter().map(|(name, (_, value))| (name, value)));
+        Ok(rules)
     }
 
     fn add(&mut self, declarations: &[RawDeclaration], inline: bool, specificity: Specificity) {
@@ -602,13 +620,20 @@ impl Cascade {
         self.winners.get(name).map(|(_, s)| s.as_str())
     }
 
-    pub fn physical(self, writing: exact_layout::Writing) -> BTreeMap<String, String> {
+    fn physical_winners(
+        self,
+        writing: exact_layout::Writing,
+    ) -> BTreeMap<String, (Priority, String)> {
         let mut physical = BTreeMap::new();
         for (name, (priority, value)) in self.winners {
             let name = values::physical(&name, writing).unwrap_or(name);
             Self::insert(&mut physical, name, value, priority);
         }
         physical
+    }
+
+    pub fn physical(self, writing: exact_layout::Writing) -> BTreeMap<String, String> {
+        self.physical_winners(writing)
             .into_iter()
             .map(|(name, (_, value))| (name, value))
             .collect()

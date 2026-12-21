@@ -105,7 +105,7 @@ fn refused(error: exact_toolchain::Refusal) -> i32 {
             argv: exact_cli::parse::CommandLine::new(&args).argv,
             input: parsed
                 .as_ref()
-                .map(|(_, r)| r.input())
+                .map(|(op, r)| op.receipt_input(r))
                 .unwrap_or(serde_json::Value::Null),
             elapsed_ms: 0,
         },

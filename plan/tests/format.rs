@@ -956,11 +956,10 @@ fn a_huge_announced_count_reserves_little_before_it_is_refused() {
 #[test]
 fn a_count_is_bounded_by_max_count_and_the_bytes_left() {
     use exact_plan::bytes::MAX_COUNT;
-    // A pool over 16 MiB, as a large app's code pool is, reads; a count over
-    // `MAX_COUNT` is refused even when the bytes are there.
-    let at = |n: usize| {
-        let mut bytes = (n as u32).to_le_bytes().to_vec();
-        bytes.resize(4 + MAX_COUNT + 1, 0);
+    // Leave enough bytes for every count so only the format limit can reject it.
+    let mut bytes = vec![0; 4 + MAX_COUNT + 1];
+    let mut at = |n: usize| {
+        bytes[..4].copy_from_slice(&(n as u32).to_le_bytes());
         Reader::new(&bytes).count()
     };
     assert_eq!(at((1 << 24) + 1908), Ok((1 << 24) + 1908));

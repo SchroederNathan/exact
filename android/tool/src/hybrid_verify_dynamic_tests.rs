@@ -1,7 +1,7 @@
 //! W1 seeded verification tests for dynamic-colour P9 DEX/symbol isolation and fail-closed
 //! DEX table validation (`LLP 1095`, `LLP 1115.001`, `P9`, `P13`).
 
-use super::{build_zip, minimal_dex, MockTools};
+use super::{build_zip, minimal_dex, minimal_plan_bytes, resolve_expectations, MockTools};
 use crate::hybrid_verify::{verify_hybrid_with, HybridExpectation, HybridVerifyOptions};
 use crate::tests::elf;
 use crate::PAGE;
@@ -404,4 +404,57 @@ fn seeded_hybrid_verify_refuses_malformed_dex_tables_and_secondary_dex() {
     )
     .unwrap_err();
     assert!(err.contains("zero parseable symbols"), "{err}");
+}
+
+#[test]
+fn seeded_host_jars_require_host_and_runtime_definitions_across_dex_files() {
+    let options = HybridVerifyOptions {
+        from_host_jars: true,
+        ..HybridVerifyOptions::for_host_pack(None)
+    };
+    let expected = resolve_expectations(&options).unwrap();
+    let tools = MockTools::plain(&expected.package, false);
+    let so = elf(PAGE);
+    let classes = [
+        "exact.android.ExactApplication",
+        "exact.android.ExactActivity",
+        "exact.android.Native",
+        "kotlin.jvm.internal.Intrinsics",
+    ];
+    let names = [
+        "classes.dex",
+        "classes2.dex",
+        "classes3.dex",
+        "classes4.dex",
+    ];
+    let verify = |omit, api| {
+        let mut dex = classes.map(|class| minimal_dex(&format!("L{};", class.replace('.', "/"))));
+        // Place the D8 marker after the descriptor in the primary DEX string data.
+        let primary = &mut dex[usize::from(omit == Some(0))];
+        let marker = format!(r#"~~D8{{"min-api":{api}}}"#);
+        primary[0x38..0x3c].copy_from_slice(&2u32.to_le_bytes());
+        primary[0x40..0x44].copy_from_slice(&1u32.to_le_bytes());
+        primary[0x44..0x48].copy_from_slice(&0x78u32.to_le_bytes());
+        primary[0x74..0x78].copy_from_slice(&0xd0u32.to_le_bytes());
+        primary[0xd0] = marker.len() as u8;
+        primary[0xd1..0xd1 + marker.len()].copy_from_slice(marker.as_bytes());
+        let mut entries: Vec<(&str, &[u8], u16)> = vec![
+            ("AndroidManifest.xml", b"manifest", 0),
+            ("resources.arsc", b"res", 0),
+            ("assets/app.plan", minimal_plan_bytes(), 0),
+            ("lib/arm64-v8a/libexact_android.so", &so, 0),
+        ];
+        let included = dex.iter().enumerate().filter(|(i, _)| Some(*i) != omit);
+        for (name, (_, bytes)) in names.into_iter().zip(included) {
+            entries.push((name, bytes, 0));
+        }
+        verify_hybrid_with(&build_zip(&entries, true), &options, &expected, &tools)
+    };
+    verify(None, 29).unwrap();
+    let error = verify(None, 30).unwrap_err();
+    assert!(error.contains("D8") && error.contains("29"), "{error}");
+    for (i, class) in classes.iter().enumerate() {
+        let error = verify(Some(i), 29).unwrap_err();
+        assert!(error.contains(class), "{error}");
+    }
 }

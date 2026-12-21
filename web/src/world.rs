@@ -1,7 +1,8 @@
 //! Embedded game world surfaces (`"worlds"`, `exactSurface`, `postMessage`) on `web/` (LLP 1241 D2).
 //! Emits zero bytes on pages whose manifest declares no `"worlds"` surfaces.
-use crate::control_emission::pick;
+use crate::control_emission::{optional, pick};
 use crate::diagnostic::input_error;
+use crate::diagnostic::reject_if;
 use crate::events::Template;
 use crate::{plan::Plan, resource::quote};
 use exact_kernel_style::NodeType;
@@ -183,11 +184,7 @@ pub(crate) fn cold_canvas_html(plan: &Plan, node: &NodesRow, site: usize, live: 
     let Some(name) = plan.facts.worlds.surface_name(plan, node) else {
         return String::new();
     };
-    let key = if live {
-        format!(" data-k=\"w{site}\"")
-    } else {
-        String::new()
-    };
+    let key = optional(live, || format!(" data-k=\"w{site}\""));
     let attrs = plan
         .facts
         .worlds
@@ -223,7 +220,7 @@ pub(crate) fn children(
     let Some(name) = plan.facts.worlds.surface_name(plan, node) else {
         return children;
     };
-    let attrs = if plan.facts.worlds.bundles.contains_key(name) {
+    let attrs = optional(plan.facts.worlds.bundles.contains_key(name), || {
         let options = plan
             .facts
             .worlds
@@ -232,9 +229,7 @@ pub(crate) fn children(
             .map(|s| format!(",'data-world-options':{}", quote(s)))
             .unwrap_or_default();
         format!(",tabindex:'0'{options}")
-    } else {
-        String::new()
-    };
+    });
     let cursor = pick(press_cursor(plan, node), ",'data-world-cursor':''");
     let scale = plan
         .facts
@@ -255,9 +250,7 @@ pub(crate) fn children(
 
 /// Default positional value for a surface-record type (matches `exact_plan_analysis::surface_record`).
 fn zero_value(plan: &Plan, ty: TypesId, depth: usize) -> Result<String, String> {
-    if depth > 32 {
-        return Err("exactSurface shape exceeds depth 32".into());
-    }
+    reject_if(depth > 32, "exactSurface shape exceeds depth 32")?;
     let row = plan.type_(ty);
     Ok(match row.kind {
         TypeKind::Number => "0".into(),
@@ -292,9 +285,7 @@ fn surface_decode(
     path: &str,
     depth: usize,
 ) -> Result<String, String> {
-    if depth > 32 {
-        return Err("exactSurface shape exceeds depth 32".into());
-    }
+    reject_if(depth > 32, "exactSurface shape exceeds depth 32")?;
     let row = plan.type_(ty);
     Ok(match row.kind {
         TypeKind::Number => format!(

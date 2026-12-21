@@ -298,13 +298,14 @@ unsafe fn check_resize(
             if !stale {
                 assert!(requested);
                 assert!(echoed);
-                return;
+                UpdateWindow(name.hwnd).ok()?;
+                return caret(name.hwnd);
             }
         }
         panic!("resize never settled");
     };
-    settle(form, initial, latest, "AB");
-    assert_eq!(caret(name.hwnd)?, second);
+    assert_eq!(settle(form, initial, latest, "AB")?, second);
+    assert_eq!(name.store().selection(), 2..2);
     assert!(events.try_recv().is_err());
     assert_eq!(name.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
     let Event::Edit(undo) = events.try_recv().unwrap() else {
@@ -314,8 +315,8 @@ unsafe fn check_resize(
     form.edit(undo).unwrap();
     widen(0)?;
     assert!(next_size() == initial);
-    settle(form, latest, initial, "Name preview");
-    assert_eq!(caret(name.hwnd)?, start);
+    assert_eq!(settle(form, latest, initial, "Name preview")?, start);
+    assert_eq!(name.store().selection(), 0..0);
     let old_scale = Viewport {
         dpi: initial.dpi + 24,
         ..initial
@@ -335,8 +336,7 @@ unsafe fn check_resize(
         "installed a field from an unseen frame"
     );
     assert!(next_size() == initial);
-    held::typing(window, form, events, initial, show)?;
-    Ok(())
+    held::typing(window, form, events, initial, show)
 }
 
 #[cfg(feature = "gpu-fields")]
@@ -408,7 +408,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         #[cfg(feature = "documents")]
         matches!(trial, Trial::Save(_)),
     );
-    mount(&window)?;
+    mount(&window, &plan)?;
     #[cfg(feature = "documents")]
     assert_eq!(!GetMenu(hwnd).is_invalid(), window.document);
     match trial {

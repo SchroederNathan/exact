@@ -17,6 +17,7 @@ pub(crate) mod first_line;
 mod flex_lines;
 pub(crate) mod flex_percentages;
 pub(crate) mod flex_relayout;
+pub(crate) mod grid_position;
 mod margins;
 pub(crate) mod overflow;
 mod replaced;

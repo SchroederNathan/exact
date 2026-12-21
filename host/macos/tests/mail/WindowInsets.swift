@@ -6,8 +6,16 @@ private final class MeasuredContent: NSView {
   }
 }
 
+private final class MeasuredWindow: NSWindow {
+  var nextScreen: NSScreen?
+  override var screen: NSScreen? {
+    defer { nextScreen = nil }
+    return nextScreen
+  }
+}
+
 @MainActor private func checkWindowSample() {
-  let window = NSWindow(
+  let window = MeasuredWindow(
     contentRect: NSRect(x: 0, y: 0, width: 360, height: 280),
     styleMask: [.borderless], backing: .buffered, defer: false)
   let content = MeasuredContent(frame: window.contentView!.bounds)
@@ -15,13 +23,22 @@ private final class MeasuredContent: NSView {
   let source = WindowSource()
   let safe = content.safeAreaInsets
   let before = content.reads
+  guard let display = NSScreen.screens.first else { fatalError("missing display") }
+  window.nextScreen = display
   let shared = source.sample(content, safe: safe)
+  let edges = display.safeAreaInsets
+  precondition(shared.frames?.display.size == display.frame.size)
+  precondition(
+    shared.screen
+      == SIMD4(Float(edges.top), Float(edges.right), Float(edges.bottom), Float(edges.left)),
+    "display changed between frame and inset reads")
   precondition(shared.frames?.safe == SIMD4<Float>(21, 13, 5, 8))
   precondition(content.reads == before, "read the content view again for the same sample")
 
   let child = NSView(frame: content.bounds.insetBy(dx: 40, dy: 60))
   content.addSubview(child)
   let separate = source.sample(child, safe: NSEdgeInsets())
+  precondition(separate.frames?.display == .zero && separate.screen == nil)
   precondition(separate.frames?.safe == SIMD4<Float>(21, 13, 5, 8))
   precondition(separate.frames?.content != separate.frames?.session)
 }

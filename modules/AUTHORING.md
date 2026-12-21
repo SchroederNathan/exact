@@ -283,6 +283,100 @@ Keep subscriptions, published values and view bindings in Contract.
 
 To share state across calls on iOS, see [Keep a client for one iOS session](https://exact.expo.dev/docs/learn/typescript#keep-a-client-for-one-ios-session).
 
+## Cancel a thumbnail read when its key changes
+
+On iOS and macOS, key the row by photo ID and the read by size and URL.
+Resizing the window can then request a new thumbnail without replacing
+the row.
+
+Declare one operation in `modules/thumbnail/module.contract` and add
+`"local/thumbnail"` to `packages` in `app.json`.
+
+```text
+module:
+  async dimensions(url: string, size: number) -> string
+```
+
+A direct Contract call to this `async` operation needs a mutation. To
+use it as a read, expose a named source in `app.ts`.
+
+```ts
+import { dimensions } from "local/thumbnail";
+
+export async function readSize(url: string, size: number): Promise<string> {
+  return await dimensions({ url, size });
+}
+```
+
+In `app.contract`, declare the resource over `photos` in the root component.
+A component inside a `for` row cannot own this request. Changing a `task`
+key restarts its timer. It leaves any call the action already sent in flight.
+
+```contract
+type Window = {
+  width: number,
+}
+
+type Photo = {
+  id: number,
+  url: string,
+}
+
+component App:
+  state photos: Photo[2] = [Photo(id=1, url="a.jpg"), Photo(id=2, url="b.jpg")]
+  resource window = exactViewport() as shape Window
+  derive size = window.width < 600 ? 64 : 128
+  resource labels = readSize(p.url, size) for p in photos key=`${size}:${p.url}` as shape string
+  action remove(id: number):
+    photos = photos.filter(p => p.id != id)
+  view:
+    column:
+      for p, i in photos key=p.id:
+        row gap=12 align-items="center":
+          text p.url
+          text (match labels.at(i) { case some(label) => label, case none => "" })
+          button "Remove" press=remove(p.id) testId=`remove-${p.id}`
+      if failed(labels):
+        text "Could not read a thumbnail"
+```
+
+`labels` follows the order of `photos`, even when replies arrive out of
+order. Rows with the same URL and size share a read. Removing the last
+photo with that key retires its request. Scrolling the row out of view
+leaves it in `photos`, so the read continues.
+
+In `modules/thumbnail/apple/Thumbnail.swift`, supply your own async
+`readThumbnailSize(url:size:)` helper. Have it resolve the relative URL,
+decode off the main actor and return a label such as `64 × 48`.
+
+```swift
+import ExactAppModules
+import struct ExactModules.CallContext
+
+final class ThumbnailModule: ExactModule {
+  func dimensions(
+    context: CallContext, args: LocalThumbnail_DimensionsArgs
+  ) async throws -> String {
+    try Task.checkCancellation()
+    let label = try await readThumbnailSize(url: args.url, size: args.size)
+    try Task.checkCancellation()
+    return label
+  }
+}
+```
+
+Shrink the window from 900 to 480 points. When Exact commits the change,
+it retires the 128-pixel requests and asks for 64-pixel thumbnails.
+The Apple host calls `cancel()` on each old Swift task still running
+when it receives the notice. Cancellation is cooperative. The reader
+can stop early or finish anyway. If it returns after cancellation,
+the second `Task.checkCancellation()` throws.
+
+Return the label to Exact and let Contract display it. The host discards
+a cancelled task's result. Even if the reply races ahead of the host's
+cancellation notice, the engine rejects replies to retired requests.
+A late 128-pixel answer cannot overwrite the 64-pixel label.
+
 ## Implement the same member on each host
 
 The [Shop example](../apps/shop/modules/) contains complete providers

@@ -101,7 +101,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     controller.isPrimaryScene = !rooted && UIApplication.shared.connectedScenes.count <= 1
     if restorable, incoming == nil || location == nil {
       controller.restorationActivity = session.stateRestorationActivity
-      if incoming == nil, controller.restorationActivity == nil {
+      if controller.restorationActivity?.userInfo?["rooted"] as? Bool == true {
+        controller.rootedLaunch = true
+        controller.isPrimaryScene = false
+      } else if incoming == nil, controller.restorationActivity == nil {
         controller.location = freshWindowLocation(controller)
       }
     }
@@ -247,6 +250,7 @@ class ScreenController: LaunchScreen {
   #endif
   private var count = 1
   #if OBSERVATION
+    var firstSlot = 0
     var observer: FrameObserver?
   #endif
   override func loadView() {
@@ -369,9 +373,11 @@ class ScreenController: LaunchScreen {
     }
   #endif
   private func slot(_ index: Int, of area: CGRect) -> CGRect {
-    CGRect(
-      x: area.minX, y: area.minY + area.height * CGFloat(index) / CGFloat(count),
-      width: area.width, height: area.height / CGFloat(count))
+    #if OBSERVATION
+      let index = firstSlot + index
+    #endif
+    let h = area.height / CGFloat(count)
+    return CGRect(x: area.minX, y: area.minY + h * CGFloat(index), width: area.width, height: h)
   }
   func open(_ location: String) {
     sessions.forEach { $0.open(location) }

@@ -12,6 +12,7 @@ name = "exact"
 path = "src/main.rs"
 
 [dependencies]
+exact-native-cache = { path = "../js/native-cache" }
 exact-trust = { path = "../trust" }
 ring = "0.17"
 exact-android-tool = { path = "../android/tool" }

@@ -25,6 +25,7 @@
 #                 prints it ("builds for the web")
 #   target        optional: name, required, help
 #   flags         its own flags (each a boolean switch): name, help
+#   omit_if_absent on an argument preserves earlier receipts when omitted.
 #   args          its named arguments, each taking a value as `--name <value>`
 #                 or `--name=<value>`: name, type (string | path, a file that
 #                 exists | integer), required, help; refused by id when
@@ -83,7 +84,7 @@ refusals = [
 # Raised by the hostless verify (LLP 1172.025 A8): one verb, `verify`, its page, its two
 # bounded arguments and its line in the list, inside the help-byte budget's reserve.
 [budget]
-verbs = 55 # Includes offline keys and sign (LLP 1172.014 E5).
+verbs = 56 # Inspect and prune native build products (LLP 1172.008.002).
 # +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
 # +1000 reserves the provenance page and inspection fields.
 # +36 buys `requests` saying it lists app calls (LLP 1172.005 E20).
@@ -115,7 +116,8 @@ verbs = 55 # Includes offline keys and sign (LLP 1172.014 E5).
 # +351 covers the Linux desktop CLI and Debian package options (LLP 1231.000).
 # +1657 documents offline key generation and signing (LLP 1172.014 E5).
 # +19 lists the module inspection refusal (LLP 1172.008.003 D6).
-help_bytes = 50079
+# Native cache management and build tracing guidance (LLP 1172.008.002).
+help_bytes = 50779
 
 [[flag]]
 name = "json"
@@ -169,7 +171,7 @@ verbs = ["test", "verify"]
 
 [[section]]
 title = "Build and release"
-verbs = ["build", "release", "keys", "sign", "push", "symbolicate"]
+verbs = ["build", "cache", "release", "keys", "sign", "push", "symbolicate"]
 
 [[operation]]
 verb = "help"
@@ -456,6 +458,34 @@ output = '''
         }
       ]
     }
+  }
+}
+'''
+
+[[operation]]
+verb = "cache"
+summary = "Inspect and prune native development products."
+description = """
+Stats reports stored products and bytes. Verify checks each digest. Prune
+removes all stored products. Compiler workspaces and app bundles remain.
+Set EXACT_CACHE_TRACE=1 when building. Why shows the most recent traced lookup."""
+handler = "crate::ops::cache::run"
+hosts = []
+target = { name = "action", required = false, help = "stats (default), why, verify or prune." }
+side_effects = ["writes-files"]
+progress = "none"
+cancellation = "per-file"
+refusals = []
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["products", "bytes", "invalid"],
+  "properties": {
+    "products": {"type":"integer"},
+    "bytes": {"type":"integer"},
+    "last_trace": {"type":["string","null"]},
+    "invalid": {"type":["integer","null"]}
   }
 }
 '''
@@ -2469,7 +2499,7 @@ output = '''{"type":"object","required":["update","sequence"],"properties":{"upd
 verb = "push"
 summary = "Check, stage or publish local updates."
 description = """
-Check before signing. Verify plan decoding separately for mobile pairs and release sets."""
+Check before signing. Mobile decoding stays pending."""
 handler = "crate::ops::release::push"
 hosts = []
 flags = [
@@ -2478,19 +2508,21 @@ flags = [
   { name = "stage", help = "Verify and stage a signed candidate." },
 ]
 args = [
-  { name = "set", type = "path", required = false, help = "Release set JSON for --check or --publish." },
-  { name = "fleet-sha256", type = "string", required = false, help = "Require this inventory digest and no exclusions." },
-  { name = "profile", type = "string", required = false, help = "Policy-only distribution profile." },
+  { name = "set", type = "path", required = false, help = "Release set JSON." },
+  { name = "ios-build", type = "string", required = false, omit_if_absent = true, help = "Check expressions for RECORD_SHA256:EXECUTABLE." },
+  { name = "fleet-sha256", type = "string", required = false, help = "Pin this digest and require all routes." },
+  { name = "profile", type = "string", required = false, help = "Policy check only." },
   { name = "bootstrap", type = "path", required = false, help = "Binary delivery.json." },
-  { name = "recovery", type = "path", required = false, help = "Prior state, ExactModules.json or signed update.json." },
-  { name = "candidate", type = "path", required = false, help = "Next evolution, module receipt, manifest or signed update.json." },
+  { name = "recovery", type = "path", required = false, help = "Prior state, modules or signed update.json." },
+  { name = "candidate", type = "path", required = false, help = "Next state, modules, manifest or signed update.json." },
   { name = "expect", type = "string", required = false, help = "Comparison digest from --check." },
-  { name = "out", type = "string", required = false, help = "Staging directory or local origin." },
+  { name = "out", type = "string", required = false, help = "Stage or local origin." },
 ]
 side_effects = ["writes-files"]
 progress = "none"
 cancellation = "per-file"
 refusals = ["push.update-refused", "push.unavailable", "push.evolution-refused"]
+refused = '{ "type":"object","required":["ios_expressions"],"properties":{"ios_expressions":{"type":"object","required":["status"],"properties":{"status":{"enum":["not checked","refused"]}}}} }'
 output = '''
 {
   "type": "object",
@@ -2508,6 +2540,7 @@ output = '''
     "bootstrap_sha256": { "type": "string" },
     "bootstrap_provenance": { "enum": ["unverified"] },
     "plan_decoding": { "enum": ["pending", "passed"] },
+    "ios_expressions": { "type": "object", "required":["status"], "properties":{"status":{"enum":["checked","not checked"]}} },
     "recovery": { "type": "object" },
     "release": { "type": ["object", "null"] },
     "manifest_sha256": { "type": "string" },
