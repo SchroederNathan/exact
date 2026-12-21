@@ -59,9 +59,10 @@ const server = Bun.serve({
 const profile = await mkdtemp(join(tmpdir(), "wpt-browser-"));
 const child = spawn(executable, [
   ...chromiumSandboxArgs(),
-  // macOS can switch to classic scrollbars with the pointing device.
-  // Hiding them still reserves space for a stable root gutter on macOS.
+  // The pinned profile reserves no scrollbar space. macOS preferences can
+  // select classic scrollbars. Hiding them still leaves a stable root gutter.
   ...(process.platform === "darwin" ? ["--enable-features=OverlayScrollbar:mode/overlay"] : []),
+  // Linux headless Chrome otherwise reserves 15 CSS px on each scrolling axis.
   ...(process.platform === "linux" ? ["--hide-scrollbars"] : []),
   "--no-first-run",
   "--disable-background-networking",
