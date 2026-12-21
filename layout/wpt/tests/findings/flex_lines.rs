@@ -117,6 +117,20 @@ fn bound_the_product_before_expanding_column_lists() {
     assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
     assert_eq!(run.reading.harness_tests, 256);
     refuse("<body>", &cases(129), "script");
+
+    let five = cases(128).replace("46", "68").replace("44", "66").replace(
+        "const last",
+        r#"const extra = first.cloneNode();
+            extra.textContent = "C";
+            group.appendChild(extra);
+            const last"#,
+    );
+    let no_breaks = five.replace(
+        r#"document.body.appendChild(document.createElement("br"));"#,
+        "",
+    );
+    admit("<body>", &no_breaks);
+    refuse("<body>", &five, "script");
 }
 
 #[test]

@@ -4,6 +4,8 @@ use scraper::{ElementRef, Html};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+const MAX_EXPANDED_ELEMENTS: usize = 1_280;
+
 struct Axis<'a> {
     name: &'a str,
     values: Vec<&'a str>,
@@ -238,11 +240,17 @@ fn columns(source: &str) -> Option<(Html, Selectors)> {
         return None;
     }
     let root = template(&mut input, &axes, &mut names)?;
+    let mut elements = names.len() - axes.len();
     for axis in axes.iter_mut().rev() {
         if input.eat("document.body.appendChild(document.createElement(") {
             input.exact_literal("br")?;
             input.expect("));")?;
             axis.line_break = true;
+            elements += 1;
+        }
+        elements *= axis.values.len();
+        if elements > MAX_EXPANDED_ELEMENTS {
+            return None;
         }
         input.expect("}")?;
     }

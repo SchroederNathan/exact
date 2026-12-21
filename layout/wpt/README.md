@@ -897,8 +897,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   style and height expectations, leaving out text and descendants.
   An append consumes the detached child. A loop can append a `br`
   after each group. Allow up to eight lists, 256 combinations and 16
-  elements per template. Require an unstyled document with at most an
-  empty harness log before the script and one final class check.
+  elements per template. The expanded tree may contain at most 1,280
+  new elements, counting each break at its own loop depth. Require an
+  unstyled document with at most an empty harness log before the script
+  and one final class check.
 
   The converter expands only the solver input. In the browser the
   original script creates every column in both documents. The reading
