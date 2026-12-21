@@ -1028,12 +1028,7 @@ pub struct LineJob {
 }
 
 #[cfg(test)]
-#[derive(Default)]
-struct AtomicBreakWork {
-    candidates: usize,
-    checks: usize,
-    repeat_check: bool,
-}
+use tests::AtomicBreakWork;
 
 struct Scan {
     measure: Measure,
@@ -1078,7 +1073,7 @@ impl Scan {
             // Text must fit before a negative edge pulls the pen back.
             // A space trimmed at this break counts again at the next one.
             let m = &mut self.measure;
-            for edge in &p.itemization.edges[m.next_edge..] {
+            while let Some(edge) = p.itemization.edges.get(m.next_edge) {
                 if edge.byte > b.byte() || soft && edge.byte == b.byte() && p.trim_end_at(end) < end
                 {
                     break;
@@ -1133,18 +1128,23 @@ impl Scan {
                 let rewind = self.seen[0];
                 let overflows = || inline_edge_overflows(rewind, p, end, used, width);
                 #[cfg(test)]
-                {
-                    work.candidates += 1;
-                    work.checks += 1;
-                    if work.repeat_check {
-                        work.checks += 1;
-                        core::hint::black_box(overflows());
-                    }
-                }
+                work.edge_check(overflows);
                 fits_line = !overflows();
             }
-            let action =
-                core::task::ready!(classify_candidate(self, p, b, end, used, fits_line, budget));
+            // A plain soft break has no inline edges or out-of-flow
+            // positions that could override the prefix fit.
+            let action = if b.kind == BreakKind::Soft && self.measure.plain && fits_line {
+                CandidateAction::Push {
+                    stop: false,
+                    wrap_newline: false,
+                }
+            } else {
+                #[cfg(test)]
+                {
+                    work.classifications += 1;
+                }
+                core::task::ready!(classify_candidate(self, p, b, end, used, fits_line, budget))
+            };
             self.measuring = None;
             self.next += 1;
             match action {
