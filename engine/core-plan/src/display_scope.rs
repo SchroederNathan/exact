@@ -216,7 +216,7 @@ const LATE: u8 = 1;
 const CALLER_ONLY: u8 = 2;
 const UNAVAILABLE: u8 = 4;
 
-/// Per-admission answers for derives and local initializers shared by display guards.
+/// Per-admission answers for derives and local initializers shared by style guards.
 pub struct DisplayScope<'p> {
     pub(super) plan: &'p Plan,
     pub(super) order: &'p [usize],
@@ -341,7 +341,8 @@ pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool>(
 ) -> bool {
     use crate::{vocab::StyleId, BindingKey};
     if binding.is_style(StyleId::Filter) {
-        crate::code::filter_choice::<COMPONENTS>(scope.plan, node.arm, binding)
+        inputs_in_scope::<COMPONENTS>(scope, node, binding)
+            && crate::code::filter_choice::<COMPONENTS>(scope.plan, node.arm, binding)
     } else {
         DISPLAY && display_in_scope::<COMPONENTS>(scope, node, binding)
     }

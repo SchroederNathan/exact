@@ -131,6 +131,7 @@ fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
 #[test]
 fn a_blur_guard_reads_a_component_slot_only_with_its_frame_reader() {
     use exact_core_plan::{style_in_scope, StyleColumn, StyleUnit};
+    use exact_plan::{Code, Opcode, Plan};
 
     let plan = contract::compile_at_tier(
         r#"component App:
@@ -152,6 +153,21 @@ component Panel:
     let mut links = exact_core_link::dynamic(StyleColumn::Ios);
     links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
     assert!(links.admit(&plan).unwrap().missing.is_empty());
+    // Neither caller supplies a list item for the local query's initializer.
+    let mut orphan = plan.clone();
+    let init = [Opcode::LoadItem as u8, 0, 0, Opcode::Return as u8];
+    orphan.slots[0].init = Code {
+        offset: orphan.code.len() as u32,
+        len: init.len() as u32,
+    };
+    orphan.code.to_mut().extend_from_slice(&init);
+    let orphan = Plan::decode(&orphan.encode()).unwrap();
+    let refusal = exact_core_plan::boot_selected(&orphan, 7, Default::default(), "/", 0., links)
+        .err()
+        .unwrap();
+    assert!(refusal.contains("style-binding.computed"), "{refusal}");
+    assert!(exact_core_link::emit_uikit(&orphan, false, false, true, false).is_err());
+
     const NO_FRAMES: StyleUnit = StyleUnit {
         display_scope: Some(style_in_scope::<false, false>),
         ..*exact_core_link::dynamic(StyleColumn::Ios).styles.unwrap()

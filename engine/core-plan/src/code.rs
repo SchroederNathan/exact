@@ -856,8 +856,7 @@ mod scalar {
         b: &BindingsRow,
     ) -> bool {
         let check = result::<COMPONENTS, { crate::GUARD_CALLS }>;
-        (COMPONENTS || p.component_defs.is_empty())
-            && check(p, arm, b, None, &mut BTreeSet::new(), 0, true) == Some(Kind::String)
+        check(p, arm, b, None, &mut BTreeSet::new(), 0, true) == Some(Kind::String)
     }
 
     #[cfg(not(exact_core_no_std))]
