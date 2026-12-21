@@ -171,18 +171,20 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
                 return Some(false);
             }
             let kind = NodeType::from_wire(node.node_type);
+            let uikit_control =
+                self.host == UIKit && support::UIKIT_NONE.contains(&(node.node_type, b.id));
             if outline_binding(b) {
-                return Some(match self.host {
-                    AppKit => true,
-                    UIKit if support::UIKIT_NONE.contains(&(node.node_type, b.id)) => true,
-                    _ => matches!(kind, Some(Text | View)) && *passive,
-                });
+                return Some(
+                    self.host == AppKit
+                        || uikit_control
+                        || matches!(kind, Some(Text | View)) && *passive,
+                );
             }
             let excluded = match (self.preview || self.host == AppKit, kind) {
                 (true, Some(View | Text | Image | ScrollView | List | Pressable)) => true,
                 (_, Some(Text)) => *passive && !grouped_inline_run(p, &node),
                 (_, Some(View)) => *passive,
-                _ => false,
+                _ => uikit_control,
             };
             Some(excluded && !requests_text_selection(p, &node))
         }

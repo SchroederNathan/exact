@@ -972,6 +972,8 @@ Two declarations are a web page's alone, `content-visibility` and `contain-intri
 
 The `plain_text_none` rows admit literal `outline="none"`, `outline-style="none"` and `user-select="none"` on passive labels and views. A theme token named `none` rules out these shortcuts. A passive node has no handlers, `tabindex`, `href`, `focusable` or `autofocus`. A selection exclusion also requires that the node has no competing `user-select="text"` declaration. The Apple builder uses the same rule. Host controls cannot override a selection refusal or replace a missing style row or native table. A native table counts as linked only when the product selects it and installs its reader. A UIKit selection group requires the presentation reader.
 
+UIKit also admits literal `user-select="none"` on `Pressable` nodes, the boxes for custom buttons and links. A selection group skips their captions. The exclusion stays on the box when a link loses its destination, and a press still reaches the button. The rule leaves native controls and editable fields unchanged.
+
 The portable preview and AppKit extend the same literal `user-select="none"` rule to boxes, labels, images, scrollers, lists and buttons, including those with handlers. The theme and competing declaration checks still apply. A field or foreign view owns its selection and keeps its own admission rules.
 
 The hostless UIKit model (`UIKIT_TEST`) reads `user-select` as metadata for the walk in LLP 1172.025 A8. It still requires a linked style row. This model has no selection gestures and grants no selection capability to a native product.
