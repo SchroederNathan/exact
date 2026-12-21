@@ -160,19 +160,16 @@ pub(super) fn input_type<const COMPONENTS: bool>(
         Opcode::LoadSlot => guard_slot::<COMPONENTS>(p, arm, SlotsId(id), mounted),
         Opcode::LoadDerive => {
             let row = p.derives.get(id as usize)?;
-            if row.unsettled {
-                // The scope check covers the caller or the row's subject.
-                if mounted {
-                    return Some(row.ty);
-                }
-                // Inlining can leave a Boolean argument in the caller's row.
-                // Check visibility at every read, even for a body already checked.
-                return (rotation
+            if !row.unsettled {
+                return row.owner.is_none().then_some(row.ty);
+            }
+            // Mounted inputs have a frame check. An inlined rotation can
+            // also read a Boolean argument visible in its caller's row.
+            (mounted
+                || rotation
                     && p.type_(row.ty).kind == TypeKind::Bool
                     && crate::grid_guard_in_scope::<COMPONENTS>(p, arm, row.owner?))
-                .then_some(row.ty);
-            }
-            row.owner.is_none().then_some(row.ty)
+            .then_some(row.ty)
         }
         _ => None,
     }

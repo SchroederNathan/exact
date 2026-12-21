@@ -80,10 +80,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         return None;
     }
     let rotation = crate::paint::rotates(b);
-    let (expected, mounted, positions) = match goal {
-        Goal::Choice => (None, FILTER, false),
-        Goal::Input(ty, mounted) => (Some(ty), FILTER && mounted, false),
-        Goal::Positions(mounted) => (None, mounted, FILTER && FRAMES),
+    let guard_calls = SELECT & crate::GUARD_CALLS != 0 && calls;
+    let positions = FILTER && FRAMES && matches!(goal, Goal::Positions(_));
+    let (expected, mounted) = match goal {
+        Goal::Choice => (None, FILTER),
+        Goal::Input(ty, mounted) => (Some(ty), FILTER && mounted),
+        Goal::Positions(mounted) => (None, mounted),
     };
     let scope = checked.scope;
     let child = |checked: &mut Checked<'_>, owner, expr, goal| {
@@ -129,6 +131,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             FILTER && plan.type_(ty).kind == Kind::String && !plan.type_(ty).fields.is_empty()
         });
     let mut stack: Vec<Operand> = Vec::new();
+    let pair = |stack: &mut Vec<Operand>| {
+        let right = stack.pop()?.kind;
+        (stack.pop()?.kind == right).then_some(right)
+    };
     let mut joins: BTreeMap<usize, (Vec<Operand>, u64)> = BTreeMap::new();
     // Short-circuit guards save their left Boolean until the deciding arm
     // uses or drops it. Both paths must return to the same local scope.
@@ -207,13 +213,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 if FILTER && step.op == Op::LoadIndex {
                     child(checked, source.arm, source.subject, Goal::Positions(true))?;
                 }
-                frame_input(
-                    plan,
-                    source,
-                    step.op,
-                    |arm, op, id| checked_input(checked, arm, op, id),
-                    operand_kind,
-                )?
+                let input = |arm, op, id| checked_input(checked, arm, op, id);
+                frame_input(plan, source, step.op, input, operand_kind)?
             }
             Op::BindLocal if stack.pop()?.kind == Kind::Bool => {
                 locals += 1;
@@ -262,16 +263,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 stack.truncate(start);
                 output
             }
-            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem | Op::Concat if positions => {
-                let expected = if step.op == Op::Concat {
-                    Kind::String
-                } else {
-                    Kind::Number
-                };
-                if stack.pop()?.kind != expected || stack.pop()?.kind != expected {
-                    return None;
-                }
-                expected
+            Op::Concat if positions && pair(&mut stack)? == Kind::String => Kind::String,
+            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem
+                if positions && pair(&mut stack)? == Kind::Number =>
+            {
+                Kind::Number
             }
             Op::List | Op::Some | Op::None => {
                 let ty = expected?;
@@ -296,11 +292,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 stack.clear();
                 row.kind
             }
-            Op::Call
-                if SELECT & crate::GUARD_CALLS != 0
-                    && calls
-                    && stack.pop()?.kind == Kind::String =>
-            {
+            Op::Call if guard_calls && stack.pop()?.kind == Kind::String => {
                 match super::guard_call(b, step.op, arg)? {
                     Stdlib::Trim => Kind::String,
                     Stdlib::IsEmpty => Kind::Bool,
@@ -309,15 +301,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             }
             Op::Neg if stack.last()?.kind == Kind::Number => continue,
             Op::Not if stack.last()?.kind == Kind::Bool => continue,
-            Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
-                let right = stack.pop()?.kind;
-                if stack.pop()?.kind != right
-                    || (right == Kind::Bool && !matches!(step.op, Op::Eq | Op::Ne))
-                {
-                    return None;
-                }
-                Kind::Bool
-            }
+            Op::Eq | Op::Ne if pair(&mut stack).is_some() => Kind::Bool,
+            Op::Lt | Op::Le | Op::Gt | Op::Ge if pair(&mut stack)? != Kind::Bool => Kind::Bool,
             Op::JumpIfFalse | Op::Jump => {
                 // A short-circuit expression on the right of a comparison
                 // leaves its left operand on the stack across both jumps.
