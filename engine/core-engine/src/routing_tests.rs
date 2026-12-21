@@ -1489,5 +1489,5 @@ component App:
 mod header_links_tests;
 #[cfg(exact_native)]
 mod heading_tests;
-mod local_drag;
+mod local_drag_tests;
 mod pending_tests;
