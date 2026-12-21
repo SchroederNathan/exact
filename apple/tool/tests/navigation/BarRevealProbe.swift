@@ -136,6 +136,18 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   publish(false)
   publish(false)
   expect(true, "expected one reveal for a retained page")
+  let retired = UIView()
+  page.view.addSubview(retired)
+  scene.nodes[22] = .init(node: 22, generation: 7)
+  host.views[22] = retired
+  let deletion = SceneRevision()
+  deletion.header = .init(revision: revision, whole: 0, roots: 0)
+  revision += 1
+  deletion.removals = [.init(table: SceneTable.node.rawValue, key: (7 << 32) | 22)]
+  _ = try! host.apply(deletion)
+  check(
+    scene.nodes[22] == nil && host.views[22] == nil && retired.superview == nil,
+    "a packed node removal left its view mounted")
   reset()
   publish(false, entries: [.init(visit: 4, node: 40, outlet: 1, column: 1)])
   expect(true, "another column blocked the page reveal")

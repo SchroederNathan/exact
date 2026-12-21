@@ -191,6 +191,14 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
             "a large search title joined the bar reveal",
         ),
         (
+            "packed-removal",
+            "ApplierApply.swift",
+            Reveal,
+            "UInt32(truncatingIfNeeded: $0.key)",
+            "UInt32(exactly: $0.key)",
+            "a packed node removal left its view mounted",
+        ),
+        (
             "route-settings",
             "ApplierApply.swift",
             Reveal,

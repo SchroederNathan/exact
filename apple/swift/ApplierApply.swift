@@ -2,7 +2,8 @@ import UIKit
 
 extension Revision {
   func removedNodes(_ table: SceneTable) -> [UInt32] {
-    removals.compactMap { $0.table == table.rawValue ? UInt32(exactly: $0.key) : nil }
+    // Node keys carry the generation above the low 32-bit node ID.
+    removals.compactMap { $0.table == table.rawValue ? UInt32(truncatingIfNeeded: $0.key) : nil }
   }
 }
 
