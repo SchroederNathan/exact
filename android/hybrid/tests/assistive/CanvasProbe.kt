@@ -193,7 +193,7 @@ private fun checkBoxClips(context: Context) {
     val density = context.resources.displayMetrics.density
     fun px(dp: Int) = (dp * density).roundToInt()
     val scene = SceneState()
-    scene.roots = intArrayOf(1, 3, 5)
+    scene.roots = intArrayOf(1, 3, 5, 10, 12, 14)
     fun box(boxId: Int, left: Float) = SceneNode(boxId).apply {
         x = left
         width = 64f
@@ -217,16 +217,43 @@ private fun checkBoxClips(context: Context) {
     box(1, 0f)
     box(3, 64f).clipEnabled = false
     box(5, 128f).apply {
-        radiusTL = 128f
+        radiusTL = Float.MAX_VALUE
         radiusTR = 0f
         radiusBR = 0f
-        radiusBL = 128f
+        radiusBL = Float.MAX_VALUE
         borderLeft = 16f
         borderTop = 8f
         clipX = borderLeft
         clipY = borderTop
         clipW = width - clipX
         clipH = height - clipY
+    }
+    box(10, 192f).apply {
+        radiusBR = 0f
+        radiusBL = 0f
+        borderTop = 8f
+        borderRight = 8f
+        borderBottom = 8f
+        borderLeft = 8f
+        borderColorTop = Color.RED
+        borderColorRight = Color.RED
+        borderColorBottom = Color.RED
+        borderColorLeft = Color.RED
+        clipX = 8f
+        clipY = 8f
+        clipW = 48f
+        clipH = 48f
+    }
+    box(12, 256f).apply {
+        borderLeft = 16f
+        borderColorLeft = Color.RED
+        clipX = 16f
+        clipW = 48f
+    }
+    box(14, 320f).apply {
+        borderRight = 48f
+        borderColorRight = Color.RED
+        clipW = width - borderRight
     }
     val view = ExactCanvasView(
         context, scene, TextMeasurer(density),
@@ -235,7 +262,7 @@ private fun checkBoxClips(context: Context) {
         onPress = { _, _, _ -> }, onScrollReport = { _, _ -> },
         onGestureCommit = { _, _, _, _, _ -> }, onLocalScroll = {},
     )
-    val pixels = Bitmap.createBitmap(px(192), px(64), Bitmap.Config.ARGB_8888)
+    val pixels = Bitmap.createBitmap(px(384), px(64), Bitmap.Config.ARGB_8888)
     view.layout(0, 0, pixels.width, pixels.height)
     view.draw(Canvas(pixels))
     fun expect(x: Int, y: Int, color: Int) {
@@ -253,6 +280,22 @@ private fun checkBoxClips(context: Context) {
     expect(128 + 22, 16, Color.BLUE)
     expect(128 + 2, 32, Color.TRANSPARENT)
     expect(128 + 62, 10, Color.BLUE)
+    // The border curves with the two top corners and stays square at the bottom.
+    for (x in listOf(2, 62)) {
+        expect(192 + x, 2, Color.TRANSPARENT)
+        expect(192 + x, 62, Color.RED)
+    }
+    for (x in listOf(12, 52)) expect(192 + x, 12, Color.RED)
+    expect(192 + 18, 18, Color.BLUE)
+    // A left border alone ends on an inner arc with radii (16, 32).
+    expect(256 + 2, 2, Color.TRANSPARENT)
+    expect(256 + 18, 8, Color.RED)
+    expect(256 + 22, 16, Color.BLUE)
+    expect(256 + 60, 32, Color.BLUE)
+    // The left corners do not fit in the remaining 16 dp. Neither the child nor the border may leak.
+    expect(320 + 8, 4, Color.TRANSPARENT)
+    expect(320 + 8, 32, Color.BLUE)
+    expect(320 + 48, 32, Color.RED)
 
     // The row fits the port but the item overflows it by more than the culling margin.
     scene.roots = intArrayOf(7)

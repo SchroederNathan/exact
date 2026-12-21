@@ -133,7 +133,13 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   still pending. Enter can submit the retained text for the new folder.
   **Back** requests the previous page and submitted name search using
   the current listing's parent key. Keep at most 32 parent visits in
-  Contract. Store only page numbers, name orders, searches and filters.
+  Contract. Store the child name, page number, name order, search and
+  filter for each step. Keep up to 32 return steps for **Forward**.
+  Offer it only when a folder of that exact name is on the visible
+  page. Use the new listing's key. Restore a name search and page in
+  either direction. After a content search return to the child's
+  first page without reading file contents. Opening a folder directly,
+  Up, Home and **End search** clear the forward steps.
   Apply the previous page filter only if it still matches the draft.
   Up discards one visit. Home clears the history. [Return through two
   folders](../host/windows/tests/files/folder.rs) and clamp the page
@@ -208,14 +214,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   behind earlier input. Drop it on a different frame or lost focus.
   Only a foreground choice can authorize a clipboard write.
   [Inspect the native commands and their labels](../host/windows/tests/desktop/mod.rs).
-- **Display shortcuts.** Forward F5, Alt+Left and Alt+Up to the existing
+- **Display shortcuts.** Forward F5, Alt+Left, Alt+Right and Alt+Up to the existing
   [shortcut dispatcher](../host/linux/src/host/typing.rs) with the
   modifiers and repeat bit recorded on receipt. A visible button
   declares the chord in `aria-keyshortcuts`. If no button takes it,
   deliver the key name to `keydown`. For a handler that requests a
   `KeyboardEvent`, preserve Shift, Control, Alt, Meta and repeat.
-  Send `ArrowLeft` with Alt for Alt+Left. Only the dedicated Back
-  key sends `BrowserBack` (LLP 1231 D10).
+  Send the arrow name with Alt for Alt+Left and Alt+Right. Only the
+  dedicated keys send `BrowserBack` and `BrowserForward` (LLP 1231 D10).
   On the display, map Control with A through Z to a lowercase
   [key name](../host/windows/src/win32/keys.rs). Preserve Shift.
   Leave Control with Alt to Windows for layouts that use AltGr.
@@ -374,7 +380,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   an incomplete reply makes the previous pair ineligible.
   On submission, keep the displaced pair in window state only if
   complete and at most 10,000 UTF-16 units. Keep at most eight such
-  pairs. Show one at a time. Browsing preserves the draft and any
+  pairs. Show one in full at a time. In **History** or on Ctrl+H,
+  list the earlier pairs in order with a line for each question
+  and reply. Selecting one opens the answer. Escape returns to
+  the previous selection. Browsing preserves the draft and any
   warning about the latest request. Leave history on review. Never
   take outgoing context from history. Forget it on return to the
   model list or close. Confirm before clearing a conversation or
@@ -588,6 +597,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     Drop pending frames on replacement and reject callbacks from a
     previous load, including replay. [Check](../host/windows/tests/player/app.rs)
     audio to video to audio, pause, painted pixels and late errors.
+  - Let Player expand a video into the space used by its queue.
+    Keep the video mounted so a paused frame and its playback
+    position survive expansion and resize. Move focus to the size
+    button when hiding the queue. Keep playback controls reachable.
+    Escape restores the playing row. Changing tracks reveals the new
+    row. Repeating a track keeps the chosen size.
 - **Tabular input.** [Open](../host/windows/sheet/main.rs) one regular
   UTF-8 table of at most 64 KiB at launch. Answer `tableText` from that
   snapshot. Keep the path out of the plan. Compile and check
@@ -644,6 +659,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     and numeric results to the right. Keep labels, errors and
     formula sources on the left. Switching views changes neither
     the source nor the exported text.
+  - Offer to sum two or more selected cells in one column or row.
+    Name the destination immediately below or to the right. Require
+    empty source text there and an empty draft. Keep fill, copy and
+    revision warnings visible. Insert the formula as one undoable
+    edit and reveal its cell. [Check both directions and a late
+    click after typing](../host/windows/tests/sheet/history.rs).
   - Within one calculation, retain at most one completed summary
     per pair of column endpoints. Reuse it for an equal rectangle
     or extend it down from the same first row. Visit new cells in
@@ -5793,8 +5814,18 @@ extra mark when the body no longer starts with U+FEFF.
 Attach the native File menu only to a window with a document. Measure
 the client area after attaching it. Give the field and its text service
 first refusal on keys. For Open or Ctrl+O, start the same executable
-without paths. Its picker runs independently so the current window can
-keep saving and handling errors. Save queues the same operation as Ctrl+S.
+without paths. For New or Ctrl+N, start it with only `--new`. Both
+pickers run independently so the current window can keep saving and
+handling errors. Cancel leaves the current document untouched.
+
+New takes one unused name. On the document worker, share the
+[creation path](../host/windows/form/src/document.rs) with Save As.
+Acquire the lease, flush and publish an empty file without replacement,
+verify its contents and keep the lease for editing. Refuse an occupied
+name. Leave the new file in place even if the user types nothing.
+[Check creation and a collision](../host/windows/form/tests/document.rs).
+
+Save queues the same operation as Ctrl+S.
 Close and Ctrl+W follow the window close path. [Check the menu, queued
 edit and held close key](../host/windows/form/tests/desktop/actions.rs).
 

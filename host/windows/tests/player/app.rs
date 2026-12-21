@@ -8,6 +8,95 @@ impl Playlist {
 }
 
 #[test]
+fn seeded_expand_keeps_the_paused_picture_and_restores_the_playing_row() {
+    let root = tempfile::tempdir().unwrap();
+    let paths: Vec<_> = (0..20)
+        .map(|i| {
+            let path = root.path().join(format!("Scene {i}.mp4"));
+            std::fs::write(&path, [0; 8]).unwrap();
+            path
+        })
+        .collect();
+    let queue = Playlist::open(&paths).unwrap();
+    let mut app = Display::with_calls(plan().unwrap(), queue, (640, 480), 96, || {}).unwrap();
+    let show = |frame, _| Ok(frame);
+    let key = |app: &mut Display<Playlist>, key, control| {
+        let held = Held {
+            control,
+            ..Held::default()
+        };
+        app.dispatch(Input::Stroke(key, held, false), show).unwrap();
+    };
+    let current =
+        |app: &Display<Playlist>| app.host.companion().audio.values().next().unwrap().clone();
+    app.dispatch(Input::Expose, show).unwrap();
+    key(&mut app, "MediaTrackPrevious", false);
+    click(&mut app, "play-19");
+    key(&mut app, "MediaPause", false);
+    let clip = current(&app);
+    assert!(clip.paused);
+    app.host
+        .audio_event(&clip, AudioEvent::DurationChange(63.))
+        .unwrap();
+    app.host
+        .audio_event(&clip, AudioEvent::TimeUpdate(9.))
+        .unwrap();
+    app.host.pictures_with(Box::new(|_| {
+        Some(display::Picture {
+            width: 16,
+            height: 9,
+            pixels: vec![0xb825caff; 16 * 9],
+        })
+    }));
+    app.dispatch(Input::Tick, show).unwrap();
+    let area = |app: &Display<Playlist>| {
+        app.host
+            .presented()
+            .unwrap()
+            .frame
+            .pixels
+            .iter()
+            .filter(|&&p| p == 0xffb825ca)
+            .count()
+    };
+    let visible = |app: &Display<Playlist>, name: &str| {
+        let node = app.host.find(name).expect(name);
+        assert!(
+            app.host.presented().unwrap().controls.iter().any(|c| {
+                c.node == node
+                    && c.rect.h > 0
+                    && c.rect.y >= c.clip.y
+                    && c.rect.y + c.rect.h <= c.clip.y + c.clip.h
+            }),
+            "{name} clipped"
+        );
+    };
+    let small = area(&app);
+    assert!(small > 50_000);
+    key(&mut app, "e", true);
+    assert!(area(&app) > 2 * small);
+    assert!(app.host.find("play-19").is_none());
+    for name in ["expand", "timeline", "volume", "toggle", "next", "repeat"] {
+        visible(&app, name);
+    }
+    assert_eq!(app.host.focus(), app.host.find("expand"));
+    app.dispatch(Input::Resize((960, 720), 96), show).unwrap();
+    assert!(area(&app) > 5 * small);
+    assert_eq!(current(&app), clip);
+    assert_eq!(app.host.text("time").as_deref(), Some("0:09 / 1:03"));
+    key(&mut app, "Escape", false);
+    assert_eq!(area(&app), small);
+    visible(&app, "play-19");
+    assert_eq!(current(&app), clip);
+    click(&mut app, "expand");
+    assert!(app.host.find("play-19").is_none());
+    key(&mut app, "MediaTrackNext", false);
+    visible(&app, "play-0");
+    assert_ne!(current(&app).source, clip.source);
+    assert_eq!(area(&app), small);
+}
+
+#[test]
 fn seeded_volume_survives_mute_and_track_changes_without_seeking() {
     let root = tempfile::tempdir().unwrap();
     let paths = ["Night.wav", "Day.mp4"].map(|name| root.path().join(name));
@@ -497,6 +586,9 @@ fn seeded_repeat_retires_the_finished_load_even_with_one_track() {
         assert!(!wrapped.paused);
         assert_ne!(wrapped, first);
         click(&mut app, "next");
+        if count == 2 {
+            click(&mut app, "expand");
+        }
         let before = track(&app);
         send(&mut app, AudioEvent::TimeUpdate(5.));
         let ctrl = Held {
@@ -511,6 +603,7 @@ fn seeded_repeat_retires_the_finished_load_even_with_one_track() {
         assert_eq!(app.host.text("time").as_deref(), Some("0:05 / –:––"));
         send(&mut app, AudioEvent::Ended);
         let after = track(&app);
+        assert_eq!(app.host.find("play-0").is_none(), count == 2);
         assert_eq!(after.source, before.source);
         assert_ne!(after, before);
         assert!(!after.paused);

@@ -146,6 +146,21 @@ extension ExactMacAppDelegate {
       move(end)
       return end
     }
+    // The same final offset can follow a bounce or a swipe through a row.
+    for pixels: CGFloat in [2, -1] {
+      roundTrip { end in
+        let center = NotificationCenter.default
+        center.post(name: NSScrollView.willStartLiveScrollNotification, object: port)
+        precondition(port.isLiveScrolling)
+        let y = end + pixels * clipView.scrollPixel
+        move(y)
+        precondition(abs(clipView.scrollPosition.y - y) < 0.01)
+        move(end)
+        center.post(name: NSScrollView.didEndLiveScrollNotification, object: port)
+        until({ !port.isLiveScrolling }, "inspector did not settle")
+        return pixels > 0 ? 2100 : end
+      }
+    }
     move(0)
     press("smaller")
     verify(0.5)

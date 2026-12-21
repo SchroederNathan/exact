@@ -858,7 +858,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
     }
     private val bgRect = RectF()
-    private val bgPath = Path()
+    private val bgPath = BoxPath()
     private val layerMatrix = Matrix()
     private val childInvMatrix = Matrix()
     private val clearClipScratch = BackdropClipOutScratch()
@@ -872,7 +872,6 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
     private var borderColorRight: Int = 0
     private var borderColorBottom: Int = 0
     private var borderColorLeft: Int = 0
-    private var borderUniformRadiusPx: Float = -1f
     var bgColor: Int = 0
         set(value) {
             if (field != value) {
@@ -895,11 +894,10 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
         cRight: Int,
         cBottom: Int,
         cLeft: Int,
-        uniformRadiusPx: Float,
     ) {
         if (borderTopPx != btPx || borderRightPx != brPx || borderBottomPx != bbPx || borderLeftPx != blPx ||
             borderColorTop != cTop || borderColorRight != cRight || borderColorBottom != cBottom ||
-            borderColorLeft != cLeft || borderUniformRadiusPx != uniformRadiusPx
+            borderColorLeft != cLeft
         ) {
             borderTopPx = btPx
             borderRightPx = brPx
@@ -909,7 +907,6 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
             borderColorRight = cRight
             borderColorBottom = cBottom
             borderColorLeft = cLeft
-            borderUniformRadiusPx = uniformRadiusPx
             invalidate()
         }
     }
@@ -1207,7 +1204,8 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
             cRight = borderColorRight,
             cBottom = borderColorBottom,
             cLeft = borderColorLeft,
-            uniformRadiusPx = borderUniformRadiusPx,
+            radii = cornerRadiiPx?.copyInto(layerRadiiPx),
+            path = bgPath,
             strokePaint = borderStrokePaint,
             fillPaint = bgPaint,
         )

@@ -336,11 +336,14 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let (count, slot) = p.bindings.fact_slots();
     let shared_slots = count < p.bindings.len();
     let mut pages = Vec::<BindingPage>::with_capacity(count.div_ceil(PAGE));
+    let mut repeated = (SELECT & BOUND_STYLE != 0 && p.bindings.cacheable_len() != 0)
+        .then(|| exact_plan::BindingCache::new(count));
     let mut next = 0;
     let mut implied_count = 0;
     let mut refused_layout = 0;
     let mut duplicate_layout = false;
-    let mut slot_events = BTreeMap::<usize, Vec<String>>::new();
+    // First occurrences append their refusals in increasing slot order.
+    let mut slot_events = Vec::<(usize, String)>::new();
     let mut refused_axes = BTreeMap::new();
     let placed_grid = core::cell::LazyCell::new(|| {
         p.bindings.iter().any(|b| {
@@ -384,12 +387,27 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             site(AdmissionSite::Binding(id), "style-binding.implied");
             implied_count += usize::from(!switch_size);
         }
-        let s = slot(id);
+        let mut s = slot(id);
+        if let Some(cache) = &mut repeated {
+            // A flat table needs a wire index for each occurrence. Its cached
+            // positions and refusal sites live only as long as the current page.
+            if index != 0 && index % PAGE == 0 {
+                cache.clear();
+                slot_events.clear();
+            }
+            s = cache.get_or_insert_with(b, || index);
+        }
         if s < next {
-            let page = &pages[s / PAGE];
+            let page = &mut pages[s / PAGE];
+            if repeated.is_some() {
+                page.indices.push(page.indices[s % PAGE]);
+                next += 1;
+            }
             let c = &page.rows[page.indices[s % PAGE] as usize];
             rules.by_index_mut(c.rule_idx).2 += 1;
-            for key in slot_events.get(&s).into_iter().flatten() {
+            let start = slot_events.partition_point(|(slot, _)| *slot < s);
+            let events = &slot_events[start..];
+            for (_, key) in events.iter().take_while(|(slot, _)| *slot == s) {
                 site(AdmissionSite::Binding(id), key);
                 a.count_str(key, 1, true);
             }
@@ -405,8 +423,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         let mut emit = |key: &str| {
             site(AdmissionSite::Binding(id), key);
             a.count_str(key, 1, true);
-            if shared_slots {
-                slot_events.entry(s).or_default().push(key.into());
+            if shared_slots || repeated.is_some() {
+                slot_events.push((s, key.into()));
             }
         };
         missing_typography |= !missing_typography

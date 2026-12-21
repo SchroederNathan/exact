@@ -424,7 +424,8 @@ where
         Self::product_with(plan, id, host, links, Admitted::new)
     }
 
-    fn product_with<P: IntoPlan>(
+    /// The app may reuse admission for this immutable input and these resolved links.
+    pub fn product_with<P: IntoPlan>(
         shared: P,
         id: u64,
         host: HostInputs,

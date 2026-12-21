@@ -38,13 +38,13 @@ fn caption(ctx: &Canvas, layout: &pango::Layout, r: Rect) {
 }
 
 pub(super) struct Field {
-    layout: pango::Layout,
+    pub(super) layout: pango::Layout,
     x: i32,
     y: i32,
 }
 
 // Pango identifies a cluster by its byte index and a trailing character count.
-fn cursor_byte(value: &str, index: i32, trailing: i32) -> Option<usize> {
+pub(super) fn cursor_byte(value: &str, index: i32, trailing: i32) -> Option<usize> {
     let mut tail = value.get(usize::try_from(index).ok()?..)?.chars();
     for _ in 0..usize::try_from(trailing).ok()? {
         tail.next()?;

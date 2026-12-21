@@ -170,6 +170,21 @@ extension FoldHostProbeMain {
 
     // One display pixel is enough to leave the end or replace a clamped offset.
     let pixel = 1 / strip.traitCollection.displayScale
+    // Move one pixel from the end saved by the preceding resize.
+    let inside = 283 - pixel
+    strip.contentOffset.x = inside
+    resize(667, 0)
+    resize(350, inside)
+    resize(375, inside)
+    for report in [false, true] {
+      strip.contentOffset.x = 54
+      resize(648, 10)
+      strip.contentOffset.x = 10 - pixel
+      if report { host.applyReportedInsets() }
+      resize(667, 0)
+      resize(375, 10 - pixel)
+    }
+
     strip.contentOffset.x = 54
     resize(648, 10)
     strip.motion = .dragging
@@ -188,19 +203,6 @@ extension FoldHostProbeMain {
       strip.contentOffset.x = 10
       strip.motion = .idle
       resize(375, motion == .dragging || motion == .decelerating ? 283 : 54)
-    }
-    let inside = 283 - pixel
-    strip.contentOffset.x = inside
-    resize(667, 0)
-    resize(350, inside)
-    resize(375, inside)
-    for report in [false, true] {
-      strip.contentOffset.x = 54
-      resize(648, 10)
-      strip.contentOffset.x = 10 - pixel
-      if report { host.applyReportedInsets() }
-      resize(667, 0)
-      resize(375, 10 - pixel)
     }
   }
 }

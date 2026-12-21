@@ -14,9 +14,8 @@ impl Resident {
         let valid = session
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-');
-        if session.is_empty() || session.len() > 40 || !valid {
-            return Err("session id needs 1..40 ASCII letters, digits or hyphens".into());
-        }
+        reject_if!(session.is_empty() || session.len() > 40 || !valid =>
+            "session id needs 1..40 ASCII letters, digits or hyphens".into());
         fs::metadata(app.join("app.contract")).map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -27,11 +26,8 @@ impl Resident {
     /// nor a network transport (LLP 1199 D3).
     pub fn preflight_interactive(session: &str, app: &Path) -> Result<()> {
         let (plan, worker) = Self::preflight_plan(session, app)?;
-        if worker.is_some() {
-            return Err(Failure::environment(
-                "interactive iOS mode does not yet host app-source carriers; run `exact open ios /` for a deterministic carrier session",
-            ));
-        }
+        reject_if!(worker.is_some() =>
+            Failure::environment("interactive iOS mode does not yet host app-source carriers; run `exact open ios /` for a deterministic carrier session"));
         if let Some(fetch) = plan.fetches.iter().next() {
             let name = plan.str(plan.source(fetch.source).name);
             return Err(Failure::environment(format!(
@@ -47,14 +43,13 @@ impl Resident {
         Self::validate(session, app)?;
         let manifest = contract::Manifest::read(app)?;
         let id = &manifest.id;
-        if !id.split('.').all(|label| {
+        reject_if!(!id.split('.').all(|label| {
             !label.is_empty()
                 && label
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        }) {
-            return Err("open ios: invalid app.id; repair ASCII labels in app.json".into());
-        }
+        }) =>
+            "open ios: invalid app.id; repair ASCII labels in app.json".into());
         let (plan, map) = origin::compile(
             &app.join("app.contract"),
             origin::Target::Resident,

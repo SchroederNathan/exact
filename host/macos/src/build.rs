@@ -887,6 +887,8 @@ fn build_compiled(
     };
 
     compiled.stage(app_dir, &contents_dir, &config, selected.vectors)?;
+    let delivery_json =
+        crate::links::updates::record_host(delivery_json, &selected, (plan, &compiled.plan_bytes))?;
     delivery::record(
         &resources_dir,
         delivery_json.as_deref(),

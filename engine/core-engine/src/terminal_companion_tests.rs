@@ -253,3 +253,10 @@ component App
         }
     }
 }
+
+#[test]
+#[cfg(all(target_pointer_width = "64", not(feature = "desktop-audio")))]
+fn unsplit_companion_size() {
+    let bytes = core::mem::size_of::<TerminalCompanion>();
+    assert!(bytes <= 104, "unsplit companion grew to {bytes} bytes");
+}

@@ -27,11 +27,18 @@ type Directory = {
 }
 
 type Visit = {
+  child: string,
   page: number,
   term: string,
   filter: string,
   descending: bool,
 }
+
+fn firstVisit(visits: Visit[]) -> Visit:
+  match visits.at(0) {
+    case some(visit) => visit,
+    case none => Visit(child="", page=0, term="", filter="", descending=false)
+  }
 
 fn entryAt(entries: Entry[], index: number) -> Entry:
   match entries.at(index) {
@@ -51,6 +58,7 @@ fn sourceAt(sources: string[], index: number) -> string:
 component Files:
   state folderId = ""
   state parents: Visit[] = []
+  state future: Visit[] = []
   state page = 0
   state revision = 0
   state query = ""
@@ -67,6 +75,8 @@ component Files:
   derive entries = needle == "" || query == listing.term ? listing.entries : listing.entries.filter(item => item.name.toLowerCase().includes(needle))
   derive cursor = entries.map(item => item.id).indexOf(picked)
   derive selected = entryAt(entries, cursor)
+  derive ahead = firstVisit(future)
+  derive destination = future.length == 0 ? "" : (entries.find(item => item.folder && item.name == ahead.child)?.id ?? "")
   derive picture = isPicture(selected.name.toLowerCase())
   derive pictures = entries.filter(item => item.file && isPicture(item.name.toLowerCase()))
   derive position = pictures.map(item => item.id).indexOf(picked)
@@ -98,23 +108,35 @@ component Files:
     descending = !descending
     browse(folderId, 0, listing.term)
   action openFolder(id: string):
+    future = []
     if id == "":
       parents = []
     filtering = false
     inText = false
     browse(id, 0, "")
-  action descend(id: string):
-    let visit = Visit(page=listing.page, term=listing.term, filter=filtering ? query : "", descending=descending)
+  action remember(child: string):
+    let visit = Visit(child=child, page=listing.page, term=listing.term, filter=filtering ? query : "", descending=descending)
     parents = [visit].concat(parents.slice(0, 31))
-    openFolder(id)
+  action restoreVisit(id: string, visit: Visit):
+    filtering = query != "" && query == visit.filter
+    descending = visit.descending
+    inText = false
+    browse(id, visit.page, visit.term)
+  action descend(item: Entry):
+    remember(item.name)
+    openFolder(item.id)
+  action forward:
+    if destination != "":
+      remember(ahead.child)
+      restoreVisit(destination, ahead)
+      future = future.slice(1)
   action ascend(restore: bool):
-    let previous = match parents.at(0) { case some(visit) => visit, case none => Visit(page=0, term="", filter="", descending=descending) }
+    let previous = firstVisit(parents)
     parents = parents.slice(1)
     if restore:
-      filtering = query != "" && query == previous.filter
-      descending = previous.descending
-      inText = false
-      browse(listing.up, previous.page, previous.term)
+      let visit = Visit(child=previous.child, page=inText ? 0 : listing.page, term=inText ? "" : listing.term, filter=filtering && !inText ? query : "", descending=descending)
+      future = [visit].concat(future.slice(0, 31))
+      restoreVisit(listing.up, previous)
     else:
       openFolder(listing.up)
   action searchFolder:
@@ -129,7 +151,7 @@ component Files:
       browse(folderId, 0, query)
   action choose(item: Entry):
     if item.folder:
-      descend(item.id)
+      descend(item)
     else:
       select(item)
   action select(item: Entry):
@@ -171,7 +193,7 @@ component Files:
       focus("reader")
   action openOrClear:
     if selected.folder:
-      descend(selected.id)
+      descend(selected)
     else:
       reading = ""
       picked = ""
@@ -222,10 +244,13 @@ component Files:
         text "Files" font-size=23 font-weight=700 color="light-dark(#173643, #e7f0f4)"
         input value=query input=filterPage submit=searchFolder inputmode="search" placeholder="Filter this page" aria-label="Filter this page" maxlength=128 height=34 flex=1 min-width=0 testId="filter"
         button "Home" press=openFolder("") disabled=pending(listing) width="4.25rem" height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" aria-keyshortcuts="Control+Home" testId="home"
-        if folderId != "" && !pending(listing) && !failed(listing):
-          if parents.length > 0:
+        if !pending(listing) && !failed(listing):
+          if folderId != "" && parents.length > 0:
             button "Back" press=ascend(true) width="4rem" height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" aria-keyshortcuts="Alt+ArrowLeft BrowserBack" testId="back"
-          button "Up" press=ascend(false) width="3.25rem" height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" aria-keyshortcuts="Alt+ArrowUp" testId="up"
+          if destination != "":
+            button "Forward" press=forward width="5rem" height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" aria-keyshortcuts="Alt+ArrowRight BrowserForward" testId="forward"
+          if folderId != "":
+            button "Up" press=ascend(false) width="3.25rem" height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" aria-keyshortcuts="Alt+ArrowUp" testId="up"
         button "Refresh" press=browse(folderId, failed(listing) ? page : listing.page, search) disabled=pending(listing) width="5rem" height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" aria-keyshortcuts="F5" testId="refresh"
       if pending(listing):
         text (inText ? "Searching text on this page…" : "Opening folder…") color="light-dark(#34515d, #c1d2dd)" font-size=16

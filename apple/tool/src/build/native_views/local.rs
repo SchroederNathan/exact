@@ -293,13 +293,11 @@ fn resolve_packages(
         }
         for view in plan.views.iter().filter(|v| plan.str(v.package) == id) {
             let tag = plan.str(view.tag);
-            if !schema
+            reject_if!(!schema
                 .views
                 .iter()
-                .any(|d| local::view_tag(id, &d.name) == tag)
-            {
-                return Err(format!("{id} has no view for {tag}").into());
-            }
+                .any(|d| local::view_tag(id, &d.name) == tag) =>
+                "{id} has no view for {tag}");
         }
         super::calls::adapter(&schema, &module, stem, &mut bindings);
         super::views::emit(&schema, &module, stem, &mut bindings);
@@ -317,15 +315,13 @@ fn resolve_packages(
                 let tag = local::view_tag(id, view);
                 let metadata: serde_json::Value = serde_json::from_str(plan.str(row.substitute))
                     .map_err(|e| format!("{id}.{name}: {e}"))?;
-                if metadata["viewCommand"]["tag"] != tag
+                reject_if!(metadata["viewCommand"]["tag"] != tag
                     || metadata["viewCommand"]["command"] != method
                     || !schema
                         .views
                         .iter()
-                        .any(|v| v.name == view && v.commands.iter().any(|c| c.name == method))
-                {
-                    return Err(format!("{id} does not declare view command {name}").into());
-                }
+                        .any(|v| v.name == view && v.commands.iter().any(|c| c.name == method)) =>
+                    "{id} does not declare view command {name}");
                 continue;
             }
             if schema.operations.iter().any(|op| op.name == name) {

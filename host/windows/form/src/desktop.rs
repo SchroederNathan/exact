@@ -154,7 +154,7 @@ struct PaintReply {
 
 fn engine(
     plan: FormPlan,
-    #[cfg(feature = "documents")] file: Option<std::path::PathBuf>,
+    #[cfg(feature = "documents")] file: Option<crate::files::Document>,
     handle: usize,
     mut view: Viewport,
     incoming: Receiver<Event>,
@@ -1137,7 +1137,7 @@ unsafe fn pump<T>(window: &Window, worker: &thread::JoinHandle<T>) -> Result<()>
 pub(super) unsafe fn run(
     hwnd: HWND,
     plan: FormPlan,
-    #[cfg(feature = "documents")] file: Option<std::path::PathBuf>,
+    #[cfg(feature = "documents")] file: Option<crate::files::Document>,
 ) -> std::result::Result<(), String> {
     let handle = hwnd.0 as usize;
     let (queue, rx) = Queue::channel();

@@ -362,6 +362,46 @@ fn bundle_plan_keeps_source_and_delivery_digests_distinct() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn delivery_records_the_host_features_a_plan_selects() {
+    let mut config = super::MacosAppConfig::defaults_for("linked");
+    let features = |source: &str, config: &super::MacosAppConfig| {
+        let plan = contract::compile(source).unwrap();
+        let selected = crate::select::select_for_plan(&plan, config, true);
+        crate::links::updates::host_features(&selected, &plan)
+    };
+    let has = |list: &[String], name: &str| list.iter().any(|n| n == name);
+    let text = features("component App:\n  view:\n    text \"Hello\"\n", &config);
+    let tooltip = features(
+        "component App:\n  view:\n    text \"Hello\" title=\"Greeting\"\n",
+        &config,
+    );
+    assert!(has(&tooltip, "tooltips") && !has(&text, "tooltips"));
+    for build in ["core.development", "core.debug_info", "styled_measure"] {
+        assert!(!has(&text, build) && !has(&tooltip, build), "{build}");
+    }
+
+    // A pan handler needs the engine's presentation table, which pointer input alone lacks.
+    let pointer = |event: &str, arguments: &str| {
+        let source = format!(
+            "component App:\n  state n = 0\n  action track({arguments}):\n    n = n + 1\n  view:\n    column width=200 height=200 {event}=track:\n      text \"Hello\"\n"
+        );
+        features(&source, &config)
+    };
+    let press = pointer("pointerdown", "");
+    let pan = pointer("pan", "dx: number, dy: number");
+    assert!(has(&press, "pointer") && has(&pan, "pointer"));
+    let tables = |list: &[String]| list.iter().filter(|n| n.starts_with("tables.")).count();
+    assert!(tables(&pan) > tables(&press), "{pan:?} {press:?}");
+
+    // A native store answers calls that the bytecode of a build without it must implement.
+    assert!(!has(&text, "store"));
+    config.store = true;
+    let stored = features("component App:\n  view:\n    text \"Hello\"\n", &config);
+    assert!(has(&stored, "store"), "{stored:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn seeded_swift_bundle_plan_decoder() {
     use std::process::Command;
 

@@ -7,7 +7,7 @@ use alloc::{
     string::{String, ToString},
 };
 use exact_core_engine::HostInputs;
-use exact_core_plan::StyleColumn as Column;
+use exact_core_plan::{Admitted, PlanInput, StyleColumn as Column};
 use exact_engine_api::{Metrics, Platform, Viewport};
 use exact_scene::text::{AxisOffer, Measurement, StyledPlatform};
 
@@ -100,14 +100,73 @@ pub(super) const COLUMN: Column = if cfg!(all(
     Column::Web
 };
 
-pub(super) fn product(
-    plan: impl exact_core_plan::IntoPlan,
+#[cfg(all(exact_core_product, not(exact_apple_world)))]
+type Admission = Admitted<{ LINKS.data.is_some() }, { LINKS.selection() }>;
+#[cfg(any(not(exact_core_product), exact_apple_world))]
+type Admission = Admitted<true, { u32::MAX }>;
+
+#[cfg(all(exact_core_product, not(exact_core_no_std)))]
+pub(super) struct WindowProduct {
+    pub(super) app: std::sync::Arc<exact_core_engine::ExactApp>,
+    admission: std::sync::OnceLock<(Option<i32>, Result<Admission, String>)>,
+}
+
+#[cfg(all(exact_core_product, not(exact_core_no_std)))]
+impl WindowProduct {
+    pub(super) fn new(input: PlanInput) -> Self {
+        Self {
+            app: exact_core_engine::ExactApp::new(input),
+            admission: Default::default(),
+        }
+    }
+
+    // The archive fixes the product, presenter and style column. Only
+    // UIKit's sampled inset can vary between windows of this app.
+    fn admitted(
+        &self,
+        inset: Option<i32>,
+        inspect: impl Fn() -> Result<Admission, String>,
+    ) -> Result<Admission, String> {
+        let (first, result) = self.admission.get_or_init(|| (inset, inspect()));
+        if *first == inset {
+            result.clone()
+        } else {
+            inspect()
+        }
+    }
+
+    pub(super) fn window(
+        &self,
+        id: u64,
+        measure: impl Measurer,
+        viewport: Viewport,
+    ) -> Result<Interim, String> {
+        product(
+            self.app.plan_input(),
+            id,
+            measure,
+            viewport,
+            |input, links| {
+                self.admitted(links.uikit_row_inset, || {
+                    Admission::new(input.clone(), links)
+                })
+            },
+        )
+    }
+}
+
+#[cfg(all(test, exact_core_product, not(exact_core_no_std)))]
+#[path = "window_admission_tests.rs"]
+mod window_admission_tests;
+
+fn product(
+    plan: PlanInput,
     id: u64,
     measure: impl Measurer,
     viewport: Viewport,
+    admit: impl FnOnce(PlanInput, exact_core_plan::Links) -> Result<Admission, String>,
 ) -> Result<Interim, String> {
     let links = LINKS.in_column(COLUMN);
-    let plan = plan.into_input();
     let host = HostInputs {
         viewport,
         platform: measure.for_plan(plan.plan()),
@@ -156,7 +215,7 @@ pub(super) fn product(
         any(test, exact_core_dynamic, exact_bundle_version)
     ))]
     let reads_version = exact_core_plan::host_facts::reads_bundle_version(plan.plan());
-    let mut engine = Interim::product(plan, id, host, links)?;
+    let mut engine = Interim::product_with(plan, id, host, links, admit)?;
     #[cfg(all(
         target_vendor = "apple",
         not(exact_core_no_std),
@@ -275,7 +334,13 @@ pub(super) fn engine<M: Measurer>(
     viewport: Viewport,
     check_seek: bool,
 ) -> Result<Interim, String> {
-    product(M::load(bytes, check_seek)?, id, measure, viewport)
+    product(
+        M::load(bytes, check_seek)?,
+        id,
+        measure,
+        viewport,
+        Admission::new,
+    )
 }
 
 #[cfg(exact_host_appkit)]

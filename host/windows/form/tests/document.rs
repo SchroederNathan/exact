@@ -36,6 +36,33 @@ fn open(path: &Path) -> Result<(Form, Document), String> {
 }
 
 #[test]
+fn seeded_new_note_publishes_an_empty_file_and_never_adopts_an_existing_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("昼食.md");
+    let taken = folder.path().join("Plans.md");
+    fs::write(&taken, "Keep me").unwrap();
+    let mut new = form(NOTE);
+    assert!(new.create_document(&taken).is_err());
+    assert_eq!(fs::read_to_string(&taken).unwrap(), "Keep me");
+    assert!(new
+        .create_document(&folder.path().join("Wrong.txt"))
+        .is_err());
+    assert!(!folder.path().join("Wrong.txt").exists());
+    new.create_document(&path).unwrap();
+    assert!(fs::read(&path).unwrap().is_empty());
+    assert!(open(&path).is_err());
+    let page = new.stage().unwrap();
+    let field = &page.fields[0];
+    let mut input = Document::new(field.field, page.revision, &field.initial).unwrap();
+    new.present(page.painted).unwrap();
+    new.edit(input.replace(0..0, "# Lunch").unwrap().unwrap())
+        .unwrap();
+    new.save_document().unwrap();
+    drop(new);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# Lunch");
+}
+
+#[test]
 fn seeded_reopen_preserves_unicode_and_edited_ranges() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("Lunch 計画.md");

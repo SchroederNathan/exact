@@ -1,11 +1,16 @@
 use exact_windows_form::FormPlan;
 use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
 use windows::Win32::{Foundation::HWND, UI::Controls::Dialogs::*};
-use windows_core::{w, PWSTR};
+use windows_core::{w, PCWSTR, PWSTR};
 
 #[cfg(test)]
 #[path = "../tests/desktop/files.rs"]
 mod tests;
+
+pub struct Document {
+    pub path: PathBuf,
+    pub create: bool,
+}
 
 pub fn companion() -> Result<Option<FormPlan>, String> {
     let path = std::env::current_exe()
@@ -23,8 +28,9 @@ pub fn launch(plan: FormPlan) -> Result<(), String> {
         exact_windows::with_window(Some(crate::desktop::root), |raw| {
             let hwnd = HWND(raw);
             let mut paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-            if paths.is_empty() {
-                paths = choose(hwnd, false)?;
+            let create = matches!(paths.as_slice(), [arg] if arg.as_os_str() == "--new");
+            if create || paths.is_empty() {
+                paths = choose(hwnd, create.then(|| w!("Create a new note")))?;
             }
             let Some(path) = distribute(paths, |path| {
                 std::process::Command::new(std::env::current_exe()?)
@@ -35,7 +41,7 @@ pub fn launch(plan: FormPlan) -> Result<(), String> {
             else {
                 return Ok(());
             };
-            crate::desktop::run(hwnd, plan, Some(path))
+            crate::desktop::run(hwnd, plan, Some(Document { path, create }))
         })
     }
 }
@@ -83,14 +89,14 @@ fn selection(buffer: &[u16]) -> Vec<PathBuf> {
 }
 
 pub unsafe fn save_as(hwnd: HWND) -> Result<Option<PathBuf>, String> {
-    Ok(choose(hwnd, true)?.pop())
+    Ok(choose(hwnd, Some(w!("Save note under a new name")))?.pop())
 }
 
-unsafe fn choose(hwnd: HWND, save: bool) -> Result<Vec<PathBuf>, String> {
+unsafe fn choose(hwnd: HWND, save: Option<PCWSTR>) -> Result<Vec<PathBuf>, String> {
     let mut name = vec![0u16; 32768];
-    let (title, flags) = if save {
+    let (title, flags) = if let Some(title) = save {
         (
-            w!("Save note under a new name"),
+            title,
             OFN_DONTADDTORECENT | OFN_NODEREFERENCELINKS | OFN_NOTESTFILECREATE,
         )
     } else {
@@ -110,7 +116,7 @@ unsafe fn choose(hwnd: HWND, save: bool) -> Result<Vec<PathBuf>, String> {
         Flags: flags | OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY,
         ..Default::default()
     };
-    let accepted = if save {
+    let accepted = if save.is_some() {
         GetSaveFileNameW(&mut request)
     } else {
         GetOpenFileNameW(&mut request)

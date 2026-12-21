@@ -794,71 +794,42 @@ impl Entitlements {
 /// Discover bundled `.ttf`/`.otf` fonts under `<app_dir>/assets/fonts/` and declared
 /// `plan.faces`, returning deterministic sorted relative bundle paths (`assets/...`) for `UIAppFonts`.
 pub fn collect_bundled_fonts(app_dir: &std::path::Path, plan: &Plan) -> Vec<String> {
+    use crate::fs_confined::join_confined;
     let mut found = BTreeSet::new();
-    for face in &plan.faces {
-        let raw = plan.str(face.source).trim();
-        let lower = raw.to_ascii_lowercase();
-        if !(lower.ends_with(".ttf") || lower.ends_with(".otf"))
-            || !exact_plan::is_portable_asset_path(raw)
+    let mut add = |source: &str| {
+        let lower = source.to_ascii_lowercase();
+        if (lower.ends_with(".ttf") || lower.ends_with(".otf"))
+            && exact_plan::is_portable_asset_path(source)
+            && join_confined(app_dir, source)
+                .is_ok_and(|path| path.symlink_metadata().is_ok_and(|m| m.is_file()))
         {
-            continue;
+            found.insert(source.to_owned());
         }
-        let Ok(clean) = crate::fs_confined::clean_relative(raw) else {
-            continue;
-        };
-        let Ok(confined) = crate::fs_confined::join_confined(app_dir, &clean) else {
-            continue;
-        };
-        let regular_non_symlink = std::fs::symlink_metadata(&confined)
-            .map(|m| m.file_type().is_file())
-            .unwrap_or(false);
-        if regular_non_symlink {
-            found.insert(raw.to_owned());
-        }
+    };
+    for face in &plan.faces {
+        add(plan.str(face.source).trim());
     }
-    fn walk_fonts(root: &std::path::Path, dir: &std::path::Path, out: &mut BTreeSet<String>) {
+    let mut pending = vec![std::path::PathBuf::from("assets/fonts")];
+    while let Some(relative) = pending.pop() {
+        let Ok(dir) = join_confined(app_dir, &relative) else {
+            continue;
+        };
         let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
+            continue;
         };
         for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else {
+            let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if ft.is_symlink() {
-                continue;
-            }
-            let path = entry.path();
-            if ft.is_dir() {
-                walk_fonts(root, &path, out);
-            } else if ft.is_file() {
-                let name = entry.file_name();
-                let Some(s) = name.to_str() else {
-                    continue;
-                };
-                if s.starts_with('.') {
-                    continue;
-                }
-                let lower = s.to_ascii_lowercase();
-                if lower.ends_with(".ttf") || lower.ends_with(".otf") {
-                    if let Ok(rel) = path.strip_prefix(root) {
-                        if let Some(rel_str) = rel.to_str() {
-                            let portable = rel_str.replace('\\', "/");
-                            if exact_plan::is_portable_asset_path(&portable)
-                                && crate::fs_confined::join_confined(root, rel).is_ok()
-                            {
-                                out.insert(portable);
-                            }
-                        }
-                    }
+            let name = entry.file_name();
+            let path = relative.join(&name);
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() && !name.as_encoded_bytes().starts_with(b".") {
+                if let Some(source) = path.to_str() {
+                    add(&source.replace('\\', "/"));
                 }
             }
-        }
-    }
-    if let Ok(fonts_dir) =
-        crate::fs_confined::join_confined(app_dir, std::path::Path::new("assets/fonts"))
-    {
-        if std::fs::symlink_metadata(&fonts_dir).is_ok_and(|m| m.file_type().is_dir()) {
-            walk_fonts(app_dir, &fonts_dir, &mut found);
         }
     }
     found.into_iter().collect()

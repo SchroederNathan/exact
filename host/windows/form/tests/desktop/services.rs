@@ -426,7 +426,13 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
     let mut form = plan.open(view.size()).unwrap();
     #[cfg(feature = "documents")]
     let saves = match trial {
-        Trial::Save(path) => Some(save::Saves::open(&mut form, Some(path.to_owned())).unwrap()),
+        Trial::Save(path) => {
+            let file = crate::files::Document {
+                path: path.to_owned(),
+                create: false,
+            };
+            Some(save::Saves::open(&mut form, Some(file)).unwrap())
+        }
         _ => None,
     };
     let reply = |form: &mut Form, page: Page, view, requested| {

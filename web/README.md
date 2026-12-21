@@ -628,6 +628,11 @@ A bound length can choose between finite string alternatives and interpolate
 them into a calculation. Shared Boolean tests keep the same value throughout
 the interpolation. With K distinct tests, at most 2^K alternatives reach the
 length grammar, and each distinct reachable string is checked once.
+A string field of a live record, read directly or through a derive, an
+option or a list row, has no finite alternatives. `web.static-required`
+refuses that length at its property, even when a press first mounts the
+element. For a changing percentage, bind a numeric field with a fixed unit,
+as in `` width=`${item.percent}%` ``.
 The publisher keeps up to 16 distinct numeric stops for a bound length.
 Offsets, box dimensions, flex basis, flex factors and scale can also read
 continuous numbers. Each number must be finite. Offsets and scale allow

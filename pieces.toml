@@ -3706,6 +3706,7 @@ seeded = "cargo test -p exact-windows-form seeded_"
 interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
+  [41, "Start a document in an independent window and share verified file creation with Save As (LLP 1197 D6)."],
   [12, "Keep UTF-8 signatures outside the Markdown field and preserve them on save and recovery (LLP 1197 D6)."],
   [24, "Move the document caret to headings from Search and the keyboard (LLP 1197 D2)."],
   [160, "Offer native formatting buttons for Markdown documents and preserve the live edit target across focus changes (LLP 1197 D2)."],

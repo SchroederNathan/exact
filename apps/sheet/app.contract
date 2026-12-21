@@ -127,6 +127,11 @@ component SheetApp:
   }
   derive filled = applied > 0 && recent.row == top && recent.column == left && recent.height == bottom - top + 1 && recent.width == right - left + 1 ? recent.fill : ""
   derive canFill = active.address != "" && !interrupted && !pending(sheet) && applied < 128
+  derive rangeAddress = `${readCell(sheet.rows, top, left).address}:${readCell(sheet.rows, bottom, right).address}`
+  derive totalRow = bottom == top ? top : bottom + 1
+  derive totalColumn = left == right ? left : right + 1
+  derive destination = readCell(sheet.rows, totalRow, totalColumn)
+  derive lineSelected = (bottom > top && left == right) || (left < right && top == bottom)
   derive newRows = max(sheet.rows.length, top + height)
   derive newColumns = max(sheet.columns.length, left + width)
   derive canExpand = canFill && !multiple && rectangular && !fits && newRows <= 512 && newColumns <= 26 && newRows * newColumns <= 6144
@@ -139,6 +144,7 @@ component SheetApp:
   derive selectedBytes = bytesThroughBottom - bytesAboveTop
   derive tooLarge = selectedBytes - 1 > 65536
   derive canClear = canFill && selectedBytes > (bottom - top + 1) * (right - left + 1)
+  derive canSum = canFill && lineSelected && draft == "" && destination.address != "" && destination.source == "" && !confirming && !growsDown && !growsRight && !tooLarge
   action requestClose:
     if applied > 0 || (draft != "" && draft != loadedDraft):
       preventDefault()
@@ -176,12 +182,20 @@ component SheetApp:
       refresh input
     else:
       refresh sheet
-  action commit(change: Edit):
+  action record(change: Edit):
     confirming = false
-    firstColumn = reveal(firstColumn, activeColumn, visibleCount)
     revisions = revisions.slice(0, applied).concat([change])
     applied = applied + 1
+  action commit(change: Edit):
+    record(change)
+    firstColumn = reveal(firstColumn, activeColumn, visibleCount)
     focus("selection")
+  action addTotal:
+    if canSum:
+      record(Edit(row=totalRow, column=totalColumn, text=`=SUM(${rangeAddress})`, fill="", height=1, width=1))
+      firstColumn = reveal(firstColumn, totalColumn, visibleCount)
+      scrollIntoView("grid", totalRow, block="nearest")
+      choose(totalRow, totalColumn)
   action apply:
     if canApply:
       commit(Edit(row=top, column=left, text=replacement, fill="", height=height, width=width))
@@ -333,7 +347,9 @@ component SheetApp:
             else:
               if multiple:
                 row height=22 flex-shrink=0 align-items="center" gap=16:
-                  text `${readCell(sheet.rows, top, left).address}:${readCell(sheet.rows, bottom, right).address}` font-size=14 font-weight=700 color="light-dark(#254d92, #c5dcff)" testId="range"
+                  text rangeAddress font-size=14 font-weight=700 color="light-dark(#254d92, #c5dcff)" testId="range"
+                  if canSum:
+                    button `Sum in ${destination.address}` press=addTotal testId="sum" aria-label=`Sum ${rangeAddress} in ${destination.address}` appearance="none" display="flex" justify-content="center" align-items="center" height=22 width=122 border-radius=4 font-size=14 font-weight=600 color="light-dark(#254d92, #c5dcff)" background-color="light-dark(#dfe9ff, #30456a)"
                   if growsDown || growsRight:
                     text (growsDown && growsRight ? "Both fills exceed 256 characters in a cell." : growsDown ? "Fill down exceeds 256 characters in a cell." : "Fill right exceeds 256 characters in a cell.") testId="fill-limit" font-size=14 color="light-dark(#a33025, #ffafa9)"
                   elif tooLarge:
@@ -346,7 +362,7 @@ component SheetApp:
                     text `Filled from column ${letterAt(sheet.columns, left)} through ${letterAt(sheet.columns, right)} · Ctrl+Z to undo` testId="filled" font-size=14 color="light-dark(#254d92, #c5dcff)"
                   elif filled == "down":
                     text `Filled ${bottom - top} ${bottom - top == 1 ? "row" : "rows"} from row ${top + 1} · Ctrl+Z to undo` testId="filled" font-size=14 color="light-dark(#254d92, #c5dcff)"
-                  elif bottom - top > 256:
+                  elif bottom - top > 256 && !canSum:
                     text `${bottom - top + 1} rows · Select fewer rows to paste up to 256 characters.` testId="paste-limit" font-size=14 color="light-dark(#445a78, #b7cbe5)"
                   elif draft != "" && !fits:
                     text `Paste a matching block (${bottom - top + 1} × ${right - left + 1}). Esc selects one cell.` testId="shape-error" font-size=14 color="light-dark(#a33025, #ffafa9)"

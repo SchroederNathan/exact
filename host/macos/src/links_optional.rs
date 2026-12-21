@@ -470,6 +470,7 @@ struct MacSectionHeaders {
   guard let scroll = host.views[id] as? SceneScrollView else { return false }
   if !scroll.isLiveScrolling { scroll.beginScrollGesture() }
   let axis = scroll.mainAxis()
+  scroll.acceptScrollRequest(axis.across ? 1 : 2)
   let clamped = max(0, min(axis.maximum, offset))
   let pt = axis.across ? NSPoint(x: clamped, y: 0) : NSPoint(x: 0, y: clamped)
   scroll.contentView.scrollToPosition(pt)

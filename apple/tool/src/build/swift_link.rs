@@ -178,9 +178,7 @@ pub(super) fn select_opt_in_hosts(
 ) -> Result<swift_hooks::SwiftHooks> {
     sources.swift(own.config.audio, "video/Audio");
     let host = |used: bool, name: &str| -> Result<bool> {
-        if canvas && used {
-            return Err(crate::admit::canvas_conflict(name).into());
-        }
+        reject_if!(canvas && used => crate::admit::canvas_conflict(name).into());
         Ok(!canvas && (resident || used))
     };
     let video = host(exact_core_link::plan_uses_video(plan), "<video>")?;
@@ -915,12 +913,8 @@ fn link_and_finalize(
             module_pack::export(ctx.out, &archive, dir)?;
             return Ok(None);
         }
-        if !archive.is_file() {
-            return Err(Failure::environment(format!(
-                "missing archive for {target}; run exact-apple-tool prebuild {}",
-                ctx.platform
-            )));
-        }
+        reject_if!(!archive.is_file() =>
+            Failure::environment(format!("missing archive for {target}; run exact-apple-tool prebuild {}", ctx.platform)));
         args.push(archive.display().to_string());
         if ctx.unused {
             args.extend(

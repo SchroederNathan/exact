@@ -43,9 +43,7 @@ impl BuilderIdentity {
             return Ok(false);
         }
         let unreadable = "cannot inspect the host builder; check ps";
-        if !output.status.success() {
-            return Err(unreadable.into());
-        }
+        reject_if!(!output.status.success() => unreadable.into());
         let record = std::str::from_utf8(&output.stdout).map_err(|_| unreadable)?;
         let (state, start) = record
             .trim()
@@ -153,9 +151,7 @@ fn claim_host_build_with(
             notice(key);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(waiting().into());
-        }
+        reject_if!(remaining.is_zero() => waiting().into());
         std::thread::sleep(remaining.min(Duration::from_millis(100)));
     }
     let lock = BuilderLock(lock);
@@ -168,9 +164,7 @@ fn claim_host_build_with(
             let owner: BuilderIdentity = serde_json::from_slice(&record).map_err(|e| {
                 format!("prebuilt host {key} has an unreadable builder identity: {e}; check its .{HOST_BUILD_MARKER} entry")
             })?;
-            if owner.still_running()? {
-                return Err(waiting().into());
-            }
+            reject_if!(owner.still_running()? => waiting().into());
         }
         // A builder can exit before publishing its holder record.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -233,11 +227,8 @@ pub(super) fn prepare_for(
     let building = if host.exists() {
         None
     } else {
-        if kind == ResidentKind::Core && super::catalogue::declared("cache:apple-resident") {
-            return Err(Failure::environment(format!(
-                "resident simulator host {key} was not published; rerun the resident_host publisher"
-            )));
-        }
+        reject_if!(kind == ResidentKind::Core && super::catalogue::declared("cache:apple-resident") =>
+            Failure::environment(format!("resident simulator host {key} was not published; rerun the resident_host publisher")));
         claim_host_build(&host, &key)?
     };
     let Some(building) = building else {

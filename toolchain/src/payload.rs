@@ -1,11 +1,11 @@
 //! Pure-Rust pack-time native binary ABI verification (LLP 1214.002).
 #![forbid(unsafe_code)]
 
+use crate::macho::{has_native_magic, ios_resource, visit_slices, CPU_TYPE_ARM64};
 use crate::{Component, Refusal, Result, Target};
 use std::{collections::BTreeMap, fs, path::Path};
 
 const PAGE_16K: u64 = 16_384;
-const CPU_TYPE_ARM64: u32 = 0x0100_000C;
 const MH_OBJECT: u32 = 1;
 const LC_CODE_SIGNATURE: u32 = 0x1D;
 const LC_VERSION_MIN_MACOSX: u32 = 0x24;
@@ -13,7 +13,6 @@ const LC_VERSION_MIN_IPHONEOS: u32 = 0x25;
 const LC_BUILD_VERSION: u32 = 0x32;
 const PLATFORM_IOS: u32 = 2;
 const PLATFORM_IOSSIMULATOR: u32 = 7;
-const MAX_FAT_ARCHES: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MachoPolicy {
@@ -75,20 +74,6 @@ fn u32_be(b: &[u8], at: usize) -> Option<u32> {
 }
 fn u64_le(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?))
-}
-fn u64_be(b: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from_be_bytes(b.get(at..at + 8)?.try_into().ok()?))
-}
-
-fn has_native_magic(b: &[u8]) -> bool {
-    b.starts_with(b"\x7fELF")
-        || b.starts_with(b"!<arch>\n")
-        || b.get(0..4).is_some_and(|m| {
-            matches!(
-                u32::from_be_bytes([m[0], m[1], m[2], m[3]]),
-                0xFEED_FACF | 0xCFFA_EDFE | 0xCAFE_BABE | 0xBEBA_FECA | 0xCAFE_BABF | 0xBFBA_FECA
-            )
-        })
 }
 
 fn is_metadata_path(rel: &str) -> bool {
@@ -901,104 +886,27 @@ fn verify_macho_thin(bytes: &[u8], path: &str, policy: MachoPolicy) -> Result<()
     Ok(())
 }
 
-fn verify_macho_fat(
+fn verify_macho(
     bytes: &[u8],
     path: &str,
     policy: MachoPolicy,
     allow_archive_slice: bool,
 ) -> Result<()> {
     let fix = "rebuild the universal Mach-O binary with a valid ARM64 slice";
-    if bytes.len() < 8 {
-        return Err(bad(path, "truncated fat Mach-O header", fix));
-    }
-    let magic = u32_be(bytes, 0).unwrap();
-    let (is_64, be) = match magic {
-        0xCAFE_BABE => (false, true),
-        0xBEBA_FECA => (false, false),
-        0xCAFE_BABF => (true, true),
-        0xBFBA_FECA => (true, false),
-        _ => return Err(bad(path, "not a universal Mach-O header", fix)),
-    };
-    let nfat = (if be {
-        u32_be(bytes, 4)
-    } else {
-        u32_le(bytes, 4)
-    })
-    .unwrap() as usize;
-    if nfat == 0 || nfat > MAX_FAT_ARCHES {
-        return Err(bad(
-            path,
-            format!("invalid universal Mach-O slice count {nfat}"),
-            fix,
-        ));
-    }
-    let entry_size = if is_64 { 32 } else { 20 };
-    let header_end = 8usize
-        .checked_add(nfat * entry_size)
-        .filter(|&end| end <= bytes.len())
-        .ok_or_else(|| bad(path, "universal Mach-O table exceeds file bounds", fix))?;
-    let mut found_arm64 = false;
-    for i in 0..nfat {
-        let base = 8 + i * entry_size;
-        let cputype = (if be {
-            u32_be(bytes, base)
-        } else {
-            u32_le(bytes, base)
-        })
-        .unwrap();
-        let (off, size) = if is_64 {
-            let o = (if be {
-                u64_be(bytes, base + 8)
-            } else {
-                u64_le(bytes, base + 8)
-            })
-            .unwrap();
-            let s = (if be {
-                u64_be(bytes, base + 16)
-            } else {
-                u64_le(bytes, base + 16)
-            })
-            .unwrap();
-            (o, s)
-        } else {
-            let o = (if be {
-                u32_be(bytes, base + 8)
-            } else {
-                u32_le(bytes, base + 8)
-            })
-            .unwrap();
-            let s = (if be {
-                u32_be(bytes, base + 12)
-            } else {
-                u32_le(bytes, base + 12)
-            })
-            .unwrap();
-            (u64::from(o), u64::from(s))
-        };
-        let end = off
-            .checked_add(size)
-            .filter(|&e| off >= header_end as u64 && e <= bytes.len() as u64)
-            .ok_or_else(|| {
-                bad(
-                    path,
-                    format!("universal Mach-O slice #{i} out of bounds"),
-                    fix,
-                )
-            })?;
-        if cputype == CPU_TYPE_ARM64 {
-            let slice = &bytes[off as usize..end as usize];
-            if allow_archive_slice && slice.starts_with(b"!<arch>\n") {
-                verify_bsd_archive(slice, path, policy)?;
-            } else {
-                verify_macho_thin(slice, path, policy)?;
+    visit_slices(
+        bytes,
+        |detail| bad(path, detail, fix),
+        |cpu, slice| {
+            if cpu != CPU_TYPE_ARM64 {
+                return Ok(());
             }
-            found_arm64 = true;
-        }
-    }
-    if !found_arm64 {
-        return Err(bad(path, "universal Mach-O contains no ARM64 slice", fix));
-    }
-    Ok(())
+            if allow_archive_slice && slice.starts_with(b"!<arch>\n") {
+                verify_bsd_archive(slice, path, policy)
+            } else {
+                verify_macho_thin(slice, path, policy)
+            }
+        },
+    )
 }
 
 fn verify_bsd_archive(bytes: &[u8], path: &str, policy: MachoPolicy) -> Result<()> {
@@ -1076,12 +984,7 @@ pub fn verify_ios_binary(bytes: &[u8], path: &str, is_archive: bool) -> Result<(
     if bytes.starts_with(b"!<arch>\n") {
         return verify_bsd_archive(bytes, path, MachoPolicy::IosArchiveOrBinary);
     }
-    if let Some(magic) = u32_be(bytes, 0) {
-        if matches!(magic, 0xCAFE_BABE | 0xBEBA_FECA | 0xCAFE_BABF | 0xBFBA_FECA) {
-            return verify_macho_fat(bytes, path, MachoPolicy::IosArchiveOrBinary, is_archive);
-        }
-    }
-    verify_macho_thin(bytes, path, MachoPolicy::IosArchiveOrBinary)
+    verify_macho(bytes, path, MachoPolicy::IosArchiveOrBinary, is_archive)
 }
 
 /// Verifies an unsigned prebuilt iOS device (`simulator == false`) or iOS Simulator
@@ -1091,12 +994,7 @@ pub fn verify_ios_unsigned_binary(bytes: &[u8], path: &str, simulator: bool) -> 
         simulator,
         object: false,
     };
-    if let Some(magic) = u32_be(bytes, 0) {
-        if matches!(magic, 0xCAFE_BABE | 0xBEBA_FECA | 0xCAFE_BABF | 0xBFBA_FECA) {
-            return verify_macho_fat(bytes, path, policy, false);
-        }
-    }
-    verify_macho_thin(bytes, path, policy)
+    verify_macho(bytes, path, policy, false)
 }
 
 fn is_allowed_linux_runpath_entry(entry: &str) -> bool {
@@ -1206,14 +1104,7 @@ pub fn verify_host_executable(bytes: &[u8], target: &str, path: &str) -> Result<
     match Target::parse(target)? {
         Target::LinuxX64 => verify_linux_elf_host(bytes, 62, path),
         Target::LinuxArm64 => verify_linux_elf_host(bytes, 183, path),
-        Target::MacArm64 => {
-            if let Some(magic) = u32_be(bytes, 0) {
-                if matches!(magic, 0xCAFE_BABE | 0xBEBA_FECA | 0xCAFE_BABF | 0xBFBA_FECA) {
-                    return verify_macho_fat(bytes, path, MachoPolicy::MacHost, false);
-                }
-            }
-            verify_macho_thin(bytes, path, MachoPolicy::MacHost)
-        }
+        Target::MacArm64 => verify_macho(bytes, path, MachoPolicy::MacHost, false),
         Target::WindowsX64 => verify_windows_image(bytes, path, false),
     }
 }
@@ -1235,9 +1126,5 @@ pub fn unsigned_ios_file(path: &Path, code: bool) -> bool {
             return false;
         }
     }
-    read_prefix::<8>(path, "bundle").is_ok_and(|(b, n)| {
-        !has_native_magic(&b[..n])
-            && !matches!(u32_be(&b, 0), Some(0xFEED_FACE | 0xCEFA_EDFE))
-            && !b.starts_with(b"#!")
-    })
+    read_prefix::<8>(path, "bundle").is_ok_and(|(b, n)| ios_resource(&b[..n]))
 }

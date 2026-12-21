@@ -314,9 +314,8 @@ fn build_at(
             origin::compile_for_build(source, target, qualify_origin, |errors| {
                 Failure::compilation_refusals(errors, &fix)
             })?;
-        if qualify_origin && selected.is_none() {
-            return Err("origin qualification requires a collection envelope".into());
-        }
+        reject_if!(qualify_origin && selected.is_none() =>
+            "origin qualification requires a collection envelope".into());
 
         haptics = haptics::Patterns::for_plan(app_dir, &manifest.json, &compiled.0)
             .map_err(|e| Failure::finding(e, &["exact", "check", "ios"]))?;
@@ -347,9 +346,8 @@ fn build_at(
             publication::check_extensions(&manifest.json)?;
         }
         let has_world = !app_worlds.is_empty();
-        if has_world && resident.is_some() {
-            return Err("resident iOS sessions cannot mount declared worlds; build a standalone iOS app instead".into());
-        }
+        reject_if!(has_world && resident.is_some() =>
+            "resident iOS sessions cannot mount declared worlds; build a standalone iOS app instead".into());
         own.set_worlds(has_world);
         // Before the kind refusals: this one names each canvas and its surface.
         if selected_canvas.is_none() && !has_world {
