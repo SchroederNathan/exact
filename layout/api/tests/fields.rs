@@ -63,6 +63,7 @@ fn all_constraint_fields_survive_interning() {
         new_formatting_context: true => false,
         leading_margin_only: true => false,
         clearance_test: Some(u(3)) => Some(u(4)),
+        adjoining_floats: [true, false] => [false, true],
         margin_strut: MarginStrut{negative: u(-1), positive: u(2)} => MarginStrut{negative: u(-2), positive: u(2)},
         bfc_offset: Some(point(-4)) => Some(point(-5)),
         clearance_floor: Some(u(6)) => Some(u(7)),

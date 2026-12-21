@@ -607,7 +607,8 @@ impl Child {
             .unwrap_or_else(|| sum(self.strut));
         // A leading margin starts outside the parent. Moving below a float
         // ends that collapse without adding the margin again (CSS 2 §9.5.2).
-        let adjoins = f.adjoins && (self.y == self.base || f.hypothetical());
+        let adjoins =
+            f.adjoins && self.clearance.is_none() && (self.y == self.base || f.hypothetical());
         let mut offset = if self.bfc || f.adjoins {
             self.y
         } else if let Some(at) = placed {
@@ -779,13 +780,14 @@ impl Child {
                     return f.ask_box(ctx, self.node, self.space);
                 }
                 if let Some(ex) = f.extras.as_deref().filter(|_| s.clear != ClearSide::None) {
-                    let bottom = ex
-                        .clear_bottom
-                        .into_iter()
-                        .enumerate()
-                        .filter(|(i, _)| clears(s.clear, *i == 0, parent_writing.direction))
-                        .filter_map(|(_, bottom)| bottom)
-                        .max();
+                    let mut bottom = None;
+                    let mut local = false;
+                    for (i, edge) in ex.clear_bottom.into_iter().enumerate() {
+                        if clears(s.clear, i == 0, parent_writing.direction) {
+                            bottom = bottom.max(edge);
+                            local |= f.adjoins && ex.adjoining_floats[i];
+                        }
+                    }
                     let mut top = origin.y + self.y;
                     let adjoining = f.adjoins
                         && !self.bfc
@@ -795,8 +797,10 @@ impl Child {
                         // tested edge across the final collapsed position.
                         top = test.clamp(top + lm.block_start.min(Z), top - lm.block_end.min(Z));
                     }
+                    // A float tied to the same margin would move with it,
+                    // even if the float has zero height.
                     self.clearance = bottom
-                        .filter(|&b| !f.hypothetical() && b > top)
+                        .filter(|&b| local || !f.hypothetical() && b > top)
                         .map(|b| b - origin.y);
                     // Test the hypothetical top before an empty child's
                     // bottom margin can carry it past the float.
@@ -916,6 +920,9 @@ impl Child {
                     if !f.rects().is_empty() && has_children(ctx, self.node) {
                         self.space.exclusions = f.exclusion_id(ctx);
                         self.space.leading_margin_only = true;
+                        if f.adjoins && self.clearance.is_none() {
+                            self.space.adjoining_floats = f.extras().adjoining_floats;
+                        }
                         if !f.hypothetical() && (self.clearance.is_some() || f.adjoins) {
                             self.space.bfc_offset =
                                 Some(point(origin.x + self.x, origin.y + self.y));

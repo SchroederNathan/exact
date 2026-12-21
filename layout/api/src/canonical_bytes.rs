@@ -138,6 +138,7 @@ record!(ConstraintSpace {
     new_formatting_context,
     leading_margin_only,
     clearance_test,
+    adjoining_floats,
     margin_strut,
     bfc_offset,
     clearance_floor,

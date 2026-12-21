@@ -188,6 +188,49 @@ fn a_local_float_preserves_the_origin_of_an_incoming_margin() {
 }
 
 #[test]
+fn clearing_a_zero_height_float_still_separates_the_leading_margin() {
+    use ClearSide::{Both, Left, Right};
+    for (clear, display, nested, parent_y, y) in [
+        (Both, Display::FlowRoot, false, 10, 20),
+        (Both, Display::FlowRoot, true, 10, 20),
+        (Left, Display::FlowRoot, true, 45, 0),
+        (Right, Display::Block, false, 10, 0),
+        (Right, Display::Block, true, 10, 0),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            tree.insert(Some(root), float(30., 30., FloatSide::Left));
+            tree.insert(Some(root), sized(100., 10.));
+            let parent = tree.insert(Some(root), block());
+            tree.insert(Some(parent), float(30., 0., FloatSide::Right));
+            let inside = if nested {
+                tree.insert(Some(parent), block())
+            } else {
+                parent
+            };
+            let mut item = sized(90., 10.);
+            item.clear = clear;
+            item.display = display;
+            item.margin[0] = LengthValue::Px(35.);
+            tree.insert(Some(inside), item);
+            let mut job = session(tree);
+            let id = run(&mut job, root, 100, budget).root;
+            let (offset, parent) = child(&job, id, 2);
+            assert_eq!(offset.y, px(parent_y), "{clear:?} {display:?} {nested}");
+            assert_eq!(parent.size.height, px(y + 10));
+            let item = parent.children.get(1).unwrap();
+            let top = if nested {
+                item.offset.y + child(&job, item.fragment, 0).0.y
+            } else {
+                item.offset.y
+            };
+            assert_eq!(top, px(y));
+        }
+    }
+}
+
+#[test]
 fn a_lost_margin_cannot_pull_a_fitting_flow_root_back_into_the_float() {
     for budget in [1, u32::MAX] {
         let mut tree = SimpleTree::default();

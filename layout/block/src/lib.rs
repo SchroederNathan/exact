@@ -289,6 +289,7 @@ pub(crate) struct BlockExtras {
     pub(crate) float_bottom: U,
     pub(crate) float_top: Option<U>,
     pub(crate) band_top: [Option<U>; 2],
+    pub(crate) adjoining_floats: [bool; 2],
     pub(crate) clear_bottom: [Option<U>; 2],
     pub(crate) alignment: content_alignment::Alignment,
     pub(crate) scroll_content: Option<ScrollContent>,
@@ -308,6 +309,7 @@ impl BlockExtras {
     }
     fn add_float(&mut self, e: ExclusionRect, origin: U) {
         self.record_edges(e, origin);
+        self.adjoining_floats[usize::from(e.side != FloatSide::Left)] = true;
         self.float_bottom = self.float_bottom.max(e.rect.y + e.rect.height - origin);
         self.rects.push(e);
         self.dirty_exclusions = true;
@@ -781,7 +783,9 @@ impl MeasuredBlockFrame {
         if !self.separate && (!leaf || self.own_text) {
             if let Some(id) = self.space.exclusions {
                 let origin = self.origin();
+                let sides = self.space.adjoining_floats;
                 let ex = self.extras();
+                ex.adjoining_floats = sides;
                 let rects = ctx.arena.exclusions(id).rects.into_vec();
                 for &rect in &rects {
                     ex.record_edges(rect, origin.y);
