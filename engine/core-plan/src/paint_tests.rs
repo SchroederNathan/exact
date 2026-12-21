@@ -483,8 +483,6 @@ component App:
   state entries: Entry[] = [Entry(name="Lake")]
   state selected: {ty}? = some(" ")
   derive clean = query.trim()
-  action pick(next: {ty}):
-    query = next
   view:
     column:
       Forward(value=query)

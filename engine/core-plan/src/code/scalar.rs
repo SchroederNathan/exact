@@ -333,6 +333,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                         return None;
                     }
                     if value.kind == Kind::String && !row.fields.is_empty() && !value.member {
+                        // A caller owes the declared enum, even if its slot has no writes.
+                        if FILTER {
+                            return None;
+                        }
                         super::binding_closed_values_with::<SELECT>(plan, b, true, |v| {
                             v.conforms(plan, ty).then_some(())
                         })?;
