@@ -250,6 +250,20 @@ refuse lost matches by name, and the ordinary replay names new matches.
   [CSS Containment 2 §3.1](https://drafts.csswg.org/css-contain-2/#containment-size)
   · [CSS Sizing 4 §5.2](https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override)
 
+  Empty `select` controls directly under an unstyled body keep their
+  native font and appearance. With zero padding, the pinned browser
+  measures a menu's client box at 16 by 17 px. An empty
+  [list box](https://html.spec.whatwg.org/multipage/rendering.html#list-box)
+  has zero inner width and 16 px per row. A multiple select defaults
+  to four rows. Exclude a one-row multiple menu because its width
+  depends on a localized label.
+
+  With `contain: size`, each explicit inner size replaces the native
+  contribution on its own axis. A zero width removes the menu's 16 px
+  contribution but leaves the 17 px height. Use horizontal controls,
+  pixel padding and margins, and only border-box or client sizes.
+  Keep the controls and intervening spaces in both browser documents.
+
   An inline flex container in the same position can have one text-only
   item with `contain: strict`. Its label cannot contribute to the item's
   size or align a sibling. Keep all labels in both browser documents.

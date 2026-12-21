@@ -1,10 +1,14 @@
-//! Form controls whose checked sizes are independent of native text metrics.
+//! Native control sizes and checks that are independent of control contents.
 use super::{
     css_whitespace, grid_labels, parity, values, BTreeMap, BTreeSet, Child, Display, Document,
     FloatSide, LengthValue, Position, Resolved, VerticalAlign, WhiteSpace, Writing,
 };
 use crate::{document::form_control, mutations::ScriptAction};
-use exact_layout::{LayoutRefusal, NodeKey, Question, SolverFactory, SolverFrame};
+use exact_layout::{
+    LayoutRefusal, LayoutUnit, LeafMetrics, MeasureLeaf, NodeKey, Question, SolverFactory,
+    SolverFrame,
+};
+use std::rc::Rc;
 
 fn pixel(value: &str) -> bool {
     matches!(values::dimension(value), Some((_, "px")))
@@ -25,12 +29,15 @@ pub(super) fn declarations(
     rules: &BTreeMap<String, String>,
 ) -> Result<(), String> {
     let display = rules.get("display").map(String::as_str);
+    let select = name == "select";
     let contained = name == "button" && rules.get("contain").is_some_and(|v| v == "size");
     let button = name == "button" && matches!(display, Some("flex" | "grid"));
-    if button || item || contained {
+    if button || item || contained || select {
         if !rules.iter().all(|(key, value)| match key.as_str() {
             "display" => button || (contained && display == Some("inline-block")),
-            "contain" | "contain-intrinsic-width" | "contain-intrinsic-height" => contained,
+            "contain" | "contain-intrinsic-width" | "contain-intrinsic-height" => {
+                contained || select
+            }
             "min-width" | "min-height" | "max-width" | "max-height" => contained && pixel(value),
             "flex-direction" => display == Some("flex"),
             "grid-template-columns" => {
@@ -38,7 +45,7 @@ pub(super) fn declarations(
             }
             "row-gap" | "column-gap" => button && pixel(value),
             "width" if button && value == "fit-content" => true,
-            "width" | "height" => value == "auto" || pixel(value),
+            "width" | "height" => !select && (value == "auto" || pixel(value)),
             "border-spacing" => false,
             _ => box_declaration(key, value),
         }) {
@@ -65,6 +72,75 @@ pub(super) fn declarations(
     } else {
         Err("form control".into())
     }
+}
+
+// The pinned browser's empty menu reserves an arrow. An empty list
+// box has no option width and uses four rows by default (HTML §15.5).
+fn select_size(multiple: bool, size: u16) -> Result<[LayoutUnit; 2], String> {
+    let rows = match (multiple, size) {
+        (false, 0 | 1) => return Ok([16., 17.].map(parity::unit)),
+        (true, 0) => 4,
+        // A one-row multiple menu reserves space for a localized label.
+        (true, 1) => return Err("select size".into()),
+        (_, n) => n,
+    };
+    Ok([LayoutUnit::ZERO, parity::unit(16. * f32::from(rows))])
+}
+
+pub(super) fn selects(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &mut [parity::Computed],
+    leaves: &mut [Option<Rc<dyn MeasureLeaf>>],
+    generated: bool,
+) -> Result<BTreeSet<usize>, String> {
+    let body = doc
+        .elements
+        .iter()
+        .position(|e| e.name == "body")
+        .ok_or("select")?;
+    if generated
+        || doc.quirks
+        || !doc.stable_when_logging()
+        || !styles[0].unstyled
+        || !styles[body].unstyled
+        || !crate::compare::only_box_sizes(doc, |i, _| doc.elements[i].name == "select")
+        || doc.elements[body]
+            .children
+            .iter()
+            .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
+    {
+        return Err("select context".into());
+    }
+    for (i, node) in doc.elements.iter().enumerate().skip(1) {
+        if i == body || super::metadata(&node.name) {
+            continue;
+        }
+        if node.name != "select"
+            || node.parent != Some(body)
+            || !node.children.is_empty()
+            || styles[i].writing != Writing::default()
+            || styles[i].hidden
+        {
+            return Err("select context".into());
+        }
+        let size = match node.attrs.get("size") {
+            Some(value) if value.bytes().all(|b| b.is_ascii_digit()) => {
+                value.parse().map_err(|_| "select size")?
+            }
+            Some(_) => return Err("select size".into()),
+            None => 0,
+        };
+        let natural = select_size(node.attrs.contains_key("multiple"), size)?;
+        if styles[i].size_containment.is_some() {
+            let axes = computed[i].style.size_containment_mut();
+            axes.inline.get_or_insert(natural[0]);
+            axes.block.get_or_insert(natural[1]);
+        } else {
+            leaves[i] = Some(Rc::new(LeafMetrics::fixed(natural)));
+        }
+    }
+    Ok(BTreeSet::from([body]))
 }
 
 fn button_items(

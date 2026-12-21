@@ -327,7 +327,7 @@ pub enum Child {
 }
 
 pub fn form_control(name: &str) -> bool {
-    matches!(name, "input" | "textarea" | "button")
+    matches!(name, "input" | "textarea" | "button" | "select")
 }
 
 pub fn hyphenated_name(name: &str) -> bool {
@@ -458,6 +458,7 @@ fn tag(element: ElementRef<'_>, markers: &mut BTreeSet<String>) -> Result<(), St
             (_, "lang") if matches!(value, "" | "en") => (),
             ("html", "xmlns") if value == "http://www.w3.org/1999/xhtml" => (),
             ("img", "src" | "width" | "height" | "alt")
+            | ("select", "multiple" | "size")
             | ("canvas" | "div", "width" | "height")
             | ("a", "href")
             | ("body", "onload")

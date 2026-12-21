@@ -1,6 +1,53 @@
 use super::*;
 use crate::seeds::HARNESS;
 
+#[test]
+fn empty_selects_keep_the_native_size_only_on_unspecified_axes() {
+    let menu = r#"<select id="t" style="contain:size;contain-intrinsic-size:0px none;
+        padding:3px;border:2px solid" data-expected-client-width="6"
+        data-expected-client-height="23" data-expected-height="27"></select>"#;
+    admit(menu, CHECK);
+    let natural = fixture(&menu.replace("0px none", "none"), CHECK, HARNESS);
+    assert!(matches!(natural.outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-client-width" && d.got == "22"));
+
+    let list = r#"<select multiple id="t" style="contain:size;contain-intrinsic-width:37px;
+        padding:0" data-expected-client-width="37" data-expected-client-height="64"></select>"#;
+    admit(list, CHECK);
+    let shorter = fixture(&list.replace("multiple", r#"size="3""#), CHECK, HARNESS);
+    assert!(matches!(shorter.outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-client-height" && d.got == "48"));
+    let empty = list.replace("37px;", "37px;contain-intrinsic-height:0px;");
+    assert!(matches!(fixture(&empty, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-client-height" && d.got == "0"));
+}
+
+#[test]
+fn native_select_sizes_require_an_empty_control_and_its_default_font() {
+    let list = r#"<select id="t" multiple size="3" style="padding:0"
+        data-expected-client-height="48"></select>"#;
+    admit(list, CHECK);
+    for edit in [
+        list.replace("</select>", "Label</select>"),
+        list.replace("multiple", "multiple disabled"),
+        list.replace("padding:0", "font-size:20px"),
+        list.replace("padding:0", "padding:1em"),
+        list.replace("padding:0", "display:none"),
+        list.replace(r#"size="3""#, r#"size="1""#),
+        list.replace(r#"size="3""#, r#"size="3x""#),
+        list.replace("data-expected-client-height", "data-offset-y"),
+        format!("<div>{list}</div>"),
+    ] {
+        assert!(
+            matches!(
+                fixture(&edit, CHECK, HARNESS).outcome,
+                Outcome::Unsupported(_)
+            ),
+            "{edit}"
+        );
+    }
+}
+
 pub(crate) const BOX: &str = r#"<style>#t::before{content:'';display:block;width:83px;height:42px}</style>
     <div id="t" style="display:inline-block;contain:size;contain-intrinsic-size:37px 19px;
         padding:3px 5px;border:2px solid;box-sizing:border-box;min-height:32px"
