@@ -627,9 +627,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     if let Some(gap) = environment_gap.filter(|_| closed) {
                         emit(gap);
                     }
-                    // A controls host cannot supply guard calls that it masks.
+                    // The dynamic paint binder can read calls that the product masks.
                     let masked = if SELECT & GUARD_CALLS == 0 {
-                        !closed && b.is_style(StyleId::Rotate)
+                        SELECT & BOUND_STYLE != 0 && !closed && b.is_style(StyleId::Rotate)
                     } else {
                         links.property_mask & GUARD_CALLS == 0
                             && (style == Some(P::DISPLAY) || b.is_style(StyleId::Rotate))
