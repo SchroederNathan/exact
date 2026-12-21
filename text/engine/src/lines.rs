@@ -1140,9 +1140,7 @@ impl Scan {
                 }
             } else {
                 #[cfg(test)]
-                {
-                    work.classifications += 1;
-                }
+                work.classify();
                 core::task::ready!(classify_candidate(self, p, b, end, used, fits_line, budget))
             };
             self.measuring = None;

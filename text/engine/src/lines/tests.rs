@@ -2,13 +2,17 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct AtomicBreakWork {
-    pub(super) classifications: usize,
+    classifications: usize,
     candidates: usize,
     checks: usize,
     repeat_check: bool,
 }
 
 impl AtomicBreakWork {
+    pub(super) fn classify(&mut self) {
+        self.classifications += 1;
+    }
+
     pub(super) fn edge_check(&mut self, overflows: impl FnOnce() -> bool) {
         self.candidates += 1;
         self.checks += 1;

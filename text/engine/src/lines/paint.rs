@@ -205,11 +205,7 @@ pub(super) struct PaintJob {
     #[cfg(test)]
     pub(super) steps: usize,
     #[cfg(test)]
-    piece_steps: usize,
-    #[cfg(test)]
-    alignment_lookups: usize,
-    #[cfg(test)]
-    justification_corrections: usize,
+    work: tests::PieceWork,
     /// Each step of the line-end search reads at most one cell.
     ends: Option<Ends>,
     /// White space trails before the places that end the line.
@@ -373,16 +369,7 @@ impl PaintJob {
     /// Each step visits one cell, glyph, or visual-order entry, or starts a shaping request.
     fn step(&mut self, p: PreparedRef<'_>, shaper: &mut dyn Shaper) -> Poll<bool> {
         #[cfg(test)]
-        if matches!(
-            self.phase,
-            Phase::Observe
-                | Phase::ObserveBox { .. }
-                | Phase::Attach
-                | Phase::EmitBox { .. }
-                | Phase::EmitPieces
-        ) {
-            self.piece_steps += 1;
-        }
+        self.work.observe(&self.phase);
         match &mut self.phase {
             Phase::Trim => {
                 if self.ink_end > self.fit_end && p.trims_ink(self.ink_end - 1, self.end) {
@@ -567,9 +554,7 @@ impl PaintJob {
                 let sets = sets || self.lookup_every_cell;
                 let piece_baseline = sets.then(|| {
                     #[cfg(test)]
-                    {
-                        self.alignment_lookups += 1;
-                    }
+                    self.work.alignment_lookup();
                     self.alignment.as_ref().map_or(*baseline, |a| {
                         unit(self.ascent + a.box_offset(*index), Rounding::Trunc)
                     })
@@ -1060,9 +1045,7 @@ impl PaintJob {
         let expansion = self.expansion(p, i);
         let range_end = self.justification_end(i);
         #[cfg(test)]
-        {
-            self.justification_corrections += usize::from(range_end.is_some());
-        }
+        self.work.justification(range_end.is_some());
         let slot = &mut self.slots[i - self.start];
         let offset = self.ascent
             + self
