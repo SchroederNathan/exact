@@ -657,11 +657,7 @@ extension SessionView {
         bindChromeBackItem(destination, routeNode: entry.node, chrome: row)
       }
       applyChromeBarItems(destination, routeNode: entry.node, chrome: row, in: snapshot)
-      if row?.bar != 2 {
-        preservingBackItem(on: destination) {
-          prepareNativeNavigationItems(self, entry.node, destination)
-        }
-      }
+      if row?.bar != 2 { notifyNavigationObservers(destination, preparing: entry.node) }
       reveal = navigation[entry.outlet] === nav && nav.isNavigationBarHidden && row?.bar != 2
     }
     nav.pushViewController(destination, animated: true)
@@ -689,21 +685,17 @@ extension SessionView {
     return row
   }
 
-  private func notifyNavigationObservers(_ controller: UIViewController) {
-    preservingBackItem(on: controller) {
-      projectNativeNavigationItem(self, controller)
-    }
-  }
-
-  private func preservingBackItem(on controller: UIViewController, _ project: () -> Void) {
-    let item = controller.navigationItem
+  private func notifyNavigationObservers(_ page: UIViewController, preparing route: UInt32? = nil) {
+    let item = page.navigationItem
     let back = item.leftBarButtonItem as? BoundBackItem
-    project()
-    // A module menu must supplement system Back or follow the host's bound Back.
-    if let back {
-      var items = item.leftBarButtonItems ?? []
-      if moveBackFirst(back, in: &items) { item.leftBarButtonItems = items }
+    if let route {
+      prepareNativeNavigationItems(self, route, page)
+    } else {
+      projectNativeNavigationItem(self, page)
     }
+    // A module menu must supplement system Back or follow the host's bound Back.
+    var items = item.leftBarButtonItems ?? []
+    if let back, moveBackFirst(back, in: &items) { item.leftBarButtonItems = items }
     item.leftItemsSupplementBackButton = !item.hidesBackButton && item.leftBarButtonItem != nil
   }
 

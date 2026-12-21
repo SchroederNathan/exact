@@ -73,7 +73,7 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
         for (name, anchor, replacement, expected) in [
             (
                 "late-menu",
-                "prepareNativeNavigationItems(self, entry.node, destination)",
+                "prepareNativeNavigationItems(self, route, page)",
                 "",
                 "native menu missed the push",
             ),
