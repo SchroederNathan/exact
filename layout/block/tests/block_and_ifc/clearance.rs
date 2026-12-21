@@ -234,6 +234,45 @@ fn a_cleared_empty_block_collapses_each_signed_margin_once() {
 }
 
 #[test]
+fn nested_clearance_keeps_the_floor_when_the_side_changes() {
+    for (left, clear, y, height, next) in [
+        (Some(10.), ClearSide::Left, 0, 20, 90),
+        (None, ClearSide::Left, 0, 20, 90),
+        (Some(80.), ClearSide::Left, 20, 40, 110),
+        (Some(10.), ClearSide::None, 0, 0, 60),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            if let Some(h) = left {
+                tree.insert(Some(root), float(20., h, FloatSide::Left));
+            }
+            tree.insert(Some(root), float(20., 60., FloatSide::Right));
+            tree.insert(Some(root), sized(100., 10.));
+            let mut outer = block();
+            outer.clear = ClearSide::Right;
+            outer.margin[2] = LengthValue::Px(10.);
+            let outer = tree.insert(Some(root), outer);
+            let mut inner = sized(100., 0.);
+            inner.clear = clear;
+            inner.margin[0] = LengthValue::Px(20.);
+            inner.margin[2] = LengthValue::Px(40.);
+            tree.insert(Some(outer), inner);
+            tree.insert(Some(root), sized(100., 10.));
+            let mut job = session(tree);
+            let id = run(&mut job, root, 100, budget).root;
+            let index = 2 + usize::from(left.is_some());
+            let (offset, outer) = child(&job, id, index);
+            assert_eq!(offset.y, px(60));
+            assert_eq!(outer.size.height, px(height));
+            assert_eq!(outer.children.get(0).unwrap().offset.y, px(y));
+            assert_eq!(child(&job, id, index + 1).0.y, px(next));
+            assert_eq!(job.arena().get(id).size.height, px(next + 10));
+        }
+    }
+}
+
+#[test]
 fn a_negative_preceding_margin_moves_the_origin_of_nested_clearance() {
     for budget in [1, u32::MAX] {
         let mut tree = SimpleTree::default();

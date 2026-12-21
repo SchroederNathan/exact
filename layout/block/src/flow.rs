@@ -848,7 +848,7 @@ impl Child {
                     return f.ask_box(ctx, self.node, self.space);
                 }
                 if let Some(ex) = f.extras.as_deref().filter(|_| s.clear != ClearSide::None) {
-                    let mut bottom = None;
+                    let mut bottom = f.space.clearance_floor;
                     let mut local = false;
                     for (i, edge) in ex.clear_bottom.into_iter().enumerate() {
                         if clears(s.clear, i == 0, parent_writing.direction) {
