@@ -409,6 +409,64 @@ fn blur_checks_enum_membership_in_every_caller() {
 }
 
 #[test]
+fn blur_accepts_a_checked_enum_across_callers_and_rows() {
+    let ty = r#"enum<"Lake", " ">"#;
+    let p = contract::compile_at_tier(
+        &format!(
+            r#"type Entry = {{ name: {ty} }}
+component App:
+  state query: {ty} = "Lake"
+  state other: enum<"Lake", "Moon"> = "Moon"
+  state words: {ty}[] = ["Lake", " "]
+  state entries: Entry[] = [Entry(name="Lake")]
+  state selected: {ty}? = some(" ")
+  derive clean = query.trim()
+  action pick(next: {ty}):
+    query = next
+  view:
+    column:
+      Forward(value=query)
+      Forward(value=" ")
+      text clean
+      for word, i in words key=i:
+        Panel(value=word)
+      for entry, i in entries key=i:
+        Panel(value=entry.name)
+      match selected:
+        some(word):
+          Panel(value=word)
+        none:
+          text "Clear"
+component Forward(value: {ty}):
+  state copy: {ty} = value
+  view:
+    column:
+      Panel(value=copy)
+      Panel(value=value)
+component Panel(value: {ty}):
+  view:
+    text "Lake" filter=(value.trim().isEmpty() ? "none" : "blur(2px)")
+"#
+        ),
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    check_filter_mount(&p, true);
+    let caller = p
+        .args
+        .iter()
+        .position(|arg| direct(&p.code_at(arg.expr), Opcode::LoadSlot) == Some(0))
+        .unwrap();
+    let mut wrong = p.clone();
+    wrong.slots[0].ty = p.slots[1].ty;
+    check_filter_mount(&wrong, false);
+    let mut trimmed = p;
+    let clean = trimmed.derives.iter().find(|d| !d.unsettled).unwrap().body;
+    trimmed.args[caller].expr = clean;
+    check_filter_mount(&trimmed, false);
+}
+
+#[test]
 fn blur_checks_the_list_prop_before_reading_its_items() {
     check_blur_prop(
         "string[]",

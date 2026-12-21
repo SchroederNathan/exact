@@ -68,10 +68,6 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
     let expected = expected.map(|(ty, _)| ty);
     let scope = checked.scope;
     let check_body = result::<COMPONENTS, SELECT, FILTER>;
-    let operand_kind = |ty| {
-        let kind = plan.type_(ty).kind;
-        (!matches!(kind, Kind::List | Kind::Option) || Some(ty) == expected).then_some(kind)
-    };
     let mut checked_input = |reader, op, id| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
         let slot = op == Op::LoadSlot;
@@ -82,26 +78,16 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
             return Some(ty);
         }
         let mut check_value = |owner, expr, at_mount| {
-            let inner = BindingsRow { expr, ..*b };
-            let row = plan.type_(ty);
-            let kind = check_body(
+            check_body(
                 plan,
                 owner,
-                &inner,
+                &BindingsRow { expr, ..*b },
                 Some((ty, at_mount)),
                 checked,
                 depth + 1,
                 calls,
-            )?;
-            if kind != row.kind {
-                return None;
-            }
-            if row.kind == Kind::String && !row.fields.is_empty() {
-                super::binding_closed_values_with::<SELECT>(plan, &inner, true, |v| {
-                    v.conforms(plan, ty).then_some(())
-                })?;
-            }
-            Some(())
+            )
+            .map(|_| ())
         };
         if slot {
             let local = &plan.slots[id as usize];
@@ -122,6 +108,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
     // uses or drops it. Both paths must return to the same local scope.
     let mut locals = 0u64;
     let mut falls_through = true;
+    let mut direct = None;
     let mut ops = exact_plan::bytecode::instructions_of(plan.code_at(b.expr));
     while let Some(step) = ops.next() {
         let step = step.ok()?;
@@ -133,8 +120,16 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
             return None;
         }
         let arg = step.args[0];
+        // Only a direct read or its immediate field retains the declared enum.
+        // A call such as trim can produce a string outside that set.
+        let direct_input = direct.take();
+        let mut operand_kind = |ty| {
+            direct = (step.pc == 0).then_some(ty);
+            let kind = plan.type_(ty).kind;
+            (!matches!(kind, Kind::List | Kind::Option) || Some(ty) == expected).then_some(kind)
+        };
         // A jump into Field could supply a different record on the stack.
-        let mut field_kind = |row: &exact_plan::TypesRow| {
+        let mut field_type = |row: &exact_plan::TypesRow| {
             let field = ops.next()?.ok()?;
             if field.op != Op::Field
                 || joins.contains_key(&field.pc)
@@ -143,7 +138,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 return None;
             }
             let id = exact_plan::FieldsId(row.fields.start + field.args[0] as u32);
-            operand_kind(plan.field(id).ty)
+            Some(plan.field(id).ty)
         };
         let kind = match step.op {
             Op::Bool => Kind::Bool,
@@ -158,7 +153,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 if plan.str(resource.source) != "exactViewport" || row.kind != Kind::Record {
                     return None;
                 }
-                field_kind(row)?
+                operand_kind(field_type(row)?)?
             }
             Op::LoadItem | Op::LoadBound | Op::LoadIndex => {
                 let source = guard_source::<COMPONENTS>(plan, arm, arg, step.op)?;
@@ -171,7 +166,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 let project = |item| {
                     let row = plan.type_(item);
                     if step.op == Op::LoadItem && row.kind == Kind::Record {
-                        field_kind(row)
+                        operand_kind(field_type(row)?)
                     } else {
                         operand_kind(item)
                     }
@@ -245,12 +240,27 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 continue;
             }
             Op::Return => {
-                return match stack.as_slice() {
-                    [kind] if locals == 0 && joins.is_empty() && ops.next().is_none() => {
-                        Some(*kind)
-                    }
-                    _ => None,
+                let [kind] = stack.as_slice() else {
+                    return None;
                 };
+                if locals != 0 || !joins.is_empty() || ops.next().is_some() {
+                    return None;
+                }
+                if let Some(ty) = expected {
+                    let row = plan.type_(ty);
+                    if row.kind != *kind {
+                        return None;
+                    }
+                    if *kind == Kind::String
+                        && !row.fields.is_empty()
+                        && !(FILTER && direct_input.is_some_and(|src| enum_fits(plan, src, ty)))
+                    {
+                        super::binding_closed_values_with::<SELECT>(plan, b, true, |v| {
+                            v.conforms(plan, ty).then_some(())
+                        })?;
+                    }
+                }
+                return Some(*kind);
             }
             _ => return None,
         };
@@ -263,6 +273,19 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
         stack.push(kind);
     }
     None
+}
+
+fn enum_fits(p: &Plan, source: TypesId, target: TypesId) -> bool {
+    if source == target {
+        return true;
+    }
+    let from = p.type_(source).fields;
+    let to = p.type_(target).fields;
+    !from.is_empty()
+        && from.iter().all(|f| {
+            let name = p.str(p.field(f).name);
+            to.iter().any(|g| p.str(p.field(g).name) == name)
+        })
 }
 
 // Selection only needs to know what a successfully settled subject can publish.
