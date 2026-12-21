@@ -135,11 +135,25 @@ fn select_collection(
     let (plan, mut origin) =
         Origin::select(source, target, compiled, collection_declaration_range)?;
     origin.account = account;
-    if qualify || origin.account.is_some() {
-        Ok((plan, origin))
-    } else {
-        Err(origin.window_refusal(source))
+    if origin.account.is_none() {
+        if !qualify {
+            return Err(origin.window_refusal(source));
+        }
+        if needs_dialog_host(&plan.0) {
+            return Err(refusal(
+                source,
+                origin.range,
+                "The iOS origin qualification archive does not carry alerts, dialogs or back guards.".into(),
+            ));
+        }
     }
+    Ok((plan, origin))
+}
+
+pub(super) fn needs_dialog_host(plan: &Plan) -> bool {
+    crate::selection::alerts(plan)
+        || exact_core_plan::dialog_commands_required(plan)
+        || exact_core_plan::back_guards_required(plan)
 }
 
 impl Origin {

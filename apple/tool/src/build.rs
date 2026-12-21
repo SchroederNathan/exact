@@ -548,14 +548,8 @@ fn build_at(
             sources.push(root().join("apple/tool/tests/navigation/LateScroll.swift"));
         }
         let companion = !canvas && !own.is_core() && (images || vectors);
-        let origin_view = origin.as_ref().map(origin::Origin::view_prefix);
-        let dialogs = captured_inputs::DialogEntries::for_plan(
-            &plan,
-            canvas,
-            resident.is_some(),
-            companion,
-            origin_view,
-        );
+        let dialogs =
+            captured_inputs::DialogEntries::for_plan(&plan, canvas, resident.is_some(), companion);
         (dialog_commands, back_guards) =
             dialogs.map_or((false, false), |dialog| (dialog.commands, dialog.guards));
         alerts |= dialog_commands || crate::selection::alerts(&plan);
@@ -987,7 +981,7 @@ fn build_at(
                 &mut header,
                 &mut registry,
                 captured_inputs::FieldEntries {
-                    origin: origin_view,
+                    origin: origin.as_ref().map(origin::Origin::view_prefix),
                     canvas,
                     selected: selected_inputs,
                     companion,

@@ -141,6 +141,31 @@ fn another_origin_declaration_names_the_one_qualified_product() {
 }
 
 #[test]
+fn uikit_origin_refuses_dialogs_before_emitting_unlinked_view_entries() {
+    let source = ORIGIN
+        .replace("  view:", "  action show:\n    showModal(\"confirm\")\n  view:")
+        .replace(
+            "    column:",
+            "    column:\n      button \"Show\" press=show\n      dialog id=\"confirm\":\n        text \"Confirm\"",
+        );
+    let app = App::new("origin-dialog", &source);
+    let source = app.source();
+    refuse_publication(&source, &source, (5, 1), STORE_LINK);
+    let result = origin::compile_for_build(
+        &source,
+        origin::Target::Standalone(&app.0, false),
+        true,
+        |errors| contract::format_compile_errors(&errors).into(),
+    );
+    refuse(
+        result.err().expect("a UIKit origin cannot link a dialog"),
+        &source,
+        (5, 1),
+        "The iOS origin qualification archive does not carry alerts, dialogs or back guards.",
+    );
+}
+
+#[test]
 fn the_origin_registry_selects_geometry_used_only_by_a_write_argument() -> Result<()> {
     let app = App::new(
         "write-geometry",

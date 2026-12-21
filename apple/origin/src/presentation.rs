@@ -638,11 +638,6 @@ entry!(exact_origin_view_native_decision(s, out: *mut exact_scene::NativeDecisio
 });
 
 #[cfg(exact_native)]
-entry!(exact_origin_view_has_pending_dialog_show(s) -> bool {
-    s.started.engine.0.engine().has_pending_dialog_show()
-});
-
-#[cfg(exact_native)]
 entry!(exact_origin_view_acknowledge_dialogs(
     s,
     ack: *const Acknowledgement,

@@ -184,29 +184,21 @@ fn dialog_products_select_their_constructor_and_acknowledgement_together() {
     let ordinary = compile("apple/tool/tests/navigation_forms/dialog_commands.contract");
     let forms = compile("apps/navigation-forms/app.contract");
     let hello = compile("apps/hello/app.contract");
-    assert!(DialogEntries::for_plan(&hello, false, false, false, None).is_none());
-    assert!(DialogEntries::for_plan(&forms, true, false, false, None).is_none());
+    assert!(DialogEntries::for_plan(&hello, false, false, false).is_none());
+    assert!(DialogEntries::for_plan(&forms, true, false, false).is_none());
     assert!(crate::selection::native(&forms, "Image"));
     assert!(!crate::selection::native(&ordinary, "Image"));
-    for (plan, companion, origin, prefix) in [
-        (&ordinary, false, None, "exact_clock_shown_"),
-        (&forms, true, None, "exact_images_clock_shown_"),
-        (
-            &ordinary,
-            false,
-            Some("exact_origin_view_"),
-            "exact_origin_view_",
-        ),
+    for (plan, companion, prefix) in [
+        (&ordinary, false, "exact_clock_shown_"),
+        (&forms, true, "exact_images_clock_shown_"),
     ] {
-        let dialogs = DialogEntries::for_plan(plan, false, false, companion, origin)
+        let dialogs = DialogEntries::for_plan(plan, false, false, companion)
             .expect("each publication selects its own dialog acknowledgement");
         let mut create = format!("{prefix}create_styled_inputs");
         let mut header = String::new();
         let mut swift = String::new();
         dialogs.emit(&mut create, &mut header, &mut swift);
-        if origin.is_none() {
-            assert_eq!(create, format!("{prefix}create_styled_inputs_dialogs"));
-        }
+        assert_eq!(create, format!("{prefix}create_styled_inputs_dialogs"));
         assert!(header.contains(&format!("bool {prefix}has_pending_dialog_show(void *);")));
         assert!(header.contains(&format!("{prefix}acknowledge_dialogs")));
         assert!(header.contains(&format!("{prefix}set_presented_dialogs")));
@@ -231,7 +223,7 @@ fn back_guard_products_use_the_ordinary_acknowledgement() {
         (false, "exact_clock_shown_"),
         (true, "exact_images_clock_shown_"),
     ] {
-        let selected = DialogEntries::for_plan(&plan, false, false, companion, None).unwrap();
+        let selected = DialogEntries::for_plan(&plan, false, false, companion).unwrap();
         assert!(selected.guards && !selected.commands);
         for kind in [
             "create",

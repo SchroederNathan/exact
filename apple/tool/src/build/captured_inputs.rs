@@ -221,7 +221,6 @@ impl DialogEntries {
         canvas: bool,
         resident: bool,
         companion: bool,
-        origin: Option<&'static str>,
     ) -> Option<Self> {
         if canvas {
             return None;
@@ -231,7 +230,7 @@ impl DialogEntries {
         let commands = resident || exact_core_plan::dialog_commands_required(plan);
         let guards = resident || exact_core_plan::back_guards_required(plan);
         (commands || guards).then_some(Self {
-            prefix: origin.unwrap_or_else(|| CapturedInputs::publisher(companion)),
+            prefix: CapturedInputs::publisher(companion),
             commands,
             guards,
             resident,
