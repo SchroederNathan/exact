@@ -543,6 +543,23 @@ struct RowRasterHostSimTests {
       && growing.activeTiles[20] == nil,
       "viewport growth left a newly visible row blank")
 
+    // A warm completion can change the tile key without publishing another scene.
+    scroll.bounds.size.height = 180
+    setNode(61, kind: .text, frame: overlap, parent: 60, role: .text, text: "Ready")
+    guard let row = scene.node(60), let fresh = growing.captureRowIfEligible(
+      rowId: 60, rowNode: row, view: view, snapshot: scene, scale: growing.currentScale(view)),
+      let image = RowRasterPainter.render(fresh.snapshot)
+    else { return check(false, "expected a cacheable replacement tile") }
+    growing.shelf.storeRendered(key: fresh.snapshot.key, image: image)
+    growing.deferredAssetRepaints[60] = (2, row.generation)
+    RowRasterHost.finishApply(view, snapshot: scene)
+    check(growing.activeTiles[60]?.key != fresh.snapshot.key && growing.deferredAssetRepaints[60] != nil,
+      "an offscreen tile repainted outside the lookahead window")
+    scroll.bounds.size.height = 460
+    RowRasterHost.finishApply(view, snapshot: scene)
+    check(scroll.contentOffset.y == 300 && growing.activeTiles[60]?.key == fresh.snapshot.key
+      && growing.deferredAssetRepaints.isEmpty, "viewport growth left a placeholder in a visible row")
+
     scroll.bounds.size.height = 180
     let changing = deferRows([20, 60])
     scroll.bounds.size.height = 460

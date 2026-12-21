@@ -1207,6 +1207,7 @@ final class RowRasterHost {
   }
 
   private func repositionActiveTiles(view: SessionView, snapshot: Snapshot) {
+    var exposed: [UInt32: UIScrollView] = [:]
     for (rowId, tile) in activeTiles {
       guard let (parent, frame) = view.placement(rowId) else {
         retireTile(rowId)
@@ -1218,6 +1219,14 @@ final class RowRasterHost {
       if tile.view.frame != frame {
         tile.view.frame = frame
       }
+      if let repaint = deferredAssetRepaints[rowId], let scroll = parent as? UIScrollView,
+        scroll.bounds.intersects(frame)
+      {
+        exposed[repaint.scrollId] = scroll
+      }
+    }
+    for scroll in exposed.values {
+      flushDeferredAssetRepaints(view: view, scroll: scroll)
     }
   }
 
