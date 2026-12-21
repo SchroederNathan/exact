@@ -16,6 +16,7 @@ private let rasterDisabledActions: [String: CAAction] = [
 
 /// Host view mounting a pre-rasterized list row `CGImage` (`LLP 1238.000` D3, `LLP 1250.002`).
 final class RasterRowHostView: UIView {
+  var failedImages: [UInt32: RowRasterPendingAsset] = [:]
   private var hitRects: [RowRasterHitRect] = []
   private var onTap: ((RowRasterHitRect) -> Void)?
   private var tapRecognizer: UITapGestureRecognizer?
@@ -68,6 +69,7 @@ final class RasterRowHostView: UIView {
   func clearForReuse() {
     layer.contents = nil
     layer.zPosition = 0
+    failedImages.removeAll()
     hitRects.removeAll(keepingCapacity: true)
     onTap = nil
     isUserInteractionEnabled = false
@@ -207,6 +209,9 @@ extension RowRasterHost {
     view: SessionView
   ) {
     deferredAssetRepaints[rowId] = nil
+    let tile = activeTiles[rowId]?.view
+    let failed = tile?.failedImages ?? [:]
+    tile?.failedImages.removeAll()
     guard !pendingAssets.isEmpty else {
       cancelWarmAssets(rowId, view: view)
       return
@@ -234,6 +239,11 @@ extension RowRasterHost {
     var tickets: [UInt32: WarmTicket] = [:]
     var starts: [WarmTicket] = []
     for asset in orderedAssets {
+      // A bundled source is immutable. Remote retry timing belongs to the image loader.
+      if failed[asset.nodeId] == asset && (asset.kind == 1 || rowRasterBackedOff(view, asset)) {
+        tile?.failedImages[asset.nodeId] = asset
+        continue
+      }
       if let held = previous[asset.nodeId], held.generation == nodeGeneration,
         held.request == asset
       {
@@ -263,10 +273,14 @@ extension RowRasterHost {
         }
         self.warmingAssets[rowId]?.removeValue(forKey: asset.nodeId)
         if self.warmingAssets[rowId]?.isEmpty == true { self.warmingAssets[rowId] = nil }
-        guard let cgImage, let view, let scene = view.snapshot,
+        guard let view, let scene = view.snapshot,
           let rowNode = scene.node(rowId), rowNode.generation == nodeGeneration,
-          self.activeTiles[rowId]?.nodeGeneration == nodeGeneration
+          let tile = self.activeTiles[rowId], tile.nodeGeneration == nodeGeneration
         else { return }
+        guard let cgImage else {
+          tile.view.failedImages[asset.nodeId] = asset
+          return
+        }
         // The loader may evict the image before the worker paints the row.
         self.warmDecodedImages[rowId, default: [:]][asset.nodeId] =
           RowRasterDecodedAsset(request: asset, image: cgImage)
@@ -304,6 +318,9 @@ extension RowRasterHost {
     }
   }
 }
+
+@inline(__always)
+private func rowRasterBackedOff<T: UIView>(_: T, _: RowRasterPendingAsset) -> Bool { false }
 
 @inline(__always)
 private func rowRasterWarmAsset<T: UIView>(

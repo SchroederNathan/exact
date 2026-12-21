@@ -201,6 +201,10 @@ pub(super) fn emit_row_raster_hooks(
              \x20 let appearance = src.kind == 1 ? view.traitCollection.userInterfaceStyle.rawValue : 0\n\
              \x20 return RowRasterPendingAsset(nodeId: id, nodeGeneration: generation, kind: src.kind, name: name, pixels: pixels, fit: fit, scale: scale, style: appearance)\n\
              }\n\
+             func rowRasterBackedOff(_ view: SessionView, _ asset: RowRasterPendingAsset) -> Bool {\n\
+             \x20 guard view.imageLoader.backoffEnabled, let url = URL(string: asset.name) else { return false }\n\
+             \x20 return view.imageLoader.failureBackoff.remainingSeconds(for: url, now: ProcessInfo.processInfo.systemUptime) != nil\n\
+             }\n\
              func rowRasterWarmAsset(_ view: SessionView, _ asset: RowRasterPendingAsset, onScreen: Bool, _ done: @escaping (CGImage?) -> Void) -> (NSString, UUID)? {\n\
              \x20 let priority: ImagePriority = onScreen ? .visible : .lookahead\n\
              \x20 let finish: (Result<LoadedImage, Error>) -> Void = { [weak view] result in\n\
@@ -378,6 +382,7 @@ mod tests {
             "loadRemoteForRaster(url, pixels: asset.pixels, fit: asset.fit, scale: asset.scale, priority: priority"
         ));
         assert!(full.contains("rowRasterReportNaturalSize("));
+        assert!(full.contains("view.imageLoader.failureBackoff.remainingSeconds(for: url"));
         assert!(full.contains("rowRasterUpdateAssetPriority("));
         assert!(full.contains("Exact refused image:"));
         assert!(full.contains("error.localizedDescription)\n      }\n      done(nil)"));

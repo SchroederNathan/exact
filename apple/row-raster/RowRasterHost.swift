@@ -108,6 +108,7 @@ final class RowRasterHost {
       self.shelf.handleMemoryWarning()
       self.renderCache.clear()
       self.reportedNaturalSizes.removeAll()
+      for tile in self.activeTiles.values { tile.view.failedImages.removeAll() }
       if let owner = self.owner { trimImageDecodedCache(owner, to: 0) }
     }
   }
@@ -1066,6 +1067,7 @@ final class RowRasterHost {
     if let old = activeTiles.removeValue(forKey: rowId) {
       shelf.unpin(old.key)
       hostView = old.view
+      if old.key.envEpoch != snapshotKey.envEpoch { hostView.failedImages.removeAll() }
     } else if scrollParentId != UInt32.max,
       var bucket = scrollerViewPool[scrollParentId],
       let reused = bucket.popLast()
