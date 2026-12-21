@@ -114,8 +114,7 @@ extension SessionView {
       if shape || changedFlags != 0 { gates.insert(n.node) }
       if shape { replaced.append(n.node) }
       if let old, old.generation != n.generation { generations.append(n.node) }
-      // A frame change carries the entire child list. Equal lists already
-      // establish every parent link, even when a title moves a long column.
+      // Frame updates repeat the child list. An unchanged list already has its parent links.
       let oldKids = snapshot.children(n.node)
       #if SCROLL || NOTES
         // A moving inset can translate direct rows without changing their content.
@@ -534,8 +533,7 @@ extension SessionView {
     #endif
     var nativeParentChanged = false
     func placeFrames() {
-      // Only the retained frames join UIKit’s resize. Keep configuration
-      // and navigation changes out of the surrounding animation.
+      // Only retained frames participate in UIKit's resize animation.
       let animateFrames = inheritResize && !whole && !navChanged
       if animateFrames { UIView.setAnimationsEnabled(true) }
       defer { if animateFrames { UIView.setAnimationsEnabled(false) } }
@@ -563,8 +561,7 @@ extension SessionView {
             worked("ordered", id)
             parent.bringSubviewToFront(outlet)
             self.reordered(parent)
-            // The navigation controller owns this view. The scene's view index
-            // cannot use it to decide which siblings are already in order.
+            // UIKit places the outlet outside the scene's sibling ordering.
             let key = ObjectIdentifier(parent)
             orderKeeps[key] = []
             lastView[key] = outlet
@@ -745,8 +742,7 @@ extension SessionView {
     #else
       let titleCoverageChanged = false
     #endif
-    // Selecting the bar's scroll view can supply both native insets. Only
-    // add missing clearance after selection, then resolve explicit positions.
+    // Select the bar's reader first so its native insets count toward clearance.
     #if VIEWPORT
       let cover = viewportCover
       #if SCROLL
@@ -1112,8 +1108,7 @@ extension SessionView {
     }
     let resolved = parent.map { materialMountTargetHook(self, $0) } ?? self
     var drawn = snapshot.pixelRect(frame, in: anchor)
-    // Keep the paragraph offer intact. Rounding a label's width or height
-    // down can wrap a word or hide a line that fit during measurement.
+    // Rounding down the measured size can wrap a word or hide a line.
     if n.kind == SceneKind.text.rawValue { drawn.size = frame.size }
     return (resolved, drawn)
   }
@@ -1260,8 +1255,7 @@ extension SessionView {
         var backing = labelFrame(self, id, object, frame)
         let scale = traitCollection.displayScale
         if object is UILabel, scale > 0 {
-          // A fractional backing height resamples the glyph raster even
-          // when the label's origin is on a pixel. Never lose a final line.
+          // Round up to avoid resampling glyphs or clipping the final line.
           backing.size.height = ceil(backing.height * scale) / scale
         }
         var resolved = stripBacking(object, backing)
@@ -1317,8 +1311,7 @@ extension SessionView {
         }
         frameLayer(layer, frame)
       }
-      // Updates may precede their parent. At mount all view boundaries
-      // are known, including a wrapper that just changed tier or rank.
+      // Mounting resolves parent boundaries after wrappers change tier or rank.
       if ordering || tail || moved, let snapshot { applyPaintOrder(id, snapshot) }
       mountBoxShadowHook(self, id)
       if framing { syncTransformHook(self, id) }
