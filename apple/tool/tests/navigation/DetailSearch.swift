@@ -11,6 +11,7 @@ struct ExactSceneEntry {
 struct ExactContentOwnerId {
   let node: UInt32
   let generation: UInt32
+  var flags: UInt32 = SceneFlag.editable
 }
 
 struct ExactSceneChrome {
@@ -31,10 +32,13 @@ final class Snapshot {
   var minimums = [UInt32: ExactSceneControllerMargins]()
   var target: UInt32 = 20
   var searchFlags: UInt32 = 4
+  var presenterLive = true
   var generation: UInt32 = 1
   func children(_ id: UInt32) -> [UInt32] { [12] }
   func node(_ id: UInt32) -> ExactContentOwnerId? {
-    ExactContentOwnerId(node: id, generation: generation)
+    ExactContentOwnerId(
+      node: id, generation: generation,
+      flags: SceneFlag.editable | (searchFlags & 2 == 0 ? 0 : SceneFlag.disabled))
   }
   func row<T>(_ id: UInt32, _ table: Table) -> T? {
     if table == .controllermargins { return minimums[id] as? T }
@@ -112,16 +116,21 @@ enum SceneKind: UInt32 { case field = 5 }
 enum SceneFlag { static let disabled: UInt32 = 1, editable: UInt32 = 2 }
 enum SceneTable: UInt32 { case node, chrome, chromeitem, controllermargins }
 extension ExactContentOwnerId {
-  var flags: UInt32 { SceneFlag.editable }
   var kind: UInt32 { SceneKind.field.rawValue }
 }
 extension ExactSceneChrome { var bar: UInt32 { 0 } }
 extension ExactSceneChromeItem { var header: UInt32 { 11 } }
+func exact_snapshot_native_chrome_control_exposed(_ scene: Snapshot, _ id: UInt32) -> Bool {
+  scene.presenterLive && scene.fields.contains(id)
+}
 extension Snapshot {
+  var raw: Snapshot { self }
   func name(_ id: UInt32) -> String { "Search" }
   func nativeTarget(_ id: UInt32) -> UInt32? { id }
   func subtree(_ ids: [UInt32]) -> [UInt32] { fields }
-  func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { true }
+  func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool {
+    presenterLive && generation == self.generation && searchFlags & 2 == 0
+  }
 }
 struct Revision {
   struct Removal { let table: UInt32 }
@@ -178,6 +187,23 @@ func checkSearchClear() {
   let bar = controller.searchBar
   let field = bar.searchTextField
   let events = bar.delegate!
+  // Moving the sheet between stops must update the retained native editor.
+  for disabled in [true, false] {
+    scene.searchFlags = disabled ? 6 : 4
+    for live in [true, false, true] {
+      scene.presenterLive = live
+      gates.removeAll()
+      prepareHeaderSearch(host, scene, Revision(), true, &touched, &gates, &geometry)
+      precondition(gates.contains(12) && host.views[12] === field)
+      applySearchGate(field, scene, scene.node(12)!)
+      precondition(field.isEnabled == (live && !disabled), "search input ignored coverage")
+      precondition(field.accessibilityElementsHidden == !live, "search exposure ignored coverage")
+      if disabled && live {
+        field.isEnabled = true
+        precondition(!field.isEnabled, "sidebar enabled a disabled search field")
+      }
+    }
+  }
   let reference = UISearchController(searchResultsController: nil)
   let native = reference.searchBar.searchTextField
   func apply(_ flags: UInt32, _ keyboard: UIKeyboardType, _ correction: UITextAutocorrectionType) {
@@ -225,11 +251,15 @@ func checkSearchClear() {
   enter("next")
   dismiss()
   precondition(host.cancellations == 2 && field.text == "next", "an old clear swallowed Cancel")
+  scene.searchFlags = 6
+  applySearchGate(field, scene, scene.node(12)!)
   let forwarder = field.delegate!
   scene.generation += 1
   prepareHeaderSearch(host, scene, Revision(), true, &touched, &gates, &geometry)
   precondition(field.delegate !== forwarder && host.views[12] !== field)
   precondition(forwarder.textFieldShouldClear?(field) == false, "retired field accepted Clear")
+  field.isEnabled = true
+  precondition(field.isEnabled, "retired editor still enforced its disabled state")
   scene.fields = []
   host.applySearchRemoval(scene)
   precondition(
@@ -315,9 +345,12 @@ private final class EdgeChange {
   drain()
   host.reports.removeAll()
   for view in [results, pane.view!] {
-    let edge = objc_getAssociatedObject(view, EdgeChange.key) as? EdgeChange
-    edge?.send()
-    edge?.send()
+    guard let edge = objc_getAssociatedObject(view, EdgeChange.key) as? EdgeChange else {
+      preconditionFailure(
+        view === results ? "missing results observer" : "missing arrangement observer")
+    }
+    edge.send()
+    edge.send()
   }
   precondition(host.reports.isEmpty, "pane reentered layout from a trait callback")
   drain()

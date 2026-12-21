@@ -189,7 +189,21 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   Focus **Open** for a folder and **Preview** for a file. Enter and
   the first shortcut menu command open the folder or toggle the file
   preview. Escape closes a preview and keeps the file selected.
-  With the packaged clipboard grant, copy only the selected display name.
+  In the page list, extend a selection with Shift and Up, Down,
+  Home or End. Ctrl+A selects the current filtered page. Preserve
+  native text selection in the filter. Resolve both ends by entry
+  key in the same ordered page. Reveal the active end and show the
+  selected count and page scope before copying. Clear a range on
+  Escape, filter edit, reload, navigation, sorting or mode change.
+  A plain arrow or context menu selects a single row again.
+  With the packaged clipboard grant, one explicit copy sends only
+  the selected display names in list order, one per line. Include
+  selected rows outside the viewport. Bind the range button to the
+  page revision and endpoints. Refuse the whole list above 21,845
+  UTF-16 units including LF separators. Even three UTF-8 bytes per
+  unit fit the 64 KiB limit before Windows expands line breaks.
+  [Check](../host/windows/tests/files/selection.rs) that a held
+  press or an old key cannot copy a changed selection.
   [Check navigation,
   virtualization, shortcuts and stale keys](../host/windows/tests/files/folder.rs).
 - **Open a dropped folder.** An embedding with `folder-drop` and
@@ -532,7 +546,11 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     clock and pause state when the current position changes. Restore
     the opening order by ID. Titles can repeat. [Check](../host/windows/tests/player/app.rs)
     a move from each side of the playing row, automatic advance, media
-    keys and restoration while paused.
+    keys and restoration while paused. Enable `reorder-steps` (LLP 1215.004 D4)
+    to move any track one position with Ctrl+Up or Ctrl+Down on its
+    handle. Keep focus on the moved track, reveal it and save the new
+    order. Check an old key after a move, a repeated title, completion
+    of the same load and travel both ways through all 32 positions.
   - Keep one [MediaPlayer](https://learn.microsoft.com/en-us/uwp/api/windows.media.playback.mediaplayer)
     on a worker for the window. Give the worker the latest committed
     track and a single pending wake. Preserve a load across pause and
@@ -649,8 +667,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 - **Tabular input.** [Open](../host/windows/sheet/main.rs) one regular
   UTF-8 table of at most 64 KiB at launch. Answer `tableText` from that
   snapshot. Keep the path out of the plan. Compile and check
-  [the calculation module](../apps/sheet/app.ts) against the remaining
-  Contract sources. Limit the grid to 512 rows, 26 columns and
+  [the calculation module](../apps/sheet/app.ts) against both
+  Contract sources `calculate` and `sortRows`. At build time, pass the
+  native names to the declaration generator and the exported names
+  to the bytecode builder. The document worker dispatches only the
+  declared snapshot and picture bindings to native code. Limit the
+  grid to 512 rows, 26 columns and
   6,144 cells including padding to the widest row.
   A formula can read numbers and cell references, never executable
   code or host services. Selection and formula display stay in Contract.
@@ -726,8 +748,17 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     the table. Apply the whole rectangle on one explicit command. Preserve
     formulas as entered and clear cells with empty values. Treat one
     paste as one edit for undo and redo. Ignore a paste that matches
-    the entire destination. Keep up to 128 edits
-    of at most 256 UTF-16 units each in window state. Undo and redo
+    the entire destination. Compare one source row at a time.
+    Allow 4,096 UTF-16 units in the draft after newline conversion.
+    A column of 512 seven-digit numbers fits with a final newline.
+    Keep each cell within 256 units. Check these bounds before
+    applying or expanding and again when replaying the edits.
+    Keep up to 128 edits in window state. For the first N edits,
+    limit the combined replacement text to 32,768 + 256 × N units.
+    This leaves room for a full cell in every remaining edit even
+    after eight large pastes. Count the stored text after removing
+    one terminator. [Check the column, a correction and a new branch
+    after undo](../host/windows/tests/sheet/history.rs). Undo and redo
     move through the applied prefix. After undo, a new edit replaces
     the remaining history. The input owns its editing keys while focused.
   - For a rectangular paste starting at one cell and crossing a table
@@ -745,6 +776,20 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     remove earlier fills from the cleared cells. [Check](../host/windows/tests/sheet/app.rs)
     recalculation, undo and redo after clearing a column and undo
     after clearing a filled grid larger than the export limit.
+  - **Sort rows** takes two or more cells in one column of a
+    formula-free table. Show the full row span, key column and
+    endpoint values before asking for a direction. Include every
+    column in each record. The user excludes any heading. Keep the
+    draft separate. Escape, changing the selection or typing cancels
+    the choice. Request orders only during review.
+    Compare trimmed decimal literals by sign and digits, then
+    compare text in lowercase UTF-16 order. Keep blanks last and
+    preserve ties in both directions. Leave source strings intact.
+    Store the chosen permutation within the existing edit and text
+    budgets. Validate it on replay and resolve deferred fills before
+    moving rows. Invalidate from the first affected row. [Check
+    precision, offscreen cells, cancellation, undo and replay at
+    128 edits](../host/windows/tests/sheet/sort.rs).
   - **Fill down** or Ctrl+D in the grid copies the applied sources
     of the top row through a selection of at least two rows.
     **Fill right** or Ctrl+R copies the left column through at least

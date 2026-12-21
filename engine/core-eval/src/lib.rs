@@ -139,6 +139,8 @@ pub enum Trap {
     NoResult,
     /// A selected region's refusal key, followed by a sentence with the repair.
     Constraint(&'static str),
+    /// The evaluator's reason for refusing a body on first entry to an arm.
+    ArmBindings(String),
     /// A row's initializer left its slot a value the slot does not hold: a number that
     /// is not finite when the value is otherwise of the slot's type, else another kind.
     SlotValue {
@@ -232,6 +234,7 @@ impl Trap {
 
     pub fn constraint(&self) -> Option<&'static str> {
         match self {
+            Self::ArmBindings(_) => Some("regions.arm-bindings"),
             Self::Constraint(message) => {
                 Some(message.split_once(". ").map_or(*message, |(key, _)| key))
             }
@@ -245,6 +248,9 @@ impl Trap {
         match self {
             Self::Question { cause, .. } => cause.message(plan),
             Self::Constraint(message) => (*message).to_owned(),
+            Self::ArmBindings(reason) => format!(
+                "regions.arm-bindings. Rebuild the plan and its evaluator together ({reason})."
+            ),
             Self::Reader { site, cause } => {
                 let place = match *site {
                     ReadSite::Derive(id) => format!("derive `{}`", plan.str(plan.derive(id).name)),

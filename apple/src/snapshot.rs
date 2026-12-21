@@ -301,6 +301,18 @@ pub unsafe extern "C" fn exact_snapshot_inert(raw: *const c_void, node: u32) -> 
 }
 
 /// # Safety
+/// Consumer is live. Reports coverage only. Input still requires an accepted target.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_native_chrome_control_exposed(
+    raw: *const c_void,
+    node: u32,
+) -> bool {
+    (*raw.cast::<Held>())
+        .scene
+        .native_chrome_control_exposed(node)
+}
+
+/// # Safety
 /// Consumer is live. Whether `node` at `generation` is currently an eligible interactive
 /// target under `Snapshot::accepts_target` (skipping a projected native bar's own cover while
 /// enforcing authored `inert`, open modals, disabled flags, and other covers).

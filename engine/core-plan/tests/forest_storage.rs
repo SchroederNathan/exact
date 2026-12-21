@@ -226,6 +226,80 @@ fn malformed_hidden_fields_and_arguments_refuse_entry_before_the_first_read() {
     }
 }
 
+fn render_once(forest: &Forest, p: &Plan, open: bool) -> Result<(), Trap> {
+    let mut scope = Toggle(open, 0);
+    forest
+        .render(
+            p,
+            &mut scope,
+            &Default::default(),
+            &Default::default(),
+            &mut None,
+        )
+        .map(drop)
+}
+
+#[test]
+fn a_deep_arm_reports_the_nesting_limit() {
+    let mut b = PlanBuilder::new(1, 1);
+    let view = NodeType::View as u8;
+    let root = b.node(view, None, None, 0, &[], &[], None);
+    let on = b.constant(&Value::Bool(true));
+    let (_, arms) = b.region(RegionKind::When, Some(root), None, 0, on, on, 2);
+    let mut parent = None;
+    for _ in 0..129 {
+        parent = Some(b.node(view, parent, Some(arms[0]), 0, &[], &[], None));
+    }
+    let p = b.finish().unwrap();
+    let program = (TAB_REGIONS.lower)(&p, lower, None, None, None).unwrap();
+    let forest = program.downcast_ref::<Forest>().unwrap();
+    let error = render_once(forest, &p, true).unwrap_err();
+    assert_eq!(error.constraint(), Some("regions.depth"));
+}
+
+#[test]
+fn row_shortcuts_require_entry_to_the_row_and_the_selected_branch() {
+    let p = contract::compile(
+        r#"component App:
+  state open = false
+  view:
+    column:
+      for i in range(1) key=i:
+        view:
+          if open:
+            view
+      for i in range(1) key=i:
+        view
+      for i in range(open ? 2 : 1) key=i:
+        if i == 1:
+          view
+"#,
+    )
+    .unwrap();
+    let program = (TAB_REGIONS.lower)(&p, lower, None, None, None).unwrap();
+    let forest = program.downcast_ref::<Forest>().unwrap();
+    let mut each = p
+        .regions
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.kind == RegionKind::Each)
+        .map(|(i, _)| i as u32);
+    let wrapper = each.next().unwrap();
+    let direct = each.next().unwrap();
+    let nested = each.next().unwrap();
+    let leaf = |region| {
+        (0..p.nodes.len() as u32).any(|id| forest.prepare_leaf_plan(region, id, &p).is_some())
+    };
+    assert!(forest.empty_guard(wrapper, &p).is_none());
+    assert!(!leaf(direct));
+    for open in [false, true] {
+        render_once(forest, &p, open).unwrap();
+        assert!(forest.empty_guard(wrapper, &p).is_some());
+        assert!(leaf(direct));
+        assert_eq!(leaf(nested), open);
+    }
+}
+
 fn components() -> Plan {
     let p = contract::compile_at_tier(
         r#"component App:

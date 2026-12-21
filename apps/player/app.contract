@@ -101,14 +101,27 @@ component Player:
   action choose(index: number):
     moveTo(index)
     paused = false
+  action place(picked: Track, rest: Track[], index: number):
+    let current = track.id
+    let updated = rest.slice(0, index).concat([picked]).concat(rest.slice(index))
+    ordered = updated
+    position = updated.map(song => song.id).indexOf(current)
+    scrollIntoView("tracks", picked.id, block="nearest")
   action playNext(index: number):
     if index != position && index != position + 1:
       let picked = trackAt(tracks, index)
       let remaining = tracks.filter(item => item.id != picked.id)
       let current = index < position ? position - 1 : position
-      ordered = remaining.slice(0, current + 1).concat([picked]).concat(remaining.slice(current + 1))
-      position = current
-      scrollIntoView("tracks", picked.id, block="nearest")
+      place(picked, remaining, current + 1)
+  action moveTrack(item: string, before: string?):
+    let source = tracks.map(song => song.id).indexOf(item)
+    let rest = tracks.filter(song => song.id != item)
+    let index = match before {
+      case some(nextId) => rest.map(song => song.id).indexOf(nextId),
+      case none => rest.length
+    }
+    if source >= 0 && index >= 0 && source != index:
+      place(trackAt(tracks, source), rest, index)
   action savePlaylist:
     if track.name != "":
       saveFile("playlist", text=tracks.map(item => item.name).join("\n") + "\n", suggestedName="Playlist.m3u8")
@@ -201,7 +214,7 @@ component Player:
             else:
               text "Use unique, plain filenames to save" testId="save-limit" font-size=13 color="light-dark(#4d605f, #b1bebb)"
         if !expanded:
-          list id="tracks" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=48 background-color="light-dark(#ffffff, #22282c)" testId="queue":
+          list id="tracks" virtualized=true reorderdrop=moveTrack flex=1 min-height=0 width="100%" estimated-item-height=48 background-color="light-dark(#ffffff, #22282c)" testId="queue":
             for item, i in tracks key=item.id:
               row height=48 width="100%" align-items="center" padding-right=10 gap=8 box-sizing="border-box" background-color=(position == i ? "light-dark(#d9ede6, #1e423b)" : "light-dark(#ffffff, #22282c)"):
                 button press=choose(i) height=48 flex=1 min-width=0 appearance="none" padding=0 aria-label=`Play ${item.title} · ${item.format}` testId=`play-${i}`:
@@ -214,3 +227,6 @@ component Player:
                   text (mode == "one" ? (i == position ? "Repeating" : "") : i == position ? "Current" : "Up next") width=88 text-align="center" font-size=14 font-weight=600 color="light-dark(#146558, #a7e3d2)"
                 else:
                   button "Play next" press=playNext(i) testId=`queue-${i}` aria-label=`Play ${item.title} · ${item.format} next` width=88 height=30 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=5 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
+                if tracks.length > 1:
+                  box reorderFor="tracks" tabindex=0 testId=`move-${i}` aria-label=`Move ${item.title} · ${item.format} with Ctrl and Up or Down` touch-action="none" width=82 height=30 display="flex" justify-content="center" align-items="center" border-radius=5 background-color="light-dark(#edf3f1, #34494b)":
+                    text "Ctrl + ↑ ↓" font-size=14 font-weight=600 color="light-dark(#1a554c, #bce6dc)"

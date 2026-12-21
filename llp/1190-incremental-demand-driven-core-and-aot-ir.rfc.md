@@ -1134,6 +1134,12 @@ arm unchecked and refuses the turn. Row shortcuts may replay only checked
 arms. The forest keeps two bits per arm for frame ownership and successful
 entry checks. The first 32 arms fit in one word.
 
+Deferring the checks cut retired instructions by 5.3% at mount and added
+1.65% on first opening the hidden content, spending about three quarters
+of the mount saving. If the evaluator lacks a hidden body, which can happen
+only with mismatched links, a plan previously refused at boot now boots
+and the engine refuses the first turn that selects that body.
+
 Equal bytecode bodies share a check within each entry. A literal string,
 number, Boolean, unit or empty option followed by a return supplies its
 value directly. Other expressions share the steps selected on first use

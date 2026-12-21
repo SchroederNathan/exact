@@ -39,7 +39,8 @@
 # Mobile producer and signed update refusals (LLP 1209.002.000).
 # 64: An installed Android builder can refuse module inputs (LLP 1172.008.003 D3).
 # 65: Offline release key generation and signing (LLP 1172.014 E5).
-ids = 65
+# 66: A Mac signing input needs a separate recovery step when its digest cannot be verified.
+ids = 66
 
 # The reference page's sections, in order. A section lists the ids that start
 # with each of its prefixes, in prefix order then table order. Every id matches
@@ -853,6 +854,21 @@ rule = """
 Check the builder's report. For an app-owned module, use libraries with
 supported contributions and list only permissions the app approves in
 `app.json` under `android.permissions`.
+"""
+
+[[diagnostic]]
+id = "build.entitlements-conflict"
+layer = "cli"
+class = "finding"
+severity = "error"
+title = "The Mac build cannot safely publish the entitlements plist"
+rule = """
+An unsigned Mac build with Sign in with Apple writes a plist beside the app
+for external signing. If the plist differs from its recorded digest or the
+record is missing or invalid, move the plist aside. If a directory, symlink
+or other non-regular entry occupies the digest path, also move that entry
+aside. Rebuild to regenerate both files, or choose a fresh directory with
+`--out`.
 """
 
 [[diagnostic]]

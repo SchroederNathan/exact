@@ -622,6 +622,69 @@ fn seeded_repeat_retires_the_finished_load_even_with_one_track() {
 }
 
 #[test]
+fn seeded_move_changes_the_saved_queue_without_restarting_the_track() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ["Tide.wav", "Tide.mp3", "Rain.wav"].map(|name| {
+        let path = root.path().join(name);
+        std::fs::write(&path, [0; 8]).unwrap();
+        path
+    });
+    let queue = Playlist::open(&paths).unwrap();
+    let mut app = Display::with_calls(plan().unwrap(), queue, (640, 600), 96, || {}).unwrap();
+    let show = |frame, _| Ok(frame);
+    app.dispatch(Input::Expose, show).unwrap();
+    click(&mut app, "toggle");
+    let playing = app.host.companion().audio.values().next().unwrap().clone();
+    app.host
+        .audio_event(&playing, AudioEvent::TimeUpdate(19.))
+        .unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.host
+        .on_text_export(move |_, text| tx.send(text.to_owned()).unwrap());
+    let ctrl = Held {
+        control: true,
+        ..Held::default()
+    };
+    let step = |key| Input::Stroke(key, ctrl, false);
+    click(&mut app, "play-0");
+    app.dispatch(step("ArrowDown"), show).unwrap();
+    app.dispatch(Input::Stroke("Tab", Held::default(), false), show)
+        .unwrap();
+    for ignored in [
+        step("ArrowUp"),
+        Input::Stroke("ArrowDown", ctrl, true),
+        Input::Stroke(
+            "ArrowDown",
+            Held {
+                shift: true,
+                ..ctrl
+            },
+            false,
+        ),
+    ] {
+        app.dispatch(ignored, show).unwrap();
+        assert_eq!(app.host.focus(), Some(app.host.find("move-0").unwrap()));
+    }
+    let old = app.targets().capture(step("ArrowDown"));
+    app.dispatch(step("ArrowDown"), show).unwrap();
+    assert_eq!(app.host.focus(), app.host.find("move-1"));
+    app.deliver(old, show).unwrap();
+    click(&mut app, "save-playlist");
+    assert_eq!(rx.try_recv().unwrap(), "Tide.mp3\nTide.wav\nRain.wav\n");
+    click(&mut app, "move-1");
+    app.dispatch(step("ArrowDown"), show).unwrap();
+    app.dispatch(step("ArrowDown"), show).unwrap();
+    assert_eq!(app.host.focus(), app.host.find("move-2"));
+    app.dispatch(step("ArrowUp"), show).unwrap();
+    assert_eq!(app.host.focus(), app.host.find("move-1"));
+    assert_eq!(app.host.text("time").as_deref(), Some("0:19 / –:––"));
+    app.host.audio_event(&playing, AudioEvent::Ended).unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    assert_eq!(app.host.title(), Some("Rain — Player"));
+}
+
+#[test]
 fn seeded_play_next_keeps_the_current_load_and_uses_track_identity() {
     let root = tempfile::tempdir().unwrap();
     let paths = ["Intro.wav", "Harbor.wav", "Outro.wav", "Harbor.mp3"].map(|name| {
@@ -716,6 +779,27 @@ fn seeded_media_keys_and_auto_advance_reveal_the_playing_row() {
         control: true,
         ..Held::default()
     };
+    click(&mut app, "move-0");
+    let down = (1..32).map(|i| ("ArrowDown", i));
+    let up = (0..31).rev().map(|i| ("ArrowUp", i));
+    for (key, index) in down.chain(up) {
+        app.dispatch(Input::Stroke(key, ctrl, false), show).unwrap();
+        let grip = app
+            .host
+            .find(&format!("move-{index}"))
+            .expect("grip on moved row");
+        assert_eq!(app.host.focus(), Some(grip), "move to {index}");
+        assert!(
+            app.host
+                .presented()
+                .unwrap()
+                .controls
+                .iter()
+                .any(|c| { c.node == grip && c.rect.intersect(c.clip) == c.rect }),
+            "grip outside viewport at {index}"
+        );
+        assert_eq!(app.host.title(), Some("Part 0 — Player"));
+    }
     app.dispatch(Input::Stroke("ArrowLeft", ctrl, false), show)
         .unwrap();
     current(&app, 31, true);

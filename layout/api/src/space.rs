@@ -105,6 +105,14 @@ pub struct ConstraintSpace {
     /// Assigned by the job before interning the root layout question.
     pub layout_root: bool,
     pub new_formatting_context: bool,
+    /// A block measurement can stop when later children cannot change
+    /// the leading margin. Its fragment cannot answer a full size query.
+    pub leading_margin_only: bool,
+    /// Block coordinate before the adjoining margins, in the float's formatting context.
+    pub margin_origin: LayoutUnit,
+    /// Bits 0 and 1 mark left and right floats that move with the start
+    /// margin. Bit 2 marks an edge fixed by clearing such a float.
+    pub adjoining_floats: u8,
     pub margin_strut: MarginStrut,
     pub bfc_offset: Option<LayoutPoint>,
     /// The cleared block edge in the shared formatting context.
@@ -179,6 +187,9 @@ impl ConstraintSpace {
     #[inline(always)]
     fn has_rare(&self) -> bool {
         (self.margin_strut.positive.raw() | self.margin_strut.negative.raw()) != 0
+            || self.leading_margin_only
+            || self.margin_origin != LayoutUnit::ZERO
+            || self.adjoining_floats != 0
             || self.bfc_offset.is_some()
             || self.clearance_floor.is_some()
             || self.exclusions.is_some()
@@ -193,6 +204,9 @@ impl ConstraintSpace {
     #[inline(never)]
     fn eq_rare(&self, other: &Self) -> bool {
         self.margin_strut == other.margin_strut
+            && self.leading_margin_only == other.leading_margin_only
+            && self.margin_origin == other.margin_origin
+            && self.adjoining_floats == other.adjoining_floats
             && self.bfc_offset == other.bfc_offset
             && self.clearance_floor == other.clearance_floor
             && self.exclusions == other.exclusions
@@ -207,6 +221,9 @@ impl ConstraintSpace {
     #[inline(never)]
     fn hash_rare<H: Hasher>(&self, state: &mut H) {
         self.margin_strut.hash(state);
+        self.leading_margin_only.hash(state);
+        self.margin_origin.hash(state);
+        self.adjoining_floats.hash(state);
         self.bfc_offset.hash(state);
         self.clearance_floor.hash(state);
         self.exclusions.hash(state);

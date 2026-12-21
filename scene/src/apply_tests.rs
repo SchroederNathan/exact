@@ -341,6 +341,10 @@ pub(super) fn populate_all_sides_for_node(
             .native_views
             .insert(key, (NativeViewData { node, ..NativeViewData::default() }, String::new()));
         sides.materials.insert(key, (Material { node, ..Material::default() }, String::new()));
+        sides.button_faces.insert(
+            key,
+            (ButtonFace { node, control_size: 2, ..ButtonFace::default() }, String::new()),
+        );
         sides.tab_bars.insert(key, (TabBar { node, outlet, ..TabBar::default() }, String::new()));
         sides
             .tab_bar_accessories
@@ -792,6 +796,56 @@ fn scroll_edge_appends_without_shifting_existing_catalogue_discriminants() {
     assert!(vectors_tier2.contains("case `glyphlines` = 44\n"));
     assert!(vectors_tier2.contains("case `scrolledge` = 53\n"));
     assert!(vectors_tier2.contains("case `keyframeanim` = 56\n"));
+}
+
+#[cfg(exact_native)]
+#[test]
+fn disabled_header_search_follows_sheet_coverage_without_accepting_input() {
+    let page = node_item(1, 1, 0., 0, vec![2]);
+    let header = node_item(2, 1, 0., 0, vec![3, 4]);
+    let mut search = node_item(3, 1, 0., flag::EDITABLE | flag::DISABLED, vec![]);
+    search.node.kind = Kind::Field as u32;
+    let mut inert = node_item(4, 1, 0., flag::EDITABLE | flag::AUTHOREDINERT, vec![]);
+    inert.node.kind = Kind::Field as u32;
+    let sheet = node_item(5, 1, 0., 0, vec![]);
+    let mut scene = Snapshot::default();
+    for (revision, live) in [(1, true), (2, false), (3, true)] {
+        let mut sides = Sides::default();
+        let mut entry = Entry::new(5, 5, 1, 1, Presentation::Sheet as u32, 0, 5, 0);
+        entry = entry.with_presenter_live(live);
+        sides.entries.insert(5, (entry, "/sheet".into()));
+        if revision == 1 {
+            let base = Entry::new(1, 1, 1, 0, Presentation::Push as u32, 0, 0, 0);
+            sides.entries.insert(1, (base, "/".into()));
+            sides.chrome.insert(
+                1,
+                (Chrome { node: 1, bar: 1, header: 2, ..Chrome::default() }, String::new()),
+            );
+            sides.covered.insert(2, (Covered::new(2, 1), String::new()));
+            for (id, flags) in [(3, 4 | 2), (4, 4)] {
+                sides
+                    .chrome_items
+                    .insert(u64::from(id), (ChromeItem::new(id, 1, 2, 0, flags, 0), String::new()));
+            }
+        }
+        let head = Header {
+            schema: SCHEMA,
+            session: 1,
+            generation: 1,
+            revision,
+            base: revision - 1,
+            whole: u32::from(revision == 1),
+            ..Header::default()
+        };
+        let items = [&page, &header, &search, &inert, &sheet];
+        let rev = encode(head, &[1, 5], if revision == 1 { &items } else { &[] }, &sides, vec![])
+            .unwrap();
+        scene.apply(&rev).unwrap();
+        assert!(scene.inert(3), "the authored header remains covered");
+        assert_eq!(scene.native_chrome_control_exposed(3), live);
+        assert!(!scene.native_chrome_control_exposed(4));
+        assert!(!scene.accepts_target(&Target::new(revision, 3, 1)));
+    }
 }
 
 #[cfg(exact_native)]

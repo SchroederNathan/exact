@@ -940,7 +940,9 @@ impl Paragraph {
         let p = self.prepared.as_ref().unwrap();
         let origin = translate(f.origin(), self.start);
         if let Some(&rect) = f.rects().get(self.indexed) {
-            self.bands.add(rect);
+            if rect.rect.height > Z {
+                self.bands.add(rect);
+            }
             self.indexed += 1;
             return InlineStep::Work(FrameStep::Continue);
         }

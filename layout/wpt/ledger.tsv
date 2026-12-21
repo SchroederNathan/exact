@@ -6,7 +6,7 @@ css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495
 css/css-flexbox	235	164	0	71	0	0	a3df6738f7902f1f68cbb311b522ca94e77b60c8ea2fd939c69a03dec78e232e
 css/css-grid	574	284	0	290	0	0	0a2e26f925ab99ad48244eb81de0ca1c98f3d9f6cd6b7a8e94853c6dd4eb1d9f
 css/css-position	4	2	0	2	0	0	5e9eec89eb8762d17e74a38feecf97d82c31a01c9591a5c12cbdeecd328aeb3c
-css/css-sizing	100	66	0	34	0	0	99b177187f12098b28ce7e56982b8ad49b79fc500b65c113d65a203687cf9c55
+css/css-sizing	100	67	0	33	0	0	008c630d6585075fe95f6bd2fa68c82658b42b5d84e5062f50b98ad07e4ddcb6
 css/css-values	10	10	0	0	0	0	b23db708af6f80c59de0914dd23f4820a591c038caf3e9546cabbf1a2af2d9b8
 # matched files
 css/CSS2/floats/zero-space-between-floats-001.html
@@ -575,6 +575,7 @@ css/css-sizing/replaced-keyword-max-width-contribution.html
 css/css-sizing/replaced-min-width-greater-than-max-width.html
 css/css-sizing/stretch/aspect-ratio-1.html
 css/css-sizing/stretch/auto-margins-1.html
+css/css-sizing/stretch/block-height-005.html
 css/css-sizing/stretch/content-contribution-001.html
 css/css-sizing/stretch/flex-basis-1.html
 css/css-sizing/stretch/flex-item-height-001.html

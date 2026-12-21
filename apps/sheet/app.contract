@@ -29,6 +29,11 @@ type Edit = {
   width: number,
 }
 
+type RowOrder = {
+  ascending: string,
+  descending: string,
+}
+
 type TableSource = {
   text: string,
   csv: bool,
@@ -57,6 +62,9 @@ fn readCell(rows: SheetRow[], r: number, c: number) -> Cell:
 fn displayed(cell: Cell) -> string:
   cell.result == "" ? cell.source : cell.result
 
+fn sortLabel(value: string) -> string:
+  value.trim() == "" ? "(blank)" : value
+
 fn step(index: number, size: number, key: string, back: string, forward: string) -> number:
   key == "Home" ? 0 : key == "End" ? size - 1 : key == forward ? min(index + 1, size - 1) : key == back ? max(index - 1, 0) : index
 
@@ -81,8 +89,8 @@ fn bytesAt(rows: SheetRow[], r: number, c: number, formulas: bool) -> number:
 fn reveal(start: number, column: number, count: number) -> number:
   min(column, max(start, column + 1 - count))
 
-fn letterAt(columns: string[], index: number) -> string:
-  match columns.at(index) { case some(letter) => letter, case none => "" }
+fn textAt(items: string[], index: number) -> string:
+  match items.at(index) { case some(item) => item, case none => "" }
 
 component SheetApp:
   state activeRow = 0
@@ -97,6 +105,7 @@ component SheetApp:
   state appliedDraft = false
   state loadedDraft = ""
   state confirming = false
+  state sorting = false
   state revisions: Edit[] = []
   state applied = 0
   state retained: SheetRow[] = []
@@ -115,12 +124,16 @@ component SheetApp:
   derive lines = draft.split("\n")
   derive block = draft.endsWith("\n") ? lines.slice(0, lines.length - 1) : lines
   derive width = match block.at(0) { case some(first) => first.split("\t").length, case none => 0 }
-  derive rectangular = block.every(line => line.split("\t").length == width)
   derive height = block.length
+  derive withinGrid = height <= 512 && width <= 26 && height * width <= 6144
+  derive rectangular = withinGrid && block.every(line => line.split("\t").length == width)
+  derive longCell = rectangular && block.some(line => line.length > 256 && line.split("\t").some(value => value.length > 256))
   derive last = readCell(tableRows, top + height - 1, left + width - 1)
   derive replacement = block.join("\n")
-  derive fits = rectangular && last.address != "" && (!multiple || (height == bottom - top + 1 && width == right - left + 1))
-  derive existing = fits && width * height > 1 ? tableRows.slice(top, top + height).map(line => line.cells.slice(left, left + width).map(cell => cell.source).join("\t")).join("\n") : active.source
+  derive historyRoom = 32768 + 256 * (applied + 1) - revisions.slice(0, applied).map(edit => edit.text).join("").length
+  derive fits = rectangular && !longCell && last.address != "" && (!multiple || (height == bottom - top + 1 && width == right - left + 1))
+  derive alreadyMatches = fits && (width * height == 1 ? active.source == replacement : tableRows.slice(top, top + height).every((line, i) => line.cells.slice(left, left + width).map(cell => cell.source).join("\t") == textAt(block, i)))
+  derive pasteLimit = !withinGrid ? "Paste up to 512 rows, 26 columns and 6,144 cells." : longCell ? "Keep each cell within 256 UTF-16 units." : !alreadyMatches && replacement.length > historyRoom ? `Paste up to ${historyRoom} UTF-16 units or save a copy and reopen.` : ""
   derive interrupted = failed(input) || failed(sheet)
   derive keepDraft = draft != "" && draft != active.source && !appliedDraft
   derive canEdit = active.address != "" && !multiple && !interrupted && !pending(sheet) && applied < 128 && !keepDraft
@@ -140,10 +153,10 @@ component SheetApp:
   derive lineSelected = (bottom > top && left == right) || (left < right && top == bottom)
   derive newRows = max(tableRows.length, top + height)
   derive newColumns = max(sheet.columns.length, left + width)
-  derive canExpand = canFill && !multiple && rectangular && !fits && newRows <= 512 && newColumns <= 26 && newRows * newColumns <= 6144
+  derive canExpand = canFill && !multiple && rectangular && pasteLimit == "" && !fits && newRows <= 512 && newColumns <= 26 && newRows * newColumns <= 6144
   derive canFillDown = canFill && bottom > top && !growsDown && filled != "down"
   derive canFillRight = canFill && right > left && !growsRight && filled != "right"
-  derive canApply = active.address != "" && !interrupted && !pending(sheet) && applied < 128 && fits && replacement != existing
+  derive canApply = active.address != "" && !interrupted && !pending(sheet) && applied < 128 && fits && !alreadyMatches && pasteLimit == ""
   derive applyLabel = !fits ? "Apply" : width * height > 1 ? `Apply ${width * height} cells` : replacement == "" ? `Clear ${active.address}` : `Apply to ${active.address}`
   derive bytesThroughBottom = bytesAt(tableRows, bottom, right, showFormulas) - bytesAt(tableRows, bottom, left - 1, showFormulas)
   derive bytesAboveTop = bytesAt(tableRows, top - 1, right, showFormulas) - bytesAt(tableRows, top - 1, left - 1, showFormulas)
@@ -152,7 +165,22 @@ component SheetApp:
   derive tooLarge = selectedBytes - 1 + copyEnd.length > 65536
   derive canClear = canFill && selectedBytes > (bottom - top + 1) * (right - left + 1)
   derive canSum = canFill && lineSelected && draft == "" && destination.address != "" && destination.source == "" && !confirming && !growsDown && !growsRight && !tooLarge
+  derive canSort = canFill && bottom > top && left == right && sheet.formulas == 0 && !confirming
+  resource orders = sortRows(tableRows.slice(top, bottom + 1).map(row => readCell(tableRows, row.index, left).source)) when sorting && canSort as shape RowOrder else empty()
+  derive canAscend = orders.ascending != "" && orders.ascending.length <= historyRoom
+  derive canDescend = orders.descending != "" && orders.descending.length <= historyRoom
+  action reviewSort:
+    if canSort:
+      sorting = true
+      focus("cancel-sort")
+  action cancelSort:
+    sorting = false
+    focus("selection")
+  action sortBy(order: string):
+    if sorting && canSort && !pending(orders) && !failed(orders) && ((canAscend && order == orders.ascending) || (canDescend && order == orders.descending)):
+      commit(Edit(row=top, column=left, text=order, fill="sort", height=bottom - top + 1, width=1))
   action requestClose:
+    sorting = false
     if applied > 0 || (draft != "" && draft != loadedDraft):
       preventDefault()
       confirming = true
@@ -165,13 +193,14 @@ component SheetApp:
       close()
   action typeValue(value: string):
     draft = value
+    sorting = false
     confirming = false
     appliedDraft = false
   action editCell:
     if canEdit:
       confirming = false
       loadedDraft = active.source
-      setRangeText("draft", active.source, 0, 256, "end")
+      setRangeText("draft", active.source, 0, 4096, "end")
   action changeWidth:
     let count = visibleCount == 6 ? 3 : 6
     firstColumn = min(max(0, sheet.columns.length - count), reveal(firstColumn, activeColumn, count))
@@ -195,6 +224,7 @@ component SheetApp:
     retained = tableRows.slice(0, max(sheet.start, first))
     resume = first
   action record(change: Edit):
+    sorting = false
     prepare(change)
     confirming = false
     revisions = revisions.slice(0, applied).concat([change])
@@ -225,6 +255,7 @@ component SheetApp:
   action undo:
     if applied > 0 && !pending(sheet):
       confirming = false
+      sorting = false
       if recent.fill == "expand":
         choose(recent.row, recent.column)
         firstColumn = max(0, recent.column + 1 - visibleCount)
@@ -235,10 +266,12 @@ component SheetApp:
   action redo:
     if applied < revisions.length && !pending(sheet):
       confirming = false
+      sorting = false
       prepare(nextChange)
       applied = applied + 1
       focus("selection")
   action choose(r: number, c: number):
+    sorting = false
     whole = ""
     activeRow = r
     activeColumn = c
@@ -251,6 +284,7 @@ component SheetApp:
   action toggle:
     showFormulas = !showFormulas
   action selectAll:
+    sorting = false
     whole = ""
     firstColumn = 0
     activeRow = 0
@@ -270,7 +304,10 @@ component SheetApp:
     if key == " " && event.ctrlKey != event.shiftKey && !event.altKey && !event.metaKey && active.address != "":
       selectLine(event.ctrlKey ? "column" : "row", activeRow, activeColumn)
       preventDefault()
-    if key == "Escape" && confirming:
+    if key == "Escape" && sorting:
+      cancelSort()
+      preventDefault()
+    elif key == "Escape" && confirming:
       keepEditing()
       preventDefault()
     elif key == "Escape" && active.address != "":
@@ -279,6 +316,7 @@ component SheetApp:
       anchorRow = activeRow
       anchorColumn = activeColumn
     if tableRows.length > 0 && (key == "Home" || key == "End" || key == "ArrowRight" || key == "ArrowLeft" || key == "ArrowDown" || key == "ArrowUp"):
+      sorting = false
       whole = ""
       let jumping = event.ctrlKey && !event.altKey && !event.metaKey
       let vertical = jumping && (key == "ArrowUp" || key == "ArrowDown")
@@ -302,6 +340,22 @@ component SheetApp:
           text (applied > 0 ? "Discard unsaved changes?" : "Discard this draft?") font-size=17 font-weight=600 color="light-dark(#663711, #ffdfaa)" flex=1
           button "Keep editing" id="keep" testId="keep" press=keepEditing aria-keyshortcuts="Escape" appearance="none" display="flex" align-items="center" justify-content="center" width=118 height=32 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#244996, #abcafa)" color="light-dark(#ffffff, #17213a)"
           button "Discard and close" testId="discard" press=discard appearance="none" display="flex" align-items="center" justify-content="center" width=152 height=32 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#ffffff, #30252a)" color="light-dark(#92281d, #ffb4a9)"
+      if sorting && canSort:
+        column gap=6 flex-shrink=0 padding=10 box-sizing="border-box" background-color="light-dark(#e1ebff, #283858)" border-radius=8:
+          row height=26 align-items="center" gap=8:
+            text `Sort A${top + 1}:${textAt(sheet.columns, sheet.columns.length - 1)}${bottom + 1} by ${textAt(sheet.columns, left)}` testId="sort-target" font-size=17 font-weight=700 color="light-dark(#193576, #e0eaff)" flex=1
+            button "Cancel" id="cancel-sort" press=cancelSort testId="cancel-sort" width=88 height=26 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=5 font-size=14 background-color="light-dark(#ffffff, #3d5073)" color="light-dark(#203956, #deecff)"
+          text "Whole rows move, including hidden columns. Leave headings out of the selection." font-size=14 color="light-dark(#203956, #deecff)"
+          row height=20 gap=12:
+            text `First · ${sortLabel(readCell(tableRows, top, left).source)}` testId="sort-first" font-size=14 flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" color="light-dark(#203956, #deecff)"
+            text `Last · ${sortLabel(readCell(tableRows, bottom, left).source)}` testId="sort-last" font-size=14 flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" color="light-dark(#203956, #deecff)"
+          if pending(orders) || failed(orders):
+            text (failed(orders) ? "Could not order these rows. Cancel to keep the table." : "Comparing rows…") height=32 font-size=14 color="light-dark(#203956, #deecff)"
+          else:
+            row height=32 gap=8 align-items="center":
+              button "Ascending" press=sortBy(orders.ascending) disabled=(!canAscend) testId="ascending" width=112 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-weight=600 font-size=14 background-color=(canAscend ? "light-dark(#2859bb, #abc7ff)" : "light-dark(#edf1f7, #343f53)") color=(canAscend ? "light-dark(#ffffff, #122749)" : "light-dark(#546179, #c3cad8)")
+              button "Descending" press=sortBy(orders.descending) disabled=(!canDescend) testId="descending" width=116 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-weight=600 font-size=14 background-color=(canDescend ? "light-dark(#2859bb, #abc7ff)" : "light-dark(#edf1f7, #343f53)") color=(canDescend ? "light-dark(#ffffff, #122749)" : "light-dark(#546179, #c3cad8)")
+              text (max(orders.ascending.length, orders.descending.length) > historyRoom ? "Undo an edit to make room." : orders.ascending == "" && orders.descending == "" ? "All keys compare equally." : orders.ascending == "" ? "Already ascending." : orders.descending == "" ? "Already descending." : "Numbers, then text, then blanks.") flex=1 testId="sort-hint" font-size=14 color="light-dark(#203956, #deecff)"
       row height=36 align-items="center" gap=8 flex-shrink=0:
         column width=6 height=24 border-radius=3 background-color="light-dark(#3964bf, #94b7fc)"
         text (input.csv ? "Sheet · CSV" : "Sheet") font-size=23 font-weight=700 color="light-dark(#192f55, #e3edff)" flex=1
@@ -312,7 +366,7 @@ component SheetApp:
           button (multiple ? "Copy range" : "Copy cell") press=copyCell disabled=(tooLarge || pending(sheet)) aria-keyshortcuts="Control+C" testId="copy" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#ffffff, #283447)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=108 height=32 font-size=14 font-weight=600
         button (showFormulas ? "Show values" : "Show formulas") press=toggle aria-keyshortcuts="F5" testId="toggle" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=136 height=32 font-size=14 font-weight=600
       row height=56 align-items="center" gap=8 flex-shrink=0:
-        textarea id="draft" value=draft input=typeValue placeholder="Type a value or paste cells" aria-label="New value or formula" maxlength=256 height=56 flex=1 min-width=0 testId="draft"
+        textarea id="draft" value=draft input=typeValue placeholder="Type a value or paste cells" aria-label="New value or formula" maxlength=4096 height=56 flex=1 min-width=0 testId="draft"
         button applyLabel press=apply disabled=(!canApply) testId="apply" appearance="none" display="flex" align-items="center" justify-content="center" width=118 height=34 border-radius=5 font-size=14 font-weight=600 background-color=(canApply ? "light-dark(#244996, #b3d1ff)" : "light-dark(#e4ebf6, #283447)") color=(canApply ? "light-dark(#ffffff, #142540)" : "light-dark(#526384, #a3b1ca)")
         button "Undo" press=undo disabled=(applied == 0 || pending(sheet)) testId="undo" aria-keyshortcuts="Control+Z" appearance="none" display="flex" align-items="center" justify-content="center" width=64 height=34 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)"
         button "Redo" press=redo disabled=(applied == revisions.length || pending(sheet)) testId="redo" aria-keyshortcuts="Control+Y" appearance="none" display="flex" align-items="center" justify-content="center" width=64 height=34 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)"
@@ -334,7 +388,7 @@ component SheetApp:
               if bottom > top:
                 button "Fill down" press=fill("down") disabled=(!canFillDown) testId="fill-down" aria-keyshortcuts="Control+D" aria-label=`Fill down from row ${top + 1} through row ${bottom + 1}` appearance="none" display="flex" justify-content="center" align-items="center" height=28 width=88 border-radius=4 font-size=14 font-weight=600 color=(canFillDown ? "light-dark(#244996, #b3d1ff)" : "light-dark(#526384, #a3b1ca)") background-color="light-dark(#e4ebf6, #38475c)"
               if right > left:
-                button "Fill right" press=fill("right") disabled=(!canFillRight) testId="fill-right" aria-keyshortcuts="Control+R" aria-label=`Fill right from column ${letterAt(sheet.columns, left)} through column ${letterAt(sheet.columns, right)}` appearance="none" display="flex" justify-content="center" align-items="center" height=28 width=88 border-radius=4 font-size=14 font-weight=600 color=(canFillRight ? "light-dark(#244996, #b3d1ff)" : "light-dark(#526384, #a3b1ca)") background-color="light-dark(#e4ebf6, #38475c)"
+                button "Fill right" press=fill("right") disabled=(!canFillRight) testId="fill-right" aria-keyshortcuts="Control+R" aria-label=`Fill right from column ${textAt(sheet.columns, left)} through column ${textAt(sheet.columns, right)}` appearance="none" display="flex" justify-content="center" align-items="center" height=28 width=88 border-radius=4 font-size=14 font-weight=600 color=(canFillRight ? "light-dark(#244996, #b3d1ff)" : "light-dark(#526384, #a3b1ca)") background-color="light-dark(#e4ebf6, #38475c)"
               if !multiple:
                 button "Edit  F2" press=editCell disabled=(!canEdit) testId="edit-cell" aria-keyshortcuts="F2" aria-label=`Edit ${active.address}` appearance="none" display="flex" justify-content="center" align-items="center" height=28 width=72 border-radius=4 font-size=14 font-weight=600 color=(canEdit ? "light-dark(#244996, #b3d1ff)" : "light-dark(#526384, #a3b1ca)") background-color="light-dark(#e4ebf6, #38475c)"
               button "Clear" press=fill("clear") disabled=(!canClear) testId="clear-cells" aria-keyshortcuts="Delete" aria-label="Clear selected cells" appearance="none" display="flex" justify-content="center" align-items="center" height=28 width=60 border-radius=4 font-size=14 font-weight=600 color=(canClear ? "light-dark(#244996, #b3d1ff)" : "light-dark(#526384, #a3b1ca)") background-color="light-dark(#e4ebf6, #38475c)"
@@ -345,7 +399,7 @@ component SheetApp:
                   if outside:
                     button `Show ${active.address}` press=showActive testId="show-active" appearance="none" display="flex" justify-content="center" align-items="center" height=28 width=92 border-radius=4 font-size=14 color="light-dark(#244996, #b3d1ff)" background-color="light-dark(#e4ebf6, #38475c)"
                   button "‹" press=browse(1 - visibleCount) disabled=(firstColumn == 0) aria-label="Previous columns" testId="prev-columns" appearance="none" display="flex" justify-content="center" align-items="center" width=32 height=28 font-size=20 border-radius=4 color="light-dark(#244996, #b3d1ff)" background-color="light-dark(#e4ebf6, #38475c)"
-                  text `${letterAt(visible, 0)}–${letterAt(visible, visibleCount - 1)}` testId="columns" font-size=14 font-weight=600 text-align="center" width=44 color="light-dark(#324d75, #c9d7eb)"
+                  text `${textAt(visible, 0)}–${textAt(visible, visibleCount - 1)}` testId="columns" font-size=14 font-weight=600 text-align="center" width=44 color="light-dark(#324d75, #c9d7eb)"
                   button "›" press=browse(visibleCount - 1) disabled=(firstColumn + visibleCount >= sheet.columns.length) aria-label="Next columns" testId="next-columns" appearance="none" display="flex" justify-content="center" align-items="center" width=32 height=28 font-size=20 border-radius=4 color="light-dark(#244996, #b3d1ff)" background-color="light-dark(#e4ebf6, #38475c)"
             column flex=1 gap=1 min-height=0 background-color="light-dark(#dce3ee, #38475c)":
               row height=28 gap=1 flex-shrink=0:
@@ -363,29 +417,35 @@ component SheetApp:
             if pending(sheet):
               text "Recalculating…" height=22 font-size=14 color="light-dark(#445a78, #b7cbe5)"
             else:
-              if multiple:
+              if pasteLimit != "":
+                text pasteLimit testId="paste-limit" height=22 font-size=14 color="light-dark(#a33025, #ffafa9)"
+              elif multiple:
                 row height=22 flex-shrink=0 align-items="center" gap=16:
                   text rangeAddress font-size=14 font-weight=700 color="light-dark(#254d92, #c5dcff)" testId="range"
                   if canSum:
                     button `Sum in ${destination.address}` press=addTotal testId="sum" aria-label=`Sum ${rangeAddress} in ${destination.address}` appearance="none" display="flex" justify-content="center" align-items="center" height=22 width=122 border-radius=4 font-size=14 font-weight=600 color="light-dark(#254d92, #c5dcff)" background-color="light-dark(#dfe9ff, #30456a)"
+                  if canSort && !sorting:
+                    button "Sort rows…" press=reviewSort testId="sort" appearance="none" display="flex" align-items="center" justify-content="center" height=22 width=96 font-size=14 font-weight=600 border-radius=5 color="light-dark(#254d92, #b5ccff)" background-color="light-dark(#dfebff, #304163)"
                   if growsDown || growsRight:
                     text (growsDown && growsRight ? "Both fills exceed 256 characters in a cell." : growsDown ? "Fill down exceeds 256 characters in a cell." : "Fill right exceeds 256 characters in a cell.") testId="fill-limit" font-size=14 color="light-dark(#a33025, #ffafa9)"
                   elif tooLarge:
                     text "Select less to copy up to 64 KiB." testId="copy-limit" font-size=14 color="light-dark(#a33025, #ffafa9)"
                   elif applied == 128:
                     text "128 edits. Undo or save a copy to keep your changes." font-size=14 color="light-dark(#a33025, #ffafa9)"
+                  elif filled == "sort":
+                    text "Sorted whole rows · Ctrl+Z to undo" testId="sorted" font-size=14 color="light-dark(#254d92, #b5ccff)"
                   elif filled == "clear":
                     text "Cleared selection · Ctrl+Z to undo" testId="cleared" font-size=14 color="light-dark(#254d92, #c5dcff)"
                   elif filled == "right":
-                    text `Filled from column ${letterAt(sheet.columns, left)} through ${letterAt(sheet.columns, right)} · Ctrl+Z to undo` testId="filled" font-size=14 color="light-dark(#254d92, #c5dcff)"
+                    text `Filled from column ${textAt(sheet.columns, left)} through ${textAt(sheet.columns, right)} · Ctrl+Z to undo` testId="filled" font-size=14 color="light-dark(#254d92, #c5dcff)"
                   elif filled == "down":
                     text `Filled ${bottom - top} ${bottom - top == 1 ? "row" : "rows"} from row ${top + 1} · Ctrl+Z to undo` testId="filled" font-size=14 color="light-dark(#254d92, #c5dcff)"
-                  elif bottom - top > 256 && !canSum:
-                    text `${bottom - top + 1} rows · Select fewer rows to paste up to 256 characters.` testId="paste-limit" font-size=14 color="light-dark(#445a78, #b7cbe5)"
+                  elif (bottom - top + 1) * (right - left + 1) - 1 > min(historyRoom, 4096):
+                    text "Select fewer cells to paste into this range." testId="range-limit" font-size=14 color="light-dark(#445a78, #b7cbe5)"
                   elif draft != "" && !fits:
                     text `Paste a matching block (${bottom - top + 1} × ${right - left + 1}). Esc selects one cell.` testId="shape-error" font-size=14 color="light-dark(#a33025, #ffafa9)"
                   elif fits:
-                    text (existing == replacement ? "Already matches" : "Ready to replace the selected cells") font-size=14 color="light-dark(#445a78, #b7cbe5)"
+                    text (alreadyMatches ? "Already matches" : "Ready to replace the selected cells") font-size=14 color="light-dark(#445a78, #b7cbe5)"
                   else:
                     text `${(bottom - top + 1) * (right - left + 1)} cells selected` font-size=14 color="light-dark(#445a78, #b7cbe5)"
               else:
@@ -401,7 +461,7 @@ component SheetApp:
                     text "128 edits. Undo or save a copy to keep your changes." height=22 font-size=14 color="light-dark(#a33025, #ffafa9)"
                   elif last.address != active.address:
                     row height=22 align-items="center" gap=10 flex-shrink=0:
-                      text (existing == replacement ? "Already matches" : "Paste into") font-size=14 color="light-dark(#445a78, #b7cbe5)"
+                      text (alreadyMatches ? "Already matches" : "Paste into") font-size=14 color="light-dark(#445a78, #b7cbe5)"
                       text `${active.address}:${last.address}` testId="destination" font-size=14 font-weight=700 color="light-dark(#254d92, #c5dcff)"
                   elif keepDraft:
                     text "Apply or clear the draft before loading a different cell." testId="keep-draft" height=22 font-size=14 color="light-dark(#445a78, #b7cbe5)"

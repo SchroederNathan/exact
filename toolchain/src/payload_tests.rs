@@ -524,6 +524,64 @@ fn seeded_elf64_parity_with_android_tool() {
 }
 
 #[test]
+fn seeded_ios_templates_admit_only_their_own_executables() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let first = "apple/a/One.app";
+    let second = "apple/z/Two.app";
+    let binary = build_macho64(0x0100_000C, Some(2));
+    for bundle in [first, second] {
+        fs::create_dir_all(root.join(bundle)).unwrap();
+        fs::write(root.join(bundle).join("Engine"), &binary).unwrap();
+    }
+    let manifest = |other: &str| {
+        let record = serde_json::json!({"hosts": [
+            {"bundle_dir":first, "executable_name":"Engine"},
+            {"bundle_dir":other, "executable_name":"Engine"}
+        ]});
+        fs::write(root.join("apple/manifest.json"), record.to_string()).unwrap();
+    };
+    let verify =
+        || payload::verify_directory(Component::IosDevHost, root, "aarch64-apple-ios", true);
+    manifest(second);
+    verify().unwrap();
+    let hidden = root.join(second).join("Two");
+    fs::write(&hidden, &binary).unwrap();
+    assert!(verify().unwrap_err().reason.contains("Two.app/Two"));
+    fs::remove_file(hidden).unwrap();
+    fs::remove_file(root.join(second).join("Engine")).unwrap();
+    verify().expect_err("one template cannot supply the other's executable");
+    // A second name for a template adds no code. The stamper drops a leading `./`.
+    manifest("./apple/a/One.app");
+    verify().unwrap();
+    // A device build signs every entry of `Frameworks`. The stamper writes `Info.plist`.
+    for entry in ["Frameworks/note.txt", "Info.plist/note.txt"] {
+        let parent = root.join(first).join(entry).with_file_name("");
+        fs::create_dir_all(&parent).unwrap();
+        fs::write(parent.join("note.txt"), "note").unwrap();
+        let refusal = verify().unwrap_err();
+        assert!(refusal.remedy.unwrap().starts_with("remove"), "{entry}");
+        fs::remove_dir_all(parent).unwrap();
+    }
+    // Beside the templates a script is no fault. Signed code and a signature are.
+    fs::write(root.join("apple/a/run.sh"), "#!/bin/sh\n").unwrap();
+    verify().unwrap();
+    let signed = build_macho64_with_sig(0x0100_000C, Some(2), true);
+    fs::write(root.join("apple/a/Tool"), signed).unwrap();
+    assert!(verify().unwrap_err().reason.contains("LC_CODE_SIGNATURE"));
+    fs::rename(
+        root.join("apple/a/Tool"),
+        root.join("apple/a/_CodeSignature"),
+    )
+    .unwrap();
+    assert!(verify().unwrap_err().reason.contains("a/_CodeSignature"));
+    fs::write(root.join("apple/manifest.json"), r#"{"hosts":[]}"#).unwrap();
+    let refusal = verify().unwrap_err();
+    assert!(refusal.reason.contains("no host template"), "{refusal:?}");
+    assert!(refusal.remedy.unwrap().contains("under hosts"));
+}
+
+#[test]
 fn seeded_ios_dev_and_sim_hosts_enforce_platform_unsigned_and_cross_host_install() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let origin = tmp.path().join("origin");
