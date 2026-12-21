@@ -33,14 +33,8 @@ enum Part {
     Other,
 }
 
-fn hidden_label(attrs: &[Attr], styles: &[StyleDecl]) -> bool {
-    if !has(attrs, "visibility") && !has(attrs, "class") {
-        return false;
-    }
-    let Some(attrs) = super::styled_attrs("text", attrs, styles) else {
-        return false;
-    };
-    literal(&attrs, "visibility") == Some("hidden")
+fn hidden_label(attrs: &[Attr]) -> bool {
+    literal(attrs, "visibility") == Some("hidden")
         && attrs.iter().all(|a| {
             // A disabled part lowers to a DisabledStyled property on the label.
             matches!(a.name.as_str(), "testId" | "aria-label")
@@ -66,6 +60,12 @@ fn part(node: &Node, styles: &[StyleDecl]) -> Part {
     else {
         return Part::Doubt;
     };
+    let styled = if has(attrs, "class") {
+        super::styled_attrs(tag, attrs, styles)
+    } else {
+        None
+    };
+    let attrs = styled.as_deref().unwrap_or(attrs);
     // A popover or dialog shows over the page when opened, not in the bar.
     if literal(attrs, "display") == Some("none") || has(attrs, "popover") || tag == "dialog" {
         return Part::Hidden;
@@ -104,7 +104,7 @@ fn part(node: &Node, styles: &[StyleDecl]) -> Part {
         return Part::Item;
     }
     match tag.as_str() {
-        "text" if !positional.is_empty() && children.is_empty() && hidden_label(attrs, styles) => {
+        "text" if !positional.is_empty() && children.is_empty() && hidden_label(attrs) => {
             Part::Hidden
         }
         t if computed(attrs, "href") => {

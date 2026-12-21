@@ -172,6 +172,31 @@ fn route(header: &str) -> String {
 }
 
 #[test]
+fn a_header_skips_undisplayed_items_and_subtitles_after_resolving_styles() {
+    for (attr, shown) in [
+        ("class=Off", false),
+        (r#"display="none""#, false),
+        (r#"class=Off display="block""#, true),
+    ] {
+        let warnings = |header: &str| {
+            let app = format!("style Off\n  display=\"none\"\n{}", route(header));
+            crate::warnings::warned(&app)
+        };
+        for item in [
+            format!("text \"Next\" href=\"/\" {attr}"),
+            format!("row {attr}\n    button \"Add\" press=go"),
+        ] {
+            let header = format!("  text \"Space\" visibility=\"hidden\"\n  {item}");
+            let expected = (!shown).then(|| ("lower-header-no-bar".to_owned(), 13));
+            assert_eq!(warnings(&header), expected.as_slice(), "{header}");
+        }
+        let header = format!("  h2 \"Build\"\n  text \"Space\" visibility=\"hidden\"\n  text \"Unavailable\" {attr}\n  text \"Running\"");
+        let expected = shown.then(|| ("lower-header-unplaced".to_owned(), 17));
+        assert_eq!(warnings(&header), expected.as_slice(), "{header}");
+    }
+}
+
+#[test]
 fn a_role_on_grouped_text_leaves_the_plain_subtitle_for_the_bar() {
     for (attr, line) in [
         (r#"role="alert""#, Some(13)),
