@@ -218,8 +218,7 @@ fn without_guard_calls(plan: &exact_plan::Plan) -> Result<exact_core_engine::Cor
 #[test]
 fn uikit_blur_tracks_the_query_on_the_same_label() {
     use exact_core_plan::{native_tables::NativeTables, StyleColumn};
-    let plan = contract::compile(
-        r#"component App:
+    let source = r#"component App:
   state query = "Cedar"
   action change:
     query = query == "Cedar" ? " " : "Cedar"
@@ -227,32 +226,40 @@ fn uikit_blur_tracks_the_query_on_the_same_label() {
     column:
       text "Lake" testId="place" filter=(query.trim().isEmpty() ? "none" : "blur(2px)")
       button "Change" press=change testId="change"
-"#,
-    )
-    .unwrap();
-    let mut inputs = host(VIEWPORT);
-    inputs.column = StyleColumn::Ios;
-    let mut links = exact_core_link::dynamic(inputs.column);
-    links.native = Some(&NativeTables::UIKIT_TEST);
-    exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
-    let mut engine = exact_core_engine::CoreEngine::selected(&plan, 1, inputs, links).unwrap();
-    let mut scene = Snapshot::default();
-    engine.open("/").unwrap();
-    super::present(&mut engine, &mut scene);
-    let [node, label] = ["change", "place"].map(|id| super::find(&mut engine, id).unwrap());
-    let radius = |scene: &Snapshot| {
-        scene
-            .row::<exact_scene::ForegroundBlur>(label)
-            .unwrap()
-            .0
-            .radius
-    };
-    assert_eq!(radius(&scene), 2.);
-    for expected in [0., 2.] {
-        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-        assert_eq!(engine.run(), Verdict::Accepted);
+"#;
+    for (column, guard) in [
+        (StyleColumn::Ios, "query.trim().isEmpty()"),
+        (StyleColumn::Web, "query.trim().isEmpty() && 1 + 2 == 3"),
+    ] {
+        let plan = contract::compile(&source.replace("query.trim().isEmpty()", guard)).unwrap();
+        let mut inputs = host(VIEWPORT);
+        inputs.column = column;
+        let mut links = if column == StyleColumn::Ios {
+            exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+            exact_core_link::dynamic(column)
+        } else {
+            exact_core_link::development(&plan, column, false)
+        };
+        links.native = Some(&NativeTables::UIKIT_TEST);
+        let mut engine = exact_core_engine::CoreEngine::selected(&plan, 1, inputs, links).unwrap();
+        let mut scene = Snapshot::default();
+        engine.open("/").unwrap();
         super::present(&mut engine, &mut scene);
-        assert_eq!(radius(&scene), expected);
+        let [node, label] = ["change", "place"].map(|id| super::find(&mut engine, id).unwrap());
+        let radius = |scene: &Snapshot| {
+            scene
+                .row::<exact_scene::ForegroundBlur>(label)
+                .unwrap()
+                .0
+                .radius
+        };
+        assert_eq!(radius(&scene), 2.);
+        for expected in [0., 2.] {
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+            super::present(&mut engine, &mut scene);
+            assert_eq!(radius(&scene), expected);
+        }
     }
 }
 

@@ -115,7 +115,7 @@ pub use style::parse as parse_style;
 const DYNAMIC_STYLES: StyleUnit = StyleUnit {
     borders: Some(exact_core_plan::read_border),
     block: Some(exact_core_plan::unsupported_blocks::<true>),
-    display_scope: Some(exact_core_plan::style_in_scope::<true, true>),
+    display_scope: Some(exact_core_plan::inputs_in_scope::<true>),
     grid: Some(grid::LINK),
     math: Some(style::math::attach),
     font_math: Some(style::math::resolve_font),
@@ -198,6 +198,13 @@ pub const DYNAMIC: Links = Links {
     native: Some(&NativeTables::DYNAMIC),
 };
 
+// A dynamic session can evaluate the full condition. Product admission must
+// also prove that the selected filter reader can evaluate it.
+const PRODUCT_STYLES: StyleUnit = StyleUnit {
+    display_scope: Some(exact_core_plan::style_in_scope::<true, true>),
+    ..DYNAMIC_STYLES
+};
+
 /// Dynamic links rejecting platform colour roles for literal-colour product admission
 /// (`LLP 1252` D2.2).
 const DYNAMIC_LITERAL_COLOURS: Links = Links {
@@ -205,7 +212,7 @@ const DYNAMIC_LITERAL_COLOURS: Links = Links {
     styles: Some(&StyleUnit {
         metric: Some(style::metric_literal_colours),
         parse: style::ios_literal,
-        ..DYNAMIC_STYLES
+        ..PRODUCT_STYLES
     }),
     ..DYNAMIC
 };
@@ -497,7 +504,13 @@ fn emit_for_with_sites(
         (true, _, _) => (terminal(), StyleColumn::Terminal),
         // Computed choices use the parser directly. Give it the same column as the Android session.
         (_, false, AdmissionHost::AndroidCanvas) => (dynamic(StyleColumn::Web), StyleColumn::Web),
-        (_, false, _) => (DYNAMIC, exact_kernel_style::style::metrics::column()),
+        (_, false, _) => (
+            Links {
+                styles: Some(&PRODUCT_STYLES),
+                ..DYNAMIC
+            },
+            exact_kernel_style::style::metrics::column(),
+        ),
         (_, true, AdmissionHost::AppKit) => (APPKIT_LITERAL_COLOURS, StyleColumn::Web),
         _ => (DYNAMIC_LITERAL_COLOURS, StyleColumn::Web),
     };

@@ -178,10 +178,11 @@ component Panel:
 }
 
 #[test]
-fn preview_can_evaluate_blur_conditions_outside_the_text_reader() {
+fn dynamic_sessions_can_evaluate_blur_conditions_outside_the_text_reader() {
     use exact_core_plan::{native_tables::NativeTables, StyleColumn};
 
     for guard in [
+        r#"query.includes("a")"#,
         "names.isEmpty()",
         r#"["Lake"].isEmpty()"#,
         "query.trim().isEmpty() && 1 + 2 == 3",
@@ -195,10 +196,16 @@ fn preview_can_evaluate_blur_conditions_outside_the_text_reader() {
 "#
         ))
         .unwrap();
-        let mut preview = exact_core_link::development(&plan, StyleColumn::Ios, false);
-        preview.native = Some(&NativeTables::UIKIT_TEST);
-        let gaps = preview.admit(&plan).unwrap().missing;
-        assert!(gaps.is_empty(), "{guard}: {gaps:?}");
+        for mut links in [
+            exact_core_link::dynamic(StyleColumn::Ios),
+            exact_core_link::dynamic_images(StyleColumn::Ios),
+            exact_core_link::development(&plan, StyleColumn::Ios, false),
+            exact_core_link::development(&plan, StyleColumn::Web, false),
+        ] {
+            links.native = Some(&NativeTables::UIKIT_TEST);
+            exact_core_plan::boot_selected(&plan, 7, Default::default(), "/", 0., links)
+                .unwrap_or_else(|e| panic!("{guard}: {e}"));
+        }
         let product = exact_core_link::emit_uikit(&plan, false, false, true, false);
         assert!(product.is_err(), "{guard}");
     }
