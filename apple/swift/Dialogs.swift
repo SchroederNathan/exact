@@ -1341,7 +1341,13 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     }
   #endif
 }
-@MainActor func hasActiveDialog(_ view: SessionView) -> Bool { view.dialogues.ownsPresentation }
+@MainActor func hasActiveDialog(_ view: SessionView) -> Bool {
+  #if DIALOG_COMMANDS
+    // The engine retains shows until UIKit acknowledges this revision.
+    if let session = view.session, hasPendingDialogShow(session) { return true }
+  #endif
+  return view.dialogues.ownsPresentation
+}
 @MainActor @inline(__always)
 func retainDepartingDialogLayers(_ view: SessionView, replaced: [UInt32], animated: Bool) {
   view.dialogues.retainDepartingLayers(replaced: replaced, animated: animated)

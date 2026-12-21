@@ -248,11 +248,13 @@ impl DialogEntries {
         }
         if self.commands {
             *header += &format!(
-                "bool {prefix}acknowledge_dialogs(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, bool));\n\
+                "bool {prefix}has_pending_dialog_show(void *);\n\
+                 bool {prefix}acknowledge_dialogs(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, bool));\n\
                  void {prefix}set_presented_dialogs(void *, const uint32_t *, size_t);\n"
             );
             *swift += &format!(
-                "let takeDialogCommands = {prefix}acknowledge_dialogs\n\
+                "let hasPendingDialogShow = {prefix}has_pending_dialog_show\n\
+                 let takeDialogCommands = {prefix}acknowledge_dialogs\n\
                  let publishDialogStack = {prefix}set_presented_dialogs\n"
             );
         }

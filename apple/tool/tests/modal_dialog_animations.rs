@@ -1204,28 +1204,38 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
             seed_run(app, "dialog-races.json", case)
         };
         let presentation = "!presented.isEmpty || !pendingShows.isEmpty";
-        assert_eq!(dialogs_src.matches(presentation).count(), 1);
-        for (tag, replacement, case, expected) in [
+        for (tag, needle, replacement, case, expected) in [
+            (
+                "bar-before-ack",
+                "if let session = view.session, hasPendingDialogShow(session) { return true }",
+                "",
+                "retain_content",
+                "An unacknowledged show allowed a bar reveal",
+            ),
             (
                 "bar-closed",
+                presentation,
                 "!controllers.isEmpty",
                 "retain_content",
                 "Closed dialogs blocked a bar reveal",
             ),
             (
                 "bar-visible",
+                presentation,
                 "!pendingShows.isEmpty",
                 "retain_content",
                 "A presented sheet allowed a bar reveal",
             ),
             (
                 "bar-queued",
+                presentation,
                 "!presented.isEmpty",
                 "pending_shows_no_queue_jump",
                 "Queued sheets allowed a bar reveal",
             ),
         ] {
-            let app = build_dialog_seed(tag, &dialogs_src.replace(presentation, replacement))?;
+            assert_eq!(dialogs_src.matches(needle).count(), 1, "{tag}");
+            let app = build_dialog_seed(tag, &dialogs_src.replace(needle, replacement))?;
             let (failures, _) = dialog_case(&app, case)?;
             assert!(
                 failures.iter().any(|f| f == expected),
@@ -1262,29 +1272,18 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
             &dialog_posted_barrier_seed,
             "pending_middle_inflight_upper_close",
         )?;
-        let (f7a, _) = seed_run(
-            &cross_nav_seed,
-            "cross-presenter.json",
-            "modal_skips_retiring_dialog",
-        )?;
-        let (f7b, _) = seed_run(
-            &cross_dialog_seed,
-            "cross-presenter.json",
-            "dialog_skips_retiring_modal",
-        )?;
-        let (f7c, _) = seed_run(
-            &cross_displaced_seed,
-            "cross-presenter.json",
-            "dialog_skips_displaced_modal",
-        )?;
-        let (f7d, _) = seed_run(
+        let mut cross_case = |app: &exact_apple_tool::build::Product, case: &str| {
+            seed_run(app, "cross-presenter.json", case)
+        };
+        let (f7a, _) = cross_case(&cross_nav_seed, "modal_skips_retiring_dialog")?;
+        let (f7b, _) = cross_case(&cross_dialog_seed, "dialog_skips_retiring_modal")?;
+        let (f7c, _) = cross_case(&cross_displaced_seed, "dialog_skips_displaced_modal")?;
+        let (f7d, _) = cross_case(
             &cross_modal_dismiss_seed,
-            "cross-presenter.json",
             "modal_retire_with_child_dialog_retire",
         )?;
-        let (f7e, _) = seed_run(
+        let (f7e, _) = cross_case(
             &cross_fs_seed,
-            "cross-presenter.json",
             "fullscreen_retire_dialog_preserves_pending_animated",
         )?;
         assert!(

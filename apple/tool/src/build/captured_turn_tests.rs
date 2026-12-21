@@ -199,12 +199,14 @@ fn dialog_products_select_their_constructor_and_acknowledgement_together() {
         let mut swift = String::new();
         dialogs.emit(&mut create, &mut header, &mut swift);
         assert_eq!(create, format!("{prefix}create_styled_inputs_dialogs"));
+        assert!(header.contains(&format!("bool {prefix}has_pending_dialog_show(void *);")));
         assert!(header.contains(&format!("{prefix}acknowledge_dialogs")));
         assert!(header.contains(&format!("{prefix}set_presented_dialogs")));
         assert_eq!(
             swift,
             format!(
-                "let takeDialogCommands = {prefix}acknowledge_dialogs\n\
+                "let hasPendingDialogShow = {prefix}has_pending_dialog_show\n\
+                     let takeDialogCommands = {prefix}acknowledge_dialogs\n\
                      let publishDialogStack = {prefix}set_presented_dialogs\n"
             )
         );

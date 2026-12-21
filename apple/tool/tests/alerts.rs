@@ -404,6 +404,7 @@ extension DialogHost {
 var reportedStacks: [[UInt32]] = []
 var queuedDialogCommands: [(UInt32, Bool)] = []
 #if DIALOG_COMMANDS
+func hasPendingDialogShow(_ s: UnsafeMutableRawPointer) -> Bool { queuedDialogCommands.contains { $0.1 } }
 func takeDialogCommands(_ s: UnsafeMutableRawPointer, _ ack: UnsafePointer<ExactSceneAcknowledgement>, _ ctx: UnsafeMutableRawPointer?, _ recv: @convention(c) (UnsafeMutableRawPointer?, UInt32, Bool) -> Void) -> Bool {
     let pending = queuedDialogCommands; queuedDialogCommands.removeAll()
     for (node, opens) in pending { recv(ctx, node, opens) }

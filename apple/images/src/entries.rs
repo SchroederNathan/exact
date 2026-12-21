@@ -357,6 +357,15 @@ macro_rules! entry {
         #[cfg(exact_native)]
         constructor!(@entry $prefix, create_styled_inputs_dialogs, "create_styled_inputs_dialogs", styled_engine, StyledMeasure, captured::select_dialog_carrier);
 
+        /// # Safety
+        /// Pass a live, exclusive image session on its owning thread.
+        #[cfg(exact_native)]
+        #[export_name = concat!($prefix, "has_pending_dialog_show")]
+        pub(crate) unsafe extern "C" fn has_pending_dialog_show(raw: *mut c_void) -> bool {
+            let session = &mut *raw.cast::<SelectedSession>();
+            session.base.engine().is_ok_and(|loaded| loaded.engine.has_pending_dialog_show())
+        }
+
         #[cfg(exact_native)]
         #[export_name = concat!($prefix, "acknowledge_dialogs")]
         unsafe extern "C" fn acknowledge_dialogs(

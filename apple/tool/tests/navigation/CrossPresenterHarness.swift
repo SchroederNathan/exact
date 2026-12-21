@@ -113,6 +113,7 @@ func exact_session_native_decision(
 func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String {
   "Dialog"
 }
+func hasPendingDialogShow(_ session: UnsafeMutableRawPointer) -> Bool { false }
 func takeDialogCommands(
   _ session: UnsafeMutableRawPointer,
   _ ack: UnsafeMutablePointer<ExactSceneAcknowledgement>,

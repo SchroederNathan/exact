@@ -53,8 +53,14 @@ const ROUTE: &str = "/collection/1003";
 
 #[test]
 fn window_releases_a_header_dialog_once_with_its_revision() {
+    let pending = |session: &mut SelectedSession| unsafe {
+        captured::dialogs::exact_clock_shown_has_pending_dialog_show(
+            std::ptr::from_mut(session).cast(),
+        )
+    };
     let mut session = window(PAGE, Some(ROUTE), true);
     let h = session.take().unwrap().header;
+    assert!(!pending(&mut session));
     let ack = Acknowledgement::new(h.session, h.revision, h.generation);
     assert!(session
         .engine()
@@ -67,17 +73,20 @@ fn window_releases_a_header_dialog_once_with_its_revision() {
     let trash = node(&mut session, "trash");
     assert!(session.post(Event::Press { node: trash }));
     assert!(session.run());
+    assert!(pending(&mut session));
     let h = session
         .take()
         .expect("opening the dialog alone publishes a revision")
         .header;
     let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert!(pending(&mut session));
     let engine = &mut session.engine().unwrap().engine;
     let commands = engine.acknowledge_dialogs(ack).unwrap();
     assert_eq!(commands.len(), 1);
     assert_eq!(commands[0].action, DialogAction::ShowModal);
     assert_eq!(commands[0].target, target);
     assert!(engine.acknowledge_dialogs(ack).unwrap().is_empty());
+    assert!(!pending(&mut session));
     assert!(session.take().is_none());
 }
 

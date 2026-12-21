@@ -169,6 +169,7 @@ component App
         let uses_dialogs = [
             "create_styled_dialogs",
             "create_styled_inputs_dialogs",
+            "has_pending_dialog_show",
             "acknowledge_dialogs",
             "set_presented_dialogs",
         ]

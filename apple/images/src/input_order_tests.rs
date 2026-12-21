@@ -569,6 +569,9 @@ fn a_shown_press_reads_the_already_due_timer() {
 fn unchanged_images_still_deliver_dialog_commands_once() {
     use exact_engine_api::DialogAction::{Close, ShowModal};
 
+    let pending = |session: &mut ImageSession| unsafe {
+        crate::entries::selected::has_pending_dialog_show(std::ptr::from_mut(session).cast())
+    };
     let plan = contract::compile(
         r#"component App
   action open
@@ -590,6 +593,7 @@ fn unchanged_images_still_deliver_dialog_commands_once() {
     });
     let mut base = session.publish().header.revision;
     for (button, action) in [("open", ShowModal), ("dismiss", Close)] {
+        assert!(!pending(&mut session));
         let dialog = session.test_target("dialog").node;
         let node = session.test_target(button).node;
         let engine = &mut session.base.engine().unwrap().engine;
@@ -602,6 +606,9 @@ fn unchanged_images_still_deliver_dialog_commands_once() {
         base = h.revision;
         assert!(effect.nodes.is_empty());
         let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+        assert_eq!(pending(&mut session), action == ShowModal);
+        let engine = &mut session.base.engine().unwrap().engine;
+        let images = &mut session.images;
         let commands = images.acknowledge_dialogs(engine, ack).unwrap();
         assert_eq!(commands.len(), 1);
         assert_eq!((commands[0].action, commands[0].target), (action, dialog));
@@ -609,6 +616,7 @@ fn unchanged_images_still_deliver_dialog_commands_once() {
         if action == ShowModal {
             images.set_presented_dialogs(engine, &[dialog]);
         }
+        assert!(!pending(&mut session));
     }
 }
 

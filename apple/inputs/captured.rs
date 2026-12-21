@@ -917,6 +917,18 @@ pub(crate) mod dialogs {
         StyledMeasure
     );
 
+    /// # Safety
+    /// Pass a live, exclusive dialog session on its owning thread.
+    #[no_mangle]
+    pub(crate) unsafe extern "C" fn exact_clock_shown_has_pending_dialog_show(
+        raw: *mut c_void,
+    ) -> bool {
+        let session = &mut *raw.cast::<DialogSession>();
+        session
+            .engine()
+            .is_ok_and(|loaded| loaded.engine.has_pending_dialog_show())
+    }
+
     #[no_mangle]
     unsafe extern "C" fn exact_clock_shown_acknowledge_dialogs(
         raw: *mut c_void,

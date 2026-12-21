@@ -65,6 +65,7 @@ func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
   _ = read(&key)
   return key == 2 ? "Sheet options" : "Confirm action?"
 }
+func hasPendingDialogShow(_ s: UnsafeMutableRawPointer) -> Bool { false }
 func takeDialogCommands(
   _ s: UnsafeMutableRawPointer, _ ack: UnsafeMutablePointer<ExactSceneAcknowledgement>,
   _ ctx: UnsafeMutableRawPointer?, _ cb: @convention(c) (UnsafeMutableRawPointer?, UInt32, Bool) -> Void

@@ -94,6 +94,11 @@ final class DialogCommandBridge {
   var nextDecision: ExactSceneNativeDecision?
 }
 
+func hasPendingDialogShow(_ session: UnsafeMutableRawPointer) -> Bool {
+  let bridge = Unmanaged<DialogCommandBridge>.fromOpaque(session).takeUnretainedValue()
+  return bridge.queued.contains { $0.1 }
+}
+
 func takeDialogCommands(
   _ session: UnsafeMutableRawPointer,
   _ ack: UnsafeMutablePointer<ExactSceneAcknowledgement>,
@@ -326,7 +331,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       check(!hasActiveDialog(host), "A dismissed sheet blocked a bar reveal")
       // UIKit can clear the modal flag on dismissal when accessibility is active.
       sheetVC.view.accessibilityViewIsModal = false
-      d.show(10, animated: false)
+      bridge.queued = [(99, false)]
+      check(!hasActiveDialog(host), "A close command blocked a bar reveal")
+      bridge.queued.append((10, true))
+      check(hasActiveDialog(host), "An unacknowledged show allowed a bar reveal")
+      var ack = ExactSceneAcknowledgement()
+      UIView.performWithoutAnimation {
+        check(d.acknowledge(host.session!, &ack), "The sheet command must be acknowledged")
+      }
+      check(bridge.queued.isEmpty, "A show command was left in the publication")
       await waitShown(10)
       check(
         abs(sheetVC.view.bounds.height - originalHeight) < 1,
