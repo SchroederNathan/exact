@@ -212,6 +212,19 @@ fn adjacent_columns_can_supply_opposite_extents_of_the_same_line() {
 }
 
 #[test]
+fn a_reversed_column_shares_its_top_items_baseline_with_the_next_column() {
+    let row = r#"<div id="t" style="display:inline-flex;flex-direction:column" data-expected-height="310">
+          <div style="display:flex;flex-direction:column-reverse">
+            <div style="flex:0 0 155px">1</div><div style="flex:0 0 155px">2</div>
+          </div>
+        </div><div style="display:inline-flex;flex-direction:column">
+          <div style="display:flex;flex-direction:column;min-height:292px;place-content:end"><div>3</div></div>
+        </div>"#;
+    admit(row, CHECK);
+    refuse(&row.replace("292px", "293px"), CHECK, "scrollbar geometry");
+}
+
+#[test]
 fn a_break_requires_a_preceding_inline_column_on_the_same_line() {
     let column = r#"<div id="t" style="display:inline-flex;flex-direction:column;min-height:575px"
         data-expected-height="575"><div style="display:flex;flex-direction:column"><div>W</div></div></div>"#;
