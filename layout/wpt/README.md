@@ -347,6 +347,21 @@ refuse lost matches by name, and the ordinary replay names new matches.
   wins. Without a definite opposite line a named span covers one track.
   [CSS Grid 2 §7.2.3](https://www.w3.org/TR/css-grid-2/#repeat-notation)
   and [§8.3.1](https://www.w3.org/TR/css-grid-2/#grid-placement-errors)
+- **Percentage columns in a floated grid.** When only a minimum width
+  is definite, count the fewest complete repetitions that reach it
+  ([CSS Grid 2 §7.2.3.2](https://www.w3.org/TR/css-grid-2/#auto-repeat)).
+  A 50% minimum inside a 600 px block gives four 75 px columns with
+  `repeat(auto-fill, 25%)`. A fifth item starts the second row.
+  Require the columns to fill the minimum exactly, fixed pixel rows,
+  no gaps and automatic placement. Check only grid and item box sizes.
+
+  A float can grow if its labels need more room. In the pinned regular
+  16 px serif face, allow 16 px per ASCII capital, `m` or `w`, 12 px per
+  other ASCII lowercase letter or digit and 8 px per space. Refuse a
+  label whose bound exceeds one column. Only the line height enters
+  layout. Both browser documents keep the text. The harness writes to
+  `#log` before measuring, so any existing log must be an empty, unstyled
+  `div` directly under the body.
 - **Subgrids.** In a horizontal inline grid with automatic sizes and zero
   gaps, one subgrid and any peer words can span all the automatic columns.
   Only the subgrid’s descendants use the interior lines. Keep the

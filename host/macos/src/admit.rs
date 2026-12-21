@@ -133,15 +133,29 @@ fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRef
         );
     }
     let mut wheels = BTreeSet::new();
+    let mut submits = BTreeSet::new();
     for (index, node) in (0..).zip(plan.nodes.iter()) {
-        for (id, handler) in node.handlers.iter().map(|id| (id, plan.handler(id))) {
-            if handler.event == exact_plan::EventKind::Wheel
+        for id in node.handlers.iter() {
+            let handler = plan.handler(id);
+            let site = AdmissionSite::Handler(exact_plan::NodesId(index), id);
+            if handler.event == EventKind::Wheel
                 && exact_core_plan::wheel_consumption(plan, handler.action).is_none()
             {
-                wheels.insert(AdmissionSite::Handler(exact_plan::NodesId(index), id));
+                wheels.insert(site);
+            } else if is_origin
+                && handler.event == EventKind::Submit
+                && node.node_type == exact_schema::NodeType::TextInput as u8
+            {
+                submits.insert(site);
             }
         }
     }
+    report(
+        submits,
+        "host.macos.field-submit",
+        "A macOS Origin app cannot run a field's `submit` handler.",
+        "Move the action to a button with `press=`.",
+    );
     report(
         wheels,
         "handlers.event.wheel",

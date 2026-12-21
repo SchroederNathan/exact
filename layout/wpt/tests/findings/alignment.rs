@@ -438,6 +438,55 @@ fn fixed_grid_tracks_place_labels_without_font_metrics() {
 }
 
 #[test]
+fn a_floated_grid_counts_percentage_columns_against_its_minimum() {
+    let page = r#"<div id="log"></div><div style="width:600px">
+        <div id="t" style="display:inline-grid;float:left;position:relative;
+            min-width:50%;grid-template-columns:repeat(auto-fill,25%);grid-auto-rows:30px"
+            data-expected-width="300" data-expected-height="60">
+          <div data-expected-width="75">Cell 1</div><div>WWWW</div>
+          <div>Two</div><div>3</div><div data-expected-width="75">Four</div>
+        </div></div>"#;
+    let run = fixture(page, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.elements, run.reading.expectations), (3, 4));
+    assert!(run.html.unwrap().contains(">Cell 1</div>"));
+    let narrower = page.replace("width:600px", "width:576px");
+    assert!(
+        matches!(fixture(&narrower, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "288")
+    );
+    let two = page
+        .replace("25%", "50%")
+        .replace(r#"height="60""#, r#"height="90""#)
+        .replace(r#"width="75""#, r#"width="150""#);
+    admit(&two, CHECK);
+    for dependent in [
+        page.replace(r#"<div id="log"></div>"#, "")
+            .replace("<div>Two", r#"<div id="log">Two"#),
+        page.replace("WWWW", "WWWWW"),
+        page.replace("Cell 1", "Cell &#x2603;"),
+        page.replace("min-width:50%", "min-width:25%"),
+        page.replace("width:600px", "width:auto"),
+        page.replace("25%", "30%"),
+        page.replace("auto-fill", "auto-fit"),
+        page.replace("grid-auto-rows:30px", "grid-auto-rows:auto"),
+        page.replace("float:left", "float:left;gap:3px"),
+        page.replace("float:left", "float:left;grid-auto-flow:column"),
+        page.replace("float:left", "float:left;font-weight:bold"),
+        page.replace("float:left", "float:left;justify-items:start"),
+        page.replace("float:left", "float:left;white-space:pre"),
+        page.replace("<div>Two", "<div style='padding:10px'>Two"),
+        page.replace("<div>Two", "<div style='grid-column:5'>Two"),
+        page.replace("<div>Two", "<div style='justify-self:start'>Two"),
+        page.replace("Two", "<span>Two</span>"),
+        page.replace("data-expected-height", "data-expected-scroll-height"),
+        format!("<style>#t::before {{content:'';display:block}}</style>{page}"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+}
+
+#[test]
 fn fixed_grid_rows_protect_only_independent_columns() {
     let page = r#"<div id="t" style="display:grid;position:relative;width:max-content;
         grid-template:20px / 40px;grid-auto-columns:auto" data-expected-width="65">

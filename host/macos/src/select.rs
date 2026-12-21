@@ -177,6 +177,7 @@ selection_flags! {
         image_edges: true,
         symbol_paint: true,
         field: true,
+        field_submit: true,
         recipient_fields: true,
         markdown_editor: true,
         textarea: true,
@@ -446,6 +447,8 @@ pub(crate) fn select_with_modules(
             .any(|(_, node)| node.node_type == kind as u8)
     };
     s.field = selection::native(plan, "Field");
+    // The engine's submit site is part of the native input layer.
+    s.field_submit = s.field && selection::field_submit(plan);
     s.text_selection = exact_core_plan::uses_text_selection(plan);
     s.range_frame = exact_core_plan::uses_range_frame(plan);
     s.replace_text = s.field && command("setRangeText");
@@ -487,6 +490,7 @@ pub(crate) fn select_with_modules(
         || s.tab_indices
         || s.return_presses
         || s.retain_focus
+        || s.field_submit
         || s.scene_admission
         || s.host_commands
         || s.visual_effects

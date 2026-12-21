@@ -40,6 +40,59 @@ fn single_archive_links_paint_order_and_its_matching_session_constructor() {
 }
 
 #[test]
+fn macos_field_submit_links_on_every_archive_piece() {
+    let config = MacosAppConfig::defaults_for("composer");
+    let scroll = "\n      scroll height=40:\n        text \"Log\"";
+    let hinted_scroll = format!(r#" title="Send"{scroll}"#);
+    // Without a handler, only the inputs piece keeps the site, as before,
+    // so a plan update can add one there.
+    for (handler, extra, piece, post, install) in [
+        (" submit=send", "", "shown", true, true),
+        (" submit=send", r#" title="Send""#, "shown", true, true),
+        (" submit=send", scroll, "inputs", true, true),
+        ("", "", "shown", false, false),
+        ("", r#" title="Send""#, "shown", true, false),
+        ("", scroll, "inputs", false, false),
+        ("", &hinted_scroll, "inputs", true, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state draft = ""
+  state count = 0
+  action send:
+    count = count + 1
+  view:
+    column:
+      input bind=draft{handler} aria-label="Draft"{extra}
+      text `Count ${{count}}`
+"#
+        ))
+        .unwrap();
+        for release in [false, true] {
+            let case = format!("{handler:?} {extra:?} release={release}");
+            let selected = select_for_plan(&plan, &config, release);
+            assert_eq!(selected.archive_plan.piece, piece, "{case}");
+            let (header, links) = emit_links(&selected);
+            assert_eq!(
+                header.contains("install_field_submit(void *)"),
+                install,
+                "{case}"
+            );
+            assert_eq!(
+                links.contains("install_field_submit(session)"),
+                install,
+                "{case}"
+            );
+            assert_eq!(
+                links.contains("@inline(__always) func postAppFieldSubmit("),
+                !post,
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
 fn seeded_popup_measurement_is_linked_only_for_a_select() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/select");
     let (plan, _) = compile_app_plan(&app).unwrap();

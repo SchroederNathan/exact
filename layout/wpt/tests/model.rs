@@ -980,7 +980,7 @@ pub fn convert_with_overrides(
     }
     fieldset::prepare(doc, &styles, &mut computed)?;
     let generated = before_boxes.iter().any(Option::is_some);
-    let formatted = first_line::prepare(doc, &styles, &computed, generated)?;
+    let formatted = first_line::prepare(doc, &styles, &computed, generated, &tree.calc)?;
     let mut independent_text =
         controls::prepare(doc, &styles, &mut computed, &mut leaves, generated)?;
     flex_percentages::prepare(doc, &styles, &computed, &mut independent_text)?;

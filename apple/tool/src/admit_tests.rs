@@ -73,6 +73,7 @@ fn uikit_rotation_checks_the_box_of_a_vector_root() {
     for (style, expected) in [
         (r#"scale=2 transform-origin="left""#, &[][..]),
         (r#"rotate=(on ? "90deg" : "none")"#, &[]),
+        (r#"rotate=(angle.trim().isEmpty() ? "none" : "90deg")"#, &[]),
         ("rotate=angle", &[(0, "rotate"), (0, "rotate_axis")]),
         (
             r#"rotate=(on ? "90deg" : "none") transform-origin="left""#,

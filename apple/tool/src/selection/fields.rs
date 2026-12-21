@@ -161,7 +161,7 @@ pub(crate) fn field_handles(plan: &Plan, event: EventKind) -> bool {
     inputs(plan).any(|node| observed || handles(plan, &node, event))
 }
 
-pub(crate) fn field_submit(plan: &Plan) -> bool {
+pub fn field_submit(plan: &Plan) -> bool {
     field_handles(plan, EventKind::Submit)
 }
 

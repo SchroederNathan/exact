@@ -366,7 +366,9 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
 
     let mut calls = Vec::new();
     if shown && !selected.worker_engine {
-        let submit = selected.field && selected.archive_plan.piece == "inputs";
+        // The inputs piece keeps the site for a plan update that adds a handler.
+        let submit =
+            selected.field_submit || (selected.field && selected.archive_plan.piece == "inputs");
         for (enabled, name) in [
             (selected.field, "field_policy"),
             (submit, "field_submit"),
