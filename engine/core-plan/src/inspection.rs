@@ -462,7 +462,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         let style = rule.and_then(Lower::style);
         // A style row nothing lowers asks no style link of its product.
         let lowered = b.kind == BindingKind::Style && !matches!(rule, Some(Lower::Metadata));
-        let controls_need_style = controls() && matches!(style, Some(P::GRID_COLUMNS | P::DISPLAY));
+        let filter = matches!(rule, Some(Lower::Paint(id)) if id == StyleId::Filter as u16);
+        let controls_need_style =
+            controls() && (filter || matches!(style, Some(P::GRID_COLUMNS | P::DISPLAY)));
         let unlinked = if !styled && (lowered || style.is_some()) {
             Some("style.unlinked")
         } else if SELECT & BORDERS == 0 && style.is_some_and(|p| p.border_style_side().is_some()) {
@@ -633,7 +635,6 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         emit(gap);
                     }
                     // A dynamic binder can know calls that the entry does not link.
-                    let filter = matches!(rule, Lower::Paint(id) if id == StyleId::Filter as u16);
                     filter_guard = SELECT & GUARD_CALLS != 0
                         && filter
                         && closed

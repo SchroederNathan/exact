@@ -27,28 +27,37 @@ fn foreground_blur_checks_both_choices_with_the_selected_guard_reader() {
   view:
     text "Lake" filter=(query.trim().isEmpty() ? "none" : "blur(2px)")
 "#;
-    let mut links = DYNAMIC.in_column(StyleColumn::Ios);
-    links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
     let guarded = plan(source);
     let plain = plan(&source.replace("query.trim().isEmpty()", r#"query == " ""#));
     assert_eq!(guard_calls(&plain), 0);
-    assert!(links.admit(&guarded).unwrap().missing.is_empty());
+    assert_eq!(guard_calls(&guarded), GUARD_CALLS);
     let preview = plan(&source.replace("query.trim().isEmpty()", r#"query.includes("x")"#));
     assert_eq!(guard_calls(&preview), 0);
-    assert!(links.admit(&preview).unwrap().missing.is_empty());
     let gap: Counts = [("style-binding.computed".into(), 1)].into();
-    for bad in ["blur(65px)", "brightness(2)"] {
-        let p = plan(&source.replace("blur(2px)", bad));
-        assert_eq!(links.admit(&p).unwrap().missing, gap, "{bad}");
+    let invalid =
+        ["blur(65px)", "brightness(2)"].map(|bad| plan(&source.replace("blur(2px)", bad)));
+    for controls in [0, CONTROLS] {
+        let mut links = DYNAMIC.in_column(StyleColumn::Ios);
+        links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
+        links.property_mask |= controls;
+        assert!(links.admit(&guarded).unwrap().missing.is_empty());
+        assert!(links.admit(&preview).unwrap().missing.is_empty());
+        let without = |p| {
+            links
+                .admit_linked::<true, { !GUARD_CALLS }>(p)
+                .unwrap()
+                .missing
+        };
+        for p in &invalid {
+            assert_eq!(links.admit(p).unwrap().missing, gap);
+            assert_eq!(without(p), gap);
+        }
+        assert_eq!(without(&guarded), gap);
+        assert!(without(&plain).is_empty());
+        links.property_mask &= !GUARD_CALLS;
+        assert_eq!(links.admit(&guarded).unwrap().missing, gap);
+        assert!(links.admit(&plain).unwrap().missing.is_empty());
     }
-    let selected = links
-        .admit_linked::<true, { !GUARD_CALLS }>(&guarded)
-        .unwrap();
-    assert_eq!(selected.missing, gap);
-    links.property_mask &= !GUARD_CALLS;
-    assert_eq!(links.admit(&guarded).unwrap().missing, gap);
-    assert!(links.admit(&plain).unwrap().missing.is_empty());
-    assert_eq!(guard_calls(&guarded), GUARD_CALLS);
 }
 
 #[test]
