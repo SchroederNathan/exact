@@ -331,6 +331,9 @@ fn compute(
         if index == 0 || positioned || atomic_parent || float != FloatSide::None {
             display = blockify(display);
         }
+        if name == "label" && (display != Display::Inline || !doc.single_static_check()) {
+            return Err("inline label".into());
+        }
         if display == Display::Contents {
             return Err("display contents".into());
         }

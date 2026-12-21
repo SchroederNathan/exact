@@ -400,6 +400,33 @@ pub(crate) fn integer_px(value: LengthValue) -> bool {
     matches!(value, LengthValue::Px(value) if value.fract() == 0.)
 }
 
+fn relative_inline_top(
+    doc: &Document<'_>,
+    tree: &SimpleTree,
+    nodes: &[NodeKey],
+    index: usize,
+) -> bool {
+    let Some(parent) = doc.elements[index].parent else {
+        return false;
+    };
+    let Some(container) = doc.elements[parent].parent else {
+        return false;
+    };
+    let key = nodes[index];
+    let item = tree.style(nodes[parent]);
+    doc.single_static_check()
+        && tree.style(key).position == Position::Relative
+        && tree.text_style(key).font.font.0 == crate::ahem::AHEM_FACE.0
+        && tree.children(key).is_empty()
+        && !tree.text(key).trim().is_empty()
+        && item.display == Display::Block
+        && matches!(item.position, Position::Static | Position::Relative)
+        && flex(tree.style(nodes[container]).display)
+        && [index, parent, container]
+            .iter()
+            .all(|&i| tree.style(nodes[i]).writing.mode == WritingMode::HorizontalTb)
+}
+
 impl Checks {
     pub fn new(doc: &Document<'_>, case: &Case) -> Result<Self, String> {
         let empty = std::collections::BTreeMap::new();
@@ -508,7 +535,10 @@ impl Checks {
                     && !hidden[index]
                     && !matches!(metric, Metric::Display | Metric::Client(_))
                 {
-                    return Err("inline CSSOM geometry".into());
+                    if metric != Metric::Offset(1) || !relative_inline_top(doc, tree, nodes, index)
+                    {
+                        return Err("inline CSSOM geometry".into());
+                    }
                 } else if doc.ahem == AhemLoad::FlexAtLoad
                     && (!matches!(style.position, Position::Static | Position::Relative)
                         || !(flex(style.display)
@@ -666,6 +696,10 @@ fn frames(laid: &LaidOut) -> HashMap<NodeKey, BoxGeometry> {
                 inside_scrollport || fragment.scroll.is_some(),
             )
         }));
+        // CSSOM View §7 takes offsetTop from the first box in line order.
+        if fragment.index != 0 && laid.job.tree().style(fragment.node).display == Display::Inline {
+            continue;
+        }
         frames.insert(
             fragment.node,
             BoxGeometry {
@@ -921,10 +955,12 @@ fn observe(
         && style.display == Display::Inline
         && !style.leaf_sizing.is_replaced()
     {
-        // A client box excludes inlines. Non-client inline geometry is refused at admission.
         return Ok(Actual::Number(0.));
     }
     let Some(frame) = frame else {
+        if style.display == Display::Inline && !style.leaf_sizing.is_replaced() {
+            return Err("inline CSSOM geometry");
+        }
         return Ok(Actual::Missing);
     };
     let f = &frame.fragment;

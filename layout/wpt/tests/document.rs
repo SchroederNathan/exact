@@ -350,7 +350,7 @@ pub fn default_display(name: &str) -> Option<Display> {
         | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
         | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "fieldset" | "legend" | "hr" => Display::Block,
         _ if crate::replaced::is_replaced_tag(name) => Display::Inline,
-        "span" | "em" | "a" | "br" | "code" | "container" | "item" => Display::Inline,
+        "span" | "em" | "a" | "br" | "code" | "label" | "container" | "item" => Display::Inline,
         // The script grammar excludes custom element registration and shadow trees.
         _ if hyphenated_name(name) => Display::Inline,
         _ => return None,
@@ -438,6 +438,9 @@ fn tag(element: ElementRef<'_>, markers: &mut BTreeSet<String>) -> Result<(), St
     }
     if ns != "http://www.w3.org/1999/xhtml" || default_display(name).is_none() {
         return Err(format!("element {name}"));
+    }
+    if name == "label" && element.child_elements().next().is_some() {
+        return Err("label content".into());
     }
     if name == "video" && element.child_elements().next().is_some() {
         return Err("video content".into());

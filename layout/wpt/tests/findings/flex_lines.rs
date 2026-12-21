@@ -244,3 +244,102 @@ fn a_flex_box_without_visible_ahem_text_keeps_its_normal_font_policy() {
         );
     }
 }
+
+pub(crate) const RELATIVE_INLINE: &str = r#"<body onload="checkLayout('#t')">
+        <div id="t" style="display:flex;position:relative;flex-wrap:wrap;width:200px;font:16px/1 Ahem">
+          <div style="width:50%"><label style="position:relative;top:50%" data-offset-y="50">XXX XXX XXX</label></div>
+          <div style="width:50%;height:100px"></div>
+        </div>"#;
+
+#[test]
+fn loaded_flex_lines_use_the_first_fragment_of_a_relative_inline() {
+    let page = format!("{AHEM}{RELATIVE_INLINE}");
+    let run = fixture(&page, "", HARNESS);
+    assert!(
+        matches!(run.outcome, Outcome::Matched) && run.check_ahem_at_load,
+        "{:?}",
+        run.outcome
+    );
+    let shorter = page.replace("height:100px", "height:75px");
+    for line in [&shorter, &shorter.replace("16px", "12.5px")] {
+        let changed = fixture(line, "", HARNESS);
+        assert!(matches!(changed.outcome,
+            Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "38"));
+    }
+    refuse(
+        &page.replace("data-offset-y", "data-expected-height"),
+        "",
+        "inline CSSOM geometry",
+    );
+}
+
+#[test]
+fn inline_top_requires_measured_horizontal_text_in_a_flex_item() {
+    let page = format!(
+        r#"{AHEM}<div id="t" style="display:flex;position:relative;font:16px/1 Ahem">
+          <div style="height:80px"><span style="position:relative;top:50%" data-offset-y="40">Text</span></div>
+        </div>"#
+    );
+    admit(&page, READY);
+    for invalid in [
+        page.replace("Text", ""),
+        page.replace("Text", " "),
+        page.replace("Text", "<span>X</span>"),
+        page.replace("top:50%", "writing-mode:vertical-rl;top:50%"),
+        page.replace("height:80px", "writing-mode:vertical-lr;height:80px"),
+        page.replace("display:flex", "display:block"),
+        page.replace("position:relative;top", "position:static;top"),
+        page.replace("data-offset-y", "data-offset-x"),
+        page.replace("data-offset-y", "data-total-y"),
+        page.replace("data-offset-y", "data-expected-width"),
+    ] {
+        refuse(&invalid, READY, "inline CSSOM geometry");
+    }
+    refuse(
+        &page,
+        "<script>document.fonts.ready.then(()=>{t.style.width='100px';checkLayout('#t')})</script>",
+        "inline CSSOM geometry",
+    );
+}
+
+#[test]
+fn flex_offsets_cannot_read_a_newly_styled_harness_log() {
+    let body = format!(
+        r#"{AHEM}<style>#log {{height:80px}}</style><body>
+        <div id="t" style="display:flex;font:16px/1 Ahem;position:relative">
+          <div style="height:100px"><span style="position:relative;top:50%" data-offset-y="50">Text</span></div>
+        </div>"#
+    );
+    let calls = "checkLayout('#t > div', false); checkLayout('#t')";
+    let load = body.replace("<body>", &format!(r#"<body onload="{calls}">"#));
+    refuse(&load, "", "font");
+    let ready = format!("<script>document.fonts.ready.then(() => {{{calls}}})</script>");
+    refuse(&body, &ready, "inline CSSOM geometry");
+    admit(&body, READY);
+}
+
+#[test]
+fn inline_labels_do_not_add_form_controls_or_script_targets() {
+    let page = format!(
+        r#"{AHEM}<div id="t" style="display:flex;font:16px/1 Ahem">
+          <div style="height:80px" data-expected-height="80"><label>Text</label></div>
+        </div>"#
+    );
+    admit(&page, READY);
+    refuse(&page.replace("Text", "<input>"), READY, "label content");
+    refuse(
+        &page.replace("<label>", r#"<label for="c">"#),
+        READY,
+        "attribute label.for",
+    );
+    refuse(
+        &page.replace("<label>", r#"<label style="position:fixed">"#),
+        READY,
+        "inline label",
+    );
+    refuse(
+        &page,
+        "<script>document.fonts.ready.then(()=>{t.style.width='100px';checkLayout('#t')})</script>",
+        "inline label",
+    );
+}

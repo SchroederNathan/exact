@@ -105,8 +105,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
   headings `h1` through `h6`, `pre`, `hr`, `fieldset` and `legend`,
-  inline display for `span a code img canvas svg video`, for `em` in the independent
-  scrollport labels below, and for the unknown HTML elements `container item`,
+  inline display for `span a code img canvas svg video`, for text-only
+  `label` elements, for `em` in the independent scrollport labels below,
+  and for the unknown HTML elements `container item`,
   a forced break for `br` in the inline contexts below,
   and no box for `head style script title meta link`.
   The body starts with 8 px margins, paragraphs with 1 em block margins, and figures
@@ -661,6 +662,16 @@ refuse lost matches by name, and the ordinary replay names new matches.
   The pinned browser rounds ascent and descent separately to the nearest
   pixel, with ties down. At 12.5 px the ascent is 10 px and the descent
   is 2 px. Glyph advances keep their fractional widths.
+
+  A horizontal block flex item can contain relatively positioned inline
+  text, including a text-only `label` without a form association.
+  Require one static check and verified Ahem. Read
+  [`offsetTop`](https://drafts.csswg.org/cssom-view/#dom-htmlelement-offsettop)
+  from the first inline fragment. In a 100 px tall item, `top: 50%`
+  shifts the first fragment down 50 px even when the text wraps.
+  Keep horizontal offsets, totals and bounding boxes of these inlines
+  unsupported. Browser replay still compares the inline’s bounding
+  rectangle in both documents.
 
   Once ready, `ch` uses the pinned face’s zero advance
   (1 em) and `ex` its x-height (0.8 em). A font-size declaration reads its
