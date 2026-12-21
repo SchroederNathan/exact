@@ -96,6 +96,7 @@ pub(super) struct PatchEnv<'a, 'b> {
     pub(super) dirty: &'a [usize],
     pub(super) dirty_flags: &'a [(bool, bool)],
     pub(super) max_row: usize,
+    pub(super) last_item: usize,
     pub(super) row_gap: LayoutUnit,
     pub(super) old_size: LayoutSize,
     pub(super) old_bl: Baselines,
@@ -204,6 +205,7 @@ impl<'a, 'b> PatchEnv<'a, 'b> {
         row_area: (i64, LayoutUnit),
         old_frag: FragmentId,
         prebuilt: Option<(FragmentId, ConstraintSpace, u64)>,
+        baselines: &mut Baselines,
         cold: &mut ColdContext<'_>,
         budget: &mut Budget,
     ) -> Option<(
@@ -287,10 +289,12 @@ impl<'a, 'b> PatchEnv<'a, 'b> {
             )
         };
 
-        let Some((offset, _)) = positioned_item_offset(&fgeo, cs, f_size, self.calc) else {
+        let Some((offset, oy)) = positioned_item_offset(&fgeo, cs, f_size, self.calc) else {
             arena.release(cid);
             return None;
         };
+        // Removing a projection can change the exported line without resizing the item.
+        super::record_baselines(baselines, idx, self.last_item, oy, f_size.height, f_bls);
         Some((cid, f_size, f_ov, f_bls, offset, child_run, reused_prev))
     }
 

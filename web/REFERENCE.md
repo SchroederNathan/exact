@@ -138,6 +138,26 @@ children. A key starts with the route URL and `#`, followed by zero-based
 child indices from the route root. For example, `/#0` identifies the first
 child on the home page. Release builds omit this file.
 
+### Private TypeScript source maps
+
+To look up a browser stack frame offline, keep the build report outside
+the directory you serve.
+
+```sh
+exact --static-web build APP --out dist --map --json > build.json
+```
+
+Look up the published module path in `result.app_source_maps`. Check that
+the downloaded file's SHA-256 matches the entry's `sha256`, then use its
+version 3 `map` with a source map reader. The report omits source text,
+but can reveal original paths and names. Keep it with the matching source
+revision. The flag leaves the published files and their hashes unchanged.
+
+This covers app TypeScript emitted as individual modules, grouped modules,
+and bundles for local calls or account access. Code evaluated entirely at
+build time and chunks emitted by the separate `app-sources` bundler have
+no entries. If no modules qualify, the table is empty.
+
 ## Grouped lists
 
 Contract's grouped sheet supplies the section and action layout. Publication
