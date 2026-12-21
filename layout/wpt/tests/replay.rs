@@ -191,9 +191,9 @@ mod seeds {
         let limits = quirks(crate::findings::flex_percentages::LIMITS);
         let wrappers = quirks(crate::findings::flex_percentages::WRAPPERS);
         let scripted = |body: &str| format!("<!doctype html>{HARNESS}{body}");
+        let absolute = scripted(crate::findings::flex_relayout::ABSOLUTE);
         let field = scripted(crate::findings::flex_text_fields::CHANGE);
         let auto_height = scripted(crate::findings::flex_relayout::AUTO);
-        let absolute = scripted(crate::findings::flex_relayout::ABSOLUTE);
         let empty_grid = scripted(crate::findings::grid_position::EMPTY);
         let lists = scripted(crate::findings::containment::LISTS);
         let graphic = simple(
