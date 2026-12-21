@@ -2,24 +2,6 @@ use super::{css_whitespace, flex, grid, inline, parity, Build, Child, Document, 
 use exact_layout::*;
 use std::collections::BTreeMap;
 
-pub(super) fn emit_defaults(
-    name: &str,
-    rules: &BTreeMap<String, String>,
-    mut emit: impl FnMut(&str, &str),
-) {
-    if name == "td" {
-        for side in ["top", "right", "bottom", "left"] {
-            let key = format!("padding-{side}");
-            if !rules.contains_key(&key) {
-                emit(&key, "1px");
-            }
-        }
-    } else if name == "caption" && rules.get("height").is_some_and(|v| v == "stretch") {
-        // The browser's default caption alignment also centers a fixed-width block.
-        emit("justify-items", "center");
-    }
-}
-
 pub(super) fn validate_positioned(doc: &Document<'_>, styles: &[Resolved]) -> Result<(), String> {
     // Overflow alignment can move a positioned table past its insets.
     // Its border-box sizes are independent of that final translation.
@@ -123,6 +105,24 @@ pub(super) fn resolve(
         minimum,
         bottom_caption,
     })
+}
+
+pub(super) fn emit_defaults(
+    name: &str,
+    rules: &BTreeMap<String, String>,
+    mut emit: impl FnMut(&str, &str),
+) {
+    if name == "td" {
+        for side in ["top", "right", "bottom", "left"] {
+            let key = format!("padding-{side}");
+            if !rules.contains_key(&key) {
+                emit(&key, "1px");
+            }
+        }
+    } else if name == "caption" && rules.get("height").is_some_and(|v| v == "stretch") {
+        // The browser's default caption alignment also centers a fixed-width block.
+        emit("justify-items", "center");
+    }
 }
 
 fn cell_property(key: &str, value: &str) -> bool {
