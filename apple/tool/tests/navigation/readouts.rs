@@ -73,10 +73,6 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
         r.join("apple/tool/tests/navigation/ReadoutApplierProbe.swift"),
         links,
     ];
-    let sources: Vec<String> = files[..4]
-        .iter()
-        .map(|p| fs::read_to_string(p).unwrap())
-        .collect();
     let base_defines = ["NAVIGATION", "NAV_CHROME", "ACCESSIBILITY"];
     let hidden_defines = [
         "NAVIGATION",
@@ -121,260 +117,287 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
     let no_readout_bin = tmp.path().join("no_readout_compile_check");
     compile_sim_swift(&sdk, &no_readout_refs, &base_defines, &no_readout_bin)?;
 
-    // mode: 0=base, 1=hidden, 2=status, 3=bar reveal
-    let seeds: &[(&str, usize, u8, &str, &str, &str)] = &[
+    #[derive(Clone, Copy)]
+    enum Mode {
+        Base,
+        Hidden,
+        Status,
+        Reveal,
+    }
+    use Mode::*;
+    let seeds: &[(&str, &str, Mode, &str, &str, &str)] = &[
         (
             "unrelated-column",
-            0,
-            3,
+            "ApplierApply.swift",
+            Reveal,
             "prevAnim, !whole, !insetBarChanges.isEmpty",
             "prevAnim, !navChanged, !insetBarChanges.isEmpty",
             "another column blocked the page reveal",
         ),
         (
             "prior-column",
-            0,
-            3,
+            "ApplierApply.swift",
+            Reveal,
             "prior?[entry.outlet]?.last { $0.column == entry.column }",
             "prior?[entry.outlet]?.last",
             "another column blocked the page reveal",
         ),
         (
             "search-cover",
-            0,
-            3,
+            "ApplierApply.swift",
+            Reveal,
             "&& coveredSearchRoots(self)?.contains(entry.node) != true",
             "",
             "the detail behind search results animated its bar",
         ),
         (
             "queued-dialog",
-            0,
-            3,
+            "ApplierApply.swift",
+            Reveal,
             "&& !hasActiveDialog(self)",
             "",
             "a queued dialog let the page animate",
         ),
         (
             "replaced-viewport",
-            0,
-            3,
+            "ApplierApply.swift",
+            Reveal,
             "self.viewportCover && ",
             "",
             "a changing viewport joined the bar reveal",
         ),
         (
             "ending-refresh",
-            0,
-            3,
+            "ApplierApply.swift",
+            Reveal,
             " || list.refreshControl?.isRefreshing == true",
             "",
             "a finishing refresh joined the bar reveal",
         ),
         (
             "search-title",
-            0,
-            3,
+            "ApplierApply.swift",
+            Reveal,
             "&& (page?.navigationItem.searchController == nil || self.chrome(entry.node)?.large != 1)",
             "",
             "a large search title joined the bar reveal",
         ),
         (
             "route-settings",
-            0,
-            3,
+            "ApplierApply.swift",
+            Reveal,
             "syncRouteBarSettings(self, revision, navChanged)",
             "",
             "the page revealed before its bar settings applied",
         ),
         (
             "arrangement-change",
-            0,
-            3,
-            "&& !changesPaneLayout(self, revision, entry.node)",
+            "ApplierApply.swift",
+            Reveal,
+            "&& !paneChanges.contains(entry.node)",
             "",
             "a new arrangement animated the old reader",
         ),
         (
             "arrangement-sibling",
-            0,
-            3,
-            "!changesPaneLayout(self, revision, entry.node)",
-            "revision.native_views.isEmpty",
+            "ApplierApply.swift",
+            Reveal,
+            "!paneChanges.contains(entry.node)",
+            "paneChanges.isEmpty",
             "a sibling arrangement blocked the page reveal",
         ),
         (
+            "arrangement-teardown",
+            "ArrangementHost.swift",
+            Reveal,
+            "changes.insert(pair.ownerNode)",
+            "",
+            "the bar animated during pane teardown",
+        ),
+        (
+            "arrangement-replacement",
+            "ArrangementHost.swift",
+            Reveal,
+            "!children.elementsEqual(pair.panes.map(\\.node))",
+            "false",
+            "the bar animated across replacement panes",
+        ),
+        (
+            "arrangement-reader",
+            "ApplierApply.swift",
+            Reveal,
+            "syncArrangements(self, revision, &paneChanges)",
+            "if revision.scroll_positions.isEmpty { syncArrangements(self, revision, &paneChanges) }",
+            "the bar revealed before selecting the incoming pane",
+        ),
+        (
             "arranged-bar",
-            1,
-            3,
+            "Chrome.swift",
+            Reveal,
             "!arrangementOwnsBar(self, page)",
             "true",
             "an arranged bar animated the outgoing reader",
         ),
         (
             "covered-bar",
-            0,
-            3,
+            "ApplierApply.swift",
+            Reveal,
             "!snapshot.inert(entry.node) && self.modalEntryGroups().isEmpty",
             "self.modalEntryGroups().isEmpty",
             "a covered page animated its bar",
         ),
         (
             "reparent-owned-readout",
-            0,
-            0,
+            "ApplierApply.swift",
+            Base,
             "if let snapshot, chromeOwnsReadoutView(self, id, object),\n        chromeReadoutRoute(self, id, snapshot) != nil\n      {\n        return target\n      }",
             "if let snapshot { let _ = chromeOwnsReadoutView(self, id, object) }",
             "subsequent mount reparented bar-owned readout into header",
         ),
         (
             "drop-replacement-reproject",
-            0,
-            0,
+            "ApplierApply.swift",
+            Base,
             "itemRoutes.formUnion(readoutRoutes)",
             "_ = readoutRoutes",
             "recreated readout did not update the bar item",
         ),
         (
             "keep-readout-hidden",
-            0,
-            0,
+            "ApplierApply.swift",
+            Base,
             "let readoutHidden = chromeReadoutInert(self, id, snapshot)",
             "let readoutHidden: Bool? = nil",
             "mounted passive readout stayed accessibilityElementsHidden under covered header",
         ),
         (
             "present-access-ignores-readout",
-            3,
-            0,
+            "Accessibility.swift",
+            Base,
             "(inert() ?? chromeReadoutInert(self, id, snapshot) ?? snapshot.inert(id))",
             "(inert() ?? snapshot.inert(id))",
             "presentAccess on readout text update must keep accessibilityElementsHidden false",
         ),
         (
             "project-hidden-ignores-readout",
-            3,
-            1,
+            "Accessibility.swift",
+            Hidden,
             "(inert?(id) ?? chromeReadoutInert(self, id, scene) ?? scene.inert(id))",
             "(inert?(id) ?? scene.inert(id))",
             "mounted passive readout stayed accessibilityElementsHidden under covered header",
         ),
         (
             "status-ignores-readout",
-            3,
-            2,
+            "Accessibility.swift",
+            Status,
             "statusExposed(id, role, in: scene)",
             "accessExposed(id, in: scene)",
             "Frame 1 must announce visible header status readout once",
         ),
         (
             "drop-uncover-remount",
-            1,
-            0,
+            "Chrome.swift",
+            Base,
             "remountReleasedReadoutsHook(self, s)",
             "let _ = s",
             "uncovering header must remount live readout into headerView at its scene frame",
         ),
         (
             "prune-skips-readout-release",
-            1,
-            0,
+            "Chrome.swift",
+            Base,
             "if trackReadouts, item.customView != nil {",
             "if false && trackReadouts, item.customView != nil {",
             "controller pruning must remount surviving readout into headerView at its scene frame",
         ),
         (
             "notify-during-search-restore",
-            1,
-            0,
+            "Chrome.swift",
+            Base,
             "if let nav, cache.restoredBars?.insert(nav) != nil { return }",
             "",
             "search restoration must notify once after layout",
         ),
         (
             "drop-restored-bars",
-            0,
-            0,
+            "ApplierApply.swift",
+            Base,
             "for nav in bars ?? [] { refreshChromeTitles(nil, restored: nav) }",
             "_ = bars",
             "search restoration must notify once after layout",
         ),
         (
             "keep-stale-readout",
-            1,
-            0,
+            "Chrome.swift",
+            Base,
             "chromeReadoutRoute(ui, id, scene) == row.route",
             "true",
             "inactive bar kept the view after a role change",
         ),
         (
             "keep-retired-view",
-            1,
-            0,
+            "Chrome.swift",
+            Base,
             "ui.views[id] === item.customView && ",
             "",
             "inactive bar kept the view after a view replacement",
         ),
         (
             "leave-retired-item",
-            1,
-            0,
+            "Chrome.swift",
+            Base,
             "bar.rightBarButtonItems = remaining(right)",
             "_ = right",
             "inactive bar kept an empty item after a role change",
         ),
         (
             "share-transferred-view",
-            1,
-            0,
+            "Chrome.swift",
+            Base,
             "(cache.itemsByNode[id] as? ProjectedBarButton)?.detachReadout()",
             "",
             "previous controller still owns the transferred view",
         ),
         (
             "hide-custom-view",
-            1,
-            0,
+            "Chrome.swift",
+            Base,
             "view.isUserInteractionEnabled = false",
             "view.isUserInteractionEnabled = false; view.isHidden = true",
             "must be visible with non-empty bounds inside navigation bar",
         ),
         (
             "drop-node-removal-route",
-            1,
-            0,
+            "Chrome.swift",
+            Base,
             "r.table == SceneTable.node.rawValue || ",
             "",
             "node-only removal missed the readout route",
         ),
         (
             "pool-bar-readout",
-            0,
-            0,
+            "ApplierApply.swift",
+            Base,
             "&& (chromeOwnsReadoutView(self, id, view) || !poolRemovedView(id, view))",
             "&& !poolRemovedView(id, view)",
             "bar-owned readout view was pooled",
         ),
     ];
     let mut mutants = Vec::new();
-    for &(name, file_idx, mode, old, new, failure) in seeds {
-        let src = &sources[file_idx];
+    for &(name, file, mode, old, new, failure) in seeds {
+        let (mut seed_refs, defines): (_, &[&str]) = match mode {
+            Base => (refs.clone(), &base_defines),
+            Hidden => (refs.clone(), &hidden_defines),
+            Status => (refs.clone(), &status_defines),
+            Reveal => (reveal.clone(), &reveal_defines),
+        };
+        let target = seed_refs.iter_mut().find(|p| p.ends_with(file)).unwrap();
+        let src = fs::read_to_string(*target).map_err(|e| e.to_string())?;
         assert_eq!(src.matches(old).count(), 1, "seed {name}: {old}");
         let seed_path = tmp.path().join(format!("Seed-{name}.swift"));
         fs::write(&seed_path, src.replacen(old, new, 1)).map_err(|e| e.to_string())?;
-        let mut seed_files = files.clone();
-        seed_files[file_idx] = seed_path;
-        let mut seed_refs: Vec<&Path> = seed_files.iter().map(PathBuf::as_path).collect();
-        if mode == 3 {
-            seed_refs.extend(extra.iter().map(PathBuf::as_path));
-        }
+        *target = &seed_path;
         let mutant = tmp.path().join(format!("readout_applier_{name}"));
-        let defines: &[&str] = match mode {
-            1 => &hidden_defines,
-            2 => &status_defines,
-            3 => &reveal_defines,
-            _ => &base_defines,
-        };
         compile_sim_swift(&sdk, &seed_refs, defines, &mutant)?;
         mutants.push((name, mutant, failure));
     }
@@ -399,10 +422,8 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
     }
     for (name, mutant, failure) in mutants {
         if (name == "route-settings" && availability.contains("ROUTE_BAR_REQUIRES_IOS_27"))
-            || (matches!(
-                name,
-                "arranged-bar" | "arrangement-change" | "arrangement-sibling"
-            ) && availability.contains("BAR_REVEAL_REQUIRES_IOS_27_1"))
+            || ((name == "arranged-bar" || name.starts_with("arrangement-"))
+                && availability.contains("BAR_REVEAL_REQUIRES_IOS_27_1"))
         {
             eprintln!("{name} requires a newer UIKit runtime");
             continue;

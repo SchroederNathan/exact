@@ -229,6 +229,7 @@ extension SessionView {
       }
       var scrolls = Set((geometry + removed).compactMap(scrollAncestor))
     #endif
+    var paneChanges = Set<UInt32>()
     let trackReadouts = chromeReadoutsEnabled(self)
     #if NAV_CHROME
       var revealBar: ((UINavigationController, ExactSceneEntry) -> Void)?
@@ -292,7 +293,7 @@ extension SessionView {
             && coveredSearchRoots(self)?.contains(entry.node) != true
             && self.hostViewController()?.presentedViewController == nil
             && !hasActiveDialog(self)
-            && !changesPaneLayout(self, revision, entry.node)
+            && !paneChanges.contains(entry.node)
             && !barReaders.contains(where: { $0.1 === reader })
             && self.prepareBarReveal(entry.node, reader, writes, &positions)
           withAnimationsEnabled(animate) { nav.setNavigationBarHidden(false, animated: animate) }
@@ -699,6 +700,11 @@ extension SessionView {
       syncAccess(view, id, n, snapshot, inert: inertValue)
       vectorAccessibilitySeed(view)
     }
+    // Pane selection determines the reader whose insets and scroll writes follow.
+    #if NAV_CHROME
+      syncRouteBarSettings(self, revision, navChanged)
+    #endif
+    syncArrangements(self, revision, &paneChanges)
     #if NAV_CHROME
       let coverage =
         whole
@@ -714,7 +720,7 @@ extension SessionView {
             || touched.contains { snapshot.node($0)?.kind == SceneKind.nativeview.rawValue }))
       let chromeChanged =
         navChanged || !replaced.isEmpty || !revision.chrome.isEmpty
-        || nativeScrollChanged || removedTable(.chrome)
+        || nativeScrollChanged || removedTable(.chrome) || !paneChanges.isEmpty
       itemRoutes.formUnion(readoutRoutes)
       // A wrapper can change groups without changing any button row.
       if !chromeChanged,
@@ -728,7 +734,6 @@ extension SessionView {
           }
         }
       }
-      syncRouteBarSettings(self, revision, navChanged)
       applyNavigationChrome(
         changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes, gates: gates,
         nodesRemoved: !removed.isEmpty, touched: touched, ancestors: ancestors, revealBar: revealBar
@@ -797,7 +802,6 @@ extension SessionView {
     #endif
     syncReorderScene()
     syncTabBarHostHook(self)
-    syncArrangements(self, revision)
     flushPendingBeginRefreshingHook(self)
     applyTransformDeltaHook(self, revision)
     syncMotionApplyHook(self, touched.union(gates))
@@ -1423,9 +1427,8 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 }
 private func stripBacking(_: some UIView, _ frame: CGRect) -> CGRect { frame }
 private func syncRouteBarSettings(_: some UIView, _: Revision, _: Bool) {}
-private func changesPaneLayout(_: some UIView, _: Revision, _: UInt32) -> Bool { false }
 private func coveredSearchRoots(_: UIView) -> Set<UInt32>? { nil }
-private func syncArrangements(_: some UIView, _: Revision) {}
+private func syncArrangements(_: some UIView, _: Revision, _: inout Set<UInt32>) {}
 private func arrangedParent(_: some UIView, _: UInt32) -> UIView? { nil }
 private func applySystemBars(_: some UIView, _: Revision) {}
 private func syncControllerMargins(_: some UIView, _: Revision, _: Bool) {}

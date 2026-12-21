@@ -464,7 +464,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
             <= ViewportScrollInsets.Position.edgeTolerance,
           let id = UInt32(exactly: scroll.tag), views[id] === scroll,
           let snapshot, !snapshot.inert(id), positions[id]?.top != false,
-          coveredArrangementRoots(self)?.contains(id) != true,
+          coveredArrangementRoots(self)?.contains(where: {
+            views[$0].map(scroll.isDescendant(of:)) == true
+          }) != true,
           ((snapshot.row(id, .refresh) as ExactSceneRefresh?)?.flags ?? 0) & 1 == 0,
           scrollInsets.routes[id] == .some(route), scrollInsets.mounted[id] == nil,
           scrollRoute(scroll.superview) == route,

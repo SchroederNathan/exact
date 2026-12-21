@@ -11,13 +11,19 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 55] {
+) -> [(PathBuf, &'static str, bool); 56] {
     [
         (
             "covered_arrangement",
-            "coveredArrangementRoots(self)?.contains(id) != true,",
-            "",
+            "views[$0].map(scroll.isDescendant(of:)) == true",
+            "views[$0] == nil",
             "a covered arrangement reader joined the reveal",
+        ),
+        (
+            "nested_arrangement",
+            "views[$0].map(scroll.isDescendant(of:)) == true",
+            "$0 == id",
+            "a nested reader behind a pane joined the reveal",
         ),
         (
             "late_bar_adjustment",

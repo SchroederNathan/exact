@@ -30,25 +30,17 @@ func closeArrangements(_ host: SessionView) {
 
 @MainActor
 func arrangementOwnsBar(_ host: SessionView, _ controller: UIViewController) -> Bool {
-  if #available(iOS 27.1, *) {
-    return Arrangements.installed(host)?.ownsBar(controller) == true
-  }
-  return false
-}
-
-@MainActor
-func changesPaneLayout(_ host: SessionView, _ revision: Revision, _ route: UInt32) -> Bool {
-  guard #available(iOS 27.1, *), let scene = host.snapshot else { return false }
-  return revision.native_views.contains {
-    Arrangements.entry(host, scene, $0.node)?.node == route
-      && Arrangements.readSettings(scene, $0.node)?.layout != nil
+  guard #available(iOS 27.1, *), let state = Arrangements.installed(host) else { return false }
+  return state.pairs.values.contains { pair in
+    guard pair.bar.settings?.title != nil, let owner = pair.controller.parent else { return false }
+    return owner === controller || owner.navigationController === controller
   }
 }
 
 @MainActor
-func syncArrangements(_ host: SessionView, _ revision: Revision) {
+func syncArrangements(_ host: SessionView, _ revision: Revision, _ changes: inout Set<UInt32>) {
   if #available(iOS 27.1, *), let scene = host.snapshot {
-    Arrangements.sync(host, scene, revision)
+    Arrangements.sync(host, scene, revision, &changes)
   }
 }
 
@@ -59,7 +51,7 @@ private final class Arrangements {
   var roots: [UInt32: MeasuredPane] = [:]
 
   @MainActor
-  private final class Pair {
+  final class Pair {
     let controller = UIArrangementViewController()
     let panes: [MeasuredPane]
     let bar = ArrangementBar()
@@ -71,19 +63,10 @@ private final class Arrangements {
       controller.setViewController(panes[1], for: .secondary)
     }
   }
-  private var pairs: [UInt32: Pair] = [:]
+  var pairs: [UInt32: Pair] = [:]
 
   static func installed(_ host: SessionView) -> Arrangements? {
     objc_getAssociatedObject(host, key) as? Arrangements
-  }
-
-  func ownsBar(_ controller: UIViewController) -> Bool {
-    pairs.values.contains { pair in
-      guard pair.bar.settings?.title != nil, let owner = pair.controller.parent else {
-        return false
-      }
-      return owner === controller || owner.navigationController === controller
-    }
   }
 
   func close(_ host: SessionView) {
@@ -133,7 +116,9 @@ private final class Arrangements {
     return hidden
   }
 
-  static func sync(_ host: SessionView, _ scene: Snapshot, _ revision: Revision) {
+  static func sync(
+    _ host: SessionView, _ scene: Snapshot, _ revision: Revision, _ changes: inout Set<UInt32>
+  ) {
     let current = installed(host)
     guard current != nil || !revision.native_views.isEmpty else { return }
     let state = current ?? Arrangements()
@@ -152,7 +137,7 @@ private final class Arrangements {
         let owner = host.controllers[entry.visit],
         let (target, frame) = host.views[id].map({ ($0, $0.bounds) }) ?? host.placement(id)
       else {
-        if let pair { state.remove(host, id, pair) }
+        if let pair { state.remove(host, id, pair, &changes) }
         continue
       }
       if let pair,
@@ -160,8 +145,9 @@ private final class Arrangements {
           || !children.elementsEqual(pair.panes.map(\.node))
           || pair.panes.contains(where: { scene.node($0.node)?.generation != $0.generation })
       {
-        state.remove(host, id, pair)
+        state.remove(host, id, pair, &changes)
       }
+      if state.pairs[id] == nil || changed.contains(id) { changes.insert(entry.node) }
       if state.pairs[id] == nil {
         let panes = children.compactMap { child in
           scene.node(child).map { MeasuredPane(host, arrangedParent, root: $0) }
@@ -222,7 +208,9 @@ private final class Arrangements {
     return try? JSONDecoder().decode(NavigationBarSettings.self, from: data)
   }
 
-  private func remove(_ host: SessionView, _ id: UInt32, _ pair: Pair) {
+  private func remove(_ host: SessionView, _ id: UInt32, _ pair: Pair, _ changes: inout Set<UInt32>)
+  {
+    changes.insert(pair.ownerNode)
     pairs[id] = nil
     if let owner = pair.controller.parent {
       pair.bar.release(owner)

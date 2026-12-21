@@ -66,6 +66,27 @@ extension FoldHostProbeMain {
     host.snapshot?.covered = nil
     host.snapshot?.arrangedCover = [11]
     check(!reveal(), "a covered arrangement reader joined the reveal")
+    let lower = UIScrollView(frame: page.bounds)
+    let upper = UIScrollView(frame: page.bounds)
+    host.views[13] = lower
+    host.views[14] = upper
+    page.addSubview(lower)
+    page.addSubview(upper)
+    let container = UIView(frame: lower.bounds)
+    lower.addSubview(container)
+    container.addSubview(list)
+    host.snapshot?.arrangedCover = [13]
+    check(!reveal(), "a nested reader behind a pane joined the reveal")
+    upper.addSubview(list)
+    check(reveal(), "a covered sibling blocked an exposed reader")
+    page.addSubview(list)
+    list.contentInsetAdjustmentBehavior = .never
+    list.contentOffset.y = -16
+    positions.removeAll()
+    host.views[13] = nil
+    host.views[14] = nil
+    lower.removeFromSuperview()
+    upper.removeFromSuperview()
     host.snapshot?.arrangedCover = nil
     list.removeFromSuperview()
     check(!reveal(), "a detached reader joined a bar reveal")

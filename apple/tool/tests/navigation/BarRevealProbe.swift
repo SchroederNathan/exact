@@ -1,7 +1,5 @@
 import UIKit
 
-// The fold probe checks the inset math. Here the boundary records the reader
-// selected by Chrome before UIKit starts the transition.
 struct ViewportScrollInsets {
   var cover = true
   var routes: [UInt32: UInt32?] = [:]
@@ -108,7 +106,7 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   func publish(
     _ hidden: Bool, entries: [ExactSceneEntry] = [], covered: Bool = false, large: Bool = false,
     scroll: UInt32 = 11, writes: [ExactSceneScrollPosition] = [],
-    bindings: [ExactSceneNativeViewData] = []
+    bindings: [ExactSceneNativeViewData] = [], removed: [UInt32] = []
   ) {
     let update = SceneRevision()
     update.header = .init(revision: revision, whole: 0, roots: 0)
@@ -116,6 +114,9 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
     update.chrome = [.init(node: 20, bar: hidden ? 2 : 1, large: large ? 1 : 0, scroll: scroll)]
     update.scroll_positions = writes
     update.native_views = bindings
+    update.removals = removed.map {
+      .init(table: SceneTable.nativeviewdata.rawValue, key: UInt64($0))
+    }
     update.entries = entries
     update.nextCoveredRoutes = covered ? [20] : []
     _ = try! host.apply(update)
@@ -217,8 +218,34 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
     reset()
     scene.parents[16] = 40
     scene.parents[17] = 20
+    let sibling = UIViewController()
+    host.controllers[4] = sibling
+    host.views[16] = sibling.view
+    scene.kids[16] = [18, 19]
+    for id: UInt32 in [18, 19] {
+      scene.nodes[id] = .init(node: id, width: 195, height: 844)
+      scene.parents[id] = 16
+      host.views[id] = UIScrollView()
+    }
     publish(false, bindings: [panes(split, at: 16), .init(node: 17, payload: "other\0{}")])
     expect(true, "a sibling arrangement blocked the page reveal")
+    check(arrangedParent(host, 18) != nil, "sibling pane did not mount")
+    reset()
+    publish(false, removed: [16])
+    expect(true, "a sibling teardown blocked the page reveal")
+    check(arrangedParent(host, 18) == nil, "sibling pane did not unmount")
+    reset()
+    let prior = arrangedParent(host, 11)
+    scene.kids[15] = [12, 11]
+    publish(false)
+    expect(false, "the bar animated across replacement panes")
+    check(arrangedParent(host, 11) !== prior, "the swapped reader kept its old pane")
+    reset()
+    publish(false, removed: [15])
+    expect(false, "the bar animated during pane teardown")
+    check(arrangedParent(host, 11) == nil && list.superview === pair, "CSS reader remount")
+    scene.kids[15] = [11, 12]
+    publish(true, bindings: [panes(split)])
     reset()
     publish(false, bindings: [panes(#"{"pane-layout":"overlay"}"#)])
     expect(false, "the bar animated during a pane overlay change")
@@ -238,17 +265,21 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
       refresh.endRefreshing()
       list.contentOffset.y = -list.adjustedContentInset.top
     }
-    var retainedPrimary = false
-    nav.onReveal = { retainedPrimary = page.contentScrollView(for: .top) === list }
+    var incomingSelected = false
+    secondary.contentInsetAdjustmentBehavior = .automatic
+    secondary.contentInset.top = 24
+    nav.onReveal = { incomingSelected = page.contentScrollView(for: .top) === secondary }
     let next = panes(
       #"{"pane-layout":"horizontal","title-display":"inline","content-scroll":"secondary"}"#)
     publish(
       false, scroll: 0, writes: [.init(node: 12, axes: 2, left: 0, top: 160)], bindings: [next])
     expect(false, "a pane switch animated the outgoing reader")
-    check(retainedPrimary, "chrome took the pane's reader")
+    check(incomingSelected, "the bar revealed before selecting the incoming pane")
     check(
       !refresh.isRefreshing && page.contentScrollView(for: .top) === secondary, "pane selection")
-    check(secondary.contentOffset.y == 160, "the incoming pane lost its vertical write")
+    check(
+      abs(secondary.contentOffset.y + secondary.adjustedContentInset.top - 160) < 0.5,
+      "the incoming pane lost its vertical write")
     nav.onReveal = nil
     host.onProjection = nil
     closeArrangements(host)
