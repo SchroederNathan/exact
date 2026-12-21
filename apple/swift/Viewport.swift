@@ -353,6 +353,18 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     }
   }
   extension SessionView {
+    // A swipe can return to the clamp before the next inset report.
+    // Count only travel through the document, ignoring elastic overscroll.
+    func inspectorScrolled(_ scroll: UIScrollView, from oldY: CGFloat) {
+      guard let reader = scrollInsets.inspectorReader, reader.id == scroll.tag,
+        scroll.isDragging || scroll.isDecelerating, views[reader.id] === scroll
+      else { return }
+      let inset = scroll.adjustedContentInset
+      let end = scroll.contentSize.height + inset.bottom - scroll.bounds.height
+      func clamped(_ y: CGFloat) -> CGFloat { max(-inset.top, min(y, end)) }
+      if clamped(oldY) != clamped(scroll.bounds.origin.y) { scrollInsets.inspectorReader = nil }
+    }
+
     func acceptScrollPosition(_ scroll: UIScrollView, id: UInt32, axes: UInt32) {
       if let prior = scrollInsets.beforeWindowChange[id] {
         let current = ViewportScrollInsets.Position(scroll)
@@ -499,7 +511,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         let distance = prior.offset.y + prior.leading.y
         let saved: ViewportScrollInsets.InspectorReader? = held.flatMap { reader in
           guard reader.id == id, reader.visit == entry.visit else { return nil }
-          let atExpected = !resized && abs(distance - reader.expected) < tolerance
+          let atExpected = abs(distance - reader.expected) < tolerance
           let clamped = prior.atBottom && distance <= reader.expected + tolerance
           return clamped || atExpected ? reader : nil
         }

@@ -15,6 +15,7 @@ path = "src/main.rs"
 bench = false
 
 [features]
+format-bar = ["documents"]
 apps = []
 documents = ["markdown", "dep:tempfile", "windows/Win32_UI_Controls_Dialogs", "windows/Win32_Storage_FileSystem"]
 markdown = ["exact-windows/field-markdown"]

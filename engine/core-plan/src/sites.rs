@@ -947,7 +947,7 @@ fn horizontal_port<const LISTS: bool>(p: &Plan, id: NodesId, all_ltr: &mut Optio
     let Some(binding) = unique(StyleId::OverflowX) else {
         return false;
     };
-    let Some(arms) = crate::code::string_choice(p, &binding) else {
+    let Some((_, arms)) = crate::code::string_choice(p, &binding) else {
         return false;
     };
     // A shared binding can escape its arm. Late slots and the route hold slot

@@ -1043,8 +1043,17 @@ impl Units {
         Ok(match unit {
             "em" => self.em.ok_or("font")?,
             "rem" => self.rem,
-            "ch" if self.ahem => self.em.ok_or("font")?,
-            "ex" if self.ahem => self.em.ok_or("font")? * 0.8,
+            "ch" if self.ahem => crate::ahem::face_size(self.em.ok_or("font")?),
+            "ex" if self.ahem => {
+                let em = self.em.ok_or("font")?;
+                let face = crate::ahem::face_size(em);
+                // CSS Values 4 §6.1.1 supplies half an em without a usable x-height.
+                if face == 0. {
+                    em * 0.5
+                } else {
+                    face * 0.8
+                }
+            }
             "ch" | "ex" => return Err("font".into()),
             _ => viewport_unit_px(unit).ok_or_else(|| format!("unit {unit}"))?,
         })

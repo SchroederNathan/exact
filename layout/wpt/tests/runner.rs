@@ -2,7 +2,7 @@
 //! checker calls flush pending edits through transactional revalidation.
 
 use crate::{
-    ahem::Font,
+    ahem::{FaceSizes, Font},
     compare::{Checks, Reading},
     document::Document,
     input::Files,
@@ -11,7 +11,10 @@ use crate::{
     Outcome,
 };
 use exact_layout::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 /// Execute a scripted WPT document (with `doc.actions` non-empty) using real
 /// `LayoutJob` incremental transactions and return the combined `Outcome`,
@@ -27,8 +30,9 @@ pub fn evaluate_scripted(
     let mut attr_overrides: BTreeMap<usize, BTreeMap<String, String>> = BTreeMap::new();
 
     // Build initial model and start a persistent `LayoutSession`.
+    let mut faces = FaceSizes::default();
     let mut initial_case =
-        model::convert_with_overrides(doc, path, files, font, &inline_overrides)?;
+        model::convert_with_overrides(doc, path, files, font, &inline_overrides, &mut faces)?;
     let area = initial_case.area;
     let initial_reading = std::mem::take(&mut initial_case.reading);
     let html_reading = crate::reading::html(doc, &initial_reading);
@@ -82,6 +86,7 @@ pub fn evaluate_scripted(
         path: &str,
         files: &Files,
         font: &Font<'_>,
+        faces: &mut FaceSizes,
         nodes: &[NodeKey],
         laid: &mut LaidOut,
         prev_styles: &mut [BoxStyle],
@@ -90,7 +95,7 @@ pub fn evaluate_scripted(
         initial_reading: &crate::reading::Styles,
         overrides: &BTreeMap<usize, BTreeMap<String, String>>,
     ) -> Result<(), String> {
-        let updated = model::convert_with_overrides(doc, path, files, font, overrides)?;
+        let updated = model::convert_with_overrides(doc, path, files, font, overrides, faces)?;
         let resize_only = overrides
             .values()
             .all(|props| props.keys().all(|p| p == "font-size"));
@@ -236,8 +241,7 @@ pub fn evaluate_scripted(
                 // value edit. Revalidate the measured leaf at the next read.
                 let metrics = model::field_metrics(&doc.elements[index])?;
                 laid.job.begin_txn();
-                laid.job
-                    .txn_set_leaf(nodes[index], Some(std::rc::Rc::new(metrics)));
+                laid.job.txn_set_leaf(nodes[index], Some(Rc::new(metrics)));
             } else if let Some((grid, size)) = temporary.take() {
                 laid.job.begin_txn();
                 let child = laid.job.txn_insert(
@@ -255,6 +259,7 @@ pub fn evaluate_scripted(
                     path,
                     files,
                     font,
+                    &mut faces,
                     &nodes,
                     &mut laid,
                     &mut prev_styles,
@@ -404,6 +409,43 @@ pub fn evaluate_scripted(
                 for target in targets {
                     let size = f64::from(*base) + if target.add_gap { gap } else { 0. };
                     let attr = ["data-expected-width", "data-expected-height"][target.axis];
+                    attr_overrides
+                        .entry(target.index)
+                        .or_default()
+                        .insert(attr.into(), size.to_string());
+                }
+                continue;
+            }
+            ScriptAction::SelectMeasurements { probe, targets } => {
+                let multiple = doc.elements[*probe].attrs.contains_key("multiple");
+                let measure = |laid: &LaidOut| {
+                    crate::compare::client_size(doc, &nodes, &hidden, laid, *probe)
+                };
+                // Saved values precede every row edit. A direct clientHeight
+                // read flushes the new native size before the next iteration.
+                let saved = measure(&laid)?;
+                for target in targets {
+                    let size = if let Some(rows) = target.rows {
+                        let natural = model::select_size(multiple, rows)?;
+                        laid.job.begin_txn();
+                        laid.job.txn_set_leaf(
+                            nodes[*probe],
+                            Some(Rc::new(LeafMetrics::fixed(natural))),
+                        );
+                        if let Err(reason) = publish(&mut laid, nodes[0])? {
+                            return Ok((
+                                Outcome::Refused(format!("{reason:?}")),
+                                Reading::default(),
+                                area,
+                                html_reading,
+                            ));
+                        }
+                        measure(&laid)?[1]
+                    } else {
+                        saved[target.axis]
+                    };
+                    let attr =
+                        ["data-expected-client-width", "data-expected-client-height"][target.axis];
                     attr_overrides
                         .entry(target.index)
                         .or_default()

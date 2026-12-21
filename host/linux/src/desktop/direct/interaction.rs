@@ -27,6 +27,10 @@ pub(super) struct Editor {
     pub caret: std::cell::Cell<Rect>,
 }
 
+fn extend_field(hit: Option<Hit>, field: Target, touch: bool, shift: bool) -> bool {
+    shift && !touch && hit == Some(Hit::Control(field))
+}
+
 fn inside(r: Rect, x: f32, y: f32) -> bool {
     x >= r.x as f32 && y >= r.y as f32 && x < (r.x + r.w) as f32 && y < (r.y + r.h) as f32
 }
@@ -88,28 +92,23 @@ impl Model {
         let controls = &self.frame.controls;
         self.offsets
             .retain(|t, _| controls.iter().any(|c| c.target == *t && c.port.is_some()));
+        let available = |target| {
+            controls
+                .iter()
+                .find(|c| c.target == target && c.enabled && !c.hidden)
+        };
         if let Some(e) = &self.suspended {
-            if !controls.iter().any(|c| {
+            let revision = self.frame.edit;
+            let current = available(e.target).is_some_and(|c| {
                 c.kind == Kind::Field
-                    && !c.hidden
-                    && c.enabled
-                    && resumable(
-                        e.target,
-                        &e.value,
-                        e.sent,
-                        c.target,
-                        &c.title,
-                        self.frame.edit,
-                    )
-            }) {
+                    && resumable(e.target, &e.value, e.sent, c.target, &c.title, revision)
+            });
+            if !current {
                 self.suspended = None;
             }
         }
         if let Some(edit) = self.editor.as_mut() {
-            if let Some(c) = controls
-                .iter()
-                .find(|c| c.target == edit.target && !c.hidden && c.enabled)
-            {
+            if let Some(c) = available(edit.target) {
                 if self.frame.edit >= edit.sent && c.title != edit.value {
                     edit.mark = None;
                     edit.reset = true;
@@ -121,22 +120,12 @@ impl Model {
                 self.editor = None;
             }
         }
-        if let Some(Hit::Control(t)) = self.focused {
-            if !controls
-                .iter()
-                .any(|c| c.target == t && c.enabled && !c.hidden)
-            {
-                self.focused = None;
-            }
-        }
-        if let Some(Hit::Control(t)) = self.held {
-            if !controls
-                .iter()
-                .any(|c| c.target == t && c.enabled && !c.hidden)
-            {
-                self.held = None;
-            }
-        }
+        let retained = |hit: &Hit| match hit {
+            Hit::Control(t) => available(*t).is_some(),
+            Hit::Row(..) => true,
+        };
+        self.focused = self.focused.filter(retained);
+        self.held = self.held.filter(retained);
         for c in controls {
             let Some(port) = &c.port else { continue };
             let top = self.offsets.entry(c.target).or_default();
@@ -445,8 +434,12 @@ impl Model {
             self.held = hit;
             let was_dirty = self.dirty;
             let previous = self.focused;
+            let extend = self.editor.as_ref().is_some_and(|e| {
+                let shift = self.keyboard.as_ref().is_some_and(|map| map.shift());
+                extend_field(hit, e.target, self.touch.is_some(), shift)
+            });
             self.focus(hit);
-            self.point_field(x, false);
+            self.point_field(x, extend);
             if matches!(hit, Some(Hit::Row(..))) && !matches!(previous, Some(Hit::Control(_))) {
                 // Pointer focus in a compiled list has no focus ring. A duplicate
                 // commit here would postpone a changed selection by one refresh.

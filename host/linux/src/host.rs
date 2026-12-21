@@ -572,14 +572,7 @@ where
                             self.engine.deliver(&capability, Reply::Called(reply));
                         }
                     }
-                    Mail::Fetched(capability, reply) => {
-                        #[cfg(feature = "loopback")]
-                        if let Some(local) = &mut self.loopback {
-                            local.finished(&capability);
-                        }
-                        self.http.finished(&capability);
-                        self.engine.deliver(&capability, reply);
-                    }
+                    Mail::Fetched(capability, reply) => self.deliver_fetch(capability, reply),
                     Mail::Typed(field, text) => {
                         self.typing = None;
                         if let Some(text) = text {
@@ -600,6 +593,10 @@ where
                         .then(|| self.engine.http_owner(&item.capability))
                         .flatten();
                     local.submit(&item, answer, owner);
+                    #[cfg(feature = "post-attention")]
+                    local.submitted(&item, |name| {
+                        self.engine.slot_by_name(name) == Some(&Value::Bool(true))
+                    });
                     continue;
                 }
                 self.http.submit(&item, answer);

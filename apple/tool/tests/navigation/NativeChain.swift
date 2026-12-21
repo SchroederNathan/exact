@@ -117,6 +117,8 @@ extension FoldHostProbeMain {
     window.rootViewController = tabs
     window.isHidden = false
     defer { window.isHidden = true }
+    // UIKit can reset the sidebar when it first lays out the compact window.
+    tabs.view.layoutIfNeeded()
     tabs.sidebar.isHidden = false
     tabs.view.layoutIfNeeded()
     page.layoutIfNeeded()

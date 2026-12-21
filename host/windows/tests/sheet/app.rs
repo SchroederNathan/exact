@@ -391,7 +391,7 @@ fn seeded_delete_clears_the_selected_range_once_and_keeps_the_draft() {
 #[test]
 fn seeded_full_grid_fill_keeps_cells_intact_past_the_export_limit() {
     let field = "茶".repeat(256);
-    let data = format!("{}\n{}", [field.as_str(); 6].join("\t"), "1\n".repeat(511));
+    let data = format!("{}\n{}", [field.as_str(); 12].join("\t"), "1\n".repeat(511));
     let (mut app, rx) = open_with_wake(&data);
     let shift = Held {
         shift: true,
@@ -401,18 +401,18 @@ fn seeded_full_grid_fill_keeps_cells_intact_past_the_export_limit() {
         .unwrap();
     click(&mut app, "fill-down");
     settle(&mut app, &rx);
-    assert_eq!(app.host.text("value-F512").as_deref(), Some(field.as_str()));
+    assert_eq!(app.host.text("value-L512").as_deref(), Some(field.as_str()));
     assert!(app.host.find("copy-limit").is_some());
     click(&mut app, "clear-cells");
     settle(&mut app, &rx);
-    assert_eq!(export(&mut app), ["\t\t\t\t\t"; 512].join("\n"));
+    assert_eq!(export(&mut app), vec!["\t".repeat(11); 512].join("\n"));
     click(&mut app, "undo");
     settle(&mut app, &rx);
-    assert_eq!(app.host.text("value-F512").as_deref(), Some(field.as_str()));
+    assert_eq!(app.host.text("value-L512").as_deref(), Some(field.as_str()));
     assert!(app.host.find("copy-limit").is_some());
     click(&mut app, "undo");
     settle(&mut app, &rx);
-    assert!(export(&mut app).ends_with("1\t\t\t\t\t"));
+    assert!(export(&mut app).ends_with(&format!("1{}", "\t".repeat(11))));
 }
 
 #[test]
@@ -549,7 +549,7 @@ fn seeded_sheet_retains_error_cells_and_rejects_invalid_tables() {
     }
     for text in [
         "\t".repeat(26),
-        format!("{}\n{}", "\t".repeat(25), "a\n".repeat(118)),
+        format!("{}\n{}", "\t".repeat(25), "a\n".repeat(236)),
         "a\n".repeat(513),
         "x".repeat(257),
         "hello\0world".into(),
@@ -764,8 +764,8 @@ fn seeded_csv_rejects_ambiguous_records_before_showing_a_grid() {
         (",".repeat(26), "26 columns"),
         ("a\n".repeat(513), "512 rows"),
         (
-            format!("{}\n{}", ",".repeat(25), "a\n".repeat(118)),
-            "3,072",
+            format!("{}\n{}", ",".repeat(25), "a\n".repeat(236)),
+            "6,144",
         ),
     ] {
         let (app, _) = open_snapshot(Source { text, csv: true });
@@ -1140,7 +1140,7 @@ fn seeded_sheet_never_truncates_a_range_at_the_clipboard_boundary() {
 
 #[test]
 fn seeded_select_all_copies_unmounted_rows_without_mounting_them() {
-    let row = "茶\t2\t\t4\t\t🦊";
+    let row = "茶\t2\t\t4\t\t🦊\t8\t9\t11\t\t\t12";
     let input = vec![row; 512].join("\n");
     let mut app = open(&input);
     let (copy, out) = mpsc::channel();
@@ -1152,7 +1152,7 @@ fn seeded_select_all_copies_unmounted_rows_without_mounting_them() {
     click(&mut app, "copy");
     assert_eq!(out.try_recv().unwrap(), vec!["🦊"; 512].join("\n"));
     click(&mut app, "all");
-    assert_eq!(app.host.text("range").as_deref(), Some("A1:F512"));
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:L512"));
     assert!(app.host.presented().unwrap().controls.len() < 192);
     click(&mut app, "copy");
     assert!(out.try_recv().unwrap() == input);
@@ -1251,23 +1251,30 @@ fn seeded_edits_apply_once_recalculate_dependents_and_undo_without_reopening() {
 
 #[test]
 fn seeded_edit_at_end_keeps_the_cell_mounted_and_draft_independent() {
-    let (mut app, rx) = open_with_wake(&"1\t2\t3\t4\t5\t6\n".repeat(512));
+    let input = vec!["1\t2\t3\t4\t5\t6\t7\t8\t9\t10\t11\t12"; 512].join("\n");
+    let (mut app, rx) = open_with_wake(&input);
+    assert!(
+        app.host.find("grid").is_some(),
+        "{:?}",
+        app.host.text("error")
+    );
     app.dispatch(Input::Stroke("End", Held::default(), false), |f, _| Ok(f))
         .unwrap();
     let (face, shown) = app.input_face().unwrap();
     let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
-    let change = draft.replace(0..0, "=A512+E512+1").unwrap().unwrap();
+    let change = draft.replace(0..0, "=SUM(A512:K512)").unwrap().unwrap();
     app.deliver(app.targets().edit(change), |f, _| Ok(f))
         .unwrap();
     click(&mut app, "apply");
     settle(&mut app, &rx);
-    assert_eq!(app.host.text("address").as_deref(), Some("F512"));
-    assert_eq!(app.host.text("value-F512").as_deref(), Some("7"));
+    assert_eq!(app.host.text("address").as_deref(), Some("L512"));
+    assert_eq!(app.host.text("value-L512").as_deref(), Some("66"));
     assert!(app.host.presented().unwrap().controls.len() < 192);
     assert_eq!(app.input_face().unwrap().0.field, face.field);
     click(&mut app, "undo");
     settle(&mut app, &rx);
-    assert_eq!(app.host.text("value-F512").as_deref(), Some("6"));
+    assert_eq!(app.host.text("value-L512").as_deref(), Some("12"));
+    assert_eq!(export(&mut app), input);
 }
 
 #[test]
@@ -1404,13 +1411,15 @@ fn seeded_expand_paste_replays_fills_and_reverses_the_size_change() {
 
 #[test]
 fn seeded_expand_paste_respects_the_full_table_limits() {
-    for (source, paste) in [
-        ("1\n".repeat(512), "1\n2"),
-        ("1\t".repeat(25), "1\t2"),
-        ("1\t2\t3\t4\t5\t6\n".repeat(440), "1\t2"),
-        ("1".to_string(), "1\n2\t3"),
+    let eleven = "1\t2\t3\t4\t5\t6\t7\t8\t9\t10\t11\n".repeat(512);
+    for (source, paste, fits) in [
+        ("1\n".repeat(512), "1\n2", false),
+        ("1\t".repeat(25), "1\t2", false),
+        (eleven.clone(), "11\t12\t13", false),
+        (eleven, "11\t12", true),
+        ("1".to_string(), "1\n2\t3", false),
     ] {
-        let mut app = open(&source);
+        let (mut app, rx) = open_with_wake(&source);
         app.dispatch(Input::Stroke("End", Held::default(), false), |f, _| Ok(f))
             .unwrap();
         let (face, frame) = app.input_face().unwrap();
@@ -1418,8 +1427,18 @@ fn seeded_expand_paste_respects_the_full_table_limits() {
         let edit = draft.replace(0..0, paste).unwrap().unwrap();
         app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
         assert!(app.host.find("paste-error").is_some());
-        assert!(app.host.find("expand").is_none());
+        assert_eq!(app.host.find("expand").is_some(), fits);
         assert_eq!(app.host.title(), Some("Sheet"));
+        if fits {
+            click(&mut app, "expand");
+            settle(&mut app, &rx);
+            app.dispatch(Input::Stroke("End", Held::default(), false), |f, _| Ok(f))
+                .unwrap();
+            assert_eq!(app.host.text("value-L512").as_deref(), Some("12"));
+            click(&mut app, "undo");
+            settle(&mut app, &rx);
+            assert_eq!(export(&mut app), source.trim_end());
+        }
     }
 }
 

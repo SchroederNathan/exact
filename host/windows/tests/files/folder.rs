@@ -975,6 +975,55 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
         Some("Ticket 125    /    3 bytes")
     );
     visible(&display, 127);
+    let path = temp.path().join("Ticket 125");
+    let text = "Platform seven\n".repeat(80);
+    fs::write(&path, &text).unwrap();
+    key(&mut display, "Enter", plain, false);
+    assert_eq!(display.host.text("content").as_deref(), Some(text.as_str()));
+    fs::write(&path, "Updated time").unwrap();
+    key(&mut display, "Enter", ctrl, false);
+    let reader = display.host.find("reader").expect("missing text reader");
+    assert_eq!(display.host.focus(), Some(reader));
+    let pane = |app: &Display<DirectoryCalls>| {
+        let ports = &app.host.presented().unwrap().scrollers;
+        assert_eq!(ports.len(), 1);
+        assert_eq!(ports[0].node, reader);
+        ports[0]
+    };
+    assert!(pane(&display).port.h > 128);
+    let label = display.host.find("content").unwrap();
+    let content = display.host.snapshot().item(label).unwrap().node;
+    assert!(
+        content.x >= 4. && content.y >= 4.,
+        "reader focus covers text"
+    );
+    key(&mut display, "PageDown", plain, false);
+    let first = pane(&display).offset;
+    assert!(first > 0.);
+    key(&mut display, "ArrowDown", plain, false);
+    assert!(pane(&display).offset > first);
+    key(&mut display, "End", plain, false);
+    let last = pane(&display);
+    assert!((last.content - last.port.h as f32 - last.offset).abs() < 1.);
+    key(&mut display, "Home", plain, false);
+    assert_eq!(pane(&display).offset, 0.);
+    key(&mut display, "Escape", plain, false);
+    visible(&display, 127);
+    assert_eq!(display.host.focus(), display.host.find("preview"));
+    assert_eq!(display.host.text("content").as_deref(), Some(text.as_str()));
+    key(&mut display, "Escape", plain, false);
+    assert!(display.host.find("content").is_none());
+    key(&mut display, "Enter", plain, false);
+    assert_eq!(
+        display.host.text("content").as_deref(),
+        Some("Updated time")
+    );
+    click(&mut display, "expand");
+    assert_eq!(display.host.focus(), display.host.find("reader"));
+    click(&mut display, "preview");
+    assert!(display.host.find("content").is_none());
+    visible(&display, 127);
+    fs::write(path, "tea").unwrap();
     key(&mut display, "ArrowUp", plain, false);
     visible(&display, 126);
     assert_eq!(

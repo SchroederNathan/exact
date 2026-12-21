@@ -273,6 +273,19 @@ changes to **Reply ready** when a complete answer arrives. After
 Stop, a failed request or an invalid answer, look for **Reply incomplete**.
 The title contains no message text or model name.
 
+For one reply, choose **Flash off** in Review. Check that it reads
+**Flash on**, send the question and minimize the window. When the
+reply is ready, Local Chat asks Windows to flash the taskbar button
+once. Restoring the window clears the request. A failed or stopped
+reply stays quiet. Each new review starts with the option off.
+
+To offer this in another packaged local form, enable `post-attention`.
+Set `Sources::POST_ATTENTION` to the names of a boolean state for
+consent and a boolean derive for a complete response. Start both
+false. Reset consent on each new review. The display checks the
+state when it admits the POST and checks the derive when it accepts
+that request's final response.
+
 To watch an answer arrive, choose **Stream off** during Review.
 Check that it reads **Stream on**, then choose **Send once**.
 The choice lasts until you change it or choose **Models**. Use
@@ -575,7 +588,7 @@ disabled. Check the destination at the bottom, then choose **Expand
 and apply**. Sheet adds only the rows and columns needed for the
 paste. Ctrl+Z in the grid restores the previous size and cells in
 one step. The table must still fit in 512 rows, 26 columns and
-3,072 cells including blanks.
+6,144 cells including blanks.
 
 Sheet keeps up to 128 changes in this window. Ctrl+Z and Ctrl+Y undo
 and redo a change in the grid. Inside the input, they edit the
@@ -643,11 +656,12 @@ with the decoded cells. CSV quotes do not disable formulas. Sheet
 keeps their source even if the calculation fails. Check the sources
 in Show formulas before using the copy in another spreadsheet.
 
-The preview opens up to 64 KiB, 512 rows,
-26 columns and 3,072 cells. Count missing cells in short rows too.
-For example, a table spanning A through Z can have up to 118 rows.
-Omit null characters. The original file stays
-unchanged. Sheet recalculates after each applied change.
+The preview opens up to 64 KiB, 512 rows, 26 columns and 6,144 cells.
+Count every row at the width of the widest row. A table can span
+12 columns at 512 rows or all 26 columns at 236 rows. Press End to
+reach the last cell even when its column starts outside the view.
+Omit null characters. The original file stays unchanged.
+Sheet recalculates after each applied change.
 
 For a packaged app that needs to copy text, enable `copy-text` and
 embed [app.json](../../apps/sheet/app.json) in `Sources::MANIFEST`.
@@ -762,6 +776,16 @@ Select the file with the arrows and press Enter. Press Enter again
 or Escape to close the preview. Choose **Clear** to deselect the file.
 Changing the selection or filter closes it too. A preview shows the
 file as it was when you opened it. Close and reopen it to read changes.
+
+In a text preview, choose **Expand** or press Ctrl+Enter. Page Down,
+Page Up, Home, End and the vertical arrows now scroll the text.
+Press Escape or Ctrl+Enter to bring the selected row back into view
+and keep the preview open. Press Escape again to close it. **Hide**
+closes either view in one step.
+
+When building a reading view, leave padding inside a focusable
+scroll area. Windows draws the focus outline inside its edges.
+Files reserves six pixels on each side of the expanded text.
 
 Choose **Photos** to see up to four pictures from the filtered page.
 Start at a selected picture or the first match. Left and Right move
@@ -909,7 +933,7 @@ an active composition or a result over `maxlength` cancels the request.
 Build the [Notes document](../../apps/notes/document/app.contract) on Windows.
 
 ```powershell
-cargo build --release -p exact-windows-form --features documents
+cargo build --release -p exact-windows-form --features format-bar
 Copy-Item target/release/exact-windows-form.exe target/release/Notes.exe
 cargo run -p contract --bin contract -- build apps/notes/document/app.contract --target windows -o target/release/Notes.plan
 .\target\release\Notes.exe
@@ -938,7 +962,13 @@ original. Undo still works in the new file. If you cancel or pick a
 name that is taken, automatic saving continues in the original unless
 that file also failed to save.
 
-Select text and open **Format** with Alt+O. Choose Bold, Italic,
+Select text and choose **Bold**, **Italic** or **Code** above the
+note. Tab moves from the note to the first button. Press Enter to
+apply the command or Escape to return to the note. If space runs
+out, use the Format menu. Build with `documents` alone to omit
+the buttons.
+
+Open **Format** with Alt+O. Choose Bold, Italic,
 Inline code or Strikethrough. Ctrl+B and Ctrl+I toggle bold and
 italic directly. Markdown markers stay visible. Ctrl+Z undoes the
 formatting in one step.

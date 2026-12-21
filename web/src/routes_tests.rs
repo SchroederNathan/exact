@@ -346,8 +346,7 @@ fn a_live_single_stack_uses_the_open_branch_only_for_open() {
     }
 }
 
-#[test]
-fn route_projection_lowers_a_viewport_derive_chain_on_workers() {
+fn project_viewport_on_workers(derives: &str, view: &str) -> String {
     use std::fmt::Write as _;
     let mut source = String::from(
         r#"type View = { width: number }
@@ -365,9 +364,7 @@ component App:
   state d0 = 0
 ",
     );
-    for n in 1..=32 {
-        writeln!(source, "  derive d{n} = d{} + screen.width", n - 1).unwrap();
-    }
+    source.push_str(derives);
     source.push_str(
         r#"  action follow(url: string):
     nav = go(nav, url)
@@ -378,18 +375,28 @@ component App:
       for e in stack(nav) key=e.id:
         column(navigationKey=`${e.id}`):
           button("Add", press=inc)
-          text(`${d32}`)
 "#,
     );
+    source.push_str(view);
     let (_dir, mut request) = crate::regressions_tests::fixture(&source);
     request.development = false;
     let mut census = Census::default();
     std::rc::Rc::get_mut(&mut census.publication_work)
         .unwrap()
         .available_threads = Some(4);
-    let site = crate::prepare_recorded(&request, &mut census).unwrap();
+    let mut site = crate::prepare_recorded(&request, &mut census).unwrap();
     assert_eq!(census.publication_work.projection_threads.borrow().len(), 4);
-    let page = std::str::from_utf8(&site.files["p15/index.html"]).unwrap();
+    String::from_utf8(site.files.remove("p15/index.html").unwrap()).unwrap()
+}
+
+#[test]
+fn route_projection_lowers_a_viewport_derive_chain_on_workers() {
+    use std::fmt::Write as _;
+    let mut derives = String::new();
+    for n in 1..=32 {
+        writeln!(derives, "  derive d{n} = d{} + screen.width", n - 1).unwrap();
+    }
+    let page = project_viewport_on_workers(&derives, "          text(`${d32}`)\n");
     for id in 0..32 {
         assert_eq!(
             page.matches(&format!("function d{id}(")).count(),
@@ -397,6 +404,24 @@ component App:
             "d{id}"
         );
     }
+}
+
+#[test]
+fn route_projection_lowers_nested_conditionals_on_workers() {
+    use std::fmt::Write as _;
+
+    let mut view = String::new();
+    let mut indent = "          ".to_owned();
+    for n in 1..=80 {
+        writeln!(view, "{indent}if d0 < {n}:\n{indent}  column:").unwrap();
+        indent.push_str("    ");
+    }
+    writeln!(view, "{indent}text(`${{d0 + screen.width}}`)").unwrap();
+    let page = project_viewport_on_workers("", &view);
+    let (markup, _) = page.split_once("</main>").unwrap();
+    assert!(markup.contains(">390</div>"));
+    assert!(page.contains("s0<80"));
+    assert!(page.contains("s0+resources[0].value[0]"));
 }
 
 #[test]

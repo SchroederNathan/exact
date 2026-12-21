@@ -850,7 +850,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                     exact_scene::FieldInsets::new(node, top, right, bottom, left),
                 );
             }
-            if kind == Kind::Box && SELECT & exact_core_plan::STYLED != 0 {
+            if kind == Kind::Box && SELECT & exact_core_plan::STYLE_MASK != 0 {
                 helpers::mount_view_reader(core, row.id, node, sides);
             }
             if let Some(tables) = linked {
@@ -870,7 +870,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
             }
         }
-        let computed_style = (SELECT & exact_core_plan::STYLED != 0)
+        let computed_style = (SELECT & exact_core_plan::STYLE_MASK != 0)
             .then(|| core.computed_style(row.id))
             .flatten();
         #[cfg(feature = "development")]
@@ -979,7 +979,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 if !text && csite.node_type != NodeType::Image as u8 {
                     continue;
                 }
-                let cstyle = (SELECT & exact_core_plan::STYLED != 0)
+                let cstyle = (SELECT & exact_core_plan::STYLE_MASK != 0)
                     .then(|| core.computed_style(cid))
                     .flatten();
                 if cstyle

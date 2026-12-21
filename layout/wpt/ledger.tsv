@@ -3,10 +3,10 @@ css/CSS2	18	17	0	1	0	0	fcf2bf4bfacb652b3a2ea391f497c954e2944f05ab62c40bf4b3e27a8
 css/css-align	107	69	0	38	0	0	09aa54e22e84d0f5ac9724536b34c9f210b85d2c546baabde6b9c8464b1739fb
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-css/css-flexbox	235	161	0	74	0	0	317d3415b02496c5cc4974f823bd7e993e2909f00322a5bd8a7d0e0fc3d98b11
+css/css-flexbox	235	163	0	72	0	0	bff81278e8ca8a824ac85a6f273545047a6dd7a16aa4950612cac12f4dff3c76
 css/css-grid	574	284	0	290	0	0	0a2e26f925ab99ad48244eb81de0ca1c98f3d9f6cd6b7a8e94853c6dd4eb1d9f
 css/css-position	4	1	0	3	0	0	32f03aa1089c341498d8c3c3664d7c2c04216540139f2e035b047630fd4996ff
-css/css-sizing	100	64	0	36	0	0	ad6f9811660857cf15b404d0f506d6ebbc884092cf4de030c10e4284b12205bf
+css/css-sizing	100	66	0	34	0	0	99b177187f12098b28ce7e56982b8ad49b79fc500b65c113d65a203687cf9c55
 css/css-values	10	10	0	0	0	0	b23db708af6f80c59de0914dd23f4820a591c038caf3e9546cabbf1a2af2d9b8
 # matched files
 css/CSS2/floats/zero-space-between-floats-001.html
@@ -149,6 +149,7 @@ css/css-flexbox/align-items-baseline-column-vert-rl-flexbox-item.html
 css/css-flexbox/align-items-baseline-column-vert-rl-grid-item.html
 css/css-flexbox/align-items-baseline-column-vert-rl-items.html
 css/css-flexbox/align-items-baseline-column-vert-rl-table-item.html
+css/css-flexbox/align-items-baseline-column-vert.html
 css/css-flexbox/align-items-baseline-row-horz.html
 css/css-flexbox/align-items-baseline-vert-lr-column-horz-flexbox-item.html
 css/css-flexbox/align-items-baseline-vert-lr-column-horz-grid-item.html
@@ -253,6 +254,7 @@ css/css-flexbox/percentage-padding-001.html
 css/css-flexbox/percentage-size-quirks-002.html
 css/css-flexbox/percentage-size-quirks.html
 css/css-flexbox/percentage-size.html
+css/css-flexbox/position-relative-percentage-top-001.html
 css/css-flexbox/quirks-auto-block-size-with-percentage-item.html
 css/css-flexbox/relayout-align-items.html
 css/css-flexbox/relayout-input.html
@@ -557,9 +559,11 @@ css/css-sizing/aspect-ratio/replaced-element-042.html
 css/css-sizing/aspect-ratio/replaced-element-044.html
 css/css-sizing/aspect-ratio/table-element-intrinsic-contribution-001.html
 css/css-sizing/available-height-for-replaced-content-001.html
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-009.html
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-029.html
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-030.html
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-031.html
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-032.html
 css/css-sizing/intrinsic-percent-replaced-028.html
 css/css-sizing/intrinsic-size-fallback-video.html
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html

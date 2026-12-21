@@ -6,9 +6,54 @@
 
 use super::{capture_thunk, entry, known, lower_checked, Checked, Entry, Scope};
 use crate::plan::Plan;
-use exact_plan::bytecode::instructions;
-use exact_plan::{Code, Opcode, TypeKind, Value};
+use exact_plan::bytecode::{instructions, Instruction};
+use exact_plan::{Code, Opcode, TypeKind, TypesId, Value};
 use std::collections::{BTreeMap, HashMap};
+
+impl Entry {
+    pub(super) fn set_style_type(&mut self, plan: &Plan, ty: Option<TypesId>) {
+        let Some(ty) = ty else { return };
+        let row = plan.type_(ty);
+        let ty = row
+            .elem
+            .filter(|_| row.kind == TypeKind::Option)
+            .unwrap_or(ty);
+        match plan.type_(ty).kind {
+            TypeKind::Record => self.record_type = Some(ty),
+            TypeKind::String if self.template.is_none() => self.unbounded_text = true,
+            _ => {}
+        }
+    }
+}
+
+/// A row or match arm reads the payload of its enclosing collection or option.
+pub(super) fn input_type(plan: &Plan, scope: &Scope, op: &Instruction) -> Option<TypesId> {
+    let declared = |read: &Instruction| {
+        let id = read.args[0] as usize;
+        Some(match read.op {
+            Opcode::LoadResource => plan.resources[id].ty,
+            Opcode::LoadSlot => plan.slots[id].ty,
+            Opcode::LoadDerive => plan.derives[id].ty,
+            Opcode::Record => TypesId(id as u32),
+            _ => return None,
+        })
+    };
+    if !matches!(op.op, Opcode::LoadItem | Opcode::LoadBound) {
+        return declared(op);
+    }
+    let region = plan.region(scope.frame_region(op.args[0])?);
+    let mut ops = instructions(plan.code(region.subject));
+    let mut ty = declared(&ops.next()?.ok()?)?;
+    for op in ops {
+        let op = op.ok()?;
+        match op.op {
+            Opcode::Field => ty = plan.field_type(ty, op.args[0] as usize)?,
+            Opcode::Return => return plan.type_(ty).elem,
+            _ => return None,
+        }
+    }
+    None
+}
 
 pub(super) fn concat_choices(left: &Entry, right: &Entry, scope: &Scope) -> Checked<Option<Entry>> {
     fn join<'a>(
@@ -432,7 +477,7 @@ pub(super) fn finite_lower(
                 map(&Value::str(cx.plan.str(name)))?;
             }
             Ok(String::new())
-        } else if let Some(id) = cx.scope.svg_length {
+        } else if let Some(id) = cx.scope.svg_length.filter(|_| !value.unbounded_text) {
             use exact_kernel_style::StyleId::{X, Y};
             *cx.traps = true;
             Ok(checked_number(

@@ -8,8 +8,8 @@ use crate::{
     mutations::ScriptAction,
 };
 use exact_layout::{
-    AlignItems, FlexDirection, FlexWrap, LayoutRefusal, LeafMetrics, MeasureLeaf, NodeKey,
-    Question, SolverFactory, SolverFrame,
+    AlignItems, FlexDirection, FlexWrap, LayoutRefusal, LayoutUnit, LeafMetrics, MeasureLeaf,
+    NodeKey, Question, SolverFactory, SolverFrame,
 };
 use std::rc::Rc;
 
@@ -33,14 +33,17 @@ pub(super) fn declarations(
     rules: &BTreeMap<String, String>,
 ) -> Result<(), String> {
     let display = rules.get("display").map(String::as_str);
+    let select = name == "select";
     let contained = name == "button" && rules.get("contain").is_some_and(|v| v == "size");
     let button = name == "button" && matches!(display, Some("flex" | "grid"));
     let field =
         matches!(name, "input" | "textarea") && parent.is_some_and(|p| p.display == Display::Flex);
-    if button || item || contained || field {
+    if button || item || contained || field || select {
         if !rules.iter().all(|(key, value)| match key.as_str() {
             "display" => button || (contained && display == Some("inline-block")),
-            "contain" | "contain-intrinsic-width" | "contain-intrinsic-height" => contained,
+            "contain" | "contain-intrinsic-width" | "contain-intrinsic-height" => {
+                contained || select
+            }
             "min-width" | "min-height" | "max-width" | "max-height" => {
                 (contained || field) && pixel(value)
             }
@@ -53,7 +56,7 @@ pub(super) fn declarations(
             }
             "row-gap" | "column-gap" => button && pixel(value),
             "width" if button && value == "fit-content" => true,
-            "width" | "height" => value == "auto" || pixel(value),
+            "width" | "height" => !select && (value == "auto" || pixel(value)),
             "border-spacing" => false,
             _ => box_declaration(key, value),
         }) {
@@ -82,15 +85,81 @@ pub(super) fn declarations(
     }
 }
 
+// The pinned browser's empty menu reserves an arrow. An empty list
+// box has no option width and uses four rows by default (HTML §15.5).
+pub(crate) fn select_size(multiple: bool, size: u16) -> Result<[LayoutUnit; 2], String> {
+    let rows = match (multiple, size) {
+        (false, 0 | 1) => return Ok([16., 17.].map(parity::unit)),
+        (true, 0) => 4,
+        // A one-row multiple menu reserves space for a localized label.
+        (true, 1) => return Err("select size".into()),
+        (_, n) => n,
+    };
+    Ok([LayoutUnit::ZERO, parity::unit(16. * f32::from(rows))])
+}
+
+pub(super) fn selects(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &mut [parity::Computed],
+    leaves: &mut [Option<Rc<dyn MeasureLeaf>>],
+    generated: bool,
+) -> Result<BTreeSet<usize>, String> {
+    match doc.actions.as_slice() {
+        [] => (),
+        [ScriptAction::SelectMeasurements { probe, .. }, ScriptAction::Check { .. }]
+            if styles[*probe].size_containment.is_none() =>
+        {
+            ()
+        }
+        _ => return Err("select script".into()),
+    }
+    let body = doc
+        .elements
+        .iter()
+        .position(|e| e.name == "body")
+        .ok_or("select")?;
+    if generated
+        || doc.quirks
+        || !doc.stable_when_logging()
+        || !styles[0].unstyled
+        || !styles[body].unstyled
+        || !crate::compare::box_size_attributes(doc, |i, _| doc.elements[i].name == "select")
+        || doc.elements[body]
+            .children
+            .iter()
+            .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
+    {
+        return Err("select context".into());
+    }
+    for (i, node) in doc.elements.iter().enumerate().skip(1) {
+        if i == body || super::metadata(&node.name) {
+            continue;
+        }
+        if node.name != "select"
+            || node.parent != Some(body)
+            || !node.children.is_empty()
+            || styles[i].writing != Writing::default()
+            || styles[i].hidden
+        {
+            return Err("select context".into());
+        }
+        let size = node.size_or_cols().ok_or("select size")?;
+        let natural = select_size(node.attrs.contains_key("multiple"), size)?;
+        if styles[i].size_containment.is_some() {
+            let axes = computed[i].style.size_containment_mut();
+            axes.inline.get_or_insert(natural[0]);
+            axes.block.get_or_insert(natural[1]);
+        } else {
+            leaves[i] = Some(Rc::new(LeafMetrics::fixed(natural)));
+        }
+    }
+    Ok(BTreeSet::from([body]))
+}
+
 pub(crate) fn field_metrics(node: &DomNode) -> Result<LeafMetrics, String> {
     let input = node.name == "input";
-    let count = match node.attrs.get(if input { "size" } else { "cols" }) {
-        None => 0,
-        Some(s) if s.bytes().all(|b| b.is_ascii_digit()) => {
-            s.parse::<u16>().map_err(|_| "field size")?
-        }
-        Some(_) => return Err("field size".into()),
-    };
+    let count = node.size_or_cols().ok_or("field size")?;
     let columns = f32::from(if count == 0 { 20 } else { count });
     // The pinned input reserves 5 px beyond its average character widths.
     // The textarea rounds the whole run up before reserving its scrollbar.

@@ -948,7 +948,7 @@ fn link_and_finalize(
         .link_frameworks(ctx.canvas_product.is_some(), !reference, &mut args);
     delivery::link(&mut args, ctx.delivery_json.is_some(), simulator)?;
     account_origin::link(&mut args, ctx.auth.is_some(), ctx.origin, simulator)?;
-    let mut entitlements = exact_apple_stamp::plist::Entitlements::new(
+    let entitlements = ctx.own.packages.ios_entitlements(
         ctx.manifest,
         ctx.identifier,
         if simulator {
@@ -957,12 +957,8 @@ fn link_and_finalize(
             exact_apple_stamp::SdkTarget::Device
         },
         development,
-        ctx.own.packages.views || ctx.own.packages.calls,
         ctx.origin.is_some_and(|origin| origin.account.is_some()),
     );
-    if ctx.own.packages.push_notifications() {
-        entitlements.enable_push(simulator || development);
-    }
     let sections = entitle_simulator(&mut args, ctx.bundle, simulator, &entitlements)?;
     world::link_if_selected(
         &root(),

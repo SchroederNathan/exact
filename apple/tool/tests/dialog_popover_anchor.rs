@@ -620,6 +620,10 @@ struct DialogPopoverAnchorMain {
       "invoker-triggered popover must bind sourceItem to invoker button"
     )
     check(
+      shownPop.sourceRect.isNull,
+      "sourceItem popover must clear sourceRect to .null; got \(shownPop.sourceRect)"
+    )
+    check(
       shownPop.permittedArrowDirections == UIPopoverArrowDirection.any,
       "invoker-anchored popover must allow standard arrow directions"
     )
@@ -778,7 +782,7 @@ fn dialog_alert_skips_popover_and_action_sheet_uses_safe_anchor_with_w1_seed() {
         "Dialogs.swift must never anchor popovers to full host.bounds"
     );
 
-    let seeds: [(&str, String, &str); 7] = [
+    let seeds: [(&str, String, &str); 8] = [
         (
             "sheet",
             dialogs_src.replacen(
@@ -818,7 +822,7 @@ fn dialog_alert_skips_popover_and_action_sheet_uses_safe_anchor_with_w1_seed() {
         (
             "show-size",
             dialogs_src.replacen(
-                "    if dialogKind == 3, let s = host?.snapshot {\n      updatePreferredSize(controller, id, in: s)\n    }\n",
+                "    if dialog?.kind == 3, let s = host.snapshot {\n      updatePreferredSize(controller, id, in: s)\n    }\n",
                 "",
                 1,
             ),
@@ -827,17 +831,22 @@ fn dialog_alert_skips_popover_and_action_sheet_uses_safe_anchor_with_w1_seed() {
         (
             "item",
             dialogs_src.replacen(
-                "          if !wasClipped {\n            popover.sourceView = nil\n            popover.sourceItem = anchor\n          } else {",
-                "          if false {\n            popover.sourceView = nil\n            popover.sourceItem = anchor\n          } else {",
+                "          if !wasClipped {\n            popover.sourceView = nil\n            popover.sourceRect = .null\n            popover.sourceItem = anchor\n          } else {",
+                "          if false {\n            popover.sourceView = nil\n            popover.sourceRect = .null\n            popover.sourceItem = anchor\n          } else {",
                 1,
             ),
             "invoker-triggered popover must bind sourceItem",
         ),
         (
+            "stale-rect",
+            dialogs_src.replacen("            popover.sourceRect = .null\n", "", 1),
+            "must clear sourceRect to .null",
+        ),
+        (
             "partial-clip",
             dialogs_src.replacen(
-                "          if !wasClipped {\n            popover.sourceView = nil\n            popover.sourceItem = anchor\n          } else {",
-                "          if true {\n            popover.sourceView = nil\n            popover.sourceItem = anchor\n          } else {",
+                "          if !wasClipped {\n            popover.sourceView = nil\n            popover.sourceRect = .null\n            popover.sourceItem = anchor\n          } else {",
+                "          if true {\n            popover.sourceView = nil\n            popover.sourceRect = .null\n            popover.sourceItem = anchor\n          } else {",
                 1,
             ),
             "partially clipped invoker must anchor to its visible rect",
@@ -1007,7 +1016,7 @@ extension DialogHost {
     let host = SessionView(frame: w.bounds)
     root.view = host
     self.window = w
-    let anchor = UIButton(frame: CGRect(x: 24, y: 140, width: 120, height: 32))
+    let anchor = UIButton(frame: CGRect(x: 120, y: 140, width: 120, height: 32))
     host.addSubview(anchor)
     host.views[50] = anchor
     let clipBox = UIView(frame: CGRect(x: 120, y: 80, width: 120, height: 40))
@@ -1093,7 +1102,26 @@ extension DialogHost {
           abs(bounds1.width - 260) < 1 && abs(bounds1.height - 140) < 1,
           "first popover bounds mismatch: bounds=\(bounds1) super=\(String(describing: vc.view.superview?.bounds))"
         )
-        let beforeY = vc.view.convert(vc.view.bounds, to: w).minY
+        func adjacent(_ p: CGRect, _ a: CGRect, _ d: UIPopoverArrowDirection) -> Bool {
+          let hitX = p.minX < a.maxX && p.maxX > a.minX
+          let hitY = p.minY < a.maxY && p.maxY > a.minY
+          return d == .up ? abs(p.minY - a.maxY) < 25 && hitX
+            : d == .down ? abs(a.minY - p.maxY) < 25 && hitX
+            : d == .left ? abs(p.minX - a.maxX) < 25 && hitY
+            : d == .right ? abs(a.minX - p.maxX) < 25 && hitY : false
+        }
+        let vcWin = vc.view.convert(vc.view.bounds, to: w)
+        let beforeY = vcWin.minY
+        let anchorWin = anchor.convert(anchor.bounds, to: w)
+        let vcPop = vc.popoverPresentationController
+        check(
+          vcPop?.sourceRect.isNull == true,
+          "first popover retained stale sourceRect: rect=\(String(describing: vcPop?.sourceRect))"
+        )
+        check(
+          vcPop.map({ adjacent(vcWin, anchorWin, $0.arrowDirection) }) == true && w.bounds.contains(vcWin),
+          "first popover drifted from sourceItem: win=\(vcWin) anchor=\(anchorWin) dir=\(vcPop?.arrowDirection.rawValue ?? 99)"
+        )
         anchor.frame.origin.y += 40
         host.layoutIfNeeded()
         check(
@@ -1148,10 +1176,15 @@ extension DialogHost {
           writeState("done")
           return
         }
+        let reWin = re.view.convert(re.view.bounds, to: w)
+        let reAnchorWin = anchor.convert(anchor.bounds, to: w)
         check(
-          rePop.sourceItem === anchor && rePop.sourceView == nil
-            && rePop.permittedArrowDirections == .any && rePop.arrowDirection != .unknown,
-          "re-anchored popover after fallback lost sourceItem or arrow direction: dir=\(rePop.arrowDirection.rawValue)"
+          rePop.sourceItem === anchor && rePop.sourceView == nil && rePop.sourceRect.isNull && rePop.permittedArrowDirections == .any,
+          "re-anchored popover after fallback lost sourceItem or kept sourceRect: rect=\(rePop.sourceRect)"
+        )
+        check(
+          adjacent(reWin, reAnchorWin, rePop.arrowDirection) && w.bounds.contains(reWin),
+          "re-anchored popover after fallback drifted from sourceItem: dir=\(rePop.arrowDirection.rawValue) win=\(reWin) anchor=\(reAnchorWin)"
         )
         d.close(2)
         guard await require("popover reanchor dismiss", {
@@ -1242,11 +1275,12 @@ fn alert_animation_and_popover_lifecycle_with_w1_seeds() -> exact_apple_tool::Re
         1,
     );
     let frozen_rect_seed = dialogs_src.replacen(
-        "          if !wasClipped {\n            popover.sourceView = nil\n            popover.sourceItem = anchor\n          } else {",
-        "          if false {\n            popover.sourceView = nil\n            popover.sourceItem = anchor\n          } else {",
+        "          if !wasClipped {\n            popover.sourceView = nil\n            popover.sourceRect = .null\n            popover.sourceItem = anchor\n          } else {",
+        "          if false {\n            popover.sourceView = nil\n            popover.sourceRect = .null\n            popover.sourceItem = anchor\n          } else {",
         1,
     );
-    let seeds: [(&str, String, &str); 5] = [
+    let stale_rect_seed = dialogs_src.replacen("            popover.sourceRect = .null\n", "", 1);
+    let seeds: [(&str, String, &str); 6] = [
         (
             "anim-off",
             anim_off_seed,
@@ -1267,6 +1301,11 @@ fn alert_animation_and_popover_lifecycle_with_w1_seeds() -> exact_apple_tool::Re
             "frozen-rect",
             frozen_rect_seed,
             "popover sourceItem did not track moved anchor",
+        ),
+        (
+            "stale-rect",
+            stale_rect_seed,
+            "first popover drifted from sourceItem",
         ),
     ];
     for (tag, src, _) in &seeds {

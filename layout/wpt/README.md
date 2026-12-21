@@ -43,9 +43,10 @@ sheets. It generates rules for supported pseudo-elements and for the grid
 width change described below. For every node each checker call visits,
 the browser must compute the same boxes, client and scroll sizes,
 display, padding and margins in both documents, and must use every declaration
-of the reading. The width and height expectations must also agree, since a
-script can derive them from boxes outside the checker's visits. A file that
-differs is refused as `browser reading differs`.
+of the reading. The expected widths and heights of both the border box and
+the client box must agree. A script can derive them from a reference box
+outside the checker's visits. The replay reports a mismatch as
+`browser reading differs`.
 The browser runs sandboxed unless `CHROME_NO_SANDBOX=1` says the host cannot
 start one. [`browser.tsv`](browser.tsv) records, for each file the converter
 classifies, `pass` or `reading-differs`, the harness subtest count and the
@@ -106,8 +107,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
   headings `h1` through `h6`, `pre`, `hr`, `fieldset` and `legend`,
-  inline display for `span a code img canvas svg video`, for `em` in the independent
-  scrollport labels below, and for the unknown HTML elements `container item`,
+  inline display for `span a code img canvas svg video`, for text-only
+  `label` elements, for `em` in the independent scrollport labels below,
+  and for the unknown HTML elements `container item`,
   a forced break for `br` in the inline contexts below,
   and no box for `head style script title meta link`.
   The body starts with 8 px margins, paragraphs with 1 em block margins, and figures
@@ -272,6 +274,22 @@ refuse lost matches by name, and the ordinary replay names new matches.
   side, the box measures 51 px even if its generated child is 83 px wide.
   [CSS Containment 2 §3.1](https://drafts.csswg.org/css-contain-2/#containment-size)
   · [CSS Sizing 4 §5.2](https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override)
+
+  Empty `select` controls directly under an unstyled body keep their
+  native font and appearance. The converter uses a 16 by 17 px client
+  box for a menu with zero padding. The native arrow width can vary by
+  host. The scripted checks copy the reference menu's width in each
+  document, so both menus use the same native width. An empty
+  [list box](https://html.spec.whatwg.org/multipage/rendering.html#list-box)
+  has zero inner width and 16 px per row. A multiple select defaults
+  to four rows. Exclude a one-row multiple menu because its width
+  depends on a localized label.
+
+  With `contain: size`, each explicit inner size replaces the native
+  contribution on its own axis. A zero width removes the menu's 16 px
+  contribution but leaves the 17 px height. Use horizontal controls,
+  pixel padding and margins, and only border-box or client sizes.
+  Keep the controls and intervening spaces in both browser documents.
 
   An inline flex container in the same position can have one text-only
   item with `contain: strict`. Its label cannot contribute to the item's
@@ -681,6 +699,22 @@ refuse lost matches by name, and the ordinary replay names new matches.
   or depend on later siblings. Appending the log can
   change which boxes match a rule such as `:last-child`. Important
   declarations on the edited property also exclude this replay.
+- **Select client sizes.** A body script can save the client width and
+  height of one uncontained select before assigning expectations in
+  class loops. Each iteration can instead copy the target's `size` to
+  the reference, using a literal fallback for zero, and read the new
+  client height. Revalidate the reference's measured leaf before that
+  read. For example, a list with 1 px of padding on each side measures
+  66 px high at four rows and 50 px high at three.
+
+  Require a unique reference ID, stable classes and one final check that
+  includes every edited target and excludes the reference. Reject
+  selectors that read attributes or depend on later siblings. Count
+  each size write, client read, expectation assignment and checker call
+  toward the 256-action limit. Replay the original script in both
+  documents and compare the expectations even when the boxes agree.
+  [HTML §4.10.7](https://html.spec.whatwg.org/multipage/form-elements.html#the-select-element) ·
+  [CSSOM View §6](https://drafts.csswg.org/cssom-view/#extensions-to-the-element-interface)
 - **Flex sizes with overlay scrollbars.** The last script in the body may
   look up one fixed-size inline-block probe by ID, read its
   `offsetWidth - clientWidth` and iterate a single class in document order.
@@ -724,17 +758,69 @@ refuse lost matches by name, and the ordinary replay names new matches.
   content. Check only the target's border-box sizes. Both browser documents
   keep the text and run the original measurement and checker call.
 - **Fonts.** Only the pinned regular Ahem face supplies glyph advances.
-  Measuring text requires the Ahem sheet and a checker called after
-  `document.fonts.ready`, with one additional way to verify a static
-  single-axis subgrid. A page load handler can run before the font set
-  is ready. At the start of every checker call, require the sole
+  Measuring text requires the Ahem sheet. The page can wait for
+  `document.fonts.ready`. A static single-axis subgrid or a flex line
+  can also check geometry in a load handler. Since the font set may
+  still be loading, require the sole
   [font face](https://www.w3.org/TR/css-font-loading-3/#dom-fontface-status)
-  to be Ahem with status `loaded` in both the source and its reading.
-  Observe the face without requesting it or delaying the check.
+  to be Ahem with status `loaded` at the start of every checker call in
+  both documents. Observe the face without requesting it or delaying
+  the check.
 
-  Once ready, `ch` uses the pinned face’s zero advance
-  (1 em) and `ex` its x-height (0.8 em). A font-size declaration reads its
-  parent’s metrics. A non-replaced in-flow inline box requires Ahem even when empty.
+  Check the face at load for visible regular Ahem text the checker
+  visits inside a flex container. Resolve inherited family and weight
+  as for layout. Exclude fallback text inside replaced elements.
+  Require one call, stable selectors and no existing harness log.
+  Check in-flow flex containers and their items. In a vertical column,
+  the first baselines of two horizontal items with 30 px and 20 px
+  Ahem differ by 8 px.
+
+  The same call can check independent sizes under size containment.
+  Keep a strictly contained label’s Ahem family even at bold weight.
+  Its text cannot size the item, but the browser observes the label’s
+  scroll width.
+
+  The pinned browser truncates the face size to hundredths of a pixel
+  for glyph advances and line metrics. It rounds ascent and descent
+  separately to the nearest pixel, with ties down. Ahem at 13.126 px
+  has a 13.12 px advance and a 10 px ascent. At 13.13 px the ascent
+  is 11 px.
+
+  Nearby sizes can share a cached face. At 16.88 px followed by
+  16.885 px, both lines have a normal height of 16 px. Reverse the
+  order and both measure 17 px. Refuse distinct face sizes that map
+  to the same key, including sizes seen before a script edit.
+
+  A horizontal block flex item can contain relatively positioned inline
+  text, including a text-only `label` without a form association.
+  Require one static check, verified Ahem and no other layout child
+  in the item. If a preceding run fills the line, even a small opening
+  edge can move the first fragment to the next line. Read
+  [`offsetTop`](https://drafts.csswg.org/cssom-view/#dom-htmlelement-offsettop)
+  from the first inline fragment. In a 100 px tall item, `top: 50%`
+  shifts the first fragment down 50 px even when the text wraps.
+  Keep horizontal offsets, totals and bounding boxes of these inlines
+  unsupported. Browser replay still compares the inline’s bounding
+  rectangle in both documents.
+
+  Decline [an in-flow block inside an inline](https://www.w3.org/TR/CSS22/visuren.html#anonymous-block-level),
+  including a block generated by `::before`. It splits the inline.
+  A 20 px block followed by a 16 px line needs 36 px of height.
+  An `inline-block` stays on the line.
+
+  For flex measurements at load, text labels and relative inline offsets,
+  require each visible non-replaced inline to share its parent’s
+  `white-space`. Switching between preserved and collapsed spaces within
+  a run can change the line break or count a hanging tab twice.
+
+  Once ready, `ch` uses the pinned face’s zero advance and `ex` its
+  x-height. At a CSS font size of 7.009 px, `100ch` is 700 px and
+  `100ex` is 560 px. If truncation leaves the face with zero x-height,
+  `ex` falls back to half the CSS font size. At 0.009 px, `1000ex`
+  is 4.5 px and `1000ch` is zero. The CSS font size still determines
+  `em` lengths and unitless line heights. A font-size declaration reads
+  its parent’s metrics. A non-replaced in-flow inline box requires Ahem
+  even when empty.
   [CSS Values 4 §6.1.1](https://www.w3.org/TR/css-values-4/#font-relative-lengths) ·
   [CSS Font Loading 3 §3.4](https://www.w3.org/TR/css-font-loading-3/#font-face-set-ready)
 

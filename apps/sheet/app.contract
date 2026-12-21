@@ -1,7 +1,7 @@
 type Cell = {
   address: string,
   source: string,
-  value: string,
+  result: string,
   issue: bool,
   numeric: bool,
   sourceBytes: number,
@@ -47,10 +47,13 @@ fn readCell(rows: SheetRow[], r: number, c: number) -> Cell:
   match rows.at(r) {
     case some(row) => match row.cells.at(c) {
       case some(cell) => cell,
-      case none => Cell(address="", source="", value="", issue=false, numeric=false, sourceBytes=0, valueBytes=0)
+      case none => Cell(address="", source="", result="", issue=false, numeric=false, sourceBytes=0, valueBytes=0)
     },
-    case none => Cell(address="", source="", value="", issue=false, numeric=false, sourceBytes=0, valueBytes=0)
+    case none => Cell(address="", source="", result="", issue=false, numeric=false, sourceBytes=0, valueBytes=0)
   }
+
+fn displayed(cell: Cell) -> string:
+  cell.result == "" ? cell.source : cell.result
 
 fn step(index: number, size: number, key: string, back: string, forward: string) -> number:
   key == "Home" ? 0 : key == "End" ? size - 1 : key == forward ? min(index + 1, size - 1) : key == back ? max(index - 1, 0) : index
@@ -126,7 +129,7 @@ component SheetApp:
   derive canFill = active.address != "" && !interrupted && !pending(sheet) && applied < 128
   derive newRows = max(sheet.rows.length, top + height)
   derive newColumns = max(sheet.columns.length, left + width)
-  derive canExpand = canFill && !multiple && rectangular && !fits && newRows <= 512 && newColumns <= 26 && newRows * newColumns <= 3072
+  derive canExpand = canFill && !multiple && rectangular && !fits && newRows <= 512 && newColumns <= 26 && newRows * newColumns <= 6144
   derive canFillDown = canFill && bottom > top && !growsDown && filled != "down"
   derive canFillRight = canFill && right > left && !growsRight && filled != "right"
   derive canApply = active.address != "" && !interrupted && !pending(sheet) && applied < 128 && fits && replacement != existing
@@ -227,7 +230,7 @@ component SheetApp:
     scrollIntoView("grid", 0, block="start")
   action copyCell:
     let rows = sheet.rows.slice(top, bottom + 1)
-    copyText(rows.map(line => line.cells.slice(left, right + 1).map(item => showFormulas ? item.source : item.value).join("\t")).join("\n"))
+    copyText(rows.map(line => line.cells.slice(left, right + 1).map(item => showFormulas ? item.source : displayed(item)).join("\t")).join("\n"))
   action saveCopy:
     if !interrupted && !pending(sheet) && sheet.tsv != "":
       saveFile("export", text=sheet.tsv, suggestedName="Table.tsv")
@@ -294,7 +297,7 @@ component SheetApp:
             text sheet.error testId="error" color="light-dark(#a33025, #ffafa9)"
           else:
             row height=36 align-items="center" gap=12 flex-shrink=0 background-color="light-dark(#ffffff, #283447)" border-radius=5 padding-left=12:
-              box display="flex" width=52 height=28 border-radius=4 justify-content="center" align-items="center" tabindex=0 testId="selection" aria-label=`Cell ${active.address}, ${active.value}`:
+              box display="flex" width=52 height=28 border-radius=4 justify-content="center" align-items="center" tabindex=0 testId="selection" aria-label=`Cell ${active.address}, ${displayed(active)}`:
                 text active.address color="light-dark(#244996, #b3d1ff)" font-size=16 font-weight=700 testId="address"
               if bottom > top:
                 button "Fill down" press=fill("down") disabled=(!canFillDown) testId="fill-down" aria-keyshortcuts="Control+D" aria-label=`Fill down from row ${top + 1} through row ${bottom + 1}` appearance="none" display="flex" justify-content="center" align-items="center" height=28 width=88 border-radius=4 font-size=14 font-weight=600 color=(canFillDown ? "light-dark(#244996, #b3d1ff)" : "light-dark(#526384, #a3b1ca)") background-color="light-dark(#e4ebf6, #38475c)"
@@ -304,7 +307,7 @@ component SheetApp:
                 button "Edit  F2" press=editCell disabled=(!canEdit) testId="edit-cell" aria-keyshortcuts="F2" aria-label=`Edit ${active.address}` appearance="none" display="flex" justify-content="center" align-items="center" height=28 width=72 border-radius=4 font-size=14 font-weight=600 color=(canEdit ? "light-dark(#244996, #b3d1ff)" : "light-dark(#526384, #a3b1ca)") background-color="light-dark(#e4ebf6, #38475c)"
               button "Clear" press=fill("clear") disabled=(!canClear) testId="clear-cells" aria-keyshortcuts="Delete" aria-label="Clear selected cells" appearance="none" display="flex" justify-content="center" align-items="center" height=28 width=60 border-radius=4 font-size=14 font-weight=600 color=(canClear ? "light-dark(#244996, #b3d1ff)" : "light-dark(#526384, #a3b1ca)") background-color="light-dark(#e4ebf6, #38475c)"
               text active.source color="light-dark(#203956, #deecff)" font-size=15 flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="expression"
-              text active.value color="light-dark(#244996, #b3d1ff)" font-weight=600 max-width="35%" padding-right=12 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="result"
+              text displayed(active) color="light-dark(#244996, #b3d1ff)" font-weight=600 max-width="35%" padding-right=12 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="result"
               if sheet.columns.length > visibleCount:
                 row align-items="center" gap=6 padding-right=4 flex-shrink=0:
                   if outside:
@@ -322,9 +325,9 @@ component SheetApp:
                   row height=35 gap=1 padding-bottom=1 box-sizing="border-box":
                     button `${line.index + 1}` press=selectLine("row", line.index, activeColumn) tabindex=-1 aria-label=`Select row ${line.index + 1}` testId=`row-${line.index + 1}` width=40 height=34 padding=0 appearance="none" display="flex" justify-content="center" align-items="center" background-color=(whole == "row" && line.index == activeRow ? "light-dark(#abcafa, #315f9a)" : "light-dark(#e4ebf6, #283447)") color="light-dark(#324d75, #c9d7eb)" font-size=13
                     for cell, i in line.cells.slice(firstColumn, firstColumn + visibleCount) key=cell.address:
-                      button press=choose(line.index, firstColumn + i) tabindex=-1 appearance="none" aria-label=`${cell.address} ${cell.value}` flex=1 min-width=0 height=34 padding=0 testId=cell.address:
+                      button press=choose(line.index, firstColumn + i) tabindex=-1 appearance="none" aria-label=`${cell.address} ${displayed(cell)}` flex=1 min-width=0 height=34 padding=0 testId=cell.address:
                         column width="100%" height=34 box-sizing="border-box" justify-content="center" padding-left=9 padding-right=9 background-color=(active.address == cell.address ? "light-dark(#abcafa, #315f9a)" : line.index >= top && line.index <= bottom && firstColumn + i >= left && firstColumn + i <= right ? "light-dark(#dceafe, #254779)" : "light-dark(#ffffff, #1c2837)"):
-                          text (showFormulas ? cell.source : cell.value) text-align=(cell.numeric && (!showFormulas || cell.source == cell.value) ? "right" : "left") font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" color=(cell.issue ? "light-dark(#a33025, #ffafa9)" : "light-dark(#152f4d, #e3edff)") testId=`value-${cell.address}`
+                          text (showFormulas ? cell.source : displayed(cell)) text-align=(cell.numeric && (!showFormulas || cell.result == "") ? "right" : "left") font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" color=(cell.issue ? "light-dark(#a33025, #ffafa9)" : "light-dark(#152f4d, #e3edff)") testId=`value-${cell.address}`
             if pending(sheet):
               text "Recalculating…" height=22 font-size=14 color="light-dark(#445a78, #b7cbe5)"
             else:

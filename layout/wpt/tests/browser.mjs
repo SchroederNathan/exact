@@ -139,6 +139,7 @@ try {
           s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft,
           s.marginTop, s.marginRight, s.marginBottom, s.marginLeft,
           node.getAttribute("data-expected-width"), node.getAttribute("data-expected-height"),
+          node.getAttribute("data-expected-client-width"), node.getAttribute("data-expected-client-height"),
           node.localName === "input" ? node.value : null];
       };
       Object.defineProperty(window, "checkLayout", {

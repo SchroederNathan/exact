@@ -212,7 +212,7 @@ used	header.snapshot_entry	3
 used	header.snapshot_refresh	1
 used	header.surface	113
 used	layout.image-paint-order	51
-used	layout.positioned-paint-order	60
+used	layout.positioned-paint-order	61
 used	mutations.assigned	2
 used	mutations.mode.newest	35
 used	mutations.mode.parallel	1

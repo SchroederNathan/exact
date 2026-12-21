@@ -161,6 +161,7 @@ desktop = ["dep:memmap2", "dep:exact-image-api", "dep:exact-vector", "gtk4", "gt
 http-tls = ["dep:ureq", "ureq/rustls", "ureq/platform-verifier"]
 loopback = ["dep:ureq"]
 loopback-post = ["loopback"]
+post-attention = ["loopback-post"]
 loopback-stream = ["loopback-post", "dep:serde_json"]
 reads = ["desktop", "http-tls"]
 sends = ["reads", "dep:exact-store-sqlite", "dep:exact-store-api", "dep:serde_json"]

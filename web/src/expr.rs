@@ -305,6 +305,7 @@ struct Entry {
     js: String,
     template: Option<Box<finite_eval::Template>>,
     unbounded_text: bool,
+    record_type: Option<TypesId>,
     condition_key: Option<String>,
     condition_taken: Option<bool>,
     subject: Option<std::rc::Rc<printer::Subject>>,
@@ -568,6 +569,7 @@ fn lower_checked(
                             format!("(()=>{{{}}})()", condition.branch(&yes, &no))
                         };
                         let mut result = entry(js, yes.scalar && no.scalar);
+                        result.record_type = yes.record_type.or(no.record_type);
                         result.needs_resource_projection =
                             yes.needs_resource_projection || no.needs_resource_projection;
                         if staged {
@@ -806,7 +808,6 @@ fn lower_checked(
                     }
                     Some(Entry {
                         option,
-                        unbounded_text: plan.type_(slot.ty).kind == TypeKind::String,
                         slot: (option || scope.swatch.is_some() || scope.validate_only)
                             .then_some(id),
                         ..entry(value, false)
@@ -822,7 +823,6 @@ fn lower_checked(
                     let ty = plan.derives[id as usize].ty;
                     Some(Entry {
                         option: is_option(ty),
-                        unbounded_text: plan.type_(ty).kind == TypeKind::String,
                         ..entry(format!("$p[{prop_idx}]"), false)
                     })
                 }
@@ -1155,10 +1155,13 @@ fn lower_checked(
                     {
                         return Err("resource failure message is host-specific".into());
                     }
-                    let printed = Entry {
+                    let mut printed = Entry {
                         projection: Some((record.js.clone(), id)),
                         ..entry(format!("{}[{id}]", record.js), false)
                     };
+                    if let Some(ty) = record.record_type {
+                        printed.set_style_type(plan, plan.field_type(ty, id as usize));
+                    }
                     let project = record.value.is_some() || scope.credential_alternatives.is_some();
                     Some(if project {
                         alternatives::attach(printed, alternatives::field(&record, id as usize))
@@ -1426,6 +1429,9 @@ fn lower_checked(
             },
         };
         if let Some(mut next) = next {
+            if scope.numeric_style.is_some() || scope.svg_length.is_some() {
+                next.set_style_type(plan, finite_eval::input_type(plan, scope, i));
+            }
             if ordered && i.op == Opcode::LoadDerive && crate::derive::read_may_refuse(plan, id) {
                 materialize(format!("$v{}", i.pc), &mut next, &mut statements);
             }

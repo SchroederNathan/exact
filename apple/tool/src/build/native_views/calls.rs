@@ -105,6 +105,7 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
   switch name {{"#).unwrap();
     for op in &schema.operations {
         let name = &op.name;
+        let method = codegen::swift_member(name);
         let arg = codegen::args_name(schema, op);
         let result = codegen::swift_type(&op.result, false);
         let input = input(schema, &op.args);
@@ -119,7 +120,7 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
             r#"  case {name:?}:
 {activation}    let args = try JSONDecoder().decode({arg}.self, from: {input})
     try args.validate()
-    let call: (CallContext, {arg}) async throws -> {result} = provider.{name}(context:args:)"#
+    let call: (CallContext, {arg}) async throws -> {result} = provider.{method}(context:args:)"#
         )
         .unwrap();
         if op.result == TypeRef::Unit {

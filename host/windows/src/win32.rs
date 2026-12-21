@@ -18,6 +18,8 @@ use windows_sys::{
     },
 };
 
+#[cfg(feature = "post-attention")]
+pub(crate) mod attention;
 #[cfg(feature = "before-unload")]
 mod closing;
 mod keys;
@@ -33,6 +35,8 @@ mod theme;
 
 const STOPPED: u32 = WM_APP + 1;
 const CAPTION: u32 = WM_APP + 4;
+#[cfg(feature = "post-attention")]
+const ATTENTION: u32 = WM_APP + 10;
 #[cfg(feature = "copy-text")]
 const WRITE: u32 = WM_APP + 2;
 #[cfg(feature = "copy-text")]
@@ -272,6 +276,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
                 )
             }),
         caption: app.program.caption.then(Default::default),
+        #[cfg(feature = "post-attention")]
+        attention: C::POST_ATTENTION.is_some().then(Default::default),
         ..Default::default()
     };
     #[cfg(feature = "player")]
@@ -391,6 +397,37 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     let sender = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Port;
     if sender.is_null() {
         return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+    #[cfg(feature = "post-attention")]
+    if hwnd == (*sender).hwnd
+        && matches!(
+            message,
+            ATTENTION | WM_SIZE | WM_CLOSE | WM_ENDSESSION | WM_NCDESTROY
+        )
+    {
+        if let Some(slot) = (*sender).targets.attention.clone() {
+            let start = message == ATTENTION;
+            let act = if start {
+                let skip = IsIconic(hwnd) == 0 || GetForegroundWindow() == hwnd;
+                slot.lock().unwrap().take(skip)
+            } else {
+                slot.lock()
+                    .unwrap()
+                    .resize(message == WM_SIZE && wparam == SIZE_MINIMIZED as usize)
+            };
+            if act {
+                FlashWindowEx(&FLASHWINFO {
+                    cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+                    hwnd,
+                    dwFlags: if start { FLASHW_TRAY } else { FLASHW_STOP },
+                    uCount: 1,
+                    dwTimeout: 0,
+                });
+            }
+        }
+        if message == ATTENTION {
+            return 0;
+        }
     }
     #[cfg(feature = "before-unload")]
     if hwnd == (*sender).hwnd && closing::handle(&*sender, message) {
@@ -734,6 +771,8 @@ fn engine<C: crate::Sources>(
         let mut input = targets.capture(Input::Tick);
         let mut pending = None;
         let mut minimized = false;
+        #[cfg(feature = "post-attention")]
+        let mut minimized_at = 0;
         let mut caption = String::new();
         loop {
             #[cfg(feature = "text-export")]
@@ -744,6 +783,10 @@ fn engine<C: crate::Sources>(
             display
                 .host
                 .set_dark(targets.dark.load(std::sync::atomic::Ordering::Acquire));
+            #[cfg(feature = "post-attention")]
+            if matches!(input.input, Input::Size(..) | Input::Resize(..)) {
+                minimized_at = input.minimized_at;
+            }
             match input.input {
                 Input::Size(w, h) | Input::Resize((w, h), _) => minimized = w == 0 || h == 0,
                 _ => (),
@@ -777,6 +820,17 @@ fn engine<C: crate::Sources>(
                     }
                 }
                 break;
+            }
+            #[cfg(feature = "post-attention")]
+            if let Some(slot) = &targets.attention {
+                if display.host.take_post_attention()
+                    && minimized
+                    && slot.lock().unwrap().request(minimized_at)
+                {
+                    if unsafe { PostMessageW(handle as HWND, ATTENTION, 0, 0) } == 0 {
+                        slot.lock().unwrap().take(true);
+                    }
+                }
             }
             if let Some(slot) = &targets.caption {
                 let title = display

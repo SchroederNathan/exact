@@ -40,7 +40,9 @@ final class KeyboardHost: NSObject {
     else { return }
     let guide = root.keyboardLayoutGuide.layoutFrame
     guard !guide.isEmpty, guide.minY < root.safeAreaLayoutGuide.layoutFrame.maxY else {
+      let previous = undockedFrame
       undockedFrame = nil
+      if let previous, previous != reported, let controller { keyboardGuideMoved(controller) }
       return
     }
     // Suggestions can stretch the guide to full width. Keep the last floating position.
@@ -238,7 +240,7 @@ final class KeyboardHost: NSObject {
     let rect: CGRect
     if notification.name == UIResponder.keyboardWillHideNotification {
       // A pinch can report a hide at the floating destination. Confirm it with the guide.
-      if let end, end == observedFrame, let root, let window = root.window {
+      if let end, end == observedFrame || end == undockedFrame, let root, let window = root.window {
         let live = root.keyboardLayoutGuide.layoutFrame
         if !live.isEmpty, live.width < root.bounds.width, live.intersects(root.bounds),
           root.convert(live, to: window.screen.coordinateSpace) == end

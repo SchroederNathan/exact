@@ -1,4 +1,14 @@
 #if SCROLL
+  private final class GuideSheet: UIView {
+    var reports: [CGRect] = []
+  }
+
+  @MainActor func keyboardGuideMoved(_ screen: ScreenController) {
+    for case let sheet as GuideSheet in screen.viewIfLoaded?.subviews ?? [] {
+      if let (_, frame) = KeyboardHost.keyboardGuide(in: sheet) { sheet.reports.append(frame) }
+    }
+  }
+
   extension KeyboardResizeMain {
     static func checkGuides(_ root: FakeRootView, openRect: CGRect) {
       let sheet = UIView(frame: CGRect(x: 20, y: 120, width: 280, height: 410))
@@ -53,6 +63,39 @@
       root.fakeKeyboard.overrideFrame = prior
       sheet.removeFromSuperview()
       check(KeyboardHost.keyboardGuide(in: sheet) == nil, "detached guide must be absent")
+    }
+
+    static func checkGuideReports(_ root: FakeRootView) {
+      let sheet = GuideSheet(frame: CGRect(x: 20, y: 120, width: 280, height: 410))
+      root.addSubview(sheet)
+      defer { sheet.removeFromSuperview() }
+      let floated = CGRect(x: 40, y: 310, width: 290, height: 220)
+      let line = CGRect(x: 0, y: root.bounds.maxY, width: root.bounds.width, height: 0)
+      postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: line)
+      // The reported line stays put through a drag and a return to rest.
+      sheet.reports.removeAll()
+      root.fakeKeyboard.overrideFrame = floated
+      postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: line)
+      let local = floated.offsetBy(dx: -20, dy: -120)
+      check(sheet.reports == [local], "the sheet missed the floating guide")
+      let rest = CGRect(
+        x: 0, y: root.safeAreaLayoutGuide.layoutFrame.maxY,
+        width: root.bounds.width, height: root.safeAreaInsets.bottom)
+      root.fakeKeyboard.overrideFrame = rest
+      for _ in 0..<2 {
+        postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: line)
+      }
+      check(sheet.reports == [local, .zero], "the sheet kept a withdrawn floating guide")
+      root.fakeKeyboard.overrideFrame = floated
+      postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: line)
+      postKeyboard(UIResponder.keyboardWillHideNotification, screenRect: floated)
+      check(
+        sheet.reports == [local, .zero, local] && KeyboardHost.keyboardGuide(in: sheet)?.1 == local,
+        "a pinch dismissed the last live guide before the frame caught up")
+      root.fakeKeyboard.overrideFrame = rest
+      postKeyboard(UIResponder.keyboardWillHideNotification, screenRect: floated)
+      check(
+        sheet.reports == [local, .zero, local, .zero], "a real dismissal kept a floating guide")
     }
 
     static func checkCarets(_ root: FakeRootView, openRect: CGRect) {
@@ -485,6 +528,7 @@
         abs(cursor().maxX - corner.minX) < 1 && abs(cursor().maxY - opening.maxY) < 1
           && outer.contentOffset == anchor,
         "the caret missed the shorter corner exit")
+      checkGuideReports(panel)
       phone.isHidden = true
       phone.rootViewController = nil
     }

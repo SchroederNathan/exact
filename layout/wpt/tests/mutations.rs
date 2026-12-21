@@ -14,6 +14,7 @@ use std::{
 pub(crate) mod flex;
 mod grid;
 mod scroll;
+pub(crate) mod select;
 pub(crate) use grid::resize::grid_load;
 pub(crate) use scroll::measured_sizes;
 
@@ -60,6 +61,10 @@ pub enum ScriptAction {
         probe: usize,
         base: u32,
         targets: Vec<MeasuredSize>,
+    },
+    SelectMeasurements {
+        probe: usize,
+        targets: Vec<select::Target>,
     },
     /// Force a synchronous layout flush (e.g. `document.body.offsetTop;`), which
     /// commits the pending transaction and runs a real incremental relayout step.

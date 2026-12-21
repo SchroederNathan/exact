@@ -1147,6 +1147,18 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             "interrupted resize overshot the screen",
         ),
         (
+            "guide_withdrawal",
+            "if let previous, previous != reported, let controller { keyboardGuideMoved(controller) }",
+            "",
+            "the sheet kept a withdrawn floating guide",
+        ),
+        (
+            "guide_pinch",
+            " || end == undockedFrame",
+            "",
+            "a pinch dismissed the last live guide before the frame caught up",
+        ),
+        (
             "guide_stretched",
             "guard guide.width < root.bounds.width else { return }",
             "guard guide.width < root.bounds.width else { undockedFrame = nil; return }",

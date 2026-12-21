@@ -650,13 +650,25 @@ fn emit(
     context.path.truncate(start);
 }
 
-fn emit_checked(
+// Keep attribute and style projection off the stack while visiting descendants.
+struct OpenElement {
+    close: String,
+    collect_links: bool,
+    interactive: bool,
+    label: bool,
+    saved_preloads: Option<usize>,
+    literal_press: Option<String>,
+    enabled: bool,
+    window: Option<crate::list_window::Window>,
+}
+
+fn open(
     node: SsrNode<'_>,
     page: &mut Page,
     context: &mut Context<'_>,
     mut collect_links: bool,
     mut interactive: bool,
-) -> Result<(), Box<Diagnostic>> {
+) -> Result<Option<OpenElement>, Box<Diagnostic>> {
     let runner = context.runner;
     let Context {
         runner: _,
@@ -692,7 +704,7 @@ fn emit_checked(
         && node.props.str(PropId::NavigationKey).is_some()
         && runner.inactive(node.id)
     {
-        return Ok(());
+        return Ok(None);
     }
     if census.native {
         let row = plan.node(site);
@@ -725,7 +737,7 @@ fn emit_checked(
         }
         page.html
             .push_str(&format!("<div data-k=\"n{}\"></div>", site.0));
-        return Ok(());
+        return Ok(None);
     }
     let range = ranges.range(site.0 as usize, app).map_err(unsupported)?;
     let needs = |e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone());
@@ -739,7 +751,7 @@ fn emit_checked(
                 census.record(format!("binding {}", id.0), "markup");
             }
         }
-        return Ok(());
+        return Ok(None);
     }
     let drawing = plan.facts.drawings.admits(plan, &plan.node(site));
     let world = plan.facts.worlds.admits(plan, &plan.node(site));
@@ -1307,97 +1319,77 @@ fn emit_checked(
     if let Some(art) = symbol {
         page.html.push_str(&art.content);
     }
-    let close = |page: &mut Page| {
-        if !nodes::is_void(tag) {
-            page.html.push_str(&format!("</{tag}>"));
-        }
-        if form {
-            page.html.push_str("</form>");
-        }
-        if part.wrapper.is_some() {
-            page.html.push_str("</div>");
-        }
+    let void = nodes::is_void(tag);
+    let mut close = if void {
+        String::new()
+    } else {
+        format!("</{tag}>")
     };
-    if nodes::is_void(tag) {
-        close(page);
-        return Ok(());
+    if form {
+        close.push_str("</form>");
     }
+    if part.wrapper.is_some() {
+        close.push_str("</div>");
+    }
+    if void || cold_mount && window.is_none() {
+        page.html.push_str(&close);
+        return Ok(None);
+    }
+    if !cold_mount {
+        if tag == "textarea" {
+            crate::control::textarea_markup(&mut page.html, node.props.str(PropId::Value));
+        } else if let Some(markup) = markup {
+            census.layout_defaults.markdown.include(&markup);
+            let links = collect_links.then_some((*plan, &mut page.region_links));
+            page.html
+                .push_str(&markup.html(live.then_some(site.0 as usize), links));
+        } else if matches!(
+            node.node_type,
+            NodeType::Text | NodeType::SvgText | NodeType::SvgTSpan
+        ) {
+            page.html
+                .push_str(&escape(node.props.str(PropId::Text).unwrap_or("")));
+        }
+    }
+    Ok(Some(OpenElement {
+        close,
+        collect_links,
+        interactive,
+        label: label.is_some(),
+        saved_preloads: in_dialog.then(|| page.hero_preloads.len()),
+        literal_press,
+        enabled,
+        window,
+    }))
+}
+
+fn emit_checked(
+    node: SsrNode<'_>,
+    page: &mut Page,
+    context: &mut Context<'_>,
+    collect_links: bool,
+    interactive: bool,
+) -> Result<(), Box<Diagnostic>> {
+    let Some(OpenElement {
+        close,
+        collect_links,
+        interactive,
+        label,
+        saved_preloads,
+        literal_press,
+        enabled,
+        window,
+    }) = open(node, page, context, collect_links, interactive)?
+    else {
+        return Ok(());
+    };
     if let Some(window) = window {
-        let collection = runner
-            .collection(node.id)
-            .ok_or_else(|| unsupported("A baked window needs its list snapshot"))?;
-        let total = collection.count;
-        if total == 0 {
-            close(page);
-            return Ok(());
-        }
-        page.html.push_str(&format!(
-            "<div data-k=\"window-rail\" style=\"position:relative;overflow-anchor:none;flex:none;height:{}px\">",
-            total as f64 * window.pitch
-        ));
-        let mut occurrences = BTreeMap::new();
-        for row in collection
-            .rows
-            .iter()
-            .take_while(|row| row.index < window.cold_count(total))
-        {
-            page.window_baked = true;
-            let index = row.index;
-            let child = runner
-                .view_node(row.root)
-                .ok_or_else(|| unsupported("A baked row needs its authored root"))?;
-            let item = runner
-                .view_site_path(child.id)
-                .and_then(|(_, path)| {
-                    path.into_iter().rev().find_map(|step| match step {
-                        SsrInstanceStep::Row { key, .. } => Some(key),
-                        SsrInstanceStep::Arm { .. } => None,
-                    })
-                })
-                .ok_or_else(|| unsupported("A baked row needs its item key"))?;
-            let mut key = String::new();
-            exact_plan::value::untyped_json(&item, &mut key);
-            let ordinal = occurrences.entry(key.clone()).or_insert(0);
-            page.html.push_str(&format!(
-                "<div role=\"listitem\" aria-posinset=\"{}\" aria-setsize=\"{total}\" data-window-item=\"{}:{ordinal}\"",
-                index + 1, escape(&key),
-            ));
-            *ordinal += 1;
-            if !window.measured {
-                page.html.push_str(&format!(
-                    " style=\"position:absolute;inset-inline:0;top:{}px\"",
-                    index as f64 * window.pitch,
-                ));
-            }
-            page.html.push('>');
-            emit(child, index, page, context, collect_links, interactive);
-            page.html.push_str("</div>");
-        }
-        page.html.push_str("</div>");
-        close(page);
+        emit_window(node, page, context, collect_links, interactive, window)?;
+        page.html.push_str(&close);
         return Ok(());
     }
-    if cold_mount {
-        close(page);
-        return Ok(());
-    }
-    if tag == "textarea" {
-        crate::control::textarea_markup(&mut page.html, node.props.str(PropId::Value));
-    } else if let Some(markup) = markup {
-        census.layout_defaults.markdown.include(&markup);
-        let links = collect_links.then_some((*plan, &mut page.region_links));
-        page.html
-            .push_str(&markup.html(live.then_some(site.0 as usize), links));
-    } else if matches!(
-        node.node_type,
-        NodeType::Text | NodeType::SvgText | NodeType::SvgTSpan
-    ) {
-        page.html
-            .push_str(&escape(node.props.str(PropId::Text).unwrap_or("")));
-    }
-    let saved_preloads = in_dialog.then(|| page.hero_preloads.len());
     for (index, child) in node.child_nodes().enumerate() {
-        if label.is_some() {
+        if label {
             page.html
                 .push_str(&escape(child.props.str(PropId::Text).unwrap_or("")));
             continue;
@@ -1407,12 +1399,74 @@ fn emit_checked(
     if let Some(len) = saved_preloads {
         page.hero_preloads.truncate(len);
     }
-    close(page);
+    page.html.push_str(&close);
     if let Some(script) = literal_press {
         page.inline_press |= enabled && !script.is_empty();
         page.has_inline_script |= !script.is_empty();
         page.html.push_str(&script);
     }
+    Ok(())
+}
+
+fn emit_window(
+    node: SsrNode<'_>,
+    page: &mut Page,
+    context: &mut Context<'_>,
+    collect_links: bool,
+    interactive: bool,
+    window: crate::list_window::Window,
+) -> Result<(), Box<Diagnostic>> {
+    let runner = context.runner;
+    let collection = runner
+        .collection(node.id)
+        .ok_or_else(|| unsupported("A baked window needs its list snapshot"))?;
+    let total = collection.count;
+    if total == 0 {
+        return Ok(());
+    }
+    page.html.push_str(&format!(
+        "<div data-k=\"window-rail\" style=\"position:relative;overflow-anchor:none;flex:none;height:{}px\">",
+        total as f64 * window.pitch
+    ));
+    let mut occurrences = BTreeMap::new();
+    for row in collection
+        .rows
+        .iter()
+        .take_while(|row| row.index < window.cold_count(total))
+    {
+        page.window_baked = true;
+        let index = row.index;
+        let child = runner
+            .view_node(row.root)
+            .ok_or_else(|| unsupported("A baked row needs its authored root"))?;
+        let item = runner
+            .view_site_path(child.id)
+            .and_then(|(_, path)| {
+                path.into_iter().rev().find_map(|step| match step {
+                    SsrInstanceStep::Row { key, .. } => Some(key),
+                    SsrInstanceStep::Arm { .. } => None,
+                })
+            })
+            .ok_or_else(|| unsupported("A baked row needs its item key"))?;
+        let mut key = String::new();
+        exact_plan::value::untyped_json(&item, &mut key);
+        let ordinal = occurrences.entry(key.clone()).or_insert(0);
+        page.html.push_str(&format!(
+            "<div role=\"listitem\" aria-posinset=\"{}\" aria-setsize=\"{total}\" data-window-item=\"{}:{ordinal}\"",
+            index + 1, escape(&key),
+        ));
+        *ordinal += 1;
+        if !window.measured {
+            page.html.push_str(&format!(
+                " style=\"position:absolute;inset-inline:0;top:{}px\"",
+                index as f64 * window.pitch,
+            ));
+        }
+        page.html.push('>');
+        emit(child, index, page, context, collect_links, interactive);
+        page.html.push_str("</div>");
+    }
+    page.html.push_str("</div>");
     Ok(())
 }
 

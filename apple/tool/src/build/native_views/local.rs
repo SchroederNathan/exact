@@ -1,6 +1,10 @@
 //! App-owned Swift packages (LLP 1172.008.003 D2–D5).
 use crate::build::swift_link::{self, SimulatorJobs};
 use crate::{root, run_swift, strings};
+use exact_apple_stamp::{
+    plist::{Entitlements, APPLE_SIGN_IN},
+    SdkTarget,
+};
 use exact_module_schema::{codegen, local, Target};
 use exact_plan::Plan;
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,6 +16,7 @@ use std::path::{Path, PathBuf};
 pub struct Packages {
     providers: Vec<Provider>,
     temporary_files: bool,
+    apple_sign_in: bool,
     pub(in crate::build) receipt: Option<Vec<u8>>,
     graph: super::sdk::Graph,
     lock: PathBuf,
@@ -243,6 +248,7 @@ fn resolve_packages(
             return Err(format!("Swift target {module} belongs to both {first} and {id}").into());
         }
         let access = provider.access;
+        result.apple_sign_in |= access.names.iter().any(|name| name == APPLE_SIGN_IN);
         result.temporary_files |= provider.temporary_files;
         result.purposes.extend(access.purposes);
         result.background_modes.extend(access.background_modes);
@@ -476,6 +482,31 @@ enum Composition<'a> {
 }
 
 impl Packages {
+    pub(in crate::build) fn ios_entitlements(
+        &self,
+        manifest: &contract::Manifest,
+        identifier: &str,
+        sdk: SdkTarget,
+        development: bool,
+        account: bool,
+    ) -> Entitlements {
+        let mut entitlements = Entitlements::new(
+            manifest,
+            identifier,
+            sdk,
+            development,
+            self.views || self.calls,
+            account,
+        );
+        if self.apple_sign_in {
+            entitlements.enable_apple_sign_in();
+        }
+        if self.push_notifications() {
+            entitlements.enable_push(sdk == SdkTarget::Simulator || development);
+        }
+        entitlements
+    }
+
     pub(in crate::build) fn push_notifications(&self) -> bool {
         self.operations
             .iter()

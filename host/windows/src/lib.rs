@@ -230,6 +230,9 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     #[cfg(feature = "folder-drop")]
     const OPEN_FOLDER: Option<fn(&std::path::Path) -> Result<(), String>> = None;
     const NAMES: &'static [&'static str];
+    /// Root state for consent and root derive for successful completion.
+    #[cfg(feature = "post-attention")]
+    const POST_ATTENTION: Option<(&'static str, &'static str)> = None;
     /// The packaged GET endpoint and its app.json, independent of the loaded plan.
     #[cfg(feature = "loopback")]
     fn local_get(&self) -> Option<&LocalGet> {
@@ -467,6 +470,10 @@ impl Program {
         #[cfg(not(feature = "picture-preview"))]
         let pictures = false;
         let offline = plan.fetches.is_empty();
+        #[cfg(feature = "post-attention")]
+        if C::POST_ATTENTION.is_some() && (offline || _calls.local_post().is_none()) {
+            return Err("post attention requires a packaged POST".into());
+        }
         if !offline {
             #[cfg(not(feature = "loopback"))]
             return Err("Windows preview has no HTTP carrier".into());
@@ -716,6 +723,8 @@ pub enum Input {
 /// A window gives messages the identity of the targets visible at receipt.
 #[derive(Clone, Default)]
 pub struct Targets {
+    #[cfg(all(windows, feature = "post-attention"))]
+    attention: Option<Arc<std::sync::Mutex<win32::attention::Attention>>>,
     #[cfg(all(windows, feature = "player"))]
     playback: Option<Arc<std::sync::Mutex<win32::playback::Status>>>,
     #[cfg(all(windows, feature = "system-theme"))]
@@ -733,6 +742,8 @@ pub struct Targets {
 
 pub struct Message {
     input: Input,
+    #[cfg(all(windows, feature = "post-attention"))]
+    minimized_at: u64,
     #[cfg(all(windows, feature = "player"))]
     navigation: Option<std::sync::Weak<()>>,
     #[cfg(feature = "fields")]
@@ -751,6 +762,14 @@ impl Targets {
     pub fn capture(&self, input: Input) -> Message {
         Message {
             input,
+            #[cfg(all(windows, feature = "post-attention"))]
+            minimized_at: if matches!(input, Input::Size(0, 0)) {
+                self.attention
+                    .as_ref()
+                    .map_or(0, |s| s.lock().unwrap().epoch())
+            } else {
+                0
+            },
             #[cfg(all(windows, feature = "player"))]
             navigation: None,
             #[cfg(feature = "fields")]
@@ -934,6 +953,10 @@ impl<C: Sources> Display<C> {
             #[cfg(feature = "loopback")]
             if !program.app.plan().fetches.is_empty() {
                 host.loopback_with(program.app.plan())?;
+                #[cfg(feature = "post-attention")]
+                if let Some((gate, success)) = C::POST_ATTENTION {
+                    host.post_attention(gate, success)?;
+                }
                 #[cfg(feature = "local-stream")]
                 if let Some(stream) = &program.stream {
                     host.stream_with(stream.clone(), |_thread| {

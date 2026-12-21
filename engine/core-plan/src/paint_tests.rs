@@ -641,3 +641,151 @@ fn dynamic_colour_hits_borrow_the_lookup_text() {
     });
     assert_eq!(hits, 0);
 }
+
+#[test]
+fn computed_position_checks_each_choice_before_selecting_stacking() {
+    let nested = |parent: &str, badge: &str| {
+        plan(&format!(
+            r#"component App:
+  state raised = false
+  view:
+    view position="relative":
+      view position={parent}:
+        view position={badge}
+      view
+"#
+        ))
+    };
+    let unlinked = Links {
+        property_mask: DYNAMIC.property_mask & !PAINT_ORDER,
+        ..DYNAMIC
+    };
+    let mixed = r#"(raised ? "absolute" : "static")"#;
+    let positioned = r#"(raised ? "relative" : "absolute")"#;
+    for (parent, badge, needed) in [
+        (r#""static""#, mixed, true),
+        (r#""static""#, positioned, true),
+        (r#""static""#, r#"(raised ? "sticky" : "sticky")"#, true),
+        (r#""static""#, r#"(raised ? "static" : "static")"#, false),
+        (r#""static""#, r#"(raised ? "static" : "relative")"#, true),
+        (r#""static""#, r#"(raised ? "static" : "sticky")"#, true),
+        (mixed, r#""relative""#, true),
+        (positioned, r#""absolute""#, false),
+        (r#""relative""#, mixed, false),
+    ] {
+        let p = nested(parent, badge);
+        let report = admit(&p).unwrap();
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        assert_eq!(needs_paint_order(&report.used), needed, "{parent} {badge}");
+        let missing = unlinked.admit(&p).unwrap().missing;
+        assert_eq!(
+            missing
+                .get("layout.positioned-paint-order-unlinked")
+                .copied(),
+            needed.then_some(1),
+            "{parent} {badge}"
+        );
+    }
+}
+
+#[test]
+fn computed_position_checks_geometry_even_when_absolute_is_inactive() {
+    let p = plan(
+        r#"component App:
+  state raised = false
+  view:
+    view max-height=240:
+      view position=(raised ? "absolute" : "static") align-self="end"
+"#,
+    );
+    let missing = admit(&p).unwrap().missing;
+    for key in [
+        "layout.positioned-viewport-geometry",
+        "layout.positioned-block-alignment",
+    ] {
+        assert_eq!(missing.get(key), Some(&1), "{missing:?}");
+    }
+}
+
+#[test]
+fn computed_position_with_an_open_domain_names_the_node() {
+    let badge = |value: &str, position: &str| {
+        plan(&format!(
+            r#"component App:
+  state mode = "static"
+  state up = false
+  action change(value: string):
+    mode = {value}
+  view:
+    view position="relative":
+      view:
+        view testId="badge" position={position}
+      view
+"#
+        ))
+    };
+    let mixed = r#"(up ? "static" : mode)"#;
+    let bound = badge(r#""absolute""#, mixed);
+    let report = admit(&bound).unwrap();
+    assert!(report.missing.is_empty());
+    assert!(needs_paint_order(&report.used));
+    let mut persisted = badge(r#""absolute""#, "mode");
+    assert!(admit(&persisted).unwrap().missing.is_empty());
+    persisted.slots[0].persist = true;
+    for p in [persisted, badge("value", "mode"), badge("value", mixed)] {
+        let mut sites = Vec::new();
+        let report = DYNAMIC
+            .admit_with_sites(&p, |site, key| {
+                if key == "style-binding.computed" {
+                    sites.push(site);
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            report.missing.get("style-binding.computed"),
+            Some(&1),
+            "{report:?}"
+        );
+        assert!(
+            matches!(
+                sites.as_slice(),
+                [AdmissionSite::NodeBinding(exact_plan::NodesId(2), _)]
+            ),
+            "{sites:?}"
+        );
+    }
+}
+
+#[test]
+fn optional_display_and_computed_position_select_independent_readers() {
+    assert!(!links::positions(BOUND_STYLE | GUARD_CALLS));
+    let optional = r#"(match fixed { case some(h) => "flex", case none => "none" })"#;
+    let bound = r#"(fixed == none ? "static" : "relative")"#;
+    for display in [r#""flex""#, optional] {
+        for position in [r#""relative""#, bound] {
+            let p = plan(&format!(
+                r#"component App:
+  state fixed = some(24)
+  action hide:
+    fixed = none
+  view:
+    view display={display} position={position}
+"#
+            ));
+            let product = Links {
+                property_mask: optional_displays(&p) | (position_choices(&p) & POSITION_CHOICES),
+                product: Some(&Product {
+                    flex: true,
+                    grid: false,
+                    buttons: false,
+                    bound_edges: &[],
+                }),
+                ..DYNAMIC
+            };
+            let selection = product.selection();
+            assert_eq!(selection & OPTIONAL_DISPLAY != 0, display == optional);
+            assert_eq!(links::positions(selection), position == bound);
+            assert_ne!(selection & STYLE_MASK, 0);
+        }
+    }
+}

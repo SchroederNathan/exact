@@ -323,6 +323,21 @@ fn native_package(
     Ok(files.into_iter().map(|(file, _)| file).collect())
 }
 
+/// Quote Swift keywords only where the declared name appears as a Swift member.
+pub fn swift_member(name: &str) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| match name {
+        "Any" | "Self" | "Type" | "as" | "associatedtype" | "break" | "case" | "catch"
+        | "class" | "continue" | "default" | "defer" | "deinit" | "do" | "else" | "enum"
+        | "extension" | "fallthrough" | "false" | "fileprivate" | "for" | "func" | "guard"
+        | "if" | "import" | "in" | "init" | "inout" | "internal" | "is" | "let" | "nil"
+        | "open" | "operator" | "precedencegroup" | "private" | "protocol" | "public"
+        | "repeat" | "rethrows" | "return" | "self" | "static" | "struct" | "subscript"
+        | "super" | "switch" | "throw" | "throws" | "true" | "try" | "typealias" | "var"
+        | "where" | "while" => write!(f, "`{name}`"),
+        _ => f.write_str(name),
+    })
+}
+
 /// Generates Swift 6 (`-swift-version 6`) strict-concurrency typed stubs importing
 /// `module_alias` (`ExactModules` or `ExactModules_<ToolchainABI>`) for one slice, with the
 /// enums and shapes it reaches ([`reachable_types`]) and no other. Two slices of one package
@@ -455,7 +470,7 @@ fn emit_swift_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
         writeln!(
             out,
             "    func {}(context: CallContext, args: {}) async throws -> {}",
-            op.name,
+            swift_member(&op.name),
             args_name(schema, op),
             SwiftType(&op.result, false)
         )

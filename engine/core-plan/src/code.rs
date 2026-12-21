@@ -367,6 +367,8 @@ mod domain {
         (op == Opcode::Return).then_some((steps, ret))
     }
 
+    mod keywords;
+
     fn display(b: &BindingsRow) -> bool {
         b.is_style(crate::vocab::StyleId::Display)
     }
@@ -475,6 +477,27 @@ mod domain {
     ) -> Option<()> {
         if depth == super::MAX_CHOICE_DEPTH {
             return None;
+        }
+        if const { crate::links::positions(SELECT) } && row.is_style(StyleId::PositionType) {
+            if let [body @ .., (bind, Opcode::BindLocal, _), (_, Opcode::LoadLocal, 0), (_, Opcode::DropLocal, _)] =
+                steps
+            {
+                if body.iter().any(|&(_, op, _)| op == Opcode::BindLocal) {
+                    return None;
+                }
+                return branch::<SELECT>(p, row, body, *bind, values, seen, depth + 1);
+            }
+            if let [(_, Opcode::LoadSlot, slot)] = steps {
+                let id = SlotsId(*slot as u32);
+                return self::values::<SELECT>(p, row, Some(id), true, true, |v| {
+                    values.push(v);
+                    Some(())
+                });
+            }
+            if let Some(pair) = keywords::matched(p, steps, join) {
+                values.extend(pair);
+                return Some(());
+            }
         }
         // Only discard cleanup shared by every arm. A jump can skip the
         // last arm's inlined helper and land after its local bindings end.
@@ -652,12 +675,17 @@ mod domain {
     pub(crate) fn values<const SELECT: u32>(
         p: &Plan,
         b: &BindingsRow,
+        nested_slot: Option<SlotsId>,
         allow_identical_arms: bool,
         strict_slots: bool,
         mut add: impl FnMut(Value) -> Option<()>,
     ) -> Option<()> {
         let expr = value_expr(p, b)?;
-        let Some(slot) = direct(&p.code_at(expr), Opcode::LoadSlot).map(SlotsId) else {
+        let slot = match nested_slot {
+            Some(id) => Some(id),
+            None => direct(&p.code_at(expr), Opcode::LoadSlot).map(SlotsId),
+        };
+        let Some(slot) = slot else {
             let (steps, ret) = decode(&p.code_at(expr))?;
             if const { SELECT & crate::OPTIONAL_DISPLAY != 0 } && expr == b.expr && display(b) {
                 if let Some(pair) = optional_display(p, b, &steps, ret) {
@@ -702,6 +730,10 @@ mod domain {
             .filter(|r| r.writes.iter().any(|i| p.write(i).slot == slot))
         {
             let code = p.code_at(action.body);
+            if const { crate::links::positions(SELECT) } && b.is_style(StyleId::PositionType) {
+                keywords::stores(p, b, slot, &code, &mut add)?;
+                continue;
+            }
             let mut r = exact_plan::bytes::Reader::new(&code);
             let mut last = None;
             while !r.is_empty() {
@@ -1203,11 +1235,11 @@ pub(crate) fn offset_values(
 }
 
 /// Both literal arms of a slot test in the binding or its settled derive,
-/// with their string offsets. Admission prepares the arms with `guarded_values`.
+/// with their string offsets. Only a direct test of a shared boolean identifies a guard slot.
 pub(crate) fn string_choice<'a>(
     p: &'a exact_plan::Plan,
     b: &exact_plan::BindingsRow,
-) -> Option<[(u32, &'a str); 2]> {
+) -> Option<(Option<exact_plan::SlotsId>, [(u32, &'a str); 2])> {
     let (expr, ty) = match crate::direct(&p.code_at(b.expr), Opcode::LoadDerive) {
         // A component argument can replace the body of an at-read derive.
         Some(id) => {
@@ -1231,6 +1263,7 @@ pub(crate) fn string_choice<'a>(
         }
         _ => return None,
     };
+    let id = exact_plan::SlotsId(*slot as u32);
     let slot = p.slots.get(*slot as usize)?;
     // Settled derives run before late initialization and outside component instances.
     if ty.is_some() && (slot.late || slot.owner.is_some()) {
@@ -1247,7 +1280,8 @@ pub(crate) fn string_choice<'a>(
         let offset = expr.offset.checked_add(u32::try_from(pc).ok()?)?;
         Some((offset.checked_add(1)?, word))
     };
-    Some([literal(*yes, *left)?, literal(*no, *right)?])
+    let guard = (kind == exact_plan::TypeKind::Bool && slot.owner.is_none()).then_some(id);
+    Some((guard, [literal(*yes, *left)?, literal(*no, *right)?]))
 }
 
 pub fn closed_values(
@@ -1255,7 +1289,7 @@ pub fn closed_values(
     b: &exact_plan::BindingsRow,
     add: impl FnMut(exact_plan::Value) -> Option<()>,
 ) -> Option<()> {
-    domain::values::<0>(p, b, false, false, add)
+    domain::values::<0>(p, b, None, false, false, add)
 }
 
 /// A helper can construct a fixed CSS expression after lowering its arguments
@@ -1319,7 +1353,10 @@ pub(crate) fn guarded_values<const SELECT: u32>(
     b: &exact_plan::BindingsRow,
     add: impl FnMut(exact_plan::Value) -> Option<()>,
 ) -> Option<()> {
-    domain::values::<SELECT>(p, b, false, false, add)
+    let position = const { crate::links::positions(SELECT) }
+        && b.is_style(crate::vocab::StyleId::PositionType)
+        && crate::literal_value(p, b).is_none();
+    domain::values::<SELECT>(p, b, None, position, position, add)
 }
 
 /// Return the call only when the binding's style admits it in the guards table.
@@ -1368,7 +1405,7 @@ pub fn binding_closed_values_with<const SELECT: u32>(
     if let Some(value) = binding_literal_value(p, b) {
         return add(value);
     }
-    domain::values::<SELECT>(p, b, allow_identical_arms, true, add)
+    domain::values::<SELECT>(p, b, None, allow_identical_arms, true, add)
 }
 
 /// An authored press action or link can turn a label into a press target.
@@ -1386,8 +1423,8 @@ pub(crate) fn selected_press_cue<const SELECT: u32>(p: &Plan, b: &BindingsRow, m
     let silent = |v: exact_plan::Value| (v.as_str() == Some("none")).then_some(());
     b.is_style(crate::vocab::StyleId::PressHaptic)
         && match SELECT & mask & crate::GUARD_CALLS {
-            0 => domain::values::<0>(p, b, true, true, silent),
-            _ => domain::values::<SELECT>(p, b, true, true, silent),
+            0 => domain::values::<0>(p, b, None, true, true, silent),
+            _ => domain::values::<SELECT>(p, b, None, true, true, silent),
         }
         .is_none()
 }
@@ -1428,7 +1465,7 @@ pub(crate) fn word_domain<const REJECT_NUMBERS: bool>(
             Value::Bool(_) => true,
         };
     }
-    domain::values::<0>(p, b, true, false, |value| {
+    domain::values::<0>(p, b, None, true, false, |value| {
         let accepted = match value {
             exact_plan::Value::Number(_) => !REJECT_NUMBERS,
             _ => value.as_str().is_none_or(&mut valid),

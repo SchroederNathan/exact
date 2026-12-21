@@ -131,7 +131,7 @@ mod transfer;
 #[cfg(all(feature = "development", not(exact_core_no_std)))]
 pub use carried::Offered;
 #[cfg(not(exact_core_no_std))]
-pub use reorder::ReorderPart;
+pub use reorder::{ListAnchor, ReorderPart};
 #[cfg(any(exact_orientationlock, exact_wakelock, feature = "development"))]
 mod screen;
 #[cfg(all(test, exact_engine_development))]

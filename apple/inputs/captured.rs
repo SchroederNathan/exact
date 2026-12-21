@@ -593,7 +593,7 @@ host!(both, "exact_clock_shown_", true, true; shown, clock(true));
 #[cfg(feature = "shown-archive")]
 host!(shown, "exact_clock_shown_", false, true; shown);
 
-type FieldSession = Session<Selected<{ !cfg!(feature = "shown-archive") }, true>>;
+type ShownSession = Session<Selected<{ !cfg!(feature = "shown-archive") }, true>>;
 
 /// # Safety
 /// Session is live and exclusive.
@@ -603,7 +603,7 @@ pub unsafe extern "C" fn exact_clock_shown_field_edit_queued(
     node: u32,
     generation: u32,
 ) -> bool {
-    (*raw.cast::<FieldSession>()).field_edit_queued(Target::new(0, node, generation))
+    (*raw.cast::<ShownSession>()).field_edit_queued(Target::new(0, node, generation))
 }
 
 #[cfg(exact_native)]
@@ -616,7 +616,7 @@ unsafe extern "C" fn exact_clock_shown_submit(
 ) -> bool {
     let target = *target;
     post_shown(
-        &mut *raw.cast::<FieldSession>(),
+        &mut *raw.cast::<ShownSession>(),
         target,
         *identity,
         Event::Submit { target },
@@ -627,7 +627,7 @@ unsafe extern "C" fn exact_clock_shown_submit(
 #[cfg(exact_native)]
 exact_apple_session::native_input_installers!(
     "exact_clock_shown_",
-    FieldSession,
+    ShownSession,
     install_field_submit,
 );
 
@@ -646,8 +646,6 @@ pub fn select_dialog_carrier(
 pub(crate) mod dialogs {
     use super::*;
 
-    type DialogSession = Session<Selected<{ !cfg!(feature = "shown-archive") }, true>>;
-
     #[cfg(not(exact_apple_canvas))]
     exact_apple_session::input_constructors!(@archive "exact_clock_shown_", create, registry = not(exact_core_product);
         pub(crate) exact_clock_shown_create_dialogs: "create_dialogs", unstyled_engine_paired, Option<Measure>, select_dialog_carrier;
@@ -657,13 +655,12 @@ pub(crate) mod dialogs {
     );
 
     #[no_mangle]
-    unsafe extern "C" fn exact_clock_shown_acknowledge_dialogs(
-        raw: *mut c_void,
-        ack: *const Acknowledgement,
+    extern "C" fn exact_clock_shown_acknowledge_dialogs(
+        session: &mut ShownSession,
+        ack: &Acknowledgement,
         context: *mut c_void,
         receive: DialogReceiver,
     ) -> bool {
-        let session = &mut *raw.cast::<DialogSession>();
         let result = session.engine().and_then(|loaded| {
             loaded.engine.acknowledge_dialogs(*ack).map_err(|verdict| {
                 format!("dialog acknowledgement {verdict:?}; acknowledge the applied revision")
@@ -676,11 +673,10 @@ pub(crate) mod dialogs {
 
     #[no_mangle]
     unsafe extern "C" fn exact_clock_shown_set_presented_dialogs(
-        raw: *mut c_void,
+        session: &mut ShownSession,
         nodes: *const u32,
         count: usize,
     ) {
-        let session = &mut *raw.cast::<DialogSession>();
         let loaded = session
             .engine()
             .expect("report the dialog stack to a live session");
@@ -690,6 +686,43 @@ pub(crate) mod dialogs {
             slice::from_raw_parts(nodes, count)
         };
         loaded.engine.set_presented_dialogs(open);
+    }
+
+    #[cfg(any(not(exact_core_product), exact_sheet_return))]
+    mod sheet_return {
+        use super::{ShownSession, Target};
+        use exact_apple_session::ListAnchor;
+
+        #[no_mangle]
+        extern "C" fn exact_clock_shown_list_anchor(
+            session: &mut ShownSession,
+            target: &Target,
+        ) -> Option<Box<ListAnchor>> {
+            let engine = &session.engine().ok()?.engine;
+            engine.list_anchor(*target).map(Box::new)
+        }
+
+        #[no_mangle]
+        extern "C" fn exact_clock_shown_release_anchor(_: Box<ListAnchor>) {}
+
+        #[no_mangle]
+        extern "C" fn exact_clock_shown_resolve_anchor(
+            session: &mut ShownSession,
+            anchor: &ListAnchor,
+            target: &mut Target,
+            top: &mut f64,
+        ) -> bool {
+            let resolved = session
+                .engine()
+                .ok()
+                .and_then(|s| s.engine.resolve_list_anchor(anchor));
+            let Some((mount, reveal)) = resolved else {
+                return false;
+            };
+            *target = mount;
+            *top = reveal.unwrap_or(f64::NAN);
+            true
+        }
     }
 }
 
@@ -726,7 +759,7 @@ pub unsafe extern "C" fn exact_clock_shown_text_with_capture(
     secure_at_capture: bool,
     queued: *mut bool,
 ) -> bool {
-    let session = &mut *raw.cast::<FieldSession>();
+    let session = &mut *raw.cast::<ShownSession>();
     *queued = false;
     match read(bytes, len) {
         Ok(text) => post_shown(
@@ -758,7 +791,7 @@ pub unsafe extern "C" fn exact_clock_shown_field_completed(
     secure_at_capture: bool,
     queued: *mut bool,
 ) -> bool {
-    let session = &mut *raw.cast::<FieldSession>();
+    let session = &mut *raw.cast::<ShownSession>();
     *queued = false;
     let result = session.engine().and_then(|e| {
         let shown = *shown;
@@ -823,7 +856,7 @@ pub unsafe extern "C" fn exact_clock_shown_field_completed_with_cursor(
     queued: *mut bool,
     cursor: *mut usize,
 ) -> bool {
-    let session = &mut *raw.cast::<FieldSession>();
+    let session = &mut *raw.cast::<ShownSession>();
     let from = session
         .engine()
         .map_or(0, |loaded| loaded.engine.next_turn_index());
@@ -840,7 +873,7 @@ pub unsafe extern "C" fn exact_clock_shown_field_completed_with_cursor(
         queued,
     );
     if *queued {
-        (*raw.cast::<FieldSession>()).read_turns();
+        (*raw.cast::<ShownSession>()).read_turns();
         *cursor = from as usize;
     }
     accepted
@@ -858,7 +891,7 @@ pub unsafe extern "C" fn exact_clock_shown_field_verdict(
     cursor: *mut usize,
     accepted: *mut bool,
 ) -> bool {
-    let session = &mut *raw.cast::<FieldSession>();
+    let session = &mut *raw.cast::<ShownSession>();
     let Ok(loaded) = session.engine() else {
         return false;
     };

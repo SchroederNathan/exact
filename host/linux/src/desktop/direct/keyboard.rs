@@ -71,18 +71,23 @@ impl Keyboard {
             xkb_state_update_mask(self.0, d, l, k, 0, 0, g);
         }
     }
+    fn active(&self, name: &std::ffi::CStr) -> bool {
+        // SAFETY: state remains live and the name is nul-terminated.
+        unsafe { xkb_state_mod_name_is_active(self.0, name.as_ptr(), 8) > 0 }
+    }
+    pub fn shift(&self) -> bool {
+        self.active(c"Shift")
+    }
     pub fn translate(&self, code: u32) -> Key {
         let key = code.saturating_add(8);
-        // SAFETY: state remains live and both names are nul-terminated.
+        // SAFETY: the keyboard owns the state throughout both lookups.
         unsafe {
-            let active =
-                |name: &std::ffi::CStr| xkb_state_mod_name_is_active(self.0, name.as_ptr(), 8) > 0;
             Key {
                 symbol: xkb_state_key_get_one_sym(self.0, key),
                 text: char::from_u32(xkb_state_key_get_utf32(self.0, key))
                     .filter(|c| !c.is_control()),
-                shift: active(c"Shift"),
-                control: active(c"Control"),
+                shift: self.shift(),
+                control: self.active(c"Control"),
             }
         }
     }

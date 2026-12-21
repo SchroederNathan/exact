@@ -80,6 +80,7 @@ pub fn element_defaults(
         ],
         "button" => &[("padding", "1px 6px"), ("border", "2px outset")],
         "input" => &[("padding", "1px 2px"), ("border", "2px inset")],
+        "select" => &[("border", "1px solid")],
         "textarea" => &[("padding", "2px"), ("border", "1px solid")],
         "legend" => &[("padding-inline", "2px")],
         "fieldset" => &[
@@ -111,6 +112,37 @@ pub fn heading(name: &str) -> Option<(f32, f32)> {
         "h6" => (0.67, 2.33),
         _ => return None,
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    Ahem,
+    Monospace,
+    Serif,
+    Other,
+}
+
+pub fn font_face(
+    name: &str,
+    family: Option<&str>,
+    weight: Option<&str>,
+    (inherited_family, inherited_weight): (Family, u16),
+) -> (Family, u16) {
+    let family = match family {
+        None if matches!(name, "pre" | "code") => Family::Monospace,
+        None => inherited_family,
+        Some("monospace") => Family::Monospace,
+        Some("serif") => Family::Serif,
+        Some(value) if values::ahem_family(value) => Family::Ahem,
+        _ => Family::Other,
+    };
+    let weight = match weight {
+        Some("bold" | "700") => 700,
+        Some("normal" | "400") => 400,
+        _ if heading(name).is_some() => 700,
+        _ => inherited_weight,
+    };
+    (family, weight)
 }
 
 /// The style adapter's declarations, written as the browser parses them.

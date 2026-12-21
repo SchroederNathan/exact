@@ -390,8 +390,8 @@ pub fn grid_templates<'a, const CHOICES: bool>(
     } else if CHOICES {
         let fixed = |&(_, word): &(u32, &str)| crate::theme::any_token(p, word).is_none();
         crate::code::string_choice(p, b)
-            .filter(|arms| arms.iter().all(fixed))
-            .map_or([None, None], |arms| arms.map(Some))
+            .filter(|(_, arms)| arms.iter().all(fixed))
+            .map_or([None, None], |(_, arms)| arms.map(Some))
     } else {
         [None, None]
     };
@@ -440,7 +440,61 @@ pub(super) fn centered_caption<'a>(
             })
 }
 
+pub fn position_choices(p: &Plan) -> u32 {
+    let bound = p
+        .bindings
+        .iter()
+        .any(|b| b.is_style(StyleId::PositionType) && crate::literal_value(p, &b).is_none());
+    u32::from(bound) * (crate::POSITION_CHOICES | crate::STATEFUL)
+}
+
+// Each keyword occupies bit 1 << keyword. A direct boolean test also
+// records which keyword each arm supplies, in true, false order.
+#[derive(Clone, Copy)]
+pub(super) struct Positions {
+    pub(super) mask: u8,
+    guard: Option<(exact_plan::SlotsId, [u8; 2])>,
+}
+
+impl Positions {
+    pub(super) fn of<const SELECT: u32>(
+        p: &Plan,
+        b: &BindingsRow,
+        styles: Option<&crate::StyleUnit>,
+    ) -> Option<Self> {
+        use crate::{Declaration, StyleValue};
+        let parse = styles?.parse;
+        let keyword = |value: &exact_plan::Value| match parse(p, b, value)? {
+            Declaration::Set(StyleValue::Keyword(k @ 0..=3)) => Some(1u8 << k),
+            Declaration::Clear => Some(1),
+            _ => None,
+        };
+        if let Some((Some(slot), [(_, yes), (_, no)])) = crate::code::string_choice(p, b) {
+            let a = keyword(&exact_plan::Value::str(yes))?;
+            let b = keyword(&exact_plan::Value::str(no))?;
+            return Some(Self {
+                mask: a | b,
+                guard: Some((slot, [a, b])),
+            });
+        }
+        let mut mask = 0;
+        crate::code::guarded_values::<SELECT>(p, b, |v| {
+            mask |= keyword(&v)?;
+            Some(())
+        })?;
+        Some(Self { mask, guard: None })
+    }
+
+    fn possible(self, guard: Option<(exact_plan::SlotsId, usize)>) -> u8 {
+        match (self.guard, guard) {
+            (Some((a, arms)), Some((b, i))) if a == b => arms[i],
+            _ => self.mask,
+        }
+    }
+}
+
 pub(super) fn solver_gaps(
+    positions: impl Fn(usize) -> Option<u8>,
     plan: &Plan,
     styles: Option<&crate::StyleUnit>,
     boxes: &[BoxSummary],
@@ -456,6 +510,7 @@ pub(super) fn solver_gaps(
             let binding = node_bindings(plan, &n).filter(grid_binding).last()?;
             (grid.columns)(plan, &binding)
         },
+        positions,
         gap,
     );
 }
@@ -797,6 +852,7 @@ fn viewport_roots(p: &Plan, boxes: &[BoxSummary]) -> Vec<bool> {
 }
 
 pub(super) fn positioned_gaps<const SELECT: u32>(
+    choices: &[Option<Positions>],
     p: &Plan,
     links: crate::Links,
     boxes: &[BoxSummary],
@@ -807,7 +863,7 @@ pub(super) fn positioned_gaps<const SELECT: u32>(
     use exact_core::layout_seam::eligibility::{paint_gaps, PositionedGap};
     let mut zero_minima = 0;
     let mut roots = None;
-    paint_gaps(boxes, layout_parent, |node, reason| {
+    let mut report = |node: usize, reason| {
         let declaration = exact_plan::NodesId(node as u32);
         // Terminal and native modal dialogs are anchored against the viewport
         // out of flow, independent of the document root's containing block.
@@ -857,6 +913,49 @@ pub(super) fn positioned_gaps<const SELECT: u32>(
             PositionedGap::ViewportGeometry { .. } => POSITIONED_VIEWPORT_GEOMETRY,
             PositionedGap::PaintOrder => paint_order_key::<SELECT>(links),
         })
-    });
+    };
+    if !const { crate::links::positions(SELECT) } || choices.is_empty() {
+        paint_gaps(boxes.iter().enumerate(), boxes, layout_parent, report);
+    } else {
+        // Inspect the child once per guard value. On its ancestor path a
+        // different guard may be static, but the same slot has the same value.
+        let mut projected = boxes.to_vec();
+        let choice = |i: usize| choices.get(i).copied().flatten();
+        for node in 0..boxes.len() {
+            let child = choice(node);
+            let guard = child.and_then(|c| c.guard);
+            // A finding counts a box once, even when both arms expose it.
+            let mut previous = None;
+            for arm in 0..if guard.is_some() { 2 } else { 1 } {
+                let key = guard.map(|(slot, _)| (slot, arm));
+                if let Some(c) = child {
+                    let mask = c.possible(key);
+                    if mask == 1 {
+                        continue;
+                    }
+                    projected[node].set_position(if mask & 4 != 0 { 2 } else { 1 });
+                }
+                let mut at = layout_parent(node);
+                for _ in 0..=exact_core::layout_seam::MAX_LAYOUT_DEPTH {
+                    let Some(id) = at else { break };
+                    if let Some(c) = choice(id) {
+                        projected[id].set_position(u8::from(c.possible(key) & 1 == 0));
+                    }
+                    at = layout_parent(id);
+                }
+                paint_gaps(
+                    core::iter::once((node, &projected[node])),
+                    &projected,
+                    &layout_parent,
+                    |node, reason| {
+                        let kind = core::mem::discriminant(&reason);
+                        if previous.replace(kind) != Some(kind) {
+                            report(node, reason);
+                        }
+                    },
+                );
+            }
+        }
+    }
     zero_minima
 }

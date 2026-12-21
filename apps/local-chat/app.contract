@@ -55,6 +55,7 @@ component LocalChat:
   state fullQuestion = false
   state omitted = false
   state exporting = false
+  state flash = false
   state streamReplies = false
   state streamed = false
   state receiving = false
@@ -163,6 +164,7 @@ component LocalChat:
       age = 0
       fullQuestion = false
       includePrevious = false
+      flash = false
       reviewing = true
   action changeContext:
     if reviewing && canReview && complete && fits:
@@ -171,6 +173,9 @@ component LocalChat:
     reviewing = false
     includePrevious = false
     focus("draft")
+  action toggleFlash:
+    if reviewing && canReview:
+      flash = !flash
   action toggleStream:
     if reviewing && canReview:
       streamReplies = !streamReplies
@@ -279,6 +284,7 @@ component LocalChat:
           else:
             text "127.0.0.1:11434" font-size=14 color="light-dark(#545870, #c4c6dc)"
             if reviewing:
+              button (flash ? "Flash on" : "Flash off") aria-label="Flash the taskbar once if minimized when this reply finishes" aria-pressed=flash press=toggleFlash testId="attention" width=106 height=30 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color=(flash ? "light-dark(#514ab7, #bfb8ff)" : "light-dark(#e4e3fb, #37345f)") color=(flash ? "light-dark(#ffffff, #282455)" : "light-dark(#35308a, #e9e7ff)") border-radius=6
               button (streamReplies ? "Stream on" : "Stream off") aria-label="Stream replies" aria-pressed=streamReplies press=toggleStream testId="stream" width=106 height=30 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color=(streamReplies ? "light-dark(#514ab7, #bfb8ff)" : "light-dark(#e4e3fb, #37345f)") color=(streamReplies ? "light-dark(#ffffff, #282455)" : "light-dark(#35308a, #e9e7ff)") border-radius=6
         column flex=1 width="100%" min-height=0 padding=14 gap=(reviewing ? 6 : 10) box-sizing="border-box" background-color="light-dark(#ffffff, #242633)" border-radius=8:
           if exporting:
@@ -313,6 +319,8 @@ component LocalChat:
                 text "The previous exchange is too long to include. Only your draft will be sent." testId="context-limit" font-size=14 color="light-dark(#545870, #c4c6dc)"
             scroll flex=1 min-height=0 width="100%":
               column width="100%" gap=4:
+                if flash:
+                  text "Flash the taskbar once if minimized when this reply is ready." testId="flash-note" font-size=14 color="light-dark(#454960, #c5c9df)"
                 text `Model: ${model}` testId="destination" font-size=14 white-space="pre-wrap" color="light-dark(#545870, #c4c6dc)"
                 if includePrevious:
                   text "Your previous message" font-weight=700 font-size=14 color="light-dark(#913f26, #ffbdad)"

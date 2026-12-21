@@ -24,10 +24,11 @@ NAME = "Apple Development: José Test (ABC1234567)"
 PHONE = "TEST-PHONE"
 ID = "org.example.test"
 DOMAIN = "com.apple.developer.associated-domains"
+SIGN_IN = "com.apple.developer.applesignin"
 GROUPS = "keychain-access-groups"
 TASK = "get-task-allow"
 REQUIRED = {dev.APP: dev.PREFIX + ID, dev.TEAM: "$(TeamIdentifier)", TASK: True,
-            GROUPS: [dev.PREFIX + ID], DOMAIN: ["applinks:example.org"]}
+            GROUPS: [dev.PREFIX + ID], DOMAIN: ["applinks:example.org"], SIGN_IN: ["Default"]}
 
 
 def tool(name, *args, data=b""):
@@ -97,6 +98,7 @@ extendedKeyUsage = codeSigning
             "Entitlements": {
                 dev.APP: PREFIX + ".org.example.*", GROUPS: [PREFIX + ".*", "com.apple.token"],
                 TASK: True, dev.TEAM: TEAM, DOMAIN: "*", "aps-environment": "development",
+                SIGN_IN: ["Default"],
             },
             "ExpirationDate": cls.now + datetime.timedelta(days=2),
             "Name": "Test", "ProvisionedDevices": [PHONE], "TeamIdentifier": [TEAM],
@@ -203,6 +205,32 @@ class Signing(Identity):
             self.assertEqual(prior, (files(unsigned), files(signed)))
             self.assertFalse(list(signed.parent.glob(".exact-ios-stage-*")))
 
+        module = app_dir / "modules/probe"
+        (module / "ios").mkdir(parents=True)
+        (module / "ios/Probe.swift").write_text("// provider")
+        (module / "module.contract").write_text("module:\n  requires signin.apple\n  async read() -> string\n")
+        (app_dir / "app.json").write_text(json.dumps({
+            "app": {"name": "Test", "id": ID}, "grants": ["signin.apple"], "packages": ["local/probe"]
+        }))
+        (app_dir / "app.contract").write_text("""use read from "local/probe"
+component App:
+  mutation answer as shape string
+  action start:
+    send answer = read()
+  view:
+    button "Read" press=start
+""")
+        grants = self.profile["Entitlements"].copy()
+        del grants[SIGN_IN]
+        missing = self.root / "missing.mobileprovision"
+        missing.write_bytes(self.cms(plistlib.dumps(dict(self.profile, Entitlements=grants))))
+        finding = build("--sign-identity", self.pin, "--provisioning-profile", missing)["findings"][0]
+        self.assertIn("Enable Sign in with Apple for the App ID. Regenerate the development "
+                      f'provisioning profile with {SIGN_IN} = ["Default"] and build again. '
+                      "Use --unsigned if this build does not need to sign in.", finding["message"])
+        self.assertEqual(finding["fixes"][0]["action"]["argv"], ["exact", "build", "ios", "--unsigned"])
+        self.assertEqual(prior, (files(unsigned), files(signed)))
+
     def test_snapshot(self):
         self.assertTrue(dev.read_profile(self.path) == (self.path.read_bytes(), self.profile))
         binary = self.root / "binary"
@@ -252,7 +280,8 @@ class Signing(Identity):
         for key, value in [(TASK, False), (TASK, 1), (dev.TEAM, PREFIX), (dev.APP, TEAM + ".*"),
                            (dev.APP, PREFIX + ".org.other.*"), (dev.APP, "*"),
                            (GROUPS, [TEAM + ".*"]), (GROUPS, "*"), (DOMAIN, ["example.org"]),
-                           (DOMAIN, {"unknown": True}), (DOMAIN, ["*", 1])]:
+                           (DOMAIN, {"unknown": True}), (DOMAIN, ["*", 1]),
+                           (SIGN_IN, "Default"), (SIGN_IN, ["*"]), (SIGN_IN, [])]:
             for replacement in [{key: value}, {}]:
                 allowed = self.profile["Entitlements"].copy()
                 del allowed[key]

@@ -918,6 +918,14 @@ fn build_at(
             && !worker_engine
             && enabled(selection::dialog_sheet);
         sources.swift(dialog_sheet, "swift/DialogOwner");
+        own.config.sheet_return =
+            dialog_sheet && enabled(|p| selection::has_node(p, exact_schema::NodeType::List));
+        if own.config.sheet_return {
+            header += "void *exact_clock_shown_list_anchor(void *, const ExactSceneTarget *);\n\
+                       void exact_clock_shown_release_anchor(void *);\n\
+                       bool exact_clock_shown_resolve_anchor(void *, const void *, ExactSceneTarget *, double *);\n";
+            registry += include_str!("../../swift/SheetReturn.swift");
+        }
         if dialog_sheet || (owner.reports_owners() && navigation) {
             sources.push(root().join("apple/swift/ControllerSample.swift"));
             sources.swift(owner.samples_bands(), "swift/NativeChain");

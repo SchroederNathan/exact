@@ -199,9 +199,9 @@ pub use links::{
     COMPONENTS, CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, DYNAMIC_SOURCES, GUARD_CALLS,
     HIDDEN_TEXT, HOST_COMMANDS, HTTP_SENDS, IMAGES, IMAGE_ERRORS, KEYED_REGIONS, LAUNCH_ROOTED,
     LISTS, LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, ORIENTATIONLOCK,
-    PAGINATED, PAINT_ORDER, PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED,
-    SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, TABS, TEXT_ROOT, THEME,
-    TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
+    PAGINATED, PAINT_ORDER, POSITION_CHOICES, PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES,
+    SCHEDULED, SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, STYLE_MASK, TABS,
+    TEXT_ROOT, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
 pub(crate) use links::{forest, held};
 pub use regions::{DescriptionMargins, RegionLinks, RegionTree};
@@ -276,9 +276,10 @@ pub struct Links {
     pub uikit_row_inset: Option<i32>,
     /// The plan sets a property whose words select layout, publication or secure input, has a
     /// list, a region at a delivered list's places ([`delivers`]) or a row of the admission
-    /// table with no unit, makes a call in a guard, toggles display or matches an option, sets a
+    /// table with no unit, makes a call in a guard, toggles display, matches an option, computes position, sets a
     /// native bar, or declares a tab. The bits are [`PROPERTY_WORDS`], [`LISTS`], [`WINDOWS`],
-    /// [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`], [`DISPLAY_TOGGLE`], [`OPTIONAL_DISPLAY`], [`NATIVE_BAR`], [`TABS`] and [`HIDDEN_TEXT`].
+    /// [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`], [`DISPLAY_TOGGLE`], [`OPTIONAL_DISPLAY`],
+    /// [`POSITION_CHOICES`], [`NATIVE_BAR`], [`TABS`] and [`HIDDEN_TEXT`].
     pub property_mask: u32,
     pub body: Bodies,
     /// The opcode names admission accepts: the evaluator's own table where admission is
@@ -402,21 +403,22 @@ impl Links {
         (match self.styles {
             None => 0,
             Some(s) => {
-                STYLED
-                    | (if s.bind.is_some() || matches!(s.paint, Some(p) if p.bind.is_some()) {
-                        BOUND_STYLE
-                    } else {
-                        0
-                    })
-                    | (if s.baked.is_some()
-                        || s.paint.is_some()
-                        || matches!(self.native, Some(n) if n.sheet_headers.is_some())
-                    {
-                        MOUNTED_STYLE
-                    } else {
-                        0
-                    })
-                    | (if s.borders.is_some() { BORDERS } else { 0 })
+                (if s.bind.is_some()
+                    && (self.product.is_none() || self.property_mask & POSITION_CHOICES != 0)
+                {
+                    BOUND_STYLE
+                } else if s.bind.is_some() || matches!(s.paint, Some(p) if p.bind.is_some()) {
+                    STYLE_MASK
+                } else {
+                    STYLED
+                }) | (if s.baked.is_some()
+                    || s.paint.is_some()
+                    || matches!(self.native, Some(n) if n.sheet_headers.is_some())
+                {
+                    MOUNTED_STYLE
+                } else {
+                    0
+                }) | (if s.borders.is_some() { BORDERS } else { 0 })
             }
         }) | (if self.run.is_some() { STATEFUL } else { 0 })
             | (if self.columns.is_some() { CARRIED } else { 0 })
@@ -731,8 +733,8 @@ pub use exact_core::vm::{Admission, Counts};
 pub use style_selection::{
     binds_focus_or_link, grid_column_count, grid_guard_in_scope, grid_style_links,
     grid_template_id, grid_templates, measures_typography, needs_offset_bases, needs_paint_order,
-    selectable_group, selectable_text, selection_binding, style_operand, suppress_focus_ring,
-    unread_rows, unread_style, unsupported_blocks, uses_focus_ring_override,
+    position_choices, selectable_group, selectable_text, selection_binding, style_operand,
+    suppress_focus_ring, unread_rows, unread_style, unsupported_blocks, uses_focus_ring_override,
     uses_selectable_paragraph, uses_selection_group, uses_text_selection, OffsetLink, StyleOptOuts,
     OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
 };

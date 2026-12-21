@@ -174,6 +174,10 @@ mod seeds {
                 <span style="writing-mode:vertical-rl;line-height:22px">Some text</span>
             </div>"#,
         );
+        let relative = format!(
+            "<!doctype html>{HARNESS}{AHEM}{}",
+            crate::findings::flex_lines::RELATIVE_INLINE
+        );
         let flex_after_break = simple(
             "",
             r#"First<br>Second<box-row id="t" style="display:flex;width:240px">
@@ -190,6 +194,7 @@ mod seeds {
         let field = scripted(crate::findings::flex_text_fields::CHANGE);
         let auto_height = scripted(crate::findings::flex_relayout::AUTO);
         let empty_grid = scripted(crate::findings::grid_position::EMPTY);
+        let lists = scripted(crate::findings::containment::LISTS);
         let graphic = simple(
             "",
             r#"<div style="width:240px"><svg id="t" viewBox="0 0 6 1"
@@ -290,6 +295,15 @@ mod seeds {
                 edit: Some(("host.removeChild(item);", "")),
                 ..same("retained-grid-item", empty_grid, "reading-differs")
             },
+            same("select-rows", lists.clone(), "pass"),
+            Seed {
+                edit: Some(("= across;", "= across + 1;")),
+                ..same("changed-select-width", lists.clone(), "reading-differs")
+            },
+            Seed {
+                edit: Some(("test.size || 4", "test.size || 2")),
+                ..same("stale-select-rows", lists, "reading-differs")
+            },
             same("empty-columns", simple("", crate::findings::containment::COLUMNS), "pass"),
             Seed {
                 edit: Some(("column-count:3;", "column-count:2;")),
@@ -350,6 +364,12 @@ mod seeds {
                 ..same("lost-quirks-mode", wrappers, "reading-differs")
             },
             same("first-line-grid", lines.clone(), "pass"),
+            same("relative-inline-at-load", relative.clone(), "pass"),
+            Seed {
+                // Removing one line preserves the top of the first fragment.
+                edit: Some(("XXX XXX XXX", "XXX XXX")),
+                ..same("missing-inline-line", relative, "reading-differs")
+            },
             same("vertical-flex-line", vertical.clone(), "pass"),
             Seed {
                 // The width still passes, but the browser must catch the shorter line.

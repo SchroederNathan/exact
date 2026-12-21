@@ -193,6 +193,7 @@ extension SessionView {
           return
         }
       #endif
+      settleSheetReturn(self, false)
       completeModuleCommands(self, false)
       refuse(String(describing: error))
       #if DEVELOPMENT
@@ -281,6 +282,7 @@ extension SessionView {
       #endif
       guard hatchObserverAlive(self, session, snapshot, observer) else { return }
       self.acknowledgement = nil
+      settleSheetReturn(self, accepted)
       if accepted {
         // UIKit can ask for the resized page inside animateChanges. Its measured
         // layout needs the previous revision's acknowledgement to be clear.
@@ -527,3 +529,5 @@ private func sampleViewGeometry(_: some UIView) -> Bool { false }
 ) -> Bool { true }
 
 private func pendingSheetStops(_: some UIView, _: Revision) -> ((SessionView) -> Void)? { nil }
+
+@MainActor private func settleSheetReturn(_: some UIView, _: Bool) {}

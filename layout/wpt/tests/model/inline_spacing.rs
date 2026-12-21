@@ -74,6 +74,17 @@ pub(super) fn group_sizes_only(
 }
 
 impl Build<'_, '_, '_> {
+    pub(super) fn has_in_flow_block(&self, index: usize) -> bool {
+        self.before_boxes[index].is_some()
+            || self.doc.elements[index].children.iter().any(|child| {
+                let Child::Element(id) = child else {
+                    return false;
+                };
+                let s = &self.styles[*id];
+                !s.hidden && !s.positioned && s.float == FloatSide::None && !inline(s.display)
+            })
+    }
+
     pub(super) fn subtree_needs_text_metrics(&self, index: usize) -> bool {
         if self.styles[index].hidden
             || self.independent_text.contains(&index)
