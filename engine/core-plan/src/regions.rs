@@ -1,6 +1,6 @@
 use super::sites::selected_layout_kind;
 use super::support::{Field, Lower};
-use crate::vocab::StyleId as S;
+use crate::{vocab::StyleId as S, AdmissionHost, BindingKey};
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::any::Any;
 use exact_core::keyed::{instances::Instances, schedule::Interval, tree::Node};
@@ -206,6 +206,7 @@ pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
 
 pub(super) fn check<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
+    host: AdmissionHost,
     styles: Option<&crate::StyleUnit>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<(), &'static str> {
@@ -218,7 +219,14 @@ pub(super) fn check<const LISTS: bool, const ROWS: u32>(
             Vec::new()
         },
         |n| selected_layout_kind::<LISTS, ROWS>(p, n),
-        |b| classify_binding::<LISTS, ROWS>(p, b, styles, columns, &checked),
+        |b| {
+            // UIKit checks every filter at its declaration, where a refusal
+            // can name the binding even when several arms share it.
+            if host == AdmissionHost::UIKit && b.is_style(S::Filter) {
+                return Ok(None);
+            }
+            classify_binding::<LISTS, ROWS>(p, b, styles, columns, &checked)
+        },
     )
 }
 

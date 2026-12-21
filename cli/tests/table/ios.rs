@@ -59,6 +59,11 @@ component Panel(query: string):
         finding_sites(&bad, "style-binding.computed"),
         [("app.contract", 9)]
     );
+    assert!(
+        finding(&bad, "regions.style-binding.computed").is_none(),
+        "{:?}",
+        bad.findings
+    );
     assert_eq!(check(source).exit_code, 0);
 }
 

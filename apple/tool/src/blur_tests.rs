@@ -61,8 +61,10 @@ fn a_shared_blur_binding_distinguishes_a_missing_frame_from_an_invalid_choice() 
             assert_eq!(error.key.as_deref(), Some("style-binding.computed"));
             assert_eq!(error.nodes, [node]);
             assert!(error.binding.is_some());
+            assert!(error.guidance.as_deref().unwrap().contains("blur("));
         }
     };
     check(source, true);
+    check(&source.replace("blur(2px)", "blur(65px)"), false);
     check(&source.replace(r#""blur(2px)""#, "query.trim()"), false);
 }

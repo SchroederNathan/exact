@@ -36,6 +36,11 @@ fn foreground_blur_checks_both_choices_with_the_selected_guard_reader() {
     let gap: Counts = [("style-binding.computed".into(), 1)].into();
     let invalid =
         ["blur(65px)", "brightness(2)"].map(|bad| plan(&source.replace("blur(2px)", bad)));
+    let regional = plan(
+        &source
+            .replace("    text", "    column:\n      if true:\n        text")
+            .replace("blur(2px)", "blur(65px)"),
+    );
     for controls in [0, CONTROLS] {
         let mut links = DYNAMIC.in_column(StyleColumn::Ios);
         links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
@@ -52,6 +57,10 @@ fn foreground_blur_checks_both_choices_with_the_selected_guard_reader() {
             assert_eq!(links.admit(p).unwrap().missing, gap);
             assert_eq!(without(p), gap);
         }
+        assert_eq!(links.admit(&regional).unwrap().missing, gap);
+        assert_eq!(without(&regional), gap);
+        let other = links.admit_appkit(&regional).unwrap().missing;
+        assert_eq!(other.get("regions.style-binding.computed"), Some(&1));
         assert_eq!(without(&guarded), gap);
         assert!(without(&plain).is_empty());
         links.property_mask &= !GUARD_CALLS;

@@ -323,7 +323,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         if let Err(r) = links
             .region_shape::<SELECT>(p)
             .ok_or("regions.unlinked")
-            .and_then(|f| f(p, region_styles.as_ref(), columns))
+            .and_then(|f| f(p, host, region_styles.as_ref(), columns))
         {
             record(r, 1);
         }
