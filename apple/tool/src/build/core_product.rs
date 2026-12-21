@@ -449,40 +449,10 @@ impl Selected {
                 &mut gaps,
             );
             self.links = Some(links.map_err(|reason| {
-                if let Some(map) = map.filter(|_| !gaps.is_empty()) {
-                    let mut findings = Vec::new();
-                    for (node, id) in crate::admit::paint_sites(plan, &gaps) {
-                        let binding = plan.binding(id);
-                        let Some((file, span)) =
-                            map.binding_source(node.0 as usize, binding.kind, binding.id)
-                        else {
-                            continue;
-                        };
-                        let Some((_, text)) =
-                            map.compiled_sources().find(|(path, _)| *path == file)
-                        else {
-                            continue;
-                        };
-                        let Some((start, end)) = contract::edits::span_byte_range(text, span)
-                        else {
-                            continue;
-                        };
-                        let mut finding =
-                            crate::failure::check_failed(&reason, &["exact", "check", "ios"])
-                                .range(exact_diag::Range::in_text(
-                                    file.to_string_lossy(),
-                                    text,
-                                    start,
-                                    end,
-                                ));
-                        finding.actual = Some("style-binding.computed".into());
-                        finding.expected =
-                            Some(exact_core_link::uikit_paint_repair(&binding).into());
-                        findings.push(finding);
-                    }
-                    if !findings.is_empty() {
-                        return Failure::Admission(findings);
-                    }
+                if let Some(failure) = map
+                    .and_then(|map| crate::admit::paint_failure(plan, map, &gaps, &reason))
+                {
+                    return failure;
                 }
                 Failure::finding(
                     format!("the incremental core does not admit this plan whole: {reason}"),

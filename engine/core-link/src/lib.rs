@@ -26,11 +26,12 @@ use layout::driver;
 pub use layout::layout_link;
 mod native;
 pub use native::{
-    admit_ios, admit_ios_account, android_presenter_refusals, app_clipboard_writer,
-    check_android_commands, clipboard_writer, emit_appkit, emit_appkit_development,
-    emit_apple_with_sites, emit_module_development, emit_native, emit_native_with_colours,
-    emit_uikit, emit_uikit_development, enable_plan_updates, uikit_filter_site, uikit_paint_repair,
-    AndroidPresenterRefusal, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
+    admit_ios, admit_ios_account, admit_ios_with_sites, android_presenter_refusals,
+    app_clipboard_writer, check_android_commands, clipboard_writer, emit_appkit,
+    emit_appkit_development, emit_apple_with_sites, emit_module_development, emit_native,
+    emit_native_with_colours, emit_uikit, emit_uikit_development, enable_plan_updates,
+    uikit_filter_site, uikit_paint_repair, AndroidPresenterRefusal, UIKIT_FILTER_REPAIR,
+    UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod post_stream;
@@ -517,33 +518,11 @@ fn emit_for_with_sites(
         _ => (DYNAMIC_LITERAL_COLOURS, StyleColumn::Web),
     };
     let mut base_links = style_links.in_column(column);
-    if with_images {
-        base_links.property_mask |= exact_core_plan::IMAGES;
-    }
     let public_account = host == AdmissionHost::AndroidCanvas && p.account_call().is_some();
     if public_account {
         base_links = android_accounts(base_links, p);
     }
-    let providers = native::provider_mask(host, p);
-    base_links.property_mask |= providers;
-    let admission = base_links.admit_on(target, p, |site, key| {
-        if host == AdmissionHost::UIKit
-            && key == "style-binding.computed"
-            && uikit_filter_site(p, site)
-        {
-            sites.push(site);
-        }
-    })?;
-    // A partial set of paint sites would hide the other admission findings.
-    if !sites.is_empty() {
-        if admission.missing.len() == 1
-            && admission.missing.get("style-binding.computed") == Some(&sites.len())
-        {
-            return Err(native::paint_refusal(p, sites));
-        }
-        sites.clear();
-    }
-    exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
+    let (admission, providers) = native::admit_product(p, target, base_links, with_images, sites)?;
     let used = &admission.used;
     let has = |key: &str| used.contains_key(key);
     let android = host == AdmissionHost::AndroidCanvas;

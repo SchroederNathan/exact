@@ -81,7 +81,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 pub(crate) use link::emit_uikit as ios_links;
 
-pub(crate) fn paint_sites(
+fn paint_sites(
     plan: &Plan,
     gaps: &[exact_core_plan::AdmissionSite],
 ) -> Vec<(NodesId, exact_plan::BindingsId)> {
@@ -93,6 +93,33 @@ pub(crate) fn paint_sites(
         .flat_map(|(i, node)| node.bindings.iter().map(move |id| (NodesId(i as u32), id)))
         .filter(|&(node, id)| gaps.contains(&Binding(id)) || gaps.contains(&NodeBinding(node, id)))
         .collect()
+}
+
+pub(crate) fn paint_failure(
+    plan: &Plan,
+    map: &contract::SourceMap,
+    gaps: &[exact_core_plan::AdmissionSite],
+    reason: &str,
+) -> Option<crate::Failure> {
+    if gaps.is_empty() {
+        return None;
+    }
+    let sources: BTreeMap<_, _> = map.compiled_sources().collect();
+    let findings: Vec<_> = paint_sites(plan, gaps)
+        .into_iter()
+        .filter_map(|(node, id)| {
+            let binding = plan.binding(id);
+            let (file, span) = map.binding_source(node.0 as usize, binding.kind, binding.id)?;
+            let text = sources.get(file)?;
+            let (start, end) = contract::edits::span_byte_range(text, span)?;
+            let mut finding = crate::failure::check_failed(reason, &["exact", "check", "ios"])
+                .range(Range::in_text(file.to_string_lossy(), text, start, end));
+            finding.actual = Some("style-binding.computed".into());
+            finding.expected = Some(link::uikit_paint_repair(&binding).into());
+            Some(finding)
+        })
+        .collect();
+    (!findings.is_empty()).then_some(crate::Failure::Admission(findings))
 }
 
 fn minute_picker_supported(plan: &Plan, node: &NodesRow) -> bool {
