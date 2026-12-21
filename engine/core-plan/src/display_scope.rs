@@ -1,39 +1,31 @@
 //! Inputs available to style choices at mount and during row replay.
-use alloc::{collections::BTreeSet, vec, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec,
+    vec::Vec,
+};
 use exact_core::demand::bindings::DependencyOrder;
 use exact_core_regions::template::component_scopes;
 use exact_plan::{ArmsId, BindingsRow, Opcode, Plan, RegionKind, SlotsId, TypeKind, TypesId};
 
 #[derive(Default)]
 pub(super) struct FillCallers {
-    index: Vec<u32>,
-    lists: Vec<(ArmsId, Vec<Option<ArmsId>>)>,
+    lists: BTreeMap<ArmsId, Vec<Option<ArmsId>>>,
     bodies: Vec<bool>,
     regions: Vec<bool>,
 }
 
 impl FillCallers {
     fn caller(&self, id: ArmsId) -> Option<(bool, Option<ArmsId>, &[Option<ArmsId>])> {
-        let slot = *self.index.get(id.0 as usize)?;
-        if slot == u32::MAX {
-            return None;
-        }
-        let (&first, others) = self.lists[slot as usize].1.split_first()?;
+        let (&first, others) = self.lists.get(&id)?.split_first()?;
         Some((self.bodies[id.0 as usize], first, others))
     }
 
     fn add(&mut self, p: &Plan, fill: ArmsId, caller: Option<ArmsId>) {
         if self.lists.is_empty() {
             self.bodies = p.component_bodies();
-            self.index.resize(p.arms.len(), u32::MAX);
         }
-        let at = &mut self.index[fill.0 as usize];
-        if *at == u32::MAX {
-            *at = self.lists.len() as u32;
-            self.lists.push((fill, vec![caller]));
-        } else {
-            self.lists[*at as usize].1.push(caller);
-        }
+        self.lists.entry(fill).or_default().push(caller);
     }
 }
 
@@ -50,16 +42,14 @@ fn blocked_by_fill_cycle(p: &Plan, fills: &FillCallers) -> Vec<bool> {
         }
     }
     for (fill, callers) in &fills.lists {
-        callers
-            .iter()
-            .flatten()
-            .for_each(|c| paths.reads(fill.0 as usize, c.0 as usize));
+        for caller in callers.iter().flatten() {
+            paths.reads(fill.0 as usize, caller.0 as usize);
+        }
     }
     let mut blocked = vec![true; p.arms.len()];
-    paths
-        .resolvable()
-        .into_iter()
-        .for_each(|i| blocked[i] = false);
+    for i in paths.resolvable() {
+        blocked[i] = false;
+    }
     blocked
 }
 
@@ -276,7 +266,7 @@ pub struct DisplayScope<'p> {
 pub(super) struct Inputs {
     ready: Vec<Readiness>,
     calls: Vec<BodyCalls>,
-    arguments: Vec<Argument>,
+    arguments: BTreeMap<usize, Vec<Argument>>,
     blocked_arms: Vec<bool>,
     fills: FillCallers,
 }
@@ -296,21 +286,11 @@ struct BodyCalls {
     unframed: bool,
 }
 
-#[derive(Clone, Copy)]
-struct Argument {
-    prop: u32,
-    arm: Option<ArmsId>,
-    expr: exact_plan::Code,
-}
-
-fn prop_args(inputs: &[Argument], derive: usize) -> &[Argument] {
-    let tail = &inputs[inputs.partition_point(|arg| arg.prop < derive as u32)..];
-    &tail[..tail.partition_point(|arg| arg.prop == derive as u32)]
-}
+type Argument = (Option<ArmsId>, exact_plan::Code);
 
 // The ordinary derive order sees prop placeholders. Here the caller's
 // arguments and local initializers can also supply a display input.
-fn caller_inputs(p: &Plan, inputs: &mut Inputs) -> Vec<usize> {
+fn caller_inputs(p: &Plan, inputs: &mut Inputs) {
     inputs.fills.regions = p.component_regions();
     inputs.calls.resize(p.arms.len(), BodyCalls::default());
     for (caller, scope) in p.component_uses.iter().zip(component_scopes(p)) {
@@ -322,29 +302,14 @@ fn caller_inputs(p: &Plan, inputs: &mut Inputs) -> Vec<usize> {
         body.count += 1;
         body.unframed |= !scope.captured;
         for (prop, arg) in def.props.iter().zip(caller.args.iter()) {
-            inputs.arguments.push(Argument {
-                prop: prop.0,
-                arm: caller.arm,
-                expr: p.arg(arg).expr,
-            });
+            let args = inputs.arguments.entry(prop.0 as usize).or_default();
+            args.push((caller.arm, p.arg(arg).expr));
         }
     }
     inputs.blocked_arms = blocked_by_fill_cycle(p, &inputs.fills);
-    inputs.arguments.sort_by_key(|arg| arg.prop);
-    let mut order = input_order(p, &inputs.arguments);
-    // A shared body can use a prop only when every caller supplies it.
-    order.retain(|&i| {
-        i >= p.derives.len()
-            || p.derives[i].owner.is_none_or(|owner| {
-                let args = prop_args(&inputs.arguments, i);
-                (!args.is_empty() && args.len() == inputs.calls(owner).count)
-                    || p.component_prop(i as u32).is_none()
-            })
-    });
-    order
 }
 
-fn input_order(p: &Plan, inputs: &[Argument]) -> Vec<usize> {
+fn input_order(p: &Plan, inputs: &Inputs) -> Vec<usize> {
     let slot_base = p.derives.len();
     let mut order = DependencyOrder::new(slot_base + p.slots.len());
     let rank = |order: &mut DependencyOrder, i, expr| {
@@ -357,15 +322,13 @@ fn input_order(p: &Plan, inputs: &[Argument]) -> Vec<usize> {
             }
         });
     };
-    let mut rest = inputs;
     for (i, row) in p.derives.iter().enumerate() {
-        let n = rest.iter().take_while(|a| a.prop as usize == i).count();
-        let (args, tail) = rest.split_at(n);
-        rest = tail;
-        if args.is_empty() {
-            rank(&mut order, i, row.body);
+        if let Some(args) = inputs.arguments.get(&i) {
+            for &(_, expr) in args {
+                rank(&mut order, i, expr);
+            }
         } else {
-            args.iter().for_each(|a| rank(&mut order, i, a.expr));
+            rank(&mut order, i, row.body);
         }
     }
     // The renderer initializes each frame's slots in declaration order.
@@ -444,11 +407,8 @@ impl DisplayScope<'_> {
         id: u32,
         mut check: impl FnMut(Option<ArmsId>, exact_plan::Code) -> Option<()>,
     ) -> Option<()> {
-        let args = prop_args(&self.inputs.as_ref()?.arguments, id as usize);
-        if args.is_empty() {
-            return None;
-        }
-        args.iter().try_for_each(|arg| check(arg.arm, arg.expr))
+        let args = self.inputs.as_ref()?.arguments.get(&(id as usize))?;
+        args.iter().try_for_each(|&(arm, expr)| check(arm, expr))
     }
 
     fn reads<const COMPONENTS: bool>(
@@ -544,13 +504,12 @@ impl DisplayScope<'_> {
     fn input_readiness<const COMPONENTS: bool>(&self) -> Inputs {
         let p = self.plan;
         let mut inputs = Inputs::default();
-        let ordered = if COMPONENTS && !p.component_defs.is_empty() {
-            Some(caller_inputs(p, &mut inputs))
-        } else if p.slots.iter().any(|s| s.owner.is_some()) {
-            Some(input_order(p, &[]))
-        } else {
-            None
-        };
+        let components = COMPONENTS && !p.component_defs.is_empty();
+        if components {
+            caller_inputs(p, &mut inputs);
+        }
+        let ordered = (components || p.slots.iter().any(|s| s.owner.is_some()))
+            .then(|| input_order(p, &inputs));
         let slots = if ordered.is_some() { p.slots.len() } else { 0 };
         inputs.ready = vec![UNAVAILABLE; p.derives.len() + slots];
         let mut blocked = vec![false; if slots == 0 { 0 } else { p.arms.len() }];
@@ -574,11 +533,24 @@ impl DisplayScope<'_> {
                 }
                 continue;
             };
-            if let Some(mut input) = prop_args(&inputs.arguments, i)
-                .iter()
-                .map(|arg| self.reads::<COMPONENTS>(arg.arm, arg.expr, &inputs))
-                .reduce(|a, b| a | b)
+            let args = if COMPONENTS {
+                inputs.arguments.get(&i)
+            } else {
+                None
+            };
+            // Every caller must supply the prop before its body can read it.
+            if components
+                && row.owner.is_some_and(|id| {
+                    args.is_none_or(|args| args.len() != inputs.calls(id).count)
+                        && p.component_prop(i as u32).is_some()
+                })
             {
+                continue;
+            }
+            if let Some(args) = args {
+                let mut input = args.iter().fold(0, |bits, &(arm, expr)| {
+                    bits | self.reads::<COMPONENTS>(arm, expr, &inputs)
+                });
                 // A fill reads the argument's value without entering its caller's frame.
                 if input & CALLER_ONLY != 0 {
                     input = (input | LATE) & !CALLER_ONLY;
