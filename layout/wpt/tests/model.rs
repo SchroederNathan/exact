@@ -932,6 +932,7 @@ pub fn convert_with_overrides(
         style.text.font.weight = font.weight;
         style.text.font.font = match (font.family, font.weight, styles[index].writing.mode) {
             (Family::Serif, 400, WritingMode::HorizontalTb) => DEFAULT_SERIF,
+            _ if font.ready(doc) => crate::ahem::AHEM_FACE,
             _ => FontId(index.try_into().unwrap()),
         };
         style.text.text_align = styles[index].text_align;

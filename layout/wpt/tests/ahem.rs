@@ -2,6 +2,7 @@ use exact_layout::*;
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
 use ttf_parser::Face;
 
+pub const AHEM_FACE: FontId = FontId::custom_stack(0, false);
 pub const DEFAULT_SERIF: FontId = FontId::generic(1, false);
 
 pub fn line_metrics(font: FontId) -> FontMetrics {
@@ -131,7 +132,14 @@ impl Shaper for Ahem {
     }
 
     fn metrics(&mut self, font: FontId) -> FontMetrics {
-        line_metrics(font)
+        let mut metrics = line_metrics(font);
+        if font.0 == AHEM_FACE.0 {
+            // Chrome rounds each face metric before adding half-leading.
+            // Ahem at 12.5 px has a 10 px ascent and a 2 px descent.
+            metrics.ascent = (metrics.ascent - 0.5).ceil();
+            metrics.descent = (metrics.descent - 0.5).ceil();
+        }
+        metrics
     }
 
     fn fallback(&mut self, text: &str, style: &FontStyle, _: Lang) -> Vec<(Range<usize>, FontId)> {

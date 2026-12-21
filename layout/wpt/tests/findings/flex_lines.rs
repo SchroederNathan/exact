@@ -141,3 +141,20 @@ fn adjacent_rows_keep_each_vertical_items_own_width() {
         "font",
     );
 }
+
+#[test]
+fn ahem_rounds_the_ascent_and_descent_before_aligning_flex_items() {
+    let column = format!(
+        r#"{AHEM}<div id="t" style="display:flex;position:relative;writing-mode:vertical-lr;
+            flex-direction:column;align-items:baseline;height:200px">
+          <div style="writing-mode:horizontal-tb;font:16px/1 Ahem" data-offset-y="7">XX<br>X</div>
+          <div style="writing-mode:horizontal-tb;font:13px/1 Ahem" data-offset-y="10">X<br>XX</div>
+          <div style="font:16px/1 Ahem;width:40px;height:40px" data-offset-y="0"></div>
+        </div>"#
+    );
+    admit(&column, READY);
+    admit(&column.replace("13px", "12px"), READY);
+    let changed = fixture(&column.replace("13px", "10px"), READY, HARNESS);
+    assert!(matches!(changed.outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "12"));
+}
