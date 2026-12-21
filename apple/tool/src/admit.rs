@@ -454,6 +454,7 @@ pub fn check_ios_plan(
         &mut paint_gaps,
     ) {
         if !paint_gaps.is_empty() {
+            let before = refusals.len();
             for (node, id) in paint_sites(plan, &paint_gaps) {
                 refusals.push(IosAdmissionRefusal {
                     range: None,
@@ -464,7 +465,9 @@ pub fn check_ios_plan(
                     binding: Some(id),
                 });
             }
-            return Err(refusals);
+            if refusals.len() > before {
+                return Err(refusals);
+            }
         }
         let raw = err.to_string();
         let (key, guidance) = format_refusal_guidance(&raw);

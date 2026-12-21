@@ -37,6 +37,23 @@ fn a_query_can_blur_the_image_and_label_in_a_uikit_product() {
 }
 
 #[test]
+fn an_unattached_filter_still_reports_a_plan_error() {
+    let (app, mut plan) = compile_ios_plan(
+        r#"component App:
+  state query = "Lake"
+  view:
+    text "Lake" filter=(query.trim().isEmpty() ? "none" : query.trim())
+"#,
+    );
+    plan.nodes.to_mut()[0].bindings.len = 0;
+    let plan = Plan::decode(&plan.encode()).unwrap();
+    let errors = check_ios_plan(&plan, app.path(), false, true).unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].nodes.is_empty());
+    assert!(errors[0].message.contains("filter"), "{errors:?}");
+}
+
+#[test]
 fn a_shared_blur_binding_distinguishes_a_missing_frame_from_an_invalid_choice() {
     let source = r#"component App:
   state query = "Lake"
