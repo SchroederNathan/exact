@@ -1,6 +1,8 @@
 use super::*;
 use crate::seeds::HARNESS;
 
+const BADGE: &str = r#"<div class="badge">Test</div>"#;
+
 pub(crate) const ABSOLUTE: &str = r#"
     <style>
       .grid { display:grid }
@@ -37,8 +39,26 @@ fn absolute_border_changes_leave_the_stretched_flex_height_definite() {
     admit(&ABSOLUTE.replace("badge of", "const badge of"), "");
     let changed = ABSOLUTE.replace("height:50%", "height:25%");
     assert!(matches!(fixture(&changed, "", HARNESS).outcome, Outcome::Differs(d) if d.got == "8"));
-    let empty = ABSOLUTE.replace(r#""badge">Test"#, r#""badge" data-expected-height="2">"#);
-    assert!(matches!(fixture(&empty, "", HARNESS).outcome, Outcome::Differs(d) if d.got == "14"));
+}
+
+#[test]
+fn both_absolute_children_receive_the_border_after_the_first_check() {
+    // The runner reports the first mismatch. Expecting 14 px exposes the
+    // initial height. Expecting 2 px exposes the height after the write.
+    let empty = |height| format!(r#"<div class="badge" data-expected-height="{height}"></div>"#);
+    for (children, height) in [
+        (empty(14), "2"),
+        (format!("{}{BADGE}", empty(2)), "14"),
+        (format!("{BADGE}{}", empty(2)), "14"),
+    ] {
+        let page = ABSOLUTE.replace(BADGE, &children);
+        let run = fixture(&page, "", HARNESS);
+        assert!(
+            matches!(&run.outcome, Outcome::Differs(d) if d.got == height),
+            "{children}: {:?}",
+            run.outcome
+        );
+    }
 }
 
 #[test]
@@ -85,8 +105,7 @@ fn border_rechecks_need_a_stable_loop_and_local_measurements() {
 
 #[test]
 fn both_calls_count_toward_the_border_write_limit() {
-    let leaf = r#"<div class="badge">Test</div>"#;
-    let page = |count| ABSOLUTE.replace(leaf, &leaf.repeat(count));
+    let page = |count| ABSOLUTE.replace(BADGE, &BADGE.repeat(count));
     admit(&page(254), "");
     refuse(&page(255), "", "script");
 }
