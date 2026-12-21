@@ -201,7 +201,7 @@ macro_rules! companion {
                 sequence: u32, epoch: u32, run: u32, applied: f64, offset: f64, cancelled: bool,
             ) -> bool {
                 let s = &mut *raw.cast::<SelectedSession>();
-                if let Err(error) = s.drain::<0>(DISPATCH, &mut false) {
+                if let Err(error) = s.drain::<0>(&mut false) {
                     return s.base.record(Err(error));
                 }
                 // Ignore answers for a retired image revision. The displayed one can span several core revisions.
