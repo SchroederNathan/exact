@@ -763,7 +763,9 @@ class ImageStore(
             } finally {
                 bitmap.recycle()
             }
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
             null
         }
     }
