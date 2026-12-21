@@ -140,17 +140,18 @@ final class RowRasterHost {
       host.activeScrollers.insert(scrollId)
     } else {
       host.activeScrollers.remove(scrollId)
+      host.lastScrollSample.removeValue(forKey: scrollId)
     }
     let anyActive = !host.activeScrollers.isEmpty
     host.shelf.isScrolling = anyActive
     if !anyActive {
       host.shelf.trimRestingTo(targetBytes: host.shelf.maxBytes / 4)
       host.upgradeDraftTilesIfNeeded(view: view)
-      if !host.deferredAssetRepaints.isEmpty,
-        let scroll = view.views[scrollId] as? UIScrollView
-      {
-        host.flushDeferredAssetRepaints(view: view, scroll: scroll)
-      }
+    }
+    if !active, !host.deferredAssetRepaints.isEmpty,
+      let scroll = view.views[scrollId] as? UIScrollView
+    {
+      host.flushDeferredAssetRepaints(view: view, scroll: scroll)
     }
   }
 

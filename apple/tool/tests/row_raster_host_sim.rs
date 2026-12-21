@@ -570,6 +570,24 @@ struct RowRasterHostSimTests {
       "the replacement photo never reached the row")
     scroll.warmReplies.removeAll()
     scroll.cachedImages.removeAll()
+    view.views[56] = other
+    for besideDrag in [false, true] {
+      let stopping = deferRows([60])
+      scroll.warmRequests.removeAll()
+      RowRasterHost.setScrollerActive(view, scrollId: 2, active: true)
+      if besideDrag { RowRasterHost.setScrollerActive(view, scrollId: 56, active: true) }
+      let start = CACurrentMediaTime()
+      RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: start)
+      scroll.contentOffset.y = 590
+      RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: start + 0.01)
+      check(stopping.currentScrollVelocity(2) >= 10_000 && stopping.deferredAssetRepaints[60] != nil
+        && scroll.warmRequests == [62], "expected only the local icon during a fast drag")
+      RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
+      check(scroll.warmRequests == [62, 61] && stopping.deferredAssetRepaints.isEmpty
+        && stopping.shelf.isScrolling == besideDrag, "stopping left a visible photo deferred")
+      if besideDrag { RowRasterHost.setScrollerActive(view, scrollId: 56, active: false) }
+    }
+    view.views[56] = nil
   }
 
   @MainActor
