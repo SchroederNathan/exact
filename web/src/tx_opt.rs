@@ -1,5 +1,5 @@
 //! Specialize initial documents and sibling modules for a shared route session.
-use crate::control_emission::pick;
+use crate::control_emission::{choose, pick};
 use crate::events::Template;
 use crate::{active, plan::Plan};
 use exact_plan::{bytecode::Instruction, Opcode, Operand, Stdlib};
@@ -292,10 +292,7 @@ pub(crate) fn emit_cold_boot(
 pub(crate) fn has_virtualized_list(plan: &Plan) -> bool {
     plan.nodes.iter().any(|n| {
         n.node_type == exact_kernel_style::NodeType::List as u8
-            && crate::plan::bindings(plan, &n).any(|b| {
-                b.kind == exact_plan::BindingKind::Prop
-                    && b.id == exact_kernel_style::PropId::Virtualized as u16
-            })
+            && crate::plan::first_prop(plan, &n, exact_kernel_style::PropId::Virtualized).is_some()
     })
 }
 
@@ -349,21 +346,13 @@ pub(crate) fn is_unconditional_static_keep(
         return false;
     }
     let node = plan.node(exact_plan::NodesId(id as u32));
-    // Never elide the root node itself (carries navigate handler and route outlet).
-    if node.parent.is_none() && node.arm.is_none() {
-        return false;
-    }
-    // 1. Verify entire ancestry from cold route root is unconditionally mounted
-    // (only baked route arms allowed; never inside dynamic When/Match/Each).
-    if plan
-        .arm_path(node.arm)
-        .any(|(_, id)| plan.route_arm(id.0).is_none())
-    {
-        return false;
-    }
-    // 2. Verify entire subtree below `id` is static-pure (no state/resource/mutation reads,
-    // no handlers, no controls, no <head> metadata, no dynamic regions).
-    subtree_static_pure(plan, id, false)
+    // The root carries the navigate handler and route outlet. Below it only
+    // baked route arms guarantee that the subtree stays mounted.
+    (node.parent.is_some() || node.arm.is_some())
+        && plan
+            .arm_path(node.arm)
+            .all(|(_, id)| plan.route_arm(id.0).is_some())
+        && subtree_static_pure(plan, id, false)
 }
 
 // Both route folding and cold subtree selection require stable inputs.
@@ -444,26 +433,16 @@ fn children_static_pure(
             .all(|(id, _)| region_static_pure(plan, id, allow_local_item))
 }
 
+// A kept subtree has no mutable inputs, handlers, controls, head metadata or dynamic regions.
 fn subtree_static_pure(plan: &Plan, id: usize, allow_local_item: bool) -> bool {
-    use exact_kernel_style::NodeType;
-    let node = plan.node(exact_plan::NodesId(id as u32));
+    use exact_kernel_style::NodeType::{self, Canvas, Control, Head, NativeView, Video};
     let node_id = exact_plan::NodesId(id as u32);
-    if matches!(
-        NodeType::from_wire(node.node_type),
-        Some(
-            NodeType::Head
-                | NodeType::Canvas
-                | NodeType::Control
-                | NodeType::Video
-                | NodeType::NativeView
-        )
-    ) {
-        return false;
-    }
-    if node.handlers.len > 0 || crate::control::row_kind(plan, id, &node) != 0 {
-        return false;
-    }
-    if crate::list_window::pitch(plan, node_id).is_some()
+    let node = plan.node(node_id);
+    let kind = NodeType::from_wire(node.node_type);
+    if matches!(kind, Some(Head | Canvas | Control | Video | NativeView))
+        || node.handlers.len > 0
+        || crate::control::row_kind(plan, id, &node) != 0
+        || crate::list_window::pitch(plan, node_id).is_some()
         || crate::mode::has_pin(plan, node_id)
         || crate::projection::props::artwork::role_inputs(plan, node_id)
             .next()
@@ -568,11 +547,7 @@ function routeShape(v){{return Object.defineProperties(v,{{stack:{{get(){{return
     } else {
         String::new()
     };
-    let restore_router = if expanded {
-        "routeShape(start.router)"
-    } else {
-        "start.router"
-    };
+    let restore_router = choose(expanded, "routeShape(start.router)", "start.router");
     let url_encode = if plan
         .routes
         .iter()

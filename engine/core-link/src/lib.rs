@@ -243,7 +243,7 @@ const IMAGE_ROWS: u32 = BOUND_ROWS | exact_core_plan::IMAGES;
 
 const fn loader_paint<const ROWS: u32>() -> paint::PaintUnit {
     paint::dynamic_bound_with::<ROWS>()
-        .with_guarded_rotation::<true>()
+        .rotation_checks::<{ exact_core_plan::presentation::ROTATION_GUARDS }, true>()
         .with_scale_origin()
 }
 
@@ -1408,8 +1408,10 @@ fn style_entries(
     if guarded && bound_paint {
         selection |= exact_core_plan::GUARD_CALLS;
     }
-    let rotation_calls =
-        rotation == Some(true) && exact_core_plan::presentation::uses_rotation_calls(p, host);
+    let guards = match rotation {
+        Some(true) => exact_core_plan::presentation::rotation_guards(p, host),
+        _ => 0,
+    };
     let paint = if paints {
         let mut unit = match (open_paint, bound_paint, selection) {
             (true, ..) => format!("dynamic_bound_with::<{selection}>()"),
@@ -1419,8 +1421,8 @@ fn style_entries(
             (_, false, _) => format!("fixed_with::<{selection}>()"),
         };
         if let Some(choices) = rotation {
-            if rotation_calls {
-                write!(unit, ".with_guarded_rotation::<{photo}>()").unwrap();
+            if guards & !exact_core_plan::BOUND_STYLE != 0 {
+                write!(unit, ".rotation_checks::<{guards}, {photo}>()").unwrap();
             } else {
                 write!(unit, ".with_rotation::<{choices}, {photo}>()").unwrap();
             }
@@ -1483,5 +1485,5 @@ fn style_entries(
     if !math_roots.is_empty() {
         out.push('}');
     }
-    Some((out, rotation_calls))
+    Some((out, guards & exact_core_plan::GUARD_CALLS != 0))
 }

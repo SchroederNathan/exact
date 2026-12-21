@@ -880,8 +880,7 @@ packages the current app. Launch the new artifact to exercise the change.
 
 This applies to eligible standalone Apple development builds and the
 Android host classes. Apple release builds and some host combinations
-retain the full build. See [LLP 1172.008.002](../llp/1172.008.002-reusing-the-native-host.rfc.md)
-for the measured scope.
+retain the full build.
 
 The [Stocktake example](../apps/stocktake/README.md) uses one shared Swift
 provider per module and two Android modules with the same external library.

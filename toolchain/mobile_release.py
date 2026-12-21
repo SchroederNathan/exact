@@ -22,6 +22,7 @@ LIB = "lib/arm64-v8a/libexact_android.so"
 SURFACE = "lib/arm64-v8a/libexact_surface.so"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 APPLE_SIGN_IN = "com.apple.developer.applesignin"
+EXPRESSION_RECORD = "linked-expressions.json"
 
 
 def check(condition, message):
@@ -140,14 +141,22 @@ def seal(root, meta):
     return digest(data)
 
 
+def reject_extra_files(extra):
+    if extra:
+        raise ValueError(f"Unexpected worker file {min(extra)!r}. Prepare a fresh input without it.")
+
+
 def verify(root, approval):
     files = inventory(root)
     check(files.pop("input.json", {}).get("sha256") == approval, "worker approval mismatch")
     data = (root / "input.json").read_bytes()
     check(digest(data) == approval, "worker manifest changed")
     record = json.loads(data)
-    check(type(record["schema"]) is int and record["schema"] == 1 and record["files"] == files,
-          "worker contents changed")
+    check(type(record["schema"]) is int and record["schema"] == 1
+          and isinstance(record["files"], dict), "invalid worker manifest")
+    if record["files"] != files:
+        reject_extra_files(files.keys() - record["files"].keys())
+        raise ValueError("worker contents changed")
     return record
 
 
@@ -280,7 +289,7 @@ def android_product(root, meta):
     world = meta.get("world")
     required = {"base.zip", *(symbol_path(lib) for lib in android_libraries(world).values())}
     check(required <= files, "expected base.zip and arm64 symbols")
-    check(files <= required | {"symbols/mapping.txt"}, "extra worker files")
+    reject_extra_files(files - required - {"symbols/mapping.txt"})
     check("-" not in meta["id"], "invalid Android application ID")
     measured = android_input(root, world)
     check(all(meta[key] == value for key, value in measured.items()), "worker plan or native mismatch")
@@ -693,7 +702,10 @@ def approve(app, root, approval, platform, version, build):
     check(meta["rehearsal"] or not meta["id"].startswith("com.example."),
           "example IDs require a rehearsal")
     if platform == "ios":
-        check(all(name.startswith("App.xcarchive/") for name in meta["files"]), "extra worker files")
+        extra = {name for name in meta["files"] if not name.startswith("App.xcarchive/")}
+        if meta["product"] == "ios":
+            extra.discard(EXPRESSION_RECORD)
+        reject_extra_files(extra)
         check(re.fullmatch(r"[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", meta["native"]),
               "invalid archive UUID")
         check_apple_purposes(root / "App.xcarchive", config)

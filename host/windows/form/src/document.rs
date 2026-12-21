@@ -7,11 +7,13 @@ use std::{
 };
 
 pub const LIMIT: u64 = 16 << 20;
+const BOM: &str = "\u{feff}";
 
 pub(super) struct FileSession {
     path: PathBuf,
     _lease: File,
     original: Option<String>,
+    signature: bool,
     saved: u64,
 }
 
@@ -60,6 +62,7 @@ impl FileSession {
         Ok(Self {
             path,
             original: None,
+            signature: false,
             _lease: lease,
             saved: 0,
         })
@@ -69,7 +72,14 @@ impl FileSession {
         if self.saved == revision && self.original.is_some() {
             return Ok(());
         }
-        if text.len() as u64 > LIMIT || text.contains('\0') {
+        // Protect a literal leading U+FEFF only while present. Undo must
+        // still fit an originally unsigned file at the byte limit.
+        let prefix = if self.signature || text.starts_with(BOM) {
+            BOM
+        } else {
+            ""
+        };
+        if (text.len() + prefix.len()) as u64 > LIMIT || text.contains('\0') {
             return Err(io::Error::other(
                 "The note needs UTF-8 text up to 16 MiB without nulls.",
             ));
@@ -79,6 +89,7 @@ impl FileSession {
             .prefix("Draft-")
             .suffix(".md")
             .tempfile_in(parent)?;
+        stage.write_all(prefix.as_bytes())?;
         stage.write_all(text.as_bytes())?;
         stage.as_file().sync_all()?;
         let stage = stage.into_temp_path();
@@ -90,7 +101,7 @@ impl FileSession {
         } else {
             stage.persist_noclobber(&self.path).map_err(|e| e.error)?;
         }
-        self.original = Some(text.to_owned());
+        self.original = Some([prefix, text].concat());
         self.saved = revision;
         Ok(())
     }
@@ -153,6 +164,8 @@ impl Form {
         let mut file = FileSession::acquire(path).map_err(explain)?;
         file.original = read(&file.path).map_err(explain)?;
         let body = file.original.as_deref().unwrap_or_default();
+        file.signature = body.starts_with(BOM);
+        let body = body.strip_prefix(BOM).unwrap_or(body);
         self.host.enter(node, body.to_owned())?;
         if self.host.field_text(node) != body {
             return Err("Could not load the document into its field.".into());
@@ -176,6 +189,7 @@ impl Form {
             return Err("Choose a new name. That file already exists.".into());
         }
         let mut next = FileSession::acquire(path).map_err(|e| e.to_string())?;
+        next.signature = current.signature;
         let field = &self.fields[0];
         next.save(self.host.field_text(field.field.node), field.accepted)
             .map_err(|e| e.to_string())?;

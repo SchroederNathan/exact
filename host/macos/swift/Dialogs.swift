@@ -521,21 +521,26 @@ final class MacDialogHost {
     dismissDialog(dialogId, notifyClose: true)
   }
 
-  func requestCloseDialog(_ dialogId: UInt32) {
+  /// True when the host posted the request to an open dialog, even if its `cancel` handler then
+  /// keeps the dialog open.
+  @discardableResult
+  func requestCloseDialog(_ dialogId: UInt32) -> Bool {
     guard let host, let session = host.session, let snapshot = host.snapshot,
       let target = snapshot.dialogTarget(dialogId), isOpenDialog(dialogId)
-    else { return }
-    if let spec = snapshotDialogSpec(snapshot, dialogId), spec.closedBy == 0 { return }
+    else { return false }
+    if let spec = snapshotDialogSpec(snapshot, dialogId), spec.closedBy == 0 { return false }
     requestSeq += 1
     let reqId = requestSeq
     // Native event wire: request-close = 2.
-    if postAppNativeEventWithRequest(session, target, 2, reqId, "", snapshot) {
-      pendingClose[dialogId] = reqId
-      host.take()
-      if let allowed = queryAppNativeDecisionAllowed(session, reqId, dialogId) {
-        resolveClose(dialogId, request: reqId, generation: target.generation, allowed: allowed)
-      }
+    guard postAppNativeEventWithRequest(session, target, 2, reqId, "", snapshot) else {
+      return false
     }
+    pendingClose[dialogId] = reqId
+    host.take()
+    if let allowed = queryAppNativeDecisionAllowed(session, reqId, dialogId) {
+      resolveClose(dialogId, request: reqId, generation: target.generation, allowed: allowed)
+    }
+    return true
   }
 
   func resolveClose(_ id: UInt32, request: UInt64, generation: UInt32, allowed: Bool) {

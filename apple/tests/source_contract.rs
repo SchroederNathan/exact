@@ -51,24 +51,21 @@ fn applier_and_swift_stay_within_their_ceilings() {
     let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
     let applier = limits["applier_lines"].as_integer().unwrap() as usize;
     let swift = limits["swift_lines"].as_integer().unwrap() as usize;
-    let files: Vec<_> = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("swift"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "swift"))
-        .collect();
-    let applier_lines: usize = files
-        .iter()
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_none_or(|name| !NON_APPLIER.contains(&name))
-        })
-        .map(|p| fs::read_to_string(p).unwrap().lines().count())
-        .sum();
-    let swift_lines: usize = files
-        .iter()
-        .map(|p| fs::read_to_string(p).unwrap().lines().count())
-        .sum();
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("swift");
+    let mut swift_lines = 0;
+    let mut applier_lines = 0;
+    for file in fs::read_dir(host).unwrap() {
+        let path = file.unwrap().path();
+        if !path.extension().is_some_and(|ext| ext == "swift") {
+            continue;
+        }
+        let lines = fs::read_to_string(&path).unwrap().lines().count();
+        swift_lines += lines;
+        let name = path.file_name().and_then(|n| n.to_str());
+        if name.is_none_or(|n| !NON_APPLIER.contains(&n)) {
+            applier_lines += lines;
+        }
+    }
     assert!(
         applier_lines <= applier,
         "applier has {applier_lines} lines, ceiling {applier}"
@@ -481,6 +478,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "SessionChain.swift",
         "NativeChain.swift",
         "ViewGeometry.swift",
+        "ScrollGeometry.swift",
     ] {
         assert!(
             host.join(reader).is_file(),
@@ -490,6 +488,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
     }
     for presenter in [
         "Chrome.swift",
+        "Viewport.swift",
         "Style.swift",
         "Button.swift",
         "Href.swift",
@@ -1320,7 +1319,7 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     let (waiting, _) = dismiss.split_once("let visibleView =").unwrap();
     assert!(waiting.contains("|| dismissing != nil"));
     assert!(waiting.contains("dismissing?.transitionCoordinator"));
-    assert!(waiting.contains("waitAndRetry(coordinator)\n      return"));
+    assert!(waiting.contains("return waitAndRetry(coordinator)"));
     assert!(applier.contains(
         "alongsideTransition: nil, completion: { _ in DispatchQueue.main.async { retry() } }"
     ));

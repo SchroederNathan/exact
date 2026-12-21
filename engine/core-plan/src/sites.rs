@@ -699,6 +699,10 @@ pub fn range_inputs(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
     controls_of_kind(p, LayoutKind::Range)
 }
 
+pub fn range_input(p: &Plan, node: &NodesRow) -> bool {
+    form_control(p, node) == Some(LayoutKind::Range)
+}
+
 pub fn button(p: &Plan, n: &exact_plan::NodesRow) -> bool {
     n.node_type == NodeType::Control as u8 && literal_text(p, n, PropId::Type) == Some("button")
 }

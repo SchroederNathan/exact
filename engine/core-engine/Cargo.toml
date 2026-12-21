@@ -41,6 +41,7 @@ state-schema = ["development"]
 document-reader = []
 typed-drag = []
 form-controls = []
+painted-range = ["form-controls"]
 canvas-draw = ["dep:exact-canvas"]
 
 [dependencies]

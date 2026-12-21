@@ -144,6 +144,7 @@ impl Sources for Playlist {
     const VIDEO: bool = true;
     const MEDIA_TIME: bool = true;
     const MEDIA_SEEK: bool = true;
+    const MEDIA_VOLUME: bool = true;
     const SYSTEM_PLAYBACK: bool = true;
     const SYSTEM_TRACKS: bool = true;
 

@@ -335,6 +335,46 @@ fn a_positioned_table_keeps_its_content_minimum_on_both_axes() {
 }
 
 #[test]
+fn automatic_margins_place_a_table_from_the_start_of_crossed_insets() {
+    for (direction, x) in [("ltr", 14), ("rtl", -5)] {
+        let page = format!(
+            r#"<div style="position:relative;display:inline-block;direction:{direction};
+                           width:24px;height:32px;border:3px solid">
+                <div id="t" style="position:absolute;display:table;margin:auto;
+                                  inset:21px 17px 15px 14px"
+                     data-expected-width="12" data-expected-height="14"
+                     data-offset-x="{x}" data-offset-y="14">
+                    <div style="width:12px;height:14px"></div>
+                </div>
+            </div>"#
+        );
+        admit(&page, CHECK);
+        let moved = page.replace("21px", "22px");
+        let result = fixture(&moved, CHECK, crate::seeds::HARNESS);
+        assert!(matches!(result.outcome, Outcome::Differs(d)
+            if d.attribute == "data-offset-y" && d.got == "15"));
+        for other in [
+            page.replace("21px 17px 15px 14px", "-12px 3px 7px 1px"),
+            page.replace("margin:auto", "margin:0"),
+            page.replace("position:relative", "position:static"),
+            page.replace("data-offset-x", "data-total-x"),
+        ] {
+            refuse(&other, CHECK, "positioned table");
+        }
+    }
+}
+
+#[test]
+fn an_empty_positioned_table_can_keep_space_for_both_column_edges() {
+    let page = r#"<div style="position:relative;width:24px;height:32px">
+        <div id="t" style="position:absolute;display:table;margin:auto;inset:3px;
+             border-spacing:2px 3px" data-expected-width="4" data-offset-x="10"></div></div>"#;
+    refuse(page, CHECK, "positioned table");
+    let cell = page.replace("></div></div>", "><div style='width:0'></div></div></div>");
+    admit(&cell, CHECK);
+}
+
+#[test]
 fn an_empty_table_has_no_outer_tracks_for_an_intrinsic_ratio_transfer() {
     let page = r#"<div id="t" style="width:50px;height:60px">
         <table style="aspect-ratio:1/2;height:100%" data-expected-width="26"></table>

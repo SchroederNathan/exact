@@ -440,7 +440,7 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   expand beyond the limit even when its source fits.
 - **Audio.** A packaged display can select `desktop-audio` for the
   built-in audio element. [Admit](../engine/core-plan/src/admission_tests.rs)
-  only a source, pause state, identifiers and end or error handlers.
+  a source, pause state, identifiers and end or error handlers by default.
   Publish a paused track unless playback is explicit. Deliver source
   and pause changes even when [no pixels change](../engine/core-engine/src/terminal_companion/tests/carried.rs).
   Check the mounted node, generation and source before dispatch.
@@ -488,6 +488,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     Deliver the first completion to the window even while minimized.
     [Check](../host/windows/tests/player/turn.rs) replacement followed by
     replay of the original track and a duplicate completion.
+  - With `Sources::MEDIA_VOLUME`, admit `volume` and `muted` on audio and
+    video. Clamp volume to 0 through 1. Publish zero while muted and
+    preserve the authored level. Send changes even when no pixels
+    change. Apply the latest level on the worker before play, resume
+    and release of the video mute after the dimension check. Keep the
+    load, clock and pause state through level changes. Leave the system
+    mixer alone. [Check](../host/windows/tests/player/turn.rs) a mute
+    during opening and late validation of a replaced video.
   - A presenter with `Sources::MEDIA_TIME` can also admit `timeupdate`
     and `durationchange` on the selected media elements. Register for
     position and duration changes on the playback session before setting
@@ -499,6 +507,16 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     for them. [Player](../apps/player/app.contract) shows the known
     duration at completion and resets the clock on failure, replacement
     or replay.
+  - With `slider`, paint a horizontal range from the normalized value
+    published in the scene (LLP 1258.001 D1). Keep the captured thumb
+    local to the displayed revision and track bounds. Share the track
+    geometry with pointer input. Keep one pending motion sample per
+    capture. Commit only on release, using its final position. Escape,
+    lost capture, replacement or resize cancels the edit. The focused
+    control owns unmodified arrows, Home, End, Page Up and Page Down.
+    Ignore auto-repeat. Use the engine's form edit path for the step
+    and for ordered input and change. [Check a scaled track](../host/windows/tests/window/slider.rs)
+    across capture loss, a changed revision and a disabled control.
   - A timed presenter may opt into `Sources::MEDIA_SEEK`. Route each
     committed `fastSeek(id, seconds)` to the unique media element in
     the action's input frame. Require finite seconds, the matching
@@ -508,7 +526,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     supplies no request ID on `SeekCompleted`. Allow one outstanding
     seek and queue up to sixteen more in order, including equal targets.
     Discard old positions and pending frames when seeking. Resume
-    sampling from the actual landing position. Fail the load on
+    sampling from the actual landing position. Publish the position
+    after the final seek even if it lands on the same whole second.
+    Until then suppress earlier position samples. Player holds only
+    the most recent additional timeline target for that load. Fail the load on
     overflow, refusal or five seconds without acknowledgment.
   - With audio sources and `Sources::MEDIA_KEYS`, convert
     [WM_APPCOMMAND](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-appcommand)
@@ -675,6 +696,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     before calculation. [Check](../host/windows/tests/sheet/app.rs)
     overlapping fills on both axes, a full grid, export, reopening,
     the length limit at Z and undo.
+  - Keep every fill in the undo history. During replay of the applied
+    prefix, skip a fill if the next fill or clear covers its entire
+    rectangle and either clears it or fills in the same direction.
+    Intervening pastes supply their own text. A fill in the other
+    direction can read the earlier result along its starting edge.
+    [Check both directions and undo at 128 edits](../host/windows/tests/sheet/history.rs).
   - In a settled sheet, **Edit** or F2 loads the active cell's source
     into the draft and puts the caret at the end. Require a single
     cell and room for another revision. Preserve a different nonempty
@@ -5754,6 +5781,14 @@ each document. The plan has no file operations. Admit a regular UTF-8
 Markdown file of at most 16 MiB without nulls, or a new path. Reject
 another editor holding the same sidecar lock. Load the field before
 its first frame and retain its mount across saves.
+
+Treat one leading UTF-8 byte order mark as part of the file encoding.
+Keep it out of the editor and preserve it on save, Save As and recovery.
+Compare the complete file for conflicts and count the mark toward the
+byte limit. If the body starts with a literal U+FEFF, write a mark
+before it even when the original had none. In that case remove the
+extra mark when the body no longer starts with U+FEFF.
+[Check first-heading navigation, recovery and reopening](../host/windows/form/tests/document.rs).
 
 Attach the native File menu only to a window with a document. Measure
 the client area after attaching it. Give the field and its text service

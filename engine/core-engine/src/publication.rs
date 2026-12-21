@@ -1132,6 +1132,16 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             _ => (flags, (0, 0)),
         };
+        #[cfg(all(feature = "painted-range", not(any(exact_native, exact_core_no_std))))]
+        if kind == Kind::Range {
+            use crate::forms::FormState;
+            if let Some(FormState::Range {
+                value, min, max, ..
+            }) = FormState::read(kind, &row.properties)
+            {
+                crate::carried::range_position(value, min, max, &mut state);
+            }
+        }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::CARRIED != 0 {
             if let Some(fc) =

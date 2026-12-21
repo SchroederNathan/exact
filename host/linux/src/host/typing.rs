@@ -189,6 +189,10 @@ where
     ///    Escape dismisses an open dialog. The Back key, and Alt with the left arrow, go
     ///    one step back. The arrows, Page Up, Page Down, Home and End scroll.
     pub fn stroke(&mut self, name: &str, held: Held, repeat: bool) -> Result<After, String> {
+        #[cfg(feature = "slider")]
+        if self.slider_key(name, held, repeat)? {
+            return Ok(self.after());
+        }
         let back = name == "BrowserBack" || (name == "ArrowLeft" && held.alt && !held.control);
         if (back || name == "Escape") && self.menu_back(repeat) {
             return Ok(self.after());

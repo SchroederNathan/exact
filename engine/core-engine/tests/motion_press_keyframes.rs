@@ -525,6 +525,34 @@ component Panel:
         }
 
         #[test]
+        fn uikit_rotation_follows_direct_and_derived_viewport_comparisons() {
+            let (mut engine, mut scene) = open_ios(
+                r#"type Screen = { width: number }
+component App:
+  resource screen = exactViewport() as shape Screen
+  derive wide = screen.width >= 600
+  view:
+    column:
+      text("A", testId="direct", rotate=screen.width >= 600 ? "-90deg" : "90deg")
+      text("B", testId="derived", rotate=wide ? "-90deg" : "90deg")
+"#,
+            );
+            let labels = ["direct", "derived"].map(|id| find_by_test_id(&mut engine, id));
+            let poses = |scene: &Snapshot| labels.map(|node| rotation(scene, node));
+            let z = [0., 0., 1.];
+            assert_eq!(poses(&scene), [Some((z, 90.)); 2]);
+            for (width, angle) in [(600., -90.), (599., 90.)] {
+                let viewport = Viewport {
+                    width,
+                    ..exact_engine_api::DEFAULT_VIEWPORT
+                };
+                assert_eq!(engine.resize(viewport), Verdict::Accepted);
+                apply_next(&mut engine, &mut scene);
+                assert_eq!(poses(&scene), [Some((z, angle)); 2]);
+            }
+        }
+
+        #[test]
         fn uikit_rotation_follows_a_trimmed_query_and_clears_both_fields() {
             let (mut engine, mut scene) = open_ios(
                 r#"component App:

@@ -5,6 +5,36 @@ use audio::{Sample, State};
 use display::{AudioEvent, AudioTrack};
 
 #[test]
+fn seeded_opening_a_video_reconciles_the_latest_level_only_for_that_load() {
+    let mut state = State::default();
+    state.video = true;
+    let mut track = AudioTrack {
+        node: 4,
+        generation: 1,
+        source: "clip".into(),
+        paused: false,
+    };
+    assert!(state.update_playback(Some(&track), Some(0.7)));
+    let load = state.load;
+    assert_eq!(state.playback(load), Some((false, Some(0.7), false)));
+    assert!(state.update_playback(Some(&track), Some(0.)));
+    assert!(!state.update_playback(Some(&track), Some(0.)));
+    assert!(state.validated(load));
+    assert_eq!(state.playback(load), Some((false, Some(0.), true)));
+    track.paused = true;
+    assert!(state.update_playback(Some(&track), Some(0.3)));
+    assert_eq!(state.playback(load), Some((true, Some(0.3), true)));
+    track.generation += 1;
+    assert!(state.update_playback(Some(&track), Some(0.3)));
+    assert!(!state.validated(load));
+    assert_eq!(state.playback(load), None);
+    assert_eq!(state.playback(state.load), Some((true, Some(0.3), false)));
+    assert!(state.complete(state.load, AudioEvent::Error));
+    assert!(!state.validated(state.load));
+    assert_eq!(state.playback(state.load), None);
+}
+
+#[test]
 fn seeded_pause_press_finishes_before_the_clock_repaints() {
     use super::*;
     let root = tempfile::tempdir().unwrap();
@@ -146,6 +176,17 @@ fn seeded_seeks_rebase_the_clock_only_after_landing_on_the_current_load() {
         Some(AudioEvent::TimeUpdate(19.))
     ));
     assert!(state.track.as_ref().unwrap().paused);
+    // A short seek can land on the same whole second. The control still needs the result.
+    state.sample(load, Position(20 * second));
+    state.seek(&track, 19.);
+    assert!(state.take_event(true).is_none());
+    assert_eq!(state.begin_seek(load), Some(19 * second));
+    assert!(state.landed(load, 19 * second));
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::TimeUpdate(19.))
+    ));
+    assert!(state.take_event(true).is_none());
     state.seek(&track, 70.);
     assert_eq!(state.begin_seek(load), Some(60 * second));
     state.seek(&track, -1.);

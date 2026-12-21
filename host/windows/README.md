@@ -58,6 +58,30 @@ textarea uses the desktop Field and FieldText colours. Changing the
 scheme keeps the native editor and its draft. Contrast themes need
 separate testing.
 
+## Adjust a value on a slider
+
+Enable `slider` on `exact-windows`. Give a horizontal range input a
+label, a numeric value, bounds, a step and room for the thumb.
+
+```text
+component Level:
+  state level = 4
+  action setLevel(v: number):
+    level = v
+  view:
+    column padding=12:
+      input type="range" value=level min=0 max=10 step=2 change=setLevel aria-label="Level" width="100%" height=28
+      text `Level ${level}`
+```
+
+Dragging previews the position locally. Release to commit. Escape
+cancels the drag. A committed adjustment dispatches `input` and then
+`change` with the value rounded to the step. Update the bound value
+in your handler. Use `change` alone for work such as a media seek.
+The focused slider takes the arrows, Page Up, Page Down, Home and
+End before other unmodified shortcuts. Each key press makes one
+adjustment. This preview has no UI Automation range provider.
+
 ## Answer a Contract resource in a packaged app
 
 Embed the trusted plan in the product. Give each window an implementation
@@ -135,11 +159,20 @@ Keep the list within 64 KiB. Player accepts LF or CRLF and an optional
 UTF-8 byte order mark. A missing or extra track prevents playback.
 
 Press Space to play or pause. Ctrl+Left and Ctrl+Right move through the
-queue. Once the duration appears, press Left or Right to move ten
-seconds back or forward. The buttons work while paused too. Player
+queue. Once the duration appears, click the timeline or drag its thumb.
+Release to seek. Escape cancels a drag. With the timeline focused, use
+the arrows for one second at a time. Page Up goes forward about a tenth
+of the track. Page Down goes back. Home and End go to the ends.
+When neither slider has focus, Left and Right skip ten seconds.
+The timeline and buttons work while paused too. Player
 aims for the start or the last full second near the ends. The decoder
 can land nearby. Select a track title to play it. Playback continues
 while minimized and stops at the end of the queue by default.
+
+Use the shorter slider to set the volume for this window. The arrows
+move one percentage point at a time. Choose **Mute** or press Ctrl+M
+to silence playback. While muted, adjust the slider to choose how loud
+the next unmute will be. Both settings carry over to the next track.
 
 Choose **Repeat off** or press Ctrl+R to cycle through **Repeat all**,
 **Repeat one** and **Repeat off**. Repeat all returns to the first
@@ -173,6 +206,14 @@ Set `Sources::MEDIA_KEYS` to accept Windows media commands. Add
 space-separated `aria-keyshortcuts`. Handle `MediaPlay` and `MediaPause`
 in a `keydown` action to set the state directly.
 
+Set `Sources::MEDIA_VOLUME` to bind `volume` and `muted` on audio
+or video. Volume runs from 0 to 1 and defaults to 1. For example,
+a percentage slider can supply the level even while paused.
+
+```text
+audio track.id paused=paused volume=(level / 100) muted=muted ended=finish error=reject
+```
+
 To read directly from local files, implement `Sources::media` and return
 `MediaFiles::Selected` with private IDs mapped to
 [LocalTrack](src/win32/stream.rs) handles. Check the combined size
@@ -194,7 +235,10 @@ With `Sources::MEDIA_TIME` and `Sources::MEDIA_SEEK`, name an audio or
 video element with an `id` and call `fastSeek` from an action. Pass
 the absolute position in seconds. Leave the control unavailable until
 a positive duration arrives. A seek never starts playback. The position
-reported by `timeupdate` can move backward after a seek.
+reported by `timeupdate` can move backward after a seek. After the last
+pending seek lands, expect a position even if the displayed second
+did not change. Player keeps just the latest timeline adjustment while
+waiting for this event.
 
 ```text
   action back:
@@ -943,6 +987,10 @@ Keep the executable and plan together. Choose up to eight local
 `.md` files or type a new name. You can also drop the files onto
 the executable. Each opens in its own window. For example, to edit
 two notes side by side, run `.\Notes.exe Saturday.md "River walk.md"`.
+
+Use UTF-8 with or without a byte order mark. Notes keeps an existing
+mark on save and Save As. Heading navigation and text selection start
+at the first character after the mark. The 16 MiB limit includes it.
 
 From a note, choose **File → Open** or press Ctrl+O. The picker runs
 in a separate process. Choose another note or type a new name. Cancel

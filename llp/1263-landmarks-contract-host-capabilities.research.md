@@ -496,6 +496,10 @@ On the Duo simulator, scroll the 658-point row to its end, fold the display, swi
 
 Repeat from 58 points inside the row without another swipe. The port held 58 points throughout. The earlier app returned to 27 on reopening. Check both cases. Always aligning to the last card would break the second one.
 
+Start folded and scroll to 190 points. Opening the Duo leaves 111 points of travel. Fold again without scrolling, then repeat with a pull past the last card. In both cases the row should return to 190 points. On a third run, swipe back into the row and return to 111 before folding. The last card should now follow the end to 276. The position at the end of the gesture alone cannot distinguish these cases.
+
+On some unfolds the window offered 867 points before the sidebar arrived. The measured row shortened to 644, then returned to 658. UIKit moved the offset from zero to 111 during the frame change to 547. Treating that move as a swipe discarded the saved 190 and the inset exchange restored zero. Sample the native offset inside the frame change whenever the whole row fit, including when it had spare room.
+
 Fold during a drag, too. Drag left at 110 points per second and switch displays during travel or while holding at the end. For the reverse case, reach the end first, then drag right. Measure the final visible gap between cards before the switch. After the switch, subtract the first card’s leading coordinate from the row’s leading coordinate plus 28 points of padding. Repeat on reopening.
 
 On the Duo simulator the port kept offsets of 63 and 69 points during forward drags and 43⅓ points during a reverse drag, through both switches. Holding at the end still gave 14 points of trailing space. The earlier app kept 67 points in one forward run but reset from 65 to zero in another and from 41⅓ to zero on reversal. A previous visit to the end must stop controlling the row as soon as the user moves away.
@@ -571,11 +575,13 @@ On the iOS 27.2 Duo simulator, open `card-1016`, tap Info and leave Map selected
 | Distance in points | First sheet | After scrolling | Open inspector | Second sheet |
 |---|---:|---:|---:|---:|
 | Reference at `7fdeb616b` | −50.7 | 60.7 | 46.7 | −50.7 |
-| Port at `dd90767a4b` | −50.0 | 58.3 | 80.3 | 58.3 |
+| Port at `dd90767a4b` and `8d93c1b072` | −50.0 | 58.3 | 80.3 | 58.3 |
 
 The reference returned to the start. The port kept the reader at the end in both presentations. To distinguish restoration from following the end, repeat with a 69 point scroll. The inspector could show 33 points of travel. Folding restored all 69. Repeat once more and scroll back 26 points in the inspector. Both the sheet and inspector then showed 7 points of travel. A new choice supersedes the saved distance (LLP 1263.001 D1).
 
 On a 3× Duo simulator running iOS 27.2, start 69 points down the sheet and open a column with 49⅔ points of travel. Fold without scrolling and the sheet returns to 69. Repeat and scroll back one physical pixel in the column. The map starts six points below the list’s top in both the column and the returning sheet. Relative to the resting position of 55⅓ points, that retains 49⅓ points of scroll. Treating half a point as rounding restored 69 and put the map 13⅔ points above the top.
+
+Repeat the one-pixel drag, then scroll back to the column’s end before folding. The map now starts 5⅔ points below the list’s top. At `3a786032cb`, folding restored the earlier 69 points. At `8d93c1b072`, folding kept the chosen 49⅔ points. Leaving the column untouched still restored 69. Both runs end at the same position in the column. To distinguish them, observe the movement while the reader scrolls (LLP 1245.000 S3).
 
 The picker in the port measured 44 points high in both presentations, compared with 34.3 in the reference. Tap 21 points above and below the center of each segment before folding, in the sheet and after reopening. Each tap switched the visible list. These checks cover settled positions and touch targets on the simulator. They do not measure the transition on hardware.
 

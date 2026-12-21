@@ -11,20 +11,8 @@ use exact_core_engine::{CoreEngine, DataPath};
 use std::io::Write;
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
-use std::time::{Duration, Instant};
-use wayland_client::globals::{registry_queue_init, GlobalListContents};
-use wayland_client::protocol::{
-    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
-    wl_shm_pool, wl_surface, wl_touch,
-};
-use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle, WEnum};
-use wayland_protocols::wp::cursor_shape::v1::client::{
-    wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
-};
-use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
-
 mod wire;
-use wire::dispatch;
+use wire::*;
 
 /// What the seat reported, in the order it did, until the loop gives it to the session.
 enum Input {
@@ -49,36 +37,13 @@ struct Buffers {
     each: [(wl_buffer::WlBuffer, bool); 2],
 }
 
-struct Surface {
-    surface: wl_surface::WlSurface,
-    shm: wl_shm::WlShm,
-    buffers: Option<Buffers>,
-    /// The size the compositor last asked for, until the session is laid out at it.
-    asked: Option<(u32, u32)>,
-    configured: bool,
-    /// A `xdg_surface::Configure` was acknowledged and needs a `wl_surface.commit()`.
-    pending_configure: bool,
+struct Output {
     /// A frame is with the compositor, which has not yet asked for the next.
     waiting: bool,
     /// How many buffer pixels the compositor prefers to each of the surface's, and how
     /// many the frame it holds has.
     scale: u32,
     shown_scale: u32,
-    input: Vec<Input>,
-    /// The seat's devices, each while the seat has one.
-    keyboard: Option<wl_keyboard::WlKeyboard>,
-    mouse: Option<wl_pointer::WlPointer>,
-    touch: Option<wl_touch::WlTouch>,
-    /// Where the pointer is on the surface.
-    pointer: (f32, f32),
-    /// What gives the pointer its image, where the compositor has it.
-    shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
-    cursor: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
-    /// The key held down, by its code, and when it next repeats.
-    held: Option<(u32, Instant)>,
-    /// The compositor's repeat: how long a key is held before its first, and between each.
-    repeat: Option<(Duration, Duration)>,
-    closed: bool,
 }
 
 /// Show `host` in a window named `name` until the app closes, and say how it ended. What
@@ -116,11 +81,12 @@ where
     let _seat: Option<wl_seat::WlSeat> = globals.bind(&handle, 3..=5, ()).ok();
     let shapes = globals.bind(&handle, 1..=1, ()).ok();
     let surface = compositor.create_surface(&handle, ());
-    let shell = base.get_xdg_surface(&surface, &handle, ());
-    let window = shell.get_toplevel(&handle, ());
-    window.set_title(name.into());
-    window.set_app_id(name.into());
-    surface.commit();
+    let output = Output {
+        waiting: false,
+        scale: 1,
+        shown_scale: 1,
+    };
+    let mut state = Surface::open(name, surface, shm, base, shapes, output, &handle);
     let started = Instant::now();
     host.lend_clock(Box::new(move || started.elapsed().as_secs_f64() * 1000.0))?;
     // What another thread gives the session writes a byte here, which ends the loop's wait.
@@ -133,33 +99,13 @@ where
         // A full pipe already holds a wake.
         let _ = (&wake).write(&[0]);
     }));
-    let mut state = Surface {
-        surface,
-        shm,
-        buffers: None,
-        asked: None,
-        configured: false,
-        pending_configure: false,
-        waiting: false,
-        scale: 1,
-        shown_scale: 1,
-        input: Vec::new(),
-        keyboard: None,
-        mouse: None,
-        touch: None,
-        pointer: (0.0, 0.0),
-        shapes,
-        cursor: None,
-        held: None,
-        repeat: None,
-        closed: false,
-    };
+
     loop {
-        if state.configured && (!state.waiting || state.pending_configure) {
+        if state.configured && (!state.output.waiting || state.pending_configure) {
             if let Some(size) = state.asked.take().filter(|&size| size != host.size()) {
                 host.resize(size)?;
             }
-            if host.stale() || state.scale != state.shown_scale {
+            if host.stale() || state.output.scale != state.output.shown_scale {
                 state.show(host, &handle)?;
             } else if state.pending_configure {
                 state.pending_configure = false;
@@ -228,10 +174,22 @@ fn xrgb(pixels: &[u32]) -> std::borrow::Cow<'_, [u8]> {
 }
 
 impl Input {
+    const RESIZE: Option<fn(u32, u32) -> Self> = None;
+    const KEY_UP: Option<fn(u32) -> Self> = Some(Self::KeyUp);
+    fn repeats(code: u32) -> bool {
+        Held::bit(code).is_none()
+    }
     const KEYBOARD_LEFT: Self = Self::Held(Vec::new());
 }
 
 impl Surface {
+    fn keyboard_event(&mut self, event: wl_keyboard::Event) {
+        if let wl_keyboard::Event::Enter { keys, .. } = event {
+            let (codes, _) = keys.as_chunks::<4>();
+            let held = codes.iter().copied().map(u32::from_ne_bytes).collect();
+            self.input.push(Input::Held(held));
+        }
+    }
     fn motion(&mut self, x: f32, y: f32) {
         self.pointer = (x, y);
     }
@@ -255,7 +213,7 @@ impl Surface {
     {
         let painted = host.stage();
         // A denser display is given each pixel as a square of its own pixels.
-        let dense = (self.scale > 1).then(|| painted.frame.scaled(self.scale));
+        let dense = (self.output.scale > 1).then(|| painted.frame.scaled(self.output.scale));
         let frame = dense.as_ref().unwrap_or(&painted.frame);
         let size = (frame.width, frame.height);
         let bytes = (size.0 * size.1 * 4) as usize;
@@ -275,46 +233,27 @@ impl Surface {
         let written = buffers.file.write_all_at(&pixels, (free * bytes) as u64);
         written.map_err(|e| format!("the frame could not be written: {e}"))?;
         buffers.each[free].1 = true;
-        self.surface.set_buffer_scale(self.scale as i32);
-        self.shown_scale = self.scale;
+        self.surface.set_buffer_scale(self.output.scale as i32);
+        self.output.shown_scale = self.output.scale;
         self.surface.attach(Some(&buffers.each[free].0), 0, 0);
         self.surface
             .damage_buffer(0, 0, size.0 as i32, size.1 as i32);
         self.surface.frame(handle, ());
         self.surface.commit();
         self.pending_configure = false;
-        self.waiting = true;
+        self.output.waiting = true;
         host.present(painted)
     }
 }
 
 dispatch!(wl_surface::WlSurface, (), |state, _, event, _| {
     if let wl_surface::Event::PreferredBufferScale { factor } = event {
-        state.scale = factor.max(1) as u32;
+        state.output.scale = factor.max(1) as u32;
     }
 });
 dispatch!(wl_callback::WlCallback, (), |state, _, event, _| {
     if let wl_callback::Event::Done { .. } = event {
-        state.waiting = false;
-    }
-});
-
-dispatch!(xdg_surface::XdgSurface, (), |state, shell, event, _| {
-    if let xdg_surface::Event::Configure { serial } = event {
-        shell.ack_configure(serial);
-        state.configured = true;
-        state.pending_configure = true;
-    }
-});
-
-dispatch!(xdg_toplevel::XdgToplevel, (), |state, _, event, _| {
-    match event {
-        // No size asked: the app keeps the size it booted at.
-        xdg_toplevel::Event::Configure { width, height, .. } if width > 0 && height > 0 => {
-            state.asked = Some((width as u32, height as u32));
-        }
-        xdg_toplevel::Event::Close => state.closed = true,
-        _ => {}
+        state.output.waiting = false;
     }
 });
 
@@ -330,40 +269,3 @@ pub(crate) fn repeat_info(
     let first = Duration::from_millis(delay.max(0) as u64);
     Some((first, Duration::from_secs_f64(1.0 / f64::from(rate))))
 }
-
-dispatch!(wl_keyboard::WlKeyboard, (), |state, _, event, _| {
-    // A key is its Linux code, whatever the keymap prints on it: a keypad's table names
-    // codes, and a keyboard is read as a US one (D10).
-    match event {
-        wl_keyboard::Event::Key {
-            key: code,
-            state: WEnum::Value(wl_keyboard::KeyState::Pressed),
-            ..
-        } => {
-            state.input.push(Input::KeyDown(code));
-            // A modifier does not repeat, and does not end the repeat of the key held.
-            if Held::bit(code).is_none() {
-                let first = state.repeat.map(|(first, _)| first);
-                state.held = first.map(|first| (code, Instant::now() + first));
-            }
-        }
-        wl_keyboard::Event::Key { key: code, .. } => {
-            state.input.push(Input::KeyUp(code));
-            state.held = state.held.filter(|(key, _)| *key != code);
-        }
-        // A rate of none turns repeat off.
-        wl_keyboard::Event::RepeatInfo { rate, delay } => {
-            state.repeat = repeat_info(rate, delay, &mut state.held);
-        }
-        wl_keyboard::Event::Enter { keys, .. } => {
-            let (codes, _) = keys.as_chunks::<4>();
-            let held = codes.iter().copied().map(u32::from_ne_bytes).collect();
-            state.input.push(Input::Held(held));
-        }
-        wl_keyboard::Event::Leave { .. } => {
-            state.held = None;
-            state.input.push(Input::KEYBOARD_LEFT);
-        }
-        _ => {}
-    }
-});

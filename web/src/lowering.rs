@@ -252,9 +252,7 @@ fn all(mut checks: Args) -> Option<Rc<Expr>> {
 }
 
 fn branch_check(test: &Rc<Expr>, yes: Option<Rc<Expr>>, no: Option<Rc<Expr>>) -> Option<Rc<Expr>> {
-    if yes.is_none() && no.is_none() {
-        return None;
-    }
+    (yes.is_some() || no.is_some()).then_some(())?;
     let pass = || Rc::new(Expr::Bool(true));
     Some(Rc::new(Expr::Choose(
         test.clone(),
@@ -338,6 +336,13 @@ struct Lowering {
 
 pub(crate) fn lower(plan: &Plan, code: Code) -> Checked<Body> {
     lower_at(plan, code, None, 0, &mut Lowering::default())
+}
+
+pub(crate) fn text(plan: &Plan, code: Code) -> Checked<Option<String>> {
+    Ok(match lower(plan, code)?.value {
+        Expr::Text(value) => Some(value),
+        _ => None,
+    })
 }
 
 pub(crate) fn parameters(plan: &Plan, code: Code, args: &[Expr]) -> Checked<Body> {

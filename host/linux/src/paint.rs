@@ -210,6 +210,9 @@ pub struct View<'a> {
     pub caret: Option<u32>,
     /// A field's text as last typed, until the engine publishes it.
     pub typed: &'a HashMap<u32, String>,
+    /// The captured slider and pointer fraction before release.
+    #[cfg(feature = "slider")]
+    pub slider: Option<(u32, f32)>,
     /// The picture the app last gave for each image source.
     pub pictures: &'a HashMap<String, Picture>,
     pub size: (u32, u32),
@@ -656,6 +659,50 @@ fn node<'scene, const HARDWARE: bool>(
         }
         Some(clip)
     };
+    #[cfg(feature = "slider")]
+    let delegated = if kind == Kind::Range && !delegated {
+        let position = view.slider.filter(|&(node, _)| node == id).map_or_else(
+            || {
+                view.snapshot
+                    .row::<Authored>(id)
+                    .map_or(0., |(row, _)| row.value.min(1_000_000) as f32 / 1_000_000.)
+            },
+            |(_, position)| position,
+        );
+        let disabled = flags & flag::DISABLED != 0;
+        let rail = palette.pick([0x909999ff, 0x899594ff]);
+        let accent = if disabled {
+            rail
+        } else {
+            palette.pick([0x0067c0ff, 0x60cdffff])
+        };
+        let track = slider_track(rect);
+        let done = pixel(position * track.w as f32);
+        let x = track.x + done;
+        let y = track.y + 2;
+        let clip = grid.clip(from.clip.within(rect));
+        for (part, color) in [
+            (track, rail),
+            (Rect { w: done, ..track }, accent),
+            (Rect::new(x - 9, y - 9, 18, 18), rail),
+            (Rect::new(x - 8, y - 8, 16, 16), palette.canvas()),
+            (Rect::new(x - 5, y - 5, 10, 10), accent),
+        ] {
+            let part = grid.rect(part);
+            let round = [(part.h / 2, part.h / 2); 4];
+            let ink = faded(color, alpha);
+            if !batch
+                .as_mut()
+                .is_some_and(|q| solid(q, part, round, clip, ink))
+            {
+                finish::<HARDWARE>(&mut out.frame, batch, native);
+                out.frame.fill(part, round, clip, ink);
+            }
+        }
+        true
+    } else {
+        delegated
+    };
     if kind.drawn_by_role() && !delegated {
         let idle = kind == Kind::Field && view.focus != Some(id) && view.caret != Some(id);
         let field = (idle && from.surface.is_some()).then(|| (palette, label_ink()));
@@ -758,7 +805,7 @@ fn node<'scene, const HARDWARE: bool>(
     if view.focus == Some(id) {
         finish::<HARDWARE>(&mut out.frame, batch, native);
         let (rect, radii, clip) = (grid.rect(rect), grid.radii(radii), grid.clip(from.clip));
-        if kind.drawn_by_role() {
+        if kind.drawn_by_role() && kind != Kind::Range {
             out.frame.invert(rect, radii, clip);
         } else {
             native.focus(&mut out.frame, rect, radii, clip, palette);
@@ -872,6 +919,17 @@ fn corners(paint: &Paint) -> Radii {
         (paint.bottom_left_x, paint.bottom_left_y),
     ]
     .map(|(rx, ry)| (pixel(rx), pixel(ry)))
+}
+
+#[cfg(feature = "slider")]
+pub(crate) fn slider_track(bounds: Rect) -> Rect {
+    let inset = (bounds.w / 2).min(12);
+    Rect::new(
+        bounds.x + inset,
+        bounds.y + bounds.h / 2 - 2,
+        bounds.w - inset * 2,
+        4,
+    )
 }
 
 fn solid(quads: &mut Vec<Quad>, rect: Rect, radii: Radii, clip: Clip, rgba: u32) -> bool {

@@ -110,7 +110,7 @@ def device_product(app, work, dest, meta):
     receipt = json.loads(result.stdout)
     product = Path(receipt["result"]["bundle"])
     release.inventory(product)
-    record = product.with_name("linked-expressions.json")
+    record = product.with_name(release.EXPRESSION_RECORD)
     for artifact in receipt["artifacts"]:
         if ROOT / artifact["path"] == record:
             archived = dest / record.name

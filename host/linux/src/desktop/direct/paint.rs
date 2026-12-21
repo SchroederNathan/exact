@@ -557,7 +557,12 @@ impl Model {
         }
         ctx.status().map_err(|e| e.to_string())
     }
-    pub fn write(&self, page: &mut [u8], previous: Option<i32>) -> Result<Option<i32>, String> {
+    pub fn write(
+        &self,
+        page: &mut [u8],
+        previous: Option<i32>,
+        damage: Option<Rect>,
+    ) -> Result<Option<i32>, String> {
         let (w, h) = self.physical()?;
         if page.len() != (w as usize) * (h as usize) * 4 {
             return Err("buffer size mismatch".into());
@@ -588,6 +593,10 @@ impl Model {
         }
         .map_err(|e| e.to_string())?;
         let ctx = Canvas::new(&surface).map_err(|e| e.to_string())?;
+        if let Some(area) = damage {
+            path(&ctx, area);
+            ctx.clip();
+        }
         ctx.scale(
             w as f64 / self.viewport.0 as f64,
             h as f64 / self.viewport.1 as f64,

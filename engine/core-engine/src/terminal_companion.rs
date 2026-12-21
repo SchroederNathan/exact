@@ -244,6 +244,9 @@ pub struct TerminalCompanion {
     pub nodes: BTreeMap<u32, TerminalNodeMeta>,
     #[cfg(feature = "desktop-audio")]
     pub audio: BTreeMap<u32, AudioTrack>,
+    /// Effective level per media node, only for elements with volume or muted.
+    #[cfg(feature = "desktop-audio")]
+    pub audio_volume: BTreeMap<u32, f64>,
     pub insets: BTreeMap<u32, [f32; 4]>,
     pub scopes: BTreeMap<u32, exact_core_plan::paint::ColourScope>,
 }
@@ -331,6 +334,26 @@ fn negative_tab_index(row: &TextNode) -> bool {
     row.properties.carried().is_some_and(|set| {
         matches!(set.get(PropId::TabIndex as u16),
             Some(exact_core::scene_delta::columns::Value::Int(index)) if *index < 0)
+    })
+}
+
+#[cfg(feature = "desktop-audio")]
+fn audio_volume(row: &TextNode) -> Option<f64> {
+    use exact_core::scene_delta::columns::Value;
+    let set = row.properties.carried()?;
+    if carried_bool(row, PropId::Muted) {
+        return Some(0.);
+    }
+    let level = match set.get(PropId::Volume as u16) {
+        Some(Value::Int(n)) => *n as f64,
+        Some(Value::Float(bits)) => f64::from_bits(*bits),
+        None => return set.get(PropId::Muted as u16).map(|_| 1.),
+        _ => return Some(0.),
+    };
+    Some(if level.is_finite() {
+        level.clamp(0., 1.)
+    } else {
+        0.
     })
 }
 
@@ -572,7 +595,9 @@ where
             };
             #[cfg(feature = "desktop-audio")]
             if let Some(old) = previous.audio.get(&node_num) {
-                if self.track(node_num, row).as_ref() != Some(old) {
+                if self.track(node_num, row).as_ref() != Some(old)
+                    || audio_volume(row) != previous.audio_volume.get(&node_num).copied()
+                {
                     return true;
                 }
             }
@@ -1105,6 +1130,9 @@ where
                         meta.image_source = Some(track.source.clone());
                     }
                     companion.audio.insert(node_num, track);
+                    if let Some(level) = audio_volume(row) {
+                        companion.audio_volume.insert(node_num, level);
+                    }
                 }
             }
             meta.role_log = row.properties.role() == Some(exact_scene::Role::Log as u32)

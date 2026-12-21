@@ -1195,6 +1195,22 @@ fn the_command_line_and_the_script_refuse_what_they_cannot_read() {
     );
 }
 
+#[test]
+fn a_script_refuses_a_key_no_binding_can_name() {
+    for step in [
+        "key Bogus down",
+        "key keyd up",
+        "key GamepadSouth down",
+        "held key Bogus",
+        "held key MouseLeft",
+    ] {
+        let why = held::script(&format!("0 held key KeyQ\n# a typo\n0 {step}")).unwrap_err();
+        let refused =
+            format!("script line 3: `0 {step}` refused; fix: use a case-sensitive key code");
+        assert!(why.starts_with(&refused) && why.contains("`KeyA`"), "{why}");
+    }
+}
+
 /// A display whose device compiles no source: it keeps each frame it is shown and
 /// the manifest it was given.
 /// What the display was shown, and the manifest it was given.

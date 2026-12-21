@@ -427,21 +427,54 @@ impl Build<'_, '_, '_> {
     // the containing block. A space may move them to another line, so the
     // checker must observe only geometry local to each box.
     fn independent_inline_spacing(&self, body: usize, children: &[Child]) -> bool {
-        independent_flow(self.doc, self.styles, body)
-            && self.before_boxes.iter().all(Option::is_none)
-            && children.iter().all(|child| match child {
-                Child::Text(t) => css_whitespace(t),
-                Child::Element(id) => match self.styles[*id].display {
-                    Display::InlineGrid | Display::InlineFlex | Display::InlineBlock => true,
-                    Display::Inline => self.leaves[*id].is_some(),
-                    Display::Block => {
-                        self.styles[*id].writing == Writing::default()
-                            && self.computed[*id].style.position == Position::Static
-                            && self.doc.elements[*id].children.is_empty()
-                    }
-                    _ => false,
-                },
+        if self.before_boxes.iter().any(Option::is_some) {
+            return false;
+        }
+        let in_flow = independent_flow(self.doc, self.styles, body);
+        if !in_flow && !self.absolute_rows(body) {
+            return false;
+        }
+        children.iter().all(|child| match child {
+            Child::Text(t) => css_whitespace(t),
+            Child::Element(id) if !in_flow && self.plain_break(*id) => true,
+            Child::Element(id) => match self.styles[*id].display {
+                Display::InlineGrid | Display::InlineFlex => in_flow,
+                Display::InlineBlock => true,
+                Display::Inline => in_flow && self.leaves[*id].is_some(),
+                Display::Block => {
+                    self.styles[*id].writing == Writing::default()
+                        && self.computed[*id].style.position == Position::Static
+                        && self.doc.elements[*id].children.is_empty()
+                }
+                _ => false,
+            },
+        })
+    }
+
+    // A rule or a break can move an entire row. An absolute child's
+    // offsets are measured from its own inline-block's padding edge.
+    fn absolute_rows(&self, body: usize) -> bool {
+        let container = |i: usize| {
+            self.doc.elements[i].parent == Some(body)
+                && self.styles[i].display == Display::InlineBlock
+        };
+        let item = |i: usize| self.doc.elements[i].parent.is_some_and(container);
+        !self.doc.quirks
+            && plain_block(&self.styles[0])
+            && plain_block(&self.styles[body])
+            && self.doc.actions.is_empty()
+            && self.doc.stable_when_logging()
+            && self.styles.iter().enumerate().all(|(i, s)| {
+                if s.float != FloatSide::None {
+                    return false;
+                }
+                if item(i) {
+                    super::flow::local_absolute(self.doc, self.styles, self.computed, i)
+                } else {
+                    !s.positioned
+                }
             })
+            && crate::compare::only_local_geometry(self.doc, item, container)
     }
 
     pub(super) fn plain_text_block(&self, id: usize) -> bool {

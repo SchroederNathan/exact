@@ -8,6 +8,65 @@ impl Playlist {
 }
 
 #[test]
+fn seeded_volume_survives_mute_and_track_changes_without_seeking() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ["Night.wav", "Day.mp4"].map(|name| root.path().join(name));
+    for path in &paths {
+        std::fs::write(path, [0; 8]).unwrap();
+    }
+    let queue = Playlist::open(&paths).unwrap();
+    let mut app = Display::with_calls(plan().unwrap(), queue, (640, 480), 96, || {}).unwrap();
+    let show = |frame, _| Ok(frame);
+    app.dispatch(Input::Expose, show).unwrap();
+    let playback = |app: &Display<Playlist>| {
+        let companion = app.host.companion();
+        let track = companion.audio.values().next().unwrap();
+        (track.clone(), companion.audio_volume[&track.node])
+    };
+    let (audio, level) = playback(&app);
+    assert_eq!(level, 1.);
+    let node = app.host.find("volume").unwrap();
+    let rect = app
+        .host
+        .presented()
+        .unwrap()
+        .controls
+        .iter()
+        .find(|c| c.node == node)
+        .unwrap()
+        .rect;
+    let (x, y) = (rect.x + rect.w / 2, rect.y + rect.h / 2);
+    for event in [Input::Down(x, y), Input::Up(x, y)] {
+        app.dispatch(event, show).unwrap();
+    }
+    assert_eq!(playback(&app), (audio.clone(), 0.5));
+    let mute = Input::Stroke(
+        "m",
+        Held {
+            control: true,
+            ..Held::default()
+        },
+        false,
+    );
+    app.dispatch(mute, show).unwrap();
+    assert_eq!(playback(&app), (audio, 0.));
+    app.dispatch(Input::Stroke("PageDown", Held::default(), false), show)
+        .unwrap();
+    assert_eq!(app.host.text("percent").as_deref(), Some("40%"));
+    click(&mut app, "play-1");
+    let (clip, level) = playback(&app);
+    assert!(!clip.paused);
+    assert_eq!(level, 0.);
+    app.host
+        .audio_event(&clip, AudioEvent::TimeUpdate(12.))
+        .unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    click(&mut app, "mute");
+    assert_eq!(playback(&app), (clip, 0.4));
+    assert_eq!(app.host.text("time").as_deref(), Some("0:12 / –:––"));
+}
+
+#[test]
 fn seeded_video_frames_belong_to_the_active_clip() {
     use display::Picture;
     let root = tempfile::tempdir().unwrap();
@@ -81,10 +140,52 @@ fn seeded_video_frames_belong_to_the_active_clip() {
         .unwrap();
     assert!(track(&app).paused);
     assert!(painted(&app));
+    let slider = app.host.find("timeline").unwrap();
+    let rect = app
+        .host
+        .presented()
+        .unwrap()
+        .controls
+        .iter()
+        .find(|c| c.node == slider)
+        .unwrap()
+        .rect;
+    let (x, y) = (rect.x + rect.w / 2, rect.y + rect.h / 2);
+    let stroke = |app: &mut Display<Playlist>, key| {
+        app.dispatch(Input::Stroke(key, Held::default(), false), show)
+            .unwrap();
+    };
+    seeks.borrow_mut().clear();
+    for event in [Input::Down(x, y), Input::Drag(x + 100), Input::Drag(x)] {
+        app.dispatch(event, show).unwrap();
+    }
+    assert!(seeks.borrow().is_empty());
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    let paused = track(&app);
+    assert!(paused.paused);
+    assert_eq!(*seeks.borrow(), [(clip.node, 32.)]);
+    for _ in 0..20 {
+        stroke(&mut app, "ArrowRight");
+    }
+    assert_eq!(seeks.borrow().len(), 1);
+    app.host
+        .audio_event(&paused, AudioEvent::TimeUpdate(31.))
+        .unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    assert_eq!(*seeks.borrow(), [(clip.node, 32.), (clip.node, 52.)]);
+    app.host
+        .audio_event(&paused, AudioEvent::TimeUpdate(51.))
+        .unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    assert_eq!(app.host.text("time").as_deref(), Some("0:51 / 1:03"));
+    assert_eq!(seeks.borrow().len(), 2);
     app.dispatch(Input::Stroke(" ", Held::default(), false), show)
         .unwrap();
+    app.dispatch(Input::Down(x, y), show).unwrap();
     app.host.audio_event(&clip, AudioEvent::Ended).unwrap();
     app.dispatch(Input::Tick, show).unwrap();
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    assert_eq!(seeks.borrow().len(), 2);
     assert!(!painted(&app));
     assert_eq!(app.host.title(), Some("Outro — Player"));
     assert!(app.host.find("back10").is_none());

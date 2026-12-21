@@ -497,7 +497,7 @@ An action reads the state before it. A read after an effective assignment to
 that name is refused, directly or through transitive derives and called
 actions in statement order. A conditional write counts on every path it can
 reach. An unchanged copied field, an identity assignment and arms proved
-exclusive by an unchanged discriminator are exempt (LLP 1172.013 Q9).
+exclusive by an unchanged discriminator are exempt.
 Bind the intended value before assigning and read the binding: for the new
 value, ``let next = count + 1; count = next; label = `n=${next}` ``; for the old
 value, ``let was = count; count = count + 1; label = `n=${was}` ``.
@@ -539,8 +539,8 @@ A control has no accessible name. finding, error; emitted by lower.
 ```text
 A control (a button, link, text field, checkbox or switch, radio button,
 slider, date or time picker, file picker, picker and its rows, or any element
-with a written widget role) has a name, or the program does not compile
-(LLP 1172.024 V11). Its name is a non-empty `aria-labelledby` or `aria-label`,
+with a written widget role) has a name, or the program does not compile.
+Its name is a non-empty `aria-labelledby` or `aria-label`,
 or, for a button, a link, an option and a role named from its content, a text
 inside it that is not the empty string or an image inside it with `alt`. A
 `placeholder` is no name. A name bound to state is accepted; whether it is
@@ -578,9 +578,8 @@ A control shows only an image with no name. finding, error; emitted by lower.
 ```text
 A control whose only content is an image with no `alt` (a symbol, an `svg`
 with no text) is drawn and has no name: the web reads it by its role alone
-and VoiceOver by the symbol's own name, not by what it does (LLP 1172.024
-V11). Write `aria-label` on the control, beside its image, saying what it
-does.
+and VoiceOver by the symbol's own name, not by what it does. Write
+`aria-label` on the control, beside its image, saying what it does.
 
 Failing input:
   --- app.contract
@@ -616,7 +615,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 `press` belongs to a control: a `button`, a `link`, a form control, or an
 element with a written widget role (`role="button"`, `"tab"`, `"menuitem"`,
 …). On a box or a text it makes something a person can press that a screen
-reader does not announce as pressable (LLP 1172.024 V11). Make it a `button`
+reader does not announce as pressable. Make it a `button`
 holding the same content, or write `role="button"` on it; either is then a
 control, and named as one.
 SVG elements and hidden inputs cannot take that widget role: move their
@@ -653,7 +652,7 @@ An evaluation may exceed the list-step limit. finding, warning; emitted by lower
 
 ```text
 An action, derive or render evaluation with work that may exceed 65,536 list
-steps gets a warning (LLP 1172.024 V4). The warning identifies the site and
+steps gets a warning. The warning identifies the site and
 the inputs whose sizes have no established bound, the upper bound computed
 from the plan, or the analysis limit that prevented a bound. Apply the named
 caps together when an evaluation combines several kinds of work. The plan is
@@ -698,7 +697,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 An inherited dial supplies no value to compute with. finding, error; emitted by forma.
 
 ```text
-An inherited dial leaves presentation unsaid. An expression cannot compute with a platform-owned value: author the dial, or use it directly (LLP 1172.020 E3).
+An inherited dial leaves presentation unsaid. An expression cannot compute with a platform-owned value: author the dial, or use it directly.
 
 Failing input:
   --- app.forma
@@ -733,7 +732,7 @@ Contract compiler check reported an error. finding, error; emitted by cli.
 ```text
 `exact check` runs the full multi-file Contract compiler (`parse`, `types`,
 `analyze`, `assert`, `lower`) and reports every error with its authored range
-and structured fixes (LLP 1223.003 D2). Look up the compiler id in brackets,
+and structured fixes. Look up the compiler id in brackets,
 such as `[type-unknown-name]`, in contract/reference/DIAGNOSTICS.md for
 examples. Machine-applicable edits apply directly with
 `exact check app.contract --json | exact fix -`.
@@ -780,7 +779,7 @@ Contract compiler check reported a warning. finding, warning; emitted by cli.
 
 ```text
 `exact check` reported a non-fatal compiler warning that does not block a Plan
-unless `--strict` is set (LLP 1223.003 D2). The message preserves the compiler's
+unless `--strict` is set. The message preserves the compiler's
 warning id and authored range.
 
 Failing input:
@@ -810,9 +809,8 @@ It has no machine-applicable fix: its fixes are steps to complete.
 Contract source file is not formatted. finding, error; emitted by cli.
 
 ```text
-`exact fmt --check` found that the source differs from the formatter's output
-(LLP 1223.003 D2). Run `exact fmt` or apply the machine-applicable edit fix with
-`exact fix -`.
+`exact fmt --check` found that the source differs from the formatter's output.
+Run `exact fmt` or apply the machine-applicable edit fix with `exact fix -`.
 
 Failing input:
   --- app.contract
@@ -1217,7 +1215,7 @@ A fact the app does not hold. finding, error; emitted by verify.
 
 ```text
 `exact verify` walks the app hostless and checks the facts every app gets
-without writing them (LLP 1172.024 V4). A fact is false only with a
+without writing them. A fact is false only with a
 counterexample a fresh session replayed to the state the walk reached: its
 inputs from launch, and the checkpoint they reach. Replay them in a session
 that has no other journal, and change the app so the fact holds there.
@@ -1261,7 +1259,7 @@ Verification coverage is incomplete. finding, error; emitted by verify.
 
 ```text
 `exact verify` reports `incomplete` and exits non-zero whenever one or more
-in-scope facts or authored properties remain `unknown` (LLP 1194 D2.1).
+in-scope facts or authored properties remain `unknown`.
 Each open claim names the obligation that would decide it — such as raising
 walk depth/state bounds or narrowing unbounded state iterations. Satisfy the
 named obligations and rerun `exact verify`.
@@ -2040,7 +2038,7 @@ No app.contract in the current directory. usage, error; emitted by cli.
 
 ```text
 `exact dev` serves the app in the current directory, which must hold
-`app.contract`. Change to an app directory before starting it (LLP 1199 D1).
+`app.contract`. Change to an app directory before starting it.
 
 Failing input:
   $ exact dev --once
@@ -2063,8 +2061,7 @@ The development launcher could not start or reach its target. environment, error
 
 ```text
 `exact dev` could not bind its local port, build the app, resolve an eligible
-simulator, or launch the requested host. Read the message and fix, then retry
-(LLP 1199 D1).
+simulator, or launch the requested host. Read the message and fix, then retry.
 
 Failing input:
   --- app.contract
@@ -2091,9 +2088,9 @@ Release iOS builds require per-app catalogue linking. finding, error; emitted by
 
 ```text
 Prebuilt iOS development hosts (`ios-dev-host`, `ios-sim-host`) serve
-development-flavor builds only (`LLP 1242` §1, D3). Every `--release` build
-across all five E7 distribution profiles uses per-app dead-stripped catalogue
-linking on macOS with Xcode or a configured remote iOS host.
+development-flavor builds only. Every `--release` build across all five
+distribution profiles uses per-app dead-stripped catalogue linking on macOS
+with Xcode or a configured remote iOS host.
 
 Failing input:
   --- app.contract
@@ -2122,7 +2119,7 @@ The developer host is missing a build prerequisite. environment, error; emitted 
 ```text
 The host cannot build the requested target with its installed tools.
 The finding identifies the host-matrix refusal and the prerequisite to supply.
-Run `exact setup --check --json` to inspect `result.targets` (LLP 1209.002 D1).
+Run `exact setup --check --json` to inspect `result.targets`.
 
 Failing input:
   --- missing-sdk
@@ -2145,7 +2142,7 @@ Code signing is unavailable on this host. environment, error; emitted by cli.
 
 ```text
 For iOS devices, pass `--unsigned` and sign a copy externally with a
-provisioning profile and the inputs in `product.json` (LLP 1242 D3).
+provisioning profile and the inputs in `product.json`.
 For Simulator, macOS uses `/usr/bin/codesign`. On Linux set
 `EXACT_IOS_SIGNER` to the path of `rcodesign` or install it on `PATH`.
 
@@ -2171,8 +2168,7 @@ The app cannot be stamped onto the prebuilt iOS development host. finding, error
 ```text
 Prebuilt development-host stamping refused the app because it requires a
 per-app native iOS binary, failed Contract/ABI admission, or lacked a valid
-host pack (`LLP 1242` D3/D4). Run `exact build ios --plan --json` to inspect
-each blocker.
+host pack. Run `exact build ios --plan --json` to inspect each blocker.
 
 Failing input:
   --- app.contract
@@ -2201,7 +2197,7 @@ The Android builder could not package the app. finding, error; emitted by cli.
 ```text
 Check the builder's report. For an app-owned module, use libraries with
 supported contributions and list only permissions the app approves in
-`app.json` under `android.permissions` (LLP 1172.008.003 D3).
+`app.json` under `android.permissions`.
 
 Failing input:
   --- android-stderr
@@ -2225,7 +2221,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 No package producer is installed. finding, error; emitted by cli.
 
 ```text
-A successful plan can have blockers. A build requires the requested platform packager. Run `exact build android --plan` to inspect the prerequisites (LLP 1209.002.000 D2).
+A successful plan can have blockers. A build requires the requested platform packager. Run `exact build android --plan` to inspect the prerequisites.
 
 Failing input:
   --- app.contract
@@ -2253,7 +2249,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 Offline update signing could not complete. finding, error; emitted by cli.
 
 ```text
-Use a new private directory for key generation. Sign the approved manifest with the matching release keys, bootstrap and a fresh sequence (LLP 1172.014 E5).
+Use a new private directory for key generation. Sign the approved manifest with the matching release keys, bootstrap and a fresh sequence.
 
 Failing input:
   $ exact keys config.json --out private
@@ -2300,7 +2296,7 @@ The candidate fails OTA persisted-state compatibility. finding, error; emitted b
 
 ```text
 The recovery generation must be able to read the candidate's state.
-The finding identifies the incompatible surface (LLP 1209.000 D3).
+The finding identifies the incompatible surface.
 
 Failing input:
   --- candidate.json
@@ -2324,7 +2320,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 The update comparison could not complete. finding, error; emitted by cli.
 
 ```text
-Check the proposed manifest against a signed predecessor and a supplied bootstrap. Stage the same comparison with the signed candidate in a fresh directory (LLP 1209.002.000 D3).
+Check the proposed manifest against a signed predecessor and a supplied bootstrap. Stage the same comparison with the signed candidate in a fresh directory.
 
 Failing input:
   $ exact push --stage

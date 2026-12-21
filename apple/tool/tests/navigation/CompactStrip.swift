@@ -118,11 +118,14 @@ extension FoldHostProbeMain {
     strip.contentSize = CGSize(width: 658, height: 140)
     host.views[12] = parent
     host.views[11] = strip
+    strip.host = host
+    strip.tag = 11
     host.locateScrollInset(12, under: host)
     host.locateScrollInset(11, under: parent)
     host.applyReportedInsets()
-    func resize(_ width: CGFloat, _ expected: CGFloat) {
+    func resize(_ width: CGFloat, _ expected: CGFloat, measured: CGFloat? = nil) {
       strip.frame = strip.stripFrame(CGRect(x: 0, y: 0, width: width, height: 140))
+      if let measured { strip.contentSize.width = measured }
       host.applyReportedInsets()
       let x = strip.contentOffset.x
       check(x == expected, "compact gallery at width \(width) expected \(expected), got \(x)")
@@ -139,14 +142,23 @@ extension FoldHostProbeMain {
     // Without overflow the scene measures the last card without trailing padding.
     for width in [CGFloat(658), 700] {
       strip.contentOffset.x = 54
-      strip.frame = strip.stripFrame(CGRect(x: 0, y: 0, width: 667, height: 140))
-      strip.contentSize.width = 644
-      host.applyReportedInsets()
-      host.applyReportedInsets()
+      resize(667, 0, measured: 644)
       strip.contentSize.width = width
       resize(375, width == 658 ? 54 : 0)
     }
     strip.contentSize.width = 658
+    // The sidebar can arrive after the window has room for every card.
+    for trailing in [false, true] {
+      strip.contentOffset.x = 190
+      resize(382, 190)
+      resize(867, 0, measured: 644)
+      strip.contentSize.width = 658
+      strip.chooseEnd = trailing
+      resize(547, 111)
+      strip.chooseEnd = nil
+      resize(382, 190)
+      resize(375, 190)
+    }
     strip.contentOffset.x = 54
     resize(648, 10)
     strip.contentOffset.x = 4
@@ -158,6 +170,25 @@ extension FoldHostProbeMain {
 
     // One display pixel is enough to leave the end or replace a clamped offset.
     let pixel = 1 / strip.traitCollection.displayScale
+    strip.contentOffset.x = 54
+    resize(648, 10)
+    strip.motion = .dragging
+    strip.contentOffset.x += pixel
+    host.applyReportedInsets()
+    check(strip.contentOffset.x == 10 + pixel, "inset report interrupted an elastic drag")
+    strip.contentOffset.x = 10
+    strip.motion = .idle
+    resize(375, 54)
+    // End a swipe at the same offset UIKit chose during the resize.
+    for motion in [ResizingStrip.Motion.dragging, .decelerating, .tracking, .idle] {
+      strip.contentOffset.x = 54
+      resize(648, 10)
+      strip.motion = motion
+      strip.contentOffset.x -= pixel
+      strip.contentOffset.x = 10
+      strip.motion = .idle
+      resize(375, motion == .dragging || motion == .decelerating ? 283 : 54)
+    }
     let inside = 283 - pixel
     strip.contentOffset.x = inside
     resize(667, 0)

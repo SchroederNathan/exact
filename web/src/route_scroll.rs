@@ -41,9 +41,7 @@ pub(super) fn entry_tabs(plan: &Plan, id: RegionsId) -> Option<Option<RegionsId>
 // its subject uses, including any intervening loops or conditionals.
 pub(super) fn entry_frame(plan: &Plan, id: RegionsId) -> Option<Option<(RegionsId, u64)>> {
     let stack = plan.region(id);
-    if stack.kind != RegionKind::Each || !item_key(plan, stack.key) {
-        return None;
-    }
+    (stack.kind == RegionKind::Each && item_key(plan, stack.key)).then_some(())?;
     if router_projection(plan, stack.subject, Opcode::Call, Stdlib::Stack as u64) {
         return Some(None);
     }
@@ -94,9 +92,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
 }
 
 pub(crate) fn frame(plan: &Plan, code: Code, scope: &Scope) -> Option<u64> {
-    if !enabled(plan) {
-        return None;
-    }
+    enabled(plan).then_some(())?;
     let depth = entry_depth(plan, code)?;
     entries(plan, scope.frame_region(depth)?, true)?;
     Some(depth + u64::from(scope.shift()))

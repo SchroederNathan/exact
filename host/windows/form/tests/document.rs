@@ -61,6 +61,59 @@ fn seeded_reopen_preserves_unicode_and_edited_ranges() {
 }
 
 #[test]
+fn seeded_utf8_signature_stays_on_disk_through_save_and_recovery() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("First.md");
+    let copy = folder.path().join("Copy.md");
+    fs::write(&path, "\u{feff}# Tea\r\n🍵").unwrap();
+    let (mut form, input) = open(&path).unwrap();
+    let mut input = input.with_markdown();
+    let layout = input.markdown().unwrap();
+    assert_eq!(layout.heading_from(input.units(), true), Some(2));
+    form.edit(input.replace(2..5, "茶").unwrap().unwrap())
+        .unwrap();
+    form.save_document().unwrap();
+    let saved = "# 茶\r\n🍵";
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("\u{feff}{saved}")
+    );
+    fs::write(&path, saved).unwrap();
+    form.edit(input.replace(0..0, "新\n").unwrap().unwrap())
+        .unwrap();
+    assert!(form.save_document().is_err());
+    form.save_document_as(&copy).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+    assert_eq!(
+        fs::read_to_string(&copy).unwrap(),
+        format!("\u{feff}新\n{saved}")
+    );
+}
+
+#[test]
+fn seeded_a_leading_text_character_survives_reopening() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Prefix.md");
+    let (mut form, mut input) = open(&path).unwrap();
+    let text = "\u{feff}A\u{feff}B";
+    form.edit(input.replace(0..0, text).unwrap().unwrap())
+        .unwrap();
+    form.save_document().unwrap();
+    let copy = folder.path().join("Copy.md");
+    form.save_document_as(&copy).unwrap();
+    form.edit(input.replace(0..1, "").unwrap().unwrap())
+        .unwrap();
+    form.save_document().unwrap();
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "A\u{feff}B");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("\u{feff}{text}")
+    );
+    let (form, _) = open(&path).unwrap();
+    assert_eq!(&*form.stage().unwrap().fields[0].initial, text);
+}
+
+#[test]
 fn seeded_other_writer_keeps_its_version_and_the_draft() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("Notes.md");

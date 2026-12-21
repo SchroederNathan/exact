@@ -455,11 +455,7 @@ pub(crate) fn script(
         || route_blur && instances && plan.facts.binding_graph.get();
     plan.facts.cache_journal.set(journal);
     if route_blur && !journal {
-        js.extend(
-            crate::bindings::field_runtime(plan, false)
-                .lines()
-                .map(str::trim),
-        );
+        js.push_script(&crate::bindings::field_runtime(plan, false));
     }
     let scoped = crate::bindings::scoped(plan) && !root_only;
     let mut head = std::mem::take(&mut js);

@@ -2,15 +2,28 @@ use super::{css_whitespace, flex, grid, inline, parity, Build, Child, Document, 
 use exact_layout::*;
 use std::collections::BTreeMap;
 
-pub(super) fn validate_positioned(doc: &Document<'_>, styles: &[Resolved]) -> Result<(), String> {
-    // Overflow alignment can move a positioned table past its insets.
-    // Its border-box sizes are independent of that final translation.
-    if styles
-        .iter()
-        .any(|s| s.display == Display::Table && s.positioned)
-        && (!doc.actions.is_empty()
-            || !crate::compare::only_local_geometry(doc, |_| true, |_| false))
-    {
+pub(super) fn validate_positioned(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+) -> Result<(), String> {
+    let positioned_table = computed.iter().any(|node| {
+        node.style.display == Display::Table
+            && matches!(node.style.position, Position::Absolute | Position::Fixed)
+    });
+    if !positioned_table {
+        return Ok(());
+    }
+    // Automatic margins take precedence over overflow alignment. When the
+    // insets extend the available space, Chrome can divide a smaller span.
+    let stable = !doc.quirks && doc.stable_when_logging();
+    let local_offset = |i: usize| {
+        let item = &computed[i].style;
+        stable
+            && super::flow::local_absolute(doc, styles, computed, i)
+            && (item.display != Display::Table || item.margin == [LengthValue::Auto; 4])
+    };
+    if !crate::compare::only_border_boxes(doc, local_offset) {
         return Err("positioned table".into());
     }
     Ok(())
@@ -231,6 +244,10 @@ impl Build<'_, '_, '_> {
         if columns > 0 {
             style.grid.columns = vec![GridTrackSize::Auto; columns];
             style.gap = self.styles[index].table.spacing.map(LengthValue::Px);
+        } else if self.styles[index].positioned && self.styles[index].table.spacing[0] != 0. {
+            // With no column, Chrome still includes both outer spacings
+            // in the positioned table's intrinsic width.
+            return Err("positioned table".into());
         } else if style.aspect_ratio.is_some()
             && style.size[0] == LengthValue::Auto
             && self.styles[index].table.spacing != [0.; 2]
