@@ -549,12 +549,32 @@ impl Child {
     }
     // A child's start margin can include descendants. Test it before
     // adding the child's end margin or the next sibling's start margin.
-    fn resolve_clearance(&mut self, f: &mut MeasuredBlockFrame, lead: U, empty: bool) -> bool {
-        if !f.adjoins || self.bfc || self.clearance.is_some() {
-            return false;
+    fn resolve_clearance(
+        &mut self,
+        f: &mut MeasuredBlockFrame,
+        lead: U,
+        start_margin: U,
+        through: Option<MarginStrut>,
+    ) -> Option<Stage> {
+        if self.bfc || self.clearance.is_some() {
+            return None;
+        }
+        let y = f.origin().y;
+        if !f.adjoins {
+            // An empty block can lose the preceding margin even when
+            // earlier content puts its border edge below the float.
+            let end = through?;
+            let edge = self.space.clearance_floor?;
+            if !self.separates || y + sum(end) >= edge {
+                return None;
+            }
+            self.clearance = Some(edge - y);
+            self.space.margin_origin = y + self.base + (sum(self.strut) - start_margin).max(Z);
+            self.space.margin_strut = margin(MarginStrut::default(), start_margin);
+            return (self.space.margin_strut != self.strut).then_some(Stage::Layout);
         }
         let start = f.space.margin_origin;
-        let y = f.origin().y;
+        let empty = through.is_some();
         if let Some(bottom) = self.inherited_bottom.take() {
             let moving = f.extras().adjoining_floats & FLOAT_SIDES != 0;
             let anchored = moving && !f.margin_probe() && sum(f.leading) != Z;
@@ -568,7 +588,7 @@ impl Child {
                 self.y = bottom - y;
                 self.clearance = Some(self.y);
                 self.separates = !anchored;
-                return !f.margin_probe();
+                return (!f.margin_probe()).then_some(Stage::Band);
             }
         }
         if let Some(floor) = f.space.clearance_floor {
@@ -577,7 +597,7 @@ impl Child {
                 self.clearance = Some(self.y);
             }
         }
-        false
+        None
     }
     fn answer(&mut self, f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>) -> FrameStep {
         let FrameAnswer::Layout(id) = ctx.child.unwrap().expect("completed block child answer")
@@ -638,8 +658,9 @@ impl Child {
         let lead = bfc_block_offset
             .filter(|_| !self.bfc)
             .unwrap_or_else(|| sum(self.strut));
-        if self.resolve_clearance(f, lead, self_collapsing) {
-            self.stage = Stage::Band;
+        let collapsed = self_collapsing.then_some(end_margin_strut);
+        if let Some(stage) = self.resolve_clearance(f, lead, lm.block_start, collapsed) {
+            self.stage = stage;
             return FrameStep::Continue;
         }
         // An independent box can clear an inherited float at the collapsed
