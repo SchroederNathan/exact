@@ -122,9 +122,7 @@ final class CanvasContactTest {
         canvas.onSceneUpdated();
     }
 
-    private void writeDuringQuietDrag(int end, boolean nativeHost, boolean hidden, boolean urgent) {
-        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260), "missing drag");
-        check(list.getScrollY() == 40 && reports.isEmpty(), "expected a quiet drag");
+    private ByteBuffer writeOffset() {
         // A second publication can share the first revision and still carry a new write.
         canvas.applyAuthoredScroll$main();
         var delta = ByteBuffer.allocate(49).order(java.nio.ByteOrder.LITTLE_ENDIAN);
@@ -133,6 +131,38 @@ final class CanvasContactTest {
         scene.applyDelta(delta.array());
         var write = SceneMetadataKt.readScrollRequest(scene, list, 8, ByteBuffer.allocate(4).putFloat(120).flip());
         check(SceneMetadataKt.applyScrollBounds(list, null, write, false), "missing write");
+        return delta;
+    }
+
+    private void revealBesideRestoredWrite(int end, boolean nativeHost) {
+        list.setQuietHi(30);
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && reports.equals(List.of(40f)), "missing report");
+        var delta = writeOffset();
+        list.setQuietHi(300);
+        list.setOpacity(0);
+        publishWrite(nativeHost);
+        check(send(ACTION_MOVE, 240) && list.getScrollY() == 140, "missing hidden move");
+        scene.applyDelta(delta.array());
+        list.setOpacity(1);
+        var sibling = addSibling();
+        if (nativeHost) canvas.syncGesturesFromScene$main();
+        canvas.applyAuthoredScroll$main();
+        if (!nativeHost) canvas.syncGesturesFromScene$main();
+        glide(row(sibling));
+        canvas.onSceneUpdated();
+        check(sibling.getScrollY() == 240 && reports.size() == 1, "missing overlapping reveal");
+        canvas.onScrollReportComplete(3, true, 0, 300);
+        check(reports.equals(List.of(40f, 140f)), "sibling displaced a restored write " + reports);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(reports.equals(List.of(40f, 140f, 240f)), "missing sibling report " + reports);
+        canvas.onScrollReportComplete(6, false, 0, 300);
+        check(send(end, 240) && reports.size() == 3, "repeated the restored write");
+    }
+
+    private void writeDuringQuietDrag(int end, boolean nativeHost, boolean hidden, boolean urgent) {
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260), "missing drag");
+        check(list.getScrollY() == 40 && reports.isEmpty(), "expected a quiet drag");
+        var delta = writeOffset();
         if (hidden) list.setOpacity(0);
         publishWrite(nativeHost);
         if (hidden) {
@@ -678,6 +708,7 @@ final class CanvasContactTest {
                 CanvasHandoffTest.contact().writeDuringQuietDrag(end, nativeHost, false, false);
                 CanvasHandoffTest.contact().writeDuringQuietDrag(end, nativeHost, true, false);
                 CanvasHandoffTest.contact().writeDuringQuietDrag(end, nativeHost, true, true);
+                CanvasHandoffTest.contact().revealBesideRestoredWrite(end, nativeHost);
             }
             CanvasHandoffTest.contact().revealBesideFadedDrag(true, end);
         }

@@ -558,6 +558,7 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
     fun queueWrites(root: Int) {
         this.root = root
         pendingScrolls = scene.queueScrollWrites(pendingScrolls, root)
+        deferred = deferred?.takeUnless { pendingScrolls?.containsKey(it.id) == true }
         writesQueuedAt = scene.applyStamp
     }
 
