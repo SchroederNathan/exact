@@ -211,12 +211,17 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             }
             Op::LoadItem | Op::LoadBound | Op::LoadIndex if FRAMES => {
                 let source = guard_source::<COMPONENTS>(plan, arm, arg, step.op)?;
-                if FILTER && !scope?.available::<COMPONENTS>(source.arm, source.subject) {
-                    return None;
-                }
-                if FILTER && step.op == Op::LoadIndex {
-                    let goal = Goal::Producer(Kind::List, true);
-                    child(checked, source.arm, source.subject, goal)?;
+                // Each region owns its arms. Its subject always runs in the same outer frame.
+                let index = plan.derives.len() + plan.slots.len() + source.arms.start as usize;
+                let count = step.op == Op::LoadIndex;
+                if FILTER && checked.seen.insert((index, depth, true, count)) {
+                    scope?
+                        .available::<COMPONENTS>(source.arm, source.subject)
+                        .then_some(())?;
+                    if count {
+                        let goal = Goal::Producer(Kind::List, true);
+                        child(checked, source.arm, source.subject, goal)?;
+                    }
                 }
                 // An outer item can supply a field of the list being counted.
                 let input = |arm, op, id| checked_input(checked, arm, op, id, false);
