@@ -239,7 +239,7 @@ internal fun SceneState.queueScrollWrites(
         // Placement reports authored vertical writes when it commits the mount.
         if (LIST_PLACEMENT && !node.reportsScrollX && placements.owns(node)) continue
         if (reports == null) reports = LinkedHashMap()
-        reports[id] = ScrollOwner(node)
+        reports[id] = ScrollOwner(node, settled = true)
     }
     return reports
 }

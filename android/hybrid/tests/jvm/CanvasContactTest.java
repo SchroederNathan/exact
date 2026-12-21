@@ -69,18 +69,52 @@ final class CanvasContactTest {
         revealSibling(writeFirst);
     }
 
-    private void revealWhileQuiet(int end) {
-        list.setQuietHi(30);
-        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_MOVE, 280), "missing drag");
-        check(list.getScrollY() == 20 && reports.equals(List.of(40f)), "missing quiet sample");
+    private void revealWhileQuiet(int end, int y, boolean initial) {
+        list.setQuietLo(initial ? Float.POSITIVE_INFINITY : 0);
+        list.setQuietHi(initial ? Float.NEGATIVE_INFINITY : 30);
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_MOVE, y), "missing drag");
+        float offset = 300 - y;
+        check(list.getScrollY() == offset && reports.equals(List.of(40f)), "missing quiet sample");
         revealSibling(false);
         canvas.onScrollReportComplete(3, false, 0, 300);
         check(reports.equals(List.of(40f, 240f)), "sibling woke a quiet drag " + reports);
         canvas.onScrollReportComplete(6, false, 0, 300);
         check(reports.size() == 2, "sibling reply woke a quiet drag");
-        check(send(end, 280) && reports.equals(List.of(40f, 240f, 20f)), "quiet drag lost its settlement");
+        check(send(end, y) && reports.equals(List.of(40f, 240f, offset)), "quiet drag lost its settlement");
         canvas.onScrollReportComplete(3, false, 0, 300);
         check(reports.size() == 3, "quiet drag settled twice");
+    }
+
+    private void revealOutsideQuiet(int end) {
+        list.setQuietHi(30);
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_MOVE, 240), "missing drag");
+        revealSibling(false);
+        canvas.onScrollReportComplete(3, false, 0, 50);
+        check(reports.equals(List.of(40f, 60f)), "missed urgent drag " + reports);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(send(end, 240) && reports.equals(List.of(40f, 60f, 240f)), "missed forced reveal");
+        canvas.onScrollReportComplete(6, false, 0, 300);
+        check(reports.size() == 3, "duplicate report after urgent drag");
+    }
+
+    private void writeDuringQuietDrag(int end, boolean nativeHost) {
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260), "missing drag");
+        check(list.getScrollY() == 40 && reports.isEmpty(), "expected a quiet drag");
+        // A second publication can share the first revision and still carry a new write.
+        canvas.applyAuthoredScroll$main();
+        var delta = ByteBuffer.allocate(49).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        delta.putLong(scene.getRevision()).putInt(scene.getGeneration()).put((byte) 0);
+        delta.putInt(1).putInt(1); // Keep root 1 and leave all seven change counts at zero.
+        scene.applyDelta(delta.array());
+        var write = SceneMetadataKt.readScrollRequest(scene, list, 8, ByteBuffer.allocate(4).putFloat(120).flip());
+        check(SceneMetadataKt.applyScrollBounds(list, null, write, false), "missing write");
+        if (nativeHost) canvas.syncGesturesFromScene$main();
+        canvas.applyAuthoredScroll$main();
+        if (!nativeHost) canvas.syncGesturesFromScene$main();
+        canvas.onSceneUpdated();
+        check(reports.equals(List.of(120f)), "suppressed a write on a held scroller " + reports);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(send(end, 260) && reports.size() == 1, "write reported twice");
     }
 
     private void revealSibling(boolean writeFirst) {
@@ -141,14 +175,23 @@ final class CanvasContactTest {
 
     private void revealBesideFadedDrag(boolean earlyReply, int end) {
         queueFadedDrag();
-        if (earlyReply) canvas.onScrollReportComplete(3, false, 0, 300);
+        if (earlyReply) {
+            canvas.onScrollReportComplete(3, false, 0, 300);
+            check(reports.equals(List.of(40f, 240f)), "early reply woke a faded drag " + reports);
+        }
         check(send(end, 240), "missing release");
         canvas.onSceneUpdated();
-        if (!earlyReply) canvas.onScrollReportComplete(3, false, 0, 300);
-        check(reports.equals(List.of(40f, 60f)), "sibling displaced drag, early reply " + earlyReply + ": " + reports);
-        canvas.onScrollReportComplete(3, false, 0, 300);
-        check(reports.equals(List.of(40f, 60f, 240f)), "missing sibling report " + reports);
-        canvas.onScrollReportComplete(6, false, 0, 300);
+        if (earlyReply) {
+            canvas.onScrollReportComplete(6, false, 0, 300);
+            check(reports.equals(List.of(40f, 240f, 60f)), "lost faded drag after reveal " + reports);
+            canvas.onScrollReportComplete(3, false, 0, 300);
+        } else {
+            canvas.onScrollReportComplete(3, false, 0, 300);
+            check(reports.equals(List.of(40f, 60f)), "sibling displaced settled drag " + reports);
+            canvas.onScrollReportComplete(3, false, 0, 300);
+            check(reports.equals(List.of(40f, 60f, 240f)), "missing sibling report " + reports);
+            canvas.onScrollReportComplete(6, false, 0, 300);
+        }
         check(reports.size() == 3, "replayed a settled offset");
     }
 
@@ -372,8 +415,13 @@ final class CanvasContactTest {
             CanvasHandoffTest.contact().sidewaysBeforeReply(true, end);
             CanvasHandoffTest.contact().replaceFadedDrag(end);
             CanvasHandoffTest.contact().revealBesideFadedDrag(false, end);
+            CanvasHandoffTest.contact().revealWhileQuiet(end, 280, false);
+            CanvasHandoffTest.contact().revealWhileQuiet(end, 240, false);
+            CanvasHandoffTest.contact().revealWhileQuiet(end, 240, true);
+            CanvasHandoffTest.contact().revealOutsideQuiet(end);
+            CanvasHandoffTest.contact().writeDuringQuietDrag(end, false);
+            CanvasHandoffTest.contact().writeDuringQuietDrag(end, true);
             CanvasHandoffTest.contact().revealBesideFadedDrag(true, end);
-            CanvasHandoffTest.contact().revealWhileQuiet(end);
         }
         CanvasHandoffTest.contact().retiredGlide(false, ACTION_UP);
         CanvasHandoffTest.contact().retiredGlide(true, ACTION_CANCEL);
