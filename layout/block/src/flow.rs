@@ -561,9 +561,8 @@ impl Child {
         let start = f.space.margin_origin;
         let y = f.origin().y;
         if let Some(bottom) = self.inherited_bottom.take() {
-            let anchored = !f.margin_probe()
-                && sum(f.leading) != Z
-                && f.extras().adjoining_floats != [false; 2];
+            let anchored =
+                !f.margin_probe() && sum(f.leading) != Z && f.extras().adjoining_floats != 0;
             let top = if empty || !self.space.leading_margin_only {
                 start + lead
             } else {
@@ -828,7 +827,7 @@ impl Child {
                     for (i, edge) in ex.clear_bottom.into_iter().enumerate() {
                         if clears(s.clear, i == 0, parent_writing.direction) {
                             bottom = bottom.max(edge);
-                            local |= f.adjoins && ex.adjoining_floats[i];
+                            local |= f.adjoins && ex.adjoining_floats & (1 << i) != 0;
                         }
                     }
                     if let Some(bottom) = bottom {
@@ -960,7 +959,7 @@ impl Child {
                             self.space.adjoining_floats = f.extras().adjoining_floats;
                             self.space.margin_origin = f.space.margin_origin;
                         } else {
-                            self.space.adjoining_floats = [false; 2];
+                            self.space.adjoining_floats = 0;
                             self.space.margin_origin = origin.y + self.base;
                         }
                         if !f.hypothetical() && (self.clearance.is_some() || f.adjoins) {

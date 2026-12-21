@@ -289,7 +289,7 @@ pub(crate) struct BlockExtras {
     pub(crate) float_bottom: U,
     pub(crate) float_top: Option<U>,
     pub(crate) band_top: [Option<U>; 2],
-    pub(crate) adjoining_floats: [bool; 2],
+    pub(crate) adjoining_floats: u8,
     pub(crate) clear_bottom: [Option<U>; 2],
     pub(crate) alignment: content_alignment::Alignment,
     pub(crate) scroll_content: Option<ScrollContent>,
@@ -309,7 +309,7 @@ impl BlockExtras {
     }
     fn add_float(&mut self, e: ExclusionRect, origin: U) {
         self.record_edges(e, origin);
-        self.adjoining_floats[usize::from(e.side != FloatSide::Left)] = true;
+        self.adjoining_floats |= 1 << usize::from(e.side != FloatSide::Left);
         self.float_bottom = self.float_bottom.max(e.rect.y + e.rect.height - origin);
         self.rects.push(e);
         self.dirty_exclusions = true;
