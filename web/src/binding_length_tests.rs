@@ -259,16 +259,36 @@ component App:
     assert!(html.contains("String(s0[0])"));
 }
 
+fn prepare_untracked_size(request: &crate::Build) -> crate::Prepared {
+    // Seed a field whose type the length printer does not track.
+    let entry = request.app.join("app.contract").canonicalize().unwrap();
+    let mut compiled = contract::compile_path_mapped_with_omissions(&entry, false).unwrap();
+    let plan = &mut compiled.0;
+    let field = plan
+        .fields
+        .iter()
+        .position(|field| plan.str(field.name) == "size")
+        .unwrap();
+    let shown = plan
+        .slots
+        .iter()
+        .find(|slot| plan.str(slot.name) == "shown")
+        .unwrap();
+    plan.fields[field].ty = shown.ty;
+    crate::prepare_checked(request, &mut Default::default(), Some(&compiled)).unwrap()
+}
+
 #[test]
 fn a_resource_that_handles_an_invalid_width_has_no_page_error() {
     use crate::component_factories::component_dom;
     let app = r#"routes nav:
   home "/" render=build
 type Item = { size: string }
-source load() -> Item[]:
+type Reply = { value: string }
+source load() -> Reply[]:
   url "https://example.com/items"
 component App:
-  resource items = load() as shape Item[]
+  resource items = load() as shape Reply[]
   state shown = false
   action reveal:
     shown = true
@@ -280,18 +300,18 @@ component App:
       if failed(items):
         text "Handled"
       elif items.length > 0:
-        text "Visible" width=(first(stack(nav))?.name ?? "0%")
+        text "Visible" width=Item(size=(first(items)?.value ?? "0%")).size
 "#;
     let (_temp, mut request) = fixture(app);
     request.development = false;
-    let site = crate::prepare(&request).unwrap();
+    let site = prepare_untracked_size(&request);
     let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
     let js = component_dom::extract_scripts(html).replacen(
         "(()=>{",
         r#"(()=>{
 globalThis.self=globalThis;
 const location=new URL('https://example.org/'),history={replaceState(){}};
-const fetch=async()=>new Response('[{"size":"75%"}]');
+const fetch=async()=>new Response('[{"value":"invalid"}]');
 globalThis.reportError=e=>{throw e};
 "#,
         1,
@@ -305,34 +325,28 @@ globalThis.reportError=e=>{throw e};
 #[test]
 fn a_length_without_a_declared_field_type_reports_rollback() {
     use crate::component_factories::component_dom;
-    let app = r#"routes nav:
-  home "/" render=build
+    let app = r#"type Item = { size: string }
 component App:
   state shown = false
+  state size = "50%"
   action reveal:
+    size = "invalid"
     shown = true
   view:
     column:
       button "Reveal" press=reveal
       if shown:
 "#;
-    for view in [
-        r#"text "Visible" width=(first(stack(nav))?.name ?? "0%")"#,
-        r#"match first(stack(nav)):
-          some(row):
-            text "Visible" width=`${row.name.toString()}px`
-          none:
-            text "Empty""#,
+    for value in [
+        "Item(size=size).size",
+        "`${Item(size=size).size.toString()}px`",
     ] {
-        let (_temp, mut request) = fixture(&format!("{app}        {view}\n"));
+        let (_temp, mut request) =
+            fixture(&format!("{app}        text \"Visible\" width={value}\n"));
         request.development = false;
-        let site = crate::prepare(&request).unwrap();
+        let site = prepare_untracked_size(&request);
         let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
-        let js = component_dom::extract_scripts(html).replacen(
-            "(()=>{",
-            "(()=>{const location=new URL('https://example.org/'),history={replaceState(){}};",
-            1,
-        );
+        let js = component_dom::extract_scripts(html);
         component_dom::run(
             &js,
             r#"
@@ -758,4 +772,222 @@ if (walk(column).join(' ') !== 'home 0 Pick 0 Pick First fill 1 Pick 0 Pick Seco
   throw Error(walk(column));
 "#,
     );
+}
+
+const ROUTE_PRESS: &str = r#"routes nav:
+  home "/" render=build
+  about "/about" render=build
+component App:
+  state shown = false
+  action show:
+    shown = true
+  view:
+    column:
+      button "Show" press=show
+      if shown:
+"#;
+
+#[test]
+fn route_stack_string_lengths_refuse_at_the_property() {
+    for view in [
+        r#"text "Visible" width=(first(stack(nav))?.name ?? "50%")"#,
+        r#"text "Visible" width=top(nav).name"#,
+        r#"text "Visible" width=(first(stack(nav).slice(0, 1))?.name ?? "50%")"#,
+        "for visit in stack(nav) key=visit.id:\n          text visit.name width=visit.tab",
+        r#"match first(stack(nav)):
+          some(row):
+            text "Visible" width=`${row.name.toString()}px`
+          none:
+            text "Empty""#,
+    ] {
+        let source = format!("{ROUTE_PRESS}        {view}\n");
+        let (_temp, mut request) = fixture(&source);
+        for development in [false, true] {
+            request.development = development;
+            let d = refused(&request, "replace the unbounded result with literal arms");
+            assert!(d.fixes[0].title.contains("choose between literal lengths"));
+            let at = d.range.unwrap();
+            assert_eq!(&source[at.start..at.end], "width", "{view}");
+        }
+    }
+}
+
+#[test]
+fn route_stack_reads_follow_the_document_on_a_local_press() {
+    use crate::component_factories::component_dom;
+    let source = format!(
+        r#"{ROUTE_PRESS}        if stack(nav).length > 0:
+          text (first(stack(nav))?.name ?? "missing") width=(stack(nav).length == 1 ? "50%" : "25%")
+          for visit in stack(nav) key=visit.id:
+            text visit.name width=(visit.id + 10)
+"#
+    );
+    let (_temp, mut request) = fixture(&source);
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    for (file, visits, width) in [
+        ("index.html", "['home']", "50%"),
+        ("about/index.html", "['home', 'about']", "25%"),
+    ] {
+        let html = std::str::from_utf8(&site.files[file]).unwrap();
+        component_dom::run(
+            &component_dom::extract_scripts(html),
+            &format!(
+                r#"
+const assert = require('node:assert/strict');
+assert.deepEqual(walk(root), ['Show']);
+buttons(root)[0].onclick(ev());
+assert.deepEqual(walk(root), ['Show', 'home', ...{visits}]);
+assert.match(root.firstElementChild.children[1].getAttribute('style'), /width:{width};/);
+"#
+            ),
+        );
+    }
+}
+
+#[test]
+fn route_stack_depth_alone_on_a_local_press() {
+    let source = format!("{ROUTE_PRESS}        text depth(nav).toString()\n");
+    run_route_document(
+        &source,
+        "index.html",
+        "/",
+        r#"
+buttons(root)[0].onclick(ev());
+require('node:assert/strict').deepEqual(walk(root), ['Show', '1']);
+"#,
+    );
+}
+
+fn run_route_document(source: &str, file: &str, path: &str, check: &str) {
+    use crate::component_factories::component_dom;
+    let (_temp, mut request) = fixture(source);
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files[file]).unwrap();
+    let setup = format!(
+        "(()=>{{const location=new URL('https://example.org{path}'),history={{replaceState(){{}},pushState(){{}}}};"
+    );
+    let js = component_dom::extract_scripts(html).replacen("(()=>{", &setup, 1);
+    component_dom::run(&js, check);
+}
+
+#[test]
+fn route_stack_reads_use_the_opened_url() {
+    let shell = r#"routes nav:
+  home "/" render=build
+    item "/items/:id" render=request
+component App:
+  view:
+    text stack(nav).length.toString()
+"#;
+    run_route_document(
+        shell,
+        "routes/1.html",
+        "/items/1",
+        "require('node:assert/strict').deepEqual(walk(root), ['2']);",
+    );
+}
+
+#[test]
+fn route_stack_reads_follow_a_move_in_the_same_press() {
+    let source = ROUTE_PRESS.replace(
+        "shown = true",
+        "shown = true\n    nav = go(nav, \"/about\")",
+    ) + "        text stack(nav).length.toString()\n";
+    run_route_document(
+        &source,
+        "index.html",
+        "/",
+        r#"
+buttons(root)[0].onclick(ev());
+require('node:assert/strict').deepEqual(walk(root), ['Show', '2']);
+"#,
+    );
+}
+
+#[test]
+fn route_stack_operations_in_unused_bodies_cost_no_release_bytes() {
+    let publish = |declarations: &str, label: &str| {
+        let source = ROUTE_PRESS
+            .replace("  action show:", &format!("{declarations}  action show:"))
+            + &format!("        text {label}\n");
+        let (_temp, mut request) = fixture(&source);
+        request.development = false;
+        crate::prepare(&request).unwrap().files
+    };
+    let label = r#""Visible""#;
+    let plain = publish("", label);
+    for declaration in [
+        "  derive unused = stack(nav)\n",
+        "  derive unused = depth(nav)\n",
+        "  derive unused = stack(nav)\n  action ignored:\n    nav = go(nav, \"/about\")\n",
+        "  action ignored:\n    let count = stack(nav).length\n",
+    ] {
+        assert!(publish(declaration, label) == plain, "{declaration}");
+    }
+    let live = "  derive visits = stack(nav)\n";
+    let label = r#"(first(visits)?.name ?? "missing")"#;
+    let unused = format!("{live}  action ignored:\n    nav = go(nav, \"/about\")\n");
+    assert!(publish(live, label) == publish(&unused, label));
+}
+
+fn refused_width(source: &str) {
+    let (_temp, mut request) = fixture(source);
+    let check = crate::check_source(&request.app.join("app.contract"), source);
+    let builds = [false, true].map(|development| {
+        request.development = development;
+        crate::prepare(&request).err().unwrap_or_default()
+    });
+    for findings in std::iter::once(check).chain(builds) {
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        let d = &findings[0];
+        assert_eq!(d.id, "web.static-required");
+        let at = d.range.as_ref().unwrap();
+        assert_eq!(&source[at.start..at.end], "width");
+        assert!(d.fixes[0].title.contains("choose between literal lengths"));
+    }
+}
+
+#[test]
+fn route_stack_names_cannot_supply_a_static_width() {
+    let root = r#"routes nav:
+  home "/" render=build
+  about "/about" render=build
+component App:
+  view:
+"#;
+    let source = format!("{root}    text \"Visible\" width=(first(stack(nav))?.name ?? \"50%\")\n");
+    refused_width(&source);
+    refused_width(&format!(
+        r#"{root}    column:
+      for visit in stack(nav) key=visit.id:
+        text "Visible" width=visit.name
+"#
+    ));
+    refused_width(&format!(
+        r#"{root}    column:
+      match first(stack(nav)):
+        some(row):
+          text "Visible" width=row.name
+        none:
+          text "Empty"
+"#
+    ));
+
+    let fixed = source.replace(
+        r#"(first(stack(nav))?.name ?? "50%")"#,
+        r#"((first(stack(nav))?.name ?? "") == "home" ? "50%" : "20%")"#,
+    );
+    let (_temp, mut request) = fixture(&fixed);
+    assert!(crate::check_source(&request.app.join("app.contract"), &fixed).is_empty());
+    for development in [false, true] {
+        request.development = development;
+        let site = crate::prepare(&request).unwrap();
+        for file in ["index.html", "about/index.html"] {
+            let html = std::str::from_utf8(&site.files[file]).unwrap();
+            assert!(html.contains("width:50%;"));
+            assert!(development || !html.contains("<script"));
+        }
+    }
 }

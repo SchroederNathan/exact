@@ -34,6 +34,8 @@ Keep `app.id` stable. It identifies the app in the compiled plan and gives `web_
 
 Check both identifiers before updating an existing app. Android keeps persisted state in the installed package's private preferences. iOS keeps it in the app's preferences and includes `app.id` in the key when it differs from the bundle identifier. The iOS account Keychain service uses the bundle identifier. Changing identifiers does not migrate saved state or credentials.
 
+Set `host.android.minSdkVersion` to the oldest Android API level the app supports. Use an integer from 29 through 36 supported by the installed NDK. Write `30` without a decimal point. The default is 29. Embedded worlds require exactly 33. Without NDK metadata, `exact check` enforces the declared bounds alone. The target stays at 36. Every selected AAR must support the app's minimum.
+
 To publish a web app manifest with a static site, set `start_url` to a path such as `/` and list at least one icon in `icons`. The build includes `id`, `name`, `short_name`, `display`, `start_url`, `theme_color`, `background_color`, `launch_handler.client_mode`, `share_target` and `icons` when supplied.
 
 Use the optional `host.web.head` array for extra tags. Omitting it has the same effect as supplying an empty array.

@@ -872,8 +872,8 @@ fn show<const MOTION: bool, H: Http + 'static>(
         && options.entry.url() == "/"
         && std::env::var_os("EXACT_WAYLAND").is_some_and(|s| s == "direct")
     {
-        options.prepare_direct(&plan);
-        if options.direct {
+        options.prepare_direct(&plan, &app.id);
+        if options.direct_id.is_some() {
             options.first = direct::First::lower(&plan);
         }
     }
@@ -890,7 +890,9 @@ struct Options {
     #[cfg(feature = "wayland-desktop")]
     first: Option<direct::First>,
     #[cfg(feature = "wayland-desktop")]
-    direct: bool,
+    direct_id: Option<String>,
+    #[cfg(feature = "wayland-routes")]
+    routed: bool,
     #[cfg(feature = "wayland-desktop")]
     text_input: bool,
     #[cfg(feature = "transfers")]
@@ -984,7 +986,7 @@ fn window(
     launch: impl FnOnce(text::Font, worker::Channels) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
     #[cfg(feature = "wayland-desktop")]
-    if options.direct
+    if options.direct_id.is_some()
         && !options.dev
         && options.gesture.is_none()
         && std::env::var_os("EXACT_WAYLAND").is_some_and(|s| s == "direct")

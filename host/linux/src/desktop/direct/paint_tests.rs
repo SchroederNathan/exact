@@ -185,3 +185,13 @@ fn seeded_strip_repaints_both_partial_rows() {
     assert!(retained(back, Rect::new(0, 71, 800, 48)));
     assert!(!retained(back, Rect::new(0, 576, 800, 48)));
 }
+
+#[cfg(feature = "wayland-routes")]
+#[test]
+fn seeded_title_keeps_clear_of_back_without_drifting() {
+    let title = |width| header_title(Rect::new(0, 0, width, LINE_HEIGHT), 80);
+    let wide = title(800);
+    assert_eq!(wide.x * 2 + wide.w, 800);
+    assert_eq!(title(140), Rect::new(80, 0, 60, LINE_HEIGHT));
+    assert!(title(80).is_empty());
+}

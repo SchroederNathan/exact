@@ -57,6 +57,7 @@ impl Libraries {
         module: &Path,
         out: &Path,
         schema: &mut ModuleSchema,
+        min_sdk: u32,
     ) -> Result<Vec<String>> {
         let id = &schema.package_id;
         let android = module.join("android");
@@ -80,6 +81,7 @@ impl Libraries {
             .args(["-I", "-c", STAGE])
             .arg(out)
             .arg(scratch.path())
+            .arg(min_sdk.to_string())
             .args(artifacts)
             .output()
             .map_err(|e| e.to_string())?;
@@ -106,9 +108,9 @@ const STAGE: &str = r#"
 from pathlib import Path
 import hashlib, io, json, os, re, sys, zipfile
 import xml.etree.ElementTree as ET
-from contextlib import suppress
 
 out, scratch = map(Path, sys.argv[1:3])
+app_minimum = int(sys.argv[3])
 requests = []
 refusals = []
 pins = []
@@ -136,12 +138,18 @@ def manifest(data, source):
                 requests.append((name, source if source.isprintable() else repr(source)))
             else:
                 refuse(source, 'invalid uses-permission name', 'Use a literal permission name')
-        elif not len(node) and node.tag == 'uses-sdk' and set(node.attrib) <= {android+'minSdkVersion'}:
+        elif node.tag == 'uses-sdk':
+            if len(node) or set(node.attrib) - {android+'minSdkVersion'}:
+                refuse(source, 'unsupported uses-sdk declaration', 'Keep only android:minSdkVersion')
             minimum = node.get(android+'minSdkVersion', '1')
-            with suppress(ValueError):
-                if int(minimum) <= 29:
-                    continue
-            refuse(source, 'unsupported Android contribution uses-sdk ' + minimum, 'Use a library targeting minimum API 29 or lower')
+            try:
+                minimum = int(minimum)
+            except ValueError:
+                refuse(source, 'invalid minSdkVersion ' + minimum, 'Use a literal API level')
+                continue
+            if minimum > app_minimum:
+                refuse(source, f'requires API {minimum} but the app selects API {app_minimum}',
+                       'Choose a compatible library or raise host.android.minSdkVersion if supported')
         elif len(node) or node.tag != 'application' or node.attrib:
             label = (node.tag + ' ' + name).strip()
             refuse(source, 'unsupported Android contribution ' + label, 'Use a library without this manifest declaration')
@@ -242,7 +250,7 @@ def locked(graph):
     product = Path(graph['product'])
     stage(product.name, product.read_bytes(), True)
 
-for path in map(Path,sys.argv[3:]):
+for path in map(Path, sys.argv[4:]):
     stage(path.name, path.read_bytes())
 if (scratch/'graph.json').is_file():
     locked(json.loads((scratch/'graph.json').read_text()))

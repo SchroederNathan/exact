@@ -6,7 +6,8 @@ pub(crate) use exact_apple_stamp::kinds::kind_refusals;
 pub use exact_apple_stamp::kinds::{control_kind, literal_string};
 use exact_apple_stamp::kinds::{native_kind, scene_table};
 use exact_core_plan::{
-    node_bindings, presentation, AdmissionHost, BindingKey, ComponentCache, Mounts, StyleOptOuts,
+    handles, node_bindings, presentation, AdmissionHost, BindingKey, ComponentCache, Mounts,
+    StyleOptOuts,
 };
 use exact_engine_origin::{notebook_write_stamps, ClockEntries, CollectionLinks};
 use exact_plan::bytecode::instructions_of;
@@ -403,14 +404,11 @@ pub fn native_hints(plan: &Plan) -> bool {
 }
 
 pub fn shared_native_hints(plan: &Plan) -> bool {
-    plan.routes
-        .iter()
-        .filter(|route| route.tab)
-        .nth(1)
-        .is_some()
+    let mut tabs = plan.routes.iter().filter(|route| route.tab);
+    tabs.nth(1).is_some()
         || field_insets(plan)
         || markdown_labels(plan)
-        || textarea_selection(plan)
+        || field_selection(plan)
         || fields::search_field(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
@@ -524,11 +522,11 @@ pub use fields::{
     date_picker, field_submit, growing_textarea, markdown_editor, search_field, textarea,
 };
 pub(crate) use fields::{
-    field_completion, field_handles, field_insets, field_policy, handles, markdown_menu,
-    secure_field_text, DatePickers,
+    field_completion, field_handles, field_insets, field_policy, markdown_menu, secure_field_text,
+    DatePickers,
 };
 
-pub(crate) fn textarea_selection(plan: &Plan) -> bool {
+pub(crate) fn field_selection(plan: &Plan) -> bool {
     field_handles(plan, EventKind::Selectionchange)
 }
 

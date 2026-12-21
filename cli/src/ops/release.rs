@@ -139,6 +139,7 @@ fn current_target() -> Target {
 fn plan_host(
     platform: ReleasePlatform,
     stage: Option<&Path>,
+    app: Option<&Path>,
 ) -> exact_toolchain_api::Result<HostBuildMode> {
     let mode = plan_host_target(current_target(), platform, detect_host_env(platform))
         .map_err(xcode_not_selected)?;
@@ -146,7 +147,7 @@ fn plan_host(
         let from_source = stage.is_none() && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
         let unavailable =
             |why| exact_toolchain_api::Refusal::new("setup.missing-android-prerequisite", why);
-        exact_android_tool::hybrid_preflight(from_source).map_err(unavailable)?;
+        exact_android_tool::hybrid_preflight(from_source, app).map_err(unavailable)?;
         if let Some(dir) = stage {
             exact_android_tool::check_stage(dir).map_err(unavailable)?;
         } else if cfg!(windows) && !from_source {
@@ -181,7 +182,7 @@ pub fn setup(request: &Request) -> Outcome {
         ("linux", ReleasePlatform::Linux),
         ("android", ReleasePlatform::Android),
     ] {
-        let readiness = plan_host(platform, None)
+        let readiness = plan_host(platform, None, None)
             .map_err(|e| e.reason)
             .and_then(|mode| {
                 if platform == ReleasePlatform::Linux {
@@ -743,7 +744,7 @@ fn build_mobile(
         return build_ios(request, profile, false);
     }
     if !ios && !request.flag("plan") && !request.cwd.join("app.contract").is_file() {
-        if let Err(e) = plan_host(platform, stage.as_deref()) {
+        if let Err(e) = plan_host(platform, stage.as_deref(), Some(&request.cwd)) {
             return host_unavailable(e);
         }
     }
@@ -789,7 +790,7 @@ fn build_mobile(
     let local_apk = !ios && (profile == DistributionProfile::Direct || app_drop);
     let plan = request.flag("plan");
     let mut blockers = Vec::new();
-    let mode = plan_host(platform, stage.as_deref());
+    let mode = plan_host(platform, stage.as_deref(), Some(&request.cwd));
     let mut root = stage;
     #[cfg(windows)]
     if local_apk && mode.is_ok() {
@@ -1116,7 +1117,7 @@ fn build_macos(
             "notarization requires --profile direct, --sign-identity and a named Keychain profile",
         );
     }
-    let mode = match plan_host(ReleasePlatform::Macos, None) {
+    let mode = match plan_host(ReleasePlatform::Macos, None, None) {
         Ok(m) => Some(m),
         Err(_) if plan_only => None,
         Err(e) => return host_unavailable(e),

@@ -35,6 +35,36 @@ fn open(path: &Path) -> Result<(Form, Document), String> {
     Ok((form, input))
 }
 
+#[cfg(feature = "note-search")]
+#[test]
+fn seeded_selected_note_rejects_changed_replaced_or_missing_files() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Budget.md");
+    let source = "\u{feff}# 春\r\nTrain fare";
+    fs::write(&path, source).unwrap();
+    let snapshot = exact_windows_form::SelectedNote::read(&path).unwrap();
+    assert_eq!(snapshot.text(), "# 春\r\nTrain fare");
+    let bind = || {
+        let mut app = form(NOTE);
+        app.bind_selected(&snapshot)?;
+        Ok::<_, String>(app)
+    };
+    let active = bind().unwrap();
+    assert!(bind().is_err(), "a second editor cannot take the lease");
+    drop(active);
+    fs::write(&path, "# A newer note").unwrap();
+    assert!(bind().is_err(), "do not substitute a different version");
+    fs::rename(&path, folder.path().join("Old.md")).unwrap();
+    fs::write(&path, source).unwrap();
+    assert!(
+        bind().is_err(),
+        "the same text in a new file is a different note"
+    );
+    fs::remove_file(&path).unwrap();
+    assert!(bind().is_err(), "a search result cannot create a note");
+    assert!(!path.exists());
+}
+
 #[test]
 fn seeded_new_note_publishes_an_empty_file_and_never_adopts_an_existing_one() {
     let folder = tempfile::tempdir().unwrap();

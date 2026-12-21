@@ -321,7 +321,7 @@ impl super::swift_hooks::SwiftHooks {
         sources.swift(keyboard, "swift/KeyboardHost");
         sources.swift(self.textarea, "swift/TextArea");
         sources.swift(self.growing_textarea, "swift/GrowingTextArea");
-        sources.swift(self.textarea_selection, "swift/TextAreaSelection");
+        sources.swift(self.field_selection, "swift/TextAreaSelection");
         sources.swift(self.padded_fields, "swift/InsetTextField");
         sources.swift(self.search_field, "swift/SearchField");
         sources.swift(search_insets, "swift/InsetSearchTextField");

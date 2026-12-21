@@ -503,13 +503,17 @@ impl Census {
                         if b.kind == exact_plan::BindingKind::Style
                             && d.message
                                 .contains("replace the unbounded result with literal arms")
-                            && active::walk(plan, vec![b.expr]).iter().any(|i| i.op == exact_plan::Opcode::LoadResource)
                         {
-                            d.fixes.push(exact_diag::Fix::command(
-                                "Move style values out of `app.ts`/resources into a Contract `derive` with literal arms or theme tokens",
-                                exact_diag::Applicability::None,
-                                ["exact", "--static-web", "build", "APP", "--out", "DIRECTORY"],
-                            ));
+                            if crate::bindings::length(&b) {
+                                d.fixes[0].title = "Bind a number or choose between literal lengths with a condition".into();
+                            }
+                            if active::walk(plan, vec![b.expr]).iter().any(|i| i.op == exact_plan::Opcode::LoadResource) {
+                                d.fixes.push(exact_diag::Fix::command(
+                                    "Move style values out of `app.ts`/resources into a Contract `derive` with literal arms or theme tokens",
+                                    exact_diag::Applicability::None,
+                                    ["exact", "--static-web", "build", "APP", "--out", "DIRECTORY"],
+                                ));
+                            }
                         }
                     }
                 }

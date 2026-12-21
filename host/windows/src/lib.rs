@@ -38,6 +38,8 @@ pub use choose::{choose, choose_file};
 pub use win32::run_animated;
 #[cfg(all(windows, feature = "file-picker"))]
 pub use win32::run_desktop;
+#[cfg(all(windows, feature = "picker-result"))]
+pub use win32::run_picker;
 #[cfg(windows)]
 pub use win32::{run, run_program, run_with_calls, with_window};
 

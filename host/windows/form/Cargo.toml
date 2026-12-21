@@ -15,6 +15,7 @@ path = "src/main.rs"
 bench = false
 
 [features]
+note-search = ["documents", "dep:exact-fs", "exact-windows/file-picker", "exact-windows/picker-result", "exact-windows/list-seek", "exact-windows/system-theme"]
 format-bar = ["documents"]
 apps = []
 documents = ["markdown", "dep:tempfile", "windows/Win32_UI_Controls_Dialogs", "windows/Win32_Storage_FileSystem"]
@@ -39,6 +40,7 @@ exact-windows-editor = { path = "../editor" }
 exact-windows = { path = "..", features = ["fields"] }
 
 [target.'cfg(windows)'.dependencies]
+exact-fs = { path = "../../../fs", optional = true }
 exact-windows = { path = "..", features = ["directwrite"] }
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [

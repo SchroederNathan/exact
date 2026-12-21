@@ -19,13 +19,12 @@ pub(crate) struct Operations {
     pub(super) shorten: bool,
     pub(super) saved: bool,
     pub(super) store: bool,
-    pub(crate) top: bool,
-    pub(super) depth: bool,
-    pub(super) needs_stack: bool,
 }
 
-pub(crate) fn operations(plan: &Plan) -> Operations {
-    let calls = plan.facts.route_ops.get_or_init(|| {
+// A running session supports the declared navigation verbs. Its activation
+// and the fixed document's stack bindings depend on active::reached.
+fn declared<'a>(plan: &'a Plan) -> &'a Operations {
+    plan.facts.route_ops.get_or_init(|| {
         let mut ops = Operations::default();
         let router = plan.router.map(|id| u64::from(id.0));
         plan.each_code(&mut |code| {
@@ -34,9 +33,6 @@ pub(crate) fn operations(plan: &Plan) -> Operations {
                 .collect::<Vec<_>>();
             let calls = instructions.iter().filter(|op| op.op == Opcode::Call);
             for f in calls.filter_map(|op| Stdlib::from_wire(op.args[0] as u8)) {
-                ops.top |= f == Stdlib::Top;
-                ops.depth |= f == Stdlib::Depth;
-                ops.needs_stack |= f == Stdlib::Stack || moves_router(f);
                 ops.back |= f == Stdlib::Back;
                 ops.replace |= f == Stdlib::Replace;
                 ops.select |= f == Stdlib::Select;
@@ -55,7 +51,19 @@ pub(crate) fn operations(plan: &Plan) -> Operations {
             }
         });
         ops
-    });
+    })
+}
+
+pub(crate) fn back_or_select(plan: &Plan) -> bool {
+    if plan.router.is_none() || !crate::active::reached(plan).moves {
+        return false;
+    }
+    let calls = declared(plan);
+    calls.back || calls.select || calls.reset
+}
+
+pub(crate) fn operations(plan: &Plan) -> Operations {
+    let calls = declared(plan);
     // Development can invoke route operations without an authored call.
     let dev = plan.facts.development;
     Operations {

@@ -246,7 +246,7 @@ fn hybrid_verify_accepts_plain_and_asset_backed_world_apks() {
 }
 
 #[test]
-fn hybrid_verify_app_json_normalizes_hyphens_and_respects_package_override() {
+fn hybrid_verify_package_override_preserves_the_declared_world_and_minimum() {
     let dir = tempfile::tempdir().unwrap();
     let mut manifest = serde_json::json!({
         "app": {"id":"org.exact3.plant-life", "name":"Plant Life"},
@@ -274,6 +274,23 @@ fn hybrid_verify_app_json_normalizes_hyphens_and_respects_package_override() {
     let exp_override = resolve(&manifest, Some("com.custom.plant-demo".into())).unwrap();
     assert_eq!(exp_override.package, "com.custom.plant_demo");
     assert_eq!(exp_override.world, exp.world);
+
+    manifest["host"]["android"]["minSdkVersion"] = 33.into();
+    assert_eq!(resolve(&manifest, None).unwrap().min_sdk, 33);
+    for bad in [30, 34] {
+        manifest["host"]["android"]["minSdkVersion"] = bad.into();
+        assert!(resolve(&manifest, None).unwrap_err().contains("33"));
+    }
+    manifest["host"]["android"]["minSdkVersion"] = 30.into();
+    manifest.as_object_mut().unwrap().remove("worlds");
+    let plain = resolve(&manifest, Some("org.example.override".into())).unwrap();
+    assert_eq!(plain.min_sdk, 30);
+    for bad in ["28", "37", "30.5", "null", "true", r#""30""#] {
+        manifest["host"]["android"]["minSdkVersion"] = serde_json::from_str(bad).unwrap();
+        assert!(resolve(&manifest, None)
+            .unwrap_err()
+            .contains("host.android.minSdkVersion"));
+    }
 
     for bad in [
         serde_json::json!({"id":"org.bad"}),

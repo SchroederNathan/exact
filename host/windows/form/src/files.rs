@@ -7,9 +7,11 @@ use windows_core::{w, PCWSTR, PWSTR};
 #[path = "../tests/desktop/files.rs"]
 mod tests;
 
-pub struct Document {
-    pub path: PathBuf,
-    pub create: bool,
+pub enum Document {
+    Open(PathBuf),
+    New(PathBuf),
+    #[cfg(feature = "note-search")]
+    Selected(exact_windows_form::SelectedNote, usize),
 }
 
 pub fn companion() -> Result<Option<FormPlan>, String> {
@@ -24,26 +26,43 @@ pub fn companion() -> Result<Option<FormPlan>, String> {
 }
 
 pub fn launch(plan: FormPlan) -> Result<(), String> {
+    let mut paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    #[cfg(feature = "note-search")]
+    if matches!(paths.as_slice(), [arg] if arg.as_os_str() == "--find-notes") {
+        let Some((note, caret)) = crate::collection::choose()? else {
+            return Ok(());
+        };
+        return unsafe {
+            exact_windows::with_window(Some(crate::desktop::root), |raw| {
+                crate::desktop::run(HWND(raw), plan, Some(Document::Selected(note, caret)))
+            })
+        };
+    }
     unsafe {
         exact_windows::with_window(Some(crate::desktop::root), |raw| {
             let hwnd = HWND(raw);
-            let mut paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
             let create = matches!(paths.as_slice(), [arg] if arg.as_os_str() == "--new");
             if create || paths.is_empty() {
                 paths = choose(hwnd, create.then(|| w!("Create a new note")))?;
             }
-            let Some(path) = distribute(paths, |path| {
-                std::process::Command::new(std::env::current_exe()?)
-                    .arg(path)
-                    .spawn()?;
-                Ok(())
-            })?
-            else {
+            let Some(path) = distribute(paths, |path| open_window(Some(path.as_os_str())))? else {
                 return Ok(());
             };
-            crate::desktop::run(hwnd, plan, Some(Document { path, create }))
+            let file = if create {
+                Document::New(path)
+            } else {
+                Document::Open(path)
+            };
+            crate::desktop::run(hwnd, plan, Some(file))
         })
     }
+}
+
+pub fn open_window(arg: Option<&std::ffi::OsStr>) -> std::io::Result<()> {
+    std::process::Command::new(std::env::current_exe()?)
+        .args(arg)
+        .spawn()?;
+    Ok(())
 }
 
 fn distribute(

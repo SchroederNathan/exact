@@ -1270,18 +1270,17 @@ pub fn scroll_edges(
     edges
 }
 
-/// A fixed multiline editor is the only owner of the UIKit selection callback.
-/// Dynamic tags can become a different control while retaining the handler.
-pub(super) fn is_textarea(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
-    node.node_type == crate::vocab::NodeType::TextInput as u8
-        && crate::sites::literal_text(plan, node, crate::vocab::PropId::SemanticTag)
-            == Some("textarea")
+/// Sizing always requires a textarea. Selection also accepts single-line editors
+/// when the product links field events.
+pub(super) fn editor(plan: &Plan, node: &NodesRow, single_line: bool) -> bool {
+    node.node_type == NodeType::TextInput as u8
+        && (single_line
+            || crate::sites::literal_text(plan, node, PropId::SemanticTag) == Some("textarea"))
 }
 
 /// Whether `node_type` is a `<scroll>` or `<list>` node eligible for pull-to-refresh.
 pub fn is_refresh_owner(node_type: u8) -> bool {
-    node_type == crate::vocab::NodeType::ScrollView as u8
-        || node_type == crate::vocab::NodeType::List as u8
+    node_type == NodeType::ScrollView as u8 || node_type == NodeType::List as u8
 }
 
 /// Whether `node` binds a non-`None` `refreshing=` prop.

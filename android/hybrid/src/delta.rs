@@ -1254,6 +1254,7 @@ impl Session {
         self.encode_gradient_tail(&mut buf, whole, _rev, node_entries, ignore_colour_scope);
         #[cfg(all(exact_native, exact_dialogs))]
         crate::dialogs::encode_dialog_tail(
+            &self.engine,
             &mut buf,
             whole,
             &self.snapshot,

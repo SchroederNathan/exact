@@ -571,6 +571,7 @@ printf api > "$stage/jni.map"
 printf original > "$stage/core-links.rs"
 printf library > "$stage/libexact_android.so"
 profile=host-dev
+api_level=29
 rustflags="--cfg exact_native"
 cargo_feature_flags=app-modules
 links="$stage/core-links.rs"
@@ -579,6 +580,7 @@ expected=$(rec)
 test -n "$expected"
 test "$expected" = "$(rec)"
 test "$expected" != "$(profile=release rec)"
+test "$expected" != "$(api_level=30 rec)"
 test "$expected" != "$(rustflags=other rec)"
 test "$expected" != "$(cargo_feature_flags=other rec)"
 portable=$(links="" rec)
@@ -904,6 +906,7 @@ refused() {{
 }}
 refused require_build_tools "sdkmanager 'build-tools;37.0.0'"
 refused require_ndk "sdkmanager 'ndk;27.1.12297006'"
+api_level=36 refused require_ndk "host.android.minSdkVersion"
 refused require_kotlin "put kotlinc on PATH"
 mkdir tools
 for tool in aapt2 clang kotlinc; do printf '#!/bin/sh\n' > "tools/$tool"; chmod +x "tools/$tool"; done
@@ -969,7 +972,8 @@ kotlin_compiler_cp="$root/compiler.jar"
 kotlinc=""
 android_jar="$root/android.jar"
 kotlin_stdlib="$root/kotlin.jar"
-r8_jar=""
+r8_jar="$root/r8.jar"
+api_level=29
 touch Host.kt compiler.jar android.jar kotlin.jar
 printf '%s\0' "$root/Host.kt" > "$stage/kt-sources.list"
 printf host > "$stage/app-classes.jar"
@@ -980,6 +984,14 @@ miss() {{
 }}
 miss cold
 host_product classes save
+mkdir -p "$stage/dex" android/hybrid/app
+touch r8.jar android/hybrid/app/proguard-rules.pro android/hybrid/app/proguard-ibex.pro android/hybrid/app/proguard-hrefs.pro
+printf dex > "$stage/dex/classes.dex"
+if host_product dex load; then exit 1; fi
+host_product dex save
+host_product dex load
+if api_level=30 host_product dex load; then echo "reused API 29 DEX" >&2; exit 1; fi
+api_level=30 host_product classes load
 printf modified > "$nv_stage/provider.kt"
 printf shifted > "$nv_stage/R.jar"
 printf old > "$stage/app-classes.jar"

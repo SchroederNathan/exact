@@ -267,8 +267,7 @@ final class DemoMapInstance: ExactNativeInstance {
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires macOS Xcode + iOS Simulator runtime"]
-fn container_autoresizing_mask_follows_mount_update_rollback_and_teardown(
-) -> exact_apple_tool::Result<()> {
+fn native_mount_applies_changed_props_and_restores_masks() -> exact_apple_tool::Result<()> {
     let sdk_out = Command::new("xcrun")
         .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
         .output()
@@ -312,6 +311,7 @@ final class MaskModule: ExactModule {
 final class MaskedInstance: ExactNativeInstance {
   private let surface = UIView()
   private var mask: UIView.AutoresizingMask = .flexibleHeight
+  private(set) var titleLengths: [Int] = []
   init(_ props: [String: String], _ events: ExactNativeEvents) {
     super.init(events: events)
     try? setProps(props)
@@ -319,6 +319,7 @@ final class MaskedInstance: ExactNativeInstance {
   override var view: ExactNativeView { surface }
   override var containerAutoresizingMask: UIView.AutoresizingMask { mask }
   override func setProps(_ props: [String: String]) throws {
+    if let title = props["title"] { titleLengths.append(title.utf16.count) }
     if props["mode"] == "both" {
       mask = [.flexibleWidth, .flexibleHeight]
     } else if props["mode"] == "none" {
@@ -436,6 +437,22 @@ struct ContainerMaskMain {
     check(container.autoresizingMask == [.flexibleWidth, .flexibleHeight], "rejected update while adopted must keep accessory mask")
     mount.setAccessoryAdopted(false, on: container)
     check(container.autoresizingMask == [], "release after rejected update must restore external empty mask")
+
+    // 10. Both spellings of が look the same but occupy different UTF-16 ranges.
+    func setTitle(_ title: String) {
+      try! mount.configure(
+        owner: owner, parent: container, node: 4, generation: 1,
+        payload: "masked\0{\"title\":\"\(title)\"}", accepted: true
+      ) { _, _ in }
+    }
+    setTitle("\u{304C}")
+    let instance = mount.instance as! MaskedInstance
+    let decomposed = "\u{304B}\u{3099}"
+    setTitle(decomposed)
+    check(instance.titleLengths == [1, 2], "expected UTF-16 lengths [1, 2], got \(instance.titleLengths)")
+    setTitle(decomposed)
+    check(mount.instance === instance && instance.titleLengths == [1, 2], "identical props must skip setProps")
+    mount.teardown()
 
     print("NATIVE_CONTAINER_MASK_PASSED")
     exit(0)

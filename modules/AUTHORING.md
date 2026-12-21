@@ -417,6 +417,9 @@ import against its own `packages` list in `app.json` and its own
 | Android | Put Kotlin sources under `android/` in the generated package. Implement a suspending function with `ExactModuleContext` first, followed by the declared arguments in order. | Place JARs and AARs alongside the Kotlin provider. Give resource libraries distinct namespaces. A byte-identical shared archive is packaged once. |
 | Linux | Put the provider in one `linux/lib.rs`. Any other file or directory in `linux/` is refused. Import the generated `super::api` module. For `async` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. For `present` operations, implement `Presentations` on a `pub struct Presenter`. For a view, implement the view's `Implementation` on a `pub struct` named after the view in PascalCase, such as `ItemEntry`. Its `widget` method returns a `gtk::Widget`. | The provider builds against the `exact-linux` crate alone, and any other compiler input is refused. Keep it self-contained in `lib.rs`. Use GTK from `exact_linux::desktop::views::gtk`. Operation arguments and view props must be required `bool`, `number` or `string` values, and view events take no payload or one of those types. A result can also be `unit` or a record of such fields. A Linux module can require at most one capability: `clipboard.write` or `media.camera`. With a capability, it needs at least one operation, and every operation must be `present` and return `bool` (`media.camera` also allows `string` and needs a view). A view command must use `once` and take only required `bool`, `number` or `string` arguments, none named `target`. Streams and published values are refused. An app that uses Linux modules cannot also use an `app.ts` worker, a Rust query worker or custom protocol handlers. |
 
+For a Swift package that returns records, see [Reuse a Swift package
+result](#reuse-a-swift-package-result).
+
 For a dynamic Apple framework, select the platform directory
 `iphoneos`, `iphonesimulator` or `macosx` inside `Frameworks/`. Supply the
 matching architecture, deployment target, bundle identifier, executable
@@ -432,11 +435,34 @@ An Android AAR can supply compiled classes, resources and permissions
 you approve in `app.json` under `android.permissions`. The builder compiles
 resources with `aapt2`. Check resource names for conflicts across packages.
 
-Choose a library with a minimum SDK of 29 or lower and no manifest
-components, `uses-feature` declarations, native shared objects, embedded
-assets, consumer shrinker rules or Prefab files. The builder reports
-unsupported contributions and missing approvals together. Each entry
-names the package, the path inside the archive and how to resolve it.
+An AAR cannot raise the app's minimum Android API. The default is 29.
+If your library needs Android 11 and you can drop support for Android 10,
+set `host.android.minSdkVersion` to the integer `30` in `app.json`.
+
+```json
+{
+  "host": {
+    "android": {
+      "applicationId": "org.example.shop",
+      "minSdkVersion": 30
+    }
+  }
+}
+```
+
+Choose an API from 29 through 36 that the installed NDK supports.
+Write an integer without a decimal point. Apps with an embedded game
+world require exactly 33. The target stays at 36. Without NDK metadata,
+`exact check` checks the declaration against these bounds alone.
+On Windows, restage the host pack after changing the minimum.
+If a library needs a higher API than the app supports, select a compatible
+version of the library or raise the app minimum and rebuild.
+
+Choose libraries without manifest components, `uses-feature` declarations,
+native shared objects, embedded assets, consumer shrinker rules or Prefab
+files. The builder reports unsupported contributions and missing approvals
+together. Each entry names the package and the path inside the archive
+and explains how to resolve the problem.
 
 To use a Gradle library, keep the Kotlin adapter alongside a standalone
 `android/SDK/` project. Supply a Java library or an Android library with
@@ -455,6 +481,159 @@ Review and check in the pins. Exact invokes Gradle offline on a copy of
 the selected inputs. Warm the cache or include a local Maven repository
 in the SDK. Use the host Kotlin standard library. Resolve conflicting
 versions of a shared dependency before building.
+
+### Reuse a Swift package result
+
+On iOS and macOS, a provider must return the Swift type Exact generates
+from `module.contract`. A package type with the same fields is a different
+Swift type. For a small, one-shot query, use `Codable` to convert the
+result without writing another struct or copying each field by hand.
+This costs one extra JSON encode and decode per call.
+
+Suppose your `Lexicon` package uses SQLiteData and returns this row.
+
+```swift
+import SQLiteData
+
+@Table("words")
+public struct WordSummary: Codable, Sendable {
+  public let id: String
+  public let spelling: String
+  public let reading: String?
+}
+```
+
+Keep the database and query in the package. Inside
+`public func lookup(id: String) async throws -> WordSummary`, use the
+package's open database and its error for a missing row.
+
+```swift
+return try await database.read { db in
+  guard let row = try WordSummary.find(id).fetchOne(db) else {
+    throw LookupError.missing
+  }
+  return row
+}
+```
+
+Add `"local/words"` to `packages` in `app.json`. Give the reply a distinct
+name in `modules/words/module.contract`.
+
+```text
+type WordReply = { id: string, spelling: string, reading: string? }
+
+module:
+  async lookup(id: string) -> WordReply
+```
+
+If your provider can import `Lexicon` from the platform's `SDK/Lexicon/`
+directory, put the conversion in `modules/words/apple/Words.swift` for
+both hosts. If the package needs its own build, use the
+[static framework](#keep-sqlitedata-dependencies-inside-a-static-framework)
+below.
+
+```swift
+import ExactAppModules
+import struct ExactModules.CallContext
+import Foundation
+import Lexicon
+
+final class WordsModule: ExactModule {
+  func lookup(
+    context: CallContext, args: LocalWords_LookupArgs
+  ) async throws -> WordReply {
+    let word = try await Lexicon.lookup(id: args.id)
+    let data = try JSONEncoder().encode(word)
+    return try JSONDecoder().decode(WordReply.self, from: data)
+  }
+}
+```
+
+In `app.ts`, add `import { lookup } from "local/words"` and call
+`await lookup({ id: "1" })` inside an async function. Check that the
+package's JSON keys and types match the declaration. Swift's decoder
+ignores extra keys.
+
+- For `{"id":"1","spelling":"猫"}`, the decoder reads the absent `reading`
+  as `nil`. Exact's generated encoder sends
+  `{"id":"1","spelling":"猫","reading":null}`.
+- A reading of `"ねこ"` passes through unchanged.
+- Omitting `id` or `spelling` throws `DecodingError.keyNotFound` before
+  the provider can return a reply.
+
+#### Keep SQLiteData dependencies inside a static framework
+
+If the provider build reports `missing required module 'GRDBSQLite'`,
+build the query and conversion together outside the app. This also lets
+you build the dependencies for an earlier OS than the app. For example,
+with SQLiteData 1.13.0 and Swift 6.4, building for macOS 13 avoids an
+availability error in `PerceptionCore` while the app targets macOS 14.
+
+Create `WordReader/` next to `Lexicon/`. In `WordReader/Package.swift`,
+enable library evolution so the public interface can omit the internal
+import.
+
+```swift
+// swift-tools-version: 6.1
+import PackageDescription
+
+let package = Package(
+  name: "WordReader",
+  platforms: [.iOS(.v16), .macOS(.v13)],
+  products: [.library(name: "WordReader", type: .static, targets: ["WordReader"])],
+  dependencies: [.package(path: "../Lexicon")],
+  targets: [
+    .target(
+      name: "WordReader",
+      dependencies: ["Lexicon"],
+      swiftSettings: [.unsafeFlags(["-enable-library-evolution"])]
+    )
+  ]
+)
+```
+
+In `Sources/WordReader/WordReader.swift`, take the reply type as an
+argument so the package can decode it without importing the app.
+
+```swift
+import Foundation
+internal import Lexicon
+
+public func lookup<Reply: Decodable & Sendable>(
+  id: String, as type: Reply.Type
+) async throws -> Reply {
+  let word = try await Lexicon.lookup(id: id)
+  let data = try JSONEncoder().encode(word)
+  return try JSONDecoder().decode(type, from: data)
+}
+```
+
+Use the same Swift toolchain as the app. This command builds the macOS
+library from `WordReader/` on an Apple silicon Mac.
+
+```sh
+swift build -c release --product WordReader --triple arm64-apple-macos13.0 \
+  --sdk "$(xcrun --sdk macosx --show-sdk-path)"
+```
+
+For each target, substitute the SDK and triple from the table. Repeat
+the command with `--show-bin-path` to locate the products. Under
+the matching directory below, create `WordReader.framework/`. Copy
+`libWordReader.a` there as `WordReader`, and copy `WordReader.swiftmodule/`
+into its `Modules/` directory. Put the product's `.bundle` directories in
+`Resources/` next to `Frameworks/`.
+
+| SDK | Target triple | Directory under `modules/words/` |
+|---|---|---|
+| `macosx` | `arm64-apple-macos13.0` | `macos/Frameworks/macosx/` |
+| `iphonesimulator` | `arm64-apple-ios16.0-simulator` | `ios/Frameworks/iphonesimulator/` |
+| `iphoneos` | `arm64-apple-ios16.0` | `ios/Frameworks/iphoneos/` |
+
+Keep `Lexicon` outside the app's `SDK/` directories to avoid linking
+it twice. In `Words.swift`, replace `import Lexicon` with
+`import WordReader` and replace the method body with
+`try await WordReader.lookup(id: args.id, as: WordReply.self)`. Rebuild
+the framework when the query or its dependencies change.
 
 ### Build for a phone
 

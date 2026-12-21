@@ -266,19 +266,16 @@ impl Manifest {
         if errors.is_empty() {
             Ok((manifest, bytes))
         } else {
-            Err(errors
-                .iter()
-                .map(|error| {
-                    format!(
-                        "{}{}: {}",
-                        error.file.display(),
-                        error.pointer,
-                        error.remedy
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"))
+            Err(Self::error_message(&errors))
         }
+    }
+
+    pub(crate) fn error_message(errors: &[crate::PreflightDiagnostic]) -> String {
+        errors
+            .iter()
+            .map(|e| format!("{}{}: {}", e.file.display(), e.pointer, e.remedy))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The manifest and the structured refusals from its publication reader.

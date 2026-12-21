@@ -77,6 +77,8 @@ struct App<C: crate::Sources> {
     calls: C,
     program: Program,
     animation: Option<Animation<C>>,
+    #[cfg(feature = "picker-result")]
+    choice: Option<(&'static str, mpsc::SyncSender<String>)>,
 }
 
 pub fn run(plan: Plan) -> Result<(), String> {
@@ -84,25 +86,41 @@ pub fn run(plan: Plan) -> Result<(), String> {
 }
 
 pub fn run_program(program: Program) -> Result<(), String> {
-    #[cfg(feature = "directwrite")]
-    let program = program.with_directwrite();
-    launch(App {
-        program,
-        calls: (),
-        animation: None,
-    })
+    launch(product(program, ()))
 }
 
 /// Launch the plan built into a product with the provider for this window.
 pub fn run_with_calls<C: crate::Sources>(plan: Plan, calls: C) -> Result<(), String> {
     let program = Program::checked(plan, "/", &calls)?;
+    launch(product(program, calls))
+}
+
+fn product<C: crate::Sources>(program: Program, calls: C) -> App<C> {
     #[cfg(feature = "directwrite")]
     let program = program.with_directwrite();
-    launch(App {
+    App {
         program,
         calls,
         animation: None,
-    })
+        #[cfg(feature = "picker-result")]
+        choice: None,
+    }
+}
+
+/// A trusted picker sets an initially empty root string and calls close()
+/// in its accept action. The caller must validate the returned identifier
+/// against this window's choices. Dismissing the window returns no choice.
+#[cfg(feature = "picker-result")]
+pub fn run_picker<C: crate::Sources>(
+    plan: Plan,
+    calls: C,
+    slot: &'static str,
+) -> Result<Option<String>, String> {
+    let mut app = product(Program::checked(plan, "/", &calls)?, calls);
+    let (tx, rx) = mpsc::sync_channel(1);
+    app.choice = Some((slot, tx));
+    launch(app)?;
+    Ok(rx.try_recv().ok())
 }
 
 #[cfg(feature = "quads")]
@@ -111,6 +129,8 @@ pub fn run_animated(plan: Plan, animation: Animation) -> Result<(), String> {
         program: Program::admit(plan, "/")?,
         calls: (),
         animation: Some(animation),
+        #[cfg(feature = "picker-result")]
+        choice: None,
     })
 }
 
@@ -715,6 +735,12 @@ fn engine<C: crate::Sources>(
         targets.clone(),
         wake.clone(),
     )?;
+    #[cfg(feature = "picker-result")]
+    if let Some((slot, _)) = &app.choice {
+        if display.host.root_string(slot) != Some("") {
+            return Err(format!("Start the picker with an empty string in {slot}."));
+        }
+    }
     #[cfg(feature = "quads")]
     if app.animation.is_none() {
         app.animation = Animation::from_contract(&mut display.host);
@@ -848,6 +874,11 @@ fn engine<C: crate::Sources>(
             let request = shortcut::receive(&mut display, &mut input)?;
             #[cfg(feature = "before-unload")]
             let requested = matches!(input.input, Input::Close);
+            #[cfg(feature = "picker-result")]
+            let activation = matches!(
+                input.input,
+                Input::Up(..) | Input::Stroke("Enter" | " ", _, false)
+            );
             let running = if cfg!(feature = "quads") {
                 let animation = app.animation.as_mut().map(|a| (a, start.elapsed()));
                 display.composed_text(input, animation, &show)?
@@ -865,6 +896,15 @@ fn engine<C: crate::Sources>(
                         display.host.take_close();
                         input = targets.capture(Input::Tick);
                         continue;
+                    }
+                }
+                #[cfg(feature = "picker-result")]
+                if activation {
+                    if let Some((slot, tx)) = app.choice {
+                        if let Some(key) = display.host.root_string(slot).filter(|s| !s.is_empty())
+                        {
+                            let _ = tx.send(key.to_owned());
+                        }
                     }
                 }
                 break;

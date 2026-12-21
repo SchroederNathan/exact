@@ -546,8 +546,12 @@ Copy and Save note take only the message text.
 
 Press Ctrl+F and type part of a message. The search covers the
 whole conversation, including text beyond the previews. It ignores
-case. Press Ctrl+A and Backspace to clear the field. Tab returns to
-the conversation.
+case. The count beside the field is the number of matching messages.
+Above the selected message, see a passage and its position among the
+matches in that message. Press Enter in the field or choose **Next**
+to see the next passage. At the last match, both wrap to the first.
+Copy and Save note still use the entire message. Press Ctrl+A and
+Backspace to clear the field. Tab returns to the conversation.
 
 Use Up and Down to move between matches. Home and End jump to the
 first and last match. F5 switches between all messages and assistant
@@ -570,7 +574,7 @@ Ctrl+F starts a new search.
 Choose **Show in chat** or press Ctrl+Enter outside the search field
 to read the messages around a match. Use Up and Down to browse the
 conversation. **Back to results** or Ctrl+Enter takes you back to the
-same match. Editing the search starts a new search with the same
+same passage. Editing the search starts a new search with the same
 reply filter.
 
 Ctrl+C copies the full selected message.
@@ -1119,7 +1123,7 @@ an active composition or a result over `maxlength` cancels the request.
 Build the [Notes document](../../apps/notes/document/app.contract) on Windows.
 
 ```powershell
-cargo build --release -p exact-windows-form --features format-bar
+cargo build --release -p exact-windows-form --features format-bar,note-search
 Copy-Item target/release/exact-windows-form.exe target/release/Notes.exe
 cargo run -p contract --bin contract -- build apps/notes/document/app.contract --target windows -o target/release/Notes.plan
 .\target\release\Notes.exe
@@ -1129,6 +1133,33 @@ Keep the executable and plan together. Choose up to eight local
 `.md` files or type a new name. You can also drop the files onto
 the executable. Each opens in its own window. For example, to edit
 two notes side by side, run `.\Notes.exe Saturday.md "River walk.md"`.
+
+### Search several notes
+
+Press Ctrl+Shift+F in the editor or choose **Search → Find in notes**.
+You can also run `.\Notes.exe --find-notes`. Select up to 32 existing
+Markdown files in one local folder. Search reads their saved contents
+once. It skips unreadable files and files over 16 KiB. Close the search
+window and repeat to pick up changes on disk.
+
+Press Ctrl+F and type part of a name or a phrase on one line. Press
+Enter in the search field to move to the results. Use Up, Down, Home
+and End. Check the file name and line, then choose **Open note**.
+The editor opens at the first matching line or at the start for a
+name match. An open editor keeps its lock. If another window holds
+the lock or the file changed, the search closes without opening a
+replacement. Close the other editor and search again.
+
+The optional `note-search` feature packages the
+[search view](../../apps/notes/document/search.contract) with Notes.
+For a picker in another packaged app, enable `picker-result` and call
+`run_picker(plan, calls, "accepted")` inside `run_desktop`. Start
+`accepted` as an empty string. Only the accept action should assign
+the chosen key and call `close()`. Treat a missing result as cancellation.
+Validate the returned key against the original choices before using it.
+The [Notes worker](form/src/collection.rs) keeps paths out of Contract.
+
+### Edit and save
 
 Use UTF-8 with or without a byte order mark. Notes keeps an existing
 mark on save and Save As. Heading navigation and text selection start

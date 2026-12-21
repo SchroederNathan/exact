@@ -7,6 +7,7 @@ use std::{
 use windows_core::HSTRING;
 
 const SAVE_AS: VIRTUAL_KEY = VIRTUAL_KEY(0x100);
+const FIND_NOTES: VIRTUAL_KEY = VIRTUAL_KEY(0x101);
 
 pub(super) unsafe fn menu(hwnd: HWND, markdown: bool) -> Result<()> {
     use windows_core::Owned;
@@ -34,6 +35,8 @@ pub(super) unsafe fn menu(hwnd: HWND, markdown: bool) -> Result<()> {
     let search = Owned::new(CreatePopupMenu()?);
     for (key, label) in [
         (VK_F, w!("&Find…\tCtrl+F")),
+        #[cfg(feature = "note-search")]
+        (FIND_NOTES, w!("Find in &notes…\tCtrl+Shift+F")),
         (VK_H, w!("&Replace…\tCtrl+H")),
     ] {
         AppendMenuW(*search, MF_STRING, key.0.into(), label)?;
@@ -94,6 +97,8 @@ impl Window {
         let key = match (key, GetKeyState(VK_SHIFT.0.into()) < 0) {
             (VK_N | VK_O | VK_W | VK_H | VK_G | VK_PRIOR | VK_NEXT, false) => key,
             (VK_S, true) => SAVE_AS,
+            #[cfg(feature = "note-search")]
+            (VK_F, true) => FIND_NOTES,
             _ => return Ok(false),
         };
         if msg.lParam.0 & (1 << 30) == 0 {
@@ -144,16 +149,18 @@ impl Window {
                     find::Action::Replace,
                 )?;
             }
-        } else if matches!(key, VK_N | VK_O) && field.prepare_command(self)? && !self.closing() {
+        } else if (matches!(key, VK_N | VK_O) || cfg!(feature = "note-search") && key == FIND_NOTES)
+            && field.prepare_command(self)?
+            && !self.closing()
+        {
             // An independent picker leaves the current window's save and recovery loop live.
-            let open = std::env::current_exe().and_then(|exe| {
-                let mut command = std::process::Command::new(exe);
-                if key == VK_N {
-                    command.arg("--new");
-                }
-                command.spawn()
-            });
-            if let Err(error) = open {
+            let arg = match key {
+                VK_N => Some("--new"),
+                #[cfg(feature = "note-search")]
+                FIND_NOTES => Some("--find-notes"),
+                _ => None,
+            };
+            if let Err(error) = crate::files::open_window(arg.map(AsRef::as_ref)) {
                 MessageBoxW(
                     Some(self.hwnd),
                     &HSTRING::from(error.to_string()),
@@ -240,12 +247,23 @@ impl Saves {
             failed: false,
             notice: None,
         };
-        if let Some(crate::files::Document { path, create }) = file {
-            if create {
-                form.create_document(&path)?;
-            } else {
-                form.bind_document(&path)?;
-            }
+        if let Some(file) = file {
+            use crate::files::Document;
+            let path = match &file {
+                Document::New(path) => {
+                    form.create_document(path)?;
+                    path.as_path()
+                }
+                Document::Open(path) => {
+                    form.bind_document(path)?;
+                    path.as_path()
+                }
+                #[cfg(feature = "note-search")]
+                Document::Selected(note, _) => {
+                    form.bind_selected(note)?;
+                    note.path()
+                }
+            };
             saves.name = Some(path.file_name().unwrap().to_string_lossy().into_owned());
             saves.report(None, Kind::Save);
         }
