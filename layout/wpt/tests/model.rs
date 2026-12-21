@@ -12,6 +12,7 @@ use crate::{
     values::{self, LineHeight, Units},
     VIEWPORT,
 };
+pub(crate) use controls::field_metrics;
 use exact_layout::*;
 use std::{
     collections::{BTreeMap, BTreeSet},

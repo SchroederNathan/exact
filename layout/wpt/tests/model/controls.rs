@@ -45,6 +45,7 @@ pub(super) fn declarations(
                 (contained || field) && pixel(value)
             }
             "flex-grow" | "flex-shrink" => field,
+            "position" => field && matches!(value.as_str(), "static" | "relative"),
             "flex-basis" => field && (matches!(value.as_str(), "auto" | "0%") || pixel(value)),
             "flex-direction" => display == Some("flex"),
             "grid-template-columns" => {
@@ -81,7 +82,7 @@ pub(super) fn declarations(
     }
 }
 
-fn field_metrics(node: &DomNode) -> Result<LeafMetrics, String> {
+pub(crate) fn field_metrics(node: &DomNode) -> Result<LeafMetrics, String> {
     let input = node.name == "input";
     let count = match node.attrs.get(if input { "size" } else { "cols" }) {
         None => 0,
@@ -167,14 +168,14 @@ pub(super) fn prepare(
         || !doc.stable_when_logging()
         || !styles[0].unstyled
         || !styles[body].unstyled
-        || doc.actions.iter().any(|action| match action {
-            ScriptAction::Check { .. } => false,
-            ScriptAction::SetStyle { prop, .. } => prop != "box-sizing",
-            _ => true,
-        })
     {
         return Err("form control".into());
     }
+    let box_sizing_only = doc.actions.iter().all(|action| match action {
+        ScriptAction::Check { .. } => true,
+        ScriptAction::SetStyle { prop, .. } => prop == "box-sizing",
+        _ => false,
+    });
     for (id, control) in controls {
         let parent = control.parent.ok_or("form control")?;
         if control.name == "button" && matches!(styles[id].display, Display::Flex | Display::Grid) {
@@ -199,8 +200,16 @@ pub(super) fn prepare(
         if matches!(control.name.as_str(), "input" | "textarea")
             && container.display == Display::Flex
         {
+            match doc.actions.as_slice() {
+                [] => (),
+                [ScriptAction::ForceLayout, ScriptAction::SetInputValue(i), ScriptAction::Check { .. }]
+                    if *i == id =>
+                {
+                    ()
+                }
+                _ => return Err("form control".into()),
+            }
             if doc.quirks
-                || !doc.actions.is_empty()
                 || !container.size[0].is_nonneg_finite_px()
                 || !matches!(
                     container.flex_direction,
@@ -222,6 +231,7 @@ pub(super) fn prepare(
             Child::Text(text) => css_whitespace(text),
         });
         if !isolated
+            || !box_sizing_only
             || control.attrs.contains_key("size")
             || control.attrs.contains_key("cols")
             || container.display != Display::InlineBlock

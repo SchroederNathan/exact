@@ -1,6 +1,80 @@
 use super::*;
 use crate::seeds::HARNESS;
 
+pub(crate) const CHANGE: &str = r#"<div style="display:flex;width:127px">
+    <input id="t" style="position:relative;flex:1;width:0;height:20px"
+        data-expected-width="127" data-expected-height="26"></div>
+    <script>test(function() {
+        document.body.offsetTop;
+        document.getElementById('t').value = 'word';
+        checkLayout('#t');
+    });</script>"#;
+
+#[test]
+fn a_value_edit_after_layout_keeps_the_flexed_input_size() {
+    let run = fixture(CHANGE, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.harness_tests, run.reading.calls), (2, 1));
+    assert_eq!((run.reading.elements, run.reading.expectations), (1, 2));
+    assert!(run
+        .html
+        .unwrap()
+        .contains("document.getElementById('t').value = 'word';"));
+    let smaller = CHANGE.replace("width:127px", "width:97px");
+    assert!(matches!(fixture(&smaller, "", HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "97"));
+    let fixed = CHANGE.replace("flex:1;width:0", "flex:none;width:20px");
+    assert!(matches!(fixture(&fixed, "", HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "28"));
+}
+
+#[test]
+fn punctuation_in_a_field_value_stays_inside_the_literal() {
+    let input = CHANGE.replace("'word'", "'a; } checkLayout(0); &#34;'");
+    admit(&input, "");
+    refuse(
+        &input.replace("&#34;'", "&#34;'; checkLayout(0)"),
+        "",
+        "script",
+    );
+}
+
+#[test]
+fn the_implicit_test_name_must_differ_from_the_titled_checker_name() {
+    let titled = CHANGE.replace("<input", "<input title='Count'");
+    admit(&format!("<title>#t 1</title>{titled}"), "");
+    refuse(&format!("<title>#t 1: Count</title>{titled}"), "", "script");
+}
+
+#[test]
+fn a_field_edit_must_check_the_same_native_input_once() {
+    for edit in [
+        CHANGE.replace("document.body.offsetTop;", ""),
+        CHANGE.replace("'word'", "other.value"),
+        CHANGE.replace(".value =", ".value +="),
+        CHANGE.replace(".value =", ".size ="),
+        CHANGE.replace("'word';", "'word'; document.body.offsetTop;"),
+        CHANGE.replace("checkLayout('#t')", "checkLayout('input')"),
+        CHANGE.replace("checkLayout('#t')", "checkLayout('#t'); checkLayout('#t')"),
+        CHANGE.replace("id=\"t\"", "id=\"u\""),
+        CHANGE.replace("<input", "<input id=t><input"),
+        CHANGE
+            .replace("<input", "<textarea")
+            .replace("></div>", "></textarea></div>"),
+        CHANGE.replace(
+            "display:flex",
+            "display:inline-block;vertical-align:top;height:50px",
+        ),
+        format!("<title>#t 1</title>{CHANGE}"),
+        format!("<div id=log></div>{CHANGE}"),
+    ] {
+        assert!(
+            matches!(fixture(&edit, "", HARNESS).outcome, Outcome::Unsupported(_)),
+            "{edit}"
+        );
+    }
+}
+
 #[test]
 fn native_text_fields_use_their_column_count_before_flexing() {
     let row = r#"<div id="t" style="display:flex;align-items:flex-start;width:500px">

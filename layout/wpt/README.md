@@ -468,14 +468,20 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Linked scripts, imports and handlers discovered outside these forms can
   enter the census and receive a refusal.
   [HTML §13.2.7](https://html.spec.whatwg.org/multipage/parsing.html#the-end)
-- **Synchronous resize tests.** A final body script may call `test` with a
-  parameterless arrow block and a literal description. The block reads
-  a body offset, sets the width or height of one element by ID to a
-  nonnegative integer pixel length or `max-content`, then calls `checkLayout`
-  on that unique ID. Count both the enclosing test and the checker's test.
-  Keep the script in both browser documents and revalidate the layout
-  after the write. Refuse selectors that depend on the style attribute
-  or later siblings, an existing harness log and important overrides.
+- **Synchronous tests.** A final body script may call `test` with a block
+  that reads a body offset, makes one edit by ID and calls `checkLayout`
+  on that unique ID. A parameterless arrow with a literal description
+  can set the width or height to a nonnegative integer pixel length or
+  `max-content`. An anonymous `function()` can assign a literal string
+  to a flex input's `value`. The input keeps its column count. Revalidate
+  its measured leaf and compare the value at the browser check, since
+  losing the write can leave both dimensions unchanged.
+
+  Keep the script in both browser documents. Count the enclosing test
+  and the checker's test separately and reject duplicate names, including
+  a name taken from the document title. Refuse selectors that depend on
+  the style attribute or later siblings, an existing harness log and
+  important overrides.
 - **Grid template and placement changes.** A load handler or a script after
   the grids may call helpers with literal templates, sizes, placements and
   records of expected sizes and offsets. A helper may set expectations for

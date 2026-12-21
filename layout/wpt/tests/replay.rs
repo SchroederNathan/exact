@@ -150,6 +150,10 @@ mod seeds {
             </div>"#
         );
         let lines = simple("", crate::findings::first_line::GRID);
+        let field = format!(
+            "<!doctype html>{HARNESS}{}",
+            crate::findings::flex_text_fields::CHANGE
+        );
         let resized = format!(
             "<!doctype html>{HARNESS}{}{}",
             crate::findings::overflow::RESIZED,
@@ -248,6 +252,11 @@ mod seeds {
         vec![
             same("control", control.clone(), "pass"),
             same("flex-padding-before-load", flex_edit(crate::findings::flex_relayout::PADDING), "pass"),
+            same("input-value", field.clone(), "pass"),
+            Seed {
+                edit: Some((".value = 'word'", ".value = ''")),
+                ..same("lost-input-value", field, "reading-differs")
+            },
             same("remove-flex-items", flex_edit(crate::findings::flex_relayout::REMOVE), "pass"),
             same("flex-auto-height", auto_height.clone(), "pass"),
             Seed {

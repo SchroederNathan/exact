@@ -46,6 +46,7 @@ fn a_synchronous_resize_counts_the_enclosing_harness_test() {
         script.replace("'#t'", "'div'"),
         script.replace("'#t'", "'#other'"),
         script.replace("'Resize the picture'", "description()"),
+        script.replace("'Resize the picture'", "'#t 1'"),
         script.replace("</script>", "checkLayout('#t')</script>"),
     ] {
         refuse(FLOAT, &invalid, "script");

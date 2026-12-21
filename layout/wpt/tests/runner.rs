@@ -67,6 +67,7 @@ pub fn evaluate_scripted(
     let resolve_target =
         |target: &ElementRef| target.resolve(doc).ok_or_else(|| "script".to_owned());
     let mut dirty = false;
+    let mut changed_field = None;
     let mut removed: &[usize] = &[];
     let mut total = Reading {
         harness_tests: doc.harness_tests,
@@ -229,7 +230,14 @@ pub fn evaluate_scripted(
                     | ScriptAction::CheckTargets { .. }
             )
         {
-            if removed.is_empty() {
+            if let Some(index) = changed_field.take() {
+                // Fixed field sizing depends on the column count even after a
+                // value edit. Revalidate the measured leaf at the next read.
+                let metrics = model::field_metrics(&doc.elements[index])?;
+                laid.job.begin_txn();
+                laid.job
+                    .txn_set_leaf(nodes[index], Some(std::rc::Rc::new(metrics)));
+            } else if removed.is_empty() {
                 apply_styles(
                     doc,
                     path,
@@ -263,6 +271,11 @@ pub fn evaluate_scripted(
             }
         }
         let indices = match action {
+            ScriptAction::SetInputValue(index) => {
+                changed_field = Some(*index);
+                dirty = true;
+                continue;
+            }
             ScriptAction::Flex(Edit::AutoHeight { blocks, .. }) => {
                 for &block in blocks {
                     inline_overrides

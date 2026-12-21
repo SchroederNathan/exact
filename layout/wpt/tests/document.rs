@@ -901,7 +901,7 @@ impl<'a> Document<'a> {
                     && body_str.starts_with("test(")
                     && !style_change_loaded
                 {
-                    let parsed = mutations::resize_test(body_str, &result).ok_or("script")?;
+                    let parsed = mutations::synchronous_test(body_str, &result).ok_or("script")?;
                     // The enclosing test registers before the checker registers its targets.
                     result.harness_tests = 1;
                     parsed
