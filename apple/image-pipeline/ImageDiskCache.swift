@@ -526,12 +526,46 @@ final class ImageDiskCache: @unchecked Sendable {
     try ImagePixels.decode(source, limit: limit)
   }
 
-  // Only a bundle lookup can fall back to a named UIKit asset.
-  static func decodeAsset(_ name: String, appFile: Bool, bucket: Int) throws -> LoadedImage? {
-    func decode(_ source: CGImageSource?, scale: CGFloat = 1) throws -> LoadedImage {
-      let (cg, size) = try decodeImage(source) {
-        min(CGFloat(bucket), max($0.width, $0.height))
+  struct AssetThumbnail {
+    let pixels: CGSize
+    let fit: UInt32
+
+    private var bucket: Int {
+      let edge = max(pixels.width, pixels.height)
+      return edge <= 128 ? 128 : (edge <= 384 ? 384 : 768)
+    }
+
+    func key(_ name: String) -> NSString {
+      let style = UITraitCollection.current.userInterfaceStyle.rawValue
+      // Two crops in the same bucket may need different short edges.
+      let size = fit == 3 ? "cover:\(pixels.width)x\(pixels.height)" : "\(bucket)"
+      return "asset:\(style):\(size):\(name)" as NSString
+    }
+
+    func limit(_ natural: CGSize) -> CGFloat {
+      if fit == 3 {
+        return min(768, ImagePixels.longestEdge(natural, pixels: pixels, fit: fit))
       }
+      return min(CGFloat(bucket), max(natural.width, natural.height))
+    }
+
+    func namedSize(_ image: UIImage) -> CGSize {
+      let w = max(1, image.size.width * image.scale)
+      let h = max(1, image.size.height * image.scale)
+      let scale =
+        fit == 3
+        ? limit(CGSize(width: w, height: h)) / max(w, h)
+        : min(1, max(pixels.width / w, pixels.height / h))
+      return CGSize(width: max(1, (w * scale).rounded()), height: max(1, (h * scale).rounded()))
+    }
+  }
+
+  // Only a bundle lookup can fall back to a named UIKit asset.
+  static func decodeAsset(_ name: String, appFile: Bool, thumbnail: AssetThumbnail) throws
+    -> LoadedImage?
+  {
+    func decode(_ source: CGImageSource?, scale: CGFloat = 1) throws -> LoadedImage {
+      let (cg, size) = try decodeImage(source, limit: thumbnail.limit)
       let natural = CGSize(width: size.width / scale, height: size.height / scale)
       return LoadedImage(cg, natural: natural, mode: .automatic)
     }

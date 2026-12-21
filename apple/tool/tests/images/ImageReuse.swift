@@ -295,9 +295,38 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
     }
   }
 
-  func asset(_ name: String) async throws -> LoadedImage {
+  func asset(
+    _ name: String, pixels: CGSize = CGSize(width: 20, height: 40), fit: UInt32 = 2
+  ) async throws -> LoadedImage {
     try await withCheckedThrowingContinuation { reply in
-      loader.loadAsset(name, pixels: CGSize(width: 20, height: 40)) { reply.resume(with: $0) }
+      loader.loadAsset(name, pixels: pixels, fit: fit) { reply.resume(with: $0) }
+    }
+  }
+
+  private func checkCover(_ source: String, heights: [Int]) async throws {
+    // Start all three before delivery. Their longest box edges share a bucket.
+    let views = heights.map { height in
+      let size = CGSize(width: 120 / scale, height: CGFloat(height) / scale)
+      let view = SceneImageView(frame: CGRect(origin: .zero, size: size))
+      view.configure(source: source, kind: 1, fit: 3, tint: nil, label: "", loader: loader)
+      return view
+    }
+    let until = CACurrentMediaTime() + 2
+    while views.contains(where: { $0.image == nil }), CACurrentMediaTime() < until {
+      try await Task.sleep(nanoseconds: 5_000_000)
+    }
+    for (height, view) in zip(heights, views) {
+      guard let cg = view.image?.cgImage, cg.width == height * 2, cg.height == height else {
+        throw NSError(domain: "local cover lost its requested crop at height \(height)", code: 1)
+      }
+      let pixels = CGSize(width: 120, height: height)
+      guard let cached = loader.cachedAssetLoaded(named: source, pixels: pixels, fit: 3),
+        !cached.decodedOnMain, cached.image.cgImage === cg
+      else { throw NSError(domain: "raster lookup missed its local crop", code: 1) }
+      view.configure(source: source, kind: 1, fit: 2, tint: nil, label: "", loader: loader)
+      guard view.image?.cgImage?.width == 128 else {
+        throw NSError(domain: "contain reused a cover thumbnail", code: 1)
+      }
     }
   }
 
@@ -351,6 +380,8 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
       guard image.natural == size, image.image.cgImage?.width == 128, !image.decodedOnMain,
         try await asset(source) === image
       else { throw NSError(domain: "data image missed its thumbnail or cache", code: 1) }
+      try await checkCover(
+        source, heights: source.hasPrefix("data:") ? [96, 120, 96] : [120, 96, 120])
     }
     for invalid in [
       "data:image/png;base64,%%%", "data:image/png;base64,",
@@ -368,12 +399,26 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
     let base = "app:/data/\(key)"
     let name = "\(base)/a b.png"
     let path = data.appendingPathComponent("a b.png")
+    let crop = CGSize(width: 12, height: 6)
+    let before = try await asset(name, pixels: crop, fit: 3)
+    guard before.image.cgImage?.width == 12, before.image.cgImage?.height == 6 else {
+      throw NSError(domain: "app image missed the landscape crop", code: 1)
+    }
     let rotated = try Data(
       contentsOf: Bundle.main.url(forResource: "rotated.png", withExtension: nil)!)
     try rotated.write(to: path, options: .atomic)
     let replaced = try await asset(name)
-    guard replaced.natural == CGSize(width: 20, height: 40) else {
+    let portrait = try await asset(name, pixels: crop, fit: 3)
+    guard replaced.natural == CGSize(width: 20, height: 40),
+      portrait.image.cgImage?.width == 12, portrait.image.cgImage?.height == 24
+    else {
       throw NSError(domain: "a replaced app image stayed cached", code: 1)
+    }
+    let wide = UIGraphicsImageRenderer(size: CGSize(width: 1600, height: 200), format: format)
+    try wide.pngData(actions: draw).write(to: path, options: .atomic)
+    let capped = try await asset(name, pixels: CGSize(width: 120, height: 120), fit: 3)
+    guard capped.image.cgImage?.width == 768, capped.image.cgImage?.height == 96 else {
+      throw NSError(domain: "cover ignored the local thumbnail ceiling", code: 1)
     }
     let large = try FileHandle(forWritingTo: path)
     try large.truncate(atOffset: 16 * 1024 * 1024 + 1)

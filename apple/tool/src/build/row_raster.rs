@@ -174,7 +174,7 @@ pub(super) fn emit_row_raster_hooks(
              \x20 let pixels = CGSize(width: max(1, ceil(rect.width * scale)), height: max(1, ceil(rect.height * scale)))\n\
              \x20 let loaded: LoadedImage?\n\
              \x20 if src.kind == 1 {\n\
-             \x20   loaded = view.imageLoader.cachedAssetLoaded(named: name, pixels: pixels)\n\
+             \x20   loaded = view.imageLoader.cachedAssetLoaded(named: name, pixels: pixels, fit: fit)\n\
              \x20 } else if let url = URL(string: name), let scheme = url.scheme?.lowercased(), scheme == \"http\" || scheme == \"https\" {\n\
              \x20   loaded = view.imageLoader.cachedRemoteLoaded(url: url, pixels: pixels, fit: fit, scale: scale)\n\
              \x20 } else {\n\
@@ -228,7 +228,7 @@ pub(super) fn emit_row_raster_hooks(
              \x20 if asset.kind == 0, let url = URL(string: asset.name) {\n\
              \x20   return view.imageLoader.loadRemoteForRaster(url, pixels: asset.pixels, fit: asset.fit, scale: asset.scale, priority: priority, done: finish)\n\
              \x20 }\n\
-             \x20 return view.imageLoader.loadAsset(asset.name, pixels: asset.pixels, priority: priority, done: finish)\n\
+             \x20 return view.imageLoader.loadAsset(asset.name, pixels: asset.pixels, fit: asset.fit, priority: priority, done: finish)\n\
              }\n\
              func rowRasterUpdateAssetPriority(_ view: SessionView, _ key: NSString, _ ticket: UUID, onScreen: Bool) {\n\
              \x20 view.imageLoader.updateRemotePriorityForRaster(key, ticket, to: onScreen ? .visible : .lookahead)\n\

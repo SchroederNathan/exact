@@ -126,12 +126,6 @@ final class ImageLoader {
       statsLock.unlock()
     #endif
   }
-  func assetKey(_ name: String, _ pixels: CGSize) -> (NSString, Int) {
-    let styleRaw = UITraitCollection.current.userInterfaceStyle.rawValue
-    let rawMax = max(1, Int(ceil(max(pixels.width, pixels.height))))
-    let bucket = rawMax <= 128 ? 128 : (rawMax <= 384 ? 384 : 768)
-    return ("asset:\(name):\(bucket):\(styleRaw)" as NSString, bucket)
-  }
   init(
     decodedLimit: Int = 32 * 1024 * 1024,
     partition: String = "public",
@@ -366,11 +360,12 @@ final class ImageLoader {
   // UIKit permits off-main named asset lookup on iOS 9 and later. Immutable images are safe on any thread.
   // https://developer.apple.com/documentation/uikit/uiimage/init(named:)
   @discardableResult func loadAsset(
-    _ name: String, pixels: CGSize, priority: ImagePriority = .visible,
+    _ name: String, pixels: CGSize, fit: UInt32, priority: ImagePriority = .visible,
     done: @escaping (Result<LoadedImage, Error>) -> Void
   ) -> (NSString, UUID)? {
     dispatchPrecondition(condition: .onQueue(.main))
-    let (cacheKey, maxBucket) = assetKey(name, pixels)
+    let thumbnail = ImageDiskCache.AssetThumbnail(pixels: pixels, fit: fit)
+    let cacheKey = thumbnail.key(name)
     let appFile = name.utf8.starts(with: "app:/".utf8)
     if !appFile {
       if let cached = lookupDecoded(cacheKey) {
@@ -390,18 +385,14 @@ final class ImageLoader {
     let traits = UITraitCollection.current
     let jobId = scheduler.enqueue(priority: priority) { [weak self] in
       let result: Result<LoadedImage, Error> = Result {
-        if let loaded = try ImageDiskCache.decodeAsset(name, appFile: appFile, bucket: maxBucket) {
+        if let loaded = try ImageDiskCache.decodeAsset(name, appFile: appFile, thumbnail: thumbnail)
+        {
           return loaded
         }
         guard let image = UIImage(named: name, in: .main, compatibleWith: traits) else {
           throw NSError(domain: "bundled image \(name) is missing", code: 1)
         }
-        let natW = image.size.width * image.scale
-        let natH = image.size.height * image.scale
-        let scale = min(1.0, max(pixels.width / max(1, natW), pixels.height / max(1, natH)))
-        let target = CGSize(
-          width: max(1, (natW * scale).rounded()),
-          height: max(1, (natH * scale).rounded()))
+        let target = thumbnail.namedSize(image)
         guard let prepared = image.preparingThumbnail(of: target), let cg = prepared.cgImage else {
           throw NSError(domain: "bundled image \(name) is missing", code: 1)
         }

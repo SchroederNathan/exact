@@ -357,7 +357,8 @@ final class SceneImageView: UIImageView {
       )
     } else if kind == 1 {
       if let (key, ticket) = assetInterest { loader.cancelAsset(key, ticket) }
-      assetInterest = loader.loadAsset(source, pixels: size, priority: loadPriority, done: finish)
+      assetInterest = loader.loadAsset(
+        source, pixels: size, fit: fit, priority: loadPriority, done: finish)
     } else if kind == 0 {
       onNatural?(nil)
     }
