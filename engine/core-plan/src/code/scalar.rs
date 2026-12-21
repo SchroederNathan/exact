@@ -6,7 +6,7 @@ use exact_plan::{
     TypesId,
 };
 
-use Detail::{Empty, ListOf, Member, Plain, Rows, Scalar, Typed};
+use Detail::{Empty, Member, Nested, Plain, Scalar, Typed};
 use Kind::{Bool, List, Number, Option as Optional, Record, String};
 
 #[derive(Default)]
@@ -26,8 +26,19 @@ enum Detail {
     Empty,
     Scalar(Kind),
     Typed(TypesId),
-    ListOf(Kind),
-    Rows(TypesId),
+    Nested(usize),
+}
+
+// A callback or a match can produce nested types absent from the plan's type table.
+fn payload(nested: &mut Vec<Operand>, value: Operand) -> Detail {
+    match value {
+        (List | Optional, _) => {
+            nested.push(value);
+            Nested(nested.len() - 1)
+        }
+        (Record, detail) => detail,
+        (kind, _) => Scalar(kind),
+    }
 }
 
 fn item(p: &Plan, ty: TypesId) -> Detail {
@@ -37,30 +48,47 @@ fn item(p: &Plan, ty: TypesId) -> Detail {
     }
 }
 
-// A match can carry a list through either a typed option or an inline some().
-fn payload(value: Operand) -> Detail {
-    match value {
-        (List, Scalar(kind)) => ListOf(kind),
-        (List, Typed(ty)) => Rows(ty),
-        (Record, detail) => detail,
-        (kind, _) => Scalar(kind),
-    }
+fn element(p: &Plan, nested: &[Operand], detail: Detail) -> Option<Operand> {
+    Some(match detail {
+        Nested(i) => nested[i],
+        Typed(ty) => {
+            let row = p.type_(ty);
+            (row.kind, row.elem.map_or(detail, |id| item(p, id)))
+        }
+        Scalar(kind) => (kind, Plain),
+        _ => return None,
+    })
 }
 
-fn combine(a: Operand, b: Operand) -> Option<Operand> {
-    (a.0 == b.0).then_some(())?;
-    match (a.0, a.1, b.1) {
-        (_, x, y) if x == y => Some(a),
-        (String, _, _) => Some((String, Plain)),
-        (List | Optional, Empty, _) | (List, Plain, Scalar(_) | Typed(_)) => Some(b),
-        (List | Optional, _, Empty) | (List, _, Plain) => Some(a),
-        _ => None,
+fn combine(p: &Plan, nested: &[Operand], a: Operand, b: Operand) -> Option<Operand> {
+    let (mut x, mut y) = (a, b);
+    for _ in 0..super::MAX_CHOICE_DEPTH {
+        if x == y {
+            return Some(a);
+        }
+        (x.0 == y.0).then_some(())?;
+        match (x.0, x.1, y.1) {
+            (String, _, _) => return Some((String, Plain)),
+            (List | Optional, Empty, _) => return Some(b),
+            (List | Optional, _, Empty) => return Some(a),
+            (List | Optional, ..) => {
+                x = element(p, nested, x.1)?;
+                y = element(p, nested, y.1)?;
+            }
+            _ => return None,
+        }
     }
+    None
 }
 
 // An index can count the result of a list operation. Check its arguments
 // without linking the standard library's signature strings.
-fn producer_call(p: &Plan, stack: &mut Vec<Operand>, call: Stdlib) -> Option<Operand> {
+fn producer_call(
+    p: &Plan,
+    nested: &[Operand],
+    stack: &mut Vec<Operand>,
+    call: Stdlib,
+) -> Option<Operand> {
     use Stdlib::*;
     let (kind, detail) = stack.pop()?;
     let mut take = |kind| stack.pop().filter(|v| v.0 == kind).map(|v| v.1);
@@ -73,16 +101,14 @@ fn producer_call(p: &Plan, stack: &mut Vec<Operand>, call: Stdlib) -> Option<Ope
         (Slice, Number, _) if take(Number).is_some() => {
             return stack.pop().filter(|v| matches!(v.0, String | List))
         }
-        (SortBy, Bool, _) if !matches!(take(List)?, Scalar(Bool) | Typed(_)) => {
+        (SortBy, Bool, _) if matches!(take(List)?, Scalar(String | Number) | Empty) => {
             return Some((List, take(List)?))
         }
-        (Concat, List, right) => return combine((List, take(List)?), (List, right)),
-        (Flat, List, Typed(ty)) if p.type_(ty).kind == List => {
-            return Some((List, item(p, p.type_(ty).elem?)))
-        }
-        (Flat, List, Plain | Empty) => return Some((List, detail)),
-        (Join, String, _) if !matches!(take(List)?, Typed(_)) => String,
-        (Sum, List, Plain | Empty | Scalar(Number)) => Number,
+        (Concat, List, right) => return combine(p, nested, (List, take(List)?), (List, right)),
+        (Flat, List, Empty) => return Some((List, Empty)),
+        (Flat, List, _) => return element(p, nested, detail).filter(|v| v.0 == List),
+        (Join, String, _) if matches!(take(List)?, Scalar(_) | Empty) => String,
+        (Sum, List, Empty | Scalar(Number)) => Number,
         (Length, List | String, _) => Number,
         (IsEmpty, List | String, _) => Bool,
         (
@@ -165,7 +191,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
     }
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && calls;
-    let producer = || FILTER && FRAMES && matches!(goal, Goal::Producer(..));
+    let producer = FILTER && FRAMES && matches!(goal, Goal::Producer(..));
     let (expected, mounted) = match goal {
         Goal::Choice => (None, FILTER),
         Goal::Input(ty, mounted) => (Some(ty), FILTER && mounted),
@@ -220,11 +246,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         .map(|ty| plan.type_(ty).elem.unwrap_or(ty))
         .filter(|&ty| FILTER && plan.type_(ty).kind == String && !plan.type_(ty).fields.is_empty());
     let mut stack: Vec<Operand> = Vec::new();
-    let pair = |stack: &mut Vec<Operand>| Some(combine(stack.pop()?, stack.pop()?)?.0);
-    let merge = |stack: &mut [Operand], other: &[Operand]| {
+    let mut nested = Vec::new();
+    let merge = |stack: &mut [Operand], other: &[Operand], nested: &[Operand]| {
         (stack.len() == other.len()).then_some(())?;
         for (a, &b) in stack.iter_mut().zip(other) {
-            *a = combine(*a, b)?;
+            *a = combine(plan, nested, *a, b)?;
         }
         Some(())
     };
@@ -233,46 +259,50 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
     // uses or drops it. Both paths must return to the same local scope.
     let mut locals = Vec::new();
     let mut falls_through = true;
-    let mut callback_end = 0;
+    let mut skip_to = 0;
+    let mut maps = Vec::<(usize, Vec<Operand>)>::new();
+    let join = |pc: u64, level: usize| (level as u128) << 64 | u128::from(pc);
     let mut ops = exact_plan::bytecode::instructions_of(plan.code_at(b.expr)).peekable();
     while let Some(step) = ops.next() {
         let step = step.ok()?;
-        if step.pc < callback_end {
+        if step.pc < skip_to {
             continue;
         }
-        // Jumps are forward. Consume each saved frame at its destination.
-        let target = joins.get_index(step.pc as u128);
-        let incoming = target.and_then(|i| joins.by_index_mut(i).take());
-        if !falls_through {
-            (stack, locals) = incoming?;
-            falls_through = true;
-        } else if let Some((other, saved)) = incoming {
-            (saved == locals).then_some(())?;
-            merge(&mut stack, &other)?;
-        }
+        // A callback and its caller can both branch to the same end offset.
+        let target = loop {
+            let target = joins.get_index(join(step.pc as u64, maps.len()));
+            let incoming = target.and_then(|i| joins.by_index_mut(i).take());
+            if !falls_through {
+                (stack, locals) = incoming?;
+                falls_through = true;
+            } else if let Some((other, saved)) = incoming {
+                (saved == locals).then_some(())?;
+                merge(&mut stack, &other, &nested)?;
+            }
+            if !producer || maps.last().is_none_or(|&(end, _)| end != step.pc) {
+                break target;
+            }
+            let [output] = stack[..] else { return None };
+            stack = maps.pop()?.1;
+            locals.truncate(locals.len().checked_sub(2)?);
+            stack.push((List, payload(&mut nested, output)));
+        };
+        let pair =
+            |stack: &mut Vec<Operand>| Some(combine(plan, &nested, stack.pop()?, stack.pop()?)?.0);
         let arg = step.args[0];
         let mut detail = Plain;
         let mut operand_kind = |ty| {
             let row = plan.type_(ty);
             match row.kind {
                 String if constraint.is_some_and(|to| enum_fits(plan, ty, to)) => detail = Member,
-                Optional if producer() => {
-                    let elem = row.elem?;
-                    let inner = plan.type_(elem);
-                    detail = if inner.kind == List {
-                        payload((List, item(plan, inner.elem?)))
-                    } else {
-                        item(plan, elem)
-                    };
-                }
+                Optional | List if producer => detail = item(plan, row.elem?),
                 Record
-                    if producer()
+                    if producer
                         || (FILTER || matches!(step.op, Op::LoadItem | Op::LoadResource))
                             && ops.peek()?.as_ref().ok()?.op == Op::Field =>
                 {
                     detail = Typed(ty)
                 }
-                List if producer() => detail = item(plan, row.elem?),
                 List | Optional
                     if FILTER && expected.is_some_and(|to| container_fits(plan, ty, to)) => {}
                 Record | List | Optional if Some(ty) != expected => return None,
@@ -291,10 +321,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             }
             Op::Number if step.number.is_finite() => Number,
             Op::LoadSlot | Op::LoadDerive => {
-                let ty = checked_input(checked, arm, step.op, arg as u32, producer())?;
+                let ty = checked_input(checked, arm, step.op, arg as u32, producer)?;
                 operand_kind(ty)?
             }
-            Op::LoadResource if producer() => operand_kind(plan.resources.get(arg as usize)?.ty)?,
+            Op::LoadResource if producer => operand_kind(plan.resources.get(arg as usize)?.ty)?,
             Op::LoadResource if SELECT & super::VIEWPORT_GUARD != 0 && rotation => {
                 let resource = plan.resources.get(arg as usize)?;
                 let row = plan.type_(resource.ty);
@@ -322,7 +352,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 let input = |arm, op, id| checked_input(checked, arm, op, id, false);
                 frame_input(plan, source, step.op, input, operand_kind)?
             }
-            Op::BindLocal if producer() || stack.last()?.0 == Bool => {
+            Op::BindLocal if producer || stack.last()?.0 == Bool => {
                 locals.push(stack.pop()?);
                 continue;
             }
@@ -342,68 +372,58 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 locals.pop()?;
                 continue;
             }
-            Op::Some if producer() => {
-                detail = payload(stack.pop()?);
+            Op::Some if producer => {
+                detail = payload(&mut nested, stack.pop()?);
                 Optional
             }
-            Op::None if producer() => {
+            Op::None if producer => {
                 detail = Empty;
                 Optional
             }
-            Op::Unwrap if producer() => match stack.pop()? {
-                (Optional, ListOf(kind)) => {
-                    detail = Scalar(kind);
-                    List
-                }
-                (Optional, Rows(ty)) => {
-                    detail = Typed(ty);
-                    List
-                }
-                (Optional, Typed(ty)) => operand_kind(ty)?,
-                (Optional, Scalar(kind)) => kind,
-                _ => return None,
-            },
-            Op::Pop if producer() => {
+            Op::Unwrap if producer && stack.last()?.0 == Optional => {
+                let inner = stack.pop()?.1;
+                stack.push(element(plan, &nested, inner)?);
+                continue;
+            }
+            Op::Pop if producer => {
                 stack.pop()?;
                 continue;
             }
-            Op::Record if producer() => {
+            Op::Record if producer => {
                 let ty = TypesId(arg as u32);
                 let fields = plan.type_(ty).fields;
                 stack.truncate(stack.len().checked_sub(fields.len as usize)?);
                 detail = Typed(ty);
                 Record
             }
-            Op::List if producer() => {
+            Op::List if producer => {
                 let start = stack.len().checked_sub(arg as usize)?;
                 detail = Empty;
-                for (kind, value) in stack.drain(start..) {
-                    let next = match kind {
-                        Bool | String | Number => Scalar(kind),
-                        Record => value,
-                        _ => Plain,
-                    };
-                    detail = combine((List, detail), (List, next))?.1;
+                for value in stack.drain(start..) {
+                    let next = payload(&mut nested, value);
+                    detail = combine(plan, &nested, (List, detail), (List, next))?.1;
                 }
                 List
             }
-            Op::Map | Op::Filter if producer() && stack.last()?.0 == List => {
-                // The callback runs in a separate frame and cannot supply the outer result.
-                callback_end = arg as usize;
-                if step.op == Op::Map {
-                    stack.last_mut()?.1 = Plain;
+            Op::Map | Op::Filter if producer && stack.last()?.0 == List => {
+                let end = arg as usize;
+                if step.op == Op::Filter || stack.last()?.1 == Empty {
+                    skip_to = end;
+                } else {
+                    locals.extend([element(plan, &nested, stack.pop()?.1)?, (Number, Plain)]);
+                    maps.push((end, core::mem::take(&mut stack)));
                 }
                 continue;
             }
-            Op::Call if producer() => {
+            Op::Call if producer => {
                 let call = Stdlib::from_wire(arg as u8)?;
-                let operand = producer_call(plan, &mut stack, call)?;
+                let operand = producer_call(plan, &nested, &mut stack, call)?;
                 stack.push(operand);
                 continue;
             }
-            Op::Concat if producer() && pair(&mut stack)? == String => String,
+            Op::Concat if producer && pair(&mut stack)? == String => String,
             Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem
-                if producer() && pair(&mut stack)? == Number =>
+                if producer && pair(&mut stack)? == Number =>
             {
                 Number
             }
@@ -448,17 +468,17 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 // leaves its left operand on the stack across both jumps.
                 falls_through = step.op != Op::Jump;
                 if step.op == Op::JumpIfFalse && stack.pop()?.0 != Bool
-                    || step.op == Op::JumpIfNone && (!producer() || stack.last()?.0 != Optional)
+                    || step.op == Op::JumpIfNone && (!producer || stack.last()?.0 != Optional)
                     || stack.len() + locals.len() > super::MAX_CHOICE_DEPTH
                 {
                     return None;
                 }
-                let (at, fresh) =
-                    joins.get_or_insert_with(arg.into(), || Some((stack.clone(), locals.clone())));
+                let save = || Some((stack.clone(), locals.clone()));
+                let (at, fresh) = joins.get_or_insert_with(join(arg, maps.len()), save);
                 if !fresh {
                     let (other, saved) = joins.by_index_mut(at).as_mut()?;
                     (*saved == locals).then_some(())?;
-                    merge(other, &stack)?;
+                    merge(other, &stack, &nested)?;
                 }
                 continue;
             }
@@ -466,6 +486,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 let (result, value) = stack.pop()?;
                 if !stack.is_empty()
                     || !locals.is_empty()
+                    || !maps.is_empty()
                     || joins.values().iter().any(Option::is_some)
                     || ops.next().is_some()
                 {
@@ -492,7 +513,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         // A list producer can transform a list before supplying an index.
         match kind {
             Bool | Number | String => {}
-            _ if producer() => {}
+            _ if producer => {}
             Record if matches!(detail, Typed(_)) => {}
             Record if FILTER && stack.is_empty() && expected.is_some() => {}
             List | Optional if stack.is_empty() && expected.is_some() => {}
