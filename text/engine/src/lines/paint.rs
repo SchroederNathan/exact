@@ -269,9 +269,7 @@ impl PaintJob {
         job.fit_end = fit_end;
         job.places = fit_end;
         job.ink_end = end;
-        job.run = p
-            .runs
-            .partition_point(|r| r.run.bytes.end <= p.flow.byte(first));
+        job.run = run_of(p, first);
         job.releases = p.runs.releases.clone();
         job.needs_alignment = !p.itemization.boxes.is_empty();
         job.ascent = root.above;
@@ -295,15 +293,14 @@ impl PaintJob {
         job
     }
 
-    pub(super) fn with_scratch(mut self, mut scratch: PaintScratch) -> Self {
+    pub(super) fn with_scratch(mut self, scratch: PaintScratch) -> Self {
         self.slots = scratch.slots;
         self.order = scratch.order;
         self.order_levels = scratch.order_levels;
         self.spills = scratch.spills;
-        self.alignment = self
-            .needs_alignment
-            .then(|| scratch.alignment.take())
-            .flatten();
+        if self.needs_alignment {
+            self.alignment = scratch.alignment;
+        }
         self
     }
 

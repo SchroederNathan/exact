@@ -93,13 +93,9 @@ struct ScanSummary {
     end: usize,
     point: BreakPoint,
     last_used: f64,
-    choice_count: usize,
     has_earlier: bool,
-    wrap_newline: bool,
 }
 
-/// Zero-alloc single-pass candidate scan sharing `Measure::through` and
-/// `classify_candidate` with `LineJob::candidate` (`P11`).
 fn scan_summary_from(p: PreparedRef<'_>, start: usize, break_hint: usize) -> ScanSummary {
     let indent = line_indent(p.settings.indent, start == 0);
     let width = p.settings.width.to_f64() - indent;
@@ -112,41 +108,28 @@ fn scan_summary_from(p: PreparedRef<'_>, start: usize, break_hint: usize) -> Sca
         measuring: None,
         seen: [false; 2],
     };
-    let (mut first, mut last, mut counts) = ([None; 2], [None; 2], [0; 2]);
-    let wrap_newline = finish_steps(|budget| {
+    let mut last = None;
+    let mut has_earlier = false;
+    finish_steps(|budget| {
         scan.collect(
             p,
             budget,
             #[cfg(test)]
             &mut AtomicBreakWork::default(),
-            |k, i, b, used| {
-                first[k].get_or_insert(i);
-                last[k] = Some((i, used, b));
-                counts[k] += 1;
+            |_, i, b, used| {
+                has_earlier = last.replace((i, used, b)).is_some();
             },
         )
     });
-    let choice = usize::from(last[0].is_none());
-    let (last_idx, last_used, mut point) = last[choice].expect("at least one break candidate");
-    let choice_count = counts[choice];
-    let has_earlier = first[1]
-        .zip(first[0])
-        .is_some_and(|(emergency, regular)| emergency < regular);
-    let mut end = p.flow.index(point.byte());
-    if wrap_newline {
-        end -= 1;
-        point = BreakPoint::new(p.flow.byte(end), BreakKind::Soft);
-    }
+    let (last_idx, last_used, point) = last.expect("at least one break candidate");
     ScanSummary {
         indent,
         width,
         last_idx,
-        end,
+        end: p.flow.index(point.byte()),
         point,
         last_used,
-        choice_count,
         has_earlier,
-        wrap_newline,
     }
 }
 
@@ -254,9 +237,7 @@ impl PreparedCore {
             let summary = scan_summary_from(p, start, break_cursor);
             let (b, end) = (summary.point, summary.end);
             let (indent, width) = (summary.indent, summary.width);
-            if !summary.wrap_newline {
-                break_cursor = summary.last_idx + 1;
-            }
+            break_cursor = summary.last_idx + 1;
 
             let line_edge_safe = |first_byte: usize, last_byte: usize, rc: &mut usize| -> bool {
                 if self.soft_breaks_prefix_exact
@@ -281,7 +262,7 @@ impl PreparedCore {
                         .is_some_and(|c| safe_line_edge(c, last_byte))
             };
 
-            let fast_range = (can_use_prefix_exact && !summary.wrap_newline).then(|| {
+            let fast_range = can_use_prefix_exact.then(|| {
                 let first = self.trim_start_at(start).min(end);
                 let fit_end = self.trim_end_at(end).max(first);
                 let used = summary.last_used;
@@ -294,7 +275,7 @@ impl PreparedCore {
                 let ulp_safe = first < fit_end
                     && ((first == 0 && indent == 0.)
                         || ((scaled - rounded).abs() > 1e-7 && (used - width).abs() > 1e-7))
-                    && (fits(used, width) || (summary.choice_count == 1 && !summary.has_earlier))
+                    && (fits(used, width) || !summary.has_earlier)
                     && line_edge_safe(first_byte, last_byte, &mut run_cursor);
                 ulp_safe.then(|| {
                     let (height, baseline) = uniform_height_baseline.unwrap_or_else(|| {
@@ -360,7 +341,7 @@ impl PreparedCore {
         if let Some((range, used)) =
             paint::fast::simple_ltr_line_range(p, start, b, indent, width, caps)
         {
-            if fits(used, width) || (summary.choice_count == 1 && !summary.has_earlier) {
+            if fits(used, width) || !summary.has_earlier {
                 *cursor = range.next;
                 return WalkOutcome::Exact(range);
             }
