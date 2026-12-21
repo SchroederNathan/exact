@@ -1,6 +1,47 @@
 use super::{finding, finding_sites, run};
 
 #[test]
+fn ios_locates_a_refused_filter_and_accepts_the_suggested_blur() {
+    let source = r#"component App:
+  state query = " "
+  view:
+    column:
+      text "Lake" filter=(query.trim().isEmpty() ? "none" : "blur(65px)")
+"#;
+    let check = |src: &str| run("exact check ios", &[("app.contract", src.as_bytes())]).0;
+    let key = "style-binding.computed";
+    let repair = r#"filter=(query.trim().isEmpty() ? "none" : "blur(4px)")"#;
+    for refused in [
+        source.to_owned(),
+        source.replace(r#""blur(65px)""#, "query.trim()"),
+    ] {
+        let out = check(&refused);
+        let error = finding(&out, key).unwrap();
+        let range = error.range.as_ref().unwrap();
+        assert_eq!(&refused[range.start..range.end], "filter");
+        assert!(
+            error
+                .expected
+                .as_deref()
+                .is_some_and(|s| s.contains(repair)),
+            "{error:?}"
+        );
+        let fixed = format!("{}{repair}\n", &refused[..range.start]);
+        assert_eq!(check(&fixed).exit_code, 0);
+    }
+    let mixed = check(&source.replace("column:", "column display=query:"));
+    assert_eq!(
+        finding_sites(&mixed, key),
+        [("app.contract", 4), ("app.contract", 5)]
+    );
+    assert!(!finding(&mixed, key)
+        .unwrap()
+        .expected
+        .as_deref()
+        .is_some_and(|s| s.contains(repair)));
+}
+
+#[test]
 fn two_finger_world_refusal_points_to_the_undeclared_entry() {
     let manifest = br#"{
       "app": {"id":"org.exact.game","name":"Game"},

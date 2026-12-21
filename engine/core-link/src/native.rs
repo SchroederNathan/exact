@@ -348,8 +348,9 @@ pub(super) fn supports_open_paint(
 }
 
 pub const UIKIT_PAINT_REPAIR: &str = r#"Choose supported literal values in every branch. For example, use color-scheme=(scheme == "dark" ? "dark" : "light")."#;
+pub const UIKIT_FILTER_REPAIR: &str = r#"Choose none or a literal blur between 0px and 64px. Use a string in scope, as in filter=(query.trim().isEmpty() ? "none" : "blur(4px)")."#;
 
-pub(super) fn paint_binding(
+fn paint_binding(
     p: &Plan,
     site: exact_core_plan::AdmissionSite,
 ) -> Option<exact_plan::BindingsRow> {
@@ -360,10 +361,15 @@ pub(super) fn paint_binding(
     }
 }
 
+pub fn uikit_filter_site(p: &Plan, site: exact_core_plan::AdmissionSite) -> bool {
+    use exact_core_plan::BindingKey;
+    paint_binding(p, site).is_some_and(|b| b.is_style(exact_kernel_style::StyleId::Filter))
+}
+
 pub fn uikit_paint_repair(binding: &exact_plan::BindingsRow) -> &'static str {
     use exact_core_plan::BindingKey;
     if binding.is_style(exact_kernel_style::StyleId::Filter) {
-        r#"Choose none or a literal blur between 0px and 64px. Use a string in scope, as in filter=(query.trim().isEmpty() ? "none" : "blur(4px)")."#
+        UIKIT_FILTER_REPAIR
     } else {
         UIKIT_PAINT_REPAIR
     }

@@ -525,6 +525,14 @@ pub(super) fn check_source(
                         "The preview cannot report whether a URL opened. Call openURL(url).".into(),
                     ),
                     (true, _, _) => None,
+                    (_, "ios", "style-binding.computed") => {
+                        let ids = sites.get(k)?;
+                        (ids.len() == missing[k]
+                            && ids
+                                .iter()
+                                .all(|&site| exact_core_link::uikit_filter_site(&plan, site)))
+                        .then(|| exact_core_link::UIKIT_FILTER_REPAIR.into())
+                    }
                     (_, "android", "command.openURL.reply") => {
                         android_url.as_ref().map(|(_, message)| message.clone())
                     }

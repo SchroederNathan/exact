@@ -29,8 +29,8 @@ pub use native::{
     admit_ios, admit_ios_account, android_presenter_refusals, app_clipboard_writer,
     check_android_commands, clipboard_writer, emit_appkit, emit_appkit_development,
     emit_apple_with_sites, emit_module_development, emit_native, emit_native_with_colours,
-    emit_uikit, emit_uikit_development, enable_plan_updates, uikit_paint_repair,
-    AndroidPresenterRefusal, UIKIT_PAINT_REPAIR,
+    emit_uikit, emit_uikit_development, enable_plan_updates, uikit_filter_site, uikit_paint_repair,
+    AndroidPresenterRefusal, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod post_stream;
@@ -512,11 +512,9 @@ fn emit_for_with_sites(
     let providers = native::provider_mask(host, p);
     base_links.property_mask |= providers;
     let admission = base_links.admit_on(target, p, |site, key| {
-        use exact_core_plan::BindingKey;
         if host == AdmissionHost::UIKit
             && key == "style-binding.computed"
-            && native::paint_binding(p, site)
-                .is_some_and(|b| b.is_style(exact_kernel_style::StyleId::Filter))
+            && uikit_filter_site(p, site)
         {
             sites.push(site);
         }
