@@ -637,7 +637,7 @@ pub(crate) fn style_refusals_for_product(
         }
     }
     let leaf = classify::leaf_test(plan);
-    let anchored = exact_apple_stamp::popovers::anchored(plan, crate::admit::inactive_site);
+    let anchored = exact_apple_stamp::popovers::anchored(mounts, crate::admit::inactive_site);
     classify::uikit_style_nodes(plan, vectors)
         .flat_map(|(i, n, styles)| {
             let gesture = exact_apple_stamp::gesture::has_gesture(plan, &n);

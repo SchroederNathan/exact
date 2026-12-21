@@ -1138,7 +1138,7 @@ pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
     let mut index = ComponentCache::default();
     let opt_outs = StyleOptOuts::new(Mounts::new(plan, &mut index), AdmissionHost::UIKit);
     let leaf = leaf_test(plan);
-    let anchored = crate::popovers::anchored(plan, |_, _| false);
+    let anchored = crate::popovers::anchored(&opt_outs.mounts, |_, _| false);
     uikit_style_nodes(plan, authored_vector_sites(plan))
         .flat_map(|(i, _, styles)| {
             let mut style = uikit_node_style(NodesId(i as u32), &opt_outs, &leaf, &anchored);

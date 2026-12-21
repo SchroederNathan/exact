@@ -6,7 +6,7 @@ use exact_core_plan::native_tables::{
     is_alertdialog_role, is_popover_command, is_popover_hide_action, panel_commands,
     uikit_admits_popover_close, uikit_refuses_popover_root,
 };
-use exact_core_plan::{closed_string_words, BindingKey};
+use exact_core_plan::{closed_string_words, BindingKey, Mounts};
 use exact_plan::{ArmsId, BindingsRow, NodesId, NodesRow, Plan};
 use exact_schema::{NodeType, PropId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -97,7 +97,7 @@ fn collect_alertdialog_popover_targets(plan: &Plan) -> Vec<(String, TargetScope)
 // A declaration can mount more than once. The earliest possible attachment
 // decides whether it can precede the header. At equal orders the renderer
 // visits regions, calls and outlets before direct nodes.
-fn menu_children(mounts: &exact_core_plan::Mounts<'_>) -> (Vec<Vec<NodesId>>, BTreeSet<NodesId>) {
+fn menu_children(mounts: &Mounts<'_>) -> (Vec<Vec<NodesId>>, BTreeSet<NodesId>) {
     let plan = mounts.plan();
     let mut children = vec![Vec::<(u32, bool, NodesId)>::new(); plan.nodes.len()];
     let mut shared = BTreeSet::new();
@@ -139,10 +139,11 @@ fn standalone_button(plan: &Plan, node: &NodesRow) -> bool {
 
 /// A page button presents flat actions. Bars and links can also open submenus.
 /// A repeated route can have several live instances, each with the same local menu id.
-pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTreeSet<NodesId> {
+fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) -> BTreeSet<NodesId> {
     use exact_plan::{EventKind, Opcode};
     use exact_schema::StyleId;
     use PropId::*;
+    let plan = mounts.plan();
     let mut accepted = BTreeSet::new();
     if !uses_any_prop(plan, &[Popover]) {
         return accepted;
@@ -152,9 +153,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     let has = |n, key| prop(n, key).is_some();
     let button = |id| standalone_button(plan, &plan.node(id));
     let ids = || (0..plan.nodes.len()).map(|i| NodesId(i as u32));
-    let mut index = exact_core_plan::ComponentCache::default();
-    let mounts = exact_core_plan::Mounts::new(plan, &mut index);
-    let (by_parent, shared) = menu_children(&mounts);
+    let (by_parent, shared) = menu_children(mounts);
     let child_ids = |id: NodesId| by_parent[id.0 as usize].as_slice();
     let children = |id| child_ids(id).iter().copied();
     let visible = |id, check_appearance: bool| {
@@ -640,11 +639,12 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
 }
 
 /// Resolve targets only for views that declare a placement. The sets also include invokers.
-pub fn anchored(
-    plan: &Plan,
+pub fn anchored<'p>(
+    mounts: &'p Mounts<'p>,
     inactive_site: fn(&Plan, NodesId) -> bool,
-) -> impl Fn(NodesId) -> bool + '_ {
-    let menus = std::cell::LazyCell::new(move || menu_nodes(plan, inactive_site));
+) -> impl Fn(NodesId) -> bool + 'p {
+    let plan = mounts.plan();
+    let menus = std::cell::LazyCell::new(move || menu_nodes(mounts, inactive_site));
     let panels = std::cell::LazyCell::new(move || panel_nodes(plan));
     move |site| {
         plan.node(site).node_type == NodeType::View as u8
@@ -765,7 +765,7 @@ pub fn inspect(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> Admiss
             ..Admission::default()
         };
     }
-    let menus = menu_nodes(plan, inactive_site);
+    let menus = menu_nodes(&Mounts::new(plan, &mut Default::default()), inactive_site);
     let panels = panel_nodes(plan);
     let invalid_command = panels.is_none();
     let panels = panels.unwrap_or_default();
