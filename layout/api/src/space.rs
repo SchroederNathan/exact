@@ -110,7 +110,8 @@ pub struct ConstraintSpace {
     pub leading_margin_only: bool,
     /// Block coordinate before the adjoining margins, in the float's formatting context.
     pub margin_origin: LayoutUnit,
-    /// Float sides tied to the adjoining margin. Bit 0 is left and bit 1 is right.
+    /// Bits 0 and 1 mark left and right floats that move with the start
+    /// margin. Bit 2 marks an edge fixed by clearing such a float.
     pub adjoining_floats: u8,
     pub margin_strut: MarginStrut,
     pub bfc_offset: Option<LayoutPoint>,

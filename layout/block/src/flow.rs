@@ -3,6 +3,9 @@ use super::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 
+const FLOAT_SIDES: u8 = 0b11;
+const CLEARED_START: u8 = 1 << 2;
+
 #[derive(Default)]
 enum Stage {
     #[default]
@@ -553,14 +556,15 @@ impl Child {
         let start = f.space.margin_origin;
         let y = f.origin().y;
         if let Some(bottom) = self.inherited_bottom.take() {
-            let anchored =
-                !f.margin_probe() && sum(f.leading) != Z && f.extras().adjoining_floats != 0;
+            let moving = f.extras().adjoining_floats & FLOAT_SIDES != 0;
+            let anchored = moving && !f.margin_probe() && sum(f.leading) != Z;
+            let fixed = f.space.adjoining_floats & CLEARED_START != 0;
             let top = if empty || !self.space.leading_margin_only {
                 start + lead
             } else {
                 y.min(start + lead.max(sum(self.strut)))
             };
-            if top < bottom && (!anchored || y < bottom) {
+            if top < bottom && (!(anchored || fixed) || y < bottom) {
                 self.y = bottom - y;
                 self.clearance = Some(self.y);
                 self.separates = !anchored;
@@ -829,7 +833,7 @@ impl Child {
                     if let Some(bottom) = bottom {
                         // A float that moves with this edge needs the full
                         // collapsed margin before it can constrain descendants.
-                        if !self.bfc && (!f.adjoins || ex.adjoining_floats == 0) {
+                        if !self.bfc && (!f.adjoins || ex.adjoining_floats & FLOAT_SIDES == 0) {
                             self.space.clearance_floor =
                                 self.space.clearance_floor.max(Some(bottom));
                         }
@@ -953,12 +957,22 @@ impl Child {
                     if !f.rects().is_empty() && has_children(ctx, self.node) {
                         self.space.exclusions = f.exclusion_id(ctx);
                         self.space.leading_margin_only = true;
-                        if f.adjoins && self.clearance.is_none() {
-                            self.space.adjoining_floats = f.extras().adjoining_floats;
-                            self.space.margin_origin = f.space.margin_origin;
-                        } else {
-                            self.space.adjoining_floats = 0;
+                        let sides = f.extras().adjoining_floats;
+                        if !f.adjoins {
                             self.space.margin_origin = origin.y + self.base;
+                        } else if self.clearance.is_none() {
+                            self.space.margin_origin = f.space.margin_origin;
+                            self.space.adjoining_floats = sides;
+                        } else {
+                            // An inherited float keeps the earlier margin origin.
+                            // Clearing a moving float fixes the edge for the
+                            // whole adjoining chain, including empty descendants.
+                            self.space.margin_origin = f.space.margin_origin.min(origin.y);
+                            self.space.adjoining_floats = if sides & FLOAT_SIDES != 0 {
+                                CLEARED_START
+                            } else {
+                                0
+                            };
                         }
                         if !f.hypothetical() && (self.clearance.is_some() || f.adjoins) {
                             self.space.bfc_offset =

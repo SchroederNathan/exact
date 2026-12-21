@@ -469,6 +469,89 @@ fn a_local_float_preserves_the_origin_of_an_incoming_margin() {
 }
 
 #[test]
+fn nested_clearance_distinguishes_an_adjoining_float_from_an_inherited_one() {
+    for (local, top, end, height, next) in [
+        (true, 0., 20., 0, 0),
+        (false, 0., 20., 20, 25),
+        (false, 20., 0., 0, 5),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            let mut prior = sized(100., 30.);
+            prior.margin[2] = LengthValue::Px(5.);
+            tree.insert(Some(root), prior);
+            let zero = float(20., 0., FloatSide::Left);
+            let parent = if local {
+                let parent = tree.insert(Some(root), block());
+                tree.insert(Some(parent), zero);
+                parent
+            } else {
+                tree.insert(Some(root), zero);
+                tree.insert(Some(root), block())
+            };
+            let mut clear = block();
+            clear.clear = ClearSide::Left;
+            clear.margin[0] = LengthValue::Px(-20.);
+            let outer = tree.insert(Some(parent), clear);
+            let mut inner = block();
+            inner.clear = ClearSide::Left;
+            inner.margin[0] = LengthValue::Px(top);
+            inner.margin[2] = LengthValue::Px(end);
+            tree.insert(Some(outer), inner);
+            let mut tail = sized(100., 5.);
+            tail.margin[0] = LengthValue::Px(5.);
+            tree.insert(Some(parent), tail);
+            let mut job = session(tree);
+            let root = run(&mut job, root, 100, budget).root;
+            let (offset, parent) = child(&job, root, 1 + usize::from(!local));
+            assert_eq!(offset.y, px(35));
+            let outer = parent.children.get(usize::from(local)).unwrap();
+            assert_eq!(outer.offset.y, px(0));
+            assert_eq!(job.arena().get(outer.fragment).size.height, px(height));
+            assert_eq!(child(&job, outer.fragment, 0).0.y, px(0));
+            assert_eq!(parent.children.iter().last().unwrap().offset.y, px(next));
+            assert_eq!(job.arena().get(root).size.height, px(40 + next));
+        }
+    }
+}
+
+#[test]
+fn a_negative_descendant_margin_cannot_clear_the_same_adjoining_float_twice() {
+    for budget in [1, u32::MAX] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        let mut prior = sized(100., 38.);
+        prior.margin[2] = LengthValue::Px(-10.);
+        tree.insert(Some(root), prior);
+        let parent = tree.insert(Some(root), block());
+        tree.insert(Some(parent), float(20., 40., FloatSide::Left));
+        let mut outer = block();
+        outer.clear = ClearSide::Both;
+        outer.margin[0] = LengthValue::Px(20.);
+        outer.margin[2] = LengthValue::Px(5.);
+        let outer = tree.insert(Some(parent), outer);
+        let mut inner = sized(100., 0.);
+        inner.clear = ClearSide::Left;
+        inner.margin[0] = LengthValue::Px(-20.);
+        inner.margin[2] = LengthValue::Px(10.);
+        tree.insert(Some(outer), inner);
+        let mut tail = sized(100., 10.);
+        tail.margin[0] = LengthValue::Px(5.);
+        tree.insert(Some(root), tail);
+        let mut job = session(tree);
+        let root = run(&mut job, root, 100, budget).root;
+        let (offset, parent) = child(&job, root, 1);
+        assert_eq!(offset.y, px(28));
+        assert_eq!(parent.size.height, px(40));
+        let outer = parent.children.get(1).unwrap();
+        assert_eq!(outer.offset.y, px(40));
+        assert_eq!(job.arena().get(outer.fragment).size.height, px(0));
+        assert_eq!(child(&job, root, 2).0.y, px(73));
+    }
+}
+
+#[test]
 fn clearing_a_zero_height_float_still_separates_the_leading_margin() {
     use ClearSide::{Both, Left, Right};
     for (clear, display, nested, parent_y, y) in [
