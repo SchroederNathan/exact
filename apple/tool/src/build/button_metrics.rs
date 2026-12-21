@@ -68,14 +68,15 @@ pub(super) fn content(plan: &Plan) -> Content {
         }
         by_node[index] = faces;
     }
-    for (index, node) in plan.nodes.iter().enumerate() {
+    for node in plan.nodes.iter() {
         let prop = match NodeType::from_wire(node.node_type) {
             Some(NodeType::Text) => PropId::Text,
             Some(NodeType::Image) => PropId::ImageSource,
             _ => continue,
         };
-        let faces: Vec<_> = std::iter::once(NodesId(index as u32))
-            .chain(mounts.ancestors(&node))
+        let faces: Vec<_> = mounts
+            .ancestors(&node)
+            .into_iter()
             .flat_map(|id| &by_node[id.0 as usize])
             .collect();
         if faces.is_empty() {
