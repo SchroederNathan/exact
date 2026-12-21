@@ -188,11 +188,7 @@ pub(super) fn guard_payload<'p, const COMPONENTS: bool, const SHARED: bool>(
     depth: usize,
     op: Opcode,
 ) -> Option<&'p exact_plan::RegionsRow> {
-    let fills = if COMPONENTS {
-        inputs.map(|i| &i.fills)
-    } else {
-        None
-    };
+    let fills = inputs.filter(|_| COMPONENTS).map(|i| &i.fills);
     let mut source = None;
     let inspect = |id, _| {
         let region = p.arm(id).region;
@@ -383,6 +379,7 @@ impl DisplayScope<'_> {
         let mut ready = 0u8;
         let code = p.code_at(expr);
         let mut check_flow = false;
+        let payload = guard_payload::<COMPONENTS, true>;
         for step in crate::code::Scan::instructions(&code) {
             use Opcode as Op;
             let index = step.args[0] as usize;
@@ -399,13 +396,10 @@ impl DisplayScope<'_> {
                     ready |= inputs.ready[index];
                     p.derives[index].owner
                 }
-                Op::LoadItem | Op::LoadIndex | Op::LoadBound => {
-                    if guard_payload::<COMPONENTS, true>(p, Some(inputs), arm, index, step.op)
-                        .is_none()
-                    {
-                        return UNAVAILABLE;
-                    }
-                    continue;
+                Op::LoadItem | Op::LoadIndex | Op::LoadBound
+                    if payload(p, Some(inputs), arm, index, step.op).is_none() =>
+                {
+                    return UNAVAILABLE;
                 }
                 Op::Jump | Op::JumpIfNone | Op::JumpIfFalse => {
                     check_flow |= index == code.len();
@@ -424,15 +418,11 @@ impl DisplayScope<'_> {
             let Some(owner) = owner else { continue };
             let visible = if COMPONENTS {
                 let derive = (step.op == Op::LoadDerive).then(|| inputs.ready[index]);
-                let can_cross = derive.is_none_or(|d| d & CALLER_ONLY == 0);
+                let accessible =
+                    |_, across: bool| !across || derive.is_none_or(|d| d & CALLER_ONLY == 0);
+                let owns = |id, _| id == owner;
                 (derive.is_some() || !inputs.unframed(owner))
-                    && guard_frames::<true, true>(
-                        p,
-                        Some(&inputs.fills),
-                        arm,
-                        |id, _| id == owner,
-                        |_, across| !across || can_cross,
-                    )
+                    && guard_frames::<true, true>(p, Some(&inputs.fills), arm, owns, accessible)
             } else {
                 p.frame_cut(arm, Some(owner)).is_some()
             };
