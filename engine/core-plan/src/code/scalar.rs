@@ -48,16 +48,12 @@ fn payload(value: Operand) -> Detail {
 }
 
 fn combine(a: Operand, b: Operand) -> Option<Operand> {
-    if a.0 != b.0 {
-        return None;
-    }
+    (a.0 == b.0).then_some(())?;
     match (a.0, a.1, b.1) {
         (_, x, y) if x == y => Some(a),
         (String, _, _) => Some((String, Plain)),
-        (Optional, Empty, _) => Some(b),
-        (Optional, _, Empty) => Some(a),
-        (List, Empty, _) | (List, Plain, Scalar(_) | Typed(_)) => Some(b),
-        (List, _, Empty | Plain) => Some(a),
+        (List | Optional, Empty, _) | (List, Plain, Scalar(_) | Typed(_)) => Some(b),
+        (List | Optional, _, Empty) | (List, _, Plain) => Some(a),
         _ => None,
     }
 }
@@ -226,9 +222,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
     let mut stack: Vec<Operand> = Vec::new();
     let pair = |stack: &mut Vec<Operand>| Some(combine(stack.pop()?, stack.pop()?)?.0);
     let merge = |stack: &mut [Operand], other: &[Operand]| {
-        if stack.len() != other.len() {
-            return None;
-        }
+        (stack.len() == other.len()).then_some(())?;
         for (a, &b) in stack.iter_mut().zip(other) {
             *a = combine(*a, b)?;
         }
@@ -295,7 +289,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 }
                 String
             }
-            Op::Number if f64::from_bits(arg).is_finite() => Number,
+            Op::Number if step.number.is_finite() => Number,
             Op::LoadSlot | Op::LoadDerive => {
                 let ty = checked_input(checked, arm, step.op, arg as u32, producer())?;
                 operand_kind(ty)?
@@ -469,10 +463,9 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 continue;
             }
             Op::Return => {
-                let &[(result, value)] = stack.as_slice() else {
-                    return None;
-                };
-                if !locals.is_empty()
+                let (result, value) = stack.pop()?;
+                if !stack.is_empty()
+                    || !locals.is_empty()
                     || joins.values().iter().any(Option::is_some)
                     || ops.next().is_some()
                 {
@@ -487,9 +480,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 (row.kind == result).then_some(())?;
                 if result == String && !row.fields.is_empty() && value != Member {
                     // A caller owes the declared enum, even if its slot has no writes.
-                    if FILTER {
-                        return None;
-                    }
+                    (!FILTER).then_some(())?;
                     super::binding_closed_values_with::<SELECT>(plan, b, true, |v| {
                         v.conforms(plan, ty).then_some(())
                     })?;
@@ -578,7 +569,7 @@ fn frame_input(
         let next = match i.op {
             Op::Bool => Bool,
             Op::Str => String,
-            Op::Number if f64::from_bits(i.args[0]).is_finite() => Number,
+            Op::Number if i.number.is_finite() => Number,
             Op::Neg if kind == Some(Number) => continue,
             Op::List if op == Op::LoadItem && count == i.args[0] => break,
             Op::Some if op == Op::LoadBound && count == 1 => break,
