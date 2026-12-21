@@ -89,8 +89,10 @@ fn selection_exclusions_survive_changes_to_interactive_ancestors() {
     active = !active
   view:
     column:
-      button "Toggle" press=toggle testId="toggle"
       column user-select="text":
+        button "Toggle" press=toggle user-select="none" testId="toggle"
+        link href=(active ? "/read" : "") user-select="none" testId="jump":
+          text "Read more"
         column href=(active ? "/read" : "") testId="link":
           row user-select="none":
             text "Caption"
@@ -123,7 +125,13 @@ fn selection_exclusions_survive_changes_to_interactive_ancestors() {
             let exclusion = host.scene.row::<TextSelection>(parent.children[0]);
             assert_eq!(exclusion.map(|(s, _)| s.enabled), Some(0), "{name}");
         }
-        for name in ["disabledBox", "inertLabel"] {
+        let jump = host.node("jump");
+        let destination = host.scene.row::<exact_scene::Href>(jump);
+        assert_eq!(
+            destination.map(|(_, url)| url.as_str()),
+            (turn != 1).then_some("/read")
+        );
+        for name in ["toggle", "jump", "disabledBox", "inertLabel"] {
             let id = host.node(name);
             assert_eq!(
                 host.scene.row::<TextSelection>(id).map(|(s, _)| s.enabled),
