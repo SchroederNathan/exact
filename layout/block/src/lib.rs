@@ -608,7 +608,7 @@ impl MeasuredBlockFrame {
         space
     }
     fn ask_box(&self, ctx: &StepContext<'_>, node: NodeKey, space: ConstraintSpace) -> FrameStep {
-        let kind = if matches!(self.kind, QuestionTag::Measure) {
+        let kind = if space.leading_margin_only || matches!(self.kind, QuestionTag::Measure) {
             QuestionKind::Measure(space)
         } else {
             QuestionKind::Layout(space)

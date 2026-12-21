@@ -29,8 +29,10 @@ pub(super) struct Child {
     bfc: bool,
     float: bool,
     clearance: Option<U>,
-    /// The box clears a float on its side, whether or not it moves.
+    /// Clearance separates the margins of a self-collapsing box.
     clears: bool,
+    previous_origin: Option<U>,
+    margin_probes: usize,
     base: U,
     y: U,
     x: U,
@@ -355,6 +357,8 @@ impl Child {
             float,
             clearance: None,
             clears: false,
+            previous_origin: None,
+            margin_probes: 0,
             base,
             y,
             x: Z,
@@ -622,12 +626,19 @@ impl Child {
             }
         }
         if self.space.leading_margin_only && !f.margin_probe() {
-            let y = origin.y + offset;
-            if self.space.bfc_offset.is_some() {
+            let mut y = origin.y + offset;
+            if let Some(at) = self.space.bfc_offset {
                 if adjoins {
                     f.resolved_leading = lead;
                 }
-                self.space.leading_margin_only = false;
+                // Losing a margin can expose another float. If the box now
+                // fits above a float, restoring that margin would undo the fit.
+                if self.previous_origin == Some(y) {
+                    y = at.y;
+                }
+                self.previous_origin = Some(at.y);
+                self.space.leading_margin_only = y < at.y && self.margin_probes < f.rects().len();
+                self.margin_probes += 1;
             }
             self.space.bfc_offset = Some(point(origin.x + self.x, y));
             self.stage = Stage::Layout;
@@ -699,9 +710,6 @@ impl Child {
                 let last = super::alignment_baseline(style.display, frag_baselines);
                 f.baseline(frag_baselines.first, last, visual.y);
             }
-            // A self-collapsing box that clears a float, moved or not, ends
-            // the collapse at its border edge (the pinned browser's margins
-            // seeds 10142 and 10374).
             if frag_self_collapsing && !self.clears {
                 f.pending = margin(join(self.strut, frag_end_margin_strut), lm.block_end);
                 if adjoins {
@@ -775,12 +783,9 @@ impl Child {
                         self.space.margin_strut = self.strut;
                     }
                     self.stage = Stage::Receive;
-                    return f.ask_box(ctx, self.node, self.space.clone());
+                    return f.ask_box(ctx, self.node, self.space);
                 }
-                // Hypothetical collapse includes the preceding margin, which
-                // clearance would discard before the origin is known.
-                let check_clearance = s.clear != ClearSide::None && !f.hypothetical();
-                if let Some(ex) = f.extras.as_deref().filter(|_| check_clearance) {
+                if let Some(ex) = f.extras.as_deref().filter(|_| s.clear != ClearSide::None) {
                     let bottom = ex
                         .clear_bottom
                         .into_iter()
@@ -788,8 +793,13 @@ impl Child {
                         .filter(|(i, _)| clears(s.clear, *i == 0, parent_writing.direction))
                         .filter_map(|(_, bottom)| bottom)
                         .max();
-                    self.clears = bottom.is_some();
-                    self.clearance = bottom.map(|b| b - origin.y).filter(|&b| b > self.y);
+                    self.clearance = bottom
+                        .map(|b| b - origin.y)
+                        .filter(|&b| !f.hypothetical() && b > self.y);
+                    // Test the hypothetical top before an empty child's
+                    // bottom margin can carry it past the float.
+                    self.clears = bottom.is_some()
+                        && (!f.adjoins || f.hypothetical() || self.clearance.is_some());
                     if let Some(clear) = self.clearance {
                         self.y = clear;
                     }
@@ -932,14 +942,7 @@ impl Child {
             }
             Stage::Layout => {
                 self.stage = Stage::Receive;
-                if self.space.leading_margin_only {
-                    return FrameStep::Ask(Question {
-                        node: self.node,
-                        solver: solver(s),
-                        kind: QuestionKind::Measure(self.space),
-                    });
-                }
-                return f.ask_box(ctx, self.node, self.space.clone());
+                return f.ask_box(ctx, self.node, self.space);
             }
             Stage::Receive => return self.answer(f, ctx),
             Stage::Export => {
