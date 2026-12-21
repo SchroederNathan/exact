@@ -9,7 +9,7 @@ use exact_core_regions::template::component_scopes;
 use exact_plan::{ArmsId, BindingsRow, Opcode, Plan, RegionKind, SlotsId, TypeKind, TypesId};
 
 #[derive(Default)]
-pub(super) struct FillCallers {
+struct FillCallers {
     lists: BTreeMap<ArmsId, Vec<Option<ArmsId>>>,
     bodies: Vec<bool>,
     regions: Vec<bool>,
@@ -56,13 +56,14 @@ fn blocked_by_fill_cycle(p: &Plan, fills: &FillCallers) -> Vec<bool> {
 // A fill enters its caller without adding a frame, as in core-regions' CallerScope.
 // Sibling calls share no nesting budget. Coalesce paths with the same frame
 // depth and remaining budget, and bound cycles along each path.
-fn guard_frames<const SHARED: bool>(
+fn guard_frames<const COMPONENTS: bool, const SHARED: bool>(
     p: &Plan,
     fills: Option<&FillCallers>,
     mut arm: Option<ArmsId>,
     target: impl Fn(ArmsId, usize) -> bool,
     mut accepts: impl FnMut(ArmsId, bool) -> bool,
 ) -> bool {
+    let mut local = None;
     let mut pending = Vec::new();
     let mut queued = BTreeSet::new();
     let mut depth = 0;
@@ -71,7 +72,21 @@ fn guard_frames<const SHARED: bool>(
     while steps <= exact_plan::MAX_SITE_DEPTH {
         let Some(id) = arm else { return false };
         steps += 1;
-        if let Some((body, first, others)) = fills.and_then(|f| f.caller(id)) {
+        let region = p.region(p.arm(id).region);
+        // A scalar check outside a mounted pass needs a caller index only at a fill root.
+        let callers = if COMPONENTS && !SHARED && fills.is_none() && region.arm.is_none() {
+            let index = local.get_or_insert_with(|| {
+                let mut index = FillCallers::default();
+                for (caller, fill) in exact_core_regions::template::component_fills(p) {
+                    index.add(p, fill, caller.arm);
+                }
+                index
+            });
+            index.caller(id)
+        } else {
+            fills.and_then(|f| f.caller(id))
+        };
+        if let Some((body, first, others)) = callers {
             if body || !SHARED && !others.is_empty() {
                 return false;
             }
@@ -85,7 +100,7 @@ fn guard_frames<const SHARED: bool>(
             continue;
         }
         if !target(id, depth) {
-            arm = p.region(p.arm(id).region).arm;
+            arm = region.arm;
             depth += 1;
             continue;
         }
@@ -101,9 +116,6 @@ fn guard_frames<const SHARED: bool>(
 }
 
 pub(super) fn guard_in_scope(p: &Plan, arm: Option<ArmsId>, owner: ArmsId) -> bool {
-    if p.component_uses.is_empty() {
-        return guard_frames::<false>(p, None, arm, |id, _| id == owner, |_, _| true);
-    }
     let mut fills = FillCallers::default();
     for (caller, scope) in p.component_uses.iter().zip(component_scopes(p)) {
         if p.component_def(caller.def).arm == owner && !scope.captured {
@@ -113,7 +125,7 @@ pub(super) fn guard_in_scope(p: &Plan, arm: Option<ArmsId>, owner: ArmsId) -> bo
             fills.add(p, fill, caller.arm);
         }
     }
-    guard_frames::<false>(p, Some(&fills), arm, |id, _| id == owner, |_, _| true)
+    guard_frames::<true, false>(p, Some(&fills), arm, |id, _| id == owner, |_, _| true)
 }
 
 /// Root slots finish late initialization after the first derive pass and before mount.
@@ -165,87 +177,44 @@ pub(super) fn input_type<const COMPONENTS: bool>(
     }
 }
 
-fn payload_region<'p, const COMPONENTS: bool>(
+// A scalar comparison needs one unambiguous subject. A display guard can use
+// a shared fill when every path carries the requested kind of payload.
+pub(super) fn guard_payload<'p, const COMPONENTS: bool, const SHARED: bool>(
     p: &'p Plan,
-    id: ArmsId,
-    op: Opcode,
-    fills: Option<&FillCallers>,
-) -> Option<&'p exact_plan::RegionsRow> {
-    let region = p.arm(id).region;
-    let row = p.region(region);
-    if COMPONENTS
-        && row.arm.is_none()
-        && row.parent.is_none()
-        && fills.map_or_else(
-            || p.is_component_region(region),
-            |f| f.regions.get(region.0 as usize) == Some(&true),
-        )
-    {
-        return None;
-    }
-    let carries = if op == Opcode::LoadBound {
-        row.kind == RegionKind::Match && row.arms.start == id.0
-    } else {
-        row.kind == RegionKind::Each
-    };
-    carries.then_some(row)
-}
-
-/// A scalar comparison needs one subject whose item or payload has a known type.
-pub(super) fn guard_source<const COMPONENTS: bool>(
-    p: &Plan,
-    arm: Option<ArmsId>,
-    depth: u64,
-    op: Opcode,
-) -> Option<&exact_plan::RegionsRow> {
-    // Fill arms are roots. Most scalar reads resolve before reaching one.
-    let mut current = arm;
-    for level in 0..=depth.min(exact_plan::MAX_SITE_DEPTH as u64) {
-        let id = current?;
-        let region = p.region(p.arm(id).region);
-        if COMPONENTS && region.arm.is_none() && region.parent.is_none() {
-            break;
-        }
-        if level == depth {
-            return payload_region::<false>(p, id, op, None);
-        }
-        current = region.arm;
-    }
-    if !COMPONENTS {
-        return None;
-    }
-    let mut fills = FillCallers::default();
-    for (caller, fill) in exact_core_regions::template::component_fills(p) {
-        fills.add(p, fill, caller.arm);
-    }
-    let mut source = None;
-    let found = guard_frames::<false>(
-        p,
-        (!fills.lists.is_empty()).then_some(&fills),
-        arm,
-        |_, level| level as u64 == depth,
-        |id, _| {
-            source = payload_region::<true>(p, id, op, None);
-            source.is_some()
-        },
-    );
-    found.then_some(source).flatten()
-}
-
-pub(super) fn guard_payload<const COMPONENTS: bool>(
-    p: &Plan,
-    fills: Option<&FillCallers>,
+    inputs: Option<&Inputs>,
     arm: Option<ArmsId>,
     depth: usize,
     op: Opcode,
-) -> bool {
-    guard_frames::<true>(
-        p,
-        fills,
-        arm,
-        |_, level| level == depth,
-        |id, _| payload_region::<COMPONENTS>(p, id, op, fills).is_some(),
-    )
+) -> Option<&'p exact_plan::RegionsRow> {
+    let fills = if COMPONENTS {
+        inputs.map(|i| &i.fills)
+    } else {
+        None
+    };
+    let mut source = None;
+    let inspect = |id, _| {
+        let region = p.arm(id).region;
+        let row = p.region(region);
+        if COMPONENTS
+            && row.arm.is_none()
+            && row.parent.is_none()
+            && fills.map_or_else(
+                || p.is_component_region(region),
+                |f| f.regions.get(region.0 as usize) == Some(&true),
+            )
+        {
+            return false;
+        }
+        source = Some(row);
+        if op == Opcode::LoadBound {
+            row.kind == RegionKind::Match && row.arms.start == id.0
+        } else {
+            row.kind == RegionKind::Each
+        }
+    };
+    let target = |_, level| level == depth;
+    guard_frames::<COMPONENTS, SHARED>(p, fills, arm, target, inspect).then_some(())?;
+    source
 }
 
 /// Bit 0 = late slot read, bit 1 = caller-only (no captured frame), bit 2 = unavailable.
@@ -442,13 +411,9 @@ impl DisplayScope<'_> {
                     p.derives[index].owner
                 }
                 Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => {
-                    if !guard_payload::<COMPONENTS>(
-                        p,
-                        COMPONENTS.then_some(&inputs.fills),
-                        arm,
-                        index,
-                        step.op,
-                    ) {
+                    if guard_payload::<COMPONENTS, true>(p, Some(inputs), arm, index, step.op)
+                        .is_none()
+                    {
                         ready |= UNAVAILABLE;
                     }
                     return;
@@ -478,7 +443,7 @@ impl DisplayScope<'_> {
                 let visible = if COMPONENTS {
                     let derive = (step.op == Opcode::LoadDerive).then(|| inputs.ready[index]);
                     (derive.is_some() || !inputs.calls(owner).unframed)
-                        && guard_frames::<true>(
+                        && guard_frames::<true, true>(
                             p,
                             Some(&inputs.fills),
                             arm,

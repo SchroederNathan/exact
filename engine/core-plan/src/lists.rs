@@ -642,13 +642,14 @@ fn local_values<const COMPONENTS: bool>(
         | Opcode::DropLocal => scoped = false,
         Opcode::LoadBound | Opcode::LoadItem | Opcode::LoadIndex => {
             // List geometry requires an item in the row's own arm chain.
-            scoped &= crate::display_scope::guard_payload::<COMPONENTS>(
+            scoped &= crate::display_scope::guard_payload::<COMPONENTS, true>(
                 p,
                 None,
                 p.node(site).arm,
                 i.args[0] as usize,
                 i.op,
-            );
+            )
+            .is_some();
         }
         Opcode::LoadSlot => {
             let slot = SlotsId(i.args[0] as u32);

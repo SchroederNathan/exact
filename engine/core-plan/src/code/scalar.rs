@@ -1,4 +1,4 @@
-use crate::display_scope::{guard_source, input_type, reads_at_use, DisplayScope};
+use crate::display_scope::{guard_payload, input_type, reads_at_use, DisplayScope};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
@@ -285,7 +285,9 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 operand_kind(resource.ty)?
             }
             Op::LoadItem | Op::LoadBound | Op::LoadIndex if FRAMES => {
-                let source = guard_source::<COMPONENTS>(plan, arm, arg, step.op)?;
+                let inputs = scope.and_then(|s| s.inputs.as_ref());
+                let source =
+                    guard_payload::<COMPONENTS, false>(plan, inputs, arm, arg as usize, step.op)?;
                 // Each region owns its arms. Its subject always runs in the same outer frame.
                 let index = plan.derives.len() + plan.slots.len() + source.arms.start as usize;
                 let count = step.op == Op::LoadIndex;
@@ -493,7 +495,7 @@ fn enum_fits(p: &Plan, source: TypesId, target: TypesId) -> bool {
 pub(crate) fn frame_kind(p: &Plan, arm: Option<ArmsId>, op: Op, depth: u64) -> Option<Kind> {
     frame_input(
         p,
-        guard_source::<true>(p, arm, depth, op)?,
+        guard_payload::<true, false>(p, None, arm, depth as usize, op)?,
         op,
         |owner, op, id| input_type::<true>(p, owner, op, id, false, false),
         |item| Some(p.type_(item).kind),
