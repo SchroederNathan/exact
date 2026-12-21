@@ -856,9 +856,11 @@ fn classify_candidate(
     if !fits_line && has_any && !wrap_newline {
         return Poll::Ready(CandidateAction::Stop);
     }
-    // The first character can overflow. Its hanging spaces still fit.
+    // An overflowing first character keeps its trailing spaces. An
+    // emergency break before them could leave a line of edges alone.
     if !fits_line
-        && (b.kind == BreakKind::Emergency && p.hangs_at(end)
+        && (b.kind == BreakKind::Emergency
+            && (p.hangs_at(end) || p.collapsible_space(end) && p.flow.same_text_item(end - 1, end))
             || p.filter == BreakFilter::Layout && p.keeps_separator_group(end, p.settings))
     {
         return Poll::Ready(CandidateAction::Skip);
@@ -1068,7 +1070,8 @@ impl Scan {
                 return Poll::Pending;
             }
             let i = self.next;
-            let Some(b) = p.line_break(p.breaks[i], self.measure.start, self.width) else {
+            let Some(b) = p.line_break(p.breaks[i], self.measure.start, self.width, self.seen[0])
+            else {
                 self.next += 1;
                 continue;
             };
@@ -1386,8 +1389,9 @@ impl LineJob {
                 }
             };
             let paint = render.paint.get_or_insert_with(|| {
+                let raw = p.breaks[render.choices[index]];
                 let mut b = p
-                    .line_break(p.breaks[render.choices[index]], self.start, render.width)
+                    .line_break(raw, self.start, render.width, index > 0)
                     .unwrap();
                 if render.wrap_newline && b.kind == BreakKind::Forced {
                     b = BreakPoint::new(p.flow.byte(p.flow.index(b.byte()) - 1), BreakKind::Soft);

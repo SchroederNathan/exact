@@ -246,21 +246,41 @@ impl PreparedRef<'_> {
         }
     }
 
-    /// A new inline takes its empty first child with the place that
-    /// follows it. If the separator itself overflowed, the child stays
-    /// on the preceding line. A final collapsible space disappears.
     pub(super) fn line_break(
         self,
         raw: BreakPoint,
         start: usize,
         width: f64,
+        can_rewind: bool,
     ) -> Option<BreakPoint> {
         let b = self.filter_break(raw, self.filter)?;
-        if self.filter != BreakFilter::Layout || !self.flow.has_place || b.kind != BreakKind::Soft {
+        if self.filter != BreakFilter::Layout
+            || b.kind != BreakKind::Soft
+            || self.edge_prefix().is_empty() && !self.flow.has_place
+        {
             return Some(b);
         }
         let cells = &self.flow.cells;
         let end = self.flow.index(b.byte());
+        let start = self.trim_start_at(start);
+        // Without an earlier break, a fitting word can leave the opening
+        // edge and its collapsible space for the next line.
+        if !can_rewind && end > start + 1 && end < cells.len() && self.tabs().is_empty() {
+            let space = end - 1;
+            let open = self.edge_width_at(space).0;
+            let before = self.prefix[space] - self.prefix[start];
+            if open > 0.
+                && self.collapsible_space(space)
+                && self.flow.same_text_item(space, end)
+                && fits(before - self.edge_width_at(space - 1).1.max(0.), width)
+                && !fits(before + open, width)
+            {
+                return Some(BreakPoint::new(self.flow.byte(space), b.kind));
+            }
+        }
+        // A new inline takes its empty first child with the place that
+        // follows it. If the separator itself overflowed, the child stays
+        // on the preceding line. A final collapsible space disappears.
         if end > 0
             && cells[end - 1].is_empty_inline()
             && cells.get(end).is_some_and(|c| c.is_place())
@@ -270,7 +290,6 @@ impl PreparedRef<'_> {
                 .is_some_and(|i| self.itemization.boxes[i].cells.start == end - 1)
         {
             let empty = end - 1;
-            let start = self.trim_start_at(start);
             // A continuation must advance past the same opportunity.
             if empty <= start {
                 return None;

@@ -703,7 +703,10 @@ impl Prepared {
                 let space =
                     c.ch() == ' ' && whitespace::collapses(styles[flow.style(i)].white_space);
                 let place = c.is_place() && settings.applies(PlaceRule::LeadingTrim);
+                // When the opening edge wraps with its text, the new line
+                // keeps that edge and drops the leading collapsible space.
                 let ts = if (space || place) && ew == (0., 0.)
+                    || space && ew.0 > 0. && i + 1 < cells && flow.same_text_item(i, i + 1)
                     || c.is_empty_inline() && trim_start[i + 1] as usize > i + 1
                 {
                     trim_start[i + 1]

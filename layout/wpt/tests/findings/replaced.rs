@@ -274,6 +274,35 @@ fn a_separate_space_can_fit_with_its_own_margins() {
 }
 
 #[test]
+fn the_opening_margin_stays_with_text_after_a_wrapped_space() {
+    for (width, word, margin, height, top) in [(40, "X", -40, 30, 22), (28, "XXX", -20, 50, 42)] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;width:{width}px;font:10px/1 Ahem;overflow-wrap:anywhere"
+            data-expected-height="{height}">AA <span style="margin-right:30px">{word}</span><span
+            style="margin-left:10px;margin-right:{margin}px"> X</span>Y <canvas
+            style="width:10px;height:6px" data-offset-x="0" data-offset-y="{top}"></canvas></div>"#
+        );
+        admit(&page, READY);
+    }
+    let earlier = format!(
+        r#"{AHEM}<div id="t" style="width:30px;font:10px/1 Ahem;white-space:pre-line"
+        data-expected-height="30">X <span>X</span><span style="margin-left:3px;margin-right:-5px"> X </span>Y</div>"#
+    );
+    admit(&earlier, READY);
+}
+
+#[test]
+fn the_first_overflowing_letter_keeps_its_trailing_space() {
+    let page = format!(
+        r#"{AHEM}<div id="t" style="position:relative;width:40px;font:10px/1 Ahem;overflow-wrap:anywhere"
+        data-expected-height="40">X <span style="margin-right:30px">X</span><span
+        style="margin-left:40px;margin-right:30px"> X </span>Y <canvas
+        style="width:10px;height:6px" data-offset-x="20" data-offset-y="32"></canvas></div>"#
+    );
+    admit(&page, READY);
+}
+
+#[test]
 fn an_overflowing_word_wraps_before_a_tab_or_hanging_run() {
     for (width, mode, text) in [
         (
