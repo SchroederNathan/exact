@@ -18,6 +18,9 @@ func usesScrollPadding(_: SessionView) -> Bool { false }
 @MainActor func coveredSearchRoots(_ host: SessionView) -> Set<UInt32>? {
   host.searchCover
 }
+@MainActor func hasActiveDialog(_ host: SessionView, _ scene: Snapshot) -> Bool {
+  host.dialogOpening
+}
 
 extension SessionView {
   func applyViewportFit(cover: Bool, revision: Revision) {}
@@ -37,7 +40,6 @@ extension SessionView {
     cover: Bool, barChanges: [UInt32], positions: [UInt32: ViewportScrollInsets.Position],
     checkRoutes: Bool
   ) {}
-  var viewportCover: Bool { true }
   func prepareBarReveal(
     _ route: UInt32, _ reader: UIScrollView?, _ writes: ScrollPositionWrites,
     _ positions: inout [UInt32: ViewportScrollInsets.Position]
@@ -88,11 +90,13 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   host.scrollInsets.routes[11] = 20
   window.layoutIfNeeded()
   var revision: UInt64 = 1
-  func publish(_ hidden: Bool, entries: [ExactSceneEntry] = [], covered: Bool = false) {
+  func publish(
+    _ hidden: Bool, entries: [ExactSceneEntry] = [], covered: Bool = false, large: Bool = false
+  ) {
     let update = SceneRevision()
     update.header = .init(revision: revision, whole: 0, roots: 0)
     revision += 1
-    update.chrome = [.init(node: 20, bar: hidden ? 2 : 1, scroll: 11)]
+    update.chrome = [.init(node: 20, bar: hidden ? 2 : 1, large: large ? 1 : 0, scroll: 11)]
     update.entries = entries
     update.nextCoveredRoutes = covered ? [20] : []
     _ = try! host.apply(update)
@@ -126,6 +130,39 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   publish(false)
   expect(false, "a presenting modal let the page animate")
   scene.hasModal = false
+  reset()
+  host.dialogOpening = true
+  publish(false)
+  expect(false, "an incoming dialog let the page animate")
+  host.dialogOpening = false
+  reset()
+  host.viewportCover = false
+  publish(false)
+  expect(false, "a changing viewport joined the bar reveal")
+  host.viewportCover = true
+  reset()
+  let refresh = UIRefreshControl()
+  list.refreshControl = refresh
+  refresh.beginRefreshing()
+  list.contentOffset.y = -list.adjustedContentInset.top
+  check(refresh.isRefreshing, "refresh must start before the reveal")
+  host.onProjection = { _ in
+    refresh.endRefreshing()
+    list.contentOffset.y = -list.adjustedContentInset.top
+  }
+  publish(false)
+  check(!refresh.isRefreshing, "refresh must finish during publication")
+  expect(false, "a finishing refresh joined the bar reveal")
+  host.onProjection = nil
+  list.refreshControl = nil
+  reset()
+  publish(false, large: true)
+  expect(true, "a large title without search lost its reveal")
+  reset()
+  page.navigationItem.searchController = UISearchController()
+  publish(false, large: true)
+  expect(false, "a large search title joined the bar reveal")
+  page.navigationItem.searchController = nil
   reset()
   nav.view.isHidden = true
   publish(false)

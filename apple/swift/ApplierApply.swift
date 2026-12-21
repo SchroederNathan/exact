@@ -271,7 +271,9 @@ extension SessionView {
             let list = views[row.scroll] as? UIScrollView
           {
             let position = ViewportScrollInsets.Position(list)
-            if !position.top { barReaders.append((row.scroll, list, position)) }
+            if !position.top || list.refreshControl?.isRefreshing == true {
+              barReaders.append((row.scroll, list, position))
+            }
           }
           return row.node
         }
@@ -285,10 +287,12 @@ extension SessionView {
           let animate =
             insetBarChanges.contains(entry.node) && page === self.controllers[entry.visit]
             && (!navChanged || previous?.visit == entry.visit)
-            && shouldAnimateTransition(true, in: page?.viewIfLoaded)
+            && self.viewportCover && shouldAnimateTransition(true, in: page?.viewIfLoaded)
+            && (page?.navigationItem.searchController == nil || self.chrome(entry.node)?.large != 1)
             && !snapshot.inert(entry.node) && self.modalEntryGroups().isEmpty
             && coveredSearchRoots(self)?.contains(entry.node) != true
             && self.hostViewController()?.presentedViewController == nil
+            && !hasActiveDialog(self, snapshot)
             && !barReaders.contains(where: { $0.1 === reader })
             && self.prepareBarReveal(entry.node, reader, writes, &positions)
           withAnimationsEnabled(animate) { nav.setNavigationBarHidden(false, animated: animate) }
@@ -730,7 +734,7 @@ extension SessionView {
       )
       syncRouteBarSettings(self, revision, navChanged)
       #if SCROLL && VIEWPORT
-        for (id, list, position) in barReaders where views[id] === list {
+        for (id, list, position) in barReaders where !position.top && views[id] === list {
           restoreBarReader(list, position)
         }
       #endif
@@ -1395,6 +1399,7 @@ private func acceptsOwner(_: some UIView, _: UInt32) -> Bool { false }
 private func refreshFitDetents(_: some UIView, _: [UInt32]) {}
 @inline(__always) func publishShownInputs<T>(_: T, _: UnsafeMutableRawPointer?) {}
 private func retainDepartingDialogLayers(_: some UIView, replaced _: [UInt32], animated _: Bool) {}
+private func hasActiveDialog(_: some UIView, _: Snapshot) -> Bool { false }
 private func separatorViewType(_: some UIView, _: UInt32, _ type: UIView.Type) -> UIView.Type {
   type
 }

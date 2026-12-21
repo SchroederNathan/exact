@@ -394,6 +394,8 @@ final class SessionView: UIView {
   #if VIEWPORT
     var scrollInsets = ViewportScrollInsets()
     var searchCover: Set<UInt32>?
+    var viewportCover = true
+    var dialogOpening = false
   #endif
   var onProjection: ((UIViewController) -> Void)?
   var onAppearance: (() -> Void)?

@@ -7,19 +7,16 @@ class MeasuredPane: UIViewController {
   private let lookup: Lookup
   private let fixedRoot: Bool
   weak var host: SessionView?
-  var node: UInt32
-  var generation: UInt32
+  var node, generation: UInt32
   private var pending = false
 
   init(_ host: SessionView, _ lookup: @escaping Lookup, root: ExactSceneNode? = nil) {
     self.host = host
     self.lookup = lookup
     fixedRoot = root != nil
-    node = root?.node ?? 0
-    generation = root?.generation ?? 0
+    (node, generation) = (root?.node ?? 0, root?.generation ?? 0)
     super.init(nibName: nil, bundle: nil)
   }
-
   required init?(coder: NSCoder) { nil }
 
   override func loadView() {
@@ -33,17 +30,14 @@ class MeasuredPane: UIViewController {
     super.viewDidLayoutSubviews()
     report()
   }
-
   override func viewSafeAreaInsetsDidChange() {
     super.viewSafeAreaInsetsDidChange()
     report()
   }
-
   override func viewLayoutMarginsDidChange() {
     super.viewLayoutMarginsDidChange()
     report()
   }
-
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     if fixedRoot { report() }

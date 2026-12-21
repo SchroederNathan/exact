@@ -211,6 +211,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
   }
 
   private func scrollPolicyHook(_: some UIView, _: UInt32) -> ViewportScrollInsets.Policy? { nil }
+  private func coveredArrangementRoots(_: some UIView) -> Set<UInt32>? { nil }
 
   struct ViewportScrollInsets {
     var cover = false
@@ -222,8 +223,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       let size: CGSize
       let height: CGFloat
       let atBottom: Bool
-      var top, bottom: Bool
-      var left, right: Bool
+      var top, bottom, left, right: Bool
       let sameCardsAtEnd: Bool
       var followsBar = false
       @MainActor init(_ scroll: UIScrollView, sameChildren: Bool = false) {
@@ -248,12 +248,10 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         offset = CGPoint(x: x.offset.x, y: y.offset.y)
         leading = CGPoint(x: x.leading.x, y: y.leading.y)
         size = CGSize(width: x.size.width, height: y.size.height)
-        height = y.height
-        atBottom = y.atBottom
+        (height, atBottom) = (y.height, y.atBottom)
         top = y.top
         bottom = y.bottom
-        left = x.left
-        right = x.right
+        (left, right) = (x.left, x.right)
         sameCardsAtEnd = x.sameCardsAtEnd
         followsBar = y.followsBar
       }
@@ -468,6 +466,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
             <= ViewportScrollInsets.Position.edgeTolerance,
           let id = UInt32(exactly: scroll.tag), views[id] === scroll,
           let snapshot, !snapshot.inert(id), positions[id]?.top != false,
+          coveredArrangementRoots(self)?.contains(id) != true,
           ((snapshot.row(id, .refresh) as ExactSceneRefresh?)?.flags ?? 0) & 1 == 0,
           scrollInsets.routes[id] == .some(route), scrollInsets.mounted[id] == nil,
           scrollRoute(scroll.superview) == route,

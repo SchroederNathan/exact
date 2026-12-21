@@ -16,6 +16,7 @@ struct ProbeSnapshot {
   var minimum: ExactSceneControllerMargins?
   var refreshing: ExactSceneRefresh?
   var covered: UInt32?
+  var arrangedCover: Set<UInt32>?
   func inert(_ id: UInt32) -> Bool { id == covered }
   func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneRefresh? {
     table == .refresh && id == refreshing?.node ? refreshing : nil

@@ -1,3 +1,7 @@
+@MainActor func coveredArrangementRoots(_ host: SessionView) -> Set<UInt32>? {
+  host.snapshot?.arrangedCover
+}
+
 private final class ActiveRefresh: UIRefreshControl {
   override var isRefreshing: Bool { true }
 }
@@ -60,6 +64,9 @@ extension FoldHostProbeMain {
     host.snapshot?.covered = 11
     check(!reveal(), "an incoming cover let a reader animate")
     host.snapshot?.covered = nil
+    host.snapshot?.arrangedCover = [11]
+    check(!reveal(), "a covered arrangement reader joined the reveal")
+    host.snapshot?.arrangedCover = nil
     list.removeFromSuperview()
     check(!reveal(), "a detached reader joined a bar reveal")
     let other = SceneContent(frame: page.frame)

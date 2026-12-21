@@ -552,7 +552,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     close(.afterPostedTurn)
     return queued
   }
-  private func activeDialogIDs(in s: Snapshot, host: SessionView) -> [UInt32] {
+  fileprivate func activeDialogIDs(in s: Snapshot, host: SessionView) -> [UInt32] {
     #if NAVIGATION
       let ids = s.all.filter { row($0) != nil && !s.inert($0) }
     #else
@@ -1337,6 +1337,9 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
       return true
     }
   #endif
+}
+@MainActor func hasActiveDialog(_ view: SessionView, _ scene: Snapshot) -> Bool {
+  !view.dialogues.activeDialogIDs(in: scene, host: view).isEmpty
 }
 @MainActor @inline(__always)
 func retainDepartingDialogLayers(_ view: SessionView, replaced: [UInt32], animated: Bool) {
