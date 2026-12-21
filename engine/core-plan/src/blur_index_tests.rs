@@ -8,6 +8,11 @@ fn an_index_guard_can_count_computed_lists() {
         "sortBy(data, name => name)",
         "range(data.length + 1)",
         "range(count + 1)",
+        "range(max(1, sum([count, 2])))",
+        "data.isEmpty() ? data : data.slice(0, 1)",
+        r#"data.join(",").split(",")"#,
+        "data.concat(data)",
+        "data.map(name => [name]).flat()",
         r#"data == ["Lake"] ? data : ["Rock"]"#,
         "match maybe { case some(rows) => rows, case none => data }",
         "[query.trim()]",
@@ -62,6 +67,34 @@ fn an_index_source_can_only_compare_compatible_lists_for_equality() {
     p.code.to_mut()[start + compare.pc] = Opcode::Eq as u8;
     p.code.to_mut()[start + second.pc + 1] = 2;
     check_filter_mount(&p, false);
+}
+
+#[test]
+fn an_index_source_checks_the_inputs_to_list_calls() {
+    for (initial, invalid, derive) in [
+        ("2", r#""no""#, "range(source)"),
+        (r#""A,B""#, "1", r#"source.split(",")"#),
+        ("[2]", r#"["no"]"#, "range(sum(source))"),
+        (r#"[["A"]]"#, r#"["A"]"#, "source.flat()"),
+    ] {
+        let mut p = plan(&format!(
+            r#"component App:
+  state source = {initial}
+  state wrong = {invalid}
+  state query = ""
+  derive names = {derive}
+  view:
+    column:
+      for name, i in names key=i:
+        text "Lake" filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")
+"#
+        ));
+        check_filter_mount(&p, true);
+        let body = p.derives[0].body;
+        assert_eq!(p.code(body)[..2], [Opcode::LoadSlot as u8, 0]);
+        p.code.to_mut()[body.offset as usize + 1] = 1;
+        check_filter_mount(&p, false);
+    }
 }
 
 #[test]

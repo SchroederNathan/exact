@@ -37,6 +37,68 @@ fn item(kind: Kind, ty: Option<TypesId>) -> Option<Payload> {
     }
 }
 
+// A list producer can use helpers that are not filter predicates. Match the
+// argument kinds here without linking the standard library's signature strings.
+fn producer_call(
+    p: &Plan,
+    stack: &mut Vec<Operand>,
+    call: Stdlib,
+) -> Option<(Kind, Option<Payload>)> {
+    use Kind::{Bool, List, Number, String};
+    use Payload::{Empty, Scalar, Typed};
+    use Stdlib::*;
+    let last = stack.pop()?;
+    let mut take = |kind| stack.pop().filter(|v| v.kind == kind);
+    let list = |payload| Some((List, payload));
+    let kind = match (call, last.kind, last.payload) {
+        (Range, Number, _) => return list(Some(Scalar(Number))),
+        (Split, String, _) if take(String).is_some() => return list(Some(Scalar(String))),
+        (Slice, Number, _) if take(Number).is_some() => {
+            let first = stack.pop().filter(|v| matches!(v.kind, String | List))?;
+            return Some((first.kind, first.payload));
+        }
+        (SortBy, Bool, _) => {
+            let keys = take(List)?;
+            if matches!(keys.payload, Some(Scalar(Bool) | Typed(_))) {
+                return None;
+            }
+            return list(take(List)?.payload);
+        }
+        (Concat, List, right) => {
+            let left = take(List)?.payload;
+            return list(if left == Some(Empty) { right } else { left });
+        }
+        (Flat, List, Some(Typed(ty))) => {
+            let inner = p.type_(ty);
+            return list(item(p.type_(inner.elem?).kind, inner.elem))
+                .filter(|_| inner.kind == List);
+        }
+        (Flat, List, value @ (None | Some(Empty))) => return list(value),
+        (Join, String, _) if !matches!(take(List)?.payload, Some(Typed(_))) => String,
+        (Sum, List, None | Some(Empty | Scalar(Number))) => Number,
+        (Length, List | String, _) => Number,
+        (IsEmpty, List | String, _) => Bool,
+        (Trim | ToLowerCase | ToUpperCase | EscapeHtml, String, _) => String,
+        (ToString, Bool | Number | String, _) => String,
+        (Min | Max, Number, _) if take(Number).is_some() => Number,
+        (Round | Ceil | Floor | Sin | Cos, Number, _) => Number,
+        (StartsWith | EndsWith, String, _) if take(String).is_some() => Bool,
+        (IndexOf | Includes, _, _) => {
+            match (stack.pop()?.kind, last.kind) {
+                (List, _) | (String, String) => {}
+                _ => return None,
+            }
+            if call == Includes {
+                Bool
+            } else {
+                Number
+            }
+        }
+        _ => return None,
+    };
+    Some((kind, None))
+}
+
 enum Goal {
     Choice,
     Input(TypesId, bool),
@@ -300,31 +362,16 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             Op::Map | Op::Filter if producer() && stack.last()?.kind == Kind::List => {
                 // The callback runs in a separate frame and cannot supply the outer result.
                 callback_end = arg as usize;
+                if step.op == Op::Map {
+                    stack.last_mut()?.payload = None;
+                }
                 continue;
             }
             Op::Call if producer() => {
-                let call = Stdlib::from_wire(arg as u8)?;
-                let start = stack.len().checked_sub(call.arity())?;
-                let args = &stack[start..];
-                let kinds = |types: &[Kind]| args.iter().map(|v| v.kind).eq(types.iter().copied());
-                let output = match call {
-                    Stdlib::Slice if kinds(&[Kind::String, Kind::Number, Kind::Number]) => {
-                        Kind::String
-                    }
-                    Stdlib::Slice if kinds(&[Kind::List, Kind::Number, Kind::Number]) => Kind::List,
-                    Stdlib::Flat if kinds(&[Kind::List]) => Kind::List,
-                    Stdlib::Concat if kinds(&[Kind::List, Kind::List]) => Kind::List,
-                    Stdlib::SortBy if kinds(&[Kind::List, Kind::List, Kind::Bool]) => Kind::List,
-                    _ => match call.returns() {
-                        "number" => Kind::Number,
-                        "string" => Kind::String,
-                        "bool" => Kind::Bool,
-                        ty if ty.starts_with("list<") => Kind::List,
-                        _ => return None,
-                    },
-                };
-                stack.truncate(start);
-                output
+                let (kind, result) =
+                    producer_call(plan, &mut stack, Stdlib::from_wire(arg as u8)?)?;
+                payload = result;
+                kind
             }
             Op::Concat if producer() && pair(&mut stack)? == Kind::String => Kind::String,
             Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem
