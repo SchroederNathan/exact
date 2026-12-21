@@ -247,6 +247,7 @@ class ExactCanvasView(
     private val revealBusy get() = dragging || gestures.isReorderAutoScrolling()
     private val revealDrag get() = if (revealBusy) activeScrollId else 0
     internal val canAnimateReveal get() = touchOwner == -1 && !revealBusy
+    internal fun finishReveal(node: SceneNode) = reports.finishReveal(node)
 
     internal fun admitReveal(node: SceneNode, moving: Boolean): Boolean {
         if (fling.owns(node.id)) {

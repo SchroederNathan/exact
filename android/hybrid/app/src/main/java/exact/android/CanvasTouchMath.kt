@@ -564,6 +564,13 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
     fun pendingFor(node: SceneNode): Boolean =
         deferred?.matches(node) == true || pendingScrolls?.get(node.id)?.matches(node) == true
 
+    // A tap, a vanished target or a new bound can end the animator without a final movement.
+    fun finishReveal(node: SceneNode) {
+        if (pendingFor(node) && scene.canReplayScroll(node, root) &&
+            (!LIST_PLACEMENT || node.reportsScrollX || !scene.placements.owns(node))
+        ) offer(node, force = true)
+    }
+
     fun discard(id: Int) {
         if (lastReported?.id == id) lastReported = null
         if (deferred?.id == id) deferred = null

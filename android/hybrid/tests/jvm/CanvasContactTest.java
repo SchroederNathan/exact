@@ -487,22 +487,81 @@ final class CanvasContactTest {
         check(list.getScrollY() == 40, "late frame moved a detached list");
     }
 
-    private void stopElementReveal(boolean collapsed) {
-        int target = row(list);
+    private void revealElement(int target) {
         var request = ByteBuffer.allocate(28).putInt(0x314c5652).putInt(1)
                 .putInt(target).putInt(scene.getNodes().get(target).getGeneration()).putInt(16).putLong(0);
         scene.readReveals$main(request.flip());
         CanvasRevealKt.applyReveals(scene, canvas);
+    }
+
+    private int halfwayThroughReveal() {
+        int target = row(list);
+        revealElement(target);
         android.animation.ValueAnimator.tick(.5f);
-        check(list.getScrollY() == 120, "no partial element reveal");
+        check(list.getScrollY() == 120 && reports.isEmpty(), "no quiet element reveal");
+        return target;
+    }
+
+    private enum RevealEnd { TAP, CANCEL, HIDDEN_TARGET, ALIGNED, CLAMPED, REPLACED, WRITTEN, RENEWED }
+
+    private void finishElementReveal(RevealEnd change) {
+        int id = halfwayThroughReveal();
+        var target = scene.getNodes().get(id);
+        float expected = 120;
+        switch (change) {
+            case TAP -> check(send(ACTION_DOWN, 316) && send(ACTION_UP, 316), "missed reveal tap");
+            case CANCEL -> canvas.cancelInteraction$main();
+            case HIDDEN_TARGET -> {
+                target.setOpacity(0);
+                android.animation.ValueAnimator.tick(.75f);
+            }
+            case ALIGNED -> {
+                target.setY(120);
+                revealElement(id);
+            }
+            case CLAMPED -> {
+                list.setContentHeight(820);
+                android.animation.ValueAnimator.tick(1f);
+            }
+            case REPLACED -> {
+                expected = 180;
+                target.setY(expected);
+                revealElement(id);
+                check(reports.isEmpty(), "moving replacement reported the old destination");
+                android.animation.ValueAnimator.tick(1f);
+            }
+            case WRITTEN -> {
+                expected = 90;
+                var write = SceneMetadataKt.readScrollRequest(scene, list, 8, ByteBuffer.allocate(4).putFloat(expected).flip());
+                check(SceneMetadataKt.applyScrollBounds(list, null, write, false), "missing superseding write");
+                canvas.applyAuthoredScroll$main();
+                canvas.onSceneUpdated();
+            }
+            case RENEWED -> {
+                scene.retireReveals$main(java.util.Set.of(3));
+                list.setInputToken$main(null);
+                canvas.onSceneUpdated();
+                check(reports.isEmpty() && android.animation.ValueAnimator.count() == 0, "renewed owner reported");
+                return;
+            }
+        }
+        check(android.animation.ValueAnimator.count() == 0 && list.getScrollY() == expected
+                && reports.equals(List.of(expected)), "reveal settlement " + change + " " + reports);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(reports.size() == 1, "duplicate reveal settlement " + change);
+    }
+
+    private void stopElementReveal(boolean collapsed) {
+        halfwayThroughReveal();
         if (collapsed) list.setHeight(0);
         else list.setInert(true);
         android.animation.ValueAnimator.tick(.75f);
-        check(list.getScrollY() == 120 && android.animation.ValueAnimator.count() == 0,
+        check(list.getScrollY() == 120 && reports.isEmpty() && android.animation.ValueAnimator.count() == 0,
                 "element moved a stationary wrapper during animation");
     }
 
     static void element() {
+        for (var change : RevealEnd.values()) CanvasHandoffTest.contact().finishElementReveal(change);
         CanvasHandoffTest.contact().stopElementReveal(false);
         CanvasHandoffTest.contact().stopElementReveal(true);
         var f = CanvasHandoffTest.contact();

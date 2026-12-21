@@ -57,7 +57,7 @@ open class CanvasRevealState : PlacementOwner() {
     internal fun retireReveals(ids: Set<Int>) {
         if (running.isEmpty()) return
         for ((owner, motion) in running.toList()) {
-            if (owner in ids || motion.target in ids) motion.animator.cancel()
+            if (owner in ids || motion.target in ids) retireRevealAxes(owner, x = true, y = true)
         }
     }
 
@@ -74,7 +74,9 @@ open class CanvasRevealState : PlacementOwner() {
         if (view == null) return
         batch.forEach { request ->
             request.visit(scene, view.renderRootOverride) { node, step ->
-                running[node.id]?.animator?.cancel()
+                if (node.changesReportOffset(step.nextX, step.nextY)) {
+                    retireRevealAxes(node.id, x = true, y = true)
+                } else running[node.id]?.animator?.cancel()
                 val moving = node.scrollX != step.nextX || node.scrollY != step.nextY
                 if (!view.admitReveal(node, moving)) return@forEach
                 if (!moving) return@visit
@@ -107,6 +109,8 @@ open class CanvasRevealState : PlacementOwner() {
                 running.remove(id)
                 if (running.isEmpty()) surface = null
                 if (LIST_PLACEMENT) scene.placements.rest(scene, id, motion)
+                val observed = if (node.reportsScrollX) motion.moveX else motion.moveY
+                if (observed && scene.nodes[id] === node && node.generation == generation) view.finishReveal(node)
             }
         })
         animation.addUpdateListener {
