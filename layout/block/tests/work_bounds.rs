@@ -586,6 +586,39 @@ fn capped_column_work(operation: Operation, align_items: AlignItems) {
 }
 
 #[test]
+fn tentative_float_origins_do_not_restart_the_whole_margin_chain() {
+    for depth in [8, 32] {
+        for padding in [true, false] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            tree.insert(
+                Some(root),
+                BoxStyle {
+                    float: FloatSide::Left,
+                    ..sized(30., 30.)
+                },
+            );
+            let mut parent = root;
+            for _ in 0..depth {
+                let mut style = block();
+                if padding {
+                    style.padding[0] = LengthValue::Px(1.);
+                } else {
+                    tree.insert(Some(parent), sized(20., 1.));
+                }
+                parent = tree.insert(Some(parent), style);
+            }
+            tree.insert(Some(parent), sized(10., 16.));
+            let mut job = session(tree);
+            let (id, work) = measure(&mut job, root, Solver::Block, 100, Operation::Clearance);
+            assert_eq!(job.arena().get(id).size.height, px((depth + 16).max(30)));
+            assert!(work.questions <= 16 * depth as u32 + 16, "{work:?}");
+            assert!(work.peak_questions <= SLICE);
+        }
+    }
+}
+
+#[test]
 fn clearance_floor_uses_only_the_existing_block_questions() {
     let operation = Operation::Clearance;
     // `nested`: the cleared block's one child holds the k blocks.

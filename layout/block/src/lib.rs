@@ -295,6 +295,21 @@ pub(crate) struct BlockExtras {
     pub(crate) resume: Option<Box<dyn resume::Resuming>>,
 }
 
+impl BlockExtras {
+    fn record_edges(&mut self, e: ExclusionRect, origin: U) {
+        let top = e.rect.y - origin;
+        self.float_top = Some(self.float_top.unwrap_or(U::MIN).max(top));
+        let bottom = &mut self.clear_bottom[usize::from(e.side != FloatSide::Left)];
+        *bottom = Some(bottom.unwrap_or(U::MIN).max(e.rect.y + e.rect.height));
+    }
+    fn add_float(&mut self, e: ExclusionRect, origin: U) {
+        self.record_edges(e, origin);
+        self.float_bottom = self.float_bottom.max(e.rect.y + e.rect.height - origin);
+        self.rects.push(e);
+        self.dirty_exclusions = true;
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct MeasuredBlockFrame {
     shape_bands: Option<BandResolver>,
@@ -773,14 +788,13 @@ impl MeasuredBlockFrame {
         let leaf = children_len == 0;
         if !self.separate && (!leaf || self.own_text) {
             if let Some(id) = self.space.exclusions {
+                let origin = self.origin();
                 let ex = self.extras();
-                ex.rects = ctx.arena.exclusions(id).rects.into_vec();
-                for rect in &ex.rects {
-                    let side = usize::from(rect.side != FloatSide::Left);
-                    let bottom = rect.rect.y + rect.rect.height;
-                    ex.clear_bottom[side] =
-                        Some(ex.clear_bottom[side].map_or(bottom, |b| b.max(bottom)));
+                let rects = ctx.arena.exclusions(id).rects.into_vec();
+                for &rect in &rects {
+                    ex.record_edges(rect, origin.y);
                 }
+                ex.rects = rects;
             }
         }
         self.leading = self.space.margin_strut;

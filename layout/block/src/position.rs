@@ -186,7 +186,10 @@ impl MeasuredBlockFrame {
             baselines: self.baselines,
             overflow,
             scroll,
-            bfc_block_offset: Some(self.space.bfc_offset.map_or(self.resolved_leading, |p| p.y)),
+            bfc_block_offset: Some(match (self.space.bfc_offset, &self.kind) {
+                (Some(at), QuestionTag::Layout) => at.y,
+                _ => self.resolved_leading,
+            }),
             self_collapsing: collapsing,
             end_margin_strut: end,
             exclusions_out: out,

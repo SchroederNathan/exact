@@ -238,6 +238,36 @@ fn staggered_floats_clear_and_exterior_bfc() {
         );
     }
 }
+
+#[test]
+fn clearance_keeps_a_descendant_margin_only_after_the_parent_edge_is_separate() {
+    for (preceding, y) in [(true, 83), (false, 30)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        let parent = tree.insert(Some(root), block());
+        tree.insert(Some(parent), float(30., 30., FloatSide::Left));
+        if preceding {
+            tree.insert(Some(parent), sized(10., 5.));
+        }
+        let cleared = tree.insert(
+            Some(parent),
+            BoxStyle {
+                clear: ClearSide::Both,
+                ..block()
+            },
+        );
+        let mut inner = sized(10., 12.);
+        inner.margin[0] = LengthValue::Px(78.);
+        tree.insert(Some(cleared), inner);
+        let mut job = session(tree);
+        let id = run(&mut job, root, 100, 1).root;
+        let (offset, fragment) = child(&job, id, 0);
+        assert_eq!(offset.y, px(0));
+        assert_eq!(fragment.children.iter().last().unwrap().offset.y, px(y));
+        assert_eq!(fragment.size.height, px(y + 12));
+    }
+}
+
 fn float_tree(margin: f32) -> (SimpleTree, NodeKey, NodeKey) {
     let mut t = SimpleTree::default();
     let root = t.insert(None, block());
