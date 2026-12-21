@@ -125,6 +125,23 @@ fn a_spanning_cell_must_fit_the_rows_and_the_spacing_between_them() {
 }
 
 #[test]
+fn stretched_table_height_is_shared_in_proportion_to_row_heights() {
+    let page = r#"<style>table {border-spacing:0;height:stretch}
+            tbody, tr, td {height:stretch} td {padding:0}</style>
+        <div style="height:45px"><table id="t" data-expected-height="45">
+            <tbody data-expected-height="45">
+                <tr data-expected-height="15"><td><div style="width:10px;height:5px"></div></td></tr>
+                <tr data-expected-height="30"><td><div style="width:10px;height:10px"></div></td></tr>
+            </tbody>
+        </table></div>"#;
+    admit(page, CHECK);
+    let changed = page.replace("height:5px", "height:8px");
+    let run = fixture(&changed, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(diff) if
+        diff.attribute == "data-expected-height" && diff.got == "20"));
+}
+
+#[test]
 fn stretched_rows_cannot_share_excess_table_height_across_groups() {
     let page = r#"<style>table {border-spacing:0;height:stretch}
             tr {height:stretch} td {padding:0} td div {width:10px;height:0}</style>
