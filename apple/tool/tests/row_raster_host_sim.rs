@@ -508,9 +508,8 @@ struct RowRasterHostSimTests {
     let replacement = photos.captureRowIfEligible(
       rowId: 60, rowNode: scene.node(60)!, view: view, snapshot: scene, scale: photos.currentScale(view))
     check(waitUntil { photos.shelf.inFlightCount == 0 } && replacement != nil
-      && (photos.activeTiles[60]?.key == replacement?.snapshot.key
-        || (photos.activeTiles[60] == nil && view.views[55] != nil)),
-      "a cache fill during a redraw left the old photo and text visible")
+      && photos.activeTiles[60]?.key == replacement?.snapshot.key && view.views[55] == nil,
+      "a cache fill during a redraw lost the updated tile")
     scroll.cachedImages.removeAll()
     for mixed in [false, true] {
       if mixed { setNode(62, kind: .nativeview, frame: overlap, parent: 60) }
@@ -578,6 +577,28 @@ struct RowRasterHostSimTests {
       "the replacement photo never reached the row")
     scroll.warmReplies.removeAll()
     scroll.cachedImages.removeAll()
+    let paired = deferRows([60])
+    scroll.contentOffset.y = 590
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    let budget = paired.shelf
+    check(waitUntil { budget.inFlightCount == 0 } && paired.warmingAssets[60]?.count == 2,
+      "expected two pending images on one tile")
+    budget.trimRestingTo(targetBytes: 0)
+    let fill = RowRasterKey(contentDigest: 42, envEpoch: budget.envEpoch, widthPx: 4,
+      heightPx: Int32((budget.maxBytes - budget.totalChargedBytes) / 16))
+    guard case .admitted(let full) = budget.reserve(node: 20, nodeGeneration: 1, key: fill),
+      let tile = paired.activeTiles[60]?.view else { return check(false, "expected a pinned shelf") }
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: true)
+    scroll.warmReplies[61]?(image)
+    scroll.warmReplies[62]?(image)
+    check(paired.deferredAssetRepaints[60]?.wait == .raster,
+      "the second image must wait for the active redraw")
+    check(waitUntil { paired.activeTiles[60]?.decodedImages.count == 2 }
+      && paired.activeTiles[60]?.view === tile && paired.deferredAssetRepaints[60] == nil,
+      "a second image under pressure displaced a live tile")
+    budget.finishWorker(stamp: full, image: nil, currentNodeGeneration: 1)
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
+    scroll.warmReplies.removeAll()
     view.views[56] = other
     for besideDrag in [false, true] {
       let stopping = deferRows([60])

@@ -168,14 +168,16 @@ extension RowRasterHost {
     nodeGeneration: UInt32,
     view: SessionView,
     scene: Snapshot,
-    scale: CGFloat
+    scale: CGFloat,
+    captured: CapturedRow? = nil
   ) {
     deferredAssetRepaints[rowId] = nil
     guard let rowNode = scene.node(rowId),
       rowNode.generation == nodeGeneration,
       activeTiles[rowId]?.nodeGeneration == nodeGeneration,
-      let fresh = captureRowIfEligible(
-        rowId: rowId, rowNode: rowNode, view: view, snapshot: scene, scale: scale)
+      let fresh = captured
+        ?? captureRowIfEligible(
+          rowId: rowId, rowNode: rowNode, view: view, snapshot: scene, scale: scale)
     else { return }
     if fresh.snapshot.key != activeTiles[rowId]?.key {
       guard let cached = shelf.cachedImage(for: fresh.snapshot.key) else {

@@ -265,18 +265,9 @@ final class RowRasterHost {
     let targetScale = currentScale(view)
     guard targetScale > 1.0 else { return }
     for (rowId, tile) in activeTiles where tile.view.layer.contentsScale < targetScale {
-      guard let rowNode = scene.node(rowId),
-        let captured = captureRowIfEligible(
-          rowId: rowId, rowNode: rowNode, view: view, snapshot: scene, scale: targetScale)
-      else { continue }
-      if let cached = shelf.cachedImage(for: captured.snapshot.key) {
-        installCapturedTile(
-          rowId: rowId, nodeGeneration: rowNode.generation, snapshotKey: captured.snapshot.key,
-          image: cached, scale: targetScale, captured: captured, view: view, scene: scene,
-          warmAssets: true)
-      } else {
-        _ = enqueueRaster(rowId: rowId, nodeGeneration: rowNode.generation, captured: captured)
-      }
+      repaintTileAfterWarm(
+        rowId: rowId, nodeGeneration: tile.nodeGeneration, view: view, scene: scene,
+        scale: targetScale)
     }
   }
 
@@ -1419,13 +1410,18 @@ final class RowRasterHost {
           guard
             let fresh = self.captureRowIfEligible(
               rowId: rowId, rowNode: node, view: owner, snapshot: scene,
-              scale: self.currentScale(owner)),
-            fresh.snapshot.key == renderSnap.key
+              scale: self.currentScale(owner))
           else {
-            // Another row can finish decoding an image between capture and publication.
             if self.activeTiles[rowId] != nil {
               self.restoreNativeRow(rowId, view: owner, scene: scene)
             }
+            return
+          }
+          // Another image can finish decoding while the worker paints this row.
+          if fresh.snapshot.key != renderSnap.key {
+            self.repaintTileAfterWarm(
+              rowId: rowId, nodeGeneration: nodeGeneration, view: owner, scene: scene,
+              scale: fresh.snapshot.scale, captured: fresh)
             return
           }
           result = fresh
