@@ -137,9 +137,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   can take both sizes from CSS. Require pixel lengths or percentages in
   a horizontal block or flow root with pixel dimensions. Keep the image
   in flow with static positioning, no ratio and no intrinsic limits.
-  Refuse a percentage on an axis where the parent has intrinsic limits
+  A percentage in the image's preferred, minimum or maximum size needs
+  a basis on that axis. Refuse it when the parent has intrinsic limits
   or participates as a flex item in main-axis sizing. The solver can ask
-  for the image's size before the parent establishes a percentage basis.
+  for the image's size before the parent establishes that basis.
   The measurement fails if the solver asks for either natural dimension.
 
   An inline `img` can also omit `src` when it has no alternate text,

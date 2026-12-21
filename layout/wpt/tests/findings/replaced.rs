@@ -422,6 +422,35 @@ fn an_intrinsic_query_has_no_percentage_basis_for_an_empty_image() {
 }
 
 #[test]
+fn a_limit_on_an_empty_image_needs_the_same_basis_as_its_size() {
+    let row = r#"<div style="width:210px;height:80px">
+        <img id="t" src="" style="width:150px;max-width:40%;height:60px" data-expected-width="84">
+    </div>"#;
+    admit(row, CHECK);
+    let intrinsic = row
+        .replace("width:210px", "width:210px;max-width:min-content")
+        .replace("\"84\"", "\"60\"");
+    refuse(&intrinsic, CHECK, "img src");
+    let flex = format!(r#"<div style="display:flex">{row}</div>"#);
+    refuse(&flex, CHECK, "img src");
+    let minimum = flex.replace("width:150px;max-width", "width:10px;min-width");
+    refuse(&minimum, CHECK, "img src");
+    for (size, expected) in [
+        ("height:60px;max-height:50%", 30),
+        ("height:10px;min-height:50%", 20),
+    ] {
+        let column = format!(
+            r#"<div style="display:flex;flex-direction:column;height:40px">
+                <div style="width:210px;height:80px">
+                    <img id="t" src="" style="width:84px;{size}" data-expected-height="{expected}">
+                </div>
+            </div>"#
+        );
+        refuse(&column, CHECK, "img src");
+    }
+}
+
+#[test]
 fn video_fallback_dimensions_do_not_supply_a_ratio() {
     let page = r#"<div id="t" style="float:left;border:2px solid" data-expected-client-width="300">
         <video style="max-height:72px" data-expected-height="72"></video>

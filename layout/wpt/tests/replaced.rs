@@ -75,7 +75,9 @@ fn definite_image<'a>(
             Display::Inline | Display::Block | Display::InlineBlock
         )
         && (0..2).all(|axis| {
-            !style.size[axis].is_percentage()
+            [style.size[axis], style.min_size[axis], style.max_size[axis]]
+                .into_iter()
+                .all(|v| !v.is_percentage())
                 || !parent.has_intrinsic_bounds(axis)
                     && Some(parent.writing.axis_sides(axis)) != main_sides
         })
