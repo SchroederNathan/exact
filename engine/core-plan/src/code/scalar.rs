@@ -17,10 +17,24 @@ struct Checked<'a> {
 #[derive(Clone, Copy, PartialEq)]
 struct Operand {
     kind: Kind,
-    payload: Option<TypesId>,
+    payload: Option<Payload>,
     // Only a literal or a compatible type proves membership. A call such
     // as trim can produce a string outside the argument's declared set.
     member: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Payload {
+    Scalar(Kind),
+    Typed(TypesId),
+    Empty,
+}
+
+fn item(kind: Kind, ty: Option<TypesId>) -> Option<Payload> {
+    match kind {
+        Kind::Bool | Kind::Number | Kind::String => Some(Payload::Scalar(kind)),
+        _ => ty.map(Payload::Typed),
+    }
 }
 
 enum Goal {
@@ -133,8 +147,18 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         });
     let mut stack: Vec<Operand> = Vec::new();
     let pair = |stack: &mut Vec<Operand>| {
-        let right = stack.pop()?.kind;
-        (stack.pop()?.kind == right).then_some(right)
+        let right = stack.pop()?;
+        let left = stack.pop()?;
+        if left.kind != right.kind {
+            return None;
+        }
+        match left.kind {
+            Kind::Bool | Kind::Number | Kind::String => {}
+            Kind::List if [left.payload, right.payload].contains(&Some(Payload::Empty)) => {}
+            _ if left.payload? != right.payload? => return None,
+            _ => {}
+        }
+        Some(left.kind)
     };
     let mut joins: BTreeMap<usize, (Vec<Operand>, Vec<Operand>)> = BTreeMap::new();
     // Short-circuit guards save their left Boolean until the deciding arm
@@ -179,8 +203,9 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             member =
                 row.kind == Kind::String && constraint.is_some_and(|to| enum_fits(plan, ty, to));
             match row.kind {
-                Kind::Option if producer() => payload = row.elem,
-                Kind::List | Kind::Record if producer() => {}
+                Kind::Option if producer() => payload = row.elem.map(Payload::Typed),
+                Kind::Record if producer() => payload = Some(Payload::Typed(ty)),
+                Kind::List if producer() => payload = item(plan.type_(row.elem?).kind, row.elem),
                 Kind::List | Kind::Option
                     if FILTER && expected.is_some_and(|to| container_fits(plan, ty, to)) => {}
                 Kind::Record | Kind::List | Kind::Option if Some(ty) != expected => return None,
@@ -239,18 +264,37 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 locals.pop()?;
                 continue;
             }
-            Op::Unwrap if producer() => operand_kind(stack.pop()?.payload?)?,
+            Op::Unwrap if producer() && stack.last()?.kind == Kind::Option => {
+                let Payload::Typed(ty) = stack.pop()?.payload? else {
+                    return None;
+                };
+                operand_kind(ty)?
+            }
             Op::Pop if producer() => {
                 stack.pop()?;
                 continue;
             }
             Op::Record if producer() => {
-                let fields = plan.type_(TypesId(arg as u32)).fields;
+                let ty = TypesId(arg as u32);
+                let fields = plan.type_(ty).fields;
                 stack.truncate(stack.len().checked_sub(fields.len as usize)?);
+                payload = Some(Payload::Typed(ty));
                 Kind::Record
             }
             Op::List if producer() => {
-                stack.truncate(stack.len().checked_sub(arg as usize)?);
+                let start = stack.len().checked_sub(arg as usize)?;
+                payload = Some(Payload::Empty);
+                for value in &stack[start..] {
+                    let ty = match value.kind {
+                        Kind::Record => value.payload,
+                        _ => item(value.kind, None),
+                    };
+                    if payload != Some(Payload::Empty) && payload != ty {
+                        return None;
+                    }
+                    payload = ty;
+                }
+                stack.truncate(start);
                 Kind::List
             }
             Op::Map | Op::Filter if producer() && stack.last()?.kind == Kind::List => {
@@ -321,7 +365,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             Op::Neg if stack.last()?.kind == Kind::Number => continue,
             Op::Not if stack.last()?.kind == Kind::Bool => continue,
             Op::Eq | Op::Ne if pair(&mut stack).is_some() => Kind::Bool,
-            Op::Lt | Op::Le | Op::Gt | Op::Ge if pair(&mut stack)? != Kind::Bool => Kind::Bool,
+            Op::Lt | Op::Le | Op::Gt | Op::Ge
+                if matches!(pair(&mut stack)?, Kind::Number | Kind::String) =>
+            {
+                Kind::Bool
+            }
             Op::JumpIfFalse | Op::JumpIfNone | Op::Jump => {
                 // A short-circuit expression on the right of a comparison
                 // leaves its left operand on the stack across both jumps.

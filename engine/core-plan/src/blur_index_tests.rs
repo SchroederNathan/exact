@@ -8,6 +8,7 @@ fn an_index_guard_can_count_computed_lists() {
         "sortBy(data, name => name)",
         "range(data.length + 1)",
         "range(count + 1)",
+        r#"data == ["Lake"] ? data : ["Rock"]"#,
         "match maybe { case some(rows) => rows, case none => data }",
         "[query.trim()]",
         r#"query.trim().split(" ")"#,
@@ -29,6 +30,38 @@ component App:
         ));
         check_filter_mount(&p, true);
     }
+}
+
+#[test]
+fn an_index_source_can_only_compare_compatible_lists_for_equality() {
+    let mut p = plan(
+        r#"component App:
+  state first = ["Lake"]
+  state second = ["Peak"]
+  state numbers = [2]
+  state query = ""
+  derive names = first == second ? first : ["Hill"]
+  view:
+    column:
+      for name, i in names key=i:
+        text "Lake" filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")
+"#,
+    );
+    check_filter_mount(&p, true);
+    let body = p.derives[0].body;
+    let ops: Vec<_> = exact_plan::bytecode::instructions_of(p.code_at(body))
+        .map(Result::unwrap)
+        .collect();
+    let second = &ops[1];
+    let compare = &ops[2];
+    assert_eq!((second.op, second.args[0]), (Opcode::LoadSlot, 1));
+    assert_eq!(compare.op, Opcode::Eq);
+    let start = body.offset as usize;
+    p.code.to_mut()[start + compare.pc] = Opcode::Lt as u8;
+    check_filter_mount(&p, false);
+    p.code.to_mut()[start + compare.pc] = Opcode::Eq as u8;
+    p.code.to_mut()[start + second.pc + 1] = 2;
+    check_filter_mount(&p, false);
 }
 
 #[test]
