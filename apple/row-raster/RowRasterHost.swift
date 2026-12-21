@@ -564,20 +564,23 @@ final class RowRasterHost {
 
     // A moved subtree can leave its scroll view without a presentation change.
     let displaced = Set(removed).union(moved)
+    for id in moved { inFlightTokens.removeValue(forKey: id)?.cancel() }
     if !accessElements.isEmpty && snapshot.header.whole != 0 {
       accessElements = accessElements.filter {
         snapshot.node($0.key)?.generation == $0.value.generation
       }
     }
     for (rowId, tile) in activeTiles {
-      if snapshot.node(rowId) == nil || !displaced.isDisjoint(with: tile.subtree) {
+      if scrollOwner(rowId, in: snapshot) == nil || !displaced.isDisjoint(with: tile.subtree) {
         let oldSubtree = retireTile(rowId)
         for id in oldSubtree where snapshot.node(id) != nil { restored.append(id) }
       }
     }
     if !pendingOffscreenRows.isEmpty {
       for (rowId, pending) in Array(pendingOffscreenRows) {
-        if snapshot.node(rowId) == nil || !displaced.isDisjoint(with: pending.subtree) {
+        if scrollOwner(rowId, in: snapshot) != pending.scrollId
+          || !displaced.isDisjoint(with: pending.subtree)
+        {
           for id in retireTile(rowId) where snapshot.node(id) != nil { restored.append(id) }
         }
       }
@@ -620,7 +623,7 @@ final class RowRasterHost {
     var rowMemo: [UInt32: UInt32] = [:]
     rowMemo.reserveCapacity(min(touched.count, 1024))
     for id in moved.isEmpty ? touched : touched.union(moved) {
-      if let (rowId, _) = enclosingListRow(id, in: snapshot, view: view, memo: &rowMemo) {
+      if let rowId = enclosingListRow(id, in: snapshot, memo: &rowMemo) {
         candidateRows.insert(rowId)
       }
     }
@@ -745,33 +748,30 @@ final class RowRasterHost {
     return (skipped, restored)
   }
 
+  private func scrollOwner(_ row: UInt32, in scene: Snapshot) -> UInt32? {
+    guard let parent = UInt32(exactly: scene.parent(row)), let node = scene.node(parent),
+      node.flags & SceneFlag.scrolls != 0
+    else { return nil }
+    return parent
+  }
+
   private func enclosingListRow(
-    _ id: UInt32, in snapshot: Snapshot, view: SessionView, memo: inout [UInt32: UInt32]
-  ) -> (rowId: UInt32, scrollId: UInt32)? {
-    if let cached = memo[id] {
-      return cached == UInt32.max ? nil : (cached, 0)
-    }
+    _ id: UInt32, in snapshot: Snapshot, memo: inout [UInt32: UInt32]
+  ) -> UInt32? {
     var current = id
     var trail: [UInt32] = []
-    var guardSteps = 0
-    while guardSteps < 64 {
-      guardSteps += 1
+    for _ in 0..<64 {
       if let cached = memo[current] {
         for visited in trail { memo[visited] = cached }
-        return cached == UInt32.max ? nil : (cached, 0)
+        return cached == UInt32.max ? nil : cached
       }
       trail.append(current)
-      let parentRaw = snapshot.parent(current)
-      guard parentRaw >= 0 else {
-        for visited in trail { memo[visited] = UInt32.max }
-        return nil
-      }
-      let parentId = UInt32(parentRaw)
-      if let parentNode = snapshot.node(parentId),
-        parentNode.flags & SceneFlag.scrolls != 0 || view.views[parentId] is UIScrollView
-      {
+      guard let parentId = UInt32(exactly: snapshot.parent(current)),
+        let parentNode = snapshot.node(parentId)
+      else { break }
+      if parentNode.flags & SceneFlag.scrolls != 0 {
         for visited in trail { memo[visited] = current }
-        return (current, parentId)
+        return current
       }
       current = parentId
     }
@@ -1311,12 +1311,13 @@ final class RowRasterHost {
 
   @discardableResult
   func enqueueRaster(rowId: UInt32, nodeGeneration: UInt32, captured: CapturedRow) -> Bool {
-    let scrollParent = owner?.snapshot?.parent(rowId) ?? -1
+    guard let scene = owner?.snapshot, let scrollParent = scrollOwner(rowId, in: scene)
+    else { return false }
     // Draft workers can only hand their result to an offscreen row. A live tile
     // keeps its previous image until the replacement passes the full key check.
     let fastOffscreen =
-      activeTiles[rowId] == nil && scrollParent >= 0 && captured.snapshot.scale > 1
-      && isExtremeScrollVelocity(UInt32(scrollParent))
+      activeTiles[rowId] == nil && captured.snapshot.scale > 1
+      && isExtremeScrollVelocity(scrollParent)
     let renderScale = fastOffscreen ? 1 : captured.snapshot.scale
     let renderSnap: RowRasterSnapshot
     if fastOffscreen {
@@ -1360,7 +1361,8 @@ final class RowRasterHost {
             self.shelf.envEpoch == expectedEpoch
           else { return }
           self.inFlightTokens.removeValue(forKey: rowId)
-          guard let image, let node = scene.node(rowId), node.generation == nodeGeneration
+          guard let image, let node = scene.node(rowId), node.generation == nodeGeneration,
+            self.scrollOwner(rowId, in: scene) == scrollParent
           else { return }
           let current: CapturedRow
           if let pending = self.pendingOffscreenRows[rowId] {
@@ -1406,7 +1408,9 @@ final class RowRasterHost {
           image: (fastOffscreen || !isLatest) ? nil : image,
           currentNodeGeneration: currentGen
         )
-        guard isLatest, self.shelf.envEpoch == expectedEpoch else { return }
+        guard isLatest, self.shelf.envEpoch == expectedEpoch,
+          self.scrollOwner(rowId, in: scene) == scrollParent
+        else { return }
         let matchesPending =
           self.pendingOffscreenRows[rowId].map {
             $0.nodeGeneration == nodeGeneration && $0.captured?.snapshot.key == expectedKey

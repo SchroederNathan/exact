@@ -58,7 +58,7 @@ func test_scene_set_node(
   _ parent: Int64, _ role: UInt32, _ text: UnsafePointer<CChar>?
 )
 @_silgen_name("test_scene_move")
-func test_scene_move(_ id: UInt32, _ parent: UInt32)
+func test_scene_move(_ id: UInt32, _ parent: Int64)
 @_silgen_name("test_scene_remove_leaf")
 func test_scene_remove_leaf(_ id: UInt32)
 @_silgen_name("test_scene_set_inert")
@@ -419,6 +419,36 @@ struct RowRasterHostSimTests {
     check(waitUntil { active.activeTiles[60]?.key == readyKey },
       "a pinned shelf dropped the active image repaint")
     shelf.finishWorker(stamp: charge, image: nil, currentNodeGeneration: 1)
+
+    _ = updateText("Resting redraw")
+    let native = apply([61])
+    check(native == [60, 61, 62, 57] && active.activeTiles[60] == nil && shelf.inFlightCount == 1,
+      "a resting redraw should keep native views until the worker finishes")
+    for id in [UInt32(60), 61, 62, 57] {
+      view.update(id)
+      view.mount(id, ordering: false)
+    }
+    let textView = view.views[61]
+    test_scene_move(60, 1)
+    _ = apply([], moving: [60])
+    check(waitUntil { shelf.inFlightCount == 0 } && active.activeTiles[60] == nil
+      && textView != nil && view.views[61] === textView,
+      "a worker reclaimed a native row outside its scroll")
+    test_scene_move(60, 2)
+
+    let promoted = deferRows([60])
+    test_scene_move(60, -1)
+    check(apply([60]) == [60, 61, 62, 57] && promoted.activeTiles.isEmpty,
+      "a root promotion lost the deferred subtree")
+    test_scene_move(60, 2)
+    let formerList = deferRows([60])
+    scroll.contentOffset.y = 590
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    check(formerList.activeTiles[60] != nil, "expected a tile before changing the scroll container")
+    setNode(2, kind: .box, frame: scroll.frame, parent: 1)
+    check(apply([2, 61]) == [2, 60, 61, 62, 57] && formerList.activeTiles[60] == nil,
+      "a former scroll container kept its tile")
+    setNode(2, kind: .box, flags: SceneFlag.scrolls, frame: scroll.frame, parent: 1)
 
     setNode(61, kind: .nativeview, frame: overlap, parent: 60)
     setNode(55, kind: .text, frame: overlap, parent: 60, role: .text, text: "Photo")

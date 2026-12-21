@@ -101,15 +101,20 @@ static void omit_node(uint32_t *ids, size_t *count, uint32_t id) {
     abort();
 }
 
-void test_scene_move(uint32_t id, uint32_t parent) {
-    if (id >= MAX_NODES || parent >= MAX_NODES) abort();
+void test_scene_move(uint32_t id, int64_t parent) {
+    if (id >= MAX_NODES || parent < -1 || parent >= MAX_NODES) abort();
     FakeNode *child = &g_scene.nodes[id];
-    if (child->parent < 0 || child->parent >= MAX_NODES) abort();
-    FakeNode *from = &g_scene.nodes[child->parent], *to = &g_scene.nodes[parent];
-    if (!child->present || !from->present || !to->present || to->children_count >= 8) abort();
-    omit_node(from->children, &from->children_count, id);
+    if (!child->present || child->parent >= MAX_NODES) abort();
+    if (child->parent >= 0) {
+        FakeNode *from = &g_scene.nodes[child->parent];
+        omit_node(from->children, &from->children_count, id);
+    }
     child->parent = parent;
-    to->children[to->children_count++] = id;
+    if (parent >= 0) {
+        FakeNode *to = &g_scene.nodes[parent];
+        if (!to->present || to->children_count >= 8) abort();
+        to->children[to->children_count++] = id;
+    }
 }
 
 void test_scene_remove_leaf(uint32_t id) {
