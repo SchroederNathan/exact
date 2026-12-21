@@ -195,6 +195,21 @@ fn ahem_glyphs_and_font_relative_widths_use_the_same_face_size() {
 }
 
 #[test]
+fn ahem_uses_half_an_em_for_ex_when_the_face_size_reaches_zero() {
+    let page = format!(
+        r#"{AHEM}<div id="t" style="font:0.009px/1 Ahem">
+          <div style="width:1000ex" data-expected-width="5">X</div>
+          <div style="width:1000ch" data-expected-width="0"></div>
+          <div style="width:1000em" data-expected-width="9"></div>
+        </div>"#
+    );
+    admit(&page, READY);
+    let larger = page.replace("0.009px", "0.01px");
+    assert!(matches!(fixture(&larger, READY, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "8"));
+}
+
+#[test]
 fn two_distinct_ahem_sizes_must_not_share_a_browser_face_key() {
     for (first, next) in [("16.88", "16.885"), ("16.885", "16.88")] {
         let row = format!(

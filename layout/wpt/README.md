@@ -688,9 +688,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
 
   Once ready, `ch` uses the pinned face’s zero advance and `ex` its
   x-height. At a CSS font size of 7.009 px, `100ch` is 700 px and
-  `100ex` is 560 px. The CSS font size still determines `em` lengths
-  and unitless line heights. A font-size declaration reads its parent’s
-  metrics. A non-replaced in-flow inline box requires Ahem even when empty.
+  `100ex` is 560 px. If truncation leaves the face with zero x-height,
+  `ex` falls back to half the CSS font size. At 0.009 px, `1000ex`
+  is 4.5 px and `1000ch` is zero. The CSS font size still determines
+  `em` lengths and unitless line heights. A font-size declaration reads
+  its parent’s metrics. A non-replaced in-flow inline box requires Ahem
+  even when empty.
   [CSS Values 4 §6.1.1](https://www.w3.org/TR/css-values-4/#font-relative-lengths) ·
   [CSS Font Loading 3 §3.4](https://www.w3.org/TR/css-font-loading-3/#font-face-set-ready)
 
