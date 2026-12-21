@@ -17,6 +17,7 @@ final class SceneScroll: SceneScrollBase {
   weak var host: SessionView?
   var hasClipMask = false
   var topPaintRank: CGFloat = 0
+  private(set) var restoredBarEdge = false
   var hasFocusableChildren = false
   override var bounds: CGRect {
     didSet {
@@ -32,6 +33,7 @@ final class SceneScroll: SceneScrollBase {
   // keeping their order, including backgrounds on wrappers without a view.
   func lowerBarContent() {
     guard let host, let snapshot = host.snapshot, let stack = layer.sublayers else { return }
+    restoredBarEdge = true
     var pending = snapshot.children(UInt32(tag))
     var content = Set<CALayer>()
     while let id = pending.popLast() {

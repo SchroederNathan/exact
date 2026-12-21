@@ -1186,6 +1186,12 @@ final class RowRasterHost {
 
   // A row can share the scroll view with native descendants of a viewless sibling.
   private func orderTiles(_ id: UInt32, _ scroll: UIView, view: SessionView, scene: Snapshot) {
+    #if APPEARANCE
+      // UIKit's edge can sit between correctly ordered views after insertion or reuse.
+      defer {
+        if let list = scroll as? SceneScroll, list.restoredBarEdge { list.lowerBarContent() }
+      }
+    #endif
     var stack = Array(children(id, view: view, scene: scene).reversed())
     var ordered: [UIView] = []
     while let child = stack.popLast() {

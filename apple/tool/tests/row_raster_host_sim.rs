@@ -735,6 +735,30 @@ struct RowRasterHostSimTests {
         waitForTiles(UInt64(index + 2))
       }
     }
+    guard let host = RowRasterHost.attached(to: view), let scene = view.snapshot,
+      let example = host.activeTiles[10], let pixels = host.shelf.cachedImage(for: example.key)
+    else { return check(false, "expected a reusable row image") }
+    var previous: UIView?
+    for id: UInt32 in [52, 53] {
+      list.layer.insertSublayer(edge, at: 0)
+      list.lowerBarContent()
+      setNode(id, kind: .box, frame: tile.frame.offsetBy(dx: 0, dy: 360), parent: 2, role: .listitem)
+      host.installTile(rowId: id, nodeGeneration: 1, snapshotKey: example.key, isOpaque: false,
+        image: pixels, scale: tile.layer.contentsScale, subtree: [id], hitRects: [],
+        decodedImages: [:], view: view, scene: scene)
+      guard let last = host.activeTiles[id]?.view else { return check(false, "expected a trailing tile") }
+      if let previous { check(last === previous, "the second row must reuse a pooled view") }
+      let layers = (list.layer.sublayers ?? []).filter { [native.layer, last.layer, edge].contains($0) }
+      check(layers == [native.layer, last.layer, edge], "a trailing tile covered the restored scroll edge")
+      previous = last
+      test_scene_remove_leaf(id)
+      var touched = Set<UInt32>(), gates = touched
+      var geometry: [UInt32] = [], replaced = geometry, reordered = geometry, moved = geometry
+      RowRasterHost.prepareApply(view, snapshot: scene, touched: &touched, gates: &gates,
+        geometry: &geometry, replaced: &replaced, reordered: &reordered, moved: &moved, removed: [id])
+      check(last.isHidden, "retiring the last row should hide its tile")
+      edge.removeFromSuperlayer()
+    }
     #else
     func tileStops() -> [UIAccessibilityElement] {
       (view.accessibilityElements ?? []).compactMap { $0 as? UIAccessibilityElement }
