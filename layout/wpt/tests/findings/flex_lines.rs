@@ -160,6 +160,24 @@ fn ahem_rounds_the_ascent_and_descent_before_aligning_flex_items() {
 }
 
 #[test]
+fn ahem_uses_the_face_size_in_hundredths_for_both_baseline_edges() {
+    let row = format!(
+        r#"{AHEM}<div id="t" style="display:flex;position:relative;align-items:baseline">
+          <div style="font:13.126px Ahem" data-offset-y="38">X</div>
+          <div style="font:12.505px Ahem" data-expected-height="12">X</div>
+          <div style="font:60px/1 Ahem">X</div>
+        </div>"#
+    );
+    admit(&row, READY);
+    let higher = fixture(&row.replace("13.126px", "13.13px"), READY, HARNESS);
+    assert!(matches!(higher.outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "37"));
+    let taller = fixture(&row.replace("12.505px", "12.51px"), READY, HARNESS);
+    assert!(matches!(taller.outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "13"));
+}
+
+#[test]
 fn flex_columns_align_orthogonal_text_at_the_first_baseline_on_load() {
     let page = format!(
         r#"{AHEM}<body onload="checkLayout('#t')">

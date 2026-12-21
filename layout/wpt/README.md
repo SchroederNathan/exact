@@ -659,9 +659,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   stable selectors and no existing harness log. Check in-flow flex
   containers and their items. In a vertical column, the first baselines
   of two horizontal items with 30 px and 20 px Ahem differ by 8 px.
-  The pinned browser rounds ascent and descent separately to the nearest
-  pixel, with ties down. At 12.5 px the ascent is 10 px and the descent
-  is 2 px. Glyph advances keep their fractional widths.
+  The pinned browser truncates the face size to hundredths of a pixel,
+  then rounds ascent and descent separately to the nearest pixel, with
+  ties down. Ahem at 13.126 px has a 10 px ascent. At 13.13 px the ascent
+  is 11 px. Glyph advances keep their fractional widths.
 
   A horizontal block flex item can contain relatively positioned inline
   text, including a text-only `label` without a form association.

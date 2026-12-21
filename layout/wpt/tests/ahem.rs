@@ -132,13 +132,15 @@ impl Shaper for Ahem {
     }
 
     fn metrics(&mut self, font: FontId) -> FontMetrics {
-        let mut metrics = line_metrics(font);
-        if font.0 == AHEM_FACE.0 {
-            // Chrome rounds each face metric before adding half-leading.
-            // Ahem at 12.5 px has a 10 px ascent and a 2 px descent.
-            metrics.ascent = (metrics.ascent - 0.5).ceil();
-            metrics.descent = (metrics.descent - 0.5).ceil();
+        if font.0 != AHEM_FACE.0 {
+            return line_metrics(font);
         }
+        // Chrome truncates the face size to hundredths of a pixel.
+        // Ascent and descent round separately, with ties down, before leading.
+        let size = (font.size() * 100.).trunc() / 100.;
+        let mut metrics = line_metrics(font.at_size(size));
+        metrics.ascent = (metrics.ascent - 0.5).ceil();
+        metrics.descent = (metrics.descent - 0.5).ceil();
         metrics
     }
 
