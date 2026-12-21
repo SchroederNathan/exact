@@ -75,6 +75,9 @@ fn blur_guards_choose_only_supported_filter_literals() {
         source.replace("query.trim().isEmpty()", r#"query.includes("a")"#),
         source.replace("blur(64px)", "blur(65px)"),
         source.replace("blur(64px)", "brightness(2)"),
+        source
+            .replace("query.trim().isEmpty()", "1 + 1 == 2")
+            .replace("blur(64px)", "none"),
     ] {
         assert!(emit(&refused).is_err(), "{refused}");
     }
@@ -88,6 +91,41 @@ fn blur_guards_choose_only_supported_filter_literals() {
             1
         );
     }
+    let derived = source
+        .replace(
+            "  view:",
+            r#"  derive effect = query.trim().isEmpty() ? "none" : "none"
+  view:"#,
+        )
+        .replace(
+            r#"query.trim().isEmpty() ? "none" : "blur(64px)""#,
+            r#"query == "" ? effect : "none""#,
+        );
+    assert!(emit(&derived).unwrap().contains("style_in_scope"));
+}
+
+#[test]
+fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
+    let source = r#"component App:
+  state query = " "
+  view:
+    column display=(query.trim().isEmpty() ? "flex" : "none"):
+      text "Lake" filter=(query == " " ? "none" : "blur(4px)")
+"#;
+    let emit = |src: &str| {
+        let plan = contract::compile(src).unwrap();
+        exact_core_link::emit_uikit(&plan, false, false, true, false)
+    };
+    let links = emit(source).unwrap();
+    assert!(links.contains("display_in_scope::<false>"));
+    assert!(!links.contains("style_in_scope"));
+    let calls = source.replace(r#"query == " ""#, "query.trim().isEmpty()");
+    let both = emit(&calls).unwrap();
+    assert!(both.contains("style_in_scope::<false, true>"));
+    let equal = source
+        .replace(r#"query == " ""#, "1 + 1 == 2")
+        .replace("blur(4px)", "none");
+    assert!(emit(&equal).is_err());
 }
 
 #[test]

@@ -666,13 +666,21 @@ mod domain {
             }
             let mut values = Vec::new();
             branch::<SELECT>(p, b, &steps, ret, &mut values, &mut BTreeSet::new(), 0)?;
+            let repeated_policy = b.kind == exact_plan::BindingKind::Style
+                && (b.id == StyleId::SafeArea as u16 && steps.len() > 1
+                    || b.id == StyleId::Transition as u16);
             let single = allow_identical_arms
                 || crate::paint::rotates(b)
-                || b.is_style(StyleId::PressHaptic)
-                || b.is_style(StyleId::Transition)
-                || steps.len() > 1
-                    && (b.is_style(StyleId::SafeArea) || b.is_style(StyleId::Filter));
-            if values.len() < 2 && !single {
+                || b.is_style(StyleId::PressHaptic);
+            // Identical blur alternatives still need the text reader when the
+            // guard calls a function. Keep the ordinary choice rule otherwise.
+            let filter_call = || {
+                SELECT & crate::GUARD_CALLS != 0
+                    && b.is_style(StyleId::Filter)
+                    && branch::<0>(p, b, &steps, ret, &mut Vec::new(), &mut BTreeSet::new(), 0)
+                        .is_none()
+            };
+            if values.len() < 2 && !single && !repeated_policy && !filter_call() {
                 return None;
             }
             return values.into_iter().try_for_each(add);
