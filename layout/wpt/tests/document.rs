@@ -457,7 +457,9 @@ fn tag(element: ElementRef<'_>, markers: &mut BTreeSet<String>) -> Result<(), St
             (_, "dir") if matches!(value, "ltr" | "rtl") => (),
             (_, "lang") if matches!(value, "" | "en") => (),
             ("html", "xmlns") if value == "http://www.w3.org/1999/xhtml" => (),
-            ("img", "src" | "width" | "height" | "alt")
+            ("input", "size")
+            | ("textarea", "cols")
+            | ("img", "src" | "width" | "height" | "alt")
             | ("canvas" | "div", "width" | "height")
             | ("a", "href")
             | ("body", "onload")
