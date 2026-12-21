@@ -159,6 +159,10 @@ mod seeds {
             "<!doctype html>{HARNESS}{}",
             crate::findings::overflow::MEASURED
         );
+        let lists = format!(
+            "<!doctype html>{HARNESS}{}",
+            crate::findings::containment::LISTS
+        );
         let shifted_grid = simple("", crate::findings::overflow::SPANNING);
         let vertical = simple(
             "",
@@ -255,6 +259,15 @@ mod seeds {
                 ..same("stale-flex-height", auto_height, "reading-differs")
             },
             same("subgrid-at-load", subgrid, "pass"),
+            same("select-rows", lists.clone(), "pass"),
+            Seed {
+                edit: Some(("= across;", "= across + 1;")),
+                ..same("changed-select-width", lists.clone(), "reading-differs")
+            },
+            Seed {
+                edit: Some(("test.size || 4", "test.size || 2")),
+                ..same("stale-select-rows", lists, "reading-differs")
+            },
             same("empty-columns", simple("", crate::findings::containment::COLUMNS), "pass"),
             Seed {
                 edit: Some(("column-count:3;", "column-count:2;")),

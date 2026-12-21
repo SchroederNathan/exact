@@ -175,6 +175,7 @@ pub fn only_local_geometry(
                 ScriptAction::SetDataAttr { .. }
                     | ScriptAction::SetViewportSize { .. }
                     | ScriptAction::SetMeasuredSizes { .. }
+                    | ScriptAction::SelectMeasurements { .. }
             )
         }) && (0..doc.elements.len()).all(local)
     }
@@ -198,7 +199,9 @@ pub fn only_subtree_geometry(
             } => ATTRIBUTES.iter().any(|&(name, metric)| {
                 name == attr && local_metric(metric, |axis| local_size(*i, axis), || offset(*i))
             }),
-            ScriptAction::SetDataAttr { .. } | ScriptAction::SetMeasuredSizes { .. } => false,
+            ScriptAction::SetDataAttr { .. }
+            | ScriptAction::SetMeasuredSizes { .. }
+            | ScriptAction::SelectMeasurements { .. } => false,
             ScriptAction::SetViewportSize { target, axis, .. } => {
                 target.resolve(doc).is_some_and(|i| local_size(i, *axis))
             }
@@ -217,18 +220,19 @@ pub fn only_item_edges(doc: &Document<'_>, grid: usize) -> bool {
 }
 
 pub fn only_box_sizes(doc: &Document<'_>, allow: impl Fn(usize, usize) -> bool) -> bool {
-    doc.actions.is_empty()
-        && doc.elements.iter().enumerate().all(|(i, node)| {
-            ATTRIBUTES.iter().all(|&(name, metric)| {
-                !node.attrs.contains_key(name)
-                    || match metric {
-                        Metric::OffsetSize(a) | Metric::Bounds(a) | Metric::Client(a) => {
-                            allow(i, a)
-                        }
-                        _ => false,
-                    }
-            })
+    doc.actions.is_empty() && box_size_attributes(doc, allow)
+}
+
+pub fn box_size_attributes(doc: &Document<'_>, allow: impl Fn(usize, usize) -> bool) -> bool {
+    doc.elements.iter().enumerate().all(|(i, node)| {
+        ATTRIBUTES.iter().all(|&(name, metric)| {
+            !node.attrs.contains_key(name)
+                || match metric {
+                    Metric::OffsetSize(a) | Metric::Bounds(a) | Metric::Client(a) => allow(i, a),
+                    _ => false,
+                }
         })
+    })
 }
 
 pub fn checked_size_axis(
@@ -823,6 +827,31 @@ fn unsupported_overflow(laid: &LaidOut, frames: &HashMap<NodeKey, BoxGeometry>, 
         let start = o.x.to_f64().min(0.) - margin_bound(laid, margin[3], widest);
         past_end || (rtl && frame.origin[0] + start < 0.)
     })
+}
+
+pub fn client_size(
+    doc: &Document<'_>,
+    nodes: &[NodeKey],
+    hidden: &[bool],
+    laid: &LaidOut,
+    index: usize,
+) -> Result<[f64; 2], String> {
+    let frames = frames(laid);
+    let read = |axis| {
+        observe(
+            doc,
+            nodes,
+            hidden,
+            laid,
+            &frames,
+            index,
+            Metric::Client(axis),
+        )
+    };
+    match (read(0)?, read(1)?) {
+        (Actual::Number(width), Actual::Number(height)) => Ok([width, height]),
+        _ => Err("script".into()),
+    }
 }
 
 pub fn width_difference(

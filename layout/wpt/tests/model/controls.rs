@@ -76,7 +76,7 @@ pub(super) fn declarations(
 
 // The pinned browser's empty menu reserves an arrow. An empty list
 // box has no option width and uses four rows by default (HTML §15.5).
-fn select_size(multiple: bool, size: u16) -> Result<[LayoutUnit; 2], String> {
+pub(crate) fn select_size(multiple: bool, size: u16) -> Result<[LayoutUnit; 2], String> {
     let rows = match (multiple, size) {
         (false, 0 | 1) => return Ok([16., 17.].map(parity::unit)),
         (true, 0) => 4,
@@ -94,6 +94,15 @@ pub(super) fn selects(
     leaves: &mut [Option<Rc<dyn MeasureLeaf>>],
     generated: bool,
 ) -> Result<BTreeSet<usize>, String> {
+    match doc.actions.as_slice() {
+        [] => (),
+        [ScriptAction::SelectMeasurements { probe, .. }, ScriptAction::Check { .. }]
+            if styles[*probe].size_containment.is_none() =>
+        {
+            ()
+        }
+        _ => return Err("select script".into()),
+    }
     let body = doc
         .elements
         .iter()
@@ -104,7 +113,7 @@ pub(super) fn selects(
         || !doc.stable_when_logging()
         || !styles[0].unstyled
         || !styles[body].unstyled
-        || !crate::compare::only_box_sizes(doc, |i, _| doc.elements[i].name == "select")
+        || !crate::compare::box_size_attributes(doc, |i, _| doc.elements[i].name == "select")
         || doc.elements[body]
             .children
             .iter()
@@ -124,13 +133,7 @@ pub(super) fn selects(
         {
             return Err("select context".into());
         }
-        let size = match node.attrs.get("size") {
-            Some(value) if value.bytes().all(|b| b.is_ascii_digit()) => {
-                value.parse().map_err(|_| "select size")?
-            }
-            Some(_) => return Err("select size".into()),
-            None => 0,
-        };
+        let size = node.select_size().ok_or("select size")?;
         let natural = select_size(node.attrs.contains_key("multiple"), size)?;
         if styles[i].size_containment.is_some() {
             let axes = computed[i].style.size_containment_mut();

@@ -11,7 +11,10 @@ use crate::{
     Outcome,
 };
 use exact_layout::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 /// Execute a scripted WPT document (with `doc.actions` non-empty) using real
 /// `LayoutJob` incremental transactions and return the combined `Outcome`,
@@ -366,6 +369,43 @@ pub fn evaluate_scripted(
                 for target in targets {
                     let size = f64::from(*base) + if target.add_gap { gap } else { 0. };
                     let attr = ["data-expected-width", "data-expected-height"][target.axis];
+                    attr_overrides
+                        .entry(target.index)
+                        .or_default()
+                        .insert(attr.into(), size.to_string());
+                }
+                continue;
+            }
+            ScriptAction::SelectMeasurements { probe, targets } => {
+                let multiple = doc.elements[*probe].attrs.contains_key("multiple");
+                let measure = |laid: &LaidOut| {
+                    crate::compare::client_size(doc, &nodes, &hidden, laid, *probe)
+                };
+                // Saved values precede every row edit. A direct clientHeight
+                // read flushes the new native size before the next iteration.
+                let saved = measure(&laid)?;
+                for target in targets {
+                    let size = if let Some(rows) = target.rows {
+                        let natural = model::select_size(multiple, rows)?;
+                        laid.job.begin_txn();
+                        laid.job.txn_set_leaf(
+                            nodes[*probe],
+                            Some(Rc::new(LeafMetrics::fixed(natural))),
+                        );
+                        if let Err(reason) = publish(&mut laid, nodes[0])? {
+                            return Ok((
+                                Outcome::Refused(format!("{reason:?}")),
+                                Reading::default(),
+                                area,
+                                html_reading,
+                            ));
+                        }
+                        measure(&laid)?[1]
+                    } else {
+                        saved[target.axis]
+                    };
+                    let attr =
+                        ["data-expected-client-width", "data-expected-client-height"][target.axis];
                     attr_overrides
                         .entry(target.index)
                         .or_default()

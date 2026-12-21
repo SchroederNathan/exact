@@ -43,9 +43,10 @@ sheets. It generates rules for supported pseudo-elements and for the grid
 width change described below. For every node each checker call visits,
 the browser must compute the same boxes, client and scroll sizes,
 display, padding and margins in both documents, and must use every declaration
-of the reading. The width and height expectations must also agree, since a
-script can derive them from boxes outside the checker's visits. A file that
-differs is refused as `browser reading differs`.
+of the reading. The expected widths and heights of both the border box and
+the client box must agree. A script can derive them from a reference box
+outside the checker's visits. The replay reports a mismatch as
+`browser reading differs`.
 The browser runs sandboxed unless `CHROME_NO_SANDBOX=1` says the host cannot
 start one. [`browser.tsv`](browser.tsv) records, for each file the converter
 classifies, `pass` or `reading-differs`, the harness subtest count and the
@@ -615,6 +616,22 @@ refuse lost matches by name, and the ordinary replay names new matches.
   or depend on later siblings. Appending the log can
   change which boxes match a rule such as `:last-child`. Important
   declarations on the edited property also exclude this replay.
+- **Select client sizes.** A body script can save the client width and
+  height of one uncontained select before assigning expectations in
+  class loops. Each iteration can instead copy the target's `size` to
+  the reference, using a literal fallback for zero, and read the new
+  client height. Revalidate the reference's measured leaf before that
+  read. For example, a list with 1 px of padding on each side measures
+  66 px high at four rows and 50 px high at three.
+
+  Require a unique reference ID, stable classes and one final check that
+  includes every edited target and excludes the reference. Reject
+  selectors that read attributes or depend on later siblings. Count
+  each size write, client read, expectation assignment and checker call
+  toward the 256-action limit. Replay the original script in both
+  documents and compare the expectations even when the boxes agree.
+  [HTML §4.10.7](https://html.spec.whatwg.org/multipage/form-elements.html#the-select-element) ·
+  [CSSOM View §6](https://drafts.csswg.org/cssom-view/#extensions-to-the-element-interface)
 - **Flex sizes with overlay scrollbars.** The last script in the body may
   look up one fixed-size inline-block probe by ID, read its
   `offsetWidth - clientWidth` and iterate a single class in document order.

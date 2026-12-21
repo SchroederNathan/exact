@@ -12,6 +12,7 @@ use crate::{
     values::{self, LineHeight, Units},
     VIEWPORT,
 };
+pub(crate) use controls::select_size;
 use exact_layout::*;
 use std::{
     collections::{BTreeMap, BTreeSet},

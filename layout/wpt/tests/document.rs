@@ -303,8 +303,7 @@ pub struct Document<'a> {
     pub elements: Vec<DomNode>,
     /// One visit list per selected element of each call: its parent, then its subtree in preorder.
     pub checked: Vec<Vec<usize>>,
-    /// Ordered script actions when the document uses `support/style-change.js` or inline
-    /// `.style.<prop> = "..."` mutations executed via `LayoutJob::txn_set_style`.
+    /// Script actions in execution order, including synchronous measurements.
     pub actions: Vec<ScriptAction>,
     pub grid_resize: Option<mutations::GridResize>,
     pub harness_tests: usize,
@@ -319,6 +318,18 @@ pub struct DomNode {
     pub attrs: BTreeMap<String, String>,
     pub children: Vec<Child>,
     pub parent: Option<usize>,
+}
+
+impl DomNode {
+    // The size IDL attribute reports zero when omitted, even when
+    // the control displays four rows (HTML §4.10.7).
+    pub fn select_size(&self) -> Option<u16> {
+        match self.attrs.get("size") {
+            None => Some(0),
+            Some(value) if value.bytes().all(|b| b.is_ascii_digit()) => value.parse().ok(),
+            _ => None,
+        }
+    }
 }
 
 pub enum Child {
@@ -905,6 +916,7 @@ impl<'a> Document<'a> {
                     result.harness_tests = 1;
                     parsed
                 } else if let Some(parsed) = mutations::flex::auto_height(&source, &result)
+                    .or_else(|| mutations::select::measurements(&source, &result))
                     .filter(|_| when == When::Here && !setup && !style_change_loaded)
                 {
                     parsed
