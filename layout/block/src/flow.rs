@@ -844,7 +844,13 @@ impl Child {
                         }
                         // Even a zero-height float moves with its adjoining margin.
                         self.separates = local || !self.bfc && !f.adjoins;
-                        if !self.bfc && f.adjoins && !local && !f.hypothetical() {
+                        // Once the parent's start clears its float, a child
+                        // with a negative margin tests its own clearance.
+                        let parent_fits = f
+                            .space
+                            .clearance_floor
+                            .is_some_and(|floor| f.space.margin_origin + sum(f.leading) >= floor);
+                        if !self.bfc && f.adjoins && !local && (!f.hypothetical() || parent_fits) {
                             self.inherited_bottom = Some(bottom);
                         } else if local || !f.hypothetical() && bottom > origin.y + self.y {
                             self.y = bottom - origin.y;
