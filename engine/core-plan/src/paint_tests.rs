@@ -220,6 +220,9 @@ fn an_alias_can_read_a_late_query_only_after_initialization() {
 
 fn check_filter_mount(p: &Plan, valid: bool) {
     let mut links = DYNAMIC.in_column(StyleColumn::Ios);
+    if !p.component_defs.is_empty() {
+        links.property_mask |= COMPONENTS;
+    }
     links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
     let decoded = Plan::decode(&p.encode()).unwrap();
     let gaps = links.admit(&decoded).unwrap().missing;
@@ -302,14 +305,6 @@ fn foreground_blur_keeps_an_outer_item_scope_through_a_nested_if() {
 
 #[test]
 fn foreground_blur_checks_each_callers_text_argument() {
-    let mut links = DYNAMIC.in_column(StyleColumn::Ios);
-    links.property_mask |= COMPONENTS;
-    links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
-    let check = |p: &Plan| {
-        let decoded = Plan::decode(&p.encode()).unwrap();
-        links.admit(&decoded).unwrap().missing
-    };
-    let gap: Counts = [("style-binding.computed".into(), 1)].into();
     let check_callers = |[first, second]: [&str; 2], local: &str, filter: &str| {
         let p = contract::compile_at_tier(
             &format!(
@@ -331,15 +326,15 @@ component Panel(seed: string):
         )
         .unwrap();
         assert_eq!(p.component_uses.len(), 2);
-        assert_eq!(check(&p), Counts::new(), "{local}");
+        check_filter_mount(&p, true);
         for caller in &p.component_uses {
             let mut wrong = p.clone();
             wrong.args[caller.args.start as usize].expr = p.slots[1].init;
-            assert_eq!(check(&wrong), gap, "{local}");
+            check_filter_mount(&wrong, false);
         }
         let mut scoped = p;
         scoped.slots[0].owner = Some(scoped.component_defs[0].arm);
-        assert_eq!(check(&scoped), gap);
+        check_filter_mount(&scoped, false);
     };
     for calls in [[r#"" ""#, "term"], ["term", r#"" ""#]] {
         let choice = r#"(seed.trim().isEmpty() ? "none" : "blur(2px)")"#;
@@ -356,6 +351,86 @@ component Panel(seed: string):
         );
         check_callers(calls, &format!("derive effect = {choice}"), "effect");
     }
+}
+
+fn check_blur_prop(ty: &str, [first, second, invalid]: [&str; 3], view: &str) {
+    let p = contract::compile_at_tier(
+        &format!(
+            r#"component App:
+  state invalid = {invalid}
+  state term = "Lake"
+  state show = false
+  state sample: {ty} = {first}
+  view:
+    column:
+      Panel(value=sample, query=term)
+      if show:
+        Panel(value={second}, query=" ")
+component Panel(value: {ty}, query: string):
+  view:
+    {view}
+"#
+        ),
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    assert_eq!(p.component_uses.len(), 2);
+    check_filter_mount(&p, true);
+    for caller in &p.component_uses {
+        let mut wrong = p.clone();
+        wrong.args[caller.args.start as usize].expr = p.slots[0].init;
+        check_filter_mount(&wrong, false);
+    }
+}
+
+#[test]
+fn blur_checks_boolean_and_numeric_props_in_every_caller() {
+    for (ty, first, second, guard) in [
+        ("bool", "false", "true", "value"),
+        ("number", "2", "0", "value > 0"),
+    ] {
+        check_blur_prop(
+            ty,
+            [first, second, r#""Moon""#],
+            &format!(
+                r#"text "Lake" filter=({guard} && query.trim().isEmpty() ? "none" : "blur(2px)")"#
+            ),
+        );
+    }
+}
+
+#[test]
+fn blur_checks_enum_membership_in_every_caller() {
+    check_blur_prop(
+        r#"enum<"Lake", " ">"#,
+        [r#""Lake""#, r#"" ""#, r#""Moon""#],
+        r#"text query filter=(value.trim().isEmpty() ? "none" : "blur(2px)")"#,
+    );
+}
+
+#[test]
+fn blur_checks_the_list_prop_before_reading_its_items() {
+    check_blur_prop(
+        "string[]",
+        [r#"["Lake"]"#, r#"[" "]"#, "[2]"],
+        r#"column:
+      for name in value key=name:
+        text query filter=(name.trim().isEmpty() ? "none" : "blur(2px)")"#,
+    );
+}
+
+#[test]
+fn blur_checks_the_option_prop_before_reading_its_payload() {
+    check_blur_prop(
+        "string?",
+        [r#"some("Lake")"#, "none", "some(2)"],
+        r#"column:
+      match value:
+        some(name):
+          text query filter=(name.trim().isEmpty() ? "none" : "blur(2px)")
+        none:
+          text query"#,
+    );
 }
 
 #[test]

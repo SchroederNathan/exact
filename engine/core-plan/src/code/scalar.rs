@@ -74,23 +74,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
         if slot && (!mounted || plan.slots[id as usize].owner.is_none()) {
             return Some(ty);
         }
-        if checked.seen.insert((slot, id, depth, mounted)) {
-            let (owner, expr, at_mount) = if slot {
-                let local = &plan.slots[id as usize];
-                (local.owner, local.init, true)
-            } else if let Some(expr) = super::domain::alternative_body(plan, id) {
-                let row = &plan.derives[id as usize];
-                (row.owner, expr, mounted && reads_at_use(plan, row))
-            } else {
-                if !COMPONENTS || !mounted {
-                    return None;
-                }
-                return scope?.text_argument(id, |arm, expr| {
-                    let arg = BindingsRow { expr, ..*b };
-                    check_body(plan, arm, &arg, None, checked, depth + 1, calls)
-                        == Some(Kind::String)
-                });
-            };
+        if !checked.seen.insert((slot, id, depth, mounted)) {
+            return Some(ty);
+        }
+        let mut check_value = |owner, expr, at_mount| {
             let inner = BindingsRow { expr, ..*b };
             let row = plan.type_(ty);
             let kind = check_body(
@@ -110,6 +97,18 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                     v.conforms(plan, ty).then_some(())
                 })?;
             }
+            Some(())
+        };
+        if slot {
+            let local = &plan.slots[id as usize];
+            check_value(local.owner, local.init, true)?;
+        } else if let Some(expr) = super::domain::alternative_body(plan, id) {
+            let row = &plan.derives[id as usize];
+            check_value(row.owner, expr, mounted && reads_at_use(plan, row))?;
+        } else if COMPONENTS && mounted {
+            scope?.check_arguments(id, |arm, expr| check_value(arm, expr, true))?;
+        } else {
+            return None;
         }
         Some(ty)
     };

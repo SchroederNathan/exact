@@ -439,19 +439,16 @@ impl DisplayScope<'_> {
 
     // A component prop has a placeholder body. Its type must hold in every
     // caller's frame, including callers that are not mounted at launch.
-    pub(super) fn text_argument(
+    pub(super) fn check_arguments(
         &self,
         id: u32,
-        mut accepts: impl FnMut(Option<ArmsId>, exact_plan::Code) -> bool,
-    ) -> Option<TypesId> {
-        let ty = self.plan.derives.get(id as usize)?.ty;
-        let row = self.plan.type_(ty);
+        mut check: impl FnMut(Option<ArmsId>, exact_plan::Code) -> Option<()>,
+    ) -> Option<()> {
         let args = prop_args(&self.inputs.as_ref()?.arguments, id as usize);
-        (row.kind == TypeKind::String
-            && row.fields.is_empty()
-            && !args.is_empty()
-            && args.iter().all(|arg| accepts(arg.arm, arg.expr)))
-        .then_some(ty)
+        if args.is_empty() {
+            return None;
+        }
+        args.iter().try_for_each(|arg| check(arg.arm, arg.expr))
     }
 
     fn reads<const COMPONENTS: bool>(
