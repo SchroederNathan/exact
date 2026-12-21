@@ -1,0 +1,102 @@
+use super::{compile, Plan};
+use exact_core_plan::{guard_calls, AdmissionHost, CONTROLS, GUARD_CALLS};
+use AdmissionHost::{AndroidCanvas, AppKit, UIKit};
+
+const ARROW: &str = r#"component App:
+  state query = " "
+  action edit(value: string):
+    query = value
+  view:
+    text "Next" rotate=(query.trim().isEmpty() ? "none" : "90deg")
+"#;
+
+#[track_caller]
+fn check(plan: &Plan, host: AdmissionHost, accepts: bool) {
+    for controls in [0, CONTROLS] {
+        let mut links = exact_core_link::DYNAMIC;
+        links.property_mask |= controls;
+        let gaps = links.admit_on(host, plan, |_, _| {}).unwrap().missing;
+        assert_eq!(gaps.is_empty(), accepts, "{controls} {gaps:?}");
+        for key in ["value.style.rotate", "value.style.rotate_axis"] {
+            assert_eq!(gaps.contains_key(key), !accepts, "{key} {gaps:?}");
+        }
+    }
+}
+
+#[test]
+fn rotation_checks_text_guards_and_both_angles() {
+    let source = |guard| ARROW.replace("query.trim().isEmpty()", guard);
+    for guard in [
+        "query.isEmpty()",
+        r#"query.trim() == """#,
+        "query.trim().isEmpty()",
+    ] {
+        let plan = compile(&source(guard));
+        for host in [UIKit, AppKit, AndroidCanvas] {
+            check(&plan, host, true);
+        }
+        assert_eq!(guard_calls(&plan), GUARD_CALLS);
+        for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
+            let product = emit(&plan, false, false, true, false).unwrap();
+            assert!(product.contains("PaintOp::clear_rotation()"));
+            assert!(product.contains("PaintOp::rotation("));
+        }
+    }
+    let direct = compile(&source(r#"query == """#));
+    assert_eq!(guard_calls(&direct), 0);
+    let tilt = compile(&ARROW.replace("90deg", "y 90deg"));
+    check(&tilt, UIKit, true);
+    check(&tilt, AppKit, false);
+    check(&tilt, AndroidCanvas, false);
+}
+
+#[test]
+fn rotation_needs_its_selected_guard_reader() {
+    use exact_core_plan::{native_tables::NativeTables, Links};
+    const MASKED: Links = Links {
+        native: Some(&NativeTables::UIKIT_TEST),
+        property_mask: exact_core_link::DYNAMIC.property_mask & !GUARD_CALLS,
+        ..exact_core_link::DYNAMIC
+    };
+    let plan = compile(ARROW);
+    let simple = compile(&ARROW.replace("query.trim().isEmpty()", r#"query == """#));
+    for (plan, refused) in [(&simple, false), (&plan, true)] {
+        for admission in [
+            MASKED.admit(plan),
+            MASKED.admit_linked::<true, { MASKED.selection() }>(plan),
+        ] {
+            let gaps = admission.unwrap().missing;
+            assert_eq!(
+                gaps.contains_key("style-binding.computed"),
+                refused,
+                "{gaps:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rotation_keeps_open_angles_and_non_text_inputs_out() {
+    let mut late = compile(ARROW);
+    late.slots[0].late = true;
+    let mut wrong = compile(&ARROW.replace("  state query", "  state flag = true\n  state query"));
+    let expr = wrong
+        .bindings
+        .iter()
+        .find(exact_core_plan::presentation::rotates)
+        .unwrap()
+        .expr;
+    assert_eq!(wrong.code(expr)[0], exact_plan::Opcode::LoadSlot as u8);
+    wrong.code.to_mut()[expr.offset as usize + 1] = 0;
+    for plan in [
+        late,
+        Plan::decode(&wrong.encode()).unwrap(),
+        compile(&ARROW.replace(r#""90deg""#, "query")),
+        compile(&ARROW.replace(r#""90deg""#, "query.trim()")),
+        compile(&ARROW.replace("trim()", "toLowerCase()")),
+    ] {
+        for host in [UIKit, AppKit, AndroidCanvas] {
+            check(&plan, host, false);
+        }
+    }
+}

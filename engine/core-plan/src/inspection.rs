@@ -628,10 +628,13 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         emit(gap);
                     }
                     // A controls host cannot supply guard calls that it masks.
-                    let masked = SELECT & GUARD_CALLS != 0
-                        && links.property_mask & GUARD_CALLS == 0
-                        && style == Some(P::DISPLAY)
-                        && computed::needs_guard_calls(p, &b);
+                    let masked = if SELECT & GUARD_CALLS == 0 {
+                        !closed && b.is_style(StyleId::Rotate)
+                    } else {
+                        links.property_mask & GUARD_CALLS == 0
+                            && (style == Some(P::DISPLAY) || b.is_style(StyleId::Rotate))
+                            && computed::needs_guard_calls(p, &b)
+                    };
                     c.computed = !masked
                         && !edge_missing
                         && (!block || (!other_display && block_guard.is_some()))

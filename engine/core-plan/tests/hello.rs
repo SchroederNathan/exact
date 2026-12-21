@@ -817,6 +817,9 @@ fn gap_separates_flex_children_only() {
 #[path = "hello/display_guards.rs"]
 mod display_guards;
 
+#[path = "hello/rotation_guards.rs"]
+mod rotation_guards;
+
 #[test]
 fn layout_depth_boundary_is_admitted_before_boot() {
     let mut plan = compile("component App\n  view\n    view width=100\n      view height=1\n");

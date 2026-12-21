@@ -5,7 +5,7 @@ pub use crate::translate::UIKIT_GROUPED_ROW_INSET;
 
 pub mod literals;
 use crate::sites::{enclosing, literal_prop, node_bindings, BindingKey};
-use crate::{AdmissionHost, Declaration, StyleLink};
+use crate::{AdmissionHost, Declaration, StyleLink, BOUND_STYLE, GUARD_CALLS};
 use exact_motion::{Easing, Property, TimingFunction, Transition, TransitionProperty, Transitions};
 use exact_plan::{
     BindingKind, BindingsId, BindingsRow, EventKind, NodesId, NodesRow, Opcode, Plan, StrId, Value,
@@ -49,6 +49,8 @@ pub fn hears_pan(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Pan)
 }
 
+const ROTATION_GUARDS: u32 = BOUND_STYLE | GUARD_CALLS;
+
 pub(crate) struct RotationChecks {
     pub binding: fn(&Plan, &BindingsRow, AdmissionHost) -> bool,
     pub node: fn(&Plan, &NodesRow, AdmissionHost, StyleLink) -> bool,
@@ -58,22 +60,39 @@ pub(crate) struct RotationChecks {
 impl crate::paint::PaintUnit {
     /// `CHOICES` links guard checks for computed rotations. `PHOTO` links the
     /// ancestor check for a plan with a `transformDragFor` handle.
-    pub const fn with_rotation<const CHOICES: bool, const PHOTO: bool>(mut self) -> Self {
+    pub const fn with_rotation<const CHOICES: bool, const PHOTO: bool>(self) -> Self {
+        if CHOICES {
+            self.rotation_checks::<BOUND_STYLE, PHOTO>()
+        } else {
+            self.rotation_checks::<0, PHOTO>()
+        }
+    }
+
+    /// Include the admission table’s calls in the guard of a closed rotation.
+    pub const fn with_guarded_rotation<const PHOTO: bool>(self) -> Self {
+        self.rotation_checks::<ROTATION_GUARDS, PHOTO>()
+    }
+
+    const fn rotation_checks<const SELECT: u32, const PHOTO: bool>(mut self) -> Self {
         self.rotation = Some(
             &const {
                 RotationChecks {
                     binding: |p, b, host| {
-                        rotation_choices::<CHOICES>(p, b, host == AdmissionHost::AppKit).is_some()
+                        rotation_choices::<SELECT>(p, b, host == AdmissionHost::AppKit).is_some()
                     },
                     node: |p, node, host, parse| match host {
-                        AdmissionHost::AppKit => paired_rotations::<false>(p, node, |_| true),
-                        AdmissionHost::AndroidCanvas => paired_rotations::<CHOICES>(p, node, |b| {
-                            rotation_choices::<CHOICES>(p, b, true).is_some()
-                        }),
-                        _ => rotation_on_node_with::<CHOICES>(p, node, parse),
+                        AdmissionHost::AppKit => {
+                            paired_rotations::<SELECT>(p, node, true, |_| true)
+                        }
+                        AdmissionHost::AndroidCanvas => {
+                            paired_rotations::<SELECT>(p, node, false, |b| {
+                                rotation_choices::<SELECT>(p, b, true).is_some()
+                            })
+                        }
+                        _ => rotation_on_node_with::<SELECT>(p, node, parse),
                     },
                     photo: if PHOTO {
-                        Some(photo_rotation::<CHOICES>)
+                        Some(photo_rotation::<SELECT>)
                     } else {
                         None
                     },
@@ -91,16 +110,23 @@ impl crate::paint::PaintUnit {
 
 /// Literals pair in declaration order. A computed rotation needs the
 /// mount's sole choice index and a valid guard in that mount's scope.
-fn paired_rotations<const CHOICES: bool>(
+fn paired_rotations<const SELECT: u32>(
     p: &Plan,
     node: &NodesRow,
+    appkit: bool,
     accepts: impl Fn(&BindingsRow) -> bool,
 ) -> bool {
     let fields = |style| node_bindings(p, node).filter(move |b| b.is_style(style));
     let mut axes = fields(StyleId::RotateAxis);
     let mut computed = false;
     fields(StyleId::Rotate).enumerate().all(|(index, angle)| {
-        computed |= CHOICES && crate::literal_value(p, &angle).is_none();
+        computed |= if appkit {
+            SELECT & GUARD_CALLS != 0
+                && crate::literal_value(p, &angle).is_none()
+                && crate::computed::needs_guard_calls(p, &angle)
+        } else {
+            SELECT & BOUND_STYLE != 0 && crate::literal_value(p, &angle).is_none()
+        };
         axes.next()
             .is_some_and(|axis| p.code_at(axis.expr) == p.code_at(angle.expr))
             && (!computed || (index == 0 && crate::code::scalar_choice(p, node.arm, &angle)))
@@ -110,10 +136,14 @@ fn paired_rotations<const CHOICES: bool>(
 
 /// UIKit gestures and rotation transitions need a planar pose.
 pub fn rotation_on_node<const CHOICES: bool>(p: &Plan, node: &NodesRow) -> bool {
-    rotation_on_node_with::<CHOICES>(p, node, css_declaration)
+    if CHOICES {
+        rotation_on_node_with::<ROTATION_GUARDS>(p, node, css_declaration)
+    } else {
+        rotation_on_node_with::<0>(p, node, css_declaration)
+    }
 }
 
-fn rotation_on_node_with<const CHOICES: bool>(p: &Plan, node: &NodesRow, parse: StyleLink) -> bool {
+fn rotation_on_node_with<const SELECT: u32>(p: &Plan, node: &NodesRow, parse: StyleLink) -> bool {
     let Some(gesture) = gesture_owner::<false>(p, node) else {
         return false;
     };
@@ -125,8 +155,8 @@ fn rotation_on_node_with<const CHOICES: bool>(p: &Plan, node: &NodesRow, parse: 
             let mut policy = Presentation::default();
             policy.css(p, &b, parse, true).is_some() && policy.transitions & 128 != 0
         });
-    paired_rotations::<CHOICES>(p, node, |angle| {
-        !planar || rotation_choices::<CHOICES>(p, angle, true).is_some()
+    paired_rotations::<SELECT>(p, node, false, |angle| {
+        !planar || rotation_choices::<SELECT>(p, angle, true).is_some()
     })
 }
 
@@ -386,11 +416,7 @@ impl Presentation {
 }
 
 /// Check all choices and report whether any can move the box.
-fn rotation_choices<const CHOICES: bool>(
-    plan: &Plan,
-    b: &BindingsRow,
-    planar: bool,
-) -> Option<bool> {
+fn rotation_choices<const SELECT: u32>(plan: &Plan, b: &BindingsRow, planar: bool) -> Option<bool> {
     let ty = crate::direct(&plan.code_at(b.expr), Opcode::LoadDerive)
         .map(|id| plan.derives[id as usize].ty);
     let mut moves = false;
@@ -408,13 +434,13 @@ fn rotation_choices<const CHOICES: bool>(
     };
     if let Some(value) = crate::literal_value(plan, b) {
         check(value)?;
-    } else if CHOICES {
+    } else if SELECT & BOUND_STYLE != 0 {
         // Persisted or host-supplied state can select an angle but cannot bound its values.
         let expr = crate::code::value_expr(plan, b)?;
         if crate::direct(&plan.code_at(expr), Opcode::LoadSlot).is_some() {
             return None;
         }
-        crate::code::guarded_values::<0>(plan, b, check)?;
+        crate::code::guarded_values::<SELECT>(plan, b, check)?;
     } else {
         return None;
     }
@@ -423,7 +449,7 @@ fn rotation_choices<const CHOICES: bool>(
 
 pub fn carries(plan: &Plan, binding: &BindingsRow) -> bool {
     if rotates(binding) {
-        return rotation_choices::<true>(plan, binding, false).is_some();
+        return rotation_choices::<ROTATION_GUARDS>(plan, binding, false).is_some();
     }
     binding.kind == BindingKind::Style
         && (binding.id == StyleId::Scale as u16
@@ -468,7 +494,8 @@ pub fn uses_layout_motion(plan: &Plan) -> bool {
 /// A full turn leaves the canvas at identity, even in a computed arm.
 pub fn uses_planar_rotation(plan: &Plan) -> bool {
     plan.bindings.iter().any(|b| {
-        b.is_style(StyleId::Rotate) && rotation_choices::<true>(plan, &b, true) == Some(true)
+        b.is_style(StyleId::Rotate)
+            && rotation_choices::<ROTATION_GUARDS>(plan, &b, true) == Some(true)
     })
 }
 
@@ -552,7 +579,7 @@ fn drag(plan: &Plan, handle: NodesId, photo: bool) -> Option<(NodesId, u32)> {
 
 /// Photo drags use an unrotated coordinate system from the handle to the root.
 /// The target receives translation and scale from the gesture presenter.
-fn photo_rotation<const CHOICES: bool>(
+fn photo_rotation<const SELECT: u32>(
     plan: &Plan,
     handle: NodesId,
 ) -> Option<(NodesId, BindingsId)> {
@@ -568,7 +595,7 @@ fn photo_rotation<const CHOICES: bool>(
                     (b.is_style(StyleId::Rotate)).then_some((id, b))
                 })
                 .last()?;
-            (rotation_choices::<CHOICES>(plan, &angle, false) == Some(true)).then_some((node, id))
+            (rotation_choices::<SELECT>(plan, &angle, false) == Some(true)).then_some((node, id))
         })
 }
 
@@ -597,7 +624,8 @@ pub fn invalid_handles(plan: &Plan) -> impl Iterator<Item = (u32, &'static str)>
             ));
         }
         if photo {
-            return photo_rotation::<true>(plan, handle).map(|(node, _)| (node.0, "rotate"));
+            return photo_rotation::<ROTATION_GUARDS>(plan, handle)
+                .map(|(node, _)| (node.0, "rotate"));
         }
         None
     })
@@ -794,7 +822,8 @@ pub fn uses_box_transform(plan: &Plan, node: &NodesRow, vector: bool) -> bool {
             }
         }
     }
-    let moves = rotation.is_some_and(|b| rotation_choices::<true>(plan, &b, false) != Some(false))
+    let moves = rotation
+        .is_some_and(|b| rotation_choices::<ROTATION_GUARDS>(plan, &b, false) != Some(false))
         || scale.is_some_and(
             |b| !matches!(crate::literal_value(plan, &b), Some(Value::Number(n)) if n as f32 == 1.),
         );

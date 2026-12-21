@@ -232,7 +232,7 @@ const IMAGE_ROWS: u32 = BOUND_ROWS | exact_core_plan::IMAGES;
 
 const fn loader_paint<const ROWS: u32>() -> paint::PaintUnit {
     paint::dynamic_bound_with::<ROWS>()
-        .with_rotation::<true, true>()
+        .with_guarded_rotation::<true>()
         .with_scale_origin()
 }
 
@@ -1390,7 +1390,11 @@ fn style_entries(
             (_, false, _) => format!("fixed_with::<{selection}>()"),
         };
         if let Some(choices) = rotation {
-            write!(unit, ".with_rotation::<{choices}, {photo}>()").unwrap();
+            if choices && guarded {
+                write!(unit, ".with_guarded_rotation::<{photo}>()").unwrap();
+            } else {
+                write!(unit, ".with_rotation::<{choices}, {photo}>()").unwrap();
+            }
         }
         if scale_origin {
             unit.push_str(".with_scale_origin()");
