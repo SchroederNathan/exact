@@ -50,6 +50,34 @@ fn the_blur_guard_follows_keyed_labels_across_remounts() {
         native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
         ..WITH
     };
+    assert!(PLAIN.styles.unwrap().display_scope.is_none());
+    const NONE: &exact_core_plan::StyleUnit = &exact_core_plan::StyleUnit {
+        display_scope: None,
+        ..*WITH.styles.unwrap()
+    };
+    const DISPLAY: &exact_core_plan::StyleUnit = &exact_core_plan::StyleUnit {
+        display_scope: Some(exact_core_plan::display_in_scope::<false>),
+        ..*NONE
+    };
+    for (styles, valid) in [
+        (WITH.styles.unwrap(), true),
+        (NONE, false),
+        (DISPLAY, false),
+    ] {
+        let entry = Links {
+            styles: Some(styles),
+            ..uikit
+        };
+        let gaps = entry
+            .admit_linked::<{ WITH.data.is_some() }, { WITH.selection() }>(&plan)
+            .unwrap()
+            .missing;
+        if valid {
+            assert!(gaps.is_empty(), "{gaps:?}");
+        } else {
+            assert_eq!(gaps.get("style-binding.computed"), Some(&1), "{gaps:?}");
+        }
+    }
     let missing = uikit
         .admit_linked::<{ WITH.data.is_some() }, { WITH.selection() & !GUARD_CALLS }>(&plan)
         .unwrap()
