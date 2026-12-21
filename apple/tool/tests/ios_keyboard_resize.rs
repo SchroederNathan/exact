@@ -139,7 +139,7 @@ struct FocusScene {
   func node(_ id: UInt32) -> FocusScene? { id == 7 ? self : nil }
   func fieldInert(_ id: UInt32) -> Bool { blocked }
 }
-@MainActor protocol TextInputView: UIView {
+@MainActor protocol TextInputView: UIView, UITextInput {
   var textInputHost: SessionView? { get }
   var textInputIsEnabled: Bool { get }
 }
@@ -161,9 +161,11 @@ final class HeaderSearch: UISearchController {
   var openSearch = true
   let events = SearchEvents()
 }
-final class SearchEditor: UISearchTextField, TextInputView {
+extension UISearchTextField: TextInputView {
   var textInputHost: SessionView? { searchFieldOwner(self) }
   var textInputIsEnabled: Bool { true }
+}
+final class SearchEditor: UISearchTextField {
   var editingNow = true
   var marked: UITextRange?
   override var markedTextRange: UITextRange? { marked }
@@ -971,29 +973,27 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     .unwrap();
     let fold_sdk = exact_apple_tool::build::fold_sdk_source(&sdk).unwrap();
     let triple = sim_target();
-    let swift_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../swift");
-    let app_src = fs::read_to_string(swift_dir.join("App.swift"))
-        .unwrap()
-        .replacen(
-            "@main\nfinal class AppDelegate",
-            "final class AppDelegate",
-            1,
-        );
-    let kb_src = fs::read_to_string(swift_dir.join("KeyboardHost.swift")).unwrap();
-    let field_src = fs::read_to_string(swift_dir.join("FieldCommands.swift")).unwrap();
-    let focus = fs::read_to_string(swift_dir.join("FieldFocus.swift")).unwrap();
-    let autofocus = fs::read_to_string(swift_dir.join("FieldAutofocus.swift")).unwrap();
+    let app = include_str!("../../swift/App.swift");
+    let app_src = app.replacen("@main\n", "", 1);
+    let kb_src = include_str!("../../swift/KeyboardHost.swift");
+    let field_src = include_str!("../../swift/FieldCommands.swift");
+    let focus = include_str!("../../swift/FieldFocus.swift");
+    let autofocus = include_str!("../../swift/FieldAutofocus.swift");
     let search = include_str!("../../swift/HeaderSearch.swift");
     let start = search
         .find("@MainActor\nfunc floatingSearchEditor(")
         .unwrap();
     let end = search.find("@MainActor\nfunc applySearchGate(").unwrap();
+    let field = include_str!("../../swift/Field.swift");
+    let offsets = &field[field.find("extension TextInputView {").unwrap()
+        ..field.find("extension Snapshot {").unwrap()];
     let owners = &search[start..end];
     let (rotation, _) = include_str!("../../swift/Viewport.swift")
         .split_once("#if SCROLL && VIEWPORT")
         .expect("rotation helper before viewport scrolling");
-    let kb_src = format!("{rotation}\n{kb_src}\n{field_src}\n{focus}\n{autofocus}\n{owners}");
-    let fold_src = fs::read_to_string(swift_dir.join("FoldHost.swift")).unwrap();
+    let kb_src =
+        format!("{rotation}\n{kb_src}\n{field_src}\n{focus}\n{autofocus}\n{offsets}\n{owners}");
+    let fold_src = include_str!("../../swift/FoldHost.swift");
 
     let compile_full = |dir: &Path, kb: &str, name: &str| -> PathBuf {
         let app_path = dir.join("App.swift");
@@ -1004,7 +1004,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         let bin_path = dir.join(name);
         fs::write(&app_path, &app_src).unwrap();
         fs::write(&kb_path, kb).unwrap();
-        fs::write(&fold_path, &fold_src).unwrap();
+        fs::write(&fold_path, fold_src).unwrap();
         fs::write(&links_path, KEYBOARD_LINKS_SWIFT).unwrap();
         fs::write(
             &harness_path,
@@ -1070,7 +1070,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let no_kb_harness_path = tmp.path().join("HarnessNoKb.swift");
     let no_kb_bin = tmp.path().join("ios_keyboard_no_kb");
     fs::write(&no_kb_app, &app_src).unwrap();
-    fs::write(&no_kb_fold, &fold_src).unwrap();
+    fs::write(&no_kb_fold, fold_src).unwrap();
     fs::write(&no_kb_harness_path, &no_kb_harness).unwrap();
     let no_kb_out = Command::new("xcrun")
         .args([
@@ -1382,13 +1382,13 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         ),
         (
             "keyboard_hidden",
-            " || view.accessibilityElementsHidden",
+            ", !view.accessibilityElementsHidden",
             "",
             "covered editor remained accessible",
         ),
         (
             "keyboard_duplicate",
-            "view === nav.navigationBar || ",
+            "view !== nav.navigationBar, ",
             "",
             "navigation bar published the editor twice",
         ),

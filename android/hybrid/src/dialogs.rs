@@ -1,18 +1,14 @@
 //! Native `<dialog>` / `role="alertdialog"` presentation and closed-state tracking for
 //! `android/hybrid` (`P1`, `P9`, `P12`).
 //!
-//! Compiled only under `#[cfg(all(exact_native, exact_dialogs))]`, matching `apple/swift/Dialogs.swift`:
-//! - Commanded `<dialog>` nodes (`commanded == 1`) carry `FLAG_DIALOG_ROOT` so the main page
-//!   canvas never paints them inline at `(0, 0)`, hits them, or exposes them while closed.
-//! - Declarative `commandfor="..." command="show-modal" | "close" | "request-close"` invokers,
-//!   native alert actions (`kind == 0 || kind == 2`, `DialogPart::part == 4`), and imperative
-//!   `showModal(id)` / `close(id)` commands (`exact_engine_api::DialogCommands`) open and close
-//!   dialogs modally.
-//! - Ordinary buttons and invokers inside custom `<dialog>` sheets (`kind == 1`) preserve their
-//!   normal press / invoker semantics instead of auto-closing the owning sheet.
-//! - Open dialogs render in `ExactDialogHost` (native Android `AlertDialog` for alerts/action
-//!   sheets and a dedicated modal sheet `Dialog` with its own `ExactCanvasView` and
-//!   `ExactFieldHost` for custom `<dialog>` sheets).
+//! Commanded dialogs carry `FLAG_DIALOG_ROOT`. The page neither paints those subtrees
+//! nor exposes them to input or accessibility. Android gives custom dialogs their own
+//! canvas and field host. Native alerts and action sheets use `AlertDialog`.
+//!
+//! Both declarative invokers and imperative commands use the session's open stack.
+//! An alert action closes its alert. A button inside a custom sheet or popover keeps
+//! its ordinary press and invoker behavior. The opening command determines whether
+//! a centered panel blocks input to windows underneath it.
 
 use exact_engine_api::{ContentOwnerId, DialogAction, DialogCommand, OwnerSample, Verdict};
 use exact_scene::{
@@ -45,6 +41,9 @@ pub struct DialogHostState {
     pub(crate) dialog_commands_enabled: bool,
     /// Ordered open dialog stack (bottom -> top): `(node, generation)`.
     pub(crate) open: Vec<(u32, u32)>,
+    /// Opened by a popover command. A show-modal can target the very same node.
+    #[cfg(any(exact_popovers, not(exact_core_product)))]
+    pub(crate) popovers: BTreeSet<u32>,
     /// Live commanded dialog root IDs currently marked `FLAG_DIALOG_ROOT` on the wire (`P1`).
     pub(crate) hidden_roots: BTreeSet<u32>,
     /// Cache only nonempty `EXDG` tables so removing the last dialog sends one clear.
@@ -86,6 +85,8 @@ pub struct DialogTailRow {
     pub commanded: bool,
     pub closedby: u8,
     pub open: bool,
+    #[cfg(any(exact_popovers, not(exact_core_product)))]
+    pub popover: bool,
     pub grabber: u8,
     pub title: String,
     pub detents: String,
@@ -115,28 +116,27 @@ impl DialogHostState {
         self.open.iter().map(|&(id, _)| id).collect()
     }
 
-    /// True when `node` is inside a closed/non-top commanded `<dialog>`, or outside the topmost
-    /// open modal `<dialog>` while any modal dialog is open.
+    /// A popover leaves lower surfaces reachable down to the first modal window.
     #[cfg(exact_hrefs)]
     pub(crate) fn blocks_background_node(&self, snapshot: &Snapshot, node: u32) -> bool {
-        let top_open = self.open.last().map(|&(top, _)| top);
-        let mut cur = node;
+        let mut root = node;
         for _ in 0..crate::MAX_SCENE_DEPTH {
-            if self.hidden_roots.contains(&cur) {
-                return top_open != Some(cur);
+            if root == 0 || self.hidden_roots.contains(&root) {
+                break;
             }
-            if top_open == Some(cur) {
+            root = snapshot.parent(root).unwrap_or(0);
+        }
+        for &(id, _) in self.open.iter().rev() {
+            if id == root {
                 return false;
             }
-            let Some(parent) = snapshot.parent(cur) else {
-                break;
-            };
-            if parent == 0 {
-                break;
+            #[cfg(any(exact_popovers, not(exact_core_product)))]
+            if self.popovers.contains(&id) {
+                continue;
             }
-            cur = parent;
+            return true;
         }
-        top_open.is_some()
+        root != 0
     }
 
     pub fn clear_cache(&mut self) {
@@ -251,7 +251,7 @@ impl DialogHostState {
         (retired, changed)
     }
 
-    pub fn open_dialog(&mut self, snapshot: &Snapshot, target: u32) -> bool {
+    fn open_dialog(&mut self, snapshot: &Snapshot, target: u32, _popover: bool) -> bool {
         if !Self::is_commanded_dialog(snapshot, target) || snapshot.inert(target) {
             return false;
         }
@@ -264,9 +264,23 @@ impl DialogHostState {
             }
             self.open.remove(pos);
         }
+        #[cfg(any(exact_popovers, not(exact_core_product)))]
+        if _popover && matches!(snapshot.row::<Dialog>(target), Some((d, _)) if d.kind == 3) {
+            self.popovers.insert(target);
+        } else {
+            self.popovers.remove(&target);
+        }
         self.open.push((target, item.node.generation));
         self.projection_dirty = true;
         true
+    }
+
+    fn closedby(&self, row: &Dialog, _engine: &crate::core_engine::CoreEngine) -> u32 {
+        #[cfg(any(exact_popovers, all(exact_android_canvas, not(exact_core_product))))]
+        if row.kind == 3 && (!self.is_open(row.node) || self.popovers.contains(&row.node)) {
+            return _engine.popover_closedby(row);
+        }
+        row.closedby
     }
 
     /// Close `target` (and any dialogs stacked above it, matching UIKit's modal chain semantics).
@@ -372,6 +386,7 @@ fn collect_dialog_message_and_actions(
 }
 
 fn build_dialog_tail(
+    engine: &crate::core_engine::CoreEngine,
     snapshot: &Snapshot,
     state: &DialogHostState,
     test_ids: &std::collections::HashMap<u32, String>,
@@ -402,8 +417,10 @@ fn build_dialog_tail(
             generation: item.node.generation,
             kind: dlg.kind.min(u32::from(u8::MAX)) as u8,
             commanded: true,
-            closedby: dlg.closedby.min(u32::from(u8::MAX)) as u8,
+            closedby: state.closedby(dlg, engine).min(u32::from(u8::MAX)) as u8,
             open: state.is_open(id),
+            #[cfg(any(exact_popovers, not(exact_core_product)))]
+            popover: state.popovers.contains(&id),
             grabber: dlg.grabber.min(2) as u8,
             title,
             detents,
@@ -424,6 +441,7 @@ fn build_dialog_tail(
 /// carrying dialogs. Emits zero bytes on unchanged incremental edits (`P1`) and on plans with no
 /// dialogs (`P9`).
 pub(crate) fn encode_dialog_tail(
+    engine: &crate::core_engine::CoreEngine,
     buf: &mut Vec<u8>,
     whole: bool,
     snapshot: &Snapshot,
@@ -438,7 +456,7 @@ pub(crate) fn encode_dialog_tail(
     if !force_emit && !state.projection_dirty && state.last_tail.is_some() {
         return;
     }
-    let tail = build_dialog_tail(snapshot, state, test_ids);
+    let tail = build_dialog_tail(engine, snapshot, state, test_ids);
     state.projection_dirty = false;
     if !force_emit && state.last_tail.as_ref() == Some(&tail) {
         return;
@@ -452,7 +470,11 @@ pub(crate) fn encode_dialog_tail(
         buf.push(row.kind);
         buf.push(u8::from(row.commanded));
         buf.push(row.closedby);
-        buf.push(u8::from(row.open));
+        // EXDG presentation is closed (0), modal (1) or popover (2).
+        let presentation = u8::from(row.open);
+        #[cfg(any(exact_popovers, not(exact_core_product)))]
+        let presentation = if row.popover { 2 } else { presentation };
+        buf.push(presentation);
         buf.push(row.grabber);
         push_str(buf, &row.title);
         push_str(buf, &row.detents);
@@ -525,7 +547,7 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
         let kind = take_u8(&mut off)?;
         let commanded = take_u8(&mut off)? != 0;
         let closedby = take_u8(&mut off)?;
-        let open = take_u8(&mut off)? != 0;
+        let presentation = take_u8(&mut off).filter(|&value| value <= 2)?;
         let grabber = take_u8(&mut off).filter(|&value| value <= 2)?;
         let title = take_str(&mut off)?;
         let detents = take_str(&mut off)?;
@@ -557,7 +579,9 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
             kind,
             commanded,
             closedby,
-            open,
+            open: presentation != 0,
+            #[cfg(any(exact_popovers, not(exact_core_product)))]
+            popover: presentation == 2,
             grabber,
             title,
             detents,
@@ -597,6 +621,10 @@ impl crate::Session {
 
     pub(crate) fn sync_presented_dialogs_to_engine(&mut self, closed: &[(u32, u32)]) {
         for &(node, generation) in closed {
+            #[cfg(any(exact_popovers, not(exact_core_product)))]
+            if !self.dialogs.is_open(node) {
+                self.dialogs.popovers.remove(&node);
+            }
             // A command batch can close and reopen the same mounted sheet.
             let sheet = self
                 .snapshot
@@ -620,7 +648,11 @@ impl crate::Session {
             match cmd.action {
                 DialogAction::ShowModal | DialogAction::Show => {
                     self.dialogs.closed_in_pending_turn.remove(&cmd.target);
-                    if self.dialogs.open_dialog(&self.snapshot, cmd.target) {
+                    if self.dialogs.open_dialog(
+                        &self.snapshot,
+                        cmd.target,
+                        cmd.action == DialogAction::Show,
+                    ) {
                         changed = true;
                     }
                 }
@@ -638,7 +670,7 @@ impl crate::Session {
                             changed = true;
                             closed_targets.extend(closed);
                         }
-                    } else if self.dialogs.open_dialog(&self.snapshot, cmd.target) {
+                    } else if self.dialogs.open_dialog(&self.snapshot, cmd.target, true) {
                         self.dialogs.closed_in_pending_turn.remove(&cmd.target);
                         changed = true;
                     }
@@ -663,7 +695,9 @@ impl crate::Session {
         for item in deferred {
             if item.opens(&self.dialogs) {
                 if !closed_by_handler.contains(&item.target)
-                    && self.dialogs.open_dialog(&self.snapshot, item.target)
+                    && self
+                        .dialogs
+                        .open_dialog(&self.snapshot, item.target, item.command != 1)
                 {
                     self.sync_presented_dialogs_to_engine(&[]);
                     self.dialogs.pending_tail_sync = true;
@@ -814,7 +848,7 @@ impl crate::Session {
         let Some((row, _)) = self.snapshot.row::<Dialog>(id) else {
             return false;
         };
-        if row.closedby == 0 {
+        if self.dialogs.closedby(row, &self.engine) == 0 {
             self.dialogs.pending_tail_sync = true;
             return false;
         }
@@ -883,6 +917,21 @@ impl crate::Session {
             self.dialogs.pending_tail_sync = true;
         }
         ok
+    }
+
+    /// A press on a popover invoker runs its own command on release. Closing on
+    /// the outside touch as well would turn a toggle into a second opening.
+    #[cfg(any(exact_popovers, not(exact_core_product)))]
+    pub fn dismiss_from_window(
+        &mut self,
+        dialog_node: u32,
+        generation: u32,
+        outside_target: u32,
+        now_ms: u64,
+    ) -> bool {
+        let invocation = self.snapshot.row::<Invocation>(outside_target);
+        !invocation.is_some_and(|(inv, _)| inv.target == dialog_node)
+            && self.dismiss_dialog(dialog_node, generation, true, now_ms)
     }
 
     /// Dismiss an open dialog from Android's native `Dialog` / `AlertDialog` callback, fenced

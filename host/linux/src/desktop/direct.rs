@@ -63,6 +63,8 @@ pub(super) fn run(
     let mut host = Model {
         bridge: None,
         name: name.to_owned(),
+        #[cfg(feature = "wayland-routes")]
+        routed: options.routed,
         first: options.first,
         go: defer.then_some(go),
         delayed: Vec::new(),
@@ -101,7 +103,8 @@ pub(super) fn run(
         }
         launch(font, channels)
     });
-    let result = display::run(display, &mut host, name, options.text_input);
+    let app_id = options.direct_id.as_deref().unwrap_or(name);
+    let result = display::run(display, &mut host, app_id, options.text_input);
     let _ = host.input.send(Action::End);
     drop(host);
     let worker = task.join().map_err(|_| "application thread panicked")?;
@@ -109,6 +112,8 @@ pub(super) fn run(
 }
 
 struct Model {
+    #[cfg(feature = "wayland-routes")]
+    routed: bool,
     bridge: Option<access::Bridge>,
     name: String,
     first: Option<First>,
@@ -144,6 +149,23 @@ struct Model {
     ground: Option<Background>,
 }
 impl Model {
+    fn bar_height(&self) -> i32 {
+        #[cfg(feature = "wayland-routes")]
+        if self.routed {
+            return LINE_HEIGHT.min(self.viewport.1.saturating_sub(1) as i32);
+        }
+        0
+    }
+
+    fn back_button(&self) -> Option<(Hit, Rect)> {
+        #[cfg(feature = "wayland-routes")]
+        if let Some(visit) = self.frame.back {
+            let rect = Rect::new(0, 0, (self.viewport.0 as i32).min(80), self.bar_height());
+            return (!rect.is_empty()).then_some((Hit::Back(visit), rect));
+        }
+        None
+    }
+
     fn resize(&mut self, w: u32, h: u32, scale: u32) -> Result<(), String> {
         let dims = (
             if w == 0 { self.viewport.0.max(1) } else { w },
@@ -167,7 +189,10 @@ impl Model {
             self.viewport = dims;
             self.dirty |= self.go.is_some();
             self.input
-                .send(Action::Size(dims.0 as i32, dims.1 as i32))
+                .send(Action::Size(
+                    dims.0 as i32,
+                    dims.1 as i32 - self.bar_height(),
+                ))
                 .map_err(|_| "app stopped")?;
         }
         self.physical().map(|_| ())
@@ -226,13 +251,16 @@ impl Model {
 }
 
 impl Options {
-    pub(super) fn prepare_direct(&mut self, p: &exact_plan::Plan) {
-        self.direct = supports(p);
-        #[cfg(feature = "commands")]
+    pub(super) fn prepare_direct(&mut self, p: &exact_plan::Plan, app_id: &str) {
+        let enabled = supports(p);
+        #[cfg(feature = "wayland-routes")]
         {
-            self.direct &= self.commands.is_none() && self.member.is_none();
+            self.routed = p.router.is_some();
         }
-        self.text_input = self.direct
+        #[cfg(feature = "commands")]
+        let enabled = enabled && self.commands.is_none() && self.member.is_none();
+        self.direct_id = enabled.then(|| app_id.to_owned());
+        self.text_input = enabled
             && p.nodes
                 .iter()
                 .any(|n| n.node_type == exact_schema::NodeType::TextInput as u8);
@@ -241,8 +269,11 @@ impl Options {
 
 fn supports(p: &exact_plan::Plan) -> bool {
     use exact_schema::{NodeType, PropId};
-    p.router.is_none()
-        && p.routes.is_empty()
+    let navigation = match p.router {
+        None => p.routes.is_empty(),
+        Some(_) => cfg!(feature = "wayland-routes") && !entry::may_show_dialog(p),
+    };
+    navigation
         && p.timers.is_empty()
         && p.keyframes.is_empty()
         && p.nodes.iter().all(|n| {

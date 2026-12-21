@@ -362,10 +362,10 @@ echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profil
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
     --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-scroll-snap --has-layout-motion --has-list-reveals --has-field-commands --has-list-placement "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
-    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-markdown --has-paragraphs --has-wakelock --has-root-settings --has-field-sizing --has-image-events --has-page --has-bundle-version \
+    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-popovers --has-date-picker --has-routes --tier2-text --has-markdown --has-paragraphs --has-wakelock --has-root-settings --has-field-sizing --has-image-events --has-page --has-bundle-version \
     "$stage/assets/app.plan" > "$stage/plan-flags"
 read -r has_images has_clock has_wall_clock has_ibc has_video has_video_controls has_transforms has_gradients has_scroll_snap has_layout_motion has_list_reveals has_field_commands has_placement has_clipboard has_hrefs has_vectors has_fonts \
-    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_markdown has_paragraphs has_wakelock has_root_settings has_field_sizing has_image_events has_page has_bundle_version < "$stage/plan-flags"
+    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_popovers has_date_picker has_routes has_tier2 has_markdown has_paragraphs has_wakelock has_root_settings has_field_sizing has_image_events has_page has_bundle_version < "$stage/plan-flags"
 # The installed version travels with the launch sample before the first frame.
 if [ "$has_bundle_version" = "1" ]; then
     has_wall_clock=1
@@ -441,6 +441,9 @@ if [ "$has_list_reveals" = "1" ]; then
 fi
 if [ "$has_dialogs" = "1" ]; then
     rustflags="--cfg exact_dialogs $rustflags"
+fi
+if [ "$has_popovers" = 1 ]; then
+    rustflags="--cfg exact_popovers $rustflags"
 fi
 if [ "$has_date_picker" = 1 ]; then
     rustflags="--cfg exact_date_input $rustflags"
@@ -521,6 +524,9 @@ jni_map_file="$storage/jni.map"
 if [ "$has_dialogs" = "1" ]; then
     jni_map_file="$storage/jni-dialogs.map"
 fi
+if [ "$has_popovers" = 1 ]; then
+    jni_map_file="${jni_map_file%.map}-popovers.map"
+fi
 if [ "$has_layout_motion" = "1" ]; then
     jni_map_file="${jni_map_file%.map}-layout.map"
 fi
@@ -590,6 +596,9 @@ fi
     fi
     if [ "$has_dialogs" = "1" ]; then
         echo "    Java_exact_android_DialogNative_*;"
+    fi
+    if [ "$has_popovers" = 1 ]; then
+        echo "    Java_exact_android_PopoverNative_dismissPopover;"
     fi
     if [ "$has_ibc" = "1" ]; then
         echo "    Java_exact_android_IbexNative_*;"
@@ -804,6 +813,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     fi
     if [ "$base" = ScrollSnapStub.kt ] && [ "$has_scroll_snap" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/scroll/ScrollSnap.kt"
+    fi
+    if [ "$base" = PopoverStub.kt ] && [ "$has_popovers" = 1 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/dialogs/Popover.kt"
     fi
     if [ "$base" = ExactPickerHostStub.kt ] && [ "$has_date_picker" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/pickers/ExactPickerHost.kt"
@@ -1182,6 +1194,7 @@ compile_host() {
     rm -f "$stage/classes/exact/android/SettingsStubKt.class" "$stage/classes/exact/android/ScrollSnapStubKt.class"
     rm -f "$stage/classes/exact/android/orientation/ScreenActivityStubKt.class" \
         "$stage/classes/exact/android/power/WakeActivityStubKt.class"
+    rm -f "$stage/classes/exact/android/PopoverStubKt.class"
     rm -f "$stage/classes/exact/android/OpenUrlStubKt.class"
     rm -f "$stage/classes/exact/android/ExactGradientsStubKt.class"
     if [ "$has_date_picker" = 0 ]; then

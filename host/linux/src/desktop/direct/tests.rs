@@ -73,8 +73,8 @@ fn seeded_fields_keep_native_editing_requirements_on_gtk() {
         );
         let plan = contract::compile(&source).unwrap();
         let mut options = Options::default();
-        options.prepare_direct(&plan);
-        (options.direct, options.text_input)
+        options.prepare_direct(&plan, "org.example.entry");
+        (options.direct_id.is_some(), options.text_input)
     };
     assert_eq!(field("input"), (true, true));
     for tag in [
@@ -86,8 +86,9 @@ fn seeded_fields_keep_native_editing_requirements_on_gtk() {
         assert_eq!(field(tag), (false, false), "{tag}");
     }
     let mut options = Options::default();
-    options.prepare_direct(&contract::compile(LIST).unwrap());
-    assert!(options.direct && !options.text_input);
+    options.prepare_direct(&contract::compile(LIST).unwrap(), "org.example.seats");
+    assert_eq!(options.direct_id.as_deref(), Some("org.example.seats"));
+    assert!(!options.text_input);
 }
 
 #[test]
@@ -157,12 +158,52 @@ fn seeded_fractional_resize_replaces_the_layout_context() {
 fn seeded_direct_admission_follows_the_window_policy() {
     let plan = contract::compile("component Entry:\n  view:\n    text \"Welcome\"\n").unwrap();
     let mut plain = Options::default();
-    plain.prepare_direct(&plan);
-    assert!(plain.direct);
+    plain.prepare_direct(&plan, "org.example.seats");
+    assert_eq!(plain.direct_id.as_deref(), Some("org.example.seats"));
     let mut menu = Options {
         commands: Some(commands::Policy::read(&plan)),
         ..Default::default()
     };
-    menu.prepare_direct(&plan);
-    assert!(!menu.direct);
+    menu.prepare_direct(&plan, "org.example.seats");
+    assert!(menu.direct_id.is_none());
+}
+
+#[test]
+fn seeded_routes_use_the_window_visit() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/app.contract");
+    let plan = contract::compile_path(&path).unwrap();
+    let mut options = Options::default();
+    options.prepare_direct(&plan, "com.exact.notes");
+    assert_eq!(
+        options.direct_id.as_deref(),
+        cfg!(feature = "wayland-routes").then_some("com.exact.notes")
+    );
+    assert_eq!(options.text_input, options.direct_id.is_some());
+    #[cfg(feature = "wayland-routes")]
+    {
+        assert!(options.routed);
+        assert!(interaction::current_back(Some(8), 8));
+        assert!(!interaction::current_back(Some(9), 8));
+        assert!(!interaction::current_back(None, 8));
+    }
+}
+
+#[cfg(feature = "wayland-routes")]
+#[test]
+fn seeded_routed_dialog_retains_native_presentation() {
+    let source = r#"routes nav:
+  home "/":
+    note "/note"
+
+component Page:
+  view:
+    column:
+      text "Home"
+      dialog id="confirm" width=220 height=120:
+        text "Confirm"
+"#;
+    let plain = source.split("      dialog").next().unwrap();
+    assert!(supports(&contract::compile(plain).unwrap()));
+    assert!(!supports(&contract::compile(source).unwrap()));
 }

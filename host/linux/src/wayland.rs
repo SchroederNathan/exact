@@ -86,7 +86,11 @@ where
         scale: 1,
         shown_scale: 1,
     };
-    let mut state = Surface::open(name, surface, shm, base, shapes, output, &handle);
+    let identity = Identity {
+        title: name,
+        app_id: name,
+    };
+    let mut state = Surface::open(identity, surface, shm, base, shapes, output, &handle);
     let started = Instant::now();
     host.lend_clock(Box::new(move || started.elapsed().as_secs_f64() * 1000.0))?;
     // What another thread gives the session writes a byte here, which ends the loop's wait.

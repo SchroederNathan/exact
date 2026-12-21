@@ -225,7 +225,7 @@ fn seeded_history_bounds_the_conversation_and_keeps_text_intact() {
     let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
     let edit = draft.replace(0..0, "PEN").unwrap().unwrap();
     app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
-    assert_eq!(app.host.text("matches").as_deref(), Some("4096 matches"));
+    assert_eq!(app.host.text("matches").as_deref(), Some("4096 messages"));
     assert!(app.host.presented().unwrap().controls.len() < 40);
     visible(&app, 0);
     rows.push(rows[0].clone());
@@ -280,6 +280,61 @@ fn seeded_refuse_incomplete_or_non_text_conversations() {
 }
 
 #[test]
+fn seeded_passages_reveal_late_hits_and_stay_with_the_selected_message() {
+    let body = format!(
+        "{}\nMango by the sea 🥭\n{}\nSecond MANGO at dusk",
+        "x".repeat(9000),
+        "z".repeat(5000)
+    );
+    let messages = serde_json::json!({"messages":[
+        {"role":"user","content":body},
+        {"role":"assistant","content":"One mango"},
+        {"role":"user","content":"x".repeat(16384)}
+    ]});
+    let mut app = open(&messages.to_string());
+    let (face, revision) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, revision, "").unwrap();
+    let targets = app.targets();
+    let mut search = |app: &mut Display<History>, text| {
+        let edit = draft.replace(0..draft.units(), text).unwrap().unwrap();
+        app.deliver(targets.edit(edit), |f, _| Ok(f)).unwrap();
+    };
+    let next = |app: &mut Display<History>| {
+        app.host.press(app.host.find("next-hit").unwrap()).unwrap();
+        app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+    };
+    search(&mut app, "mAngo");
+    assert_eq!(
+        app.host.text("passage").as_deref(),
+        Some("Mango by the sea 🥭")
+    );
+    next(&mut app);
+    assert_eq!(
+        app.host.text("passage").as_deref(),
+        Some("Second MANGO at dusk")
+    );
+    assert_eq!(app.host.text("hit-count").as_deref(), Some("2 of 2"));
+    assert_eq!(app.host.text("body"), Some(body));
+    next(&mut app);
+    assert_eq!(app.host.text("hit-count").as_deref(), Some("1 of 2"));
+    next(&mut app);
+    app.dispatch(
+        Input::Stroke("ArrowDown", Held::default(), false),
+        |f, _| Ok(f),
+    )
+    .unwrap();
+    assert_eq!(app.host.text("passage").as_deref(), Some("One mango"));
+    assert!(app.host.find("next-hit").is_none());
+    search(&mut app, "x");
+    app.dispatch(Input::Stroke("End", Held::default(), false), |f, _| Ok(f))
+        .unwrap();
+    next(&mut app);
+    assert_eq!(app.host.text("hit-count").as_deref(), Some("2 of 16384"));
+    search(&mut app, "");
+    assert!(app.host.find("passage").is_none());
+}
+
+#[test]
 fn seeded_search_uses_whole_messages_and_intersects_the_reply_filter() {
     let body = format!("{}\nMango 海 🥭", "x".repeat(120));
     let mut messages = vec![serde_json::json!({"role":"user","content":"Mango tea"}); 96];
@@ -303,7 +358,7 @@ fn seeded_search_uses_whole_messages_and_intersects_the_reply_filter() {
     search(&mut app, "mAnGo");
     assert!(app.host.find("latest").is_none());
     assert_eq!(app.host.text("position").as_deref(), Some("1 of 96"));
-    assert_eq!(app.host.text("matches").as_deref(), Some("95 matches"));
+    assert_eq!(app.host.text("matches").as_deref(), Some("95 messages"));
     visible(&app, 0);
     search(&mut app, "");
     assert!(app.host.find("latest").is_some());
@@ -312,7 +367,7 @@ fn seeded_search_uses_whole_messages_and_intersects_the_reply_filter() {
     search(&mut app, "mAnGo");
     key(&mut app, "F5");
     assert_eq!(app.host.text("position").as_deref(), Some("5 of 96"));
-    assert_eq!(app.host.text("matches").as_deref(), Some("1 match"));
+    assert_eq!(app.host.text("matches").as_deref(), Some("1 message"));
     assert_eq!(app.host.text("body").as_ref(), Some(&body));
     search(&mut app, "tea");
     assert!(app.host.find("empty-search").is_some());
@@ -360,7 +415,7 @@ fn seeded_search_uses_whole_messages_and_intersects_the_reply_filter() {
 fn seeded_open_a_search_hit_in_context_and_return_to_the_same_reply() {
     let mut messages = vec![serde_json::json!({"role":"user","content":"Tea"}); 1200];
     for i in [2, 1187] {
-        messages[i] = serde_json::json!({"role":"assistant","content":"Tea"});
+        messages[i] = serde_json::json!({"role":"assistant","content":"Tea\nTry green tea"});
     }
     let mut app = open(&serde_json::json!({"messages": messages}).to_string());
     let (face, shown) = app.input_face().unwrap();
@@ -378,7 +433,11 @@ fn seeded_open_a_search_hit_in_context_and_return_to_the_same_reply() {
     key(&mut app, "F5");
     key(&mut app, "End");
     assert_eq!(app.host.text("position").as_deref(), Some("1188 of 1200"));
+    app.host.press(app.host.find("next-hit").unwrap()).unwrap();
+    app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+    assert_eq!(app.host.text("passage").as_deref(), Some("Try green tea"));
     key(&mut app, "Enter");
+    assert!(app.host.find("passage").is_none());
     visible(&app, 1187);
     key(&mut app, "ArrowUp");
     assert_eq!(app.host.text("position").as_deref(), Some("1187 of 1200"));
@@ -386,7 +445,8 @@ fn seeded_open_a_search_hit_in_context_and_return_to_the_same_reply() {
     key(&mut app, "Enter");
     assert_eq!(app.host.field_text(face.field.node), "tea");
     assert_eq!(app.host.text("position").as_deref(), Some("1188 of 1200"));
-    assert_eq!(app.host.text("matches").as_deref(), Some("2 matches"));
+    assert_eq!(app.host.text("matches").as_deref(), Some("2 messages"));
+    assert_eq!(app.host.text("passage").as_deref(), Some("Try green tea"));
     visible(&app, 1);
     key(&mut app, "Enter");
     let edit = draft.replace(0..3, "coffee").unwrap().unwrap();
@@ -402,7 +462,11 @@ fn seeded_keyboard_search_keeps_the_count_clear_of_the_field() {
     );
     let (face, frame) = app.input_face().unwrap();
     let mut draft = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
-    for (text, label) in [("ee", "1 match"), ("x", "0 matches"), ("e", "2 matches")] {
+    for (text, label) in [
+        ("ee", "1 message"),
+        ("x", "0 messages"),
+        ("e", "2 messages"),
+    ] {
         let edit = draft.replace(0..draft.units(), text).unwrap().unwrap();
         app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
         assert_eq!(app.host.text("matches").as_deref(), Some(label));
@@ -494,7 +558,7 @@ fn seeded_thread_pages_through_long_messages_and_opens_details_by_number() {
     let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
     let edit = draft.replace(0..0, "Last").unwrap().unwrap();
     app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
-    assert_eq!(app.host.text("matches").as_deref(), Some("1 match"));
+    assert_eq!(app.host.text("matches").as_deref(), Some("1 message"));
     key(&mut app, "r");
     assert!(app.host.find("thread").is_none());
     assert!(app.host.find("read").is_none());

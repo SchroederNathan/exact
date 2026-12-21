@@ -1,9 +1,16 @@
-use super::{SwiftHooks, SwiftSource};
+use super::{swift, SwiftHooks, SwiftSource};
 use std::fmt::Write;
 
-pub const TEXT_INPUT_HINTS: &str = r#"  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {
+pub fn text_input_hints(selection: bool) -> String {
+    let mut out = r#"  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {
     guard let snapshot, let r: ExactSceneFieldHints = snapshot.row(id, .fieldhints) else { return false }
-    let value = stringBytes { count in exact_snapshot_side_text(snapshot.raw, SceneTable.fieldhints.rawValue, UInt64(id), count) }
+"#.to_owned();
+    out.when(selection, r"    if let field = input as? UITextField {
+      let observer = r.selection_change == 0 ? nil : textAreaSelections
+      objc_setAssociatedObject(field, TextAreaSelections.key, observer, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
+");
+    out += r"    let value = stringBytes { count in exact_snapshot_side_text(snapshot.raw, SceneTable.fieldhints.rawValue, UInt64(id), count) }
     let colour = r.coloured != 0 ? packedControlColour(r.light, r.dark) : nil
     input.textInputSetPlaceholder(value, colour: colour)
     var keyboard = field_keyboard(r.keyboard)
@@ -16,7 +23,20 @@ pub const TEXT_INPUT_HINTS: &str = r#"  func applyTextInputHints(_ id: UInt32, _
       correction, r.spelling_off != 0 ? .no : .default,
       r.secure != 0)
   }
-"#;
+";
+    out
+}
+
+pub const HEADER_SELECTION: &str = r"extension SearchClear {
+  @MainActor @objc func textFieldDidChangeSelection(_ field: UITextField) {
+    original?.textFieldDidChangeSelection?(field)
+    selectionObserver(field)?.observe(field)
+  }
+}
+";
+
+pub(crate) const NO_SELECTION: &str =
+    "struct TextAreaSelections { @inline(__always) func observe(_ area: TextInputView) {} }\n";
 
 pub fn standalone_search_hooks(padded_fields: bool) -> String {
     let hooks = SwiftHooks {
@@ -26,13 +46,15 @@ pub fn standalone_search_hooks(padded_fields: bool) -> String {
         alerts: true,
         ..SwiftHooks::default()
     };
-    let mut out = format!("import UIKit\nextension SessionView {{\n{TEXT_INPUT_HINTS}}}\n");
+    let hints = text_input_hints(false);
+    let mut out = format!("import UIKit\nextension SessionView {{\n{hints}}}\n{NO_SELECTION}");
     hooks.emit_control_hooks(&mut out);
     out
 }
 
 impl SwiftHooks {
     pub(super) fn emit_control_hooks(&self, out: &mut String) {
+        out.when(self.header_search && self.field_selection, HEADER_SELECTION);
         out.when(
             self.window_tint,
             r#"@MainActor private let appAccent: UIColor? = {
@@ -133,19 +155,13 @@ impl SwiftHooks {
         }
         if self.field {
             types.push_str("  case SceneKind.field.rawValue:\n");
-            let base = if self.growing_textarea {
-                "GrowingTextArea"
-            } else {
-                "SceneTextArea"
-            };
-            let area = if self.textarea && self.markdown {
+            let base = swift(self.growing_textarea, "GrowingTextArea", "SceneTextArea");
+            if self.textarea && self.markdown {
                 let _ = writeln!(out, "typealias MarkdownTextAreaBase = {base}");
-                "MarkdownTextArea"
-            } else {
-                base
-            };
+            }
             out.push_str("@MainActor func installEditor(_ view: SessionView, _ child: UIView) {\n  if let field = child as? UITextField { view.installField(field) }\n");
             if self.textarea {
+                let area = swift(self.markdown, "MarkdownTextArea", base);
                 let _ = writeln!(
                     types,
                     "    if node.flags & SceneFlag.fieldMultiline != 0 {{ return {area}.self }}"
@@ -156,12 +172,11 @@ impl SwiftHooks {
             }
             out.push_str("}\n");
             if self.search_field {
-                if self.alerts {
-                    types.push_str("    if view.adoptedPromptFields.contains(node.node), let prompt = view.views[node.node] { return type(of: prompt) }\n");
-                }
-                if !self.padded_fields {
-                    out.push_str("extension SessionView { typealias PlatformSearchField = UISearchTextField }\n");
-                }
+                types.when(self.alerts, "    if view.adoptedPromptFields.contains(node.node), let prompt = view.views[node.node] { return type(of: prompt) }\n");
+                out.when(
+                    !self.padded_fields,
+                    "extension SessionView { typealias PlatformSearchField = UISearchTextField }\n",
+                );
                 types.push_str("    return singleLineFieldType(view, node)\n");
             } else {
                 types.push_str("    return (view.views[node.node] as? UITextField).map { Swift.type(of: $0) } ?? SessionView.PlatformTextField.self\n");

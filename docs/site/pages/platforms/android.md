@@ -58,6 +58,18 @@ Exact draws most of an Android app itself, on one canvas: boxes, text, buttons, 
 
 Checkboxes, switches, radio buttons, sliders, selects, date and time inputs and progress bars do not appear on Android yet, and `exact check android` does not report them. Which controls Android draws next is decided by measurement on phones.
 
+### Popovers and menus
+
+Android centers a popover in its own window and leaves the page undimmed. A tap outside reaches the control under your finger. For `popover="auto"` and `popover="hint"`, that tap or Back also requests dismissal. Android receives the outside touch as soon as your finger goes down. A button that targets the open popover runs its own command on release.
+
+A `manual` popover stays open on an outside tap or Back. Give it a button with `popovertarget` and `popovertargetaction="hide"`. An explicit `closedby` overrides these defaults. Use `any` for both ways to dismiss, `closerequest` for Back alone or `none` for neither.
+
+Opening an `auto` or `hint` popover does not by itself close an unrelated popover on Android. Accessibility services cannot reach the page behind an open popover.
+
+If a `dialog` has a `popover` attribute, `showModal()` and `command="show-modal"` still open it as a modal dialog. The page dims and receives no touches until the dialog closes.
+
+Give a `role="menu"` popover an `aria-label`. Android exposes the menu as a list with that name, as it does for a native popup menu. A `role="alertdialog"` popover uses a modal native alert. Its default allows Back only.
+
 ## Known limits
 
 `exact check android` refuses these, which other platforms accept:

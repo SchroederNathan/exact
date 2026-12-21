@@ -1,0 +1,99 @@
+type Note = {
+  id: string,
+  name: string,
+  body: string,
+}
+
+type Batch = {
+  notes: Note[],
+  skipped: number,
+}
+
+fn selected(notes: Note[], index: number) -> Note:
+  match notes.at(index) {
+    case some(note) => note,
+    case none => Note(id="", name="", body="")
+  }
+
+fn excerpt(text: string, at: number) -> string:
+  ((text.slice(max(0, at - 20), at).split("\n").at(-1) ?? "") + (text.slice(at, at + 120).split("\n").at(0) ?? "")).trim()
+
+fn snippet(text: string, lower: string, term: string) -> string:
+  excerpt(text.length == lower.length ? text : lower, max(0, lower.indexOf(term)))
+
+fn preview(body: string, term: string) -> string:
+  body == "" ? "Empty" : term == "" ? excerpt(body, 0) : snippet(body, body.toLowerCase(), term)
+
+component SearchNotes:
+  state query = ""
+  state cursor = 0
+  state accepted = ""
+  resource batch = selectedNotes() as shape Batch else empty()
+  derive term = query.trim().toLowerCase()
+  derive matches = batch.notes.filter(note => term == "" || note.name.toLowerCase().includes(term) || note.body.toLowerCase().includes(term))
+  derive current = selected(matches, cursor)
+  derive content = current.body.toLowerCase()
+  derive offset = term == "" ? -1 : content.indexOf(term)
+  derive line = offset < 0 ? 0 : content.slice(0, offset).split("\n").length
+  action search(value: string):
+    query = value
+    cursor = 0
+  action pick(index: number):
+    cursor = index
+    scrollIntoView("results", index, block="nearest")
+    focus("open")
+  action review:
+    if current.id != "":
+      pick(cursor)
+  action openNote(id: string):
+    if id != "" && current.id == id:
+      accepted = `${id}:${line}`
+      close()
+  action cancel:
+    close()
+  action navigate(key: string, event: KeyboardEvent):
+    if key == "Escape":
+      cancel()
+      preventDefault()
+    elif key == "f" && event.ctrlKey && !event.altKey && !event.metaKey:
+      focus("find")
+      preventDefault()
+    elif matches.length > 0 && (key == "Home" || key == "End" || key == "ArrowUp" || key == "ArrowDown"):
+      pick(key == "Home" ? 0 : key == "End" ? matches.length - 1 : min(matches.length - 1, max(0, cursor + (key == "ArrowUp" ? -1 : 1))))
+      preventDefault()
+  view:
+    column keydown=navigate padding=20 gap=12 width="100%" height="100%" box-sizing="border-box" background-color="light-dark(#f5f4ee, #1c2626)":
+      head title="Find in notes"
+      row height=32 align-items="center" gap=10:
+        column width=6 height=26 border-radius=3 background-color="light-dark(#b65939, #ec956e)"
+        text "Find in notes" flex=1 font-size=23 font-weight=700 color="light-dark(#283b36, #f4f3ec)"
+        button "Cancel" press=cancel testId="cancel" aria-keyshortcuts="Escape" appearance="none" width=86 height=32 border-radius=6 background-color="light-dark(#e5e8e1, #344542)" color="light-dark(#364d48, #edede4)" font-size=15 display="flex" align-items="center" justify-content="center"
+      input id="find" testId="find" value=query input=search submit=review inputmode="search" maxlength=128 height=36 placeholder="Find a phrase or file name" aria-label="Search selected notes"
+      if pending(batch):
+        text "Reading the selected notes…" font-size=16 color="light-dark(#38544a, #cfdbd6)"
+      elif failed(batch):
+        text "Could not load these notes. Choose up to 32 files in one folder." testId="failure" font-size=16 color="light-dark(#a24022, #ffc4a6)"
+      else:
+        row align-items="center" height=20 gap=12:
+          text (term == "" ? (matches.length == 1 ? "1 note on disk" : `${matches.length} notes on disk`) : `${matches.length} of ${batch.notes.length} ${batch.notes.length == 1 ? "note" : "notes"}`) testId="count" font-size=15 font-weight=600 color="light-dark(#38544a, #cfdbd6)"
+          if batch.skipped > 0:
+            text `${batch.skipped} skipped` testId="skipped" font-size=14 font-weight=600 color="light-dark(#a24022, #ffc4a6)"
+        if matches.length == 0:
+          text (batch.notes.length == 0 ? "No readable notes. Choose UTF-8 .md files up to 16 KiB each." : "No matching notes. Try another phrase.") flex=1 font-size=16 color="light-dark(#38544a, #cfdbd6)"
+        else:
+          for filter in [term] key=filter:
+            list id="results" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=64 background-color="light-dark(#ffffff, #263431)":
+              for hit, i in matches key=i:
+                button appearance="none" press=pick(i) width="100%" height=64 aria-label=`Select ${hit.name}, ${preview(hit.body, term)}` testId=`row-${i}` padding=0:
+                  row width="100%" height=64 align-items="center" gap=13 padding-right=14 box-sizing="border-box" background-color=(i == cursor ? "light-dark(#d8ebe3, #364f48)" : "light-dark(#ffffff, #263431)"):
+                    column width=4 height=64 background-color=(i == cursor ? "light-dark(#317258, #abdbc7)" : "light-dark(#ffffff, #263431)")
+                    column flex=1 min-width=0 gap=3:
+                      text hit.name testId=`name-${i}` font-size=16 font-weight=600 color="light-dark(#263e36, #f2f4eb)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                      text preview(hit.body, term) testId=`snippet-${i}` font-size=14 color="light-dark(#455c55, #cedbd4)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                    if term != "" && i == cursor:
+                      text (line > 0 ? `Line ${line}` : "File name") testId=`line-${i}` font-size=14 color="light-dark(#415b53, #d7e6dd)"
+        row height=38 align-items="center" gap=14:
+          text (batch.skipped == 0 ? "Disk copies only · Ctrl+F to search" : "Only readable UTF-8 .md files up to 16 KiB each") font-size=14 color="light-dark(#455c55, #cedbd4)" flex=1
+          if current.id != "":
+            for choice in [current] key=`${choice.id}:${term}`:
+              button "Open note" id="open" testId="open" press=openNote(choice.id) aria-label=`Open ${choice.name} for editing` width=120 height=36 font-size=15 font-weight=600 border-radius=6 appearance="none" display="flex" align-items="center" justify-content="center" background-color="light-dark(#285b49, #abdbc7)" color="light-dark(#ffffff, #162d26)"

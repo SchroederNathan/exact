@@ -69,7 +69,7 @@ fn redraw(last: Option<Footprint>, next: Option<Footprint>) -> Option<Rect> {
 impl Model {
     // Every control, including focus and scroll indicators, paints inside its clip.
     fn footprint(&self, page: usize) -> Option<Footprint> {
-        if self.first.is_some() || self.scale != ONE {
+        if self.first.is_some() || self.scale != ONE || self.bar_height() != 0 {
             return None;
         }
         let Background::Pixels(p) = self.ground.as_ref()? else {
@@ -118,7 +118,7 @@ pub(in crate::desktop) fn prepare(connection: Connection) -> Option<Display> {
 pub(super) fn run(
     display: Display,
     host: &mut Model,
-    name: &str,
+    app_id: &str,
     text_input: bool,
 ) -> Result<(), String> {
     let Display {
@@ -157,7 +157,11 @@ pub(super) fn run(
         waiting: 0,
         urgent: false,
     };
-    let mut state = Surface::open(name, surface, shm, base, shapes, output, &handle);
+    let identity = Identity {
+        title: &host.name,
+        app_id,
+    };
+    let mut state = Surface::open(identity, surface, shm, base, shapes, output, &handle);
 
     let mut focus_until = None;
     loop {
@@ -244,7 +248,7 @@ pub(super) fn run(
                         host.point_field(x, true);
                     }
                 }
-                Input::KeyDown(code) => host.key(code),
+                Input::KeyDown(code) => host.key(code, false),
                 Input::Compose(event) => {
                     if let Some(m) = &mut method {
                         m.receive(host, *event);
@@ -293,7 +297,7 @@ pub(super) fn run(
         }
         if let (Some((code, at)), Some((_, period))) = (state.held, state.repeat) {
             if Instant::now() >= at {
-                host.key(code);
+                host.key(code, true);
                 state.held = Some((code, Instant::now() + period));
             }
         }

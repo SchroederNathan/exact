@@ -1018,6 +1018,9 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("detail_search");
     let header = root.join("apple/swift/HeaderSearch.swift");
+    let field = include_str!("../../swift/Field.swift");
+    let offsets = &field[field.find("extension TextInputView {").unwrap()
+        ..field.find("extension Snapshot {").unwrap()];
     let navigation = fs::read_to_string(root.join("apple/swift/Navigation.swift")).unwrap();
     let start = navigation
         .find("  private func isInteractiveTransition(")
@@ -1029,6 +1032,9 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
     let after = search + applier[search..].find("\n    var ancestors").unwrap();
     let text = format!(
         r#"{}
+typealias TextInputView = UITextField
+{offsets}
+{}
 extension SessionView {{
 {}
   func applySearchRemoval(_ snapshot: Snapshot) {{
@@ -1043,6 +1049,7 @@ extension SessionView {{
 @inline(__always) private func isRefreshControlHook<T: UIView>(_: T, _: UIView) -> Bool {{ false }}
 "#,
         fs::read_to_string(&source).unwrap(),
+        exact_apple_tool::build::HEADER_SELECTION,
         &navigation[start..end],
         &applier[search..after]
     );

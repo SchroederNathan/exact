@@ -75,6 +75,11 @@ impl Keyboard {
         // SAFETY: state remains live and the name is nul-terminated.
         unsafe { xkb_state_mod_name_is_active(self.0, name.as_ptr(), 8) > 0 }
     }
+    #[cfg(feature = "wayland-routes")]
+    pub fn alt_only(&self) -> bool {
+        self.active(c"Mod1") && !self.active(c"Mod4")
+    }
+
     pub fn shift(&self) -> bool {
         self.active(c"Shift")
     }
