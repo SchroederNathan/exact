@@ -65,8 +65,8 @@ private final class Arrangements {
     }
   }
   var pairs: [UInt32: Pair] = [:]
-  // Child rows and the native binding advance independently.
-  private var pending: [UInt32: NavigationBarSettings] = [:]
+  // Keep authored settings across missing children and temporary bar ownership changes.
+  private var bindings: [UInt32: NavigationBarSettings] = [:]
 
   static func installed(_ host: SessionView) -> Arrangements? {
     objc_getAssociatedObject(host, key) as? Arrangements
@@ -126,13 +126,15 @@ private final class Arrangements {
     let changed = Set(revision.native_views.map(\.node))
     let routes = changed.union(revision.removedNodes(.nativeviewdata))
     var bars: [(Pair, NavigationBarSettings)] = []
-    for id in Set(state.pairs.keys).union(state.pending.keys).union(changed) {
+    var claimed = Set<UInt64>()
+    for id in changed { state.bindings[id] = readSettings(scene, id) }
+    let candidates = Set(state.pairs.keys).union(state.bindings.keys)
+    for id in candidates.sorted(by: { (scene.place($0) ?? .max) < (scene.place($1) ?? .max) }) {
       let pair = state.pairs[id]
-      let waiting = state.pending.removeValue(forKey: id)
       let binding: ExactSceneNativeViewData? = scene.row(id, .nativeviewdata)
-      let settings = changed.contains(id) ? readSettings(scene, id) : pair?.bar.settings ?? waiting
+      if binding == nil { state.bindings[id] = nil }
       let children = scene.children(id)
-      guard binding != nil, let settings, let layout = settings.layout, children.count == 2,
+      guard var settings = state.bindings[id], let layout = settings.layout, children.count == 2,
         let first = scene.node(children[0]), let second = scene.node(children[1]),
         children.allSatisfy({ host.views[$0] is UIScrollView }),
         let entry = sequence(first: id, next: { UInt32(exactly: scene.parent($0)) })
@@ -140,7 +142,6 @@ private final class Arrangements {
         let owner = host.controllers[entry.visit],
         let (target, frame) = host.views[id].map({ ($0, $0.bounds) }) ?? host.placement(id)
       else {
-        if binding != nil, let settings, settings.layout != nil { state.pending[id] = settings }
         if let pair { state.remove(host, id, pair, &changes) }
         continue
       }
@@ -182,6 +183,7 @@ private final class Arrangements {
         controller.didMove(toParent: owner)
         for child in children { host.mount(child, ordering: false) }
       }
+      if settings.title != nil, !claimed.insert(entry.visit).inserted { settings.title = nil }
       if settings.title == nil || routes.contains(entry.node) || revision.header.whole != 0 {
         pair.bar.release(owner)
       }
@@ -199,9 +201,7 @@ private final class Arrangements {
         secondary: host.views[pair.panes[1].node] as? UIScrollView)
       syncBlankLargeTitle(host, owner, pair.ownerNode)
     }
-    if state.pairs.isEmpty && state.pending.isEmpty {
-      objc_setAssociatedObject(host, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-    }
+    if state.bindings.isEmpty { state.close(host) }
   }
 
   static func readSettings(_ scene: Snapshot, _ id: UInt32) -> NavigationBarSettings? {

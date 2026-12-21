@@ -110,6 +110,10 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   ) {
     let update = SceneRevision()
     update.header = .init(revision: revision, whole: 0, roots: 0)
+    if scene.nodes[home.node] != nil {
+      update.header.roots = 1
+      update.children = [home.node]
+    }
     revision += 1
     update.chrome = [.init(node: 20, bar: hidden ? 2 : 1, large: large ? 1 : 0, scroll: scroll)]
     update.scroll_positions = writes
@@ -479,13 +483,16 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
       update.header = .init(revision: revision, whole: 1, roots: 1)
       revision += 1
       update.entries = [home]
-      update.children = [20, 70, 71, 72]
-      update.nodeChildren = [20: [70], 70: [71, 72]]
+      update.children = [20, 80, 70, 81, 82, 71, 72]
+      update.nodeChildren = [20: [80, 70], 80: [81, 82], 70: [71, 72]]
       update.nodes = [
-        .init(node: 20, children_offset: 1, children_count: 1, width: 390, height: 844),
-        .init(node: 70, children_offset: 2, children_count: 2, width: 390, height: 844),
-        .init(node: 71, flags: SceneFlag.scrolls, width: 195, height: 844),
-        .init(node: 72, flags: SceneFlag.scrolls, width: 195, height: 844),
+        .init(node: 20, children_offset: 1, children_count: 2, width: 390, height: 844),
+        .init(node: 80, children_offset: 3, children_count: 2, width: 390, height: 422),
+        .init(node: 81, flags: SceneFlag.scrolls, width: 195, height: 422),
+        .init(node: 82, flags: SceneFlag.scrolls, width: 195, height: 422),
+        .init(node: 70, children_offset: 5, children_count: 2, y: 422, width: 390, height: 422),
+        .init(node: 71, flags: SceneFlag.scrolls, width: 195, height: 422),
+        .init(node: 72, flags: SceneFlag.scrolls, width: 195, height: 422),
       ]
       update.native_views = bindings
       update.chrome = [.init(node: 20)]
@@ -509,6 +516,33 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
       released.minimizationBehavior == .automatic && released.safeAreaAdjustment == .automatic
         && released.restorationBehavior == .atScrollEdge,
       "pane release restored a route omitted by recovery")
+    let first = ExactSceneNativeViewData(
+      node: 80,
+      payload: "arranged-panes\0"
+        + #"{"pane-layout":"horizontal","title-display":"large","content-scroll":"primary","bar-minimization":"on-scroll-down"}"#
+    )
+    recover([route, first])
+    publish(false, scroll: 0, bindings: [pair])
+    check(
+      page.contentScrollView(for: .top) === host.views[81]
+        && page.navigationItem.largeTitleDisplayMode == .always
+        && page.navigationItem.navigationBarMinimization.minimizationBehavior == .onScrollDown,
+      "the first titled arrangement lost the shared bar")
+    publish(false, scroll: 0, removed: [80])
+    check(
+      page.contentScrollView(for: .top) === reader
+        && page.navigationItem.largeTitleDisplayMode == .never
+        && page.navigationItem.navigationBarMinimization.minimizationBehavior == .never,
+      "the surviving arrangement did not inherit the bar and route settings")
+    publish(false, scroll: 0, bindings: [first])
+    check(
+      page.contentScrollView(for: .top) === host.views[81],
+      "the returning first pane did not reclaim the bar")
+    publish(false, scroll: 0, removed: [70, 80])
+    let baseline = page.navigationItem.navigationBarMinimization
+    check(
+      baseline.minimizationBehavior == .never && baseline.safeAreaAdjustment == .automatic,
+      "a shared bar leaked an outgoing override into the route")
     closeArrangements(host)
   }
 }
