@@ -12,9 +12,11 @@ import javax.imageio.ImageIO;
 // The image store records both dimensions for the same cache entry.
 public class ImageDecoder {
     public record Source(File file, byte[] bytes) {}
-    public record ImageInfo(Size size) {
+    public record ImageInfo(Size size, ColorSpace colorSpace) {
         public Size getSize() { return size; }
         public String getMimeType() { return "image/png"; }
+        public boolean isAnimated() { return false; }
+        public ColorSpace getColorSpace() { return colorSpace; }
     }
 
     private Size target;
@@ -45,8 +47,17 @@ public class ImageDecoder {
         if (image == null) throw new IOException("invalid image");
         var decoder = new ImageDecoder();
         var natural = new Size(image.getWidth(), image.getHeight());
-        listener.onHeaderDecoded(decoder, new ImageInfo(natural), source);
+        var colorSpace = new ColorSpace(image.getColorModel().getColorSpace().isCS_sRGB());
+        listener.onHeaderDecoded(decoder, new ImageInfo(natural, colorSpace), source);
         var target = decoder.target == null ? natural : decoder.target;
-        return Bitmap.createBitmap(target.getWidth(), target.getHeight(), Bitmap.Config.ARGB_8888);
+        var bitmap = Bitmap.createBitmap(target.getWidth(), target.getHeight(), Bitmap.Config.ARGB_8888);
+        for (int y = 0; y < bitmap.getHeight(); ++y) {
+            int sy = y * image.getHeight() / bitmap.getHeight();
+            for (int x = 0; x < bitmap.getWidth(); ++x) {
+                int sx = x * image.getWidth() / bitmap.getWidth();
+                bitmap.setPixel(x, y, image.getRGB(sx, sy));
+            }
+        }
+        return bitmap;
     }
 }

@@ -215,6 +215,28 @@ internal object ImageEventsTest {
             check(thumbnail.width == 64 && thumbnail.height == 32)
             check(header.right == 256f && header.bottom == 128f) { "Evicted the original PNG dimensions" }
 
+            val stripes = BufferedImage(256, 128, BufferedImage.TYPE_INT_ARGB)
+            for (y in 0 until stripes.height) for (x in 0 until stripes.width) {
+                val color = when {
+                    x < 128 -> if (x % 2 == 0) 0xff000000 else 0xffffffff
+                    else -> if (y % 2 == 0) 0xffff0000 else 0x00000000
+                }
+                stripes.setRGB(x, y, color.toInt())
+            }
+            ImageIO.write(stripes, "png", File(assets, "stripes.png"))
+            val url = "assets/stripes.png"
+            header.set(0f, 0f, 0f, 0f)
+            check(store.getOrFetch(url, 64, 64, FIT_COVER) == null)
+            drain()
+            val cover = checkNotNull(store.getOrFetch(url, 64, 64, FIT_COVER, header)) {
+                "A downscaled PNG cover failed to decode"
+            }
+            check(cover.width == 128 && cover.height == 64)
+            check(header.right == 256f && header.bottom == 128f)
+            check(cover.getPixel(0, 0) == 0xff808080.toInt())
+            check(cover.getPixel(127, 63) == 0x80ff0000.toInt())
+            check(store.getOrFetch(url, 64, 64, FIT_COVER) === cover)
+
             val late = 1 to "app:/data/late.png"
             show(late)
             drain()

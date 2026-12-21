@@ -8,6 +8,7 @@ public class Bitmap {
     private final int width;
     private final int height;
     final int[] pixels;
+    private boolean recycled;
 
     private Bitmap(int width, int height) {
         this.width = width;
@@ -17,6 +18,22 @@ public class Bitmap {
 
     public static Bitmap createBitmap(int width, int height, Config config) {
         return new Bitmap(width, height);
+    }
+
+    public static Bitmap createBitmap(int[] colors, int width, int height, Config config) {
+        var result = new Bitmap(width, height);
+        System.arraycopy(colors, 0, result.pixels, 0, result.pixels.length);
+        return result;
+    }
+
+    public int getAllocationByteCount() { return pixels.length * Integer.BYTES; }
+    public void recycle() { recycled = true; }
+
+    public void getPixels(int[] out, int offset, int stride, int x, int y, int w, int h) {
+        if (recycled) throw new IllegalStateException("recycled bitmap");
+        for (int row = 0; row < h; ++row) {
+            System.arraycopy(pixels, (y + row) * width + x, out, offset + row * stride, w);
+        }
     }
 
     public void prepareToDraw() {}
@@ -30,6 +47,7 @@ public class Bitmap {
     }
 
     public int getPixel(int x, int y) {
+        if (recycled) throw new IllegalStateException("recycled bitmap");
         return pixels[y * width + x];
     }
 
