@@ -401,7 +401,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 row.kind
             }
             Op::Call if guard_calls && stack.pop()?.0 == String => {
-                match super::guard_call(b, step.op, arg)? {
+                match super::guard_call(b, arg)? {
                     Stdlib::Trim => String,
                     Stdlib::IsEmpty => Bool,
                     _ => return None,
