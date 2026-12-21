@@ -26,6 +26,12 @@ fn a_value_edit_after_layout_keeps_the_flexed_input_size() {
     let fixed = CHANGE.replace("flex:1;width:0", "flex:none;width:20px");
     assert!(matches!(fixture(&fixed, "", HARNESS).outcome,
         Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "28"));
+
+    let intrinsic = CHANGE
+        .replace("<input", "<input size=9")
+        .replace("flex:1;width:0", "flex:none")
+        .replace(r#"width="127""#, r#"width="76""#);
+    admit(&intrinsic, "");
 }
 
 #[test]
