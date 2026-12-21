@@ -154,6 +154,95 @@ fn border_box_ratio_transfers_the_height_after_clamping_to_the_borders() {
 }
 
 #[test]
+fn a_negative_inline_start_can_keep_an_oversized_atomic_on_the_line() {
+    for (parent, first, next, height) in [
+        ("", 50, r#"<span style="margin-left:-40px">XXX</span>"#, 10),
+        ("", 50, r#"<span style="margin-left:-39px">XXX</span>"#, 20),
+        (
+            "",
+            50,
+            r#"<canvas style="width:10px;margin-left:-20px"></canvas>"#,
+            10,
+        ),
+        (
+            "",
+            50,
+            r#"<canvas style="width:10px;margin-left:-19px"></canvas>"#,
+            20,
+        ),
+        ("", 40, r#"<span style="margin-right:-40px">XXX</span>"#, 20),
+        (
+            "",
+            50,
+            r#"<span><canvas style="width:10px;margin-left:-20px"></canvas></span>"#,
+            20,
+        ),
+        (
+            "",
+            50,
+            r#"<span style="margin:0 -10px"><canvas style="width:10px"></canvas></span>"#,
+            10,
+        ),
+        (
+            "direction:rtl",
+            50,
+            r#"<span style="margin-left:-20px"><canvas style="width:10px"></canvas></span>"#,
+            20,
+        ),
+        (
+            "white-space:break-spaces",
+            50,
+            r#" <span style="margin-left:-50px">XXX</span>"#,
+            20,
+        ),
+    ] {
+        let page = format!(
+            r#"{AHEM}<style>canvas {{height:6px}}</style>
+            <div id="t" style="width:40px;font:10px/1 Ahem;{parent}" data-expected-height="{height}"><canvas
+            style="width:{first}px"></canvas>{next}</div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn a_negative_start_cannot_recover_an_earlier_overflowing_separator() {
+    for (word, height, left, top) in [("XXX", 10, 40, 2), ("XXXX", 20, 0, 12)] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;width:40px;font:10px/1 Ahem"
+                data-expected-height="{height}">{word} <canvas style="width:50px;height:6px"
+                data-offset-x="{left}" data-offset-y="{top}"></canvas><span
+                style="margin-left:-100px">X</span></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn a_separate_space_can_fit_with_its_own_margins() {
+    for (left, height) in [(5, 30), (15, 20)] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="width:28px;font:10px/1 Ahem"
+                data-expected-height="{height}"><canvas style="width:30px;height:6px"></canvas>XX<span
+                style="margin-left:{left}px;margin-right:-35px"> </span>X</div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn a_kept_space_must_fit_before_the_inline_end_margin() {
+    let page = format!(
+        r#"{AHEM}<style>canvas {{height:6px}}</style>
+        <div id="t" style="position:relative;width:40px;font:10px/1 Ahem;white-space:break-spaces"
+            data-expected-height="20"><canvas style="width:50px"></canvas><span
+            style="margin:0 -30px">XXX </span><canvas style="width:10px"
+            data-offset-x="-20" data-offset-y="12"></canvas></div>"#
+    );
+    admit(&page, READY);
+}
+
+#[test]
 fn definite_css_sizes_an_empty_image_against_the_content_box() {
     let page = r#"<div style="width:210px;height:80px;min-height:18px;padding:15px;border:5px solid">
         <img id="t" src="" style="width:40%;height:75%" data-expected-width="84" data-expected-height="60">

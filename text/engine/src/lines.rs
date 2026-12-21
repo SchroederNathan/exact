@@ -628,6 +628,7 @@ pub(super) struct Measure {
     plain: bool,
     settled: usize,
     next_tab: usize,
+    next_edge: usize,
     x: f64,
     pub(super) origin: f64,
 }
@@ -764,7 +765,7 @@ pub(super) enum CandidateAction {
 
 /// Single shared candidate-decision rule used by both `LineJob::candidate` and
 /// `PreparedCore`'s glyphless line walker (`P11`, `LLP 1186.004` D2).
-#[inline]
+#[inline(always)]
 pub(super) fn classify_candidate(
     p: PreparedRef<'_>,
     line: Range<usize>,
@@ -819,6 +820,26 @@ pub(super) fn classify_candidate(
             && b.kind == BreakKind::Forced
             && wrap_before_newline(p, start, end, used, width, has_any)
     };
+    let mut stop = !fits_line || matches!(b.kind, BreakKind::Forced | BreakKind::End);
+    if b.kind == BreakKind::Soft && p.filter == BreakFilter::Layout && !fits(used, width) {
+        let cut = p.trim_end_at(end);
+        let cells = &p.flow.cells;
+        if cut > start && cells[cut - 1].is_atomic() && !cells[cut - 1].is_place() {
+            // An opening edge can pull the atomic back before the next word.
+            // Another atomic can do so only if no earlier break fits.
+            let advance = if has_any || p.flow.opens_inline_at(p.flow.byte(cut)) {
+                p.edge_width_at(cut).0
+            } else {
+                p.flow.atomic(cut).map_or(0., |a| a.width.to_f64())
+            };
+            stop = !fits(used + advance, width);
+            // A separator trimmed at the earlier break now takes up space.
+            let before = used - (p.prefix[cut] - p.prefix[cut - 1]);
+            if !stop && has_any && fits(before, width) {
+                return CandidateAction::Skip;
+            }
+        }
+    }
     if !fits_line && has_any && !wrap_newline {
         return CandidateAction::Stop;
     }
@@ -830,7 +851,6 @@ pub(super) fn classify_candidate(
         return CandidateAction::Skip;
     }
     let emergency = b.kind == BreakKind::Emergency;
-    let stop = !fits_line || matches!(b.kind, BreakKind::Forced | BreakKind::End);
     CandidateAction::Push {
         emergency,
         stop,
@@ -842,11 +862,17 @@ impl Measure {
     pub(super) fn new(p: PreparedRef<'_>, start: usize, origin: f64) -> Self {
         let first = p.trim_start_at(start);
         let edges = p.edge_prefix();
+        let inline_edges = &p.itemization.edges;
         Self {
             start: first,
             hanging: None,
             plain: p.plain_measure(),
             settled: first,
+            next_edge: if p.filter == BreakFilter::Layout && p.has_negative_edges {
+                inline_edges.partition_point(|e| e.byte <= p.flow.byte(first))
+            } else {
+                inline_edges.len()
+            },
             next_tab: p.tabs().partition_point(|t| t.0 < first),
             x: origin + edges.get(first).map_or(0., |end| end - edges[start]),
             origin,
@@ -1047,6 +1073,39 @@ impl Scan {
             let Some(used) = self.measure.through(p, end, soft, Some(self.width), budget) else {
                 return Poll::Pending;
             };
+            // Text must fit before a negative edge pulls the pen back.
+            // A space trimmed at this break counts again at the next one.
+            let m = &mut self.measure;
+            for edge in &p.itemization.edges[m.next_edge..] {
+                if edge.byte > b.byte() || soft && edge.byte == b.byte() && p.trim_end_at(end) < end
+                {
+                    break;
+                }
+                if !budget.charge(1) {
+                    return Poll::Pending;
+                }
+                m.next_edge += 1;
+                if edge.width < 0. && self.seen[0] {
+                    let at = p.flow.index(edge.byte);
+                    let trimmed = p.trim_end_at(at);
+                    let pen = |j: usize| m.x - m.origin + (p.prefix[j] - p.prefix[m.settled]);
+                    let opening = pen(trimmed) + p.edge_width_at(trimmed).0;
+                    // A space whose opening already overflows is tried
+                    // with both edges. Otherwise it must fit before closing.
+                    let i = if edge.start || !fits(opening, self.width) {
+                        trimmed
+                    } else {
+                        at.min(p.trim_end_at(end))
+                    };
+                    let cells = &p.flow.cells;
+                    if i > m.settled && cells[i - 1].is_text() && cells[at - 1].is_text() {
+                        let before = pen(i) - p.edge_width_at(i - 1).1.min(0.);
+                        if !fits(before, self.width) {
+                            return Poll::Ready(false);
+                        }
+                    }
+                }
+            }
             self.measuring = false;
             self.next += 1;
             let mut fits_line = fits(used, self.width);

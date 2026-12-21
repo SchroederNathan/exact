@@ -125,6 +125,7 @@ pub struct PreparedCore {
     pub(crate) plain_prefix_header: bool,
     /// True iff at least one run belongs to a cursive joining script (`Arabic`, etc.).
     pub(crate) has_joining_runs: bool,
+    pub(super) has_negative_edges: bool,
     pub(crate) estimated_heap_bytes: u32,
     pub tab_size: f64,
     pub(super) prefix: Vec<f64>,

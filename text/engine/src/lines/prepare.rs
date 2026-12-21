@@ -539,8 +539,10 @@ impl Prepared {
         } else {
             Vec::new()
         };
+        let mut has_negative_edges = false;
         for e in &itemization.edges {
             charge!(work);
+            has_negative_edges |= e.width < 0.;
             let i = flow.index(e.byte);
             if e.start {
                 if let Some(v) = edge_width.get_mut(i) {
@@ -796,9 +798,7 @@ impl Prepared {
             && break_space_items.is_empty()
             && spaced_hyphens.is_empty()
             && tabs.is_empty()
-            && edge_width.is_empty()
-            && edge_prefix.is_empty()
-            && removed_edge_prefix.is_empty()
+            && !has_edges
             && box_fonts.is_empty()
             && word_segmentations.is_empty()
             && vertical_calc.is_empty()
@@ -846,6 +846,7 @@ impl Prepared {
             soft_breaks_prefix_exact,
             plain_prefix_header: simple_header,
             has_joining_runs,
+            has_negative_edges,
             estimated_heap_bytes,
             tab_size: settings.tab_size,
             prefix,
