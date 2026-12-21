@@ -403,22 +403,23 @@ fn extra_table_height_follows_the_row_minimums() {
 
 #[test]
 fn table_height_rounding_ends_at_the_last_row_with_weight() {
-    // A spare pixel split 1:2 gives the first row 21 of its 64 units.
-    for (heights, starts) in [
-        ([1., 2., 0., 0.], [0, 85, 256, 256]),
-        ([1., 0., 2., 0.], [0, 85, 85, 256]),
-        ([0., 0., 0., 0.], [0, 64, 128, 192]),
+    // 257 units leave a remainder both for a 1:2 split and for four equal rows.
+    for (heights, expected) in [
+        ([1., 2., 0., 0.], [(0, 85), (85, 172), (257, 0), (257, 0)]),
+        ([1., 0., 2., 0.], [(0, 85), (85, 0), (85, 172), (257, 0)]),
+        ([0.; 4], [(0, 64), (64, 64), (128, 64), (192, 65)]),
     ] {
         for budget in [1, u32::MAX] {
             let mut style = source(vec![GridTrackSize::Auto], vec![]);
             style.display = Display::Table;
-            style.size[1] = LengthValue::Px(4.);
+            style.size[1] = LengthValue::Px(257. / 64.);
             let (mut tree, root, cells) = fixture(style, heights.len());
             for (cell, height) in cells.into_iter().zip(heights) {
                 tree.set_style(
                     cell,
                     BoxStyle {
-                        size: [LengthValue::Auto, LengthValue::Px(height)],
+                        display: Display::Grid,
+                        min_size: [LengthValue::Auto, LengthValue::Px(height)],
                         ..Default::default()
                     },
                 );
@@ -431,8 +432,11 @@ fn table_height_rounding_ends_at_the_last_row_with_weight() {
             let (id, _, spent) = finish(&mut job, budget);
             assert!(spent <= budget);
             let rows = geometry(&job, id);
-            let actual: Vec<_> = rows.iter().map(|(p, _)| p.y.raw()).collect();
-            assert_eq!(actual, starts, "heights {heights:?}, budget {budget}");
+            let actual: Vec<_> = rows
+                .iter()
+                .map(|(p, s)| (p.y.raw(), s.height.raw()))
+                .collect();
+            assert_eq!(actual, expected, "heights {heights:?}, budget {budget}");
         }
     }
 }
