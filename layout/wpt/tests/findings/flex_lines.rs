@@ -151,6 +151,25 @@ fn bound_the_product_before_expanding_column_lists() {
 }
 
 #[test]
+fn a_second_flex_check_can_see_the_harness_log_grow() {
+    let column = r#"<div id="t" style="display:inline-flex;flex-direction:column;min-height:567px"
+        data-expected-height="567"><div style="display:flex;flex-direction:column"><div>1</div></div></div>"#;
+    let existing = format!(r#"<div id="log"></div>{column}"#);
+    let twice = "checkLayout('#t', false); checkLayout('#t')";
+    admit(&existing, CHECK);
+    refuse(&existing, &format!("<script>{twice}</script>"), "font");
+
+    let appended = format!(
+        r#"<style>div {{border:10px solid}}</style><body onload="{twice}">
+        <div id="t" style="display:flex;flex-direction:column" data-expected-height="58">
+          <div>1</div>
+        </div>"#
+    );
+    admit(&appended.replace(twice, "checkLayout('#t')"), "");
+    refuse(&appended, "", "font");
+}
+
+#[test]
 fn inline_columns_need_room_for_their_widest_item_and_each_border() {
     let check = "<script>checkLayout('.stack')</script>";
     let column = r#"<div class="stack" style="display:inline-flex;flex-direction:column;min-height:310px"

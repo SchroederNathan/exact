@@ -905,6 +905,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   labels together and each implicit grid row separately. The bound limits
   admission only. The solvers use the line height without a glyph advance.
 
+  Require one check for these flex items. A later check can observe
+  progress text in the harness log and a taller body.
+
   In a single-line flex column, apply the same bound separately to each
   text item. The column must be a block directly under an unstyled body.
   It fills the available width or has a fixed content width. Each item

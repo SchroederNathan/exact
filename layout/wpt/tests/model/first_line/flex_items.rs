@@ -227,7 +227,7 @@ pub(super) fn prepare(
     computed: &[parity::Computed],
     body: usize,
 ) -> Option<Formatted> {
-    if !styles.iter().any(|s| flex(s.display)) {
+    if !doc.single_static_check() || !styles.iter().any(|s| flex(s.display)) {
         return None;
     }
     if computed
