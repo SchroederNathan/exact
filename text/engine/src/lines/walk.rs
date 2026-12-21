@@ -206,7 +206,7 @@ impl PreparedCore {
             return None;
         }
         let p = self.query_ref(offer);
-        let indent = (start == 0).then(|| offer.indent.to_f64()).unwrap_or(0.);
+        let indent = line_indent(offer.indent, start == 0);
         let width = offer.width.to_f64() - indent;
         let summary = scan_summary_from(p, start, usize::MAX, indent, width);
         let mut fallback = None;
@@ -264,11 +264,7 @@ impl PreparedCore {
         let mut prev_was_emergency = false;
         while cursor.cell < self.flow.cells.len() {
             let start = cursor.cell;
-            let indent = if start == 0 {
-                offer.indent.to_f64()
-            } else {
-                0.
-            };
+            let indent = line_indent(offer.indent, start == 0);
             let width = offer.width.to_f64() - indent;
             let summary = scan_summary_from(p, start, break_cursor, indent, width);
             let b = summary.point;

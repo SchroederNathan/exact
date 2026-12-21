@@ -41,6 +41,14 @@ fn line_width(used: f64, offer: f64) -> LayoutUnit {
     }
 }
 
+fn line_indent(indent: LayoutUnit, first: bool) -> f64 {
+    if first {
+        indent.to_f64()
+    } else {
+        0.
+    }
+}
+
 fn safe_line_edge(cache: &CachedRun, byte: usize) -> bool {
     if shaping::joining_run(&cache.run) {
         byte == cache.run.bytes.start || byte == cache.run.bytes.end
@@ -522,11 +530,7 @@ impl Prepared {
                 continue;
             }
             let end = p.flow.index(b.byte());
-            let indent = if start == 0 {
-                p.settings.indent.to_f64()
-            } else {
-                0.
-            };
+            let indent = line_indent(p.settings.indent, start == 0);
             let cached = fast_ok
                 .then(|| p.try_intrinsic_segment(start, end, b, indent, caps))
                 .flatten();
@@ -1152,11 +1156,7 @@ impl LineJob {
             } else {
                 p.first_break(self.start, self.break_cursor)
             };
-            let indent = if self.continuation {
-                0.
-            } else {
-                p.settings.indent.to_f64()
-            };
+            let indent = line_indent(p.settings.indent, !self.continuation);
             // Tab stops count from the paragraph's inline start. The line's
             // physical origin and its distance from that edge can differ
             // when a float excludes one side of a right-to-left line.
