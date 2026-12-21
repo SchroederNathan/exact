@@ -491,6 +491,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   when each cell holds one empty block with fixed pixel dimensions. The
   grid sizes the rows from their contents. The table needs automatic
   width. Its height can be automatic, or stretched with one row group.
+  When the rows share extra height in proportion to their content, the
+  last nonzero row receives the rounding remainder. If all rows start
+  at zero, they share the height equally and the last takes the remainder.
   Require zero borders and padding, one static check of table or part
   sizes, and stable selectors when the harness appends its log. Refuse
   stretch on vertical table parts, where `height` sizes the inline axis.

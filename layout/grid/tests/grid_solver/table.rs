@@ -402,6 +402,42 @@ fn extra_table_height_follows_the_row_minimums() {
 }
 
 #[test]
+fn table_height_rounding_ends_at_the_last_row_with_weight() {
+    // A spare pixel split 1:2 gives the first row 21 of its 64 units.
+    for (heights, starts) in [
+        ([1., 2., 0., 0.], [0, 85, 256, 256]),
+        ([1., 0., 2., 0.], [0, 85, 85, 256]),
+        ([0., 0., 0., 0.], [0, 64, 128, 192]),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut style = source(vec![GridTrackSize::Auto], vec![]);
+            style.display = Display::Table;
+            style.size[1] = LengthValue::Px(4.);
+            let (mut tree, root, cells) = fixture(style, heights.len());
+            for (cell, height) in cells.into_iter().zip(heights) {
+                tree.set_style(
+                    cell,
+                    BoxStyle {
+                        size: [LengthValue::Auto, LengthValue::Px(height)],
+                        ..Default::default()
+                    },
+                );
+            }
+            let mut solvers = registry();
+            solvers.table = solvers.grid;
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+            job.start(root, ConstraintSpace::default(), Solver::Table)
+                .unwrap();
+            let (id, _, spent) = finish(&mut job, budget);
+            assert!(spent <= budget);
+            let rows = geometry(&job, id);
+            let actual: Vec<_> = rows.iter().map(|(p, _)| p.y.raw()).collect();
+            assert_eq!(actual, starts, "heights {heights:?}, budget {budget}");
+        }
+    }
+}
+
+#[test]
 fn a_ratio_table_accounts_for_the_row_during_column_review() {
     for (size, align_self, expected) in [
         ([20., 70.], AlignSelf::Normal, [35, 70]),

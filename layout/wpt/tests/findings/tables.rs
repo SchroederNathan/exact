@@ -142,6 +142,25 @@ fn stretched_table_height_is_shared_in_proportion_to_row_heights() {
 }
 
 #[test]
+fn a_trailing_zero_height_row_receives_no_stretched_table_height() {
+    let rows = r#"<tr><td><div style="height:1px"></div></td></tr>"#.repeat(64);
+    let page = format!(
+        r#"<style>table {{border-spacing:0;height:stretch}}
+            tbody, tr, td {{height:stretch}} td {{padding:0}} td div {{width:10px}}</style>
+        <div style="height:66px"><table id="t"><tbody>{rows}
+            <tr data-expected-height="2"><td><div style="height:1px"></div></td></tr>
+            <tr data-expected-height="0"><td><div style="height:0"></div></td></tr>
+        </tbody></table></div>"#
+    );
+    admit(&page, CHECK);
+    let wrong = page.replace("expected-height=\"0\"", "expected-height=\"1\"");
+    assert!(
+        matches!(fixture(&wrong, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "0")
+    );
+}
+
+#[test]
 fn stretched_rows_cannot_share_excess_table_height_across_groups() {
     let page = r#"<style>table {border-spacing:0;height:stretch}
             tr {height:stretch} td {padding:0} td div {width:10px;height:0}</style>

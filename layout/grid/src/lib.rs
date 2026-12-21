@@ -371,6 +371,7 @@ impl GridFrame {
         // preferred size and maximum (CSS Tables 3 §3.9–10).
         if style.display == Display::Table {
             sizing.fit.table_max = Some(LayoutSum::ZERO);
+            sizing.fit.table_rows = axis == 1;
             sizing.fit.intrinsic_bounds[0] |= axis == 1 || basis.is_some();
         }
         sizing.fit_range =
