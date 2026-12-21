@@ -87,6 +87,8 @@ impl<T> WalkOutcome<T> {
 pub struct TightWidthNeedsShaper;
 
 struct ScanSummary {
+    indent: f64,
+    width: f64,
     last_idx: usize,
     end: usize,
     point: BreakPoint,
@@ -98,16 +100,12 @@ struct ScanSummary {
 
 /// Zero-alloc single-pass candidate scan sharing `Measure::through` and
 /// `classify_candidate` with `LineJob::candidate` (`P11`).
-fn scan_summary_from(
-    p: PreparedRef<'_>,
-    start: usize,
-    break_hint: usize,
-    origin: f64,
-    width: f64,
-) -> ScanSummary {
+fn scan_summary_from(p: PreparedRef<'_>, start: usize, break_hint: usize) -> ScanSummary {
+    let indent = line_indent(p.settings.indent, start == 0);
+    let width = p.settings.width.to_f64() - indent;
     let mut scan = Scan {
-        measure: Measure::new(p, start, origin),
-        origin,
+        measure: Measure::new(p, start, indent),
+        origin: indent,
         width,
         next: p.first_break(start, break_hint),
         leading: p.leading(start),
@@ -140,6 +138,8 @@ fn scan_summary_from(
         point = BreakPoint::new(p.flow.byte(end), BreakKind::Soft);
     }
     ScanSummary {
+        indent,
+        width,
         last_idx,
         end,
         point,
@@ -205,19 +205,8 @@ impl PreparedCore {
             return None;
         }
         let p = self.query_ref(offer);
-        let indent = line_indent(offer.indent, start == 0);
-        let width = offer.width.to_f64() - indent;
-        let summary = scan_summary_from(p, start, usize::MAX, indent, width);
-        let mut fallback = None;
-        Some(self.resolve_line_after_scan(
-            p,
-            cursor,
-            indent,
-            width,
-            &summary,
-            &mut shaper,
-            &mut fallback,
-        ))
+        let summary = scan_summary_from(p, start, usize::MAX);
+        Some(self.resolve_line_after_scan(p, cursor, &summary, &mut shaper, &mut None))
     }
 
     /// Walks all lines of the paragraph at `offer`, invoking `on_line` for each
@@ -232,8 +221,7 @@ impl PreparedCore {
         shaper: Option<&mut (dyn Shaper + '_)>,
         on_line: impl FnMut(LineRange),
     ) -> WalkOutcome<TextBlockMetrics> {
-        let mut fallback_job = None;
-        self.walk_bounded(offer, shaper, &mut fallback_job, None, on_line)
+        self.walk_bounded(offer, shaper, &mut None, None, on_line)
     }
 
     fn walk_bounded(
@@ -263,11 +251,9 @@ impl PreparedCore {
         let mut prev_was_emergency = false;
         while cursor.cell < self.flow.cells.len() {
             let start = cursor.cell;
-            let indent = line_indent(offer.indent, start == 0);
-            let width = offer.width.to_f64() - indent;
-            let summary = scan_summary_from(p, start, break_cursor, indent, width);
-            let b = summary.point;
-            let end = summary.end;
+            let summary = scan_summary_from(p, start, break_cursor);
+            let (b, end) = (summary.point, summary.end);
+            let (indent, width) = (summary.indent, summary.width);
             if !summary.wrap_newline {
                 break_cursor = summary.last_idx + 1;
             }
@@ -295,7 +281,6 @@ impl PreparedCore {
                         .is_some_and(|c| safe_line_edge(c, last_byte))
             };
 
-            let mut used_prefix_fast = false;
             let fast_range = (can_use_prefix_exact && !summary.wrap_newline).then(|| {
                 let first = self.trim_start_at(start).min(end);
                 let fit_end = self.trim_end_at(end).max(first);
@@ -331,29 +316,16 @@ impl PreparedCore {
                         baseline,
                     );
                     cursor = range.next;
-                    used_prefix_fast = true;
                     WalkOutcome::Exact(range)
                 })
             });
-            let outcome = fast_range.flatten().unwrap_or_else(|| {
-                self.resolve_line_after_scan(
-                    p,
-                    &mut cursor,
-                    indent,
-                    width,
-                    &summary,
-                    &mut shaper,
-                    fallback_job,
-                )
+            let fast_range = fast_range.flatten();
+            prev_was_emergency = fast_range.is_none() || b.kind == BreakKind::Emergency;
+            let outcome = fast_range.unwrap_or_else(|| {
+                self.resolve_line_after_scan(p, &mut cursor, &summary, &mut shaper, fallback_job)
             });
-            prev_was_emergency = !used_prefix_fast || b.kind == BreakKind::Emergency;
-            let range = match outcome {
-                WalkOutcome::Exact(r) => r,
-                WalkOutcome::Estimated(r) => {
-                    all_exact = false;
-                    r
-                }
-            };
+            all_exact &= outcome.is_exact();
+            let range = outcome.into_inner();
             metrics.line_count += 1;
             metrics.height = metrics.height.add(range.height);
             metrics.max_line_width = metrics.max_line_width.max(range.used);
@@ -371,20 +343,17 @@ impl PreparedCore {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn resolve_line_after_scan(
         &self,
         p: PreparedRef<'_>,
         cursor: &mut LineCursor,
-        indent: f64,
-        width: f64,
         summary: &ScanSummary,
         shaper: &mut Option<&mut (dyn Shaper + '_)>,
         fallback_job: &mut Option<LineJob>,
     ) -> WalkOutcome<LineRange> {
         let start = cursor.cell;
-        let end = summary.end;
-        let b = summary.point;
+        let (b, end) = (summary.point, summary.end);
+        let (indent, width) = (summary.indent, summary.width);
         let caps = shaper
             .as_ref()
             .map_or(self.shaper_caps, |sh| sh.capabilities());
