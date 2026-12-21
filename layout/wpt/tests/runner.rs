@@ -2,7 +2,7 @@
 //! checker calls flush pending edits through transactional revalidation.
 
 use crate::{
-    ahem::Font,
+    ahem::{FaceSizes, Font},
     compare::{Checks, Reading},
     document::Document,
     input::Files,
@@ -27,8 +27,9 @@ pub fn evaluate_scripted(
     let mut attr_overrides: BTreeMap<usize, BTreeMap<String, String>> = BTreeMap::new();
 
     // Build initial model and start a persistent `LayoutSession`.
+    let mut faces = FaceSizes::default();
     let mut initial_case =
-        model::convert_with_overrides(doc, path, files, font, &inline_overrides)?;
+        model::convert_with_overrides(doc, path, files, font, &inline_overrides, &mut faces)?;
     let area = initial_case.area;
     let initial_reading = std::mem::take(&mut initial_case.reading);
     let html_reading = crate::reading::html(doc, &initial_reading);
@@ -80,6 +81,7 @@ pub fn evaluate_scripted(
         path: &str,
         files: &Files,
         font: &Font<'_>,
+        faces: &mut FaceSizes,
         nodes: &[NodeKey],
         laid: &mut LaidOut,
         prev_styles: &mut [BoxStyle],
@@ -88,7 +90,7 @@ pub fn evaluate_scripted(
         initial_reading: &crate::reading::Styles,
         overrides: &BTreeMap<usize, BTreeMap<String, String>>,
     ) -> Result<(), String> {
-        let updated = model::convert_with_overrides(doc, path, files, font, overrides)?;
+        let updated = model::convert_with_overrides(doc, path, files, font, overrides, faces)?;
         let resize_only = overrides
             .values()
             .all(|props| props.keys().all(|p| p == "font-size"));
@@ -235,6 +237,7 @@ pub fn evaluate_scripted(
                     path,
                     files,
                     font,
+                    &mut faces,
                     &nodes,
                     &mut laid,
                     &mut prev_styles,

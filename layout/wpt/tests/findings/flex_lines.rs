@@ -195,6 +195,34 @@ fn ahem_glyphs_and_font_relative_widths_use_the_same_face_size() {
 }
 
 #[test]
+fn two_distinct_ahem_sizes_must_not_share_a_browser_face_key() {
+    for (first, next) in [("16.88", "16.885"), ("16.885", "16.88")] {
+        let row = format!(
+            r#"{AHEM}<div id="t" style="display:flex" data-expected-width="784">
+              <div style="font:{first}px Ahem">X</div>
+              <div style="font:{next}px Ahem">X</div>
+            </div>"#
+        );
+        refuse(&row, READY, "font");
+        admit(&row.replace(&format!("{next}px"), "16.89px"), READY);
+    }
+}
+
+#[test]
+fn a_font_size_edit_can_reuse_the_face_from_a_previous_layout() {
+    let page = format!(
+        r#"{AHEM}<div id="box" style="font:16.88px Ahem" data-expected-height="16">X</div>"#
+    );
+    let edit = r#"<script>document.fonts.ready.then(() => {
+        checkLayout('#box', false);
+        box.style.fontSize = "16.885px";
+        checkLayout('#box', true);
+    });</script>"#;
+    refuse(&page, edit, "font");
+    admit(&page, &edit.replace("16.885px", "16.875px"));
+}
+
+#[test]
 fn flex_columns_align_orthogonal_text_at_the_first_baseline_on_load() {
     let page = format!(
         r#"{AHEM}<body onload="checkLayout('#t')">

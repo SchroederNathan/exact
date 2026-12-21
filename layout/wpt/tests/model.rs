@@ -1,6 +1,6 @@
 pub use crate::model_names::display_name;
 use crate::{
-    ahem::{Ahem, Font, GlyphMetric, DEFAULT_SERIF},
+    ahem::{Ahem, FaceSizes, Font, GlyphMetric, DEFAULT_SERIF},
     document::{default_display, metadata, AhemLoad, Child, Document},
     input::Files,
     model_names::{
@@ -852,7 +852,14 @@ pub fn convert(
     files: &Files,
     font: &Font<'_>,
 ) -> Result<Case, String> {
-    convert_with_overrides(doc, doc_path, files, font, &BTreeMap::new())
+    convert_with_overrides(
+        doc,
+        doc_path,
+        files,
+        font,
+        &BTreeMap::new(),
+        &mut FaceSizes::default(),
+    )
 }
 
 pub fn convert_with_overrides(
@@ -861,6 +868,7 @@ pub fn convert_with_overrides(
     files: &Files,
     font: &Font<'_>,
     overrides: &BTreeMap<usize, BTreeMap<String, String>>,
+    faces: &mut FaceSizes,
 ) -> Result<Case, String> {
     let mut styles = compute(doc, doc_path, files, overrides)?;
     grid_tracks::validate_placement_edits(doc, &styles)?;
@@ -935,7 +943,7 @@ pub fn convert_with_overrides(
         style.text.font.weight = font.weight;
         style.text.font.font = match (font.family, font.weight, styles[index].writing.mode) {
             (Family::Serif, 400, WritingMode::HorizontalTb) => DEFAULT_SERIF,
-            _ if font.ready(doc) => crate::ahem::AHEM_FACE,
+            _ if font.ready(doc) => faces.record(font.size)?,
             _ => FontId(index.try_into().unwrap()),
         };
         style.text.text_align = styles[index].text_align;

@@ -666,6 +666,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   has a 13.12 px advance and a 10 px ascent. At 13.13 px the ascent
   is 11 px.
 
+  Nearby sizes can share a cached face. At 16.88 px followed by
+  16.885 px, both lines have a normal height of 16 px. Reverse the
+  order and both measure 17 px. Refuse distinct face sizes that map
+  to the same key, including sizes seen before a script edit.
+
   A horizontal block flex item can contain relatively positioned inline
   text, including a text-only `label` without a form association.
   Require one static check and verified Ahem. Read

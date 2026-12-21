@@ -11,6 +11,23 @@ pub fn face_size(css_px: f32) -> f32 {
     (css_px * 100.).trunc() / 100.
 }
 
+// The browser keys the face by whole hundredths of its truncated size.
+// In f32 both 16.87 and 16.88 give key 1687. The first face used wins,
+// even across layout flushes, so different sizes at one key are ambiguous.
+#[derive(Default)]
+pub struct FaceSizes(BTreeMap<u32, f32>);
+
+impl FaceSizes {
+    pub fn record(&mut self, css_px: f32) -> Result<FontId, String> {
+        let size = face_size(css_px);
+        let key = (size * 100.) as u32;
+        if *self.0.entry(key).or_insert(size) != size {
+            return Err("font".into());
+        }
+        Ok(AHEM_FACE)
+    }
+}
+
 pub fn line_metrics(font: FontId) -> FontMetrics {
     // The font key includes size. For regular 16 px serif, the pinned
     // browser's measureText("x") gives the face metrics. Subtracting
