@@ -76,43 +76,44 @@ fn table_baselines_come_from_the_edge_rows_even_with_captions() {
 #[test]
 fn non_cell_children_do_not_supply_table_row_baselines() {
     for budget in [1, u32::MAX] {
-        let mut style = source(vec![length(30.)], vec![length(20.)]);
-        style.display = Display::Table;
-        let (mut tree, root, items) = fixture(style, 2);
-        let placement = [[GridLine::Line(1), GridLine::Line(2)]; 2];
-        let mut cell = BoxStyle {
-            display: Display::TableCell,
-            size: [LengthValue::Px(10.), LengthValue::Px(10.)],
-            align_self: AlignSelf::Baseline,
-            ..Default::default()
-        };
-        cell.grid_item.placement = placement;
-        tree.set_style(items[0], cell);
+        for (display, height, y) in [(Display::TableCell, 20, 0), (Display::Block, 30, 10)] {
+            let mut style = source(vec![length(30.)], vec![GridTrackSize::Auto]);
+            style.display = Display::Table;
+            style.align_items = AlignItems::Baseline;
+            style.grid_container.justify_items = GridAlignment::Standard(AlignSelf::Baseline);
+            let (mut tree, root, items) = fixture(style, 2);
+            let mut cell = BoxStyle {
+                display,
+                size: [LengthValue::Px(10.), LengthValue::Px(20.)],
+                ..Default::default()
+            };
+            cell.grid_item.placement = [[GridLine::Line(1), GridLine::Line(2)]; 2];
+            let mut block = BoxStyle {
+                size: [LengthValue::Px(10.); 2],
+                ..Default::default()
+            };
+            block.grid_item.placement = cell.grid_item.placement;
+            block.margin[0] = LengthValue::Px(10.);
+            block.margin[3] = LengthValue::Px(10.);
+            tree.set_style(items[0], cell);
+            tree.set_style(items[1], block);
 
-        let mut block = BoxStyle {
-            size: [LengthValue::Px(10.), LengthValue::Px(10.)],
-            margin: [
-                LengthValue::Px(10.),
-                LengthValue::Px(0.),
-                LengthValue::Px(0.),
-                LengthValue::Px(0.),
-            ],
-            align_self: AlignSelf::Baseline,
-            ..Default::default()
-        };
-        block.grid_item.placement = placement;
-        tree.set_style(items[1], block);
-
-        let mut solvers = registry();
-        solvers.table = solvers.grid;
-        let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
-        job.start(root, ConstraintSpace::default(), Solver::Table)
-            .unwrap();
-        let (id, _, spent) = finish(&mut job, budget);
-        assert!(spent <= budget);
-        let table = job.arena().get(id);
-        assert_eq!(table.baselines.first, Some(px(7)));
-        assert_eq!(table.baselines.last, Some(px(7)));
+            let mut solvers = registry();
+            solvers.table = solvers.grid;
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+            job.start(root, ConstraintSpace::default(), Solver::Table)
+                .unwrap();
+            let (id, _, spent) = finish(&mut job, budget);
+            assert!(spent <= budget);
+            let table = job.arena().get(id);
+            assert_eq!(table.baselines.first, Some(px(y + 7)));
+            assert_eq!(table.baselines.last, Some(px(y + 7)));
+            assert_eq!(table.size.height, px(height));
+            // Both boxes share the column baseline in either kind of table.
+            let children = geometry(&job, id);
+            assert_eq!(children[0].0, point(10, y));
+            assert_eq!(children[1].0, point(10, 10));
+        }
     }
 }
 

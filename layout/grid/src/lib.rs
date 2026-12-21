@@ -394,6 +394,12 @@ impl GridFrame {
         item.range(axis, self.placement.as_ref().unwrap().first[axis])
     }
 
+    fn allows_baseline_sharing(&self, axis: usize, display: Display) -> bool {
+        axis == 0
+            || display == Display::TableCell
+            || !self.placement.as_ref().unwrap().has_table_cells
+    }
+
     fn child_question(ctx: &StepContext<'_>, node: NodeKey, kind: QuestionKind) -> FrameStep {
         let solver = ctx.tree.style(node).display.child_solver();
         FrameStep::Ask(Question { solver, node, kind })
@@ -795,6 +801,7 @@ impl GridFrame {
             let last = align == AlignSelf::LastBaseline;
             let lines = measured_baseline.unwrap_or_default();
             if (last || align == AlignSelf::Baseline)
+                && self.allows_baseline_sharing(axis, style.display)
                 && !logical_edges(parent.writing, style.margin)[axis].contains(&LengthValue::Auto)
                 && !cyclic_baseline(style, child_axis, lines, last, calc)
             {
@@ -1034,15 +1041,13 @@ impl GridFrame {
         let (size, lines) = ctx
             .arena
             .with(id, |f| (logical_size(parent.writing, f.size), f.baselines));
-        let table_cell_baselines = ctx.tree.style(ctx.node).display == Display::Table
-            && self.placement.as_ref().unwrap().has_table_cells;
         for (axis, sz) in size.into_iter().enumerate() {
             let Some((b, use_end)) = geometry.baseline(parent, axis, sz, lines) else {
                 continue;
             };
             let track = self.range(item, axis);
             let style = ctx.tree.style(item.node);
-            if cyclic_baseline(
+            let cyclic = cyclic_baseline(
                 style,
                 axis ^ usize::from(geometry.space.orthogonal_flow),
                 lines,
@@ -1051,18 +1056,14 @@ impl GridFrame {
             ) && self.axes[axis]
                 .as_ref()
                 .unwrap()
-                .intrinsic_or_flexible(&track)
-            {
+                .intrinsic_or_flexible(&track);
+            if cyclic || !self.allows_baseline_sharing(axis, style.display) {
                 geometry.align[axis] = if use_end {
                     AlignSelf::End
                 } else {
                     AlignSelf::Start
                 };
                 geometry.safe[axis] = true;
-                continue;
-            }
-            // Explicit table cells alone define shared row baselines.
-            if table_cell_baselines && style.display != Display::TableCell {
                 continue;
             }
             let (side, line) = sharing_edge(track, use_end);
