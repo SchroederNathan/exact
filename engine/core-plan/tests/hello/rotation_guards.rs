@@ -51,6 +51,24 @@ fn rotation_checks_text_guards_and_both_angles() {
 }
 
 #[test]
+fn rotation_links_text_checks_only_for_its_own_inputs() {
+    for (input, uses_calls) in [(r#"query == """#, false), ("query.trim().isEmpty()", true)] {
+        let source = ARROW
+            .replace("query.trim().isEmpty()", "blank")
+            .replace("  view:", &format!("  derive blank = {input}\n  view:"));
+        for other in ["", r#" display=(query.isEmpty() ? "none" : "flex")"#] {
+            let plan = compile(&format!("{}{other}\n", source.trim_end()));
+            let product = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+            assert_eq!(
+                product.contains("with_guarded_rotation"),
+                uses_calls,
+                "{input} {other}"
+            );
+        }
+    }
+}
+
+#[test]
 fn rotation_needs_its_selected_guard_reader() {
     use exact_core_plan::{native_tables::NativeTables, Links};
     const MASKED: Links = Links {

@@ -98,19 +98,26 @@ impl crate::paint::PaintUnit {
     }
 }
 
+/// A Boolean derive can call a string function even when the angle
+/// expression only loads the derive. Check the inputs in their mounted scope.
+pub fn uses_rotation_calls(p: &Plan) -> bool {
+    p.nodes.iter().any(|node| {
+        node_bindings(p, &node).any(|b| {
+            b.is_style(StyleId::Rotate)
+                && !crate::code::scalar_choice::<0>(p, node.arm, &b)
+                && crate::code::scalar_choice::<GUARD_CALLS>(p, node.arm, &b)
+        })
+    })
+}
+
 /// UIKit gestures and rotation transitions need a planar pose.
 pub fn rotation_on_node<const CHOICES: bool>(p: &Plan, node: &NodesRow) -> bool {
-    if CHOICES {
-        rotation_on_node_with::<ROTATION_GUARDS>(
-            p,
-            node,
-            AdmissionHost::UIKit,
-            css_declaration,
-            true,
-        )
+    let check = if CHOICES {
+        rotation_on_node_with::<ROTATION_GUARDS>
     } else {
-        rotation_on_node_with::<0>(p, node, AdmissionHost::UIKit, css_declaration, false)
-    }
+        rotation_on_node_with::<0>
+    };
+    check(p, node, AdmissionHost::UIKit, css_declaration, CHOICES)
 }
 
 /// Literals pair in declaration order. A computed rotation needs the
@@ -154,7 +161,8 @@ fn rotation_on_node_with<const SELECT: u32>(
         axes.next()
             .is_some_and(|axis| p.code_at(axis.expr) == p.code_at(angle.expr))
             && (calls || !needs_calls)
-            && (!computed || (index == 0 && crate::code::scalar_choice(p, node.arm, &angle)))
+            && (!computed
+                || (index == 0 && crate::code::scalar_choice::<SELECT>(p, node.arm, &angle)))
             && (!planar || rotation_choices::<SELECT>(p, &angle, true).is_some())
     }) && axes.next().is_none()
 }

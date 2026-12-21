@@ -835,20 +835,24 @@ mod scalar {
         arm: Option<ArmsId>,
         b: &BindingsRow,
     ) -> bool {
-        result::<COMPONENTS, false>(p, arm, b, None, &mut BTreeSet::new(), 0) == Some(Kind::Bool)
+        result::<COMPONENTS, 0>(p, arm, b, None, &mut BTreeSet::new(), 0) == Some(Kind::Bool)
     }
 
     #[cfg(not(exact_core_no_std))]
-    pub(crate) fn scalar_choice(p: &Plan, arm: Option<ArmsId>, b: &BindingsRow) -> bool {
+    pub(crate) fn scalar_choice<const SELECT: u32>(
+        p: &Plan,
+        arm: Option<ArmsId>,
+        b: &BindingsRow,
+    ) -> bool {
         matches!(
-            result::<true, true>(p, arm, b, None, &mut BTreeSet::new(), 0),
+            result::<true, SELECT>(p, arm, b, None, &mut BTreeSet::new(), 0),
             Some(Kind::Number | Kind::String)
         )
     }
 
     // The domain walk bounds the returned values. Check the stack on every path
     // to a decision, including predicates and alternatives inside derives.
-    fn result<const COMPONENTS: bool, const ROTATION: bool>(
+    fn result<const COMPONENTS: bool, const SELECT: u32>(
         plan: &Plan,
         arm: Option<ArmsId>,
         b: &BindingsRow,
@@ -859,8 +863,9 @@ mod scalar {
         if depth == super::MAX_CHOICE_DEPTH {
             return None;
         }
+        let rotation = crate::paint::rotates(b);
         let mut checked_input = |reader, op, id| {
-            let ty = input_type::<COMPONENTS>(plan, reader, op, id, ROTATION)?;
+            let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation)?;
             if op == Op::LoadDerive && seen.insert((id, depth)) {
                 let inner = BindingsRow {
                     expr: super::domain::alternative_body(plan, id)?,
@@ -868,7 +873,7 @@ mod scalar {
                 };
                 let owner = plan.derives[id as usize].owner;
                 let row = plan.type_(ty);
-                if result::<COMPONENTS, ROTATION>(plan, owner, &inner, Some(ty), seen, depth + 1)?
+                if result::<COMPONENTS, SELECT>(plan, owner, &inner, Some(ty), seen, depth + 1)?
                     != row.kind
                 {
                     return None;
@@ -960,7 +965,7 @@ mod scalar {
                     stack.clear();
                     row.kind
                 }
-                Op::Call if ROTATION && stack.pop()? == Kind::String => {
+                Op::Call if SELECT & crate::GUARD_CALLS != 0 && stack.pop()? == Kind::String => {
                     match exact_plan::Stdlib::from_wire(arg as u8)? {
                         exact_plan::Stdlib::Trim => Kind::String,
                         exact_plan::Stdlib::IsEmpty => Kind::Bool,

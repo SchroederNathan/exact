@@ -1390,7 +1390,7 @@ fn style_entries(
             (_, false, _) => format!("fixed_with::<{selection}>()"),
         };
         if let Some(choices) = rotation {
-            if choices && guarded {
+            if choices && exact_core_plan::presentation::uses_rotation_calls(p) {
                 write!(unit, ".with_guarded_rotation::<{photo}>()").unwrap();
             } else {
                 write!(unit, ".with_rotation::<{choices}, {photo}>()").unwrap();
