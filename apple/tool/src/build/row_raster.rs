@@ -79,6 +79,7 @@ pub(super) const ROW_RASTER_HOOKS: &str = "\
 func prepareRowRasterApply(_ view: SessionView, _ snapshot: Snapshot, _ touched: inout Set<UInt32>, _ gates: inout Set<UInt32>, _ geometry: inout [UInt32], _ replaced: inout [UInt32], _ reordered: inout [UInt32], _ moved: inout [UInt32], _ removed: [UInt32]) { RowRasterHost.prepareApply(view, snapshot: snapshot, touched: &touched, gates: &gates, geometry: &geometry, replaced: &replaced, reordered: &reordered, moved: &moved, removed: removed) }
 func finishRowRasterApply(_ view: SessionView, _ snapshot: Snapshot) { RowRasterHost.finishApply(view, snapshot: snapshot) }
 func rowRasterView(_ view: SessionView, _ id: UInt32) -> UIView? { RowRasterHost.attached(to: view)?.activeTiles[id]?.view }
+func isRasterRow(_ view: SessionView, _ id: UInt32) -> Bool { RowRasterHost.attached(to: view)?.ownsRow(id) == true }
 @MainActor func rowAccessElement(_ view: SessionView, _ node: ExactSceneNode, _ parent: UIView) -> UIAccessibilityElement { RowRasterHost.ensure(on: view).accessElement(node, parent) }
 func setRowRasterScrollerActive(_ view: SessionView, _ scrollId: UInt32, _ active: Bool) { RowRasterHost.setScrollerActive(view, scrollId: scrollId, active: active) }
 func checkRowRasterPendingScroll(_ view: SessionView, _ scroll: UIScrollView) { RowRasterHost.materializeApproachingRows(view, scroll: scroll) }

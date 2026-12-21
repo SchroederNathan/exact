@@ -123,6 +123,10 @@ final class RowRasterHost {
     objc_getAssociatedObject(view, assocKey()) as? RowRasterHost
   }
 
+  func ownsRow(_ id: UInt32) -> Bool {
+    activeTiles[id] != nil || pendingOffscreenRows[id] != nil
+  }
+
   static func ensure(on view: SessionView) -> RowRasterHost {
     if let existing = attached(to: view) { return existing }
     let host = RowRasterHost(owner: view)

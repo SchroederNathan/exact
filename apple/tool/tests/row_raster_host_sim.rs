@@ -712,14 +712,16 @@ struct RowRasterHostSimTests {
     check(content == [tile.layer, native.layer, edge], "restoring the scroll edge reordered the mixed rows")
     edge.removeFromSuperlayer()
     if #available(iOS 26.0, *) {
-      for (index, rank) in [Int64(1), 0].enumerated() {
-        test_scene_stack(SceneArray.stacking.rawValue, SceneTable.paintorder.rawValue, 10, rank)
+      let ranks: [(UInt32, Int64)] = [(10, 1), (10, 0), (11, 1), (11, 0)]
+      for (index, (node, rank)) in ranks.enumerated() {
+        test_scene_stack(SceneArray.stacking.rawValue, SceneTable.paintorder.rawValue, node, rank)
         test_scene_commit_revision(UInt64(index + 2), 0, nil, 0)
         view.take()
         check(RowRasterHost.attached(to: view)?.activeTiles[10]?.view === tile,
           "a rank-only update retired the tile")
-        check(list.topPaintRank == CGFloat(rank) && tile.layer.zPosition == 0
-          && native.layer.zPosition == -CGFloat(rank), "the tile rank escaped the scroll edge")
+        let top = node == 10 ? CGFloat(rank) : 0
+        check(list.topPaintRank == top && tile.layer.zPosition == 0
+          && native.layer.zPosition == -top, "a nested rank changed the scroll edge depth")
         waitForTiles(UInt64(index + 2))
       }
     }

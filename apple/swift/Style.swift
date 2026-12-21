@@ -444,7 +444,10 @@ extension SessionView {
     }
     for id in paintOrderNodes {
       var at = snapshot.parent(id)
-      while at >= 0 && views[UInt32(at)] == nil { at = snapshot.parent(UInt32(at)) }
+      // A tile owns its descendants' paint order even while it is waiting for pixels.
+      while at >= 0 && views[UInt32(at)] == nil && !isRasterRow(self, UInt32(at)) {
+        at = snapshot.parent(UInt32(at))
+      }
       if let changed, !changed.contains(at) { continue }
       stacked.insert(at >= 0 ? at : -1)
       if #available(iOS 26.0, *), at >= 0, let scroll = views[UInt32(at)] as? SceneScroll,
@@ -473,6 +476,7 @@ extension SessionView {
         guard let scroll = owner as? SceneScroll else { return z }
         return z - scroll.topPaintRank
       }
+      if isRasterRow(self, parent) { return rank ?? 0 }
       node = parent
     }
   }
@@ -846,6 +850,7 @@ private func presentsTransforms(_: some UIView) -> Bool { false }
 private func boxShadowFaceHook(_: some UIView, _: UInt32) {}
 private func outerShadowLayers(_: some UIView, _: UInt32) -> [CALayer] { [] }
 private func rowRasterView(_: some UIView, _: UInt32) -> UIView? { nil }
+private func isRasterRow(_: some UIView, _: UInt32) -> Bool { false }
 private func refreshBoxShadowAppearanceHook(_: some UIView) {}
 private func refreshMotionAppearanceHook(_: some UIView) {}
 private func notifyScrollRebalanceImages(_: some UIView) {}
