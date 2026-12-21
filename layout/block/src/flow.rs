@@ -658,9 +658,14 @@ impl Child {
         } else if let Some(at) = placed {
             at.y - origin.y
         } else if let Some(edge) = self.clearance {
-            // The previous margin affects the hypothetical top but cannot
-            // collapse through the new clearance into the following sibling.
-            edge.max(self.base + sum(margin(f.pending, lead)))
+            // The hypothetical top includes the preceding margin. An empty
+            // block can carry both signs through it, even when they sum to zero.
+            let top = if self_collapsing {
+                join(f.pending, end_margin_strut)
+            } else {
+                margin(f.pending, lead)
+            };
+            edge.max(self.base + sum(top))
         } else {
             self.base + lead
         };
