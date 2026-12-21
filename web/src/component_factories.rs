@@ -121,11 +121,8 @@ fn svg_tint_style(
         0 => None,
         1 => colors.into_values().next(),
         _ => {
-            let entries = colors
-                .into_iter()
-                .map(|(k, css)| format!("{k}:{css}"))
-                .collect::<Vec<_>>()
-                .join(",");
+            let entries =
+                crate::resource::comma(colors.into_iter().map(|(k, css)| format!("{k}:{css}")));
             Some(format!("({{{entries}}}[$p[{index}]])"))
         }
     })

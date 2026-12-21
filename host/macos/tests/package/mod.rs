@@ -222,6 +222,7 @@ fn seeded_probe_waits_only_for_the_named_mount() {
     label = "Resume"
   view:
     column:
+      button "Once" testId="once" disabled=playing press=play
       button "Play" testId="playtest" press=play
       button "Locked" testId="locked" disabled=true press=step
       input bind=query aria-label="Query" testId="query" width=120 height=24
@@ -315,6 +316,34 @@ final class Panel: ExactNativeInstance {
     );
     assert_eq!(late["script"]["steps"], 3);
     assert!(probe_texts(&late).contains(&"Resume"), "{late}");
+
+    // A burst counts and times only accepted presses, then the script continues.
+    let refused = run("bench-press:locked:3;bench-press:absent:2");
+    assert_eq!(
+        refused["script"]["missed"],
+        serde_json::json!(["bench-press:locked:3", "bench-press:absent:2"]),
+        "{refused}"
+    );
+    assert_eq!(refused["script"]["steps"], 0, "{refused}");
+    for metric in ["median_ms", "p95_ms", "max_ms"] {
+        assert_eq!(refused["script"][metric].as_f64(), Some(0.0), "{refused}");
+    }
+    let bursts = [
+        "bench-press:once:3",
+        "bench-press:playtest",
+        "bench-press:playtest:0",
+        "bench-press:playtest:-1",
+    ];
+    let burst = run(&format!(
+        "{};bench-press:playtest:2;press:playtest",
+        bursts.join(";")
+    ));
+    assert_eq!(
+        burst["script"]["missed"],
+        serde_json::json!(bursts),
+        "{burst}"
+    );
+    assert_eq!(burst["script"]["steps"], 4, "{burst}");
 }
 
 #[test]
@@ -419,10 +448,13 @@ fn seeded_probe_settings_stay_in_the_selected_directory() {
         .unwrap()
         .path();
     assert_eq!(fs::read(&slot).unwrap(), b"1");
-    for (size, text) in [(16384, "Count 1"), (16385, "Count 0")] {
-        fs::write(&slot, format!("{:<size$}", 1)).unwrap();
-        in_dir("A", false, Ok(text));
-    }
+    let mut value = vec![b'1'];
+    value.resize(256 * 1024, b' ');
+    fs::write(&slot, &value).unwrap();
+    in_dir("A", false, Ok("Count 1"));
+    value.push(b' ');
+    fs::write(&slot, value).unwrap();
+    in_dir("A", false, Ok("Count 0"));
     fs::remove_file(&slot).unwrap();
     std::os::unix::fs::symlink(root.join("app.json"), &slot).unwrap();
     in_dir("A", true, Err("read"));

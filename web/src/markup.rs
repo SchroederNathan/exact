@@ -70,11 +70,7 @@ impl Node {
         } else {
             format!(
                 "children:[{}]",
-                self.children
-                    .iter()
-                    .map(|c| c.row(site, serial, suffix))
-                    .collect::<Vec<_>>()
-                    .join(",")
+                crate::resource::comma(self.children.iter().map(|c| c.row(site, serial, suffix)))
             )
         };
         format!(
@@ -113,11 +109,7 @@ impl Content {
         let mut serial = 0;
         format!(
             "[{}]",
-            self.nodes
-                .iter()
-                .map(|n| n.row(site, &mut serial, suffix))
-                .collect::<Vec<_>>()
-                .join(",")
+            crate::resource::comma(self.nodes.iter().map(|n| n.row(site, &mut serial, suffix)))
         )
     }
 }

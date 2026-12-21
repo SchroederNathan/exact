@@ -186,12 +186,11 @@ pub(crate) fn document(
         // it would without it.
         let selected = plan.resources[index].placeholder.is_none();
         let mut kinds = kinds();
-        let args = row
-            .args
-            .iter()
-            .map(|(_, arg)| js_for_kind(arg, kinds.next().unwrap_or(TypeKind::String)))
-            .collect::<Vec<_>>()
-            .join(",");
+        let args = crate::resource::comma(
+            row.args
+                .iter()
+                .map(|(_, arg)| js_for_kind(arg, kinds.next().unwrap_or(TypeKind::String))),
+        );
         let call = if selected {
             format!("start({index},{source},[{args}])")
         } else if plan.facts.development {
@@ -385,11 +384,7 @@ fn js(t: &Term) -> String {
         Term::If(c, a, b) => format!("({}?{}:{})", js(c), js(a), js(b)),
         Term::Record(fields) => format!(
             "[{}]",
-            fields
-                .iter()
-                .map(|(_, v)| js(v))
-                .collect::<Vec<_>>()
-                .join(",")
+            crate::resource::comma(fields.iter().map(|(_, v)| js(v)))
         ),
         Term::OptSome(inner) => js(inner),
     }
@@ -492,6 +487,7 @@ pub(crate) struct Transport {
     pub mutations: bool,
     pub direct: bool,
     pub app_mutations: bool,
+    pub account: bool,
     pub modules: bool,
 }
 
@@ -684,7 +680,9 @@ pub(crate) fn wire_transport(
     normalized: bool,
     keep_headers: bool,
 ) -> Result<String, String> {
-    let factory = if transport.app_mutations {
+    let factory = if transport.app_mutations && transport.account {
+        "typeof source==='string'?accountSend({appSource:source,args,gen:accountGen}):sources[source](args)"
+    } else if transport.app_mutations {
         "typeof source==='string'?{appSource:source,args}:sources[source](args)"
     } else {
         "sources[source](args)"
@@ -768,7 +766,19 @@ pub(crate) fn wire_transport(
         send
     };
     let mut carrier = carrier + "\n";
-    carrier.push_if(transport.app_mutations, include_str!("app-mutation.js"));
+    if transport.app_mutations {
+        let mut app = include_str!("app-mutation.js").to_owned();
+        // Rollback can restore an active entry after its login has ended.
+        app.patch(
+            "/*login.current*/",
+            pick(transport.account, "entry.request.gen === accountGen && "),
+        )?;
+        app.patch(
+            "/*login.complete*/",
+            pick(transport.account, "if (entry.request.gen === accountGen) "),
+        )?;
+        carrier.push_str(&app);
+    }
     let (direct, deferred, retirement) = if transport.startup {
         ("", carrier.as_str(), "entry.controller?.abort();")
     } else {

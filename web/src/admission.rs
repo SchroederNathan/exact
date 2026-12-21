@@ -8,7 +8,7 @@ use exact_diag::Diagnostic;
 use std::path::Path;
 
 use crate::{
-    diagnostic::{refusal, STATIC},
+    diagnostic::{input_error, refusal, unsupported, STATIC},
     provenance,
 };
 
@@ -87,7 +87,7 @@ enum Source<'a> {
 
 pub(crate) fn authored_account(manifest: &serde_json::Value) -> Result<(), Box<Diagnostic>> {
     if let Some((message, fix)) = contract::Manifest::web_account_refusal(manifest) {
-        return Err(refusal(STATIC, message, fix).into());
+        return Err(unsupported(message, fix));
     }
     Ok(())
 }
@@ -95,13 +95,8 @@ pub(crate) fn authored_account(manifest: &serde_json::Value) -> Result<(), Box<D
 pub(crate) fn authored_data(manifest: &serde_json::Value) -> Result<(), Box<Diagnostic>> {
     if let Some(words) = manifest["data"].as_array() {
         for word in words.iter().filter_map(serde_json::Value::as_str) {
-            crate::projection::props::data_name(word).map_err(|why| {
-                refusal(
-                    crate::diagnostic::INPUT,
-                    why,
-                    "Rename the word in app.json and Contract",
-                )
-            })?;
+            crate::projection::props::data_name(word)
+                .map_err(input_error("Rename the word in app.json and Contract"))?;
         }
     }
     Ok(())
@@ -220,10 +215,7 @@ fn authored_hatches(
             };
             let mut diagnostic = refusal(STATIC, message, fix);
             diagnostic.range = provenance::range(map, site, app).ok();
-            census.refusals.insert(
-                (format!("node:{site}"), diagnostic.message.clone(), None),
-                diagnostic,
-            );
+            census.record_refusal(format!("node:{site}"), diagnostic);
         }
     }
 }
@@ -325,9 +317,7 @@ pub(crate) fn admit(
     for (needed, requirement, source) in requirements {
         if needed {
             let d = reject(requirement, source, map, app);
-            census
-                .refusals
-                .insert(("plan:requirement".into(), d.message.clone(), None), d);
+            census.record_refusal("plan:requirement", d);
         }
     }
     if let Some(name) = delivery {
@@ -371,24 +361,20 @@ pub(crate) fn account_sources(
             plan.fetch_parts(f.headers)
                 .any(|(name, _)| name.eq_ignore_ascii_case("Exact-Login"))
         }) {
-            return Err(refusal(
-                STATIC,
+            return Err(unsupported(
                 "the `Exact-Login` header is reserved: `auth.web` sets it on every request to the account origin",
                 "Remove the `Exact-Login` header from the source",
-            )
-            .into());
+            ));
         }
         if manifest
             .get("event_streams")
             .and_then(serde_json::Value::as_object)
             .is_some_and(|streams| !streams.is_empty())
         {
-            return Err(refusal(
-                STATIC,
+            return Err(unsupported(
                 "`event_streams` cannot confirm `Exact-Login`, which `auth.web` requires of every answer",
                 "Remove `event_streams`, or read the same data through a declared HTTP source",
-            )
-            .into());
+            ));
         }
         return Ok(());
     }
@@ -435,16 +421,12 @@ pub(crate) fn admit_static(
                 "Move the active site outside the loop, or add per-instance active lowering",
             )
             .range(provenance::range(map, site, app).map_err(|e| reject(&e, None, map, app))?);
-            census
-                .refusals
-                .insert((format!("node:{site}"), d.message.clone(), None), d);
+            census.record_refusal(format!("node:{site}"), d);
         }
     }
     if crate::active::changing_regions(plan) {
         let d = reject("mutable region structure", None, map, app);
-        census
-            .refusals
-            .insert(("plan:region".into(), d.message.clone(), None), d);
+        census.record_refusal("plan:region", d);
     }
     for resource in &plan.resources {
         if crate::active::resource_inputs(plan, resource)
@@ -456,9 +438,7 @@ pub(crate) fn admit_static(
                 map,
                 app,
             );
-            census
-                .refusals
-                .insert(("plan:resource".into(), d.message.clone(), None), d);
+            census.record_refusal("plan:resource", d);
         }
     }
     Ok(())

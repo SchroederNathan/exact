@@ -4796,24 +4796,23 @@ Its result, when it passes:
 ```text
 exact build: Build Web, Mac or Linux, stamp iOS, or export mobile packages.
 
-Usage: exact build [host] [--store-input <string>] [--expect <string>] [--profile <string>] [--sdk <string>] [--out <string>] [--host-pack <string>] [--bundle-id <string>] [--version <string>] [--build-number <string>] [--notary-profile <string>] [--sign-identity <string>] [--provisioning-profile <string>] [--device <string>] [--release] [--plan] [--unsigned] [--allow-unpinned-host-pack] [--export-host-pack] [--dmg]
+Usage: exact build [host] [--store-input <string>] [--expect <string>] [--profile <string>] [--sdk <string>] [--out <string>] [--host-pack <string>] [--bundle-id <string>] [--version <string>] [--build-number <string>] [--notary-profile <string>] [--sign-identity <string>] [--provisioning-profile <string>] [--device <string>] [--release] [--plan] [--unsigned] [--link-resources] [--allow-unpinned-host-pack] [--export-host-pack] [--dmg]
 
-Use --release with play or app-store, --store-input, --expect and a fresh
---out. --plan checks inputs offline without signing. A blocked plan exits zero.
-Linux stamps a portable GTK 4 app. --release adds an unsigned x86-64
-Debian package. Set its version with --version.
-Xcode links Swift modules. Use --profile app-drop for an IPA or APK.
+For play or app-store use --release, --store-input, --expect and a fresh --out.
+--plan checks offline without signing and exits zero even if blocked.
+Linux emits a portable GTK 4 app. --release adds an unsigned x86-64 .deb
+with --version. Xcode links Swift modules. For IPA or APK use --profile app-drop.
 
 Hosts: web, ios, android, macos, windows, linux; optional (with none, builds for the web).
 Target: none.
 Arguments:
-  --store-input <string>  optional. Prepared Play module or App Store archive directory.
+  --store-input <string>  optional. Play module or App Store archive directory.
   --expect <string>  optional. Independently approved input.json SHA-256.
   --profile <string>  optional. app-store, play, enterprise, app-drop or direct.
   --sdk <string>  optional. iOS device or simulator (default for dataActor).
   --out <string>  optional. Output directory.
-  --host-pack <string>  optional. Trusted iOS pack or macOS MacHostPack directory.
-  --bundle-id <string>  optional. Override CFBundleIdentifier.
+  --host-pack <string>  optional. Trusted iOS, macOS or Windows Android stage.
+  --bundle-id <string>  optional. Set CFBundleIdentifier.
   --version <string>  optional. Debian version or CFBundleShortVersionString.
   --build-number <string>  optional. Linux build number or CFBundleVersion.
   --notary-profile <string>  optional. Notarize a direct macOS release with this Keychain profile and verify the stapled ticket.
@@ -4821,9 +4820,10 @@ Arguments:
   --provisioning-profile <string>  optional. iOS development profile path for --sign-identity.
   --device <string>  optional. Check the iPhone UDID against the profile.
 Flags:
-  --release                   Request release packaging.
+  --release                   Package a release.
   --plan                      List host and blockers offline.
-  --unsigned                  Emit an unsigned .app.
+  --unsigned                  Unsigned .app.
+  --link-resources            Relink Android --host-pack labels and images on Windows.
   --allow-unpinned-host-pack  Allow another iOS host commit. ABI and digest checks still apply.
   --export-host-pack          Save this macOS Core archive and manifest in MacHostPack.
   --dmg                       Package a macOS release as a UDZO image.

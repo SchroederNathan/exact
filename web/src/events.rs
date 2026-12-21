@@ -425,7 +425,7 @@ pub(crate) fn direct_form_runtime() -> String {
         false,
         false,
         false,
-        &Default::default(),
+        &RowHooks::plain(),
     )
 }
 pub(crate) fn runtime_for_plan(plan: &Plan, multi: bool, input: bool) -> String {
@@ -441,7 +441,7 @@ pub(crate) fn runtime_for_plan(plan: &Plan, multi: bool, input: bool) -> String 
             layout_pan: layout_pan(plan),
             menu_pointer: plan.handlers.iter().any(|h| menu_record(plan, &h)),
             settle_cancelled_input: plan.router.is_none(),
-            ..Default::default()
+            ..RowHooks::plain()
         },
     )
 }

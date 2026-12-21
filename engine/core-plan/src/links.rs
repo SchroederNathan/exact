@@ -290,7 +290,7 @@ pub type RegionShape =
 /// The entries that keep a keyed region's rows one occurrence at a time.
 #[derive(Clone, Copy)]
 pub struct KeptLinks {
-    pub(crate) fns: state::rows::Fns,
+    pub(crate) fns: &'static state::rows::Fns,
     /// The root's keyed region, when it is the root's only content.
     pub rows: fn(&dyn core::any::Any) -> Option<u32>,
     pub occurrences: RegionOccurrences,
@@ -386,7 +386,7 @@ pub const REGIONS: regions::RegionLinks = regions::RegionLinks {
 /// The region link with kept rows, for a plan with a keyed region.
 pub const KEYED_REGIONS: regions::RegionLinks = regions::RegionLinks {
     kept: Some(KeptLinks {
-        fns: state::rows::FNS,
+        fns: &state::rows::FNS,
         rows: |program| forest(program).ok()?.rows_region(),
         occurrences: |program, p, region, scope, kept| {
             forest(program)?.occurrences(region, p, scope, kept)

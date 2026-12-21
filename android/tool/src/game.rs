@@ -29,7 +29,7 @@ const LIBRARY: &str = "lib/arm64-v8a/libexact_surface.so";
 /// One bundle for each game `libexact_surface.so` registers, opened as `<game>.shaders`.
 const SHADERS: [&str; 2] = ["assets/drift.shaders", "assets/greybox.shaders"];
 /// The libraries the platform provides; the package carries no other.
-pub(crate) const PLATFORM: [&str; 7] = [
+const PLATFORM: [&str; 7] = [
     "libaaudio.so",
     "libandroid.so",
     "libc.so",
@@ -369,19 +369,7 @@ fn link_surface(workspace: &Path, sdk: &Sdk, stage: &Path) -> Result<()> {
             .args(["-p", "exact-game-android-surface", "--lib"]),
         "link libexact_surface.so",
     )?;
-    let library = stage.join(LIBRARY);
-    io(
-        fs::create_dir_all(library.parent().unwrap()),
-        "create native library directory",
-    )?;
-    run(
-        sdk.command(&sdk.strip)
-            .args(["--strip-all", "-o"])
-            .arg(&library)
-            .arg(surface_artifact(&messages)?),
-        "strip libexact_surface.so",
-    )?;
-    Ok(())
+    crate::build::strip_library(sdk, &surface_artifact(&messages)?, &stage.join(LIBRARY))
 }
 
 fn surface_artifact(messages: &str) -> Result<PathBuf> {
@@ -413,18 +401,24 @@ pub(crate) fn surface_links(exports: &str, dynamic: &str) -> Result<()> {
             "{LIBRARY} exports {exported:?}; expected only JNI_OnLoad"
         ));
     }
-    let needed: Vec<_> = dynamic
+    check_platform_needed(LIBRARY, dynamic)
+}
+
+pub(crate) fn check_platform_needed(entry: &str, dynamic: &str) -> Result<()> {
+    let mut needed = dynamic
         .lines()
         .filter(|line| line.contains("(NEEDED)"))
         .filter_map(|line| line.split_once("Shared library: [")?.1.strip_suffix(']'))
-        .collect();
-    match needed.iter().find(|name| !PLATFORM.contains(name)) {
-        Some(name) => Err(format!(
-            "{LIBRARY} needs {name}, which the platform does not provide; link it statically"
-        )),
-        None if needed.is_empty() => Err(format!("{LIBRARY} names no needed library")),
-        None => Ok(()),
+        .peekable();
+    if needed.peek().is_none() {
+        return Err(format!("{entry} names no needed library"));
     }
+    if let Some(name) = needed.find(|name| !PLATFORM.contains(name)) {
+        return Err(format!(
+            "{entry} needs {name}. Link it statically because Android does not provide it."
+        ));
+    }
+    Ok(())
 }
 
 /// Checks a signed game package: its entries and each bundle's framing, its library's load

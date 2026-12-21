@@ -77,7 +77,7 @@ fn intern(plan: &mut exact_plan::Plan, text: &str) -> StrId {
 /// Such a page keeps no visit values on browser entries: a draft can contain an account
 /// answer, and an entry has no login generation to check it against on a later traversal
 /// (LLP 1172.007.000 I24).
-pub(crate) fn declared(plan: &Plan) -> bool {
+pub(crate) fn declared(plan: &exact_plan::Plan) -> bool {
     SOURCES
         .iter()
         .any(|(name, _)| plan.fetch_named(name).is_some())
@@ -183,6 +183,15 @@ pub(crate) fn runtime(
     let script = crate::routes::select_template(&script, "public", web.pkce.is_some());
     let script =
         crate::routes::select_template(&script, "esm", crate::app_data::esm::enabled(plan));
+    let settings = crate::web_persist::has_persisted_slots(plan);
+    let script = crate::routes::select_template(&script, "settings", settings);
+    let script =
+        crate::routes::select_template(&script, "source-host", plan.facts.modules.account_sources);
+    let script = crate::routes::select_template(
+        &script,
+        "partition",
+        settings || plan.facts.modules.account_sources,
+    );
     let script = crate::routes::select_template(&script, "development", plan.facts.development);
     let mut script = crate::routes::select_template(&script, "routed", plan.router.is_some());
     for (from, to) in [

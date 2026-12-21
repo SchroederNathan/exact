@@ -263,11 +263,7 @@ fn mutation_row(
             exact_plan::MutationMode::Queue => "queue",
             _ => "parallel",
         });
-        let refs = refresh
-            .iter()
-            .map(|r| r.resource.0.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
+        let refs = crate::resource::comma(refresh.iter().map(|r| r.resource.0));
         format!(
             "{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{mode},pending:false,failure:null,active:[],waiting:[],then:{then_fn},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{refs}],decode:v=>{dec}}},",
         )
@@ -505,8 +501,7 @@ pub(crate) fn defer_nav_eligible(
     census: &crate::census::Census,
     startup: bool,
 ) -> bool {
-    plan.facts.tx_split
-        && !plan.facts.route_options.stack_hash
+    !plan.facts.route_options.stack_hash
         && !census.development
         && !startup
         && census.embed.is_none()

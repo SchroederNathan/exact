@@ -180,26 +180,6 @@ extension DialogHost {
   func auditDialogFocus(_ phase: String, _ labels: [String]) {}
 }
 
-final class GuardedPresenterVC: UIViewController {
-  var dismissCalledDuringPresent = 0
-  override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
-    var cur = presentedViewController
-    var childPresenting = false
-    while let vc = cur {
-      if vc.isBeingPresented {
-        childPresenting = true
-        break
-      }
-      cur = vc.presentedViewController
-    }
-    if isBeingPresented || childPresenting {
-      dismissCalledDuringPresent += 1
-      return
-    }
-    super.dismiss(animated: flag, completion: completion)
-  }
-}
-
 @main
 final class ProbeAppDelegate: UIResponder, UIApplicationDelegate {
   func application(
@@ -258,20 +238,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var failures: [String] = []
     func check(_ cond: Bool, _ msg: String) {
       if !cond { failures.append(msg) }
-    }
-    func waitUntil(timeoutMs: UInt64 = 2500, _ predicate: () -> Bool) async -> Bool {
-      let deadline = Date(timeIntervalSinceNow: Double(timeoutMs) / 1000.0)
-      while !predicate() && Date() < deadline {
-        try? await Task.sleep(nanoseconds: 10_000_000)
-      }
-      return predicate()
-    }
-    func drain() async {
-      for _ in 0..<3 {
-        await withCheckedContinuation { cont in
-          DispatchQueue.main.async { cont.resume() }
-        }
-      }
     }
 
     let s = host.snapshot!
@@ -1100,6 +1066,68 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         "dispose_retiring_during_present: dispose() after show -> close -> retire during present left zombie dialog 21"
       )
       await clearRoot()
+    }
+
+    if shouldRun("cancelled_dismissal") {
+      for operation in ["close", "dispose", "retire", "retire then dispose"] {
+        registerSheet(21)
+        d.refresh(replaced: [], animated: false)
+        d.show(21, animated: false)
+        await waitShown(21)
+        guard let sheet = d.controllers[21] else {
+          check(false, "cancelled_dismissal: missing sheet")
+          break
+        }
+        host.events.removeAll()
+        let entered = await cancelSwipe(sheet) {
+          switch operation {
+          case "close": d.close(21)
+          case "dispose": d.dispose()
+          default:
+            s.all.removeAll { $0 == 21 }
+            d.refresh(replaced: [], animated: true)
+            if operation == "retire then dispose" { d.dispose() }
+          }
+        }
+        check(entered, "the sheet never began an interactive dismissal")
+        let removed = await waitUntil(timeoutMs: 3000) {
+          sheet.presentingViewController == nil && rootVC.presentedViewController == nil
+        }
+        check(removed, "cancelling a swipe kept the sheet on screen after \(operation)")
+        let closed = host.events.filter { $0.1 == .close }.map(\.0)
+        check(closed == (operation == "dispose" ? [] : [21]), "\(operation) sent \(closed)")
+        await clearRoot()
+      }
+    }
+
+    if shouldRun("dismiss_covered_sheet") {
+      for operation in ["close", "close without animation", "dispose"] {
+        registerSheet(21)
+        d.refresh(replaced: [], animated: false)
+        d.show(21, animated: false)
+        await waitShown(21)
+        let cover = UIViewController()
+        cover.modalPresentationStyle = .fullScreen
+        d.controllers[21]?.present(cover, animated: false)
+        let covered = await waitUntil {
+          cover.viewIfLoaded?.window != nil && !cover.isBeingPresented
+        }
+        check(covered, "the full-screen child never covered the sheet")
+        host.events.removeAll()
+        switch operation {
+        case "dispose": d.dispose()
+        case "close": d.close(21)
+        default: UIView.performWithoutAnimation { d.close(21) }
+        }
+        let cleared = await waitUntil {
+          rootVC.presentedViewController == nil && cover.presentingViewController == nil
+        }
+        check(cleared, "\(operation) left a covered controller attached")
+        await drain()
+        let closed = host.events.filter { $0.1 == .close }.map(\.0)
+        check(closed == (operation == "dispose" ? [] : [21]), "\(operation) sent \(closed)")
+        await clearRoot()
+      }
     }
 
     if shouldRun("pending_shows_fifo") {

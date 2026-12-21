@@ -19,6 +19,7 @@ internal object PlacementStub {
     fun move(scene: SceneState, node: SceneNode, force: Boolean) = false
     fun send(h: Long, now: Long) {}
     val live get() = false
+    val resting get() = false
     val sequence: Int? get() = null
     fun delivered(scene: SceneState, report: PlacementStub) {}
     fun attach(deliver: (PlacementStub) -> Unit, invalidate: (SceneNode) -> Unit) {}

@@ -27,9 +27,10 @@ pub use layout::layout_link;
 mod native;
 pub use native::{
     admit_ios, admit_ios_account, android_presenter_refusals, app_clipboard_writer,
-    clipboard_writer, emit_appkit, emit_appkit_development, emit_module_development, emit_native,
-    emit_native_with_colours, emit_uikit, emit_uikit_development, emit_uikit_with_sites,
-    enable_plan_updates, AndroidPresenterRefusal, UIKIT_PAINT_REPAIR,
+    check_android_commands, clipboard_writer, emit_appkit, emit_appkit_development,
+    emit_module_development, emit_native, emit_native_with_colours, emit_uikit,
+    emit_uikit_development, emit_uikit_with_sites, enable_plan_updates, AndroidPresenterRefusal,
+    UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod predicates;
@@ -512,8 +513,8 @@ fn emit_for_with_sites(
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     let used = &admission.used;
     let has = |key: &str| used.contains_key(key);
-    let android_url = host == AdmissionHost::AndroidCanvas && has("command.openURL");
-    if android_url && !exact_core_plan::ANDROID_URL_BRIDGE {
+    let android = host == AdmissionHost::AndroidCanvas;
+    if android && has("command.openURL") && !exact_core_plan::ANDROID_URL_BRIDGE {
         return Err("Android openURL requires --cfg exact_android_open_url".into());
     }
     native::require_presenters(p, native_target)?;
@@ -791,10 +792,8 @@ fn emit_for_with_sites(
     select(
         plan::HOST_COMMANDS,
         plan_uses_host_commands(p)
-            || android_url
-            || host == AdmissionHost::AndroidCanvas && plan::list_seek_required(p)
-            || apple
-                && (plan_uses_element_scroll(p) || has("command.share") || has("command.openURL")),
+            || (android || apple) && (plan_uses_element_scroll(p) || has("command.openURL"))
+            || apple && has("command.share"),
     );
     select(plan::ROOT_FONT, plan::sets_root_font(used));
     let failures = !p.mutation_failures.is_empty();

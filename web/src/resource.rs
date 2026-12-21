@@ -12,6 +12,19 @@ type Checked<T> = Result<T, String>;
 pub(crate) mod range_rows;
 #[path = "view-arms.rs"]
 mod view_arms;
+/// Write a JavaScript argument or field list without staging the rendered items.
+pub(crate) fn comma(items: impl IntoIterator<Item = impl std::fmt::Display>) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for (index, item) in items.into_iter().enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        write!(out, "{item}").unwrap();
+    }
+    out
+}
+
 pub(crate) fn quote(s: &str) -> String {
     crate::sanitize::escape_inline_script(&serde_json::to_string(s).unwrap())
 }
@@ -706,10 +719,7 @@ fn nested(
             let (mut body, captures_row) =
                 if let Some((_def_id, action_idx)) = plan.component_action_prop(h.action) {
                     let count = plan.action(h.action).params.len;
-                    let pass = (0..count)
-                        .map(|i| format!("p{i}"))
-                        .collect::<Vec<_>>()
-                        .join(",");
+                    let pass = comma((0..count).map(|i| format!("p{i}")));
                     (format!("$f[{action_idx}]({pass});"), false)
                 } else {
                     crate::commands::handler_body(plan, census, &action_scope, &h, node_site, &site)

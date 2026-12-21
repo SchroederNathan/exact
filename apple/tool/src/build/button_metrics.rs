@@ -1,5 +1,5 @@
 use crate::root;
-use exact_core_plan::BindingKey;
+use exact_core_plan::{node_bindings, BindingKey};
 use exact_plan::{NodesId, Plan};
 use exact_schema::{NodeType, PropId};
 use std::{
@@ -13,7 +13,7 @@ pub(crate) use exact_core_plan::needs_button_metrics as sized;
 fn configurations_for(plan: &Plan, node: &exact_plan::NodesRow) -> Vec<(u32, u32)> {
     let mut sizes = BTreeSet::new();
     let mut styles = Vec::new();
-    for binding in exact_core_plan::node_bindings(plan, node) {
+    for binding in node_bindings(plan, node) {
         if exact_core_plan::button_size_binding(&binding)
             && !exact_core_plan::button_sizes(plan, &binding, |size| {
                 sizes.insert(size);
@@ -47,13 +47,13 @@ pub(super) struct Content {
 
 /// Collect pre-capture faces, titles, and symbols for buttons that qualify for `ButtonMetrics`
 /// (`LLP 1258.004`). Buttons with custom face overrides or runtime text fall back to `CoreLeaf`.
-pub(super) fn content(plan: &Plan) -> Result<Content, (NodesId, &'static str)> {
+pub(super) fn content(plan: &Plan) -> Content {
     let mut content = Content::default();
     let mut cache = Default::default();
     let mounts = exact_core_plan::Mounts::new(plan, &mut cache);
     let eligible = mounts.button_metrics_eligible_nodes();
     if !eligible.contains(&true) {
-        return Ok(content);
+        return content;
     }
     let mut by_node = vec![Vec::new(); eligible.len()];
     for index in (0..eligible.len()).filter(|&i| eligible[i]) {
@@ -81,7 +81,7 @@ pub(super) fn content(plan: &Plan) -> Result<Content, (NodesId, &'static str)> {
         if faces.is_empty() {
             continue;
         }
-        for binding in exact_core_plan::node_bindings(plan, &node).filter(|b| b.is_prop(prop)) {
+        for binding in node_bindings(plan, &node).filter(|b| b.is_prop(prop)) {
             exact_core_plan::closed_string_words(plan, &binding, |word| {
                 if prop == PropId::Text {
                     // Core Text metrics alone do not identify UIKit's caption insets.
@@ -96,7 +96,7 @@ pub(super) fn content(plan: &Plan) -> Result<Content, (NodesId, &'static str)> {
             });
         }
     }
-    Ok(content)
+    content
 }
 
 pub(crate) fn target_error(
@@ -106,11 +106,7 @@ pub(crate) fn target_error(
     if !sized(plan) {
         return None;
     }
-    let content = match content(plan) {
-        Ok(content) => content,
-        Err(message) => return Some(message),
-    };
-    if let Some(owner) = content.glass {
+    if let Some(owner) = content(plan).glass {
         let Ok(version) = exact_apple_stamp::plist::minimum_os(manifest, Some("16.0")) else {
             return Some((owner, "Set host.ios.minimumOS to a valid version of 26.0 or later for sized glass buttons."));
         };
@@ -145,7 +141,7 @@ pub(super) fn emit(
          typedef void (*ExactButtonSymbol)(void *, const uint8_t *, size_t, ExactSceneMetrics *);\n\
          bool {prefix}_button_metrics(void *, uint64_t, void *, ExactButtonMeasure, ExactButtonSymbol, void (*)(void *));\n"
     );
-    let content = content(plan).expect("button content passed target admission");
+    let content = content(plan);
     let faces = content
         .titles
         .into_iter()

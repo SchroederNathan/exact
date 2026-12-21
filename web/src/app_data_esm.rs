@@ -256,7 +256,8 @@ pub(crate) fn prepare(
         }
         inputs.insert(name, bytes);
     }
-    let grouped = !local && required.len() > 1;
+    let account = crate::admission::auth::declared(plan);
+    let grouped = !local && !account && required.len() > 1;
     for (index, names) in required {
         for name in names {
             if !modules[index].1.contains(&name) {
@@ -285,6 +286,17 @@ pub(crate) fn prepare(
         let bundle = bundle_local_esm(&req, &linked).map_err(|e| e.to_string())?;
         modules.truncate(1);
         modules[0].0 = bundle;
+    } else if account {
+        let paths = (0..modules.len())
+            .map(|i| format!("m{i}.mjs"))
+            .collect::<Vec<_>>();
+        let graph = paths
+            .iter()
+            .zip(&modules)
+            .map(|(path, (js, _))| (path.as_str(), js.as_bytes()));
+        let bundle = exact_js_ts_build::account_esm("m0.mjs", graph).map_err(|e| e.to_string())?;
+        modules.truncate(1);
+        modules[0].0 = String::from_utf8(bundle).map_err(|e| e.to_string())?;
     }
     let mut digest = Sha256::new();
     for (js, _) in &modules {
@@ -985,10 +997,18 @@ pub(crate) fn runtime(plan: &Plan) -> String {
         return String::new();
     }
     let module = &plan.facts.app_module;
+    let account = crate::admission::auth::declared(plan);
     let mut load = format!("import({})", quote(&format!("/{}", module.asset_path)));
     let owned = module.has_owned_sources();
     if owned {
-        load = "$modReady.then(h=>h.dataSources())".to_owned();
+        load = if account {
+            "$modReady.then(h=>{accountStill(gen);return h.dataSources()})"
+        } else {
+            "$modReady.then(h=>h.dataSources())"
+        }
+        .to_owned();
+    } else if account {
+        load.push_str(".then(m=>{accountStill(gen);return m.create({})})");
     }
     let mut providers = Vec::new();
     for name in &module.exports {
@@ -1068,7 +1088,6 @@ pub(crate) fn runtime(plan: &Plan) -> String {
     };
     let call = crate::test_hooks::source_call(plan, "fnName", "args", call);
     let immediate = landed.replace("cur.", "row.");
-    let account = crate::admission::auth::declared(plan);
     let id = request_id(plan);
     let counter = pick(!account, "$appSeq=0,");
     let retired = if account { "null" } else { id };
@@ -1108,7 +1127,14 @@ pub(crate) fn runtime(plan: &Plan) -> String {
             } else {
                 "$appMod"
             },
-            format!("function {loader}(){{return $appMod?Promise.resolve($appMod):($appModP??={load}.then(m=>($appMod=m)).catch(e=>{{$appModP=null;throw e;}}));}}"),
+            if account {
+                format!("function {loader}(){{\
+                  const gen=accountGen;\
+                  return $appModP??={load}.then(m=>{{accountStill(gen);return $appMod=m}}).catch(e=>{{if(gen===accountGen)$appModP=null;throw e;}});\
+                }}")
+            } else {
+                format!("function {loader}(){{return $appMod?Promise.resolve($appMod):($appModP??={load}.then(m=>($appMod=m)).catch(e=>{{$appModP=null;throw e;}}));}}")
+            },
             "",
             String::new(),
         )

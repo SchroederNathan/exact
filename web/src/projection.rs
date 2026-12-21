@@ -70,7 +70,7 @@ pub(crate) struct Page {
     pub part_style: String,
     pub animation_style: String,
     pub paired_paint: bool,
-    pub destructive_ink: bool,
+    pub destructive_ink: props::destructive::Ink,
     pub head: exact_plan_kernel_helpers::head::Head,
     pub hero_preloads: Vec<String>,
     pub elements: BTreeMap<String, Range>,
@@ -426,9 +426,8 @@ pub(crate) fn project_plan<'p>(
         context.census.refuse("plan:script", why);
     }
     if live {
-        let (ink, unreachable) = props::destructive::live(plan, runner);
-        page.destructive_ink |= ink;
-        context.census.unreachable_destructive = unreachable;
+        context.census.unreachable_destructive =
+            props::destructive::live(plan, runner, &mut page.destructive_ink);
         if context.census.route_launch && !plan.resources.is_empty() {
             let set = exact_plan::launch_set::LaunchSet::derive(plan);
             let keep_headers = !crate::web_keep::eligible_indices(plan, context.census).is_empty();
@@ -773,13 +772,9 @@ fn emit_checked(
     let markup = row.or(constant.as_ref());
     let heading = heading_tag(node.props).map_err(|e| unsupported(e).range(range.clone()))?;
     let tag = heading.as_deref().unwrap_or(tag);
-    page.destructive_ink |= tag == "button"
-        && node
-            .props
-            .get(PropId::Destructive)
-            .and_then(|value| value.as_bool())
-            == Some(true)
-        && props::destructive::uses_ink(plan, site.0 as usize);
+    if tag == "button" && node.props.bool(PropId::Destructive) == Some(true) {
+        page.destructive_ink.include(plan, site.0 as usize);
+    }
     let pressable = node.node_type == NodeType::Pressable && tag == "button";
     interactive &= node.props.bool(PropId::Inert) != Some(true);
     let enabled = interactive && node.props.bool(PropId::Disabled) != Some(true);

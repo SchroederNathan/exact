@@ -200,17 +200,6 @@ fn main() {
     )
     .unwrap();
     writeln!(out, "pub const IMAGE_NODES: bool = {image_nodes};").unwrap();
-    // Each selection that changes what is admitted records its own census and ledger.
-    let catalogue = if image_nodes {
-        "-images"
-    } else if field_events {
-        "-fields"
-    } else if native {
-        "-native"
-    } else {
-        ""
-    };
-    writeln!(out, "pub const CATALOGUE: &str = {catalogue:?};").unwrap();
     let keyboards: Vec<_> = rows(&table["field_traits"]["keyboard"])
         .flat_map(|row| row[0].as_str().unwrap().split_ascii_whitespace())
         .collect();

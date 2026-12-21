@@ -1,29 +1,63 @@
 use super::*;
 use crate::build::{align, development_key, io, sign_aligned};
+use exact_core_plan::presentation::literals::text_interface;
+use exact_plan::Plan;
 
-pub(super) fn package(sdk: &Sdk, stage: &Path, app: &Path) -> Result<HybridSizes> {
-    let scratch = io(tempfile::tempdir_in(stage), "create APK staging directory")?;
+#[cfg(windows)]
+pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
+    package_hybrid_to(stage, app, &stage.join("signed.apk"), None, None)
+}
+
+/// Relink only when the caller provides fresh assets and the matching Contract plan.
+#[cfg(windows)]
+pub fn package_hybrid_to(
+    stage: &Path,
+    app: &Path,
+    output: &Path,
+    plan: Option<&Plan>,
+    assets: Option<&Path>,
+) -> Result<HybridSizes> {
+    let sdk = Sdk::for_verification(None)?;
+    package(&sdk, stage, app, output, plan, assets)
+}
+
+fn package(
+    sdk: &Sdk,
+    stage: &Path,
+    app: &Path,
+    output: &Path,
+    plan: Option<&Plan>,
+    assets: Option<&Path>,
+) -> Result<HybridSizes> {
+    let scratch = io(
+        tempfile::tempdir_in(output.parent().ok_or("Missing APK output directory")?),
+        "create APK staging directory",
+    )?;
     let dir = scratch.path();
-    assemble(sdk, stage, dir)?;
+    if assets.is_some() {
+        let plan = plan.ok_or("Missing Android plan")?;
+        link(sdk, stage, app, dir, plan)?;
+    } else {
+        io(
+            fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk")),
+            "copy linked resources",
+        )?;
+    }
+    assemble(sdk, stage, dir, assets)?;
     let key = dir.join("development.p12");
     development_key(sdk, &key, "365")?;
-    let apk = sign_aligned(sdk, dir, &key)?;
     let opts = HybridVerifyOptions {
-        apk,
+        apk: sign_aligned(sdk, dir, &key)?,
         app_dir: Some(app.into()),
         unstripped_android: Some(dir.join("host.so")),
-        expect_native_views: Some(false),
-        ..Default::default()
+        ..HybridVerifyOptions::for_host_pack(plan)
     };
     let sizes = verify_hybrid_apk(&opts)?;
-    io(
-        fs::rename(opts.apk, stage.join("signed.apk")),
-        "publish verified APK",
-    )?;
+    io(fs::rename(opts.apk, output), "publish verified APK")?;
     Ok(sizes)
 }
 
-fn assemble(sdk: &Sdk, stage: &Path, dir: &Path) -> Result<()> {
+fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Result<()> {
     io(stage_payload(stage, dir), "stage hybrid APK inputs")?;
     // aapt -u keeps extra entries and can skip replacements based on timestamps.
     let aapt = || sdk.command(&sdk.zip);
@@ -38,19 +72,17 @@ fn assemble(sdk: &Sdk, stage: &Path, dir: &Path) -> Result<()> {
             ));
         }
     }
-    run(
-        sdk.command(&sdk.strip)
-            .args(["--strip-all", "-o"])
-            .arg(dir.join("payload").join(HYBRID_LIB))
-            .arg(dir.join("host.so")),
-        "strip Android host",
-    )?;
-    // Only package mode honors -0 for memory-mapped libraries.
+    let library = dir.join("payload").join(HYBRID_LIB);
+    crate::build::strip_library(sdk, &dir.join("host.so"), &library)?;
+    // Windows AAPT2 -A writes backslashes in nested asset names. Package mode uses slashes.
     run(
         aapt()
             .current_dir(dir)
-            .args(["package", "-u", "-0", "dex", "-0", "so"])
-            .args(["-F", "unsigned.apk", "payload"]),
+            .args(["package", "-u", "-0", "dex", "-0", "so", "-0", "plan"])
+            // Staging already filtered the assets. AAPT defaults also drop _* and CVS directories.
+            .args(["--ignore-assets", "!.git"])
+            .args(["-F", "unsigned.apk", "payload"])
+            .args(assets),
         "store DEX and libraries",
     )?;
     check_hybrid_entries(&dir.join("unsigned.apk"))?;
@@ -60,13 +92,8 @@ fn assemble(sdk: &Sdk, stage: &Path, dir: &Path) -> Result<()> {
 fn stage_payload(stage: &Path, dir: &Path) -> std::io::Result<()> {
     use std::io::Error;
     let payload = dir.join("payload");
-    fs::create_dir_all(payload.join("lib/arm64-v8a"))?;
-    fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk"))?;
-    // Audit and strip the same private copy even if the stage changes.
-    fs::copy(
-        stage.join("unstripped/libexact_android.so"),
-        dir.join("host.so"),
-    )?;
+    fs::create_dir(&payload)?;
+    fs::copy(stage.join(crate::STAGED_HOST), dir.join("host.so"))?;
     let mut dex = Vec::new();
     let source = stage.join("dex");
     for file in fs::read_dir(&source)? {
@@ -80,6 +107,73 @@ fn stage_payload(stage: &Path, dir: &Path) -> std::io::Result<()> {
     order_dex(&mut dex).map_err(Error::other)?;
     for (_, name) in dex {
         fs::copy(source.join(&name), payload.join(name))?;
+    }
+    Ok(())
+}
+
+fn link(sdk: &Sdk, stage: &Path, app: &Path, dir: &Path, plan: &Plan) -> Result<()> {
+    check_resource_plan(stage, plan)?;
+    let opts = HybridVerifyOptions {
+        app_dir: Some(app.into()),
+        ..Default::default()
+    };
+    let package = resolve_expectations(&opts)?.package;
+    let label = contract::Manifest::read(app)?
+        .name
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;");
+    let xml = include_str!("../../../hybrid/app/src/main/AndroidManifest.xml")
+        .replace("EXACT_PACKAGE", &package)
+        .replace("EXACT_APP_NAME", &label);
+    io(
+        fs::write(dir.join("AndroidManifest.xml"), xml),
+        "write Android manifest",
+    )?;
+    run(
+        sdk.command(&sdk.aapt2)
+            .current_dir(dir)
+            .args(["link", "-I"])
+            .arg(&sdk.jar)
+            .args(["--manifest", "AndroidManifest.xml", "-o", "unsigned.apk"]),
+        "link Android resources",
+    )
+    .map(drop)
+}
+
+pub fn check_resource_plan(stage: &Path, plan: &Plan) -> Result<()> {
+    let bytes = io(
+        fs::read(stage.join("unsigned.apk")),
+        "read Android host pack",
+    )?;
+    check_plan(&bytes, plan)
+}
+
+fn check_plan(bytes: &[u8], plan: &Plan) -> Result<()> {
+    let (end, mut index, count) = verify::zip_directory(Cursor::new(bytes)).ok_or(INVALID_ZIP)?;
+    let payload_end = index;
+    let mut stored = None;
+    for _ in 0..count {
+        let row = bytes
+            .get(index..end)
+            .filter(|r| r.len() >= 46 && r.starts_with(b"PK\x01\x02"))
+            .ok_or(INVALID_ZIP)?;
+        let (item, length) = entry(bytes, payload_end, row).ok_or(INVALID_ZIP)?;
+        index += length;
+        match item.name {
+            HYBRID_PLAN if stored.is_none() && item.method == 0 => stored = Some(item.data),
+            "AndroidManifest.xml" | "resources.arsc" | HYBRID_ADMISSION => {}
+            name if is_bundled_asset(name, &BUNDLED_IMAGE_EXTS) => {}
+            name => return Err(format!("Cannot relink Android host entry {name}")),
+        }
+    }
+    if index != end {
+        return Err(INVALID_ZIP.into());
+    }
+    let bytes = stored.ok_or("Missing stored app.plan in Android host pack.")?;
+    let old = Plan::decode(bytes).map_err(|e| e.to_string())?;
+    if old.code != plan.code || text_interface(&old)? != text_interface(plan)? {
+        return Err("Restage the Android host after a plan change.".into());
     }
     Ok(())
 }

@@ -825,7 +825,11 @@ impl Session {
                 debug_assert_eq!(authored_inert, self.snapshot.authored_inert(id));
                 let across = feedback.is_some_and(|(_, _, across)| across);
                 // Scene bit 21 means checked in Android's accessibility flags.
+                let windowed = cfg!(exact_list_reveals)
+                    && feedback.is_some()
+                    && self.engine.list_rows(id).is_some();
                 let geometry = u8::from(covered || authored_inert)
+                    | (u8::from(windowed) << 7)
                     | (u8::from(across) << 1)
                     | (u8::from(n.flags & flag::AUTOFOCUS != 0) << 4);
                 #[cfg(exact_native)]
@@ -1278,6 +1282,8 @@ impl Session {
                     Command::Reveal(id, Offset(bits)) => [id, 2, bits, 0, 0, 0],
                     Command::Focus(id) => [id, 3, 0, 0, 0, 0],
                     Command::Blur => [0, 4, 0, 0, 0, 0],
+                    #[cfg(exact_field_commands)]
+                    Command::BlurField(id) => [id, 4, 0, 0, 0, 0],
                     _ => unreachable!("only list and field commands enter this tail"),
                 };
                 buf.extend(words.into_iter().flat_map(u32::to_le_bytes));

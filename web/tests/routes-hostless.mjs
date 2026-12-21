@@ -216,7 +216,7 @@ else if(import.meta.main){const input=JSON.parse(readFileSync(process.argv[2])),
       if(input.visitSeeds?.[seed])return visitSeedRefusal(error,p,input.visitSeeds[seed],'hostless development');
       if(input.valueSeeds?.[seed])return valueSeedRefusal(error,seed,input.valueSeeds[seed],'hostless development');
       return error.comparison===true;
-    });
+    }, "missed hostless seed "+seed);
     console.info('hostless seed refused: '+seed);}
   // A runner that skips the launch script again is refused by the first page whose document has one.
   const s=site(input.site),file=p=>documentFor(s.table,p.scenario.entry).document;

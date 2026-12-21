@@ -5,7 +5,7 @@ use crate::route_scroll::{client, private_paths, scalar_session, scroll_kinds, s
 use crate::{
     active::events::replace_once,
     census::Census,
-    diagnostic::{refusal, STATIC},
+    diagnostic::{invalid, unsupported},
     plan::Plan,
     projection::{nodes, props, Page},
 };
@@ -342,13 +342,19 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
 type DocumentResult =
     Result<(Vec<(String, String)>, Vec<u8>, BTreeSet<String>), Box<exact_diag::Diagnostic>>;
 
+fn document_path(url: &str) -> String {
+    if url == "/" {
+        "index.html".into()
+    } else {
+        format!("{}/index.html", url.trim_matches('/'))
+    }
+}
+
 fn notfound_refusal() -> Box<exact_diag::Diagnostic> {
-    refusal(
-        STATIC,
+    unsupported(
         "Authored notfound route needs build-time rendering",
         "Declare notfound with render=build and a static view",
     )
-    .into()
 }
 
 pub(crate) fn literal_documents(
@@ -375,12 +381,10 @@ pub(crate) fn literal_documents(
                 missing.push('_');
             }
             if routes.iter().any(|(_, file)| file == "404.html") {
-                return Err(refusal(
-                    crate::diagnostic::INPUT,
+                return Err(invalid(
                     "The notfound route repeats an output",
                     "Declare one notfound route",
-                )
-                .into());
+                ));
             }
             routes.push((missing, "404.html".into()));
             continue;
@@ -395,25 +399,17 @@ pub(crate) fn literal_documents(
                     .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
         };
         if !build || !url.starts_with('/') || url != "/" && !url[1..].split('/').all(segment) {
-            return Err(refusal(
-                STATIC,
+            return Err(unsupported(
                 format!("Route {url} needs request-time route enumeration"),
                 "Declare a literal path with render=build",
-            )
-            .into());
+            ));
         }
-        let file = if url == "/" {
-            "index.html".into()
-        } else {
-            format!("{}/index.html", url.trim_matches('/'))
-        };
+        let file = document_path(url);
         if routes.iter().any(|(_, f)| *f == file) {
-            return Err(refusal(
-                crate::diagnostic::INPUT,
+            return Err(invalid(
                 format!("Route {url} repeats an output"),
                 "Give each route a unique path",
-            )
-            .into());
+            ));
         }
         routes.push((url.to_string(), file));
     }
@@ -431,8 +427,10 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
                 .iter()
                 .any(|r| r.render != exact_plan::RenderPolicy::Client))
     {
-        return Err(refusal(STATIC, "Cannot publish a single client shell",
-            "Use a stateful router at /, client-rendered routes and a pattern-capable host, or remove web_routes.client_shell").into());
+        return Err(unsupported(
+            "Cannot publish a single client shell",
+            "Use a stateful router at /, client-rendered routes and a pattern-capable host, or remove web_routes.client_shell",
+        ));
     }
     let mut documents = vec![];
     let mut rows = vec![];
@@ -473,21 +471,17 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
         }
         let parameter = codec::parameterized(pattern);
         if exact_paths && parameter {
-            return Err(refusal(
-                STATIC,
+            return Err(unsupported(
                 format!("Route {pattern} needs a pattern-capable host"),
                 "Deploy this publication to a host that reads routes.json",
-            )
-            .into());
+            ));
         }
         let document = if parameter {
             let file = format!("routes/{i}.html");
             shells.insert(file.clone());
             file
-        } else if pattern == "/" {
-            "index.html".into()
         } else {
-            format!("{}/index.html", pattern.trim_matches('/'))
+            document_path(pattern)
         };
         let sample = pattern
             .split('/')
@@ -610,12 +604,10 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
                 .any(|i| i.is_ok_and(|i| i.op == exact_plan::Opcode::Refresh))
         })
     {
-        return Err(refusal(
-            STATIC,
+        return Err(unsupported(
             "Unsupported pair: resource refresh + scalar routes. Scalar routed refresh needs transactional action lowering",
             "Use a mutation refresh or add transactional scalar route actions",
-        )
-        .into());
+        ));
     }
     if !stateful(plan)
         && (!plan.resources.is_empty()
@@ -623,20 +615,16 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
             || !plan.handlers.is_empty()
             || plan.slots.len() != 1)
     {
-        return Err(refusal(
-            STATIC,
+        return Err(unsupported(
             "Routed state needs visit-owned history and retirement lowering",
             "Add an action handler or mark the root route `tab` for multi-screen push stacks",
-        )
-        .into());
+        ));
     }
     if first_root(plan).is_none() {
-        return Err(refusal(
-            STATIC,
+        return Err(unsupported(
             "URL shells need a route root",
             "Declare a literal tab root",
-        )
-        .into());
+        ));
     }
     Ok(())
 }

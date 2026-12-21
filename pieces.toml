@@ -396,6 +396,7 @@ seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 ceiling = 7750
 grow = [
+  [46, "Stage Windows Android resources and check host compatibility before packaging (LLP 1209.002 D1)."],
   [41, "Check each configured app target and collect its diagnostics before verification (LLP 1258.003 D4.2)."],
   [6, "Compile checked TypeScript for signed-in Linux collections (LLP 1231.000 D25)."],
   [21, "Type-check imported functions for Linux device collections (LLP 1231.000 D25)."],
@@ -3565,6 +3566,7 @@ seeded = "cargo test -p exact-android-tool --lib seeded_"
 interface = "android/tool/src/lib.rs"
 ceiling = 1250
 grow = [
+  [84, "Check the staged Android plan and package the current manifest and assets on Windows (LLP 1209.002 D1)."],
   [70, "Stage the browser account provider and write only the fields requested by the app. (LLP 1172.009 E5)"],
   [1, "Verify the launch bridge when a plan reads installed version fields (LLP 1172.014 E8)."],
   [13, "Require cold and warm URL entry points when verifying a protocol route (LLP 1172.008.003 D4)."],

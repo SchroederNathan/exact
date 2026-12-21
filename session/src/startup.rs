@@ -217,7 +217,7 @@ fn process(
     let carried = if !calls(&engine, &app) {
         None
     } else if let Some(module) = carriers.module {
-        let carrier = carried::module_carrier(&app, compiled.plan().encode(), module)?;
+        let carrier = module(&app, compiled.plan())?;
         carried::arm_session(&carrier, begun.tell.clone());
         Some(carrier)
     } else {

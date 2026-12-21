@@ -11,7 +11,7 @@
 
 mod jni;
 use crate::build::linked_symbols;
-use crate::game::{self, PLATFORM};
+use crate::game::{self, check_platform_needed};
 use crate::sdk::{run, Sdk};
 use crate::verify::{self, elf, entry, half, launchable, native_extraction, signature};
 use crate::world_table::{
@@ -87,6 +87,8 @@ const BUILT_IN_WORLDS: [&str; 5] = [
 #[derive(Clone, Debug, Default)]
 pub struct HybridVerifyOptions {
     pub apk: PathBuf,
+    #[cfg(any(windows, test))]
+    pub expected_plan: Option<Vec<u8>>,
     pub app_dir: Option<PathBuf>,
     pub package_override: Option<String>,
     pub world_override: Option<Option<String>>,
@@ -95,6 +97,18 @@ pub struct HybridVerifyOptions {
     pub allow_cleartext: bool,
     pub expect_dynamic_colours: bool,
     pub expect_native_views: Option<bool>,
+}
+
+#[cfg(any(windows, test))]
+impl HybridVerifyOptions {
+    pub(crate) fn for_host_pack(plan: Option<&exact_plan::Plan>) -> Self {
+        Self {
+            expected_plan: plan.map(exact_plan::Plan::encode),
+            expect_dynamic_colours: plan.is_some_and(exact_core_link::plan_uses_colour_roles),
+            expect_native_views: Some(false),
+            ..Self::default()
+        }
+    }
 }
 
 /// Verified byte breakdown of a signed hybrid or embedded-world APK.
@@ -474,24 +488,6 @@ pub(crate) fn no_wgsl_payload(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Refuse any shared library in `llvm-readelf --dynamic` not provided by the Android platform.
-pub(crate) fn check_platform_needed(entry_name: &str, dynamic: &str) -> Result<()> {
-    let needed: Vec<_> = dynamic
-        .lines()
-        .filter(|line| line.contains("(NEEDED)"))
-        .filter_map(|line| line.split_once("Shared library: [")?.1.strip_suffix(']'))
-        .collect();
-    if needed.is_empty() {
-        return Err(format!("{entry_name} names no needed platform library"));
-    }
-    if let Some(bad) = needed.iter().find(|name| !PLATFORM.contains(name)) {
-        return Err(format!(
-            "{entry_name} needs {bad}, which Android does not provide; link it statically"
-        ));
-    }
-    Ok(())
-}
-
 /// Refuse any non-allowlisted `android:usesCleartextTraffic` value on `<application>` unless
 /// explicitly opted in. Uses `verify::attribute` so duplicate `<application>` elements, resource
 /// references (`@bool/...`), and raw `aapt2` boolean encodings (`(type 0x12)0xffffffff`) all fail
@@ -625,6 +621,14 @@ fn valid_bundled_asset_rel(name: &str) -> Option<&str> {
     Some(rel)
 }
 
+#[cfg(windows)]
+pub fn bundled_image(name: &str) -> bool {
+    is_bundled_asset(
+        &format!("{BUNDLED_ASSET_PREFIX}{name}"),
+        &BUNDLED_IMAGE_EXTS,
+    )
+}
+
 fn is_bundled_asset(name: &str, extensions: &[&str]) -> bool {
     let Some(rel) = valid_bundled_asset_rel(name) else {
         return false;
@@ -638,9 +642,7 @@ mod package;
 
 /// Sign a plain hybrid stage with a fresh test key and publish only after verification.
 #[cfg(windows)]
-pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
-    package::package(&Sdk::for_verification(None)?, stage, app)
-}
+pub use package::{check_resource_plan, package_hybrid, package_hybrid_to};
 
 fn order_dex<T>(dex: &mut [(usize, T)]) -> Result<()> {
     dex.sort_by_key(|item| item.0);
@@ -997,6 +999,10 @@ pub(crate) fn verify_hybrid_with(
         validate_vectors_bin(vb)?;
     }
     let raw_plan = plan_bytes.ok_or("required hybrid APK entries are missing")?;
+    #[cfg(any(windows, test))]
+    if matches!(&options.expected_plan, Some(plan) if plan != raw_plan) {
+        return Err("Stale Android host pack. Rebuild the full stage for this app revision to update app.plan.".into());
+    }
     let decoded_plan = exact_plan::Plan::decode(raw_plan)
         .map_err(|e| format!("{HYBRID_PLAN} decode failed: {e}"))?;
     let local_ids = decoded_plan
@@ -1221,62 +1227,47 @@ pub(crate) fn verify_hybrid_with(
             }
         }
     } else {
+        const OVERFLOW_INDEX: &str = "exact.android.SceneOverflowIndex";
+        let reveals = exact_core_link::plan_uses_element_scroll(&decoded_plan);
+        if reveals && !dex_classes.contains(OVERFLOW_INDEX) {
+            return Err(format!(
+                "Element scrolling requires DEX class {OVERFLOW_INDEX}"
+            ));
+        }
         let leaked = dex_classes.iter().find(|c| {
-            // The public API archive is shared with call-only Kotlin libraries.
-            if uses_calls
-                && [
-                    "exact.android.ExactModule",
-                    "exact.android.ExactModuleEntry",
-                    "exact.android.ExactModuleContext",
-                    "exact.android.ExactTicket",
-                    "exact.android.ExactFrameTick",
-                    "exact.android.ExactNativeFactory",
-                    "exact.android.ExactNativeApiKt",
-                    NATIVE_VIEW_INSTANCE_CLASS,
-                    NATIVE_VIEW_EVENTS_CLASS,
-                ]
-                .iter()
-                .any(|f| {
-                    c.strip_prefix(f)
-                        .is_some_and(|s| s.is_empty() || s.starts_with('$'))
-                })
-            {
-                return false;
+            let outer = c.split_once('$').map_or(c.as_str(), |(name, _)| name);
+            match outer {
+                OVERFLOW_INDEX | "exact.android.SceneOverflowKt" => !reveals,
+                // Call-only Kotlin libraries share the module API with native views.
+                NATIVE_VIEW_MODULE_CLASS
+                | NATIVE_VIEW_INSTANCE_CLASS
+                | NATIVE_VIEW_EVENTS_CLASS
+                | "exact.android.ExactModuleEntry"
+                | "exact.android.ExactModuleContext"
+                | "exact.android.ExactTicket"
+                | "exact.android.ExactFrameTick"
+                | "exact.android.ExactNativeFactory"
+                | "exact.android.ExactNativeApiKt" => !uses_calls,
+                NATIVE_VIEW_HOST_CLASS
+                | NATIVE_VIEW_CONTAINER_CLASS
+                | NATIVE_VIEW_ENTRY_CLASS
+                | "exact.android.ExactNativeViewHostStubKt"
+                | "exact.android.ExactNativeViewHostKt"
+                | "exact.android.ExactNativeViewWireKt"
+                | "exact.android.NativeViewGeometryKt"
+                | "exact.android.NativeViewBackdropKt"
+                | "exact.android.NativeViewSpec"
+                | "exact.android.SharedNativeModuleState"
+                | "exact.android.NativeViewProjection"
+                | "exact.android.ParsedNativeViewTail"
+                | "exact.android.NativeAffine2D"
+                | "exact.android.NativeContainerAxMode"
+                | "exact.android.BackdropClipOutScratch"
+                | "exact.android.SceneOverflowStubKt"
+                | "exact.android.OcclusionSyncCache"
+                | "exact.android.OcclusionSyncCacheKt" => true,
+                _ => false,
             }
-            [
-                NATIVE_VIEW_HOST_CLASS,
-                NATIVE_VIEW_MODULE_CLASS,
-                NATIVE_VIEW_INSTANCE_CLASS,
-                NATIVE_VIEW_EVENTS_CLASS,
-                NATIVE_VIEW_CONTAINER_CLASS,
-                NATIVE_VIEW_ENTRY_CLASS,
-                "exact.android.ExactNativeViewHostStubKt",
-                "exact.android.ExactModuleEntry",
-                "exact.android.ExactModuleContext",
-                "exact.android.ExactTicket",
-                "exact.android.ExactFrameTick",
-                "exact.android.ExactNativeFactory",
-                "exact.android.ExactNativeApiKt",
-                "exact.android.ExactNativeViewHostKt",
-                "exact.android.ExactNativeViewWireKt",
-                "exact.android.NativeViewGeometryKt",
-                "exact.android.NativeViewBackdropKt",
-                "exact.android.NativeViewSpec",
-                "exact.android.SharedNativeModuleState",
-                "exact.android.NativeViewProjection",
-                "exact.android.ParsedNativeViewTail",
-                "exact.android.NativeAffine2D",
-                "exact.android.NativeContainerAxMode",
-                "exact.android.BackdropClipOutScratch",
-                "exact.android.SceneOverflowIndex",
-                "exact.android.OcclusionSyncCache",
-                "exact.android.OcclusionSyncCacheKt",
-            ]
-            .iter()
-            .any(|f| {
-                c.strip_prefix(f)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('$'))
-            })
         });
         if let Some(leaked) = leaked {
             return Err(format!(

@@ -280,7 +280,7 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
 fn every_cli_id_is_produced_by_its_fixture() {
     let mut failures = Vec::new();
     let mut emitted = BTreeSet::new();
-    // Only the Unix APK builder can emit a build.android-refused diagnostic.
+    // This fixture injects Unix shell builder stderr. Windows exercises the native packager in process.rs.
     let supported = |name: &str| !cfg!(windows) || name != "build.android-refused";
     for entry in ENTRIES
         .iter()

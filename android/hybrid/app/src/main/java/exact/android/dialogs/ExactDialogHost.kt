@@ -482,7 +482,9 @@ internal class ExactDialogHost(
             if (held.spec.node in desiredSet) continue
             // Android posts onDismiss after this batch has already cleared the field.
             if (FIELD_COMMANDS && activityActive &&
-                commands?.blursSurface(held.restoreParentDialogId, desiredOrder.lastOrNull() ?: 0) == true
+                commands?.blursField(
+                    held.restoreParentDialogId, desiredOrder.lastOrNull() ?: 0, held.restoreFieldFocus?.nodeId ?: 0
+                ) == true
             ) held.restoreFieldFocus = null
             dismissProgrammatically(held.spec.node)
         }

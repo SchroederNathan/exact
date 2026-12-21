@@ -543,8 +543,10 @@ fn route_ancestor_and_modal_arrival_guards_are_present_in_templates() {
     );
     let modules_rs = include_str!("modules.rs");
     assert!(
-        modules_rs.contains("$modReady.then(h=>h?.command(ext,op,args),()=>{{}})"),
-        "moduleCommand must attach a rejection handler to $modReady"
+        modules_rs.contains("$modReady.then(h=>h?.command(ext,op,args),()=>{})")
+            && modules_rs
+                .contains("$modReady.then(h=>gen===accountGen&&h?.command(ext,op,args),()=>{})"),
+        "both moduleCommand paths must handle a rejected $modReady"
     );
     let routes_rs = include_str!("routes.rs");
     assert!(

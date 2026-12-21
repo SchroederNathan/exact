@@ -21,6 +21,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.widget.EditText
 import exact.android.images.ImageStore
+import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -252,6 +253,29 @@ private fun checkBoxClips(context: Context) {
     expect(128 + 22, 16, Color.BLUE)
     expect(128 + 2, 32, Color.TRANSPARENT)
     expect(128 + 62, 10, Color.BLUE)
+
+    // The row fits the port but the item overflows it by more than the culling margin.
+    scene.roots = intArrayOf(7)
+    scene.nodes[7] = SceneNode(7).apply {
+        flags = FLAG_SCROLLS
+        width = 64f
+        height = 64f
+        contentWidth = 320f
+        children = intArrayOf(8)
+    }
+    val row = box(8, 0f)
+    row.parentId = 7
+    row.clipEnabled = false
+    scene.nodes.getValue(9).apply {
+        x = 256f
+        testId = "item"
+    }
+    val reveal = ByteBuffer.allocate(24).putInt(9).putInt(1).putInt(0).putInt(2).putLong(0)
+    view.revealRows(reveal.apply { flip() }, finalBatch = true)
+    pixels.eraseColor(Color.TRANSPARENT)
+    view.draw(Canvas(pixels))
+    expect(32, 32, Color.BLUE)
+    check(CanvasAccessibility.hitVirtualAt(scene, 32f, 32f, 64f, 64f) == 9)
 }
 
 internal fun checkDefaultSheetDrag(context: Context) {

@@ -1308,8 +1308,13 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(!carrier.contains("exact_carrier_response(UInt16(response.statusCode))"));
     assert!(!dialogs.contains("UIAlertAction.Style(rawValue: Int(part.style))!"));
     assert!(dialogs.contains("UIAlertAction.Style(rawValue: Int(part.style)) ?? .default"));
-    assert!(dialogs.contains(
-        "alongsideTransition: nil, completion: { _ in DispatchQueue.main.async { finishOnce() } }"
+    let dismiss = dialogs.split_once("private func dismiss(").unwrap().1;
+    let (waiting, _) = dismiss.split_once("let visibleView =").unwrap();
+    assert!(waiting.contains("|| dismissing != nil"));
+    assert!(waiting.contains("dismissing?.transitionCoordinator"));
+    assert!(waiting.contains("waitAndRetry(coordinator)\n      return"));
+    assert!(applier.contains(
+        "alongsideTransition: nil, completion: { _ in DispatchQueue.main.async { retry() } }"
     ));
 }
 

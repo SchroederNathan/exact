@@ -258,7 +258,7 @@ fn android_piece_ceilings_are_independent() {
         // Android native-view confined staging, entry codegen, and DEX/.dynsym verification grow android/tool (LLP 1024);
         // session-owned ExactWorldGlyphs + JNI OsTextCallbacks (+436, LLP 1244 D1) grow android/shell.
         ("android", 2895, false),
-        ("android/tool", 5696, false),
+        ("android/tool", 5780, false),
         ("android/hello", 85, true),
         ("android/shell", 5308, false),
     ] {
@@ -347,25 +347,25 @@ fn seeded_ledger_ceiling_off_its_step_is_refused() {
 fn hello_artifact_comes_from_cargo_for_this_package() {
     use std::path::Path;
 
-    let workspace = Path::new("/workspace");
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = "android/hello/Cargo.toml";
-    let artifact = "/assigned/cross/release/libhello_android.so";
+    let artifact = workspace.join("cross/release/libhello_android.so");
     let unrelated = serde_json::json!({
         "reason": "compiler-artifact",
-        "manifest_path": "/workspace/unrelated/Cargo.toml",
+        "manifest_path": workspace.join("unrelated/Cargo.toml"),
         "target": {"name": "hello_android"},
-        "filenames": ["/unrelated/libhello_android.so"]
+        "filenames": [workspace.join("unrelated/libhello_android.so")]
     });
     let hello = serde_json::json!({
         "reason": "compiler-artifact",
         "manifest_path": workspace.join(manifest),
         "target": {"name": "hello_android"},
-        "filenames": [artifact, "/assigned/cross/release/libhello_android.d"]
+        "filenames": [artifact, artifact.with_extension("d")]
     });
     assert_eq!(
         crate::build::hello_artifact(workspace, manifest, &format!("{unrelated}\n{hello}"))
             .unwrap(),
-        Path::new(artifact)
+        artifact
     );
     assert!(crate::build::hello_artifact(workspace, manifest, &unrelated.to_string()).is_err());
     assert!(

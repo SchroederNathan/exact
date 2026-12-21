@@ -1412,7 +1412,7 @@ internal class CanvasAccessibility(
             val vb = minOf(b, ownB)
             val inOwnBounds = vr > vl && vb > vt && xDp >= vl && xDp <= vr && yDp >= vt && yDp <= vb
             if (!inOwnBounds && (node.isScrollable || node.clipEnabled ||
-                    (node.id !in scene.gestureAncestors && !(EXACT_NATIVE_VIEWS_ENABLED && scene.isOverflowAncestor(node.id))))
+                    (node.id !in scene.gestureAncestors && !scene.isOverflowAncestor(node.id)))
             ) {
                 return HOST_VIEW_ID
             }

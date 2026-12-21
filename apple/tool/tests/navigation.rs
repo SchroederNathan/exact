@@ -641,8 +641,8 @@ const MODAL_PRESENT_SEEDS: &[(&str, &str, &str, &str)] = &[
     (
         // A modal UIKit could not present waits for the next snapshot, however long.
         "never-retries",
-        "completion: { _ in DispatchQueue.main.async { retry() } })",
-        "completion: { _ in _ = retry })",
+        "retryPresentation(modal, from: host, retry: retry)",
+        "_ = retry",
         "a modal waiting on a dismissal was never retried",
     ),
 ];
@@ -674,7 +674,7 @@ const MODAL_CHAIN_SEEDS: &[(&str, &str, &str, &str)] = &[
         // A retired group is asked to dismiss itself while it presents a kept one: UIKit
         // dismisses the kept one, and the retired group stays on screen.
         "chain-retire-dismisses-presented",
-        "    withAnimationsEnabled(animate) {\n      presenter.dismiss(animated: animate) { finishOnce() }\n    }\n    if nav.presentingViewController != nil && !nav.isBeingDismissed {\n      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator, checkCancel: false)\n    }\n",
+        "    withAnimationsEnabled(animate) {\n      presenter.dismiss(animated: animate) { finishOnce() }\n    }\n    if nav.presentingViewController != nil && !nav.isBeingDismissed {\n      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator)\n    }\n",
         "    withAnimationsEnabled(animate) {\n      if nav.presentingViewController != nil {\n        nav.dismiss(animated: animate) { finishOnce() }\n      }\n    }\n",
         "the chain [A, B] did not become [B]",
     ),
@@ -762,13 +762,13 @@ fn modal_present_failures(
         "-module-name",
         "Probe",
     ]);
+    let source = |name: &str| root().join(format!("apple/tool/tests/navigation/{name}.swift"));
     args.extend([
         anim_path.display().to_string(),
         helper_path.display().to_string(),
-        root()
-            .join(format!("apple/tool/tests/navigation/{probe}.swift"))
-            .display()
-            .to_string(),
+        source("ModalRaceSupport").display().to_string(),
+        source("ModalProbeApp").display().to_string(),
+        source(probe).display().to_string(),
         "-o".into(),
         executable.display().to_string(),
     ]);

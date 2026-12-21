@@ -403,11 +403,7 @@ fn stylesheet(plan: &Plan) -> String {
         return String::new();
     }
 
-    let list = styles
-        .iter()
-        .map(|s| format!("[{LIST}=\"{s}\"]"))
-        .collect::<Vec<_>>()
-        .join(",");
+    let list = crate::resource::comma(styles.iter().map(|s| format!("[{LIST}=\"{s}\"]")));
     let list = format!(":is({list})");
     let card = format!("{list}>section>div");
     let hidden = ":is([style*='display:none;'],[style*='display: none;'])";

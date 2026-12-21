@@ -511,6 +511,7 @@ final class SessionView: UIView {
     func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] { [] }
     func refuse(_ message: String) {}
     func notifyExternalHrefCompleted(_ destination: String, _ opened: Bool) {}
+    func controlFace(_ id: UInt32) { buttonFace(id) }
     func textStyle(_ id: UInt32) -> ExactSceneTextStyle? { nil }
     func platformFont(_ id: UInt32) -> UIFont { .preferredFont(forTextStyle: .body) }
     func styleText(_ label: UILabel, _ id: UInt32) {}

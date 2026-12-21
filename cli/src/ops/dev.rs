@@ -11,7 +11,7 @@ use exact_apple_tool::{
     build::resident::{Publication, Resident},
     interactive::{self, HumanSimulator, Selection},
 };
-use exact_diag::{ids, Applicability, Diagnostic, Fix};
+use exact_diag::{ids, Diagnostic};
 use exact_op::{Outcome, Request, Verdict};
 use serde_json::{json, Value};
 use std::{
@@ -40,11 +40,7 @@ pub fn run(request: &Request) -> Outcome {
         )
         .lost("The development launcher did not start.")
         .expected("a directory containing `app.contract`")
-        .fix(Fix::command(
-            "See `exact dev` usage",
-            Applicability::None,
-            ["exact", "help", "dev"],
-        ))]);
+        .fix(super::help::step("dev", "See `exact dev` usage"))]);
     }
 
     let host = request.host;
@@ -806,11 +802,7 @@ fn refused(message: impl Into<String>, hint: Option<&str>) -> Diagnostic {
     if let Some(flag) = hint {
         diag = diag.expected(flag);
     }
-    diag.fix(Fix::command(
-        "See `exact dev` options",
-        Applicability::None,
-        ["exact", "help", "dev"],
-    ))
+    diag.fix(super::help::step("dev", "See `exact dev` options"))
 }
 
 #[cfg(test)]

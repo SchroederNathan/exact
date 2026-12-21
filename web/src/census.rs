@@ -180,23 +180,15 @@ impl Census {
         manifest: &serde_json::Value,
         plan: &Plan,
     ) -> Result<(), Box<exact_diag::Diagnostic>> {
-        use crate::{diagnostic::INPUT, shortcuts, tooltip, web_persist};
+        use crate::{diagnostic::input_error, shortcuts, tooltip, web_persist};
         self.mounted_refs = manifest["web_mounted_references"] == true;
-        self.settings = web_persist::Settings::read(manifest, plan).map_err(|why| {
-            refusal(
-                INPUT,
-                why,
-                "Declare root persisted states in web_settings.slots in app.json",
-            )
-        })?;
+        self.settings = web_persist::Settings::read(manifest, plan).map_err(input_error(
+            "Declare root persisted states in web_settings.slots in app.json",
+        ))?;
         self.tooltips = tooltip::Policy::from_manifest(manifest)?;
-        self.shortcuts = shortcuts::read(manifest, plan).map_err(|why| {
-            refusal(
-                INPUT,
-                why,
-                "Declare web_shortcuts with optional in_editors and repeat chord lists",
-            )
-        })?;
+        self.shortcuts = shortcuts::read(manifest, plan).map_err(input_error(
+            "Declare web_shortcuts with optional in_editors and repeat chord lists",
+        ))?;
         Ok(())
     }
 
@@ -332,6 +324,10 @@ impl Census {
             edit_scripts: Some(Default::default()),
             ..Self::default()
         }
+    }
+    pub fn record_refusal(&mut self, site: impl Into<String>, diagnostic: exact_diag::Diagnostic) {
+        self.refusals
+            .insert((site.into(), diagnostic.message.clone(), None), diagnostic);
     }
     pub fn refuse(&mut self, site: impl Into<String>, message: impl Into<String>) {
         self.refuse_at(site.into(), message.into(), None);

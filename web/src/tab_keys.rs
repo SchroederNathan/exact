@@ -153,12 +153,8 @@ fn rules() -> String {
     for row in ROLE_KEYS {
         let mut selectors = row.member_tags.join(",");
         if selectors.is_empty() {
-            selectors = row
-                .member_roles
-                .iter()
-                .map(|r| format!("[role={r}]"))
-                .collect::<Vec<_>>()
-                .join(",");
+            selectors =
+                crate::resource::comma(row.member_roles.iter().map(|r| format!("[role={r}]")));
         }
         let axis = match row.axis {
             RoleAxis::Both => "both",

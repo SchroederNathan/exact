@@ -615,6 +615,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             image.siblings = Some(region.reads.candidate(&changed, &locals));
                         }
                         let kept = match (&region.rows, &program) {
+                            #[cfg(test)]
+                            _ if state.force_whole => None,
                             (Some((k, rows)), Some(program)) => (k.fns.turn)(
                                 rows.as_ref(),
                                 program,

@@ -239,7 +239,7 @@ fn seed_literals(
     Ok(builder)
 }
 
-fn source_names(plan: &exact_plan::Plan) -> Vec<String> {
+pub(crate) fn source_names(plan: &exact_plan::Plan) -> Vec<String> {
     plan.sources
         .iter()
         .map(|s| plan.str(s.name))

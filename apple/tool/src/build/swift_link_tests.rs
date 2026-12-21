@@ -588,7 +588,7 @@ fn the_slot_parent_decides_whether_a_link_needs_inline_controls() {
     let mut plan = contract::compile(&source).unwrap();
     assert_eq!(plan.component_uses.len(), 64);
     assert_eq!(plan.component_use_frames.len(), 64);
-    let titles = button_metrics::content(&plan).unwrap().titles;
+    let titles = button_metrics::content(&plan).titles;
     assert_eq!(titles, [((1, 2), ["Save".to_owned()].into())].into());
     let inline =
         |plan: &exact_plan::Plan| super::text_sources(&mut Vec::new(), false, false, plan, false);
@@ -631,7 +631,6 @@ fn grouped_switch_leaves_button_metrics_to_authored_buttons() {
     assert!(exact_core_link::plan_uses_button_face(&mixed));
     assert_eq!(
         button_metrics::content(&mixed)
-            .unwrap()
             .titles
             .into_keys()
             .collect::<Vec<_>>(),

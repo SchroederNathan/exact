@@ -94,6 +94,7 @@ extension SessionView {
         opening?.finish(error.isEmpty ? .presented : .refused(error))
       #endif
       if error.isEmpty {
+        finishListRestHook(self)
         settleFoldDisplay(self)
         syncTestIdentifiers(session)
         guard hatchSessionAlive(self, session) else { return }
@@ -498,6 +499,7 @@ private func drainHapticCommands(_: some UIView) {}
 private func sampleScrollGeometry(_: some UIView) {}
 private func renewNearbyImagesHook(_: some UIView) {}
 private func applyListPlacementsHook(_: some UIView) {}
+@MainActor private func finishListRestHook(_: some UIView) {}
 
 private func drainClipboardWrites(_: some UIView) {}
 

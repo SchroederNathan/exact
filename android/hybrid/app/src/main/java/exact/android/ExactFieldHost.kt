@@ -153,14 +153,27 @@ internal class ExactFieldHost(
         }
 
         fun postWithWindowFocus(task: Runnable) {
-            if (hasWindowFocus()) post(task) else pendingWindowFocus = task
+            if (!hasWindowFocus()) {
+                pendingWindowFocus = task
+            } else if (FIELD_COMMANDS) {
+                // A named blur can still cancel this request after it enters the UI queue.
+                pendingWindowFocus = task
+                post {
+                    if (pendingWindowFocus !== task || !hasWindowFocus()) return@post
+                    pendingWindowFocus = null
+                    task.run()
+                }
+            } else {
+                post(task)
+            }
         }
 
         override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
             super.onWindowFocusChanged(hasWindowFocus)
             if (hasWindowFocus) {
-                pendingWindowFocus?.let { post(it) }
+                val task = pendingWindowFocus ?: return
                 pendingWindowFocus = null
+                postWithWindowFocus(task)
             }
         }
 
@@ -402,7 +415,7 @@ internal class ExactFieldHost(
             if (focused !== edit && focused?.onCheckIsTextEditor() == true) return@Runnable
             if (edit.requestFocus() && edit.showSoftInputOnFocus) {
                 // Android establishes the input connection after the focus change.
-                edit.post {
+                edit.postWithWindowFocus {
                     if (current() && edit.isFocused && edit.showSoftInputOnFocus) {
                         context.getSystemService(InputMethodManager::class.java)?.showSoftInput(edit, 0)
                     }

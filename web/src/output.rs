@@ -1,5 +1,5 @@
 use crate::control_emission::pick;
-use crate::diagnostic::{refusal, IO};
+use crate::diagnostic::{invalid, refusal, IO};
 use crate::output_measure::{brotli_bytes, measure_brotli_parallel, Measure};
 use crate::plan::Plan;
 use crate::projection::{escape, Page};
@@ -249,11 +249,10 @@ pub(crate) fn folded(name: &str) -> String {
 }
 
 fn overlap(previous: &str, name: &str) -> Box<Diagnostic> {
-    Box::new(refusal(
-        crate::diagnostic::INPUT,
+    invalid(
         format!("Publication paths overlap: {previous} and {name}"),
         "Choose output paths that differ on a case-insensitive filesystem",
-    ))
+    )
 }
 
 // Exact route rows take precedence over files. Decode one segment as the
@@ -288,12 +287,10 @@ fn check_path(kind: &str, url: &str) -> Result<(), Box<Diagnostic>> {
     } else {
         return Ok(());
     };
-    Err(refusal(
-        crate::diagnostic::INPUT,
+    Err(invalid(
         format!("{kind} {url} uses reserved prefix /{root}{suffix}"),
         "Choose a path outside the web publisher's reserved paths",
-    )
-    .into())
+    ))
 }
 
 pub(crate) fn check_declared_paths(
@@ -329,12 +326,10 @@ pub(crate) fn check_document_assets(
         check_path("Document", url)?;
         let fdoc = folded(doc);
         if let Some(file) = keys.get(&fdoc) {
-            return Err(refusal(
-                crate::diagnostic::INPUT,
+            return Err(invalid(
                 format!("Generated document overlaps referenced asset {file}"),
                 "Move the asset or choose a route with a different output path",
-            )
-            .into());
+            ));
         }
         // Also refuse routes whose directory prefix collides with any authored asset file name.
         for (end, _) in fdoc.match_indices('/') {
@@ -344,6 +339,10 @@ pub(crate) fn check_document_assets(
         }
     }
     Ok(())
+}
+
+fn io_error(action: &'static str, fix: &'static str) -> impl FnOnce(std::io::Error) -> Diagnostic {
+    move |error| refusal(IO, format!("Cannot {action}: {error}"), fix)
 }
 
 pub(crate) fn publish_recorded(
@@ -384,23 +383,17 @@ pub(crate) fn publish_recorded(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent).map_err(|e| {
-        refusal(
-            IO,
-            format!("Cannot create output parent: {e}"),
-            "Choose a writable output parent directory",
-        )
-    })?;
+    std::fs::create_dir_all(parent).map_err(io_error(
+        "create output parent",
+        "Choose a writable output parent directory",
+    ))?;
     let mut stage = tempfile::Builder::new()
         .prefix(".exact-site-")
         .tempdir_in(parent)
-        .map_err(|e| {
-            refusal(
-                IO,
-                format!("Cannot create staging directory: {e}"),
-                "Choose a writable output parent",
-            )
-        })?;
+        .map_err(io_error(
+            "create staging directory",
+            "Choose a writable output parent",
+        ))?;
     // Pre-hash all in-memory artifacts and deduplicate distinct blobs so
     // ExactBrotli runs in parallel across distinct digests while RawOnly
     // skips Brotli compression altogether (`LLP 1243.001` D1).
@@ -426,13 +419,10 @@ pub(crate) fn publish_recorded(
     let mut measured = Vec::new();
     for name in &names {
         let path = stage.path().join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| {
-            refusal(
-                IO,
-                format!("Cannot create artifact directory: {e}"),
-                "Restore write access to the output parent and retry",
-            )
-        })?;
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(io_error(
+            "create artifact directory",
+            "Restore write access to the output parent and retry",
+        ))?;
         let write_refusal = |e| {
             refusal(
                 IO,
@@ -483,13 +473,10 @@ pub(crate) fn publish_recorded(
         measured.push(entry);
     }
     let mut receipt = receipt.map(|r| r.stage(out, stage.path())).transpose()?;
-    std::fs::rename(stage.path(), out).map_err(|e| {
-        refusal(
-            IO,
-            format!("Cannot publish staging directory: {e}"),
-            "Choose a new output destination in a writable parent and retry",
-        )
-    })?;
+    std::fs::rename(stage.path(), out).map_err(io_error(
+        "publish staging directory",
+        "Choose a new output destination in a writable parent and retry",
+    ))?;
     stage.disable_cleanup(true);
     if let Some(receipt) = &mut receipt {
         receipt.disable_cleanup(true);

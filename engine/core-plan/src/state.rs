@@ -95,6 +95,8 @@ enum RegionChange {
 struct State {
     geometry: Option<Box<geometry::Samples>>,
     #[cfg(test)]
+    force_whole: bool,
+    #[cfg(test)]
     evaluations: usize,
     data: Option<Box<dyn exact_core_data::Book>>,
     baked: BTreeMap<usize, data::Baked>,

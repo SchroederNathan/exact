@@ -597,6 +597,30 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
+    // A split template paints with the opening document's patcher on every route.
+    pub(crate) fn include_siblings(&mut self, opening: &Plan, session: &Plan) {
+        for (&site, &window) in windows(session) {
+            let id = NodesId(site as u32);
+            let node = session.node(id);
+            if crate::regions::included(opening, node.parent, node.arm)
+                || !crate::regions::included(session, node.parent, node.arm)
+                || crate::bindings::dead_length_site(session, &node)
+            {
+                continue;
+            }
+            self.include(window);
+            self.include_lazy(window);
+            if window.lazy
+                && window.item_only_key
+                && session
+                    .regions_at(Some(id), node.arm)
+                    .any(|(_, r)| crate::derive::page_view(session, r.subject).is_some())
+            {
+                self.page_items_indexed = Some(crate::expr::indexed(session));
+            }
+        }
+    }
+
     pub(crate) fn merge_from(&mut self, other: &Self) {
         self.document |= other.document;
         self.element |= other.element;
@@ -983,9 +1007,10 @@ pub(crate) fn runtime(
             // CSS Scroll Anchoring suppresses adjustments at a scroller's zero offset.
             // https://drafts.csswg.org/css-scroll-anchoring/#suppression-triggers
             ("anchor-active", anchor_active),
+            ("saved-pixel", keep("if(state.savedPixel!==undefined&&(changed||state.savedPixel!==port.scrollTop))state.savedPixel=undefined;")),
             ("key-offset", if kept {
-                // A fresh document has a saved pixel but no measured row to anchor yet.
-                "if(state.pixelEntry!==routeScrollWaiting){offset=windowOffset(state,key,offset-top)??offset;}"
+                // Until the reader moves or edits the list, measurements respect a pixel-only restore.
+                "if(state.savedPixel===undefined){offset=windowOffset(state,key,offset-top)??offset;}"
             } else if record_scroll {
                 "offset=windowOffset(state,key,offset-top,rows)??offset;"
             } else {
@@ -1159,32 +1184,32 @@ pub(crate) fn runtime(
         )?);
     }
     if selection.fragments {
+        // Search copies of unmounted rows, including stubs inside another list.
+        let preview = when(selection.lazy)(if scoped {
+            "if(row._w){const probe={};row=row._r||windowResolve(probe,{...row});if(probe._windowScope)scopeRetire(probe._windowScope,null);}"
+        } else {
+            "if(row._w)row=row._r||windowResolve(null,{...row});"
+        });
+        let read = counter("state.node.windowRowWork.fragments++;");
         let (test, target) = if selection.fragment_children {
             let arg = counter(",work");
             let count = counter("work.fragmentNodes++;");
             source.push_str(&format!(
-                "function windowFragmentRow(row,id{arg}){{{count}return row.attrs.id===id||row.children?.some(child=>windowFragmentRow(child,id{arg}));}}\n"
+                "function windowFragmentRow(row,id{arg}){{{count}{preview}return row.attrs.id===id||row.children?.some(child=>windowFragmentRow(child,id{arg}));}}\n"
             ));
-            let test = if development {
-                "windowFragmentRow(row,id,state.node.windowRowWork)"
-            } else {
-                "windowFragmentRow(row,id)"
-            };
+            let work = counter(",state.node.windowRowWork");
+            let test = format!("{read}return windowFragmentRow(row,id{work})");
             (test, "document.getElementById(id)")
         } else {
             (
-                "row.attrs.id===id",
+                format!("{read}{preview}return row.attrs.id===id"),
                 "state.slots.get(index)?.firstElementChild",
             )
         };
         source.push_str(&crate::control_emission::parts(
             include_str!("list-window-fragment.js"),
             &[
-                (
-                    "fragment-read",
-                    counter("state.node.windowRowWork.fragments++;"),
-                ),
-                ("fragment-match", test),
+                ("fragment-match", &test),
                 ("fragment-target", target),
                 ("native-link", crate::routes::NATIVE_LINK),
                 (

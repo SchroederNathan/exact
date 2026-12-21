@@ -158,7 +158,7 @@ component Chapters:
 ```
 
 - Every host sends `scroll` and `scrollend`.
-- Android refuses `scrollIntoView` for an element. The list form, `scrollIntoView("list-id", key)`, scrolls to a row of a virtualized list on the web, iOS, macOS and Linux. Android accepts it, but does not scroll yet.
+- Use `scrollIntoView("end")` for the last element in this example. For a virtualized row, use `scrollIntoView("list-id", key)`. The Android presenter handles both.
 - `scrollBy("id", x, y)` works on the web, iOS and macOS.
 - There is no `scrollTo`.
 

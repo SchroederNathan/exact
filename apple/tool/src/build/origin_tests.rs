@@ -592,7 +592,8 @@ fn a_timer_without_an_elapsed_read_selects_the_clocked_opener() -> Result<()> {
     fs::copy(notebook.with_file_name("app.json"), app.0.join("app.json")).unwrap();
     let compiled = contract::compile_path_collection_mapped(&app.source()).unwrap();
     assert!(!reads_elapsed_clock(&compiled.plan));
-    let opener = crate::selection::origin_open(&compiled.plan);
+    let opener =
+        crate::selection::opener(exact_engine_origin::ClockEntries::for_plan(&compiled.plan));
     assert_eq!(opener, "exact_origin_view_open_clocked");
     let ((_, swift), _) = crate::selection::swift_origin_registry(&compiled.envelope)?;
     assert!(swift.contains("let links = exact_origin_links_create_notebook(7)!"));

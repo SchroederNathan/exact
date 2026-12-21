@@ -232,17 +232,7 @@ fn prepare_hello(
     }
     verify::no_driver(&linked_symbols(sdk, &linked)?)?;
     let library = stage.join(LIBRARY);
-    io(
-        fs::create_dir_all(library.parent().unwrap()),
-        "create native library directory",
-    )?;
-    run(
-        sdk.command(&sdk.strip)
-            .args(["--strip-all", "-o"])
-            .arg(&library)
-            .arg(&linked),
-        "strip the Hello release cdylib",
-    )?;
+    strip_library(sdk, &linked, &library)?;
     let exports = run(
         sdk.command(&sdk.nm)
             .args(["--dynamic", "--defined-only", "--format=posix"])
@@ -251,6 +241,21 @@ fn prepare_hello(
     )?;
     verify::exports(&exports, delivery)?;
     Ok(())
+}
+
+pub(crate) fn strip_library(sdk: &Sdk, input: &Path, output: &Path) -> Result<()> {
+    io(
+        fs::create_dir_all(output.parent().unwrap()),
+        "create native library directory",
+    )?;
+    run(
+        sdk.command(&sdk.strip)
+            .args(["--strip-all", "-o"])
+            .arg(output)
+            .arg(input),
+        "strip Android library",
+    )
+    .map(drop)
 }
 
 pub(crate) fn compile_plan(workspace: &Path, sdk: &Sdk, source: &Path, plan: &Path) -> Result<()> {

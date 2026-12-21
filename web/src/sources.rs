@@ -125,12 +125,11 @@ fn decode_reply(
             |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict, page);
         let decoded = match form(row.kind) {
             Form::Scalar("string") if !row.fields.is_empty() => {
-                let words = row
-                    .fields
-                    .iter()
-                    .map(|id| quote(plan.str(plan.field(id).name)))
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let words = crate::resource::comma(
+                    row.fields
+                        .iter()
+                        .map(|id| quote(plan.str(plan.field(id).name))),
+                );
                 format!("(v=>{{if(![{words}].includes(v))throw Error('expected an enum member');return v}})({value})")
             }
             Form::Scalar(t) => format!(
@@ -642,12 +641,8 @@ fn has_pointers(plan: &Plan) -> bool {
 
 pub(crate) fn attach_pointers(plan: &Plan, runtime: &mut String) {
     if has_pointers(plan) {
-        let pointers = plan
-            .fetches
-            .iter()
-            .map(|f| quote(plan.str(f.pointer)))
-            .collect::<Vec<_>>()
-            .join(",");
+        let pointers =
+            crate::resource::comma(plan.fetches.iter().map(|f| quote(plan.str(f.pointer))));
         runtime.insert_str(0, &format!("const sourcePointers=[{pointers}];"));
     }
 }
@@ -708,11 +703,7 @@ fn wire_unhandled_failure_log(plan: &Plan, mut runtime: String) -> Checked<Strin
     if runtime.matches(anchor).count() != 1 {
         return Ok(runtime);
     }
-    let indices = silent
-        .iter()
-        .map(usize::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
+    let indices = crate::resource::comma(silent.iter());
     let id_expr = if keyed(plan) {
         "row.family??entry.resource"
     } else {
@@ -894,11 +885,8 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
             hs.push((header, quote("application/json")));
         }
     }
-    let headers = hs
-        .into_iter()
-        .map(|(n, v)| format!("[{},{}]", quote(n), v))
-        .collect::<Vec<_>>()
-        .join(",");
+    let headers =
+        crate::resource::comma(hs.into_iter().map(|(n, v)| format!("[{},{}]", quote(n), v)));
     let body = if !has_body {
         "''".into()
     } else {
