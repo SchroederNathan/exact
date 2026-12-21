@@ -222,6 +222,10 @@ pub enum MediaFiles {
 
 /// The packaged application supplies both the provider and its allowed sources.
 pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
+    /// One permanent root owns plain arrows, including consecutive steps
+    /// through the same data. No step may replace the navigation scope.
+    #[cfg(feature = "paired-arrows")]
+    const ROOT_ARROWS: bool = false;
     /// Open a confirmed folder in a new window. Runs on a worker thread.
     #[cfg(feature = "folder-drop")]
     const OPEN_FOLDER: Option<fn(&std::path::Path) -> Result<(), String>> = None;
@@ -442,6 +446,22 @@ impl Program {
     }
 
     fn checked<C: Sources>(plan: Plan, url: &str, _calls: &C) -> Result<Self, String> {
+        #[cfg(feature = "paired-arrows")]
+        if C::ROOT_ARROWS {
+            let key = exact_plan::EventKind::Key;
+            let mut listeners = exact_core_plan::native_tables::listeners(&plan, key);
+            if !listeners.next().is_some_and(|(_, node)| {
+                node.parent.is_none()
+                    && node.arm.is_none()
+                    && node.node_type == NodeType::View as u8
+            }) || listeners.next().is_some()
+                || plan.handlers.iter().filter(|h| h.event == key).count() != 1
+            {
+                return Err(
+                    "Root arrows need one keydown listener on a permanent root view".into(),
+                );
+            }
+        }
         #[cfg(feature = "picture-preview")]
         let pictures = !C::NAMES.is_empty() && _calls.preview().is_some();
         #[cfg(not(feature = "picture-preview"))]

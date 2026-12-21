@@ -139,7 +139,29 @@ refuse lost matches by name, and the ordinary replay names new matches.
   can take both sizes from CSS. Require pixel lengths or percentages in
   a horizontal block or flow root with pixel dimensions. Keep the image
   in flow with static positioning, no ratio and no intrinsic limits.
+  A percentage in the image's preferred, minimum or maximum size needs
+  a basis on that axis. Refuse it when the parent has intrinsic limits
+  or participates as a flex item in main-axis sizing. The solver can ask
+  for the image's size before the parent establishes that basis.
   The measurement fails if the solver asks for either natural dimension.
+
+  An inline `img` can also omit `src` when it has no alternate text,
+  dimension attributes or authored ratio. Keep the attribute absent in
+  the reading. Require static in-flow images whose sizes and any limits
+  resolve to pixels. Their horizontal block or flow root must have a
+  pixel width with no intrinsic width limits. Its height may be automatic.
+  On a 40 px line, a 50 px image and a 10 px image with a −20 px start
+  margin fit together. At −19 px the second image wraps.
+  [CSS 2 §10.3.2](https://www.w3.org/TR/CSS22/visudet.html#inline-replaced-width)
+
+  Check these lines in standards mode without scripted edits. Use
+  normal wrapping and spacing, uniform Ahem at a multiple of 5 px up to
+  10,000 px and whole-pixel line heights. Allow ASCII letters, digits
+  and collapsible spaces, tabs and line breaks. A text inline must
+  immediately follow an image and contain one run without leading or
+  trailing whitespace. Exclude generated boxes, decorated end edges
+  and a space before an image with a negative horizontal margin. Each
+  can change the first available break.
 
   A `video` without a source, poster, controls, dimension attributes or
   child elements uses a 300 × 150 px fallback. Only CSS can supply a ratio,
@@ -253,8 +275,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   · [CSS Sizing 4 §5.2](https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override)
 
   Empty `select` controls directly under an unstyled body keep their
-  native font and appearance. With zero padding, the pinned browser
-  measures a menu's client box at 16 by 17 px. An empty
+  native font and appearance. The converter uses a 16 by 17 px client
+  box for a menu with zero padding. The native arrow width can vary by
+  host. The scripted checks copy the reference menu's width in each
+  document, so both menus use the same native width. An empty
   [list box](https://html.spec.whatwg.org/multipage/rendering.html#list-box)
   has zero inner width and 16 px per row. A multiple select defaults
   to four rows. Exclude a one-row multiple menu because its width
@@ -303,6 +327,24 @@ refuse lost matches by name, and the ordinary replay names new matches.
   The browser uses the native control and font in both the original page
   and the converter's reading. The solver uses the button's default border
   box and the text controls' content boxes.
+- **Text fields in flex rows.** An empty text `input` or `textarea` can be
+  an item in a single horizontal flex row with a pixel width directly
+  under an unstyled body. Keep the native fonts and check only border-box
+  sizes. Exclude baseline alignment and generated content.
+
+  The pinned browser uses 20 columns for a missing or zero `size` or
+  `cols`. Accept decimal counts through 65,535. An input contributes
+  7 px per column plus 5 px, with a 15 px line. A textarea uses two
+  15 px lines. Its monospace face advances 1,233 units per 2,048-unit
+  em at 13.33 px. Round the full run up to whole pixels, then add 16 px
+  for the scrollbar. Padding and borders belong to the box.
+
+  For 60 columns the default outer widths are 433 px and 504 px.
+  Beside a 300 px item in a 300 px row with both minima zero, the fields
+  shrink to 179 px and 189 px respectively. A 100 px border-box maximum
+  leaves 200 px for the sibling in both cases.
+  [CSS Flexbox §9.2](https://drafts.csswg.org/css-flexbox-1/#algo-main-item)
+  · [HTML form controls](https://html.spec.whatwg.org/multipage/rendering.html#form-controls)
 - **Flex and grid buttons.** A `button` directly under the unstyled body
   can establish a flex or grid formatting context. The production button
   frame fits an automatic width to the content and supplies the last
@@ -344,6 +386,21 @@ refuse lost matches by name, and the ordinary replay names new matches.
   wins. Without a definite opposite line a named span covers one track.
   [CSS Grid 2 §7.2.3](https://www.w3.org/TR/css-grid-2/#repeat-notation)
   and [§8.3.1](https://www.w3.org/TR/css-grid-2/#grid-placement-errors)
+- **Percentage columns in a floated grid.** When only a minimum width
+  is definite, count the fewest complete repetitions that reach it
+  ([CSS Grid 2 §7.2.3.2](https://www.w3.org/TR/css-grid-2/#auto-repeat)).
+  A 50% minimum inside a 600 px block gives four 75 px columns with
+  `repeat(auto-fill, 25%)`. A fifth item starts the second row.
+  Require the columns to fill the minimum exactly, fixed pixel rows,
+  no gaps and automatic placement. Check only grid and item box sizes.
+
+  A float can grow if its labels need more room. In the pinned regular
+  16 px serif face, allow 16 px per ASCII capital, `m` or `w`, 12 px per
+  other ASCII lowercase letter or digit and 8 px per space. Refuse a
+  label whose bound exceeds one column. Only the line height enters
+  layout. Both browser documents keep the text. The harness writes to
+  `#log` before measuring, so any existing log must be an empty, unstyled
+  `div` directly under the body.
 - **Subgrids.** In a horizontal inline grid with automatic sizes and zero
   gaps, one subgrid and any peer words can span all the automatic columns.
   Only the subgrid’s descendants use the interior lines. Keep the
@@ -470,14 +527,20 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Linked scripts, imports and handlers discovered outside these forms can
   enter the census and receive a refusal.
   [HTML §13.2.7](https://html.spec.whatwg.org/multipage/parsing.html#the-end)
-- **Synchronous resize tests.** A final body script may call `test` with a
-  parameterless arrow block and a literal description. The block reads
-  a body offset, sets the width or height of one element by ID to a
-  nonnegative integer pixel length or `max-content`, then calls `checkLayout`
-  on that unique ID. Count both the enclosing test and the checker's test.
-  Keep the script in both browser documents and revalidate the layout
-  after the write. Refuse selectors that depend on the style attribute
-  or later siblings, an existing harness log and important overrides.
+- **Synchronous tests.** A final body script may call `test` with a block
+  that reads a body offset, makes one edit by ID and calls `checkLayout`
+  on that unique ID. A parameterless arrow with a literal description
+  can set the width or height to a nonnegative integer pixel length or
+  `max-content`. An anonymous `function()` can assign a literal string
+  to a flex input's `value`. The input keeps its column count. Revalidate
+  its measured leaf and compare the value at the browser check, since
+  losing the write can leave both dimensions unchanged.
+
+  Keep the script in both browser documents. Count the enclosing test
+  and the checker's test separately and reject duplicate names, including
+  a name taken from the document title. Refuse selectors that depend on
+  the style attribute or later siblings, an existing harness log and
+  important overrides.
 - **Grids without in-flow items.** A fonts-ready load handler can call
   one helper that appends and removes a new `div` before a single checker
   call. Bind the parent by unique ID to an empty, visible grid selected

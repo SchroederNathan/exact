@@ -5,6 +5,58 @@ use std::fs;
 mod folder_drop;
 
 #[test]
+fn seeded_paired_arrows_need_one_root_and_the_same_focus() {
+    use exact_windows::{Display, Held, Input};
+    struct App;
+    impl Calls for App {
+        fn call(&mut self, _: &str, _: &[Value], answer: Answer) {
+            answer.give(Err("Unreadable picture".into()));
+        }
+    }
+    impl Sources for App {
+        const ROOT_ARROWS: bool = true;
+        const NAMES: &'static [&'static str] = &["read"];
+    }
+    let source = r#"component App:
+  state count = 0
+  resource picture = read(count) when count > 0 as shape string
+  action move(key: string):
+    if key == "ArrowRight":
+      count = count + 1
+      focus("other")
+      preventDefault()
+  action activate:
+    count = count + 10
+  view:
+    column keydown=move:
+      text `${count}` testId="count"
+      if failed(picture):
+        text "Unavailable" testId="failed"
+      button "First" press=activate
+      button "Other" id="other" press=activate
+"#;
+    let open =
+        |text| Display::with_calls(contract::compile(text).unwrap(), App, (320, 240), 96, || {});
+    let nested = source.replace("id=", "keydown=move id=");
+    assert!(open(&nested).err().unwrap().contains("permanent root"));
+    let mut app = open(source).unwrap();
+    for input in [Input::Expose, Input::Stroke("Tab", Held::default(), false)] {
+        app.dispatch(input, |f, _| Ok(f)).unwrap();
+    }
+    let targets = app.targets();
+    let right = || targets.capture(Input::Stroke("ArrowRight", Held::default(), false));
+    for expected in ["1", "3"] {
+        let mut second = Some(right());
+        let mut pending = None;
+        let event = app.sample(right(), &mut pending, || second.take()).unwrap();
+        app.deliver(event, |f, _| Ok(f)).unwrap();
+        assert!(pending.is_none() && second.is_none());
+        assert_eq!(app.host.text("count").as_deref(), Some(expected));
+        assert!(app.host.find("failed").is_some());
+    }
+}
+
+#[test]
 fn seeded_one_local_drop_per_window_until_the_handoff_finishes() {
     let inbox = folder_drop::Inbox::default();
     let offer = |count, name: &str| inbox.claim(count, &name.encode_utf16().collect::<Vec<_>>());
@@ -320,7 +372,7 @@ fn seeded_retiring_photos_stops_the_next_read_and_discards_the_first() {
         panic!()
     };
     let dir = tempfile::tempdir().unwrap();
-    for name in ["a.png", "b.png"] {
+    for name in ["a.png", "b.png", "c.png"] {
         fs::write(dir.path().join(name), b"").unwrap();
     }
     let page = Folder::open(dir.path())
@@ -334,7 +386,7 @@ fn seeded_retiring_photos_stops_the_next_read_and_discards_the_first() {
     let (Request::Thumbnails(ids), answer) = rx.try_recv().unwrap() else {
         panic!()
     };
-    assert_eq!(ids.len(), 2);
+    assert_eq!(ids.len(), 3);
     let mut reads = 0;
     let retired = preview.thumbnails(answer.key(), &ids, |_| {
         reads += 1;
@@ -348,6 +400,34 @@ fn seeded_retiring_photos_stops_the_next_read_and_discards_the_first() {
     app.dispatch(Input::Tick, show).unwrap();
     assert!(app.host.find("range").is_none());
     assert!(rx.try_recv().is_err());
+    press(&mut app, "photos");
+    let (Request::Thumbnails(_), answer) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    answer.give(Err("No thumbnails".into()));
+    app.dispatch(Input::Tick, show).unwrap();
+    press(&mut app, "preview");
+    let (Request::Picture(_), answer) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    answer.give(Err("No preview".into()));
+    app.dispatch(Input::Tick, show).unwrap();
+    let targets = app.targets();
+    let right = || targets.capture(Input::Stroke("ArrowRight", Default::default(), false));
+    let mut waiting = None;
+    let event = app
+        .sample(right(), &mut None, || {
+            let (Request::Picture(_), next) = rx.try_recv().ok()? else {
+                panic!()
+            };
+            waiting = Some(next);
+            Some(right())
+        })
+        .unwrap();
+    app.deliver(event, show).unwrap();
+    assert!(app.host.text("detail").unwrap().starts_with("c.png"));
+    waiting.unwrap().give(Err("Retired preview".into()));
+    assert!(matches!(rx.try_recv(), Ok((Request::Picture(_), _))));
     preview.begin_thumbnails(5);
     let ids: Vec<_> = (0..5).map(|n| n.to_string()).collect();
     assert!(preview
@@ -461,6 +541,27 @@ fn seeded_thumbnails_follow_the_visible_group_and_keep_bad_files_in_place() {
     key(&mut app, "ArrowLeft");
     assert_eq!(app.host.unanswered(), 0);
     assert!(app.host.text("detail").unwrap().starts_with("3.png"));
+    let burst = |app: &mut Display<DirectoryCalls>, a, b| {
+        let targets = app.targets();
+        let capture = |key| targets.capture(Input::Stroke(key, Default::default(), false));
+        let mut queued = Some(capture(b));
+        let mut pending = None;
+        let first = app
+            .sample(capture(a), &mut pending, || queued.take())
+            .unwrap();
+        app.deliver(first, show).unwrap();
+        if let Some(next) = pending.or(queued) {
+            app.deliver(next, show).unwrap();
+        }
+    };
+    burst(&mut app, "ArrowLeft", "ArrowLeft");
+    assert!(app.host.text("detail").unwrap().starts_with("1.PNG"));
+    burst(&mut app, "ArrowRight", "ArrowLeft");
+    assert!(app.host.text("detail").unwrap().starts_with("2.png"));
+    burst(&mut app, "ArrowRight", "Enter");
+    assert!(app.host.text("detail").unwrap().starts_with("3.png"));
+    assert_eq!(app.host.unanswered(), 0);
+    assert!(app.host.find("photo").is_none());
     press(&mut app, "more-photos");
     settle(&mut app);
     assert_eq!(app.host.text("label-0").as_deref(), Some("5.png"));

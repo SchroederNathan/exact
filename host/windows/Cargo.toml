@@ -128,7 +128,9 @@ script-file = [
     "windows/Win32_Storage_FileSystem",
 ]
 folder-drop = ["windows/Win32_UI_Shell", "windows/Win32_UI_WindowsAndMessaging"]
+paired-arrows = ["display/paired-arrows"]
 files = [
+    "paired-arrows",
     "folder-drop",
     "picture-preview",
     "system-theme",

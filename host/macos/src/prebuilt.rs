@@ -1,6 +1,7 @@
 //! Reuse only the native archive whose recipe and generated links match this build.
 //! The pack comes from a trusted build directory supplied by the caller.
 use super::{core_archive_recipe, SelectedPlan};
+use exact_apple_tool::reject_if;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -130,9 +131,8 @@ pub(super) fn import(
         let recipes: Vec<String> =
             serde_json::from_slice(&fs::read(dir.join("index.json")).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("invalid macOS host index: {e}"))?;
-        if !recipes.contains(&key) {
-            return Err(format!("This toolchain lacks macOS host {key}. Select a toolchain release that includes this feature set."));
-        }
+        reject_if!(!recipes.contains(&key) =>
+            "This toolchain lacks macOS host {key}. Select a toolchain release that includes this feature set.");
         selected_dir = dir.join(key);
         selected_dir.as_path()
     } else {
@@ -143,11 +143,8 @@ pub(super) fn import(
         serde_json::from_slice(&manifest).map_err(|e| format!("invalid host.json: {e}"))?;
     let copy = stage.join("host.a");
     fs::copy(dir.join("host.a"), &copy).map_err(|e| format!("read Mac host archive: {e}"))?;
-    if record(builder, selected, links, &copy)? != expected {
-        return Err(
-            "Mac host archive, CLI or app links changed. Rebuild with --export-host-pack".into(),
-        );
-    }
+    reject_if!(record(builder, selected, links, &copy)? != expected =>
+        "Mac host archive, CLI or app links changed. Rebuild with --export-host-pack");
     Ok(copy)
 }
 

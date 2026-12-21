@@ -79,7 +79,9 @@ pub fn element_defaults(
             ("overflow", "hidden"),
         ],
         "button" => &[("padding", "1px 6px"), ("border", "2px outset")],
+        "input" => &[("padding", "1px 2px"), ("border", "2px inset")],
         "select" => &[("border", "1px solid")],
+        "textarea" => &[("padding", "2px"), ("border", "1px solid")],
         "legend" => &[("padding-inline", "2px")],
         "fieldset" => &[
             ("margin-inline", "2px"),

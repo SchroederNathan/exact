@@ -70,6 +70,7 @@ pub fn evaluate_scripted(
     let resolve_target =
         |target: &ElementRef| target.resolve(doc).ok_or_else(|| "script".to_owned());
     let mut dirty = false;
+    let mut changed_field = None;
     let mut removed: &[usize] = &[];
     let mut temporary = None;
     let mut total = Reading {
@@ -233,7 +234,13 @@ pub fn evaluate_scripted(
                     | ScriptAction::CheckTargets { .. }
             )
         {
-            if let Some((grid, size)) = temporary.take() {
+            if let Some(index) = changed_field.take() {
+                // Fixed field sizing depends on the column count even after a
+                // value edit. Revalidate the measured leaf at the next read.
+                let metrics = model::field_metrics(&doc.elements[index])?;
+                laid.job.begin_txn();
+                laid.job.txn_set_leaf(nodes[index], Some(Rc::new(metrics)));
+            } else if let Some((grid, size)) = temporary.take() {
                 laid.job.begin_txn();
                 let child = laid.job.txn_insert(
                     Some(grid),
@@ -278,6 +285,11 @@ pub fn evaluate_scripted(
             }
         }
         let indices = match action {
+            ScriptAction::SetInputValue(index) => {
+                changed_field = Some(*index);
+                dirty = true;
+                continue;
+            }
             ScriptAction::TemporaryGridItem { grid, size } => {
                 let key = nodes[*grid];
                 let tree = laid.job.tree();

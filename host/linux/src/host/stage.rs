@@ -20,6 +20,14 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    pub(super) fn take_mail(&self) -> Vec<Mail> {
+        #[cfg(feature = "paired-arrows")]
+        if self.defer_replies {
+            return Vec::new();
+        }
+        self.mailbox.take()
+    }
+
     pub fn request_close(&mut self) -> Result<bool, String> {
         self.prevented = false;
         if self.engine.dispatch_before_unload()? {

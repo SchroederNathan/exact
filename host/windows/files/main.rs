@@ -350,6 +350,7 @@ enum Request {
 struct DirectoryCalls(mpsc::SyncSender<(Request, Answer)>, PicturePreview);
 
 impl Sources for DirectoryCalls {
+    const ROOT_ARROWS: bool = true;
     #[cfg(windows)]
     const OPEN_FOLDER: Option<fn(&Path) -> Result<(), String>> = Some(open_window);
     const SINGLE_INPUT: bool = true;

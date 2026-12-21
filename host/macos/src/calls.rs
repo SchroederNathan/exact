@@ -1,7 +1,7 @@
 //! Ordinary app calls are owned by one per-session worker (LLP 1252).
 use crate::links::bindings;
 use crate::MacosAppConfig;
-use exact_apple_tool::swift_sources;
+use exact_apple_tool::{build::mac_store::Package, reject_if, swift_sources};
 use exact_js_ts_build::calls;
 pub use exact_js_ts_build::calls::watch_inputs;
 use exact_plan::Plan;
@@ -11,16 +11,13 @@ pub(super) fn store_package(
     dir: &Path,
     config: &MacosAppConfig,
     use_pack: bool,
-) -> Result<Option<exact_apple_tool::build::mac_store::Package>, String> {
+) -> Result<Option<Package>, String> {
     let Some(package) = &config.rust_package else {
         return Ok(None);
     };
-    if use_pack {
-        return Err("Build this app locally without a host pack. The pack does not track the store's Cargo dependencies.".into());
-    }
-    Ok(Some(exact_apple_tool::build::mac_store::Package::resolve(
-        dir, package,
-    )?))
+    reject_if!(use_pack =>
+        "Build this app locally without a host pack. The pack does not track the store's Cargo dependencies.");
+    Ok(Some(Package::resolve(dir, package)?))
 }
 
 /// Resolve the providers for this plan and compile any TypeScript provider to Ibex bytecode.
@@ -44,23 +41,18 @@ pub(crate) fn compile_mapped(
     release: bool,
 ) -> Result<Option<Vec<u8>>, String> {
     let has_ts = dir.join("app.ts").is_file();
-    if origin && exact_apple_tool::build::native_views::local::has_calls(plan) {
-        return Err("macOS Origin collections cannot run app-owned Swift calls yet".into());
-    }
-    if origin && (has_ts || config.store) {
-        return Err("macOS Origin collections cannot run an app.ts or store.rs worker. Use an ordinary plan for app calls.".into());
-    }
+    reject_if!(origin && exact_apple_tool::build::native_views::local::has_calls(plan) =>
+        "macOS Origin collections cannot run app-owned Swift calls yet");
+    reject_if!(origin && (has_ts || config.store) =>
+        "macOS Origin collections cannot run an app.ts or store.rs worker. Use an ordinary plan for app calls.");
     let mut sources = exact_core_plan::app_sources(plan);
     if config.store {
-        if sources.is_empty() || !dir.join("store.rs").is_file() {
-            return Err("host.macos.store requires store.rs and a declared app source.".into());
-        }
+        reject_if!(sources.is_empty() || !dir.join("store.rs").is_file() =>
+            "host.macos.store requires store.rs and a declared app source.");
         if config.store_sources.is_empty() {
-            return if has_ts {
-                Err("List the calls handled by store.rs in host.macos.storeSources when app.ts is present.".into())
-            } else {
-                Ok(None)
-            };
+            reject_if!(has_ts =>
+                "List the calls handled by store.rs in host.macos.storeSources when app.ts is present.");
+            return Ok(None);
         }
         sources = calls::partition(sources, &config.store_sources)
             .map_err(|e| format!("host.macos.storeSources {e}"))?;

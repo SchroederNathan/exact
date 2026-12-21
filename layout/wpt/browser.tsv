@@ -3,6 +3,7 @@ css/CSS2/floats/zero-space-between-floats-001.html	pass	1	1
 css/CSS2/floats/zero-space-between-floats-002.html	pass	1	1
 css/CSS2/floats/zero-space-between-floats-003.html	pass	1	1
 css/CSS2/floats/zero-space-between-floats-004.html	pass	1	1
+css/CSS2/linebox/inline-negative-margin-001.html	pass	13	1
 css/CSS2/normal-flow/auto-margins-used-values-with-floats.tentative.html	pass	6	1
 css/CSS2/normal-flow/auto-margins-used-values.html	pass	6	1
 css/CSS2/normal-flow/containing-block-percent-margin-bottom.html	pass	1	1
@@ -176,6 +177,7 @@ css/css-flexbox/columns-height-set-via-top-bottom.html	pass	2	1
 css/css-flexbox/flex-aspect-ratio-img-column-011.html	pass	10	1
 css/css-flexbox/flex-base-size-ignores-min-max-width-001.html	pass	4	1
 css/css-flexbox/flex-base-size-ignores-min-max-width-002.html	pass	4	1
+css/css-flexbox/flex-base-size-ignores-min-max-width-003.html	pass	4	1
 css/css-flexbox/flex-basis-009.html	pass	1	1
 css/css-flexbox/flex-basis-014.html	pass	9	1
 css/css-flexbox/flex-basis-min-content-dynamic-001.html	pass	1	1
@@ -250,6 +252,7 @@ css/css-flexbox/percentage-size-quirks.html	pass	8	1
 css/css-flexbox/percentage-size.html	pass	8	1
 css/css-flexbox/quirks-auto-block-size-with-percentage-item.html	pass	1	1
 css/css-flexbox/relayout-align-items.html	pass	2	1
+css/css-flexbox/relayout-input.html	pass	2	1
 css/css-flexbox/stretch-after-sibling-size-change.html	pass	1	1
 css/css-flexbox/stretched-child-shrink-on-relayout.html	pass	6	1
 css/css-flexbox/svg-root-as-flex-item-006.html	pass	1	1
@@ -462,6 +465,7 @@ css/css-grid/grid-definition/grid-auto-fill-rows-001.html	pass	35	1
 css/css-grid/grid-definition/grid-auto-fit-rows-001.html	pass	33	1
 css/css-grid/grid-definition/grid-auto-repeat-intrinsic-001.html	pass	8	1
 css/css-grid/grid-definition/grid-auto-repeat-min-max-size-001.html	pass	4	1
+css/css-grid/grid-definition/grid-auto-repeat-min-size-003.html	pass	1	1
 css/css-grid/grid-definition/grid-change-auto-repeat-tracks.html	pass	16	8
 css/css-grid/grid-definition/grid-change-intrinsic-size-with-auto-repeat-tracks-001.html	pass	8	8
 css/css-grid/grid-definition/grid-percentage-auto-rows-indefinite-height-003.html	fails	4	1

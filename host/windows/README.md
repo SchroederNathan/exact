@@ -774,6 +774,14 @@ file. Changing the filter also closes Photos.
 An unavailable picture keeps its name and place. Choose **Preview**
 to try reading it again. Files skips offline data in a chosen folder.
 
+Files enables `paired-arrows` and sets `Sources::ROOT_ARROWS` to
+keep two matching arrow presses queued on the same frame. Opt in
+only when a single permanent root handles navigation and both steps
+operate on the same collection. Consume each step with `preventDefault()`.
+Changing focus cancels the second step. A fast reply to the first
+step waits until the display checks the next queued message.
+Modifiers and auto-repeat keep individual dispatch.
+
 To support a single image preview in a packaged app, enable
 `picture-preview`. Give each window a [PicturePreview](src/picture.rs)
 through `Sources::preview`. Clone it for that window's serial worker.

@@ -321,10 +321,15 @@ pub struct DomNode {
 }
 
 impl DomNode {
-    // The size IDL attribute reports zero when omitted, even when
-    // the control displays four rows (HTML §4.10.7).
-    pub fn select_size(&self) -> Option<u16> {
-        match self.attrs.get("size") {
+    // Leave defaults to the control. A multiple select displays four rows
+    // when its size attribute is absent, but scripts read zero (HTML §4.10.7).
+    pub fn size_or_cols(&self) -> Option<u16> {
+        let attr = if self.name == "textarea" {
+            "cols"
+        } else {
+            "size"
+        };
+        match self.attrs.get(attr) {
             None => Some(0),
             Some(value) if value.bytes().all(|b| b.is_ascii_digit()) => value.parse().ok(),
             _ => None,
@@ -468,8 +473,10 @@ fn tag(element: ElementRef<'_>, markers: &mut BTreeSet<String>) -> Result<(), St
             (_, "dir") if matches!(value, "ltr" | "rtl") => (),
             (_, "lang") if matches!(value, "" | "en") => (),
             ("html", "xmlns") if value == "http://www.w3.org/1999/xhtml" => (),
-            ("img", "src" | "width" | "height" | "alt")
+            ("input", "size")
             | ("select", "multiple" | "size")
+            | ("textarea", "cols")
+            | ("img", "src" | "width" | "height" | "alt")
             | ("canvas" | "div", "width" | "height")
             | ("a", "href")
             | ("body", "onload")
@@ -920,7 +927,7 @@ impl<'a> Document<'a> {
                     && body_str.starts_with("test(")
                     && !style_change_loaded
                 {
-                    let parsed = mutations::resize_test(body_str, &result).ok_or("script")?;
+                    let parsed = mutations::synchronous_test(body_str, &result).ok_or("script")?;
                     // The enclosing test registers before the checker registers its targets.
                     result.harness_tests = 1;
                     parsed

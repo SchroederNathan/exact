@@ -187,6 +187,7 @@ mod seeds {
         let limits = quirks(crate::findings::flex_percentages::LIMITS);
         let wrappers = quirks(crate::findings::flex_percentages::WRAPPERS);
         let scripted = |body: &str| format!("<!doctype html>{HARNESS}{body}");
+        let field = scripted(crate::findings::flex_text_fields::CHANGE);
         let auto_height = scripted(crate::findings::flex_relayout::AUTO);
         let empty_grid = scripted(crate::findings::grid_position::EMPTY);
         let lists = scripted(crate::findings::containment::LISTS);
@@ -258,6 +259,11 @@ mod seeds {
         vec![
             same("control", control.clone(), "pass"),
             same("flex-padding-before-load", scripted(crate::findings::flex_relayout::PADDING), "pass"),
+            same("input-value", field.clone(), "pass"),
+            Seed {
+                edit: Some((".value = 'word'", ".value = ''")),
+                ..same("lost-input-value", field, "reading-differs")
+            },
             same("remove-flex-items", scripted(crate::findings::flex_relayout::REMOVE), "pass"),
             same("flex-auto-height", auto_height.clone(), "pass"),
             Seed {

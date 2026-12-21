@@ -119,7 +119,7 @@ pub(crate) fn measurements(source: &str, doc: &Document<'_>) -> Option<ParsedScr
             if !writes.insert((index, axis)) {
                 return None;
             }
-            let size = doc.elements[index].select_size()?;
+            let size = doc.elements[index].size_or_cols()?;
             let rows = fallback.map(|default| if size == 0 { default } else { size });
             targets.push(Target { index, axis, rows });
         }
