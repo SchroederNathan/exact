@@ -57,6 +57,8 @@ final class RowRasterHost {
   private var lastScrollSample: [UInt32: (y: CGFloat, t: CFTimeInterval, vel: CGFloat)] = [:]
   private var viewPool: [RasterRowHostView] = []
   private var scrollerViewPool: [UInt32: [RasterRowHostView]] = [:]
+  private var batchingTiles = false
+  private var orderChanged = false
   private var lastTraitSignature: Int = 0
   private var memoryObserver: NSObjectProtocol?
 
@@ -308,8 +310,11 @@ final class RowRasterHost {
     removed: [UInt32]
   ) {
     let host = ensure(on: view)
+    host.batchingTiles = true
     let (skipped, restored) = host.prepareApply(
       view: view, snapshot: snapshot, touched: touched, moved: moved, removed: removed)
+    host.batchingTiles = false
+    if !reordered.isEmpty || !replaced.isEmpty || !restored.isEmpty { host.orderChanged = true }
     // A surviving row can retire an old tile and claim a new one in this revision.
     if !restored.isEmpty {
       touched.formUnion(restored)
@@ -499,6 +504,13 @@ final class RowRasterHost {
       }
     }
     guard !batch.isEmpty else { return }
+    batchingTiles = true
+    defer {
+      batchingTiles = false
+      if let scroll = view.views[scrollId] {
+        orderTiles(scrollId, scroll, view: view, scene: scene)
+      }
+    }
     if batch.count == 1 {
       let (rowId, generation, captured) = batch[0]
       guard let rendered = renderOrCached(captured.snapshot, fast: fast) else {
@@ -620,11 +632,7 @@ final class RowRasterHost {
     guard !candidateRows.isEmpty else { return (skipped, restored) }
 
     let scale = currentScale(view)
-    // Detect discontinuous jump landing: when a single revision creates/touches many visible
-    // cold rows at once (e.g., > 4 visible rows entering), rasterize them in parallel across
-    // all P-cores and install their BGRA8 tiles synchronously before the frame commits!
-    // This eliminates both the blank jump frame AND UILabel creation/drawRect cost (~4-6 ms total
-    // vs 20-30 ms!), pushing jump p50 below 9 ms!
+    // A discontinuous jump can expose several uncached rows in one publication.
     var jumpVisibleBatch: [(rowId: UInt32, nodeGen: UInt32, captured: CapturedRow)] = []
     for rowId in candidateRows {
       guard let rowNode = snapshot.node(rowId) else {
@@ -1087,6 +1095,7 @@ final class RowRasterHost {
     let frame = placed?.1 ?? scene.node(rowId)?.frame ?? .zero
     let scrollParentId = parent is UIScrollView ? UInt32(clamping: parent.tag) : UInt32.max
     let hostView: RasterRowHostView
+    let wasActive = activeTiles[rowId] != nil
     if let old = activeTiles.removeValue(forKey: rowId) {
       shelf.unpin(old.key)
       hostView = old.view
@@ -1125,9 +1134,11 @@ final class RowRasterHost {
           view.dispatchPress(node.node, generation: node.generation, snapshot: current)
         }
     )
-    if hostView.superview !== parent {
-      parent.addSubview(hostView)
-    }
+    let reparented = hostView.superview !== parent
+    if reparented { parent.addSubview(hostView) }
+    #if APPEARANCE
+      hostView.layer.zPosition = view.mountedRank(rowId, scene)
+    #endif
     shelf.pin(snapshotKey)
     // An uncached decode must survive the worker's final snapshot check.
     if var warmed = warmDecodedImages[rowId] {
@@ -1144,6 +1155,53 @@ final class RowRasterHost {
       subtree: subtree,
       decodedImages: decodedImages
     )
+    if (!wasActive || reparented) && scrollParentId != UInt32.max {
+      if batchingTiles {
+        orderChanged = true
+      } else {
+        orderTiles(scrollParentId, parent, view: view, scene: scene)
+      }
+    }
+  }
+
+  private func children(_ id: UInt32, view: SessionView, scene: Snapshot) -> [UInt32] {
+    #if APPEARANCE
+      return view.paintChildren(id, in: scene)
+    #else
+      return scene.children(id)
+    #endif
+  }
+
+  // A row can share the scroll view with native descendants of a viewless sibling.
+  private func orderTiles(_ id: UInt32, _ scroll: UIView, view: SessionView, scene: Snapshot) {
+    var stack = Array(children(id, view: view, scene: scene).reversed())
+    var ordered: [UIView] = []
+    while let child = stack.popLast() {
+      if let sibling = activeTiles[child]?.view ?? view.views[child] {
+        if sibling.superview === scroll { ordered.append(sibling) }
+      } else if pendingOffscreenRows[child] == nil {
+        stack.append(contentsOf: children(child, view: view, scene: scene).reversed())
+      }
+    }
+    guard ordered.count > 1 else { return }
+    let ranks = Dictionary(
+      uniqueKeysWithValues: scroll.subviews.enumerated().map { (ObjectIdentifier($1), $0) })
+    guard
+      zip(ordered, ordered.dropFirst()).contains(where: {
+        ranks[ObjectIdentifier($0), default: 0] > ranks[ObjectIdentifier($1), default: 0]
+      })
+    else { return }
+    var anchor: UIView?
+    for sibling in ordered {
+      if sibling is RasterRowHostView {
+        if let anchor {
+          scroll.insertSubview(sibling, aboveSubview: anchor)
+        } else {
+          scroll.insertSubview(sibling, at: 0)
+        }
+      }
+      anchor = sibling
+    }
   }
 
   // A scroll or trait callback can need native views without another scene revision.
@@ -1166,7 +1224,7 @@ final class RowRasterHost {
     // A flat row shares its scroll view with the previous row's last mounted child.
     if let parent = UInt32(exactly: scene.parent(rowId)), let scroll = view.views[parent] {
       let key = ObjectIdentifier(scroll)
-      var earlier = Array(scene.children(parent).prefix { $0 != rowId })
+      var earlier = Array(children(parent, view: view, scene: scene).prefix { $0 != rowId })
       while let id = earlier.popLast() {
         if let sibling = view.views[id] ?? activeTiles[id]?.view {
           guard sibling.superview === scroll else { continue }
@@ -1178,7 +1236,7 @@ final class RowRasterHost {
             lastLayer[key] = layer
           }
         #endif
-        earlier.append(contentsOf: scene.children(id))
+        earlier.append(contentsOf: children(id, view: view, scene: scene))
       }
     }
     for id in ids {
@@ -1215,13 +1273,23 @@ final class RowRasterHost {
 
   private func repositionActiveTiles(view: SessionView, snapshot: Snapshot) {
     var exposed: [UInt32: UIScrollView] = [:]
+    var reordered: [UInt32: UIView] = [:]
     for (rowId, tile) in activeTiles {
       guard let (parent, frame) = view.placement(rowId) else {
         retireTile(rowId)
         continue
       }
-      if tile.view.superview !== parent {
-        parent.addSubview(tile.view)
+      let moved = tile.view.superview !== parent
+      if moved { parent.addSubview(tile.view) }
+      #if APPEARANCE
+        let z = view.mountedRank(rowId, snapshot)
+        if tile.view.layer.zPosition != z {
+          tile.view.layer.zPosition = z
+          reordered[UInt32(clamping: parent.tag)] = parent
+        }
+      #endif
+      if (moved || orderChanged) && parent is UIScrollView {
+        reordered[UInt32(clamping: parent.tag)] = parent
       }
       if tile.view.frame != frame {
         tile.view.frame = frame
@@ -1231,6 +1299,10 @@ final class RowRasterHost {
       {
         exposed[repaint.scrollId] = scroll
       }
+    }
+    orderChanged = false
+    for (id, scroll) in reordered {
+      orderTiles(id, scroll, view: view, scene: snapshot)
     }
     for scroll in exposed.values {
       flushDeferredAssetRepaints(view: view, scroll: scroll)

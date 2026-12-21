@@ -67,6 +67,7 @@ final class RasterRowHostView: UIView {
 
   func clearForReuse() {
     layer.contents = nil
+    layer.zPosition = 0
     hitRects.removeAll(keepingCapacity: true)
     onTap = nil
     isUserInteractionEnabled = false

@@ -630,14 +630,22 @@ struct RowRasterHostSimTests {
     setNode(57, kind: .pressable, flags: SceneFlag.pressable, frame: overlap, parent: 60)
     setNode(58, kind: .text, frame: atRow, parent: 2, role: .text, text: "After")
     let between = deferRows([60])
-    for id: UInt32 in [58, 59] {
+    for id: UInt32 in [59, 58] {
       view.update(id)
-      view.mount(id)
+      view.mount(id, ordering: false)
     }
     scroll.contentOffset.y = 590
     RowRasterHost.materializeApproachingRows(view, scroll: scroll)
     check(between.activeTiles[60] != nil && view.views[59]?.superview === scroll
       && view.views[58]?.superview === scroll, "expected a tile between native siblings")
+    func precedes(_ earlier: UIView?, _ later: UIView?) -> Bool {
+      guard let earlier, let later, let a = scroll.subviews.firstIndex(of: earlier),
+        let b = scroll.subviews.firstIndex(of: later) else { return false }
+      return a < b
+    }
+    let middle = between.activeTiles[60]?.view
+    check(precedes(view.views[59], middle) && precedes(middle, view.views[58]),
+      "the raster tile covered a later native sibling")
     test_scene_set_side_flags(61, true, false)
     changeAppearance(between)
     let order = scroll.subviews.map(\.tag).filter { [59, 61, 62, 57, 58].contains($0) }
@@ -647,6 +655,28 @@ struct RowRasterHostSimTests {
       "the earlier sibling intercepted a restored control")
 
     test_scene_set_side_flags(61, false, false)
+    setNode(59, kind: .box, frame: CGRect(x: 0, y: 620, width: 390, height: 72),
+      parent: 2, role: .listitem)
+    setNode(54, kind: .text, frame: overlap, parent: 59, role: .text, text: "Before")
+    let pair = deferRows([59, 60])
+    scroll.contentOffset.y = 590
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    let firstTile = pair.activeTiles[59]?.view
+    let secondTile = pair.activeTiles[60]?.view
+    check(firstTile?.superview === scroll && secondTile?.superview === scroll,
+      "both neighboring rows must be tiled")
+    check(precedes(firstTile, secondTile), "the earlier tile covered a later tile")
+    check(precedes(secondTile, view.views[58]), "the later tile covered subsequent native text")
+    test_scene_set_side_flags(61, true, false)
+    changeAppearance(pair)
+    check(precedes(firstTile, view.views[61]) && precedes(view.views[57], view.views[58]),
+      "a restored control lost its position after an active tile")
+    test_scene_set_side_flags(61, false, false)
+    _ = apply([60])
+    RowRasterHost.finishApply(view, snapshot: scene)
+    check(pair.activeTiles[60]?.view === secondTile && precedes(firstTile, secondTile)
+      && precedes(secondTile, view.views[58]), "a pooled tile kept its old sibling position")
+
     let other = TestScroll(frame: scroll.bounds)
     other.tag = 56
     other.contentSize = scroll.contentSize
