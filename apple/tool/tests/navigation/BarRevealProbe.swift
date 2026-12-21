@@ -222,6 +222,16 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
     check(
       arrangedParent(host, 12) === secondary.superview && secondary.superview != nil,
       "secondary pane mount")
+    scene.kids[15] = [11]
+    reset()
+    check(arrangedParent(host, 11) == nil, "an incomplete pair kept its pane controller")
+    scene.kids[15] = [11, 12]
+    publish(false)
+    check(
+      arrangedParent(host, 11) === list.superview
+        && arrangedParent(host, 12) === secondary.superview
+        && arrangedParent(host, 11) != nil, "unchanged binding lost the returning panes")
+    expect(false, "the bar animated during pane recovery")
     reset()
     scene.parents[16] = 40
     scene.parents[17] = 20
@@ -251,7 +261,12 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
     publish(false, removed: [15])
     expect(false, "the bar animated during pane teardown")
     check(arrangedParent(host, 11) == nil && list.superview === pair, "CSS reader remount")
+    scene.kids[15] = [11]
+    publish(true, bindings: [panes(split)])
+    publish(true, removed: [15])
     scene.kids[15] = [11, 12]
+    reset()
+    check(arrangedParent(host, 11) == nil, "a removed binding retried its panes")
     publish(true, bindings: [panes(split)])
     reset()
     publish(false, bindings: [panes(#"{"pane-layout":"overlay"}"#)])

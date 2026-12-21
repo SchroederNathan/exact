@@ -64,6 +64,8 @@ private final class Arrangements {
     }
   }
   var pairs: [UInt32: Pair] = [:]
+  // Child rows and the native binding advance independently.
+  private var pending: [UInt32: NavigationBarSettings] = [:]
 
   static func installed(_ host: SessionView) -> Arrangements? {
     objc_getAssociatedObject(host, key) as? Arrangements
@@ -126,10 +128,11 @@ private final class Arrangements {
       objc_setAssociatedObject(host, key, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
     let changed = Set(revision.native_views.map(\.node))
-    for id in Set(state.pairs.keys).union(changed) {
+    for id in Set(state.pairs.keys).union(state.pending.keys).union(changed) {
       let pair = state.pairs[id]
+      let waiting = state.pending.removeValue(forKey: id)
       let binding: ExactSceneNativeViewData? = scene.row(id, .nativeviewdata)
-      let settings = changed.contains(id) ? readSettings(scene, id) : pair?.bar.settings
+      let settings = changed.contains(id) ? readSettings(scene, id) : pair?.bar.settings ?? waiting
       let children = scene.children(id)
       guard binding != nil, let settings, let layout = settings.layout, children.count == 2,
         children.allSatisfy({ host.views[$0] is UIScrollView }),
@@ -137,6 +140,7 @@ private final class Arrangements {
         let owner = host.controllers[entry.visit],
         let (target, frame) = host.views[id].map({ ($0, $0.bounds) }) ?? host.placement(id)
       else {
+        if binding != nil, let settings, settings.layout != nil { state.pending[id] = settings }
         if let pair { state.remove(host, id, pair, &changes) }
         continue
       }
@@ -152,7 +156,10 @@ private final class Arrangements {
         let panes = children.compactMap { child in
           scene.node(child).map { MeasuredPane(host, arrangedParent, root: $0) }
         }
-        guard panes.count == 2 else { continue }
+        guard panes.count == 2 else {
+          state.pending[id] = settings
+          continue
+        }
         let pair = Pair(panes)
         state.pairs[id] = pair
         for pane in panes { state.roots[pane.node] = pane }
@@ -188,7 +195,7 @@ private final class Arrangements {
       pair.ownerNode = entry.node
       syncBlankLargeTitle(host, owner, entry.node)
     }
-    if state.pairs.isEmpty {
+    if state.pairs.isEmpty && state.pending.isEmpty {
       objc_setAssociatedObject(host, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
   }

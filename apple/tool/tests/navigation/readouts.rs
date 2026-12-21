@@ -215,6 +215,14 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
             "a sibling arrangement blocked the page reveal",
         ),
         (
+            "arrangement-retry",
+            "ArrangementHost.swift",
+            Reveal,
+            ".union(state.pending.keys)",
+            "",
+            "unchanged binding lost the returning panes",
+        ),
+        (
             "arrangement-teardown",
             "ArrangementHost.swift",
             Reveal,
