@@ -412,6 +412,21 @@ fn loaded_flex_lines_use_the_first_fragment_of_a_relative_inline() {
 }
 
 #[test]
+fn a_relative_inline_needs_the_first_line_to_itself() {
+    let page = format!(
+        r#"{AHEM}<body onload="checkLayout('#t')">
+        <div id="t" style="display:flex;position:relative;width:50px;height:100px;font:10px/1 Ahem">
+          <div style="width:50px">AAAAA<label style="position:relative;top:50%;padding-left:2px"
+            data-offset-y="50"> XXX</label></div>
+        </div>"#
+    );
+    refuse(&page, "", "inline CSSOM geometry");
+    let atom = r#"<span style="display:inline-block;width:55px;height:10px"></span>"#;
+    refuse(&page.replace("AAAAA", atom), "", "inline CSSOM geometry");
+    admit(&page.replace("AAAAA", " \n "), "");
+}
+
+#[test]
 fn inline_top_requires_measured_horizontal_text_in_a_flex_item() {
     let page = format!(
         r#"{AHEM}<div id="t" style="display:flex;position:relative;font:16px/1 Ahem">
@@ -504,7 +519,8 @@ fn inline_offsets_and_labels_cannot_change_the_break_policy() {
         <div style="width:50px">AA BB<span style="position:relative;white-space:nowrap"
         data-offset-y="10"> CCC</span></div></div>"#
     );
-    refuse(&page, READY, "inline white space");
+    refuse(&page, READY, "inline CSSOM geometry");
+    refuse(&page.replace("AA BB", ""), READY, "inline white space");
     let label = page
         .replace("span", "label")
         .replace(r#"data-offset-y="10""#, "")

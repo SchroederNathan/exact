@@ -415,6 +415,9 @@ fn relative_inline_top(
     let key = nodes[index];
     let item = tree.style(nodes[parent]);
     doc.single_static_check()
+        // A full line can break before the opening edge of an inline
+        // whose first character is a collapsible space.
+        && tree.children(nodes[parent]) == [key]
         && tree.style(key).position == Position::Relative
         && tree.text_style(key).font.font.0 == crate::ahem::AHEM_FACE.0
         && tree.children(key).is_empty()

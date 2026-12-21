@@ -680,7 +680,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
 
   A horizontal block flex item can contain relatively positioned inline
   text, including a text-only `label` without a form association.
-  Require one static check and verified Ahem. Read
+  Require one static check, verified Ahem and no other layout child
+  in the item. If a preceding run fills the line, even a small opening
+  edge can move the first fragment to the next line. Read
   [`offsetTop`](https://drafts.csswg.org/cssom-view/#dom-htmlelement-offsettop)
   from the first inline fragment. In a 100 px tall item, `top: 50%`
   shifts the first fragment down 50 px even when the text wraps.
