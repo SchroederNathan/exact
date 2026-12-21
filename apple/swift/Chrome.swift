@@ -786,7 +786,9 @@ extension SessionView {
     }
     if pending { return }
     if !hidden && nav.isNavigationBarHidden {
-      if let revealBar, let entry = entries.last {
+      if let revealBar, let entry = entries.last, let page = controllers[entry.visit],
+        !arrangementOwnsBar(self, page)
+      {
         revealBar(nav, entry)
       } else {
         nav.setNavigationBarHidden(false, animated: false)

@@ -943,10 +943,18 @@ fn no_chrome_badges(out: &mut String) {
     );
 }
 
-/// Give the header probe the scroll hooks of a host without scroll-position writes.
+/// Exercise the header probe with the scroll hooks selected by each host.
 pub fn emit_readout_hooks() -> String {
-    let mut out = String::from("import UIKit\n");
+    let mut out = String::from("import UIKit\n#if SCROLL\n");
+    super::SwiftHooks {
+        scroll: true,
+        native_hints: true,
+        ..Default::default()
+    }
+    .emit_scroll_links(&mut out);
+    out.push_str("#else\n");
     super::SwiftHooks::default().emit_scroll_links(&mut out);
+    out.push_str("#endif\n");
     out
 }
 

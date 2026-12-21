@@ -222,9 +222,8 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       let leading: CGPoint
       let size: CGSize
       let height: CGFloat
-      let atBottom: Bool
+      let atBottom, sameCardsAtEnd: Bool
       var top, bottom, left, right: Bool
-      let sameCardsAtEnd: Bool
       var followsBar = false
       @MainActor init(_ scroll: UIScrollView, sameChildren: Bool = false) {
         offset = scroll.contentOffset
@@ -449,8 +448,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         return false
       }
 
-      // UIKit samples the adjusted top edge as it starts revealing the bar.
-      // Let a resting reader follow that edge before reconciling scene padding.
+      // UIKit samples the resting reader's adjusted top edge as it starts revealing the bar.
       func prepareBarReveal(
         _ route: UInt32, _ reader: UIScrollView?, _ writes: ScrollPositionWrites,
         _ positions: inout [UInt32: ViewportScrollInsets.Position]

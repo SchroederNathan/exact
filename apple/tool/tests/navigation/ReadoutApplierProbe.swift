@@ -18,6 +18,7 @@ enum SceneTable: UInt32 {
   case authored = 8
   case nativeviewdata = 9
   case scrollextent = 10
+  case scrollposition = 11
 }
 enum SceneKind: UInt32 {
   case box = 0
@@ -34,6 +35,11 @@ enum SceneKind: UInt32 {
   case date = 11
   case time = 12
   case select = 13
+  case scroll = 14
+}
+struct ExactSceneScrollPosition {
+  var node, axes: UInt32
+  var left, top: Float
 }
 struct RoleAccess {
   var element: Bool = true
@@ -178,6 +184,7 @@ final class SceneRevision {
   var presented: [UInt32] = []
   var removals: [ExactSceneRemoval] = []
   var chrome: [ExactSceneChrome] = []
+  var scroll_positions: [ExactSceneScrollPosition] = []
   var chrome_items: [ExactSceneChromeItem] = []
   var covered: [ExactSceneCovered] = []
   var texts: [ExactSceneText] = []
@@ -235,6 +242,7 @@ final class Snapshot {
   var parents: [UInt32: Int64] = [:]
   var entries: [ExactSceneEntry] = []
   var chromes: [UInt32: ExactSceneChrome] = [:]
+  var positions: [UInt32: ExactSceneScrollPosition] = [:]
   var chromeItems: [UInt32: ExactSceneChromeItem] = [:]
   var covered: [UInt32: ExactSceneCovered] = [:]
   var coveredRoutes: Set<UInt32> = []
@@ -280,6 +288,7 @@ final class Snapshot {
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
     case .chrome: return chromes[id] as? T
+    case .scrollposition: return positions[id] as? T
     case .chromeitem: return chromeItems[id] as? T
     case .covered: return covered[id] as? T
     case .authored: return authoredRows[id] as? T
@@ -293,6 +302,7 @@ final class Snapshot {
       kids.removeAll()
       parents.removeAll()
       chromes.removeAll()
+      positions.removeAll()
       chromeItems.removeAll()
       covered.removeAll()
       authoredRows.removeAll()
@@ -309,6 +319,7 @@ final class Snapshot {
       case SceneTable.entry.rawValue:
         entries.removeAll { $0.visit == r.key }
       case SceneTable.chrome.rawValue: chromes.removeValue(forKey: id)
+      case SceneTable.scrollposition.rawValue: positions.removeValue(forKey: id)
       case SceneTable.chromeitem.rawValue: chromeItems.removeValue(forKey: id)
       case SceneTable.covered.rawValue: covered.removeValue(forKey: id)
       case SceneTable.authored.rawValue: authoredRows.removeValue(forKey: id)
@@ -327,6 +338,7 @@ final class Snapshot {
     }
     for r in rev.children.prefix(Int(rev.header.roots)) { parents[r] = -1 }
     for c in rev.chrome { chromes[c.node] = c }
+    for row in rev.scroll_positions { positions[row.node] = row }
     for item in rev.chrome_items { chromeItems[item.node] = item }
     for cov in rev.covered { covered[cov.node] = cov }
     for a in rev.roles { authoredRows[a.node] = a }
@@ -396,6 +408,8 @@ final class SessionView: UIView {
     var searchCover: Set<UInt32>?
     var viewportCover = true
     var dialogOpening = false
+    weak var arrangedPage: UIViewController?
+    var selectPane: (() -> Void)?
   #endif
   var onProjection: ((UIViewController) -> Void)?
   var onAppearance: (() -> Void)?

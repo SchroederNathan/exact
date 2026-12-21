@@ -26,7 +26,6 @@ fn compile_sim_swift(sdk: &str, files: &[&Path], defines: &[&str], out: &Path) -
     run_swift(&args, out.parent().unwrap_or_else(|| Path::new("."))).map(|_| ())
 }
 
-// Drive the real applier and chrome with the navigation stack and reader held by the probe.
 fn reveal_sources(tmp: &Path) -> Result<[PathBuf; 3]> {
     let applier = include_str!("../../../swift/Applier.swift");
     let nav = include_str!("../../../swift/Navigation.swift");
@@ -174,6 +173,14 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
             "&& (page?.navigationItem.searchController == nil || self.chrome(entry.node)?.large != 1)",
             "",
             "a large search title joined the bar reveal",
+        ),
+        (
+            "arranged-bar",
+            1,
+            3,
+            "!arrangementOwnsBar(self, page)",
+            "true",
+            "an arranged bar animated the outgoing reader",
         ),
         (
             "covered-bar",

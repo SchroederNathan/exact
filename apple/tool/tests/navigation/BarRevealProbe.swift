@@ -21,8 +21,15 @@ func usesScrollPadding(_: SessionView) -> Bool { false }
 @MainActor func hasActiveDialog(_ host: SessionView, _ scene: Snapshot) -> Bool {
   host.dialogOpening
 }
+@MainActor func arrangementOwnsBar(_ host: SessionView, _ page: UIViewController) -> Bool {
+  host.arrangedPage === page
+}
+@MainActor func syncArrangements(_ host: SessionView, _ revision: Revision) {
+  host.selectPane?()
+}
 
 extension SessionView {
+  func acceptScrollPosition(_ scroll: UIScrollView, id: UInt32, axes: UInt32) {}
   func applyViewportFit(cover: Bool, revision: Revision) {}
   func preGrowScrollExtents(
     _ revision: Revision, frames: Set<UInt32>, scrolls: inout Set<UInt32>,
@@ -91,12 +98,14 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   window.layoutIfNeeded()
   var revision: UInt64 = 1
   func publish(
-    _ hidden: Bool, entries: [ExactSceneEntry] = [], covered: Bool = false, large: Bool = false
+    _ hidden: Bool, entries: [ExactSceneEntry] = [], covered: Bool = false, large: Bool = false,
+    scroll: UInt32 = 11, writes: [ExactSceneScrollPosition] = []
   ) {
     let update = SceneRevision()
     update.header = .init(revision: revision, whole: 0, roots: 0)
     revision += 1
-    update.chrome = [.init(node: 20, bar: hidden ? 2 : 1, large: large ? 1 : 0, scroll: 11)]
+    update.chrome = [.init(node: 20, bar: hidden ? 2 : 1, large: large ? 1 : 0, scroll: scroll)]
+    update.scroll_positions = writes
     update.entries = entries
     update.nextCoveredRoutes = covered ? [20] : []
     _ = try! host.apply(update)
@@ -154,6 +163,37 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   check(!refresh.isRefreshing, "refresh must finish during publication")
   expect(false, "a finishing refresh joined the bar reveal")
   host.onProjection = nil
+  reset()
+  let secondary = UIScrollView(frame: page.view.bounds)
+  secondary.contentSize.height = 1800
+  secondary.contentInsetAdjustmentBehavior = .never
+  page.view.addSubview(secondary)
+  host.views[12] = secondary
+  host.scrollInsets.routes[12] = 20
+  host.arrangedPage = page
+  page.setContentScrollView(list, for: .top)
+  refresh.beginRefreshing()
+  check(refresh.isRefreshing, "primary pane did not start refreshing")
+  host.onProjection = { _ in
+    refresh.endRefreshing()
+    list.contentOffset.y = -list.adjustedContentInset.top
+  }
+  var retainedPrimary = false
+  host.selectPane = {
+    retainedPrimary = page.contentScrollView(for: .top) === list
+    page.setContentScrollView(secondary, for: .top)
+  }
+  publish(false, scroll: 0, writes: [.init(node: 12, axes: 2, left: 0, top: 160)])
+  expect(false, "an arranged bar animated the outgoing reader")
+  check(retainedPrimary, "chrome took the pane's reader")
+  check(!refresh.isRefreshing && page.contentScrollView(for: .top) === secondary, "pane selection")
+  check(secondary.contentOffset.y == 160, "the incoming pane lost its vertical write")
+  host.onProjection = nil
+  host.selectPane = nil
+  host.arrangedPage = nil
+  host.views[12] = nil
+  host.scrollInsets.routes[12] = nil
+  secondary.removeFromSuperview()
   list.refreshControl = nil
   reset()
   publish(false, large: true)
