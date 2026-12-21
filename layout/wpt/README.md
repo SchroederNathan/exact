@@ -885,8 +885,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   An inline flex column can contain a second flex column. Both use
   automatic sizes and a single flex line. Each inner item holds one
   ASCII letter or digit in regular 16 px serif. It cannot wrap, so its
-  line height alone supplies its block contribution. Whole columns can
-  wrap in the body. Require each row to fit using the widest item in
+  line height supplies its block contribution. Keep its text baseline
+  even when flex sizing shrinks the item below the line height. At the
+  end of a column a 6 px item with an 18 px line can add 12 px to the
+  surrounding line box. Whole columns can wrap in the body.
+  Require each row to fit using the widest item in
   each column, all horizontal borders and 4 px per collapsed space.
   In the pinned face a digit occupies 8 px and 16 px bounds each letter.
   Use these bounds only to exclude wrapping. A single unstyled `br` may

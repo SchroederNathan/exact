@@ -150,6 +150,7 @@ fn nested_column(
         let b = computed[i].style.border;
         b.left + b.right
     };
+    let font = crate::ahem::line_metrics(super::DEFAULT_SERIF);
     let mut width = LayoutUnit::ZERO;
     for i in element_children(&doc.elements[inner])? {
         let [Child::Text(text)] = doc.elements[i].children.as_slice() else {
@@ -167,9 +168,12 @@ fn nested_column(
             _ => return None,
         };
         width = width.max(borders(i) + parity::unit(bound));
-        result
-            .lines
-            .insert(i, metrics(&styles[i], LineStyle::default()).ok()?);
+        // The column exports the text baseline even if the item shrinks
+        // below its line height. Chrome rounds half-leading down.
+        let mut line = metrics(&styles[i], LineStyle::default()).ok()?;
+        let leading = line.size[1].to_f64() as f32 - font.ascent - font.descent;
+        line.baseline = Some(parity::unit(font.ascent + (leading * 0.5).floor()));
+        result.lines.insert(i, line);
     }
     (width > LayoutUnit::ZERO).then(|| width + borders(inner) + borders(outer))
 }

@@ -173,6 +173,45 @@ fn inline_columns_need_room_for_their_widest_item_and_each_border() {
 }
 
 #[test]
+fn a_shrunken_flex_item_keeps_its_text_baseline_on_the_body_line() {
+    let page = |height, basis, placement| {
+        format!(
+            r#"<div id="t" style="display:inline-flex;flex-direction:column"
+            data-expected-height="{height}">
+          <div style="display:flex;min-height:{height}px;{placement}">
+            <div style="flex:0 0 {basis}px;min-height:0">1</div>
+          </div>
+        </div>"#
+        )
+    };
+    for (basis, placement) in [
+        (0, "flex-direction:column-reverse"),
+        (6, "flex-direction:column;place-content:end"),
+    ] {
+        let limit = 600 - 2 * 8 - (18 - basis);
+        admit(&page(limit, basis, placement), CHECK);
+        refuse(
+            &page(limit + 1, basis, placement),
+            CHECK,
+            "scrollbar geometry",
+        );
+    }
+}
+
+#[test]
+fn adjacent_columns_can_supply_opposite_extents_of_the_same_line() {
+    // The second column sets the baseline at 490 px. Increasing the first
+    // line's descent from 94 to 95 px takes the row past the available 584.
+    let row = r#"<div id="t" style="display:inline-flex;flex-direction:column" data-expected-height="199">
+        <div style="display:flex;flex-direction:column"><div style="line-height:199px">1</div></div>
+        </div><div style="display:inline-flex;flex-direction:column">
+        <div style="display:flex;flex-direction:column;min-height:494px;place-content:end"><div>2</div></div>
+        </div>"#;
+    admit(row, CHECK);
+    refuse(&row.replace("199", "200"), CHECK, "scrollbar geometry");
+}
+
+#[test]
 fn a_break_requires_a_preceding_inline_column_on_the_same_line() {
     let column = r#"<div id="t" style="display:inline-flex;flex-direction:column;min-height:575px"
         data-expected-height="575"><div style="display:flex;flex-direction:column"><div>W</div></div></div>"#;
