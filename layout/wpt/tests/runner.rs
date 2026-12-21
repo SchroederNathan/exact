@@ -67,7 +67,11 @@ pub fn evaluate_scripted(
     let resolve_target =
         |target: &ElementRef| target.resolve(doc).ok_or_else(|| "script".to_owned());
     let mut dirty = false;
-    let mut removed: &[usize] = &[];
+    let mut styles_dirty = false;
+    // Pending roots belong to the next transaction. The cumulative list only
+    // masks DOM indices after their removal has committed.
+    let mut pending_removals = Vec::new();
+    let mut removed = Vec::new();
     let mut total = Reading {
         harness_tests: doc.harness_tests,
         calls: doc.calls,
@@ -87,6 +91,7 @@ pub fn evaluate_scripted(
         rtl: &mut bool,
         initial_reading: &crate::reading::Styles,
         overrides: &BTreeMap<usize, BTreeMap<String, String>>,
+        removed: &[usize],
     ) -> Result<(), String> {
         let updated = model::convert_with_overrides(doc, path, files, font, overrides)?;
         let resize_only = overrides
@@ -94,6 +99,9 @@ pub fn evaluate_scripted(
             .all(|props| props.keys().all(|p| p == "font-size"));
         let elements: BTreeSet<_> = nodes.iter().copied().collect();
         for (i, &key) in nodes.iter().enumerate() {
+            if removed.binary_search(&i).is_ok() {
+                continue;
+            }
             let new_key = updated.nodes[i];
             if resize_only
                 && !initial_reading.replays_resize(&updated.reading, i, overrides.contains_key(&i))
@@ -156,6 +164,9 @@ pub fn evaluate_scripted(
         laid.job.set_shaper(Some(Box::new(updated.shaper.clone())));
         laid.job.begin_txn();
         for (i, &key) in nodes.iter().enumerate() {
+            if removed.binary_search(&i).is_ok() {
+                continue;
+            }
             let new_key = updated.nodes[i];
             let new_style = updated.tree().style(new_key).clone();
             if new_style != prev_styles[i] {
@@ -229,7 +240,8 @@ pub fn evaluate_scripted(
                     | ScriptAction::CheckTargets { .. }
             )
         {
-            if removed.is_empty() {
+            let pending = std::mem::take(&mut pending_removals);
+            if styles_dirty {
                 apply_styles(
                     doc,
                     path,
@@ -242,16 +254,28 @@ pub fn evaluate_scripted(
                     &mut rtl,
                     &initial_reading,
                     &inline_overrides,
+                    &removed,
                 )?;
-            } else {
-                laid.job.begin_txn();
-                for &item in removed.iter().rev() {
+            }
+            if !pending.is_empty() {
+                if !styles_dirty {
+                    laid.job.begin_txn();
+                }
+                for &item in pending.iter().rev() {
                     laid.job.txn_remove_begin(nodes[item]);
                     while !laid.job.txn_remove_step() {}
                 }
             }
             match publish(&mut laid, nodes[0])? {
-                Ok(()) => dirty = false,
+                Ok(()) => {
+                    for root in pending {
+                        removed.extend(root..root + subtree[root]);
+                    }
+                    removed.sort_unstable();
+                    removed.dedup();
+                    styles_dirty = false;
+                    dirty = false;
+                }
                 Err(reason) => {
                     return Ok((
                         Outcome::Refused(format!("{reason:?}")),
@@ -270,12 +294,17 @@ pub fn evaluate_scripted(
                         .or_default()
                         .insert("height".into(), "auto".into());
                 }
+                styles_dirty = true;
                 dirty = true;
                 continue;
             }
             ScriptAction::Flex(Edit::Remove(items)) => {
-                removed = items;
-                dirty = true;
+                let before = pending_removals.len();
+                pending_removals.extend(items.iter().copied());
+                pending_removals.sort_unstable();
+                pending_removals.dedup();
+                pending_removals.retain(|item| removed.binary_search(item).is_err());
+                dirty |= pending_removals.len() != before;
                 continue;
             }
             ScriptAction::Flex(Edit::Padding { item, value }) => {
@@ -283,6 +312,7 @@ pub fn evaluate_scripted(
                     .entry(*item)
                     .or_default()
                     .insert("padding".into(), value.clone());
+                styles_dirty = true;
                 dirty = true;
                 continue;
             }
@@ -300,6 +330,7 @@ pub fn evaluate_scripted(
                     .entry(idx)
                     .or_default()
                     .insert(prop.clone(), value.clone());
+                styles_dirty = true;
                 dirty = true;
                 continue;
             }
@@ -308,6 +339,7 @@ pub fn evaluate_scripted(
                     .entry(*index)
                     .or_default()
                     .insert("width".into(), width.clone());
+                styles_dirty = true;
                 dirty = true;
                 continue;
             }
