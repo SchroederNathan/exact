@@ -406,6 +406,65 @@ func hasButtonCaptions(_: Snapshot) -> Bool { true }
 @main
 struct RowRasterHostSimTests {
   @MainActor
+  static func checkDeferredRows(_ view: SessionView, _ scroll: UIScrollView) {
+    let scene = view.snapshot!
+    func apply(_ ids: Set<UInt32>) -> Set<UInt32> {
+      var touched = ids, gates = ids
+      var geometry = [UInt32](), replaced = [UInt32](), reordered = [UInt32](), moved = [UInt32]()
+      RowRasterHost.prepareApply(view, snapshot: scene, touched: &touched, gates: &gates,
+        geometry: &geometry, replaced: &replaced, reordered: &reordered, moved: &moved, removed: [])
+      return touched
+    }
+    // Stay on the main thread until the rows return, before a worker can install a tile.
+    func deferRows(_ ids: Set<UInt32>) -> RowRasterHost {
+      RowRasterHost.detach(from: view)
+      scroll.contentOffset.y = 300
+      let host = RowRasterHost.ensure(on: view)
+      check(apply(ids).isEmpty && host.activeTiles.isEmpty, "offscreen rows must be deferred")
+      return host
+    }
+    func changeAppearance(_ host: RowRasterHost) {
+      let epoch = host.shelf.envEpoch
+      view.overrideUserInterfaceStyle = view.traitCollection.userInterfaceStyle == .dark ? .light : .dark
+      if #available(iOS 17.0, *) { view.updateTraitsIfNeeded() }
+      RowRasterHost.refreshTraits(view)
+      check(host.shelf.envEpoch != epoch, "the appearance change must reach the row host")
+    }
+    scroll.contentInset = .zero
+    scroll.contentSize.height = 6000
+    let first = deferRows([10, 20])
+    scroll.contentOffset.y = 5000
+    _ = apply([])
+    scroll.contentOffset.y = 0
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    check(Set(first.activeTiles.keys) == [10, 20], "returning rows need tiles after pruning")
+
+    let second = deferRows([10])
+    changeAppearance(second)
+    scroll.contentOffset.y = 0
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    check(second.activeTiles[10]?.key.envEpoch == second.shelf.envEpoch,
+      "the returning row must use the new appearance")
+
+    _ = deferRows([10])
+    test_scene_set_side_flags(11, true, false)
+    check(apply([11]) == [10, 11], "a new link must restore the entire deferred native row")
+    test_scene_set_side_flags(11, false, false)
+
+    let third = deferRows([10, 20])
+    scroll.contentOffset.y = 0
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    check(third.activeTiles.count == 2, "both rows must start tiled")
+    test_scene_set_side_flags(11, true, false)
+    changeAppearance(third)
+    check(third.activeTiles[10] == nil && third.activeTiles[20] != nil
+      && (view.views[11] as? UILabel)?.text == "Next Row Title"
+      && view.views[11]?.isDescendant(of: scroll) == true,
+      "failed recapture must restore native text before the next publication")
+    test_scene_set_side_flags(11, false, false)
+  }
+
+  @MainActor
   static func main() {
     test_scene_reset()
 
@@ -875,6 +934,7 @@ struct RowRasterHostSimTests {
     view.flushReports()
     check(test_changes() == delivered, "a recycled view cannot inherit an active offset")
     (view.views[3], view.views[4]) = originals
+    checkDeferredRows(view, scroll)
     view.views[2] = saved
 
     // 5. Dispose tears down RowRasterHost cleanly.

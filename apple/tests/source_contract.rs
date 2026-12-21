@@ -1135,9 +1135,7 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(raster.contains("traits.layoutDirection.rawValue"));
     assert!(raster.contains("traits.displayGamut.rawValue"));
     assert!(raster.contains("private static func clampedPixelDimension("));
-    assert!(
-        raster.contains("pending.captured.subtree.contains(where: { removedSet.contains($0) })")
-    );
+    assert!(raster.contains("pending.subtree.contains(where: { removedSet.contains($0) })"));
     assert!(raster.contains("guard !token.isCancelled, self.inFlightTokens[rowId] === token"));
     assert!(raster.contains("self.shelf.envEpoch == expectedEpoch"));
     assert!(raster.contains("private func draftKey(for snap: RowRasterSnapshot) -> RowRasterKey"));

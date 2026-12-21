@@ -23,7 +23,16 @@ final class RowRasterHost {
     let scrollId: UInt32
     let frame: CGRect
     let nodeGeneration: UInt32
-    let captured: CapturedRow
+    let subtree: [UInt32]
+    var captured: CapturedRow?
+
+    init(scrollId: UInt32, node: ExactSceneNode, captured: CapturedRow) {
+      self.scrollId = scrollId
+      frame = node.frame
+      nodeGeneration = node.generation
+      subtree = captured.subtree
+      self.captured = captured
+    }
   }
 
   private weak var owner: SessionView?
@@ -272,11 +281,6 @@ final class RowRasterHost {
 
   static func refreshTraits(_ view: SessionView) {
     guard let host = attached(to: view), host.syncTraitEnvironment(view) else { return }
-    host.renderCache.clear()
-    host.pendingOffscreenRows.removeAll()
-    host.deferredAssetRepaints.removeAll()
-    for token in host.inFlightTokens.values { token.cancel() }
-    host.inFlightTokens.removeAll()
     guard let scene = view.snapshot else { return }
     let scale = host.currentScale(view)
     for rowId in Array(host.activeTiles.keys) {
@@ -285,7 +289,7 @@ final class RowRasterHost {
           rowId: rowId, rowNode: rowNode, view: view, snapshot: scene, scale: scale),
         let image = RowRasterPainter.render(captured.snapshot, cache: host.renderCache)
       else {
-        _ = host.retireTile(rowId)
+        host.restoreNativeRow(rowId, view: view, scene: scene)
         continue
       }
       host.shelf.storeRendered(key: captured.snapshot.key, image: image)
@@ -391,6 +395,11 @@ final class RowRasterHost {
     let changed = lastTraitSignature != 0 && lastTraitSignature != sig
     if changed {
       shelf.advanceEnvironmentEpoch()
+      renderCache.clear()
+      deferredAssetRepaints.removeAll()
+      for token in inFlightTokens.values { token.cancel() }
+      inFlightTokens.removeAll()
+      for rowId in pendingOffscreenRows.keys { pendingOffscreenRows[rowId]?.captured = nil }
     }
     lastTraitSignature = sig
     return changed
@@ -442,59 +451,60 @@ final class RowRasterHost {
       }
     }
     guard !urgent.isEmpty else { return }
-    // On the main thread during scrolling, keep batch rendering fast (`fastVelocity` at >= 20k pt/s)
-    // and prefer off-main results whenever cached.
     let fast = isExtremeScrollVelocity(scrollId)
-    if urgent.count >= 2 {
-      var batch: [(rowId: UInt32, pending: PendingRow)] = []
-      for rowId in urgent {
-        guard let pending = pendingOffscreenRows.removeValue(forKey: rowId),
-          let rowNode = scene.node(rowId), rowNode.generation == pending.nodeGeneration
-        else { continue }
-        if let cached = shelf.cachedImage(for: pending.captured.snapshot.key) {
-          installCapturedTile(
-            rowId: rowId, nodeGeneration: pending.nodeGeneration,
-            snapshotKey: pending.captured.snapshot.key, image: cached,
-            scale: pending.captured.snapshot.scale, captured: pending.captured, view: view,
-            scene: scene, warmAssets: !pending.captured.pendingAssets.isEmpty)
-        } else {
-          batch.append((rowId, pending))
-        }
-      }
-      if !batch.isEmpty {
-        let count = batch.count
-        for i in 0..<count { inFlightTokens.removeValue(forKey: batch[i].rowId)?.cancel() }
-        let imgs = renderBatchParallel(
-          batch.map { $0.pending.captured.snapshot }, fastVelocity: fast)
-        for i in 0..<count {
-          guard let img = imgs[i] else { continue }
-          let (rowId, pending) = batch[i]
-          let tileScale: CGFloat = fast ? 1.0 : pending.captured.snapshot.scale
-          let tileKey =
-            fast && pending.captured.snapshot.scale > 1.0
-            ? draftKey(for: pending.captured.snapshot) : pending.captured.snapshot.key
-          if !fast { shelf.storeRendered(key: pending.captured.snapshot.key, image: img) }
-          installCapturedTile(
-            rowId: rowId, nodeGeneration: pending.nodeGeneration, snapshotKey: tileKey,
-            image: img, scale: tileScale, captured: pending.captured, view: view, scene: scene,
-            warmAssets: !fast)
-        }
-      }
-      return
-    }
+    var batch: [(rowId: UInt32, generation: UInt32, captured: CapturedRow)] = []
     for rowId in urgent {
-      guard let pending = pendingOffscreenRows.removeValue(forKey: rowId),
-        let rowNode = scene.node(rowId), rowNode.generation == pending.nodeGeneration
+      guard let pending = pendingOffscreenRows[rowId], let node = scene.node(rowId),
+        node.generation == pending.nodeGeneration, scene.parent(rowId) == Int64(scrollId)
       else { continue }
+      guard
+        let captured = pending.captured
+          ?? captureRowIfEligible(
+            rowId: rowId, rowNode: node, view: view, snapshot: scene, scale: currentScale(view))
+      else {
+        restoreNativeRow(rowId, view: view, scene: scene)
+        continue
+      }
       inFlightTokens.removeValue(forKey: rowId)?.cancel()
-      guard let rendered = renderOrCached(pending.captured.snapshot, fast: fast) else { continue }
-      if !rendered.fromCache && rendered.scale == pending.captured.snapshot.scale {
-        shelf.storeRendered(key: pending.captured.snapshot.key, image: rendered.image)
+      let snap = captured.snapshot
+      if let cached = shelf.cachedImage(for: snap.key) {
+        installCapturedTile(
+          rowId: rowId, nodeGeneration: node.generation, snapshotKey: snap.key, image: cached,
+          scale: snap.scale, captured: captured, view: view, scene: scene,
+          warmAssets: !captured.pendingAssets.isEmpty)
+      } else {
+        batch.append((rowId, node.generation, captured))
+      }
+    }
+    guard !batch.isEmpty else { return }
+    if batch.count == 1 {
+      let (rowId, generation, captured) = batch[0]
+      guard let rendered = renderOrCached(captured.snapshot, fast: fast) else {
+        return restoreNativeRow(rowId, view: view, scene: scene)
+      }
+      if !rendered.fromCache && rendered.scale == captured.snapshot.scale {
+        shelf.storeRendered(key: captured.snapshot.key, image: rendered.image)
       }
       installCapturedTile(
-        rowId: rowId, nodeGeneration: pending.nodeGeneration, snapshotKey: rendered.key,
-        image: rendered.image, scale: rendered.scale, captured: pending.captured, view: view,
-        scene: scene, warmAssets: !fast)
+        rowId: rowId, nodeGeneration: generation, snapshotKey: rendered.key,
+        image: rendered.image, scale: rendered.scale, captured: captured, view: view,
+        scene: scene, warmAssets: rendered.scale == captured.snapshot.scale)
+      return
+    }
+    let images = renderBatchParallel(batch.map { $0.captured.snapshot }, fastVelocity: fast)
+    for (index, item) in batch.enumerated() {
+      guard let image = images[index] else {
+        restoreNativeRow(item.rowId, view: view, scene: scene)
+        continue
+      }
+      let snap = item.captured.snapshot
+      let draft = fast && snap.scale > 1.0
+      if !draft { shelf.storeRendered(key: snap.key, image: image) }
+      installCapturedTile(
+        rowId: item.rowId, nodeGeneration: item.generation,
+        snapshotKey: draft ? draftKey(for: snap) : snap.key,
+        image: image, scale: draft ? 1.0 : snap.scale, captured: item.captured,
+        view: view, scene: scene, warmAssets: !draft)
     }
   }
 
@@ -535,12 +545,9 @@ final class RowRasterHost {
     if !pendingOffscreenRows.isEmpty {
       for (rowId, pending) in Array(pendingOffscreenRows) {
         if removedSet.contains(rowId) || snapshot.node(rowId) == nil
-          || pending.captured.subtree.contains(where: { removedSet.contains($0) })
+          || pending.subtree.contains(where: { removedSet.contains($0) })
         {
-          pendingOffscreenRows.removeValue(forKey: rowId)
-          inFlightTokens.removeValue(forKey: rowId)?.cancel()
-          cancelWarmAssets(rowId, view: view)
-          for id in pending.captured.subtree where snapshot.node(id) != nil { restored.append(id) }
+          for id in retireTile(rowId) where snapshot.node(id) != nil { restored.append(id) }
         }
       }
     }
@@ -560,15 +567,17 @@ final class RowRasterHost {
       reportedNaturalSizes.removeValue(forKey: rowId)
     }
 
-    // Prune stale offscreen jobs well outside the active directional window.
+    // Native descendants were removed when the row was deferred. Drop the work and
+    // its pixels outside the prefetch window, but keep the row locatable on return.
     if !pendingOffscreenRows.isEmpty {
       for (rowId, pending) in Array(pendingOffscreenRows) {
         if let scroll = view.views[pending.scrollId] as? UIScrollView, scroll.bounds.height > 0 {
           let port = scroll.bounds.height
           let keepLo = scroll.contentOffset.y - port * 2.5
           let keepHi = scroll.contentOffset.y + port * 3.5
-          if pending.frame.maxY < keepLo || pending.frame.minY > keepHi {
-            pendingOffscreenRows.removeValue(forKey: rowId)
+          if pending.captured != nil && (pending.frame.maxY < keepLo || pending.frame.minY > keepHi)
+          {
+            pendingOffscreenRows[rowId]?.captured = nil
             inFlightTokens.removeValue(forKey: rowId)?.cancel()
             cancelWarmAssets(rowId, view: view)
           }
@@ -602,15 +611,12 @@ final class RowRasterHost {
     for rowId in candidateRows {
       guard let rowNode = snapshot.node(rowId) else {
         _ = retireTile(rowId)
-        pendingOffscreenRows.removeValue(forKey: rowId)
         continue
       }
       guard
         let captured = captureRowIfEligible(
           rowId: rowId, rowNode: rowNode, view: view, snapshot: snapshot, scale: scale)
       else {
-        // Row became ineligible: synchronously retire tile and restore native projection.
-        pendingOffscreenRows.removeValue(forKey: rowId)
         let oldSubtree = retireTile(rowId)
         for id in oldSubtree where snapshot.node(id) != nil { restored.append(id) }
         continue
@@ -622,23 +628,10 @@ final class RowRasterHost {
         continue
       }
       if let cached = shelf.cachedImage(for: captured.snapshot.key) {
-        pendingOffscreenRows.removeValue(forKey: rowId)
-        installTile(
-          rowId: rowId,
-          nodeGeneration: rowNode.generation,
-          snapshotKey: captured.snapshot.key,
-          isOpaque: captured.snapshot.isOpaque,
-          image: cached,
-          scale: scale,
-          subtree: captured.subtree,
-          hitRects: captured.hitRects,
-          decodedImages: captured.decodedImages,
-          view: view,
-          scene: snapshot
-        )
-        scheduleAssetWarm(
-          rowId: rowId, nodeGeneration: rowNode.generation,
-          pendingAssets: captured.pendingAssets, view: view)
+        installCapturedTile(
+          rowId: rowId, nodeGeneration: rowNode.generation, snapshotKey: captured.snapshot.key,
+          image: cached, scale: scale, captured: captured, view: view, scene: snapshot,
+          warmAssets: true)
         skipped.formUnion(captured.subtree)
       } else {
         // Check if this cold row sits well inside the off-screen overscan band: if so,
@@ -649,31 +642,15 @@ final class RowRasterHost {
         let scroll = scrollId >= 0 ? (view.views[UInt32(scrollId)] as? UIScrollView) : nil
         let offscreen = isFarOffscreen(rowFrame: rowNode.frame, scroll: scroll)
         if offscreen && activeTiles[rowId] == nil && scrollId >= 0 {
-          // Off-screen overscan row: always defer off-main (and NEVER force synchronous
-          // main-thread rasterization of an offscreen row!). Even if the shelf is already
-          // busy/in-flight for this key, keep it in `pendingOffscreenRows` so
-          // `materializeApproaching` only renders it if it actually enters the viewport.
-          if let existingPending = pendingOffscreenRows[rowId],
-            existingPending.nodeGeneration == rowNode.generation,
-            existingPending.captured.snapshot.key == captured.snapshot.key,
-            inFlightTokens[rowId] != nil
+          let previous = pendingOffscreenRows[rowId]
+          if previous?.nodeGeneration != rowNode.generation
+            || previous?.captured?.snapshot.key != captured.snapshot.key
+            || inFlightTokens[rowId] == nil
           {
-            // Keep the already in-flight off-main render running instead of cancelling & restarting it!
-            pendingOffscreenRows[rowId] = PendingRow(
-              scrollId: UInt32(scrollId),
-              frame: rowNode.frame,
-              nodeGeneration: rowNode.generation,
-              captured: existingPending.captured
-            )
-          } else {
             _ = enqueueRaster(rowId: rowId, nodeGeneration: rowNode.generation, captured: captured)
-            pendingOffscreenRows[rowId] = PendingRow(
-              scrollId: UInt32(scrollId),
-              frame: rowNode.frame,
-              nodeGeneration: rowNode.generation,
-              captured: captured
-            )
           }
+          pendingOffscreenRows[rowId] = PendingRow(
+            scrollId: UInt32(scrollId), node: rowNode, captured: captured)
           for descId in captured.subtree where view.views[descId] != nil {
             view.remove(descId)
           }
@@ -682,7 +659,6 @@ final class RowRasterHost {
           // Row content changed while an active tile is already installed (e.g. live 1 Hz clock).
           // During active scrolling, keep the existing tile visible and re-rasterize off-main so
           // we never churn native views mid-fling; while resting, retire & restore immediately.
-          pendingOffscreenRows.removeValue(forKey: rowId)
           if shelf.isScrolling {
             _ = enqueueRaster(rowId: rowId, nodeGeneration: rowNode.generation, captured: captured)
             skipped.formUnion(captured.subtree)
@@ -711,7 +687,6 @@ final class RowRasterHost {
       for i in 0..<count {
         guard let img = results[i] else { continue }
         let item = jumpVisibleBatch[i]
-        pendingOffscreenRows.removeValue(forKey: item.rowId)
         let tileScale: CGFloat = fast ? 1.0 : scale
         let tileKey =
           fast && scale > 1.0 ? draftKey(for: item.captured.snapshot) : item.captured.snapshot.key
@@ -727,7 +702,6 @@ final class RowRasterHost {
         snapshot.parent(item.rowId) >= 0
         && isExtremeScrollVelocity(UInt32(snapshot.parent(item.rowId)))
       if let rendered = renderOrCached(item.captured.snapshot, fast: fast) {
-        pendingOffscreenRows.removeValue(forKey: item.rowId)
         inFlightTokens.removeValue(forKey: item.rowId)?.cancel()
         if !rendered.fromCache && rendered.scale == scale {
           shelf.storeRendered(key: item.captured.snapshot.key, image: rendered.image)
@@ -1086,6 +1060,9 @@ final class RowRasterHost {
     view: SessionView,
     scene: Snapshot
   ) {
+    if pendingOffscreenRows.removeValue(forKey: rowId) != nil {
+      inFlightTokens.removeValue(forKey: rowId)?.cancel()
+    }
     let placed = view.placement(rowId)
     let parent = placed?.0 ?? view
     let frame = placed?.1 ?? scene.node(rowId)?.frame ?? .zero
@@ -1150,13 +1127,21 @@ final class RowRasterHost {
     )
   }
 
-  /// Recycled views stay hidden in the scroll view's subview list so CoreAnimation avoids
-  /// addSubview/removeFromSuperview hierarchy rebuilds on every retiring row at 96k pt/s.
+  // A scroll or trait callback can need native views without another scene revision.
+  private func restoreNativeRow(_ rowId: UInt32, view: SessionView, scene: Snapshot) {
+    let ids = retireTile(rowId).filter { scene.node($0) != nil }
+    for id in ids { view.update(id) }
+    for id in ids { view.mount(id) }
+  }
+
+  /// Keep recycled views hidden in the scroll view to avoid rebuilding its layer hierarchy.
   @discardableResult
   private func retireTile(_ rowId: UInt32) -> [UInt32] {
     deferredAssetRepaints.removeValue(forKey: rowId)
     warmDecodedImages.removeValue(forKey: rowId)
     if let owner { cancelWarmAssets(rowId, view: owner) }
+    inFlightTokens.removeValue(forKey: rowId)?.cancel()
+    if let pending = pendingOffscreenRows.removeValue(forKey: rowId) { return pending.subtree }
     guard let tile = activeTiles.removeValue(forKey: rowId) else { return [] }
     shelf.unpin(tile.key)
     tile.view.clearForReuse()
@@ -1241,10 +1226,9 @@ final class RowRasterHost {
           self.inFlightTokens.removeValue(forKey: rowId)
           guard let pending = self.pendingOffscreenRows[rowId],
             pending.nodeGeneration == nodeGeneration,
-            pending.captured.snapshot.key == expectedKey,
+            pending.captured?.snapshot.key == expectedKey,
             let image, scene.node(rowId)?.generation == nodeGeneration
           else { return }
-          self.pendingOffscreenRows.removeValue(forKey: rowId)
           self.installCapturedTile(
             rowId: rowId, nodeGeneration: nodeGeneration, snapshotKey: renderSnap.key,
             image: image, scale: renderScale, captured: captured, view: owner, scene: scene,
@@ -1277,9 +1261,8 @@ final class RowRasterHost {
         guard isLatest, self.shelf.envEpoch == expectedEpoch else { return }
         let matchesPending =
           self.pendingOffscreenRows[rowId].map {
-            $0.nodeGeneration == nodeGeneration && $0.captured.snapshot.key == expectedKey
+            $0.nodeGeneration == nodeGeneration && $0.captured?.snapshot.key == expectedKey
           } ?? false
-        if matchesPending { self.pendingOffscreenRows.removeValue(forKey: rowId) }
         if fastOffscreen, let image, currentGen == nodeGeneration, matchesPending {
           self.installCapturedTile(
             rowId: rowId, nodeGeneration: nodeGeneration, snapshotKey: stamp.key, image: image,
