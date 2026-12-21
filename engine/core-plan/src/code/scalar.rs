@@ -247,9 +247,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             continue;
         }
         // Jumps are forward. Consume each saved frame at its destination.
-        let incoming = joins
-            .get_index(step.pc as u128)
-            .and_then(|i| joins.by_index_mut(i).take());
+        let target = joins.get_index(step.pc as u128);
+        let incoming = target.and_then(|i| joins.by_index_mut(i).take());
         if !falls_through {
             (stack, locals) = incoming?;
             falls_through = true;
@@ -259,24 +258,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         }
         let arg = step.args[0];
         let mut detail = Plain;
-        let mut operand_kind = |mut ty| {
-            let mut row = plan.type_(ty);
-            while row.kind == Record
-                && (FILTER || matches!(step.op, Op::LoadItem | Op::LoadResource))
-                && ops.peek()?.as_ref().ok()?.op == Op::Field
-            {
-                // A jump into a projection could supply a different record.
-                let field = ops.next()?.ok()?;
-                if joins.contains_key(field.pc as u128) {
-                    return None;
-                }
-                let id = row.fields.iter().nth(field.args[0] as usize)?;
-                ty = plan.field(id).ty;
-                row = plan.type_(ty);
-                if !FILTER {
-                    break;
-                }
-            }
+        let mut operand_kind = |ty| {
+            let row = plan.type_(ty);
             match row.kind {
                 String if constraint.is_some_and(|to| enum_fits(plan, ty, to)) => detail = Member,
                 Optional if producer() => {
@@ -288,7 +271,13 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                         item(plan, elem)
                     };
                 }
-                Record if producer() => detail = Typed(ty),
+                Record
+                    if producer()
+                        || (FILTER || matches!(step.op, Op::LoadItem | Op::LoadResource))
+                            && ops.peek()?.as_ref().ok()?.op == Op::Field =>
+                {
+                    detail = Typed(ty)
+                }
                 List if producer() => detail = item(plan, row.elem?),
                 List | Optional
                     if FILTER && expected.is_some_and(|to| container_fits(plan, ty, to)) => {}
@@ -347,7 +336,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 stack.push(*locals.get(arg as usize)?);
                 continue;
             }
-            Op::Field if producer() => {
+            // A jump into a projection could supply a different record.
+            Op::Field if target.is_none() => {
                 let (Record, Typed(ty)) = stack.pop()? else {
                     return None;
                 };
@@ -465,10 +455,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 falls_through = step.op != Op::Jump;
                 if step.op == Op::JumpIfFalse && stack.pop()?.0 != Bool
                     || step.op == Op::JumpIfNone && (!producer() || stack.last()?.0 != Optional)
+                    || stack.len() + locals.len() > super::MAX_CHOICE_DEPTH
                 {
-                    return None;
-                }
-                if stack.len() + locals.len() > super::MAX_CHOICE_DEPTH {
                     return None;
                 }
                 let (at, fresh) =
@@ -490,23 +478,21 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 {
                     return None;
                 }
-                if let Goal::Producer(kind, _) = goal {
-                    return (result == kind).then_some(kind);
-                }
-                if let Some(ty) = expected {
-                    let row = plan.type_(ty);
-                    if row.kind != result {
+                let ty = match goal {
+                    Goal::Choice => return Some(result),
+                    Goal::Producer(kind, _) => return (result == kind).then_some(kind),
+                    Goal::Input(ty, _) => ty,
+                };
+                let row = plan.type_(ty);
+                (row.kind == result).then_some(())?;
+                if result == String && !row.fields.is_empty() && value != Member {
+                    // A caller owes the declared enum, even if its slot has no writes.
+                    if FILTER {
                         return None;
                     }
-                    if result == String && !row.fields.is_empty() && value != Member {
-                        // A caller owes the declared enum, even if its slot has no writes.
-                        if FILTER {
-                            return None;
-                        }
-                        super::binding_closed_values_with::<SELECT>(plan, b, true, |v| {
-                            v.conforms(plan, ty).then_some(())
-                        })?;
-                    }
+                    super::binding_closed_values_with::<SELECT>(plan, b, true, |v| {
+                        v.conforms(plan, ty).then_some(())
+                    })?;
                 }
                 return Some(result);
             }
@@ -516,6 +502,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         match kind {
             Bool | Number | String => {}
             _ if producer() => {}
+            Record if matches!(detail, Typed(_)) => {}
             Record if FILTER && stack.is_empty() && expected.is_some() => {}
             List | Optional if stack.is_empty() && expected.is_some() => {}
             _ => return None,
