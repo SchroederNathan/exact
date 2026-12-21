@@ -71,6 +71,8 @@ pub mod previews;
 pub use previews::{previews_path_json, verify_previews_path_json};
 mod fact_enums;
 mod map;
+mod scrolling;
+pub use scrolling::target_links;
 mod midi;
 mod module_events;
 mod module_rust;

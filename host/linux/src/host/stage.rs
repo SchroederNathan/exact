@@ -20,6 +20,18 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    pub fn request_close(&mut self) -> Result<bool, String> {
+        self.prevented = false;
+        if self.engine.dispatch_before_unload()? {
+            self.settle()?;
+        }
+        Ok(self.closed || !self.prevented)
+    }
+
+    pub fn take_close(&mut self) -> bool {
+        std::mem::take(&mut self.closed)
+    }
+
     /// Refill a locally drawn list before resolving the press. Only the
     /// final state is frozen. The list program excludes scroll handlers.
     #[cfg(feature = "desktop")]
@@ -463,6 +475,8 @@ where
         self.editor = None;
         self.blur = None;
         self.scroll.clear();
+        #[cfg(feature = "follow-end")]
+        self.follow.clear();
         self.typed.clear();
         self.menus.dismiss(0);
         self.focus = None;
@@ -503,6 +517,10 @@ where
 
     /// Present and give the caller the pixels of the frame this one replaced.
     pub fn present_recycling(&mut self, painted: Painted) -> Result<Vec<u32>, String> {
+        #[cfg(feature = "follow-end")]
+        if self.unshown.is_some() {
+            self.observe_followers(&painted);
+        }
         let previous = self.presented.replace(painted);
         let held = std::mem::take(&mut self.awaiting_display);
         self.stale &= held;

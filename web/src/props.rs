@@ -47,7 +47,7 @@ pub(crate) enum Target {
 pub(crate) enum Disposition {
     Attribute(&'static str, Printer, Target),
     List(&'static str, Printer),
-    AtSite(&'static str, SiteValue),
+    GroupedRow(&'static str),
     Text,
     Element,
     Route,
@@ -56,28 +56,6 @@ pub(crate) enum Disposition {
     Inert(&'static str),
     Behaviour(&'static str),
     NotYet(&'static str),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SiteValue {
-    GroupedSeparator,
-}
-
-impl SiteValue {
-    fn present(
-        self,
-        plan: &Plan,
-        site: usize,
-        value: Option<bool>,
-    ) -> Result<Option<String>, String> {
-        match (self, value) {
-            (Self::GroupedSeparator, Some(true)) => Ok(Some(crate::grouped::row(plan, site))),
-            (Self::GroupedSeparator, Some(false)) => Ok(None),
-            (Self::GroupedSeparator, None) => {
-                Err("the grouped separator needs a literal Boolean".into())
-            }
-        }
-    }
 }
 
 #[rustfmt::skip]
@@ -259,7 +237,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::ReachMargin => List("data-exact-margin", Printer::String),
         P::ButtonStyle => Inert("native button appearance is supplied by authored CSS on the web"),
         P::Destructive => Attribute("data-destructive", Printer::Boolean, Target::HtmlButton),
-        P::GroupedRowSeparator => AtSite(crate::grouped::ROW, SiteValue::GroupedSeparator),
+        P::GroupedRowSeparator => GroupedRow(crate::grouped::ROW),
         P::ListStyle => Attribute(crate::grouped::LIST, Printer::String, Target::Any),
         P::GroupedAction => Inert("the compiler's sheet places and colours the action as a button row"),
         P::ContextPopover => Attribute("data-exact-context", Printer::String, Target::Any),
@@ -541,7 +519,7 @@ pub(crate) fn data_name(word: &str) -> Result<String, String> {
 
 pub(crate) fn omitted(id: PropId, value: &str) -> bool {
     match disposition(id) {
-        Disposition::Attribute(_, Printer::Presence, _) | Disposition::AtSite(..) => {
+        Disposition::Attribute(_, Printer::Presence, _) | Disposition::GroupedRow(_) => {
             value == "false"
         }
         Disposition::Attribute(_, Printer::InversePresence, _) => value == "true",
@@ -919,6 +897,11 @@ pub(crate) fn binding(
     let node = plan.node(exact_plan::NodesId(site as u32));
     crate::plan::first_prop(plan, &node, id)
 }
+/// Read direct string operands without lowering. Control admission runs before lowering.
+pub(crate) fn direct(plan: &exact_plan::Plan, site: usize, id: PropId) -> Option<&str> {
+    crate::plan::literal_string(plan, binding(plan, site, id)?.expr)
+}
+
 pub(crate) fn literal(plan: &Plan, site: usize, id: PropId) -> Option<String> {
     let code = binding(plan, site, id)?.expr;
     serde_json::from_str(&lower(plan, code, &Scope::default()).ok()?).ok()
@@ -952,6 +935,15 @@ pub(crate) fn merge_noopener(rel: Option<&str>) -> String {
 pub(crate) fn has_prop(plan: &Plan, site: usize, id: PropId) -> bool {
     binding(plan, site, id).is_some()
 }
+
+pub(crate) fn hidden(plan: &Plan, site: usize) -> Option<bool> {
+    let binding = binding(plan, site, PropId::AccessibilityElementsHidden)?;
+    match crate::expr::constant(plan, binding.expr, &Scope::default())? {
+        exact_plan::Value::Bool(hidden) => Some(hidden),
+        _ => None,
+    }
+}
+
 /// Per-site attributes share the same declaration and value printer. References
 /// select a lifetime before emission; a repeated target follows its row's key.
 #[allow(clippy::too_many_arguments, reason = "Grouping adds a one-use type.")]
@@ -969,9 +961,8 @@ pub(crate) fn expression_scoped(
     if matches!(id, PropId::ScrollTop | PropId::ScrollLeft) {
         return Ok(format!("'{}':{}", id.name(), retained()?));
     }
-    if let Disposition::AtSite(name, printer) = disposition(id) {
-        return printer
-            .present(plan, site, value.parse().ok())?
+    if let Disposition::GroupedRow(name) = disposition(id) {
+        return crate::grouped::row(plan, site, value.parse().ok())?
             .map(|text| Ok(format!("'{name}':{}", crate::resource::quote(&text))))
             .unwrap_or_else(|| Err(format!("property {} has no site value", id.name())));
     }
@@ -983,8 +974,7 @@ pub(crate) fn expression_scoped(
         return Ok("...{}".into());
     }
     if tag == "a" && ns == super::nodes::HTML {
-        let target_lit = binding(plan, site, PropId::Target)
-            .and_then(|b| crate::routes::split::literal_value(plan, b.expr));
+        let target_lit = direct(plan, site, PropId::Target);
         let has_rel = has_prop(plan, site, PropId::Rel);
         if id == PropId::Target {
             if let Some(mode) = target_lit.and_then(exact_link_window) {
@@ -1091,6 +1081,13 @@ pub(crate) fn expression_scoped(
         retained()?
     };
     let value = value.as_str();
+    if id == PropId::AccessibilityRole && crate::grouped::part(plan, site).wrapper.is_some() {
+        match crate::plan::literal_string(plan, code) {
+            Some("listitem") => return Ok("...{}".into()),
+            None => return Ok(format!("role:(v=>v==='listitem'?null:v)({value})")),
+            _ => {}
+        }
+    }
     let mut out = expression(plan, code, id, value, tag, ns)?;
     if id == PropId::Destructive && tag == "button" && destructive::has_local_color(plan, site) {
         out.push_str(",'data-exact-own-ink':''");
@@ -1123,8 +1120,7 @@ pub(crate) fn expression_scoped(
         && tag == "svg"
         && plan.node(exact_plan::NodesId(site as u32)).node_type
             == exact_kernel_style::NodeType::Image as u8
-        && !has_prop(plan, site, PropId::AccessibilityRole)
-        && !has_prop(plan, site, PropId::AccessibilityElementsHidden)
+        && artwork::hide_when_empty(plan, site)
     {
         match serde_json::from_str::<String>(value) {
             Ok(label) if !label.is_empty() => {}
@@ -1175,6 +1171,56 @@ pub(crate) fn record_hero_preload(
     }
 }
 
+pub(crate) fn dialog(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    use exact_scene::Role;
+
+    crate::plan::bindings(plan, node).any(|b| {
+        if b.kind != exact_plan::BindingKind::Prop {
+            return false;
+        }
+        match PropId::from_wire(b.id) {
+            Some(PropId::SemanticTag) => {
+                crate::plan::literal_string(plan, b.expr) == Some("dialog")
+            }
+            Some(PropId::AccessibilityRole) => {
+                crate::mode::literal(plan, b.expr).is_some_and(|s| {
+                    matches!(
+                        Role::authored(&s),
+                        Ok(Some(Role::Dialog | Role::Alertdialog))
+                    )
+                })
+            }
+            _ => false,
+        }
+    })
+}
+
+pub(crate) fn dialog_named(plan: &Plan, site: usize) -> bool {
+    let given = |id| {
+        binding(plan, site, id).is_some_and(|b| {
+            crate::mode::literal(plan, b.expr).is_none_or(|s| !s.trim().is_empty())
+        })
+    };
+    given(PropId::AccessibilityLabel)
+        || given(PropId::AccessibilityLabelledBy)
+        || given(PropId::Title)
+        // Only a compiler-marked alert title generates a label reference.
+        || alert_parts(plan, site, "title").next().is_some()
+}
+
+fn alert_parts<'a>(
+    plan: &'a Plan,
+    site: usize,
+    part: &'static str,
+) -> impl Iterator<Item = usize> + 'a {
+    let parent = exact_plan::NodesId(site as u32);
+    plan.children(Some(parent), plan.node(parent).arm)
+        .0
+        .iter()
+        .copied()
+        .filter(move |&i| literal(plan, i, PropId::AlertPart).as_deref() == Some(part))
+}
+
 fn alert_targets(
     plan: &crate::plan::Plan,
     site: usize,
@@ -1184,13 +1230,7 @@ fn alert_targets(
         ("title", "aria-labelledby"),
         ("message", "aria-describedby"),
     ] {
-        let candidates: Vec<_> = (0..plan.nodes.len())
-            .filter(|&i| {
-                plan.node(exact_plan::NodesId(i as u32)).parent
-                    == Some(exact_plan::NodesId(site as u32))
-                    && literal(plan, i, PropId::AlertPart).as_deref() == Some(part)
-            })
-            .collect();
+        let candidates: Vec<_> = alert_parts(plan, site, part).collect();
         if candidates.len() > 1 {
             return Err(format!(
                 "alert {site} has duplicate {part} sites {candidates:?}; keep one marked part"
@@ -1279,9 +1319,8 @@ pub(crate) fn attribute_at(
         .view_site_path(node.id)
         .ok_or("property has no plan site")?;
     let site = site.0 as usize;
-    if let Disposition::AtSite(name, printer) = disposition(id) {
-        return Ok(printer
-            .present(plan, site, value.as_bool())?
+    if let Disposition::GroupedRow(name) = disposition(id) {
+        return Ok(crate::grouped::row(plan, site, value.as_bool())?
             .map(|text| format!(" {name}=\"{}\"", super::escape(&text)))
             .unwrap_or_default());
     }

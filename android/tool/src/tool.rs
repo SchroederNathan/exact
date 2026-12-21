@@ -1,5 +1,11 @@
 include!("preflight.rs");
 
+macro_rules! bail {
+    ($($message:tt)+) => {
+        return Err(format!($($message)+))
+    };
+}
+
 mod activity;
 mod build;
 mod delivery;

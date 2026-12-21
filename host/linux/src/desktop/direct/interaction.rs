@@ -30,6 +30,47 @@ fn inside(r: Rect, x: f32, y: f32) -> bool {
     x >= r.x as f32 && y >= r.y as f32 && x < (r.x + r.w) as f32 && y < (r.y + r.h) as f32
 }
 
+const HOME: u32 = 0xff50;
+const END: u32 = 0xff57;
+const PAGE_UP: u32 = 0xff55;
+const PAGE_DOWN: u32 = 0xff56;
+
+fn page_rows(
+    key: u32,
+    top: i32,
+    viewport: i32,
+    height: i32,
+    count: usize,
+    focus: Option<usize>,
+) -> Option<(i32, usize)> {
+    let last = count.checked_sub(1)?;
+    let max_top = (count as i32 * height - viewport).max(0);
+    let span = (viewport / height - 1).max(1);
+    let first = if viewport < height {
+        (top / height) as usize
+    } else {
+        (top as usize).div_ceil(height as usize)
+    };
+    let from = focus
+        .filter(|&i| {
+            i < count && i as i32 * height >= top && (i as i32 + 1) * height <= top + viewport
+        })
+        .unwrap_or(first.min(last));
+    let (row, offset) = match key {
+        HOME => return Some((0, 0)),
+        END => return Some((max_top, last)),
+        PAGE_UP => (from.saturating_sub(span as usize), top - span * height),
+        PAGE_DOWN => (
+            (from + span as usize).min(last),
+            top.saturating_add(span * height),
+        ),
+        _ => return None,
+    };
+    let y = row as i32 * height;
+    let reveal = offset.clamp(y - (viewport - height).max(0), y);
+    Some((reveal.clamp(0, max_top), row))
+}
+
 impl Model {
     pub fn accept(&mut self, mut frame: Frame) {
         // The only template the plan reader admits is a root list. Refuse
@@ -426,13 +467,23 @@ impl Model {
         let Some(port) = &c.port else { return };
         let maximum = (port.extent.1 - c.rect.h).max(0) as f64;
         let offset = offset.clamp(0., maximum);
+        let from = self.top(t);
         if self.offsets.insert(t, offset) == Some(offset) {
             return;
         }
         self.held = None;
         self.pending = None;
-        if !self.dirty {
-            self.passive_scroll = port.program.is_some();
+        if !self.dirty || self.passive_scroll {
+            self.passive_scroll = port
+                .program
+                .as_ref()
+                .is_some_and(|data| match self.focused {
+                    None => true,
+                    Some(Hit::Row(owner, i)) if owner == t => {
+                        data.stays_offscreen(i, from, self.top(t), c.rect.h)
+                    }
+                    _ => false,
+                });
         }
         self.dirty = true;
         if port.program.is_none() {
@@ -451,6 +502,44 @@ impl Model {
                 self.scroll_to(c.target, top);
                 break;
             }
+        }
+    }
+    fn page(&mut self, key: u32) {
+        let mut ports = self.placed.iter().filter_map(|p| {
+            let c = &self.frame.controls[p.index];
+            (p.clip.h > 0 && p.clip.w > 0 && c.enabled).then_some((c, c.port.as_ref()?))
+        });
+        let Some((c, port)) = ports.next() else {
+            return;
+        };
+        if ports.next().is_some() {
+            return;
+        }
+        let t = c.target;
+        let top = self.top(t);
+        if let Some(data) = &port.program {
+            let focus = match self.focused {
+                Some(Hit::Row(owner, i)) if owner == t => Some(i),
+                _ => None,
+            };
+            let len = data.rows.len();
+            if let Some((y, i)) = page_rows(key, top, c.rect.h, data.height, len, focus) {
+                self.held = None;
+                self.dirty |= !self.keyboard_focus;
+                self.keyboard_focus = true;
+                self.scroll_to(t, y.into());
+                self.focus(Some(Hit::Row(t, i)));
+            }
+        } else {
+            // Ordinary lists use the same line height as the display font.
+            let step = (c.rect.h - LINE_HEIGHT).max(LINE_HEIGHT);
+            let y = match key {
+                HOME => 0,
+                END => port.extent.1,
+                PAGE_UP => top - step,
+                _ => top.saturating_add(step),
+            };
+            self.scroll_to(t, y.into());
         }
     }
     fn step(&mut self, reverse: bool) {
@@ -557,6 +646,9 @@ impl Model {
             }
         }
         match k.symbol {
+            HOME | END | PAGE_UP | PAGE_DOWN if self.editor.is_none() && !k.control && !k.shift => {
+                return self.page(k.symbol);
+            }
             0xff09 | 0xfe20 => return self.step(k.shift || k.symbol == 0xfe20),
             0xff0d | 0xff8d | 0x20 if k.symbol != 0x20 || self.editor.is_none() => {
                 if let Some(h) = self.focused {
@@ -655,30 +747,6 @@ fn key_range(value: &str, anchor: usize, cursor: usize, key: u32, shift: bool) -
     }
 }
 
-#[test]
-fn keys_preserve_clusters_and_selection_edges() {
-    let (left, right, back, delete) = (0xff51, 0xff53, 0xff08, 0xffff);
-    for cluster in ["e\u{301}", "👩🏽‍💻", "🇯🇵", "क्‍ष"] {
-        let text = format!("a{cluster}z");
-        let end = 1 + cluster.len();
-        let inside = 1 + cluster.chars().next().unwrap().len_utf8();
-        let key = |a, c, k, shift| key_range(&text, a, c, k, shift);
-        assert_eq!(key(1, 1, right, false), (end, end));
-        assert_eq!(key(end, end, left, true), (end, 1));
-        assert_eq!(key(end, end, back, false), (1, end));
-        assert_eq!(key(1, 1, delete, false), (1, end));
-        for k in [back, delete] {
-            assert_eq!(key(inside, inside, k, false), (1, end));
-            assert_eq!(key(1, inside, k, false), (1, inside));
-        }
-        assert_eq!(key(0, end, left, false), (0, 0));
-        assert_eq!(key(end, 0, right, false), (end, end));
-        assert_eq!(key(end, 1, left, true), (end, 0));
-    }
-    assert_eq!(key_range("", 0, 0, back, false), (0, 0));
-    assert_eq!(key_range("z", 1, 1, delete, false), (1, 1));
-}
-
 // A frame that predates the last edit cannot invalidate its value.
 fn resumable(
     saved: Target,
@@ -691,16 +759,6 @@ fn resumable(
     saved == current && (edit < sent || title == value)
 }
 
-#[test]
-fn seeded_keyboard_return_checks_field_and_value() {
-    let t = Target {
-        visit: 1,
-        node: 2,
-        generation: 3,
-    };
-    let current = |target, value, serial| resumable(t, "abc", 7, target, value, serial);
-    assert!(current(t, "abc", 7));
-    assert!(current(t, "ab", 6));
-    assert!(!current(t, "", 7));
-    assert!(!current(Target { generation: 4, ..t }, "abc", 6));
-}
+#[cfg(test)]
+#[path = "interaction_tests.rs"]
+mod tests;

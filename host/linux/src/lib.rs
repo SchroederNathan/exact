@@ -31,6 +31,10 @@ pub mod reads;
 mod reads;
 #[cfg(feature = "loopback")]
 pub use reads::Loopback;
+#[cfg(feature = "loopback-stream")]
+mod ndjson;
+#[cfg(feature = "loopback-stream")]
+pub use exact_core_link::PostStream;
 pub mod remote;
 #[cfg(all(target_os = "linux", feature = "sends"))]
 mod sends;

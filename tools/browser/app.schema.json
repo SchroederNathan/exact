@@ -418,6 +418,25 @@
       },
       "x-ios-impact": "metadata-only"
     },
+    "ndjson_posts": {
+      "type": "object",
+      "description": "One declared JSON POST with ordered replies on Windows (LLP 1016.000 D5).",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": ["gate", "when_body", "on_open", "on_record", "idle_ms"],
+        "additionalProperties": false,
+        "properties": {
+          "gate": {"type":"string","minLength":1},
+          "when_body": {"type":"string","minLength":1},
+          "on_open": {"type":"string","minLength":1},
+          "on_record": {"type":"string","minLength":1},
+          "idle_ms": {"type":"integer","minimum":100,"maximum":3600000}
+        }
+      },
+      "x-ios-impact": "metadata-only"
+    },
     "event_streams": {
       "type": "object",
       "description": "Declared event streams require a capable publication target (LLP 1016.000).",

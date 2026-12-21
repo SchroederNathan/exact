@@ -37,6 +37,14 @@ pub(super) unsafe fn menu(hwnd: HWND, markdown: bool) -> Result<()> {
     ] {
         AppendMenuW(*search, MF_STRING, key.0.into(), label)?;
     }
+    if markdown {
+        for (key, label) in [
+            (VK_NEXT, w!("&Next heading\tCtrl+Page Down")),
+            (VK_PRIOR, w!("&Previous heading\tCtrl+Page Up")),
+        ] {
+            AppendMenuW(*search, MF_STRING, key.0.into(), label)?;
+        }
+    }
     AppendMenuW(*bar, MF_POPUP, search.0 as usize, w!("&Search"))?;
     std::mem::forget(search);
     SetMenu(hwnd, Some(*bar))?;
@@ -75,7 +83,7 @@ impl Window {
         }
         let key = VIRTUAL_KEY(msg.wParam.0 as u16);
         let key = match (key, GetKeyState(VK_SHIFT.0.into()) < 0) {
-            (VK_O | VK_W | VK_H, false) => key,
+            (VK_O | VK_W | VK_H | VK_PRIOR | VK_NEXT, false) => key,
             (VK_S, true) => SAVE_AS,
             _ => return Ok(false),
         };
@@ -103,6 +111,22 @@ impl Window {
             self.picker.choose(self, Some(&field))?;
         } else if key == VK_F {
             self.find(&field, true, false, false)?;
+        } else if matches!(key, VK_PRIOR | VK_NEXT) {
+            use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+            if !field.prepare_command(self)? || self.closing() {
+                return Ok(());
+            }
+            let store = field.store();
+            let Some(md) = store.markdown()? else {
+                return Ok(());
+            };
+            let Some(at) = md.heading_from(store.caret_offset(), key == VK_PRIOR) else {
+                let _ = MessageBeep(MB_ICONINFORMATION);
+                return Ok(());
+            };
+            store.select_span(at..at)?;
+            store.reveal_span(at..at, true)?;
+            InvalidateRect(Some(field.hwnd), None, false).ok()?;
         } else if key == VK_H {
             if field.prepare_command(self)? && !self.closing() {
                 self.find.get_or_init(Default::default).start(

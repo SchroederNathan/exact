@@ -679,7 +679,17 @@ impl super::CoreLayoutDriver {
         ) {
             return Err(CoreFault::TypeMismatch);
         }
-        if size.is_some_and(|(w, h)| !(w.is_finite() && h.is_finite() && w > 0. && h > 0.)) {
+        let missing = cfg!(all(
+            exact_host_appkit,
+            any(not(exact_core_product), exact_canvas_images)
+        )) && self.native_button_sizing
+            && kind == LayoutKind::Image
+            && meta.is_caption
+            && size == Some((0., 0.))
+            && meta.text.starts_with("symbol:");
+        if !missing
+            && size.is_some_and(|(w, h)| !(w.is_finite() && h.is_finite() && w > 0. && h > 0.))
+        {
             return Err(CoreFault::MalformedStyle);
         }
         if self.intrinsic.get(&id).copied() == size {

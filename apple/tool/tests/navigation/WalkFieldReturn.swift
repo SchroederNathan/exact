@@ -65,6 +65,31 @@ final class WalkKeyboard {
     func editField(_ host: SessionView, named label: String = "Edit") -> UITextField? {
       host.views.values.first { $0.accessibilityLabel == label } as? UITextField
     }
+    func observeEcho(
+      _ h: SessionView, _ edit: UITextField, _ checkpoint: Int, refocus: String?
+    ) throws {
+      if let route = refocus {
+        let left =
+          route == "blur"
+          ? edit.resignFirstResponder()
+          : editField(h, named: route)?.becomeFirstResponder() == true
+        guard left, !edit.isFirstResponder, edit.becomeFirstResponder() else {
+          throw NSError(domain: "echo walk could not refocus the editor", code: 1)
+        }
+        edit.selectedTextRange = edit.textRange(
+          from: edit.endOfDocument, to: edit.endOfDocument)
+      }
+      walk[checkpoint]["beforeEcho"] = edit.text
+      walk[checkpoint]["postedBeforeEcho"] = h.postedRuns
+      DispatchQueue.main.async {
+        self.walk[checkpoint]["firstAnswerEditor"] = edit.text
+        self.walk[checkpoint]["firstAnswerModel"] = h.views.values.compactMap {
+          ($0 as? UILabel)?.text
+        }
+        .first { $0.hasPrefix("Model:") }
+      }
+    }
+
     func selection(_ field: UITextField) -> [Int] {
       guard let range = field.selectedTextRange else { return [] }
       return [

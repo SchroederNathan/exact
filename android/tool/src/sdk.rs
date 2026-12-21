@@ -208,7 +208,7 @@ fn can_execute(path: &Path) -> bool {
         })
 }
 
-fn executable(path: PathBuf, fix: &str) -> Result<PathBuf> {
+pub(crate) fn executable(path: PathBuf, fix: &str) -> Result<PathBuf> {
     #[cfg(windows)]
     let path = match path.file_name().and_then(|s| s.to_str()) {
         Some(name @ ("apksigner" | "d8")) => path.with_file_name("lib").join(format!("{name}.jar")),
@@ -301,7 +301,7 @@ pub(super) fn check_rust_src_with(
     Ok(())
 }
 
-fn java_home() -> Result<PathBuf> {
+pub(super) fn java_home() -> Result<PathBuf> {
     let fix = "Java JDK 17 or newer is missing; set JAVA_HOME to a JDK 17 or newer";
     let mut candidates = Vec::new();
     if let Some(path) = env::var_os("JAVA_HOME") {

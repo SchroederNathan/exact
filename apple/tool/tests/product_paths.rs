@@ -77,8 +77,12 @@ case " $* " in
     printf '%s\n' "$@" > "$EXACT_APPLE_TOOLS/account-args"
     pieces=account_origin ;;
 esac
+links=$(printf '%s\n' "$@" | sed -n 's/ /\\ /g; s/^env\.EXACT_CORE_LINKS\.value="\(.*\)"$/\1/p')
 for piece in $pieces; do
     touch "$EXACT_APPLE_TOOLS/$piece.a"
+    if [ -n "$links" ]; then
+        printf '%s.a: %s\n' "$piece" "$links" > "$EXACT_APPLE_TOOLS/$piece.d"
+    fi
     printf '{"reason":"compiler-artifact","target":{"name":"exact_apple_%s"},"filenames":["%s/%s.a"]}\n' "$piece" "$EXACT_APPLE_TOOLS" "$piece"
 done
 "#,

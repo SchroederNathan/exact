@@ -156,7 +156,7 @@ component Pane:
       text draft testId=\`${'${prefix}'}-echo\`
       button "Open" press=reveal testId=\`${'${prefix}'}-open\`
       button "Refuse" press=refuse testId=\`${'${prefix}'}-refuse\`
-      dialog role="${alert ? 'alertdialog' : 'dialog'}" id=\`${'${prefix}'}-confirmation\` testId=\`${'${prefix}'}-dialog\`:
+      dialog role="${alert ? 'alertdialog' : 'dialog'}"${alert ? '' : ' aria-label="Clear draft?"'} id=\`${'${prefix}'}-confirmation\` testId=\`${'${prefix}'}-dialog\`:
         text "Clear draft?" id=\`${'${prefix}'}-title\` testId=\`${'${prefix}'}-title\`
         button "Keep draft" command="close" commandfor=${reference} testId=\`${'${prefix}'}-keep\`
         button "Clear" press=clear command="close" commandfor=${reference} testId=\`${'${prefix}'}-clear\`
@@ -454,7 +454,7 @@ test('a pane reference refuses conditional, repeated, open and duplicate targets
       button "Toggle" press=toggle
       button "Close" command="close" commandfor="target"
       if shown:
-        dialog id="target"
+        dialog id="target" aria-label="Confirmation"
 `;
   const cases = [
     ['target is conditional', conditionalTarget],

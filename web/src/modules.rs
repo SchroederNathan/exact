@@ -1,6 +1,7 @@
 //! Pay-for-use native-module web package bundling and runtime wiring (`LLP 1241` D3, P9, P12).
 //! Emits zero bytes and zero files when a plan reaches no native modules, views, or events.
 pub(crate) mod local;
+use crate::control_emission::{optional, pick};
 use crate::diagnostic::input_error;
 use crate::{plan::Plan, projection::props, resource::quote, ResolveInput};
 use exact_kernel_style::{NodeType, PropId};
@@ -550,25 +551,20 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census) -> String {
     let routed = !plan.routes.is_empty() && census.embed.is_none() && census.fragment.is_none();
     let base = if routed { "/" } else { "./" };
     let import = |file: &str| quote(&format!("{base}{file}"));
-    let bound = m
-        .loaders
-        .iter()
-        .map(|(ext, path)| {
-            if let Some(asset) = path.strip_prefix("exact-pkg/local/") {
-                use base64::Engine;
-                let hex = asset.rsplit('/').next().unwrap().trim_end_matches(".mjs");
-                let bytes = (0..hex.len())
-                    .step_by(2)
-                    .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-                    .collect::<Vec<_>>();
-                let sri = base64::engine::general_purpose::STANDARD.encode(bytes);
-                format!("{}:()=>pinned({},'sha256-{sri}')", quote(ext), import(path))
-            } else {
-                format!("{}:()=>import({})", quote(ext), import(path))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",");
+    let bound = crate::resource::comma(m.loaders.iter().map(|(ext, path)| {
+        if let Some(asset) = path.strip_prefix("exact-pkg/local/") {
+            use base64::Engine;
+            let hex = asset.rsplit('/').next().unwrap().trim_end_matches(".mjs");
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect::<Vec<_>>();
+            let sri = base64::engine::general_purpose::STANDARD.encode(bytes);
+            format!("{}:()=>pinned({},'sha256-{sri}')", quote(ext), import(path))
+        } else {
+            format!("{}:()=>import({})", quote(ext), import(path))
+        }
+    }));
     let configs = crate::sanitize::escape_inline_script(
         &serde_json::to_string(&m.configs).unwrap_or_else(|_| "{}".into()),
     );
@@ -577,26 +573,20 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census) -> String {
     );
     let grants = quote(&m.grants);
     let host_url = import("exact-modules.mjs");
-    let picker = if m.file_picker {
+    let picker = optional(m.file_picker, || {
         crate::routes::select_template(include_str!("file-picker.js"), "drop", m.file_drop)
-    } else {
-        String::new()
-    };
+    });
     let picker = crate::routes::select_template(&picker, "login", m.account_sources);
-    let login = crate::control_emission::pick(m.account_sources, ",login:accountSource");
+    let login = pick(m.account_sources, ",login:accountSource");
     let command = if m.account_sources {
         "function moduleCommand([ext,op,args]){const gen=accountGen;if(accountHold)return;\
         $modReady.then(h=>gen===accountGen&&h?.command(ext,op,args),()=>{});}"
     } else {
         "function moduleCommand([ext,op,args]){$modReady.then(h=>h?.command(ext,op,args),()=>{});}"
     };
-    let view_helpers = if m.has_views() {
-        "function $modDispatch(node,name,payload){const h=node._modEvents?.[name];if(h){const args=h.moduleArgs?$modHost.decode(payload,h.moduleArgs):null;if(h.moduleArgs&&!args)return;h({args,target:node,key:payload,data:payload,value:payload,payload,type:name==='hover'?(payload?'pointerenter':'pointerleave'):name,stopPropagation(){}});}}\
+    let view_helpers = pick(m.has_views(), "function $modDispatch(node,name,payload){const h=node._modEvents?.[name];if(h){const args=h.moduleArgs?$modHost.decode(payload,h.moduleArgs):null;if(h.moduleArgs&&!args)return;h({args,target:node,key:payload,data:payload,value:payload,payload,type:name==='hover'?(payload?'pointerenter':'pointerleave'):name,stopPropagation(){}});}}\
         function $modMountView(node,spec){if(!spec)return;const [tag,props]=spec;node._modSpec=spec;const emit=(n,p)=>$modDispatch(node,n,p);if($modHost){$modHost.mountView(node,tag,props,emit);}else{$modReady.then(h=>{if(!hidden&&node.isConnected&&node._modSpec)h.mountView(node,node._modSpec[0],node._modSpec[1],emit);},()=>{});}}\
-        function $modUnmountView(node){if(node._modSpec)delete node._modSpec;$modHost?.unmountView(node);if(node.children)for(const c of node.children)$modUnmountView(c);}"
-    } else {
-        ""
-    };
+        function $modUnmountView(node){if(node._modSpec)delete node._modSpec;$modHost?.unmountView(node);if(node.children)for(const c of node.children)$modUnmountView(c);}");
     format!(
         "let $modHost=null;const $modReady=import({host_url}).then(m=>{{const pinned=m.pinned;$modHost=m.modules({{}},{{{bound}}},{views},{{}},{{configs:{configs},grants:{grants}{login}}});$modHost(r);return $modHost;}});\
         {command}\

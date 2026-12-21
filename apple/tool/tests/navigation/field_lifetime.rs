@@ -1236,28 +1236,35 @@ pub(super) fn marked_edit_walks(device: &mut Simulator) -> Result<()> {
 }
 
 pub(super) fn field_refocus_keeps_a_newer_edit(device: &mut Simulator) -> Result<()> {
-    let source = echo_source(1);
+    let source = echo_source(2);
     let mut steps = stalled_echo();
-    steps[1]["refocus-before-answer"] = json!("yes");
     let mut findings = Vec::new();
     for development in [true, false] {
         let product = echo_product(&source, development)?;
-        let seeds: &[&str] = if development {
-            &["", "field-forgets-pending-on-blur"]
-        } else {
-            &[""]
-        };
-        for seed in seeds {
+        for (route, seed) in [
+            ("blur", ""),
+            ("Field 1", ""),
+            ("Field 1", "field-forgets-pending-on-blur"),
+        ] {
+            if !development && !seed.is_empty() {
+                continue;
+            }
+            steps[1]["refocus-before-answer"] = json!(route);
             let record = walk_capturing(device, &product, "/", &steps, seed, |_| false)?;
             let states = record["walk"].as_array().unwrap();
             assert_eq!(states[1]["postedBeforeEcho"], 2, "{record}");
             assert_eq!(states[1]["beforeEcho"], "jac", "{record}");
             assert_eq!(states[2]["edit"]["focused"], true, "{record}");
-            assert_eq!(states[1]["firstAnswerModel"], "Model: ja", "{record}");
+            // Dismissing the keyboard can publish a viewport before either edit.
+            // A direct handoff keeps the keyboard up and exposes the first answer.
+            if route != "blur" {
+                assert_eq!(states[1]["firstAnswerModel"], "Model: ja", "{record}");
+            }
+            assert!(shown_label(&states[2], "Model: jac"), "{record}");
             let after = &states[1]["firstAnswerEditor"];
             let writes = &states[2]["fieldWrites"];
             let final_text = &states[5]["edit"]["text"];
-            eprintln!("development={development} seed={seed:?}: after={after} writes={writes} final={final_text}");
+            eprintln!("development={development} route={route} seed={seed:?}: after={after} writes={writes} final={final_text}");
             if seed.is_empty() {
                 if after != "jac"
                     || writes != 0

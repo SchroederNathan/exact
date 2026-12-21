@@ -1053,7 +1053,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         built: &mut Built,
     ) -> Result<(), String> {
         if self.navigation {
-            let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
+            let site = self.site(core, host.row.id).ok_or("missing mounted site")?;
             let update = crate::native::Navigation::extract(
                 node,
                 &host.row,

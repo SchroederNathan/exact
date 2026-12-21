@@ -29,6 +29,9 @@ pub fn accepts(prop: PropId) -> Option<&'static str> {
 /// Host support shared by the text and JSON vocabulary entries.
 pub fn host_note(name: &str) -> Option<&'static str> {
     match name {
+        "-exact-fit" => Some(
+            r#"No app target supports `-exact-fit="shrink"` yet. To truncate a single line at the preferred font size, use `white-space="nowrap" overflow="hidden" text-overflow="ellipsis"`."#,
+        ),
         "intersect" | "intersect-margin" => Some(
             "The web and macOS deliver `intersect`. Use it on a virtualized row or a keyed marker as in `contract vocab responsive-columns`. IntersectionObserver reports on mount and on entry or exit at threshold 0, relative to the nearest scroller or the viewport. The optional final IntersectionObserverEntry has isIntersecting (bool) and intersectionRatio (number). `intersect-margin` sets rootMargin with one to four literal px or % lengths and defaults to 0px. For paging on iOS, put `reachend=` on a `list virtualized=true` with one direct keyed `for`. Use `scroll=` for offsets.",
         ),

@@ -101,7 +101,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     controller.isPrimaryScene = !rooted && UIApplication.shared.connectedScenes.count <= 1
     if restorable, incoming == nil || location == nil {
       controller.restorationActivity = session.stateRestorationActivity
-      if incoming == nil, controller.restorationActivity == nil {
+      if controller.restorationActivity?.userInfo?["rooted"] as? Bool == true {
+        controller.rootedLaunch = true
+        controller.isPrimaryScene = false
+      } else if incoming == nil, controller.restorationActivity == nil {
         controller.location = freshWindowLocation(controller)
       }
     }

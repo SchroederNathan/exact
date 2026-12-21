@@ -1,5 +1,6 @@
 //! Build-time CSS normalization, shorthand collapsing, JS style literal folding,
 //! and publication-wide static CSS class deduplication.
+use crate::events::Template;
 use crate::{plan::Plan, projection::styles, viewport_pointer};
 use exact_kernel_style::StyleId;
 use exact_plan::{BindingKind, NodesId};
@@ -475,9 +476,7 @@ impl Sheet {
                 out.push_str(" class=\"");
                 out.push_str(name);
                 out.push('"');
-                if kind == b'P' {
-                    out.push_str(" style=\"");
-                }
+                out.push_if(kind == b'P', " style=\"");
             }
             (b'H' | b'P', None) => {
                 out.push_str(" style=\"");
@@ -490,9 +489,7 @@ impl Sheet {
                 out.push_str("class:'");
                 out.push_str(name);
                 out.push('\'');
-                if kind == b'Q' {
-                    out.push_str(",style:");
-                }
+                out.push_if(kind == b'Q', ",style:");
             }
             (_, None) => {
                 out.push_str("style:");

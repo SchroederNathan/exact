@@ -125,6 +125,7 @@ fn admission() -> String {
                 }
                 _ if *id == StyleId::PressHaptic => "Requests vibration on primary pointer-down on an enabled control when the browser supports it".into(),
                 _ if *id == StyleId::Mode => "Forma mode selection".into(),
+                styles::Disposition::IgnoredMotion => "Accepted on ordinary elements without playback. Removal and layout changes are immediate".into(),
                 styles::Disposition::MergedInto(owner) => format!("`{}`", styles::css_name(owner)),
                 styles::Disposition::Print(_) => format!("`{}`", styles::css_name(*id)),
                 styles::Disposition::Behaviour(why) | styles::Disposition::NotYet(why) => {

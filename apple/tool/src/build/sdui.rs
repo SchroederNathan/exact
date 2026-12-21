@@ -40,9 +40,8 @@ pub(super) fn build_archive(root: &Path, target: &str, out_dir: &Path) -> Result
         .stderr(std::process::Stdio::inherit())
         .output()
         .map_err(|e| format!("failed to spawn cargo for exact-sdui-host: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("exact-sdui-host staticlib build failed for target {target}").into());
-    }
+    reject_if!(!output.status.success() =>
+        "exact-sdui-host staticlib build failed for target {target}");
     let messages = String::from_utf8_lossy(&output.stdout);
     let archive = core_product::archives(&messages, "exact_sdui_host").next();
     archive.ok_or_else(|| "Cargo did not report the exact-sdui-host staticlib archive".into())

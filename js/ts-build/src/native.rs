@@ -26,6 +26,12 @@ pub fn native_product(
             &snapshot,
         )?;
         if actor {
+            if b.fetch.is_some() {
+                return Err(BuildError::new(
+                    "contract-ts-admission",
+                    "dataActor cannot load `exact:http`. Await a declared native operation instead.",
+                ));
+            }
             exact_js_admit::check_actor_globals(&b.bundle_mjs)
                 .map_err(|why| BuildError::new("contract-ts-admission", why))?;
         }

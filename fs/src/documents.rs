@@ -25,6 +25,19 @@ pub fn open_local_directory(path: &std::path::Path) -> std::io::Result<File> {
     Ok(directory.0)
 }
 
+/// Hold a selected local file for overlapped reads. A rename cannot
+/// redirect later reads. The handle excludes writers until closed.
+#[cfg(windows)]
+pub fn open_local_stream(path: &std::path::Path) -> std::io::Result<File> {
+    use crate::windows_directory::Directory;
+    let path = std::path::absolute(path)?;
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
+    else {
+        return Err(std::io::Error::other("Choose a file with a Unicode path."));
+    };
+    Directory::selected(&open_local_directory(parent)?)?.stream(name)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocumentAccess {
     Read,

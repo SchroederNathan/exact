@@ -134,10 +134,7 @@ pub(crate) fn guard_gates(plan: &Plan, runtime: String, keyed: bool) -> Checked<
     };
     let mut runtime = crate::active::events::replace_once(&runtime, head_from, head_to)?;
     if keyed && !plan.resource_pages.is_empty() {
-        runtime.patch(
-            "r.entries||r.platform",
-            "r.entries||r.platform||r.pageLimit||r.inputs",
-        )?;
+        runtime.after("r.entries||r.platform", "||r.pageLimit||r.inputs")?;
     }
     crate::active::events::replace_once(
         &runtime,

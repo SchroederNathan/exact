@@ -158,7 +158,6 @@ pub(super) unsafe fn check_save(
     let store = note.store();
     store.select_span(0..1)?;
     prepare()?;
-    assert_eq!(GetMenuItemCount(Some(format)), 6);
     let bold = command(format, "\tCtrl+B");
     let apply = || window.handle(window.hwnd, WM_COMMAND, WPARAM(bold as usize), LPARAM(0));
     store.select_span(1..3)?;
@@ -186,6 +185,57 @@ pub(super) unsafe fn check_save(
         panic!("missing undo before Save As")
     };
     form.edit(undo).unwrap();
+    for (label, prefix) in [
+        ("Heading &1", "# "),
+        ("Heading &2", "## "),
+        ("Heading &3", "### "),
+        ("B&ulleted list", "- "),
+        ("&Numbered list", "1. "),
+        ("Block &quote", "> "),
+    ] {
+        prepare()?;
+        let id = command(format, label);
+        window.handle(window.hwnd, WM_COMMAND, WPARAM(id as usize), LPARAM(0))?;
+        assert_eq!(store.value()?, format!("{prefix}ABC"));
+        assert_eq!(store.selected_text()?, "BC");
+        reflow::press_key(window, note, VK_Z, true, false, 1)?;
+        assert_eq!(store.value()?, "ABC");
+        assert_eq!(store.selection(), 1..3);
+        for _ in 0..2 {
+            let Some(Event::Edit(edit)) = input.next() else {
+                panic!("missing paragraph edit or undo for {label}")
+            };
+            form.edit(edit).unwrap();
+        }
+        assert!(input.next().is_none());
+    }
+    let next = command(search, "\tCtrl+Page Down");
+    let previous = command(search, "\tCtrl+Page Up");
+    store.insert("BC\n## D\n# E")?;
+    note.finish_input(window)?;
+    window.handle(window.hwnd, WM_COMMAND, WPARAM(next as usize), LPARAM(0))?;
+    assert_eq!(store.selection(), 7..7);
+    reflow::press_key(window, note, VK_NEXT, true, false, 1)?;
+    reflow::press_key(window, note, VK_NEXT, true, false, 0x40000002)?;
+    assert_eq!(store.selection(), 11..11);
+    window.handle(
+        window.hwnd,
+        WM_COMMAND,
+        WPARAM(previous as usize),
+        LPARAM(0),
+    )?;
+    assert_eq!(store.selection(), 7..7);
+    reflow::press_key(window, note, VK_PRIOR, true, false, 1)?;
+    assert_eq!(store.selection(), 11..11);
+    reflow::press_key(window, note, VK_Z, true, false, 1)?;
+    assert_eq!(store.value()?, "ABC");
+    for _ in 0..2 {
+        let Some(Event::Edit(edit)) = input.next() else {
+            panic!("missing insertion or undo")
+        };
+        form.edit(edit).unwrap();
+    }
+    assert!(input.next().is_none(), "navigation edited the note");
     saves.changed();
     assert!(saves.wait().is_some(), "autosave stayed disabled");
     let taken = path.with_file_name("Occupied.md");

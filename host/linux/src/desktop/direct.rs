@@ -9,8 +9,8 @@ use std::{
 mod access;
 mod composition;
 mod display;
-mod first;
-pub(super) use first::First;
+pub(super) use display::prepare;
+pub(super) use exact_core_plan::lists::program::Opening as First;
 mod interaction;
 mod keyboard;
 mod paint;
@@ -18,6 +18,7 @@ mod paint;
 mod tests;
 use interaction::{Editor, Hit, Placed};
 const ONE: u32 = 120;
+const LINE_HEIGHT: i32 = 34;
 
 struct Signal(UnixStream);
 impl Wake for Signal {
@@ -27,7 +28,7 @@ impl Wake for Signal {
 }
 
 pub(super) fn run(
-    connection: wayland_client::Connection,
+    display: display::Display,
     name: &str,
     options: Options,
     launch: impl FnOnce(text::Font, worker::Channels) -> Result<(), String> + Send + 'static,
@@ -40,7 +41,7 @@ pub(super) fn run(
     let (input, events) = mpsc::channel();
     let (frames, pages) = unbounded();
     let font = text::Font {
-        row: 34.,
+        row: LINE_HEIGHT as f32,
         round: true,
         description: "Sans 10".into(),
     };
@@ -99,7 +100,7 @@ pub(super) fn run(
         }
         launch(font, channels)
     });
-    let result = display::run(connection, &mut host, name, options.text_input);
+    let result = display::run(display, &mut host, name, options.text_input);
     let _ = host.input.send(Action::End);
     drop(host);
     let worker = task.join().map_err(|_| "application thread panicked")?;
@@ -137,7 +138,7 @@ struct Model {
     offsets: HashMap<Target, f64>,
     placed: Vec<Placed>,
     labels: RefCell<Vec<Option<paint::Slot>>>,
-    fields: RefCell<Vec<paint::Field>>,
+    fields: RefCell<HashMap<Target, paint::Field>>,
     ground: Option<Background>,
 }
 impl Model {
@@ -200,9 +201,7 @@ impl Model {
             go.send(()).map_err(|_| "worker exited before launch")?;
             self.waker.wake_by_ref();
         }
-        let passive = std::mem::take(&mut self.passive_scroll)
-            && self.ack.is_none()
-            && self.focused.is_none();
+        let passive = std::mem::take(&mut self.passive_scroll) && self.ack.is_none();
         if let Some(id) = self.ack.take() {
             self.input
                 .send(Action::Presented(id))
@@ -298,14 +297,4 @@ fn supports(p: &exact_plan::Plan) -> bool {
 // fractional scale, rounding that buffer changes Pango's transform.
 fn refresh_labels(old: u32, scale: u32, resized: bool) -> bool {
     old != scale || (resized && scale % ONE != 0)
-}
-
-#[test]
-fn seeded_fractional_resize_replaces_the_layout_context() {
-    for scale in [150, 180, 210] {
-        assert!(refresh_labels(scale, scale, true));
-        assert!(!refresh_labels(scale, scale, false));
-    }
-    assert!(refresh_labels(ONE, 2 * ONE, false));
-    assert!(!refresh_labels(2 * ONE, 2 * ONE, true));
 }

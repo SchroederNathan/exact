@@ -18,6 +18,8 @@ pub mod native_tables;
 #[cfg(not(exact_core_no_std))]
 pub mod presentation;
 pub mod remote;
+#[cfg(not(exact_core_no_std))]
+pub mod stream;
 pub use catalog::AdmissionHost;
 /// Whether the selected scene catalogue publishes image nodes.
 pub use catalog::IMAGE_NODES;
@@ -94,19 +96,22 @@ pub use queries::{
     needs_dialogs, never_wakes, open_url_required, root_font_command_required,
     surface_resource_reads, uses_range_frame,
 };
+mod mounts;
 mod regions;
 mod sites;
 mod state;
 pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
+pub use mounts::{ancestor_nodes, ComponentCache, Mounts};
 pub use sites::{
-    ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, enclosing_row,
-    file_inputs, mount_parents, needs_clips, needs_date_picker, needs_switch, node_bindings,
-    range_inputs, BindingKey, Site,
+    bound_overflow, bound_overflows, button_box, clock_minutes, enclosing_row, file_inputs,
+    mount_parents, needs_clips, needs_date_picker, needs_switch, node_bindings, range_inputs,
+    BindingKey, Site,
 };
 pub use sites::{
     button, button_metrics_eligible_nodes, button_size, button_size_binding, button_sizes,
-    implicit_control_size, measured_button_style, needs_button_face, needs_button_metrics,
+    button_symbol, implicit_control_size, measured_button_style, needs_button_face,
+    needs_button_metrics,
 };
 pub mod visibility;
 pub use exact_scroll_placement::{
@@ -540,6 +545,13 @@ impl Links {
             {
                 return Some(Lower::Metadata);
             }
+            #[cfg(feature = "before-unload")]
+            if host == AdmissionHost::Portable
+                && key == "handlers.event.beforeunload"
+                && self.native.is_some_and(|tables| tables.before_unload)
+            {
+                return Some(Lower::Metadata);
+            }
             #[cfg(feature = "range-text")]
             if host == AdmissionHost::Portable
                 && key == "command.setRangeText"
@@ -717,11 +729,12 @@ use support::Lower;
 pub use exact_core::vm::{Admission, Counts};
 
 pub use style_selection::{
-    grid_column_count, grid_guard_in_scope, grid_style_links, grid_template_id, grid_templates,
-    measures_typography, needs_offset_bases, needs_paint_order, selectable_group, selectable_text,
-    selection_binding, style_operand, suppress_focus_ring, unread_rows, unread_style,
-    unsupported_blocks, uses_focus_ring_override, uses_selectable_paragraph, uses_selection_group,
-    uses_text_selection, OffsetLink, StyleOptOuts, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
+    binds_focus_or_link, grid_column_count, grid_guard_in_scope, grid_style_links,
+    grid_template_id, grid_templates, measures_typography, needs_offset_bases, needs_paint_order,
+    selectable_group, selectable_text, selection_binding, style_operand, suppress_focus_ring,
+    unread_rows, unread_style, unsupported_blocks, uses_focus_ring_override,
+    uses_selectable_paragraph, uses_selection_group, uses_text_selection, OffsetLink, StyleOptOuts,
+    OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
 };
 pub use translate::{linked_declaration, linked_literal, names_text_style};
 mod style_selection;

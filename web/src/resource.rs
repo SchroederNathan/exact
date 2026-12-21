@@ -2,8 +2,10 @@
 use crate::events::Template;
 pub(crate) use crate::expr::expr;
 use crate::expr::{lower, Scope};
+use crate::grouped;
 use crate::mode;
 use crate::projection::props;
+use crate::tx_opt::is_unconditional_static_keep as keep_static;
 use crate::{active, census::Census, plan::Plan, projection::Page, routes::plain_link};
 use exact_kernel_style::{NodeType, PropId, StyleId};
 use exact_plan::{ArmsId, BindingKind, Code, NodesId, RegionKind};
@@ -81,6 +83,7 @@ fn independent_turns(plan: &Plan) -> bool {
                 .iter()
                 .any(|&id| crate::list_maximum::contains(plan, plan.slots[id as usize].ty))
         || active::changing_regions(plan)
+        || grouped::changing(plan)
 }
 pub(crate) fn ordinary_live(plan: &Plan) -> bool {
     independent_live(plan) || extended_events(plan)
@@ -213,14 +216,13 @@ fn nested(
     let outlet = outlet_code.map_or(Ok(String::new()), |code| expr(plan, code))?;
     let document_root = crate::mode::dom_parent(plan, parent, arm).is_none();
     for (id, node) in plan.nodes_at(parent, arm) {
-        if crate::tx_opt::is_unconditional_static_keep(
-            plan,
-            id,
-            census.development,
-            census.region_template,
-        ) {
+        let part = grouped::part(plan, id);
+        if keep_static(plan, id, census.development, census.region_template)
+            && !grouped::needs_rows(plan, id)
+        {
             plan.facts.live_rows.borrow_mut().kept = true;
-            rows.push((node.order, format!("{{key:'n{id}',keep:1}}")));
+            let prefix = if part.wrapper.is_some() { 'g' } else { 'n' };
+            rows.push((node.order, format!("{{key:'{prefix}{id}',keep:1}}")));
             continue;
         }
         let shape = plan
@@ -284,6 +286,7 @@ fn nested(
         let implicit_button = editable_button || shape.is_some() && tag == "button";
         let (mut attrs, mut text, mut press, mut inert) =
             (vec![], None, "null".to_string(), String::new());
+        part.live(plan, id, &mut attrs);
         crate::projection::nodes::input_attributes(plan, node_id, tag, |name, value| {
             attrs.push(format!("'{name}':'{value}'"));
         });
@@ -471,6 +474,7 @@ fn nested(
                                 || crate::routes::has_navigate_handler(plan))
                             || prop == PropId::Value && tag == "select" && !controlled()
                             || prop == PropId::SemanticTag
+                            || prop == PropId::AccessibilityRole && part.role.is_some()
                             || matches!(
                                 prop,
                                 PropId::NativeViewModuleName | PropId::NativeViewProps
@@ -868,6 +872,7 @@ fn nested(
         let content = if let Some(row) = row_markup {
             row
         } else if let Some(markup) = crate::static_pages::live_node_markup(plan, id, census)? {
+            census.layout_defaults.markdown.include(&markup);
             format!("children:{}", markup.rows(id))
         } else if let Some(t) = text {
             crate::live_replies::content(plan, id, t)
@@ -1038,6 +1043,7 @@ fn nested(
         } else {
             row
         };
+        let row = part.wrap(plan, id, row);
         if let Some((shapes, site)) = shape {
             if let Some(row) = shapes.row(site, row) {
                 rows.push((node.order, row));

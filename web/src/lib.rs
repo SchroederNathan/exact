@@ -1119,6 +1119,7 @@ fn prepare_inner(
     if style_candidate && snapshot.is_none() && !base_live && !census.live_style {
         admission::admit_static(&plan, map, &app, census)?;
     }
+    admission::images(&plan, map, &app, census);
     if census.refusals.is_empty() {
         census.finish(&plan, base_live || census.live_style)?;
     }
@@ -1128,6 +1129,9 @@ fn prepare_inner(
         warnings.push(control::readonly_diagnostic(ranges.range(site, &app).ok()));
     }
     warnings.extend(type_warning);
+    if census.refusals.is_empty() {
+        warnings.extend(motion::check_ignored(&plan, map, census));
+    }
     if census.emitted_live && (options.development || routes::enabled(&plan)) {
         warnings.extend(routes::kept_values_note(&plan, map, &app));
     }
@@ -1191,3 +1195,5 @@ pub(crate) mod route_tests;
 mod agent_manifest_tests;
 #[cfg(test)]
 mod mode_census_tests;
+#[cfg(test)]
+mod motion_tests;

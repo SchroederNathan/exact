@@ -28,11 +28,11 @@ pub(crate) struct Case {
     /// The page list of a `pages=` route.
     pages: Vec<String>,
     entries: Vec<(bool, String)>,
-    /// A case from a review: every entry also goes through the whole publisher.
-    reviewed: bool,
+    /// For fixed cases, check publication before trying any external entry.
+    expected_exit: Option<i32>,
 }
 
-fn source(row: &str, shell: Option<bool>) -> String {
+pub(crate) fn source(row: &str, shell: Option<bool>) -> String {
     if shell.is_none() {
         return format!(
             r#"routes nav:
@@ -81,19 +81,25 @@ fn manifest(shell: Option<bool>, entry: Option<(bool, &str)>) -> serde_json::Val
     json!({"app":{"id":"dev.exact.search","name":"Search"},"web_routes":routes})
 }
 
-/// The cases both reviews of the exact-path option reported.
+/// Regressions in the static host and external path checks.
 fn reviewed() -> Vec<Case> {
     let case = |row: &str, pages: &[&str], entries: &[(bool, &str)]| Case {
         row: row.into(),
         shell: None,
         pages: pages.iter().map(|p| p.to_string()).collect(),
         entries: entries.iter().map(|(p, e)| (*p, e.to_string())).collect(),
-        reviewed: true,
+        expected_exit: Some(0),
     };
     let redirect = |from: &str, entries: &[(bool, &str)]| {
         case(&format!("redirect \"{from}\" -> lookup"), &[], entries)
     };
     vec![
+        Case {
+            expected_exit: Some(1),
+            ..redirect("/%zz/:a", &[(false, "/lookup")])
+        },
+        redirect("/a%20b//:x", &[(false, "/lookup"), (false, "/a")]),
+        redirect("/a b//:x", &[(false, "/lookup"), (false, "/a")]),
         redirect("/old/../de", &[(false, "/de")]),
         redirect("/.", &[(false, "/")]),
         redirect(
@@ -297,17 +303,23 @@ fn entries(row: &str, pages: &[String], random: &mut Random) -> Vec<(bool, Strin
     out
 }
 
-/// The reviewed cases, then generated ones until `entries` entries are in
-/// hand. One generated case in eight goes to the app with a client router,
+/// The reviewed cases, then at least `entries` generated entries.
+/// One generated case in eight goes to the app with a client router,
 /// with and without a client shell in turn. A row the publisher refuses later
 /// drops out with its entries.
 pub(crate) fn cases(entries: usize) -> Vec<Case> {
     let mut random = Random(7067);
     let mut cases = reviewed();
     let mut seen = BTreeSet::new();
-    let mut count: usize = cases.iter().map(|c| c.entries.len()).sum();
+    let fixed = cases.len();
+    let mut count = 0;
     while count < entries {
-        let shell = (cases.len() % 8 == 0).then_some(cases.len() % 16 == 0);
+        // Keep the seeded client rows unchanged when a regression case is added.
+        let shell = match (cases.len() - fixed) % 16 {
+            5 => Some(true),
+            13 => Some(false),
+            _ => None,
+        };
         let (row, pages) = row(&mut random, shell.is_some());
         if !seen.insert((row.clone(), shell)) {
             continue;
@@ -319,7 +331,7 @@ pub(crate) fn cases(entries: usize) -> Vec<Case> {
             shell,
             pages,
             entries,
-            reviewed: false,
+            expected_exit: None,
         });
     }
     cases
@@ -397,6 +409,15 @@ fn publish(case: &Case, index: usize) -> Option<Published> {
         crate::tests::build_app(&manifest.to_string(), &source, false)
     };
     let (dir, envelope) = build(manifest(case.shell, None));
+    if let Some(expected) = case.expected_exit {
+        assert_eq!(
+            envelope.exit_code, expected,
+            "{}: {:?}",
+            case.row, envelope.findings
+        );
+        let checked = contract::check_path(&dir.path().join("app.contract"));
+        assert_eq!(checked.ok, expected == 0, "{}", case.row);
+    }
     if envelope.exit_code != 0 {
         return None;
     }
@@ -425,7 +446,8 @@ fn publish(case: &Case, index: usize) -> Option<Published> {
         let paths = contract::external_paths(&manifest).unwrap();
         let collides = crate::output::external_collision(&paths, files.iter()).is_some();
         // The whole publisher on each reviewed pair and on a sample of the rest.
-        if case.reviewed || index % 13 == 0 && at == index / 13 % case.entries.len() {
+        let sample = index % 13 == 0 && at == index / 13 % case.entries.len();
+        if case.expected_exit.is_some() || sample {
             let findings = build(manifest).1.findings;
             let named = |d: &exact_diag::Diagnostic| d.message.contains("web_routes.external_");
             let refused = findings.iter().any(named);
@@ -491,6 +513,7 @@ pub(crate) fn differential(cases: &[Case]) -> Counts {
         };
         let Some(digits) = digits else {
             unloaded += 1;
+            disagreements.push(format!("{} | host could not load the table", case.row));
             continue;
         };
         router += case.shell.map_or(0, |_| case.entries.len());
@@ -532,7 +555,7 @@ pub(crate) fn differential(cases: &[Case]) -> Counts {
 #[test]
 #[ignore = "hourly: 100,000 generated pairs of an external entry and a row"]
 fn static_host_agrees_on_generated_external_pairs() {
-    let counts = differential(&cases(145_000));
+    let counts = differential(&cases(160_000));
     assert!(
         counts.pairs >= 100_000
             && counts.refused * 5 >= counts.pairs

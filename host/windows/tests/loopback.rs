@@ -24,12 +24,36 @@ fn service(origin: &str) -> LocalForm {
 
 #[test]
 fn seeded_only_the_declared_origin_and_path_can_connect() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/local-chat/app.contract");
+    let error = contract::compile_path(&path)
+        .err()
+        .expect("unsupported host");
+    assert_eq!(error.id, "ndjson-post-target", "{}", error.message);
+    let dynamic =
+        contract::compile(&UI.replace("scrollFollowEnd=true", "scrollFollowEnd=streamed")).unwrap();
+    let calls = Session::new(&dynamic, service(ORIGIN)).unwrap();
+    assert!(
+        matches!(Display::with_calls(dynamic, calls, (440,360),96, || {}), Err(why) if why.contains("scrollFollowEnd"))
+    );
     let plan = contract::compile(UI).unwrap();
     let refused = |endpoint| {
         let local = Session::new(&plan, endpoint).unwrap();
         Display::with_calls(plan.clone(), local, (440, 360), 96, || {}).is_err()
     };
     assert!(refused(service("http://127.0.0.1:1")));
+    for (from, to) in [
+        ("\"stream\"", "\"model\""),
+        ("\"receiving\"", "\"draft\""),
+        ("\"opened\"", "\"append\""),
+        ("\"append\"", "\"pick\""),
+        ("60000", "0"),
+        ("\"ask\"", "\"catalogue\""),
+    ] {
+        let mut invalid = service(ORIGIN);
+        invalid.read.manifest = invalid.read.manifest.replace(from, to);
+        assert!(refused(invalid), "{from} -> {to}");
+    }
     for grant in ["net.fetch", "clipboard.write", "fs.write doc:/"] {
         let mut missing = service(ORIGIN);
         missing.read.manifest = missing.read.manifest.replace(grant, "unrelated");
@@ -75,7 +99,7 @@ fn seeded_key_handler_cannot_spend_a_press() {
     column keydown=key "#;
     let source = UI
         .replace(ORIGIN, &origin)
-        .replace("  view:\n    column ", key_handler);
+        .replace("  view:\n    column keydown=cancelLeave ", key_handler);
     let plan = contract::compile(&source).unwrap();
     let local = Session::new(&plan, service(&origin)).unwrap();
     let mut window = Display::with_calls(plan, local, (440, 360), 96, || {}).unwrap();
@@ -166,6 +190,12 @@ fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
         ),
         (
             String::from(
+                "200 OK\r\nContent-Type: application/json\r\nContent-Type: Application/X-NDJSON; charset=utf-8\r\n\r\n{\"models\":[]}\n",
+            ),
+            "failed",
+        ),
+        (
+            String::from(
                 "200 OK\r\nContent-Type: application/json\r\n\r\n{\"models\":[{\"name\":\"one\",\"size\":1500000000,\"details\":{} }]}",
             ),
             "count",
@@ -190,6 +220,22 @@ fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
     assert_eq!(display.host.text("count").as_deref(), Some("1"));
     assert_eq!(display.host.text("name-0").as_deref(), Some("one"));
     assert_eq!(display.host.text("size-0").as_deref(), Some("1.5 GB"));
+
+    // A stream can stay silent. Refuse it while the server still holds the body.
+    for media in [
+        "text/event-stream",
+        "application/ndjson",
+        "application/json-seq",
+    ] {
+        display
+            .dispatch(Input::Stroke("Enter", Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+        let mut stream = receive(&listener);
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {media}\r\n\r\n").unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        display.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+        assert!(display.host.find("failed").is_some(), "{media}");
+    }
 
     display
         .dispatch(Input::Stroke("Enter", Held::default(), false), |f, _| Ok(f))
@@ -246,14 +292,22 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         app.host.press(target).unwrap();
         app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
     };
-    let wait = |app: &mut Display<Session>, ready: &dyn Fn(&Display<Session>) -> bool| {
-        let end = std::time::Instant::now() + Duration::from_secs(5);
-        while !ready(app) {
-            rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
-                .unwrap();
-            app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
-        }
-    };
+    let wait =
+        |app: &mut Display<Session>, label: &str, ready: &dyn Fn(&Display<Session>) -> bool| {
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            while !ready(app) {
+                rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "waiting for {label}, status {:?}, partial {:?}, failure {:?}",
+                            app.host.text("waiting"),
+                            app.host.text("partial"),
+                            app.host.text("uncertain")
+                        )
+                    });
+                app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+            }
+        };
     let reply = |app: &mut Display<Session>, mut peer: std::net::TcpStream, json: &str| {
         write!(
             peer,
@@ -261,7 +315,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         )
         .unwrap();
         drop(peer);
-        wait(app, &|app| {
+        wait(app, "one answer", &|app| {
             app.host.find("waiting").is_none() && app.host.find("pending").is_none()
         });
     };
@@ -278,6 +332,17 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     let first = draft.replace(0..0, "old").unwrap().unwrap();
     app.deliver(app.targets().edit(first), |f, _| Ok(f))
         .unwrap();
+    let show = |frame, _| Ok(frame);
+    assert!(
+        app.dispatch(Input::Close, show).unwrap(),
+        "lost unsent text"
+    );
+    assert_eq!(app.host.focus(), Some(app.host.find("stay").unwrap()));
+    assert!(app
+        .dispatch(Input::Stroke("Escape", Held::default(), false), show)
+        .unwrap());
+    assert!(app.host.find("discard").is_none());
+    assert_eq!(app.host.field_text(face.field.node), "old");
     press(&mut app, "review");
     let question = "How do you say “tea”?\nお茶";
     let edit = draft.replace(0..3, question).unwrap().unwrap();
@@ -294,6 +359,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     press(&mut app, "send");
     app.host.press(button).unwrap();
     assert!(app.host.find("send").is_none());
+    assert_eq!(app.host.title(), Some("Replying — Local Chat"));
     let (peer, body) = request(&listener, "POST /api/chat HTTP/1.1");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
@@ -311,6 +377,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         peer,
         r#"{"done":true,"message":{"role":"assistant","content":"Ocha"}}"#,
     );
+    assert_eq!(app.host.title(), Some("Reply ready — Local Chat"));
     assert_eq!(app.host.text("reply").as_deref(), Some("Ocha"));
     assert!(
         app.host.find("new-message").is_none(),
@@ -327,6 +394,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     press(&mut app, "review");
     assert!(app.host.find("copy-reply").is_none());
     assert!(app.host.find("save-reply").is_none());
+    assert_eq!(app.host.title(), Some("Local Chat"));
     assert!(app.host.find("previous").is_none());
     press(&mut app, "include");
     assert_eq!(app.host.text("previous").as_deref(), Some(question));
@@ -381,6 +449,12 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     press(&mut app, "older");
     assert_eq!(app.host.text("question").as_deref(), Some(question));
     assert_eq!(app.host.text("reply").as_deref(), Some("Ocha"));
+    press(&mut app, "switch-part");
+    assert!(app.host.find("reply").is_none());
+    assert!(app.host.find("save-reply").is_none());
+    press(&mut app, "latest");
+    assert_eq!(app.host.text("reply").as_deref(), Some("Green tea"));
+    press(&mut app, "older");
     for name in ["copy-reply", "save-reply"] {
         let (x, y) = point(&app, name);
         app.dispatch(Input::Down(x, y), |f, _| Ok(f)).unwrap();
@@ -411,7 +485,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         press(app, "export-chat");
         assert!(app.host.find("older").is_none());
         assert!(app.host.find("review").is_none());
-        wait(app, &|app| app.host.find(expected).is_some());
+        wait(app, expected, &|app| app.host.find(expected).is_some());
         assert!(saved.try_recv().is_err());
     };
     preview(&mut app, "save-chat");
@@ -459,8 +533,64 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     assert_eq!(app.host.text("previous").as_deref(), Some("Say more"));
     assert_eq!(app.host.text("context").as_deref(), Some("Green tea"));
     press(&mut app, "back");
+    assert!(app.host.find("model-1").is_none(), "lost the conversation");
+    assert!(app.host.find("send").is_none());
+    press(&mut app, "stay");
+    assert_eq!(app.host.text("context").as_deref(), Some("Green tea"));
+    press(&mut app, "back");
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    press(&mut app, "discard");
+    assert_eq!(app.host.field_text(face.field.node), "Third");
     press(&mut app, "model-1");
     assert!(app.host.find("older").is_none());
+
+    let prompt = "Which leaves should I pick?\n".repeat(100);
+    let edit = draft.replace(0..draft.units(), &prompt).unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    press(&mut app, "review");
+    assert_eq!(app.host.text("outgoing").unwrap(), prompt);
+    press(&mut app, "send");
+    let (peer, body) = request(&listener, "POST /api/chat HTTP/1.1");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["messages"][0]["content"],
+        prompt
+    );
+    let pane = |app: &Display<Session>| app.host.presented().unwrap().scrollers[0];
+    let port = pane(&app).port;
+    app.dispatch(Input::Wheel(port.x + 10, port.y + 10, 96.), |f, _| Ok(f))
+        .unwrap();
+    assert_eq!(pane(&app).offset, 96.);
+    let edit = draft.replace(0..draft.units(), "Third").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    let focus = app.host.focus();
+    reply(
+        &mut app,
+        peer,
+        r#"{"done":true,"message":{"role":"assistant","content":"The newest two."}}"#,
+    );
+    assert_eq!(app.host.focus(), focus);
+    assert_eq!(app.host.text("reply").as_deref(), Some("The newest two."));
+    assert!(
+        pane(&app).content <= pane(&app).port.h as f32 + 1.,
+        "short answer below the fold"
+    );
+    assert_eq!(pane(&app).offset, 0.);
+    press(&mut app, "switch-part");
+    assert_eq!(app.host.text("question").unwrap(), prompt);
+    assert!(app.host.find("copy-reply").is_none());
+    app.dispatch(Input::Stroke("PageDown", Held::default(), false), |f, _| {
+        Ok(f)
+    })
+    .unwrap();
+    assert!(pane(&app).offset > 0.);
+    press(&mut app, "switch-part");
+    assert_eq!(pane(&app).offset, 0.);
+    assert_eq!(app.host.text("reply").as_deref(), Some("The newest two."));
+    assert_eq!(app.host.field_text(face.field.node), "Third");
+    press(&mut app, "back");
+    press(&mut app, "discard");
+    press(&mut app, "model-1");
+
     let envelope = serde_json::json!({"messages": [
         {"role":"user","content":"Third"},
         {"role":"assistant","content":""}
@@ -477,6 +607,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         let data =
             serde_json::json!({"done":true,"message":{"role":"assistant","content":content}});
         reply(&mut app, peer, &data.to_string());
+        assert_eq!(pane(&app).offset, 0., "single answers start at the top");
         if extra == 0 {
             let text = save_preview(&mut app);
             assert_eq!(text.len(), 65536);
@@ -520,6 +651,24 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         std::io::ErrorKind::WouldBlock
     );
     press(&mut app, "revise");
+    press(&mut app, "review");
+    press(&mut app, "send");
+    let (mut stream, _) = request(&listener, "POST /api/chat HTTP/1.1");
+    writeln!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n{}",
+        r#"{"done":true,"message":{"role":"assistant","content":"one row"}}"#,
+    )
+    .unwrap();
+    drop(stream);
+    wait(&mut app, "refusal of NDJSON", &|app| {
+        app.host.find("waiting").is_none()
+    });
+    assert!(app.host.find("uncertain").is_some());
+    assert!(app.host.find("reply").is_none());
+    assert!(app.host.find("copy-reply").is_none());
+    assert!(app.host.find("older").is_none());
+
     for invalid in [
         r#"{"done":false,"message":{"role":"assistant","content":"partial"}}"#,
         r#"{"done":true,"message":{"role":"user","content":"echo"}}"#,
@@ -625,10 +774,365 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         std::io::ErrorKind::WouldBlock
     );
     press(&mut app, "send");
-    let (_, body) = request(&listener, "POST /api/chat HTTP/1.1");
+    let (peer, body) = request(&listener, "POST /api/chat HTTP/1.1");
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(
         json["messages"],
         serde_json::json!([{"role":"user","content":"Fresh"}])
+    );
+
+    reply(&mut app, peer, "not JSON");
+    press(&mut app, "back");
+    press(&mut app, "discard");
+    press(&mut app, "model-1");
+    let start = |app: &mut Display<Session>, toggle| {
+        press(app, "review");
+        if toggle {
+            press(app, "stream");
+        }
+        press(app, "send");
+        let (mut peer, body) = request(&listener, "POST /api/chat HTTP/1.1");
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["stream"], true);
+        assert_eq!(json["messages"].as_array().unwrap().len(), 1);
+        peer.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+        peer
+    };
+    let fragment = |peer: &mut std::net::TcpStream, text: &str, done: bool| {
+        writeln!(
+            peer,
+            "{}",
+            serde_json::json!({"message":{"role":"assistant","content":text},"done":done})
+        )
+        .unwrap();
+    };
+    let mut live = start(&mut app, true);
+    assert_eq!(app.host.title(), Some("Replying — Local Chat"));
+    fragment(&mut live, "お", false);
+    wait(&mut app, "first character", &|app| {
+        app.host.text("partial").as_deref() == Some("お")
+    });
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    let (x, y) = point(&app, "discard");
+    let stale = [Input::Down(x, y), Input::Up(x, y)].map(|e| app.targets().capture(e));
+    let edit = draft
+        .replace(0..draft.units(), "Next draft")
+        .unwrap()
+        .unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    for message in stale {
+        assert!(app.deliver(message, show).unwrap());
+    }
+    assert!(app.host.find("discard").is_none());
+    fragment(&mut live, "茶", false);
+    fragment(&mut live, "!", true);
+    wait(&mut app, "last fragment", &|app| {
+        app.host.text("partial").as_deref() == Some("お茶!")
+    });
+    assert_eq!(app.host.title(), Some("Replying — Local Chat"));
+    for name in ["reply", "save-reply", "copy-reply", "export-chat"] {
+        assert!(app.host.find(name).is_none());
+    }
+    drop(live);
+    wait(&mut app, "completed reply", &|app| {
+        app.host.find("reply").is_some()
+    });
+    assert_eq!(app.host.title(), Some("Reply ready — Local Chat"));
+    keep(&mut app, "お茶!");
+    assert_eq!(app.host.field_text(face.field.node), "Next draft");
+    let mut live = start(&mut app, false);
+    fragment(&mut live, "Incomplete", false);
+    wait(&mut app, "first fragment", &|app| {
+        app.host.find("partial").is_some()
+    });
+    press(&mut app, "stop");
+    wait(&mut app, "stop", &|app| {
+        app.host.find("uncertain").is_some()
+    });
+    assert_eq!(app.host.title(), Some("Reply incomplete — Local Chat"));
+    assert_eq!(app.host.text("partial").as_deref(), Some("Incomplete"));
+    drop(live);
+    for suffix in [false, true] {
+        let mut live = start(&mut app, false);
+        fragment(&mut live, "Incomplete", suffix);
+        if suffix {
+            fragment(&mut live, "Trailing", true);
+        }
+        drop(live);
+        wait(&mut app, "invalid ending", &|app| {
+            app.host.find("uncertain").is_some()
+        });
+        assert!(app.host.find("copy-reply").is_none());
+        assert_eq!(app.host.text("partial").as_deref(), Some("Incomplete"));
+        assert_eq!(app.host.title(), Some("Reply incomplete — Local Chat"));
+        preview(&mut app, "save-chat");
+        assert_eq!(app.host.text("answer-0").as_deref(), Some("お茶!"));
+        assert!(app.host.find("answer-1").is_none());
+        press(&mut app, "cancel-export");
+    }
+    press(&mut app, "review");
+    assert!(app.host.find("include").is_none());
+    press(&mut app, "stream");
+    press(&mut app, "send");
+    let (peer, body) = request(&listener, "POST /api/chat HTTP/1.1");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["stream"],
+        false
+    );
+    reply(
+        &mut app,
+        peer,
+        r#"{"message":{"role":"assistant","content":"Ordinary"},"done":true}"#,
+    );
+    assert_eq!(app.host.title(), Some("Reply ready — Local Chat"));
+    keep(&mut app, "Ordinary");
+
+    let at_end = |app: &Display<Session>| {
+        let view = pane(app);
+        let gap = view.content - (view.port.h as f32 + view.offset);
+        assert!(
+            view.offset > 0. && gap.abs() <= 1.,
+            "unread gap {gap} in {view:?}"
+        );
+    };
+    let mut live = start(&mut app, true);
+    let edit = draft
+        .replace(0..draft.units(), "Continue")
+        .unwrap()
+        .unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    let focus = app.host.focus();
+    let append = |app: &mut Display<Session>, peer: &mut std::net::TcpStream, text: &str| {
+        let mut next = app.host.text("partial").unwrap_or_default();
+        next.push_str(text);
+        fragment(peer, text, false);
+        wait(app, "long answer", &|app| {
+            app.host.text("partial").as_deref() == Some(&next)
+        });
+    };
+    append(&mut app, &mut live, "The harvest\n");
+    assert_eq!(pane(&app).offset, 0.);
+    let lines = "A leaf\n".repeat(30);
+    append(&mut app, &mut live, &lines);
+    at_end(&app);
+    app.dispatch(Input::Resize((800, 550), 120), |f, _| Ok(f))
+        .unwrap();
+    at_end(&app);
+    let wheel = |app: &mut Display<Session>, delta| {
+        let port = pane(app).port;
+        app.dispatch(
+            Input::Wheel((port.x + 8) * 5 / 4, (port.y + 8) * 5 / 4, delta),
+            |f, _| Ok(f),
+        )
+        .unwrap();
+    };
+    let old = pane(&app).offset;
+    wheel(&mut app, -96.);
+    let held = pane(&app).offset;
+    assert!(held < old);
+    append(&mut app, &mut live, &lines);
+    assert_eq!(pane(&app).offset, held);
+    wheel(&mut app, 10_000.);
+    append(&mut app, &mut live, &lines);
+    at_end(&app);
+    assert_eq!(app.host.focus(), focus);
+    fragment(&mut live, "Last", true);
+    drop(live);
+    wait(&mut app, "long completion", &|app| {
+        app.host.find("reply").is_some()
+    });
+    at_end(&app);
+    assert_eq!(app.host.field_text(face.field.node), "Continue");
+    let mut live = start(&mut app, false);
+    append(&mut app, &mut live, &lines);
+    assert_eq!(
+        pane(&app).offset,
+        0.,
+        "a long first record opens at the start"
+    );
+    append(&mut app, &mut live, "More");
+    assert_eq!(pane(&app).offset, 0.);
+    app.host.set_focus(Some(pane(&app).node));
+    let key = |app: &mut Display<Session>, name| {
+        app.dispatch(Input::Stroke(name, Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+    };
+    key(&mut app, "End");
+    at_end(&app);
+    let old = pane(&app).offset;
+    key(&mut app, "PageUp");
+    let held = pane(&app).offset;
+    assert!(held < old);
+    append(&mut app, &mut live, &lines);
+    assert_eq!(pane(&app).offset, held);
+    key(&mut app, "End");
+    append(&mut app, &mut live, &lines);
+    at_end(&app);
+    wheel(&mut app, -1.);
+    let held = pane(&app).offset;
+    append(&mut app, &mut live, &lines);
+    assert_eq!(
+        pane(&app).offset,
+        held,
+        "one logical pixel exceeds a physical pixel at 125%"
+    );
+    app.dispatch(Input::Resize((800, 3200), 120), |f, _| Ok(f))
+        .unwrap();
+    assert_eq!(pane(&app).offset, 0.);
+    app.dispatch(Input::Resize((800, 550), 120), |f, _| Ok(f))
+        .unwrap();
+    assert_eq!(pane(&app).offset, 0., "a clamp cannot repin the reader");
+    press(&mut app, "stop");
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    assert!(app
+        .dispatch(Input::Stroke("Tab", Held::default(), false), show)
+        .unwrap());
+    assert_eq!(app.host.focus(), app.host.find("discard"));
+    assert!(!app
+        .dispatch(Input::Stroke("Enter", Held::default(), false), show)
+        .unwrap());
+}
+
+#[test]
+fn seeded_declared_post_stream_delivers_records_before_close_and_aborts_at_stop() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let mut endpoint = service(&origin);
+    endpoint.read.manifest = serde_json::json!({
+        "grants":[format!("net.fetch {origin}")],
+        "ndjson_posts":{"ask":{"gate":"reading","when_body":"live","on_open":"opened","on_record":"append","idle_ms":1000}}
+    }).to_string();
+    let plan = contract::compile(
+        &r#"type Chunk = { content: string }
+source listModels() -> Chunk:
+  url "http://127.0.0.1:11434/api/tags"
+source ask(live: bool) -> Chunk:
+  url "http://127.0.0.1:11434/api/chat"
+  method "POST"
+  body json
+component App:
+  mutation result as shape Chunk
+  mutation response as shape Chunk
+  state draft = ""
+  state reading = false
+  state partial = ""
+  derive why = match failure(response) { case some(f) => f.message, case none => "" }
+  action edit(value: string):
+    draft = value
+  action models:
+    send result = listModels()
+  action submit:
+    reading = true
+    partial = ""
+    send response = ask(true)
+  action opened:
+    partial = "Open"
+  action append(chunk: Chunk):
+    partial = partial + chunk.content
+  action stop:
+    reading = false
+  view:
+    column:
+      input value=draft input=edit aria-label="Message" maxlength=256 height=32
+      button "Models" press=models
+      button "Ask" press=submit testId="ask"
+      button "Stop" press=stop testId="stop"
+      text partial testId="partial"
+      text why testId="why"
+      text (pending(response) ? "Waiting" : failed(response) ? "Failed" : "Ready") testId="state"
+"#
+        .replace(ORIGIN, &origin),
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut window = Display::with_calls(plan, endpoint, (440, 360), 96, move || {
+        let _ = tx.send(());
+    })
+    .unwrap();
+    window.dispatch(Input::Expose, |f, _| Ok(f)).unwrap();
+    let press = |app: &mut Display<LocalForm>, name| {
+        app.host.press(app.host.find(name).unwrap()).unwrap();
+        app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+    };
+    let wait = |app: &mut Display<LocalForm>, label, expected| {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while app.host.text(label).as_deref() != Some(expected) {
+            rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "expected {label} {expected}, saw {:?}",
+                        app.host.text(label)
+                    )
+                });
+            app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+        }
+    };
+    let start = |app: &mut Display<LocalForm>| {
+        press(app, "ask");
+        let (mut peer, body) = request(&listener, "POST /api/chat HTTP/1.1");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"live":true})
+        );
+        peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson; charset=utf-8\r\nConnection: close\r\n\r\n").unwrap();
+        wait(app, "partial", "Open");
+        peer
+    };
+    let disconnected = |mut peer: std::net::TcpStream| match peer.read(&mut [0]) {
+        Ok(0) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => (),
+        result => panic!("stream still connected: {result:?}"),
+    };
+    let mut peer = start(&mut window);
+    let data = "{\"content\":\"茶\"}\r\n{\"content\":\"葉\"}\n";
+    for byte in data.bytes() {
+        peer.write_all(&[byte]).unwrap();
+    }
+    wait(&mut window, "partial", "Open茶葉");
+    assert_eq!(window.host.text("state").as_deref(), Some("Waiting"));
+    drop(peer);
+    wait(&mut window, "state", "Ready");
+    let peer = start(&mut window);
+    press(&mut window, "stop");
+    disconnected(peer);
+    wait(&mut window, "state", "Failed");
+    let mut peer = start(&mut window);
+    peer.write_all(b"{\"content\":\"one\"}\n{}\n{\"content\":\"two\"}\n")
+        .unwrap();
+    wait(&mut window, "state", "Failed");
+    assert_eq!(window.host.text("partial").as_deref(), Some("Openone"));
+    disconnected(peer);
+    let mut peer = start(&mut window);
+    peer.write_all(b"{\"content\":\"one\"}\n{\r\"content\":\"two\"}\n")
+        .unwrap();
+    drop(peer);
+    wait(&mut window, "state", "Failed");
+    assert_eq!(window.host.text("partial").as_deref(), Some("Openone"));
+    let mut peer = start(&mut window);
+    peer.write_all(&vec![b'x'; 65537]).unwrap();
+    wait(&mut window, "state", "Failed");
+    disconnected(peer);
+    let peer = start(&mut window);
+    wait(&mut window, "state", "Failed");
+    assert_eq!(
+        window.host.text("why").as_deref(),
+        Some("response stream timed out")
+    );
+    disconnected(peer);
+    press(&mut window, "ask");
+    let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
+    press(&mut window, "stop");
+    disconnected(peer);
+    wait(&mut window, "state", "Failed");
+    let peer = start(&mut window);
+    drop(window);
+    disconnected(peer);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
     );
 }

@@ -133,6 +133,7 @@ pub struct State {
     pub video: bool,
     pub minimized: bool,
     picture: Option<display::Picture>,
+    readers: Option<Arc<()>>,
     finished: bool,
     live: bool,
 }
@@ -149,6 +150,7 @@ impl State {
             self.live = false;
         }
         if !same || self.finished {
+            self.readers = None;
             self.load += 1;
             self.finished = false;
             self.event = None;
@@ -159,6 +161,13 @@ impl State {
         }
         self.track = next.cloned();
         true
+    }
+
+    pub fn reader(&mut self, load: u64) -> Weak<()> {
+        if self.load != load || self.finished || self.track.is_none() {
+            return Weak::new();
+        }
+        Arc::downgrade(self.readers.get_or_insert_with(Default::default))
     }
 
     pub fn wants_frame(&self, load: u64) -> bool {
@@ -285,6 +294,7 @@ impl State {
         if self.load != load || self.finished || self.track.is_none() {
             return false;
         }
+        self.readers = None;
         self.finished = true;
         self.seeks = Seeks::default();
         self.event = Some(event);

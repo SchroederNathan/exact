@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 pub struct Row {
     pub caption: String,
+    pub basic_latin: bool,
     original: Option<Box<str>>,
     pub fill: u32,
 }
@@ -36,6 +37,23 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Rows touching at least one pixel of the given vertical viewport.
+    pub fn visible(&self, top: i32, viewport: i32) -> std::ops::Range<usize> {
+        if viewport <= 0 {
+            return 0..0;
+        }
+        let row = self.height as usize;
+        let start = top.max(0) as usize;
+        let end = top.saturating_add(viewport).max(0) as usize;
+        (start / row).min(self.rows.len())..end.div_ceil(row).min(self.rows.len())
+    }
+
+    /// A focused row entering or leaving the viewport needs an immediate update.
+    pub fn stays_offscreen(&self, index: usize, from: i32, to: i32, viewport: i32) -> bool {
+        !self.visible(from, viewport).contains(&index)
+            && !self.visible(to, viewport).contains(&index)
+    }
+
     pub fn fill(&self, index: usize) -> u32 {
         match self.selected {
             Some((at, fill)) if at == index => fill,
@@ -56,6 +74,119 @@ fn color(text: &str) -> Option<u32> {
 
 fn string(p: &Plan, op: Instruction) -> Option<&str> {
     (op.op == Opcode::Str).then(|| p.str(StrId(op.args[0] as u32)))
+}
+
+/// A closed, full-window list that can be drawn before the first engine update.
+/// The caption is centered in its row, with an absolute size and opaque sRGB ink.
+pub struct Opening {
+    pub table: Snapshot,
+    pub size: u32,
+    pub ink: u32,
+}
+impl Opening {
+    pub fn lower(p: &Plan) -> Option<Self> {
+        if p.slots.len() != 1
+            || p.actions.len() != 1
+            || p.handlers.len() != 1
+            || !p.timers.is_empty()
+            || p.router.is_some()
+            || !p.resources.is_empty()
+            || !p.derives.is_empty()
+            || !p.component_defs.is_empty()
+        {
+            return None;
+        }
+        let slot = &p.slots[0];
+        if slot.owner.is_some()
+            || slot.late
+            || slot.persist
+            || p.type_(slot.ty).kind != exact_plan::TypeKind::Number
+        {
+            return None;
+        }
+        let mut init = instructions_of(p.code_at(slot.init));
+        let v = init.next()?.ok()?;
+        if v.op != Opcode::Number || !v.number.is_finite() {
+            return None;
+        }
+        let mut op = init.next()?.ok()?.op;
+        let mut n = v.number;
+        if op == Opcode::Neg {
+            n = -n;
+            op = init.next()?.ok()?.op;
+        }
+        if op != Opcode::Return || init.next().is_some() {
+            return None;
+        }
+        let initial = Value::Number(n);
+        let program = Program::compile(p)?;
+        let (size, ink) = opening_style(p)?;
+        let table = program.snapshot(|name| (p.str(slot.name) == name).then_some(&initial))?;
+        (!table.live && !table.rows.is_empty()).then_some(Self { table, size, ink })
+    }
+}
+fn opening_style(p: &Plan) -> Option<(u32, u32)> {
+    use exact_plan::BindingKind::{Prop, Style};
+    use exact_schema::{PropId as P, StyleId as S};
+    let mut size = None;
+    let mut ink = None;
+    let mut present = 0_u32;
+    for (i, n) in p.nodes.iter().enumerate() {
+        for id in n.bindings.iter() {
+            let b = p.binding(id);
+            let prop = |v: P| b.kind == Prop && b.id == v as u16;
+            let style = |v: S| b.kind == Style && b.id == v as u16;
+            // Program::compile has already validated the four non-literals below.
+            let bit = if i == 0 && prop(P::EstimatedItemHeight) {
+                0
+            } else if i == 1 && style(S::Height) {
+                1
+            } else if i == 1 && style(S::BackgroundColor) {
+                2
+            } else if i == 2 && prop(P::Text) {
+                3
+            } else {
+                let v = literal(p, b.expr)?;
+                let text = string(p, v);
+                let eq = |s| text == Some(s);
+                match i {
+                    0 if prop(P::AccessibilityRole) && eq("list") => 4,
+                    0 if prop(P::Virtualized) && v.op == Opcode::Bool && v.args[0] == 1 => 5,
+                    0 if style(S::Width) && eq("100%") => 6,
+                    0 if style(S::Height) && eq("100%") => 7,
+                    0 if style(S::Appearance) && eq("none") => 8,
+                    0 if style(S::PositionType) && eq("relative") => 9,
+                    1 if prop(P::AccessibilityRole) && eq("button") => 10,
+                    1 if style(S::TextAlign) && eq("center") => 11,
+                    1 if style(S::Display) && eq("flex") => 12,
+                    1 if style(S::Width) && eq("100%") => 13,
+                    1 if style(S::FlexShrink) && v.op == Opcode::Number && v.number == 0. => 14,
+                    1 if style(S::Appearance) && eq("none") => 15,
+                    1 if style(S::AlignItems) && eq("center") => 16,
+                    1 if style(S::JustifyContent) && eq("center") => 17,
+                    2 if style(S::TextAlign) && eq("center") => 18,
+                    2 if style(S::TextColor) => {
+                        ink = Some(color(text?)?);
+                        19
+                    }
+                    2 if style(S::FontSize)
+                        && v.op == Opcode::Number
+                        && v.number.fract() == 0.
+                        && (12.0..=24.0).contains(&v.number) =>
+                    {
+                        size = Some(v.number as u32);
+                        20
+                    }
+                    _ => return None,
+                }
+            };
+            if present & (1 << bit) != 0 {
+                return None;
+            }
+            present |= 1 << bit;
+        }
+    }
+    (present == (1 << 21) - 1).then_some((size?, ink?))
 }
 
 enum Part {
@@ -363,14 +494,10 @@ fn expand<'a>(
         let item = item?;
         let mut name = String::new();
         for part in template {
-            let digits;
-            let text = match part {
-                Part::Text(s) => s.as_ref(),
+            let text: &str = match part {
+                Part::Text(s) => s,
                 Part::Item => item,
-                Part::Index => {
-                    digits = rows.len().to_string();
-                    &digits
-                }
+                Part::Index => &rows.len().to_string(),
             };
             bytes = bytes.checked_sub(text.len())?;
             name.push_str(text);
@@ -382,6 +509,11 @@ fn expand<'a>(
             return None;
         }
         rows.push(Row {
+            basic_latin: caption.len() <= 256
+                && caption
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b' ')
+                && caption.bytes().any(|b| b.is_ascii_alphabetic()),
             original: (name != caption).then(|| name.into_boxed_str()),
             caption,
             fill: fixed.or_else(|| color(item))?,

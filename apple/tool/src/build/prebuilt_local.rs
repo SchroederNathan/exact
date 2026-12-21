@@ -331,13 +331,9 @@ pub(super) fn prepare_for(
         },
         None,
     )?;
-    if selection["swift flag selection"] != swift {
-        return Err(format!(
-            "resident Swift arguments differ from its build record: compiled {swift:?}, recorded {:?}",
-            selection["swift flag selection"]
-        )
-        .into());
-    }
+    reject_if!(selection["swift flag selection"] != swift =>
+        "resident Swift arguments differ from its build record: compiled {swift:?}, recorded {:?}",
+        selection["swift flag selection"]);
     let link = step(
         LINK,
         BuildStatus::Rebuilt,
@@ -378,9 +374,8 @@ fn commit_inputs(
 ) -> Result<()> {
     read.unchanged()?;
     read.configured(&inputs.configuration)?;
-    if current()? != key {
-        return Err("development host inputs changed during rebuild; retry open ios".into());
-    }
+    reject_if!(current()? != key =>
+        "development host inputs changed during rebuild; retry open ios");
     inputs.verify()
 }
 
@@ -388,10 +383,7 @@ fn validate(host: &Path, key: &str) -> Result<()> {
     let expected = fs::read_to_string(host.join(CHECKSUM))
         .map_err(|e| format!("prebuilt host {key}: {e}; remove this cache entry and rebuild"))?;
     let actual = digest(&fs::read(host.join("Hello.app/Hello")).map_err(|e| e.to_string())?);
-    if expected != actual {
-        return Err(
-            format!("prebuilt host {key} is corrupt; remove this cache entry and rebuild").into(),
-        );
-    }
+    reject_if!(expected != actual =>
+        "prebuilt host {key} is corrupt; remove this cache entry and rebuild");
     Ok(())
 }

@@ -109,7 +109,8 @@ fn seeded_tx_single_session_splitting_derive_pruning_tab_keys_and_guards() {
     let home_html = std::fs::read_to_string(out.join("index.html")).unwrap();
     let (compiled, _) = contract::compile_path_mapped(&_dir.path().join("app.contract")).unwrap();
     let p = crate::plan::Plan::new(&compiled);
-    let elig = super::eligible(&p, false, false, false, false, false, false, false);
+    let opts = crate::tests::options(_dir.path(), &out);
+    let elig = super::check_eligible(&p, &opts, &Default::default(), false, false, false);
     assert!(
             !home_html.contains("ORDER_ONLY_MARKER"),
             "/ must prune sibling /order view; elig={elig} has_guards={} guarded_frames={} fwd={:?} regions={:?}",

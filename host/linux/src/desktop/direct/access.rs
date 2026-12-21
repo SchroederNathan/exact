@@ -191,7 +191,10 @@ impl Bridge {
                                 session,
                             }
                         });
-                    let text = field.expose(&mut node, editor);
+                    let mut text = field.expose(&mut node, editor);
+                    if editor.is_none_or(|e| e.mark.is_none()) {
+                        model.locate_text(target, &field.value, &mut text);
+                    }
                     nodes.push((field.run, text));
                     editors.insert(target, field);
                 }
@@ -207,9 +210,7 @@ impl Bridge {
                 if let Some(data) = c.port.as_ref().and_then(|p| p.program.as_ref()) {
                     let h = data.height;
                     let top = model.top(c.target);
-                    let start = (top / h) as usize;
-                    let end = (((top + p.rect.h + h - 1) / h) as usize).min(data.rows.len());
-                    for i in start..end {
+                    for i in data.visible(top, p.rect.h) {
                         let mut node = Node::new(Role::Button);
                         node.set_label(data.rows[i].name().to_owned());
                         node.add_action(Request::Focus);
@@ -352,37 +353,6 @@ impl Model {
     }
 }
 
-#[test]
-fn seeded_scroll_updates_never_postpone_the_last_viewport() {
-    let mut updates = ScrollUpdates::default();
-    let start = Instant::now();
-    let at = |ms| start + Duration::from_millis(ms);
-    assert!(updates.publish(true, start));
-    assert_eq!(updates.deadline(), None);
-    for ms in [1, 8, 16, 31] {
-        assert!(!updates.publish(true, at(ms)));
-        assert_eq!(updates.deadline(), Some(at(32)));
-    }
-    assert!(updates.publish(true, at(32)));
-    assert_eq!(updates.deadline(), None);
-    assert!(!updates.publish(true, at(33)));
-    assert!(updates.publish(false, at(34)));
-    assert_eq!(updates.deadline(), None);
-    assert!(updates.publish(true, at(35)));
-}
-
-#[test]
-fn seeded_assistive_offsets_refuse_stale_and_partial_ranges() {
-    let position = |id, n| TextPosition {
-        node: NodeId(id),
-        character_index: n,
-    };
-    let offsets =
-        |anchor, focus| selected_bytes("aé😀c", NodeId(7), TextSelection { anchor, focus });
-    assert_eq!(offsets(position(7, 3), position(7, 1)), Some((7, 1)));
-    assert_eq!(offsets(position(7, 0), position(7, 4)), Some((0, 8)));
-    assert_eq!(offsets(position(7, 2), position(7, 2)), Some((3, 3)));
-    assert_eq!(offsets(position(6, 1), position(7, 3)), None);
-    assert_eq!(offsets(position(7, 1), position(6, 3)), None);
-    assert_eq!(offsets(position(7, 1), position(7, 5)), None);
-}
+#[cfg(test)]
+#[path = "access_tests.rs"]
+mod tests;

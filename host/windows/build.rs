@@ -48,7 +48,14 @@ fn script(name: &str, sources: &[&str], export: &str) {
     println!("cargo:rerun-if-env-changed=EXACT_TS_TOOLS_DIR");
     let input = Path::new(&dir);
     let text = fs::read_to_string(input.join("app.contract")).expect("read Contract");
-    let plan = contract::compile(&text).expect("compile Contract");
+    let plan = std::sync::Arc::new(contract::compile(&text).expect("compile Contract"));
+    #[cfg(feature = "local-chat")]
+    if name == "local-chat" {
+        let manifest = fs::read_to_string(input.join("app.json")).expect("read app.json");
+        exact_core_link::PostStream::from_manifest(&plan, &manifest)
+            .expect("check app.json")
+            .expect("declare the Local Chat POST stream");
+    }
     let native = sources.iter().map(|s| String::from(*s)).collect::<Vec<_>>();
     let types =
         contract::typescript_exporting(&plan, None, &native).expect("generate declarations");

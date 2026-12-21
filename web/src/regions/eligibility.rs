@@ -63,11 +63,13 @@ pub(crate) fn share_url(shells: usize, documents: usize, routes: usize) -> bool 
 // The continuation uses the existing route session unchanged. Owned visits,
 // stored values and asynchronous sources retain their existing lowering.
 pub(crate) fn eligible(plan: &Plan) -> bool {
-    supports_deferred_regions(plan)
-        && plan
-            .routes
-            .iter()
-            .any(|r| r.render == exact_plan::RenderPolicy::Request)
+    supports_deferred_regions(plan) && request_render(plan)
+}
+
+fn request_render(plan: &Plan) -> bool {
+    plan.routes
+        .iter()
+        .any(|row| row.render == exact_plan::RenderPolicy::Request)
 }
 
 /// Mutating routes share their commit machinery. Route-addressed requests and
@@ -81,10 +83,7 @@ pub(crate) fn data_eligible(plan: &Plan) -> bool {
     if plan.facts.publication_work.exclude_data_regions {
         return supports_deferred_regions(plan) && plan.router.is_some();
     }
-    let has_request_render = plan
-        .routes
-        .iter()
-        .any(|route| route.render == exact_plan::RenderPolicy::Request);
+    let has_request_render = request_render(plan);
     // Admit zero-resource local-state apps only when they either have statically enumerated
     // `pages="@static"` routes (Curve E2) or scale past 8 routes (Curve B1/C), so small
     // 2-3 route local-state apps keep their existing inline HTML/JS layout (`route_tests`,
@@ -94,7 +93,9 @@ pub(crate) fn data_eligible(plan: &Plan) -> bool {
         && !has_request_render
         && (authored_routes >= 8 || crate::static_pages::has_static_pages(plan));
     plan.router.is_some()
-        && (!plan.mutations.is_empty() || route_addressed(plan) || local_state_share)
+        && (!plan.mutations.is_empty()
+            || route_addressed(plan, has_request_render)
+            || local_state_share)
         && !crate::commands::requires_sync_activation(plan)
         && !crate::window_mode::enabled(plan)
         && !crate::height_drag::releases(plan)
@@ -102,7 +103,7 @@ pub(crate) fn data_eligible(plan: &Plan) -> bool {
 
 /// Whether a resource's request or gate reads the router, through any derive, and every route
 /// renders as its documents do.
-fn route_addressed(plan: &Plan) -> bool {
+fn route_addressed(plan: &Plan, has_request_render: bool) -> bool {
     #[cfg(test)]
     if plan.facts.publication_work.admit_local_reads {
         return !plan.resources.is_empty();
@@ -110,7 +111,7 @@ fn route_addressed(plan: &Plan) -> bool {
     let Some(router) = plan.router else {
         return false;
     };
-    if (plan.routes.iter()).any(|route| route.render == exact_plan::RenderPolicy::Request) {
+    if has_request_render {
         return false;
     }
     let inputs = plan

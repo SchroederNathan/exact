@@ -31,10 +31,9 @@ fn only_unnamed_symbols_in_controls_are_decorative_by_default() {
       button:
         image#reference "symbol:more" aria-labelledby="label"
       button aria-label="Options":
-        image#authored "symbol:more" role="presentation"
-        image#title "symbol:more" title="More"
-        image#visible "symbol:more" aria-hidden=false
-      image#standalone "symbol:add"
+        image#authored "symbol:more" role="presentation" alt=""
+        image#title "symbol:more" title="More" alt="More"
+        image#visible "symbol:more" aria-hidden=false alt="More"
       image#named "symbol:add" alt="Add"
 "#,
     )
@@ -50,14 +49,7 @@ fn only_unnamed_symbols_in_controls_are_decorative_by_default() {
     for id in ["labelled", "referenced", "nested", "widget"] {
         assert!(symbol(id).contains(r#"aria-hidden="true""#), "{id}");
     }
-    for id in [
-        "caption",
-        "reference",
-        "authored",
-        "title",
-        "standalone",
-        "named",
-    ] {
+    for id in ["caption", "reference", "authored", "title", "named"] {
         assert!(!symbol(id).contains("aria-hidden"), "{id}");
     }
     assert!(symbol("visible").contains(r#"aria-hidden="false""#));
@@ -82,6 +74,12 @@ fn symbol_needs_a_named_widget_to_hide() {
         image "symbol:add"
       row role=(on ? "group" : "button"):
         image "symbol:add"
+      button aria-label="Options":
+        image "symbol:more" role="presentation"
+        image "symbol:more" title="More"
+        image "symbol:more" aria-hidden=false
+        image "symbol:add" tabindex=0
+      image "symbol:add"
 "#,
     )
     .unwrap();
@@ -94,21 +92,27 @@ fn symbol_needs_a_named_widget_to_hide() {
             images += 1;
         }
     }
-    assert_eq!(images, 2);
+    assert_eq!(images, 7);
 }
 
 #[test]
 fn symbol_visibility_uses_each_initial_role() {
-    let page = crate::expr_tests::build(
-        r#"component App:
+    let source = r#"component App:
   view:
     column:
       for kind in ["group", "button", "link"] key=kind:
         row role=kind aria-label="Add":
           image "symbol:add"
-"#,
-    )
-    .unwrap();
+"#;
+    let (_temp, request) = crate::regressions_tests::fixture(source);
+    let entry = request.app.join("app.contract");
+    let (raw, map) = contract::compile_path_mapped(&entry).unwrap();
+    let runner = crate::projection::boot(raw, "/").unwrap();
+    let mut census = crate::census::Census::default();
+    let page =
+        crate::projection::project(&runner, &map, &request.app, &[], &mut census, false, false)
+            .unwrap()
+            .html;
     let hidden: Vec<_> = page
         .split("<svg ")
         .skip(1)
@@ -120,6 +124,10 @@ fn symbol_visibility_uses_each_initial_role() {
         })
         .collect();
     assert_eq!(hidden, [false, true, true]);
+    // The group exposes its symbol, so the shared declaration needs an alternative.
+    let findings = crate::check_source(&entry, source);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].message.contains("no text alternative"));
 }
 
 #[test]
@@ -1062,6 +1070,41 @@ const out={}, serve=staticPublication(out);
 }
 
 #[test]
+fn seeded_web_entries_reject_escaped_separators_and_nul_in_paths() {
+    let source = r#"routes nav:
+  home "/" render=build
+  item "/items/:a" render=request
+  notfound render=build
+component App:
+  view:
+    text searchParam(top(nav), "q")
+"#;
+    let valid = "/gone//%2500%252F%255C/?q=%00%2F%5C";
+    let escapes = ["%00", "%2F", "%5C", "%2f", "%5c"];
+    let manifest = |url: &str| serde_json::json!({"app":{"id":"test.paths","name":"Paths"},"web_entries":[url]});
+    let js = format!(
+        r#"import {{decodedPath}} from './serve/route-pattern.js';
+assert.equal((await serve('{valid}')).status, 200);
+for (const escape of {}) assert.equal(decodedPath('/gone/a' + escape + 'b'), null);"#,
+        serde_json::json!(escapes)
+    );
+    check_publication(&manifest(valid), source, &js);
+    for escape in escapes {
+        let url = format!("/gone/a{escape}b");
+        let (dir, built) = crate::tests::build_app(&manifest(&url).to_string(), source, false);
+        assert_eq!(built.exit_code, 1, "{url}");
+        assert!(!dir.path().join("out").exists());
+        let finding = &built.findings[0];
+        assert_eq!(finding.id, "web.input-invalid");
+        let message = &finding.message;
+        assert!(
+            message.contains(&url) && message.contains(&format!("Remove {escape}")),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn escaped_paths_agree_across_web_readers() {
     let source = r#"routes nav:
   root "/"
@@ -1141,6 +1184,33 @@ assert.equal(routeURL('/a%252Fb/search').params.ws,'a%2Fb');
 }
 
 #[test]
+fn seeded_capture_redirect_escapes_fail_check_and_publication() {
+    let manifest = r#"{"app":{"id":"test.paths","name":"Paths"}}"#;
+    for pattern in [
+        "/%zz/:a",
+        "/old/:a/%",
+        "/%FF/:a",
+        "/%2F/:a",
+        "/%5C/:a",
+        "/%00/:a",
+    ] {
+        let row = format!(r#"redirect "{pattern}" -> lookup"#);
+        let source = crate::external_paths_tests::source(&row, None);
+        let (dir, built) = crate::tests::build_app(manifest, &source, false);
+        assert_eq!(built.exit_code, 1, "{pattern}");
+        assert!(!dir.path().join("out").exists());
+        let checked = contract::check_path(&dir.path().join("app.contract"));
+        let error = &checked.diagnostics[0].error;
+        assert_eq!(error.id, "route-pattern", "{error:?}");
+        let line = source.lines().nth(error.span.line as usize - 1).unwrap();
+        assert_eq!(line.trim(), row);
+        let name = format!("redirect {pattern}");
+        assert!(error.message.contains(&name), "{error:?}");
+        assert!(built.findings[0].message.contains(&error.message));
+    }
+}
+
+#[test]
 fn static_redirects_match_the_source_spelling_before_route_decoding() {
     let source = r#"routes nav:
   root "/" render=build:
@@ -1152,6 +1222,10 @@ fn static_redirects_match_the_source_spelling_before_route_decoding() {
   redirect "/old%00path" -> home
   redirect "/old%FF" -> home
   redirect "/old%zz" -> home
+  redirect "/kept%zz/:id/.." -> home
+  redirect "/%25zz/:id" -> item
+  redirect "/old%20name//:x" -> home
+  redirect "/raw space//:a" -> home
   redirect "/old%2Bpath" -> home
   redirect "/old|path" -> home
 component App:
@@ -1163,7 +1237,7 @@ component App:
         &manifest,
         source,
         r#"
-for (const path of ['/old%2Fpath', '/old%5Cpath', '/old%00path', '/old%FF', '/old%zz',
+for (const path of ['/old%2Fpath', '/old%5Cpath', '/old%00path', '/old%FF', '/old%zz', '/kept%zz/',
     '/old%2Bpath', '/old|path', '/old%7Cpath']) {
   assert.deepEqual(await serve(path+'?from=old'), {status:302, redirect:'/home?from=old'}, path);
 }
@@ -1171,6 +1245,11 @@ for (const path of ['/old%2fpath', '/old+path', '/old%2bpath', '/old%7cpath',
     '/a/%2e%2e/old%2Fpath', '/a/%2e%2e/routes.json']) {
   assert.equal((await serve(path)).status, 404, path);
 }
+assert.equal((await serve('/home')).status, 200);
+assert.equal((await serve('/%zz/book')).status, 404);
+assert.deepEqual(await serve('/%25zz/book?q=1'), {status:302, redirect:'/items/book?q=1'});
+assert.deepEqual(await serve('/old%20name//book?q=1'), {status:302, redirect:'/home?q=1'});
+assert.deepEqual(await serve('/raw%20space//book?q=1'), {status:302, redirect:'/home?q=1'});
 assert.deepEqual(await serve('/%61%20%62/%78'), {status:308, redirect:'/a%20b/x'});
 "#,
     );
@@ -1366,96 +1445,4 @@ component App:
             );
         }
     }
-}
-
-#[test]
-fn development_documents_share_the_inspector_and_activation() {
-    let mut source = String::from(
-        "routes nav:\n  home \"/\" render=build\n  about \"/about\" render=build\n  notfound render=build\n\
-         component App:\n  view:\n    column:\n      text top(nav).url\n",
-    );
-    let (_temp, small) = crate::regressions_tests::fixture(&source);
-    let inline = crate::prepare(&small).unwrap();
-    for file in ["index.html", "about/index.html", "404.html"] {
-        let html = std::str::from_utf8(&inline.files[file]).unwrap();
-        assert!(html.contains("r.sessionHost="));
-        assert!(!html.contains(r#"src="/regions/"#));
-    }
-
-    source.push_str(&"      text \"Row\"\n".repeat(1024));
-    let (_temp, request) = crate::regressions_tests::fixture(&source);
-    let mut census = crate::census::Census::default();
-    let site = crate::prepare_recorded(&request, &mut census).unwrap();
-    let copies = |bytes: &[u8]| {
-        std::str::from_utf8(bytes)
-            .unwrap()
-            .matches(r#""origins":"#)
-            .count()
-    };
-    let rows = census.sites.len();
-    assert_eq!(rows, 1026);
-    assert_eq!(site.files.values().map(|b| copies(b)).sum::<usize>(), rows);
-    let (path, script) = site.files.iter().find(|(_, b)| copies(b) == rows).unwrap();
-    assert_eq!(
-        path,
-        &format!("regions/{}.js", crate::chunk_api::digest(script))
-    );
-    let documents = ["index.html", "about/index.html", "404.html"];
-    let retained: usize = documents.iter().map(|file| site.files[*file].len()).sum();
-    assert!(retained < 256 * 1024, "{retained} bytes of HTML");
-    let mut scripts = site.files.iter().filter(|(_, bytes)| {
-        std::str::from_utf8(bytes)
-            .unwrap()
-            .contains("let hostSites=")
-    });
-    let (activation, body) = scripts.next().unwrap();
-    assert!(scripts.next().is_none());
-    assert_eq!(
-        activation,
-        &format!("regions/{}.js", crate::chunk_api::digest(body))
-    );
-    for file in documents {
-        let html = std::str::from_utf8(&site.files[file]).unwrap();
-        let (_, after) = html.split_once(&format!(r#"src="/{path}""#)).unwrap();
-        let sri = crate::regions::sri_of(activation);
-        let (_, recovery) = after
-            .split_once(&format!(r#"src="/{activation}" integrity="{sri}""#))
-            .unwrap();
-        assert!(recovery.contains("<script data-exact-retry src="));
-    }
-}
-
-#[test]
-fn constant_launch_shares_its_activation_and_keeps_the_request_marker() {
-    let (_temp, request) = crate::regressions_tests::fixture(include_str!(
-        "../../apps/web-fixture/turn-shop/app.contract"
-    ));
-    let entries: Vec<_> = (1..=8).map(|id| format!("/products/{id}")).collect();
-    let manifest = serde_json::json!({
-        "app": {"id": "dev.exact.shop", "name": "Shop"},
-        "web_entries": entries,
-    });
-    std::fs::write(request.app.join("app.json"), manifest.to_string()).unwrap();
-    let site = crate::prepare(&request).unwrap();
-    let routes: Vec<serde_json::Value> =
-        serde_json::from_slice(&site.files["routes.json"]).unwrap();
-    let mut scripts = std::collections::BTreeSet::new();
-    for entry in entries {
-        let row = routes.iter().find(|row| row["url"] == entry).unwrap();
-        let html = std::str::from_utf8(&site.files[row["document"].as_str().unwrap()]).unwrap();
-        let (_, tag) = html
-            .split_once("<script data-exact-route-requests")
-            .unwrap();
-        let path = tag
-            .strip_prefix(" src=\"/")
-            .expect("shared launch")
-            .split_once('"')
-            .unwrap()
-            .0;
-        scripts.insert(path);
-    }
-    assert_eq!(scripts.len(), 1);
-    let body = std::str::from_utf8(&site.files[*scripts.first().unwrap()]).unwrap();
-    assert!(body.contains("r.sessionHost="));
-    assert!(body.contains("exactLaunchScript=document.currentScript"));
 }

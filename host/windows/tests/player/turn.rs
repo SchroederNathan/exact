@@ -264,6 +264,7 @@ fn seeded_same_track_replay_retires_the_first_load() {
     assert!(state.update(Some(&first)));
     assert_eq!(state.session(true), Some(false));
     let old = state.load;
+    let reader = state.reader(old);
     let pixel = || display::Picture {
         width: 1,
         height: 1,
@@ -282,7 +283,10 @@ fn seeded_same_track_replay_retires_the_first_load() {
     assert!(!state.update(Some(&first)));
     assert!(state.update(Some(&pause)));
     assert_eq!(state.load, old);
+    assert!(reader.upgrade().is_some());
     state.update(Some(&other));
+    assert!(reader.upgrade().is_none());
+    assert!(state.reader(old).upgrade().is_none());
     let queued = AudioTrack {
         paused: true,
         ..other.clone()
@@ -295,7 +299,9 @@ fn seeded_same_track_replay_retires_the_first_load() {
     assert!(!state.frame(old, pixel()));
     assert!(state.take_frame("a").is_none());
     let new = state.load;
+    let replay = state.reader(new);
     assert!(state.complete(new, AudioEvent::Error));
+    assert!(replay.upgrade().is_none());
     assert!(!state.frame(new, pixel()));
     assert!(!state.complete(new, AudioEvent::Ended));
     assert!(matches!(state.take_event(false), Some(AudioEvent::Error)));
@@ -304,7 +310,9 @@ fn seeded_same_track_replay_retires_the_first_load() {
     state.update(Some(&first));
     assert!(!state.complete(new, AudioEvent::Error));
     let active = state.load;
+    let closing = state.reader(active);
     state.update(None);
+    assert!(closing.upgrade().is_none());
     assert!(!state.complete(active, AudioEvent::Ended));
 }
 

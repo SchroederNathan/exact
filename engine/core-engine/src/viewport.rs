@@ -172,6 +172,16 @@ where
         session.shown_target(&self.view.numbers, node, item.node.generation)
     }
 
+    /// A desktop display can follow a growing, non-virtual vertical scroll.
+    pub fn scroll_follows_end(&self, revision: u64, node: u32) -> bool {
+        self.published_scroll(revision, node)
+            .and_then(|slot| self.session.as_ref()?.node_site(slot))
+            .is_some_and(|site| {
+                exact_core_plan::lists::plain_follow_end(&self.plan, &self.plan.node(site))
+                    == Ok(true)
+            })
+    }
+
     /// A padding length can pay only for the edge it reads.
     pub fn scroll_padding(&self, revision: u64, node: u32) -> Option<SafeAreaInsets> {
         self.scroll_clearance(revision, node)

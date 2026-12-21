@@ -808,7 +808,13 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut horizontal_ports = None;
     let mut glyph_sites = None;
     let mut offsets = bound_styles.and_then(|s| Some((s.offsets?, s.parse, Default::default())));
-    let mut opt_outs = StyleOptOuts::<SELECT>::new(p, if uikit { UIKit } else { host });
+    // When the style checks own the index, text-only products retain its destructor.
+    let index = (SELECT & COMPONENTS != 0).then(Default::default);
+    let mounts = Mounts::<SELECT> {
+        plan: p,
+        components: index.as_ref(),
+    };
+    let mut opt_outs = StyleOptOuts::new(mounts, if uikit { UIKit } else { host });
     opt_outs.preview = preview;
     let filters = host == UIKit && has_style(StyleId::Filter);
     let has_semantic_tag = words && has_prop(PropId::SemanticTag);
@@ -1246,7 +1252,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     && selection_binding(p, &b)
                     && selectable_text::<SELECT>(p, node_id)
                     && is_leaf(i)
-                    && sites::native_paragraph(p, node_id, &mut glyph_sites))
+                    && sites::native_paragraph(&opt_outs.mounts, node_id, &mut glyph_sites))
             {
                 mark(location, &format!("value.{bname}"), true);
             }
@@ -1290,7 +1296,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             if SELECT & links.property_mask & HIDDEN_TEXT != 0
                 && visibility::declaration(&b)
-                && (!visibility::hidden_label(p, &n) || !is_leaf(i))
+                && (!is_leaf(i) || !opt_outs.hidden_label(&n))
             {
                 mark(
                     location,

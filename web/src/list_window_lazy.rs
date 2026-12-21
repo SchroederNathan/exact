@@ -1,5 +1,5 @@
 //! Lazy virtualized row materialization and same-frame slot recycling helpers.
-use crate::control_emission::{pick, when};
+use crate::control_emission::{choose, pick, when};
 use crate::list_window::{Selection, Window};
 use crate::plan::Plan;
 use exact_kernel_style::{NodeType, PropId};
@@ -190,11 +190,11 @@ pub(super) fn parts(
         } else {
             "const pre='r'+regionId+':';"
         };
-        let key = if qualified_keys {
-            "nodeKey+pre+JSON.stringify(rk)+']]'"
-        } else {
-            "nodeKey+pre+rk"
-        };
+        let key = choose(
+            qualified_keys,
+            "nodeKey+pre+JSON.stringify(rk)+']]'",
+            "nodeKey+pre+rk",
+        );
         let mut runtime = crate::control_emission::parts(
             include_str!("list-window-lazy.js"),
             &[
@@ -238,14 +238,7 @@ pub(super) fn parts(
                     ("key-budget", &exact_plan::strings::MAX_STRING.to_string()),
                     ("lazy-prefix", prefix),
                     ("lazy-key", key),
-                    (
-                        "page-item",
-                        if indexed {
-                            "[view.at(i),i]"
-                        } else {
-                            "view.at(i)"
-                        },
-                    ),
+                    ("page-item", choose(indexed, "[view.at(i),i]", "view.at(i)")),
                 ],
             )?);
         }

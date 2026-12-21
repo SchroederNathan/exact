@@ -1,4 +1,6 @@
 //! Browser commands validate their declared target before a turn commits.
+use crate::control_emission::choose;
+use crate::control_emission::optional;
 use crate::events::Template;
 use crate::plan::Plan;
 use crate::projection::props::{self, idref};
@@ -419,11 +421,7 @@ pub(crate) fn lower(
         return Ok(format!("browserCommands.push([moduleCommand,[{call}]]);"));
     }
     // Timer and mutation continuations can run outside any mounted row.
-    let key = if handler.is_some() {
-        "k"
-    } else {
-        "typeof k==='string'?k:null"
-    };
+    let key = choose(handler.is_some(), "k", "typeof k==='string'?k:null");
     let target_command = |apply: &str| {
         format!(
             "browserCommands.push([{apply},['{name}',{}],{key}]);",
@@ -530,21 +528,13 @@ pub(crate) fn lower(
     let target: String = serde_json::from_str(argument)
         .map_err(|_| format!("browser Command {name} needs a constant target id. Pass a literal id or a component prop that expands to one."))?;
     let dialog = idref::command_target(plan, handler.map(|site| site.node), &target, tag, name)?;
-    let apply = if name == "close" {
-        "closeBrowserDialog"
-    } else {
-        "openBrowserDialog"
-    };
+    let apply = choose(name == "close", "closeBrowserDialog", "openBrowserDialog");
     if dialog.scoped {
         let handler = handler.ok_or_else(|| {
             format!("browser Command {name} in a dialog copy needs its own handler")
         })?;
         if can_remove_dialog(plan, handler.body, dialog.site) {
-            let operation = if name == "close" {
-                "closing"
-            } else {
-                "opening"
-            };
+            let operation = choose(name == "close", "closing", "opening");
             return Err(format!("browser Command {name} target {target:?} may be removed by this handler. Keep its arm and row unchanged while {operation} it."));
         }
         plan.facts.scoped_dialog.set(true);
@@ -623,11 +613,7 @@ pub(crate) fn turn_template(plan: &Plan, template: &str, popovers: bool) -> Resu
     let transaction = transactional(plan);
     let mut template = template.to_owned();
     for (marker, parts) in TRANSACTION {
-        let mut code = if transaction {
-            stack(parts, popovers)
-        } else {
-            String::new()
-        };
+        let mut code = optional(transaction, || stack(parts, popovers));
         if marker == PREPARE_DIALOGS && selection.dialog {
             if !transaction {
                 code.push_str("prepareBrowserDialogs();");

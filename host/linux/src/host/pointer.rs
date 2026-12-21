@@ -118,7 +118,7 @@ where
                         break;
                     }
                 }
-                self.scroll_to(node, next, most);
+                self.user_scroll(node, next, most);
             }
         }
         self.settle()

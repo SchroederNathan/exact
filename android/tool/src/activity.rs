@@ -166,7 +166,7 @@ pub(crate) fn orientation(app: &Path) -> Result<Option<(&'static str, u32)>> {
     let data = match fs::read(&path) {
         Ok(data) => data,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Err(e) => bail!("{}: {e}", path.display()),
     };
     let manifest: serde_json::Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
     let Some(word) = manifest.get("orientation") else {
@@ -181,7 +181,7 @@ pub(crate) fn orientation(app: &Path) -> Result<Option<(&'static str, u32)>> {
         Some("landscape") => ("sensorLandscape", 6),
         Some("any") => ("fullUser", 13),
         Some("natural") => ("nosensor", 5),
-        _ => return Err(format!("unsupported app.json orientation {word}")),
+        _ => bail!("unsupported app.json orientation {word}"),
     }))
 }
 
@@ -206,10 +206,7 @@ pub(crate) fn verify_orientation(tree: &str, launcher: &str, app: Option<&Path>)
             if let Some(quoted) =
                 attr.strip_prefix("http://schemas.android.com/apk/res/android:name(0x01010003)=")
             {
-                name = quoted
-                    .strip_prefix('"')
-                    .and_then(|s| s.split_once('"'))
-                    .map(|(name, _)| name);
+                name = crate::verify::quoted(quoted);
             } else if let Some(value) = attr.strip_prefix(VALUE) {
                 values.push(value);
             }
@@ -217,15 +214,13 @@ pub(crate) fn verify_orientation(tree: &str, launcher: &str, app: Option<&Path>)
         if name == Some(launcher) {
             let wanted = expected.map(|v| v.to_string());
             if found || !values.iter().copied().eq(wanted.iter().map(String::as_str)) {
-                return Err(format!("packaged {launcher} screenOrientation {values:?} differs from app.json ({expected:?})"));
+                bail!("packaged {launcher} screenOrientation {values:?} differs from app.json ({expected:?})");
             }
             found = true;
         }
     }
     if !found {
-        return Err(format!(
-            "missing launch activity {launcher} for app.json orientation"
-        ));
+        bail!("missing launch activity {launcher} for app.json orientation");
     }
     Ok(())
 }

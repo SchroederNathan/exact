@@ -158,9 +158,8 @@ fn image_api_from(source: &str, admission: bool) -> Result<(String, String)> {
             if let Some(declaration) = line.strip_prefix("pub unsafe extern \"C\" fn ") {
                 let name = declaration.split('(').next().unwrap();
                 let count = source.matches(&format!("{name}(")).count();
-                if count != 1 {
-                    return Err(format!("image export {name} has {count} declarations; restore exactly one in Session.h").into());
-                }
+                reject_if!(count != 1 =>
+                    "image export {name} has {count} declarations; restore exactly one in Session.h");
             }
         }
     }
@@ -187,12 +186,8 @@ fn image_api_from(source: &str, admission: bool) -> Result<(String, String)> {
         if !name.starts_with("exact_snapshot_") && !name.starts_with("exact_revision_") {
             continue;
         }
-        if source.matches(&format!("{name}(")).count() != 1 {
-            return Err(format!(
-                "image export {name} must have one declaration; restore Session.h"
-            )
-            .into());
-        }
+        reject_if!(source.matches(&format!("{name}(")).count() != 1 =>
+            "image export {name} must have one declaration; restore Session.h");
         let image = name.replacen("exact_", "exact_images_", 1);
         let declaration = line.replace(name, &image);
         header += &if name.ends_with("_header") {

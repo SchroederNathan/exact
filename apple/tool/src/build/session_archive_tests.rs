@@ -22,7 +22,12 @@ fn a_switch_alone_selects_native_measurement() {
     )
     .unwrap();
     let archive = SessionArchive::for_plan(&plan, false, None).unwrap();
-    let (_, _, args) = archive.recipe("aarch64-apple-ios", "rust-native", "inputs");
+    let (_, _, args) = archive.recipe(
+        "target/skelios",
+        "aarch64-apple-ios",
+        "rust-native",
+        "inputs",
+    );
     assert!(args.iter().any(|arg| arg.contains("exact_switch_control")));
 }
 
@@ -51,12 +56,18 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             wall_clock: mask & 8 != 0,
         };
         let (_, _, args) = selected.recipe(
+            "row/session",
             "aarch64-apple-ios-sim",
             "rust-vectors-admission-images",
             "session",
         );
         let value = |key| args.windows(2).find(|p| p[0] == key).map(|p| p[1].as_str());
-        assert!(directories.insert(value("--target-dir").unwrap().to_owned()));
+        let directory = std::path::Path::new(value("--target-dir").unwrap());
+        assert_eq!(
+            directory.parent().unwrap(),
+            std::path::Path::new("row/session")
+        );
+        assert!(directories.insert(directory.to_owned()));
         let features = value("--features").unwrap_or("");
         assert_eq!(
             value("--features").is_some(),
@@ -110,7 +121,12 @@ fn ibex_features_reach_the_session_through_each_package() {
         ibex_carrier: true,
         ..Default::default()
     }
-    .recipe("aarch64-apple-ios-sim", "rust-native", "session");
+    .recipe(
+        "target/skelios",
+        "aarch64-apple-ios-sim",
+        "rust-native",
+        "session",
+    );
     assert_eq!(pkg, "exact-apple-session");
     assert_eq!(lib, "exact_apple_session");
     assert!(args
@@ -125,7 +141,12 @@ fn ibex_features_reach_the_session_through_each_package() {
         ibex_carrier: true,
         ..Default::default()
     }
-    .recipe("aarch64-apple-ios-sim", "rust-native", "inputs");
+    .recipe(
+        "target/skelios",
+        "aarch64-apple-ios-sim",
+        "rust-native",
+        "inputs",
+    );
     assert_eq!(pkg_in, "exact-apple-inputs");
     assert_eq!(lib_in, "exact_apple_inputs");
     assert!(args_both.windows(2).any(|w| w[0] == "--features"
@@ -140,7 +161,12 @@ fn ibex_features_reach_the_session_through_each_package() {
         ibex_carrier: true,
         ..Default::default()
     }
-    .recipe("aarch64-apple-ios-sim", "rust-native", "image_reports");
+    .recipe(
+        "target/skelios",
+        "aarch64-apple-ios-sim",
+        "rust-native",
+        "image_reports",
+    );
     assert_eq!(pkg_ir, "exact-apple-image-reports");
     assert_eq!(lib_ir, "exact_apple_image_reports");
     assert!(args_ir
@@ -270,7 +296,12 @@ component App:
     let dir = tempfile::tempdir().unwrap();
     for development in [Some(dir.path()), None] {
         let archive = SessionArchive::for_plan(&plan, false, development).expect("version reader");
-        let (_, _, args) = archive.recipe("aarch64-apple-ios", "rust-native", "session");
+        let (_, _, args) = archive.recipe(
+            "target/skelios",
+            "aarch64-apple-ios",
+            "rust-native",
+            "session",
+        );
         assert!(args.iter().any(|arg| arg.contains("exact_bundle_version")));
     }
 }
@@ -302,7 +333,12 @@ fn markdown_labels_select_native_run_records_and_the_reader() {
             }
         }
         if let Some(archive) = archive {
-            let (_, _, args) = archive.recipe("aarch64-apple-ios", "rust-native", "session");
+            let (_, _, args) = archive.recipe(
+                "target/skelios",
+                "aarch64-apple-ios",
+                "rust-native",
+                "session",
+            );
             assert!(args.iter().any(|arg| arg.contains("exact_apple_markdown")));
         }
     }

@@ -680,7 +680,7 @@ fn build_at(
             reloadable || flags.field_change || selection::field_handles(&plan, EventKind::Input);
         let gestures = swift_hooks::needs_gesture_bridge(&plan);
         own.config.gestures = gestures;
-        let layout_pan = exact_core_plan::presentation::hears_pan(&plan);
+        let layout_pan = swift_hooks::LayoutPan::for_plan(&plan);
         let gesture_commits = swift_hooks::plan_uses_gesture_commits(&plan);
         let separator_keys = resident_submit || selection::separator_keys(&plan);
         sources.swift(separator_keys, "swift/Separator");
@@ -961,6 +961,7 @@ fn build_at(
                     companion,
                     accessible: hooks.accessibility,
                     navigation,
+                    live_routes: hooks.live_routes(),
                     dialog_sheet,
                     core_in_app: navigation && own.is_core(),
                     styled: text_styles,
@@ -1163,7 +1164,7 @@ fn build_at(
             "tool/tests/images/MixedChecks",
         );
         sources.swift(
-            gestures || layout_pan || flags.back_guards,
+            gestures || layout_pan != swift_hooks::LayoutPan::None || flags.back_guards,
             "swift/GestureScroll",
         );
         hooks.attach_optional_bridges(app_dir, simulator, &mut header, &mut sources);

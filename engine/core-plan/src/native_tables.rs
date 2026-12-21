@@ -414,6 +414,8 @@ macro_rules! native_readers {
             pub(crate) text_export: bool,
             #[cfg(feature = "range-text")]
             pub(crate) range_text: bool,
+            #[cfg(feature = "before-unload")]
+            pub(crate) before_unload: bool,
             #[cfg(feature = "gtk-live")]
             pub(crate) live_delivery: bool,
             mask: u8,
@@ -449,6 +451,8 @@ macro_rules! native_readers {
                     text_export: false,
                     #[cfg(feature = "range-text")]
                     range_text: false,
+                    #[cfg(feature = "before-unload")]
+                    before_unload: false,
                     #[cfg(feature = "gtk-live")]
                     live_delivery: false,
                     mask: MASK,
@@ -572,6 +576,12 @@ impl NativeTables {
     #[cfg(feature = "range-text")]
     pub const fn with_range_text(mut self) -> Self {
         self.range_text = true;
+        self
+    }
+
+    #[cfg(feature = "before-unload")]
+    pub const fn with_before_unload(mut self) -> Self {
+        self.before_unload = true;
         self
     }
 

@@ -5,7 +5,7 @@
 //! hook intact while skipping empty-parent `Map` allocations, `Object.entries()` array allocations,
 //! and fresh `getAttribute` / `firstChild` / `textContent` reads, and preserving `node.dataset.k`.
 use crate::active::events;
-use crate::control_emission::pick;
+use crate::control_emission::{choose, optional, pick};
 use crate::events::Template;
 use crate::resource::range_rows::{PRESS, WRITE_KEY};
 
@@ -118,21 +118,15 @@ pub(crate) fn wire_cold_patch(
     );
     // A retained scroller can have no input handlers. Mount it on adoption or
     // creation and record its enclosing frame before skipping passive rows.
-    let frame = if mount.is_empty() {
-        ""
-    } else {
-        "&&row.scrollFrame===undefined"
-    };
+    let frame = choose(mount.is_empty(), "", "&&row.scrollFrame===undefined");
     // Cold markup carries the static key. Focus and scroll paths also need
     // the repetition keys and the frame that owns the visit.
-    let route_keys = if routed_rows {
+    let route_keys = optional(routed_rows, || {
         format!(
             "if(row.key.includes('[')){key}\
          if(row.attrs?.['data-route-frame']!==undefined)node.setAttribute('data-route-frame',row.attrs['data-route-frame']);"
         )
-    } else {
-        String::new()
-    };
+    });
     // The SVG owns its published paths. They have no child rows to adopt.
     let descend = pick(artwork, "&&!row.attrs?.['data-symbol']");
     let loop_head_to = format!(
@@ -187,11 +181,9 @@ pub(crate) fn wire_cold_patch(
         .rfind(placement)
         .ok_or("coldPatch: missing patch placement")?;
     let after_place = &out[place_pos + placement.len()..end_pos];
-    let guard_remove = if remove.is_empty() {
-        String::new()
-    } else {
+    let guard_remove = optional(!remove.is_empty(), || {
         format!("if({remaining}){{{remove}}}")
-    };
+    });
     let replacement = format!(
         "if(!coldKids){{if(empty)parent.appendChild(node);else{{{placement}}}{after_place}}}}}if(coldKids){{{head_append}}}else{{{guard_remove}{after_patch}}}}}"
     );

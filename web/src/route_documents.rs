@@ -98,7 +98,9 @@ pub(crate) fn project(
     let mut development_scripts = BTreeMap::<String, Vec<&str>>::new();
     let mut tab_cache = BTreeMap::new();
     let mut list_hint_cache = list_hint::Cache::default();
-    let mut tx_route_cache = activation_cache::TxRouteCache::default();
+    // Parameterized pages share derive values and handler facts by route shape.
+    let mut split_facts = std::collections::HashMap::new();
+    let mut session_derives = None;
     let timed = || shared.edit_measure.then(edit_timing::start).flatten();
     for (index, (url, file)) in docs.iter().enumerate() {
         OpenStage::Project(index + 1, docs.len()).report(options, census)?;
@@ -123,8 +125,7 @@ pub(crate) fn project(
             || json!({"route":url,"nodes":plan.nodes.len()}),
         );
         let projecting = timed();
-        let mut own_selection = false;
-        let (mut page, route_proof, route_draws, tx_route_name) = runner
+        let (mut page, route_proof, route_draws, own_selection, tx_doc) = runner
             .and_then(|mut runner| {
                 if !readers.is_empty() {
                     let bake = markup::row::Bake::prepare(plan, &runner, std::mem::take(readers))
@@ -216,23 +217,68 @@ pub(crate) fn project(
                         .is_some_and(|e| e.history != route_embed::HistoryMode::Document),
                 );
                 let live_page = shared.development_view || activates && base_live;
-                let tx_route_name = region_tx::TxDoc::prepare_projection_plan(
-                    shared.tx_split,
-                    shared.release_single_session,
-                    plan,
-                    &runner,
-                    url,
-                    live_page,
-                    activates,
-                    base_live,
-                    options.development,
-                    census,
-                    !out.region_scripts.is_empty(),
-                    &mut route_arms,
-                    &mut tx_route_cache,
-                    &mut projection_plan,
-                    &mut own_selection,
-                );
+                let split = shared.tx_split && activates && base_live;
+                let arms = if split {
+                    Some(
+                        route_arms
+                            .get_or_insert_with(|| regions::selection(plan, &runner))
+                            .clone(),
+                    )
+                } else {
+                    (census.shared_region_url && !out.region_scripts.is_empty())
+                        .then(|| regions::own_selection(plan, &runner))
+                        .flatten()
+                        .or_else(|| {
+                            static_pages::live_route_arms(
+                                plan,
+                                &runner,
+                                live_page,
+                                options.development,
+                            )
+                        })
+                };
+                let own_selection = arms.is_some();
+                if own_selection {
+                    control::admission::hand(plan, &projection_plan);
+                    projection_plan.facts.route_arms = arms;
+                    projection_plan
+                        .facts
+                        .name_guards
+                        .clone_from(&plan.facts.name_guards);
+                }
+                projection_plan.facts.release_single_session =
+                    shared.release_single_session || split;
+                let mut tx_doc = None;
+                if split {
+                    projection_plan.facts.tx_split = true;
+                    let arms = route_arms.as_ref().unwrap();
+                    let (derives, has_reactive_each, has_cold_handlers) =
+                        split_facts.get(arms).cloned().unwrap_or_else(|| {
+                            let facts = (
+                                region_tx::constant_derives(&projection_plan, &runner),
+                                tx_opt::has_reactive_each(&projection_plan),
+                                tx_opt::has_cold_interactive_handlers(&projection_plan),
+                            );
+                            split_facts.insert(arms.clone(), facts.clone());
+                            facts
+                        });
+                    projection_plan.facts.tx_constant_derives = derives;
+                    tx_doc = plan
+                        .route_pattern(url)
+                        .or_else(|| plan.route_index().fallback())
+                        .map(|index| region_tx::TxDoc {
+                            url: url.clone(),
+                            file: file.clone(),
+                            route_name: plan.str(plan.routes[index].name).to_owned(),
+                            has_inline_tabs: out.tabs_by_document.contains_key(file),
+                            has_reactive_each,
+                            has_cold_handlers,
+                        });
+                } else if shared.release_single_session && activates && base_live {
+                    projection_plan.facts.tx_constant_derives = session_derives
+                        .get_or_insert_with(|| region_tx::constant_derives(plan, &runner))
+                        .clone();
+                }
                 let mut page = projection::project_plan(
                     projection_plan,
                     &runner,
@@ -276,7 +322,7 @@ pub(crate) fn project(
                         &mut out.long_list_hints,
                     );
                 }
-                Ok((page, proof, route_draws, tx_route_name))
+                Ok((page, proof, route_draws, own_selection, tx_doc))
             })
             .map_err(|mut d| {
                 if file == "404.html" {
@@ -496,14 +542,9 @@ pub(crate) fn project(
                 );
             }
         }
-        region_tx::TxDoc::record(
-            &mut out.tx_docs,
-            tx_route_name,
-            page.boot.split.is_some(),
-            url,
-            file,
-            out.tabs_by_document.contains_key(file),
-        );
+        if page.boot.split.is_some() {
+            out.tx_docs.extend(tx_doc);
+        }
         if census.embed.is_none() {
             out.document_files.insert(file.clone());
         }

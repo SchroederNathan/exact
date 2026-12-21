@@ -222,6 +222,13 @@ pub fn admit_ios_plan(
     check_ios_plan(plan, app_dir, is_origin, true).map(drop)
 }
 
+/// Apply the same whole-plan checks to a scroll view for builds and target checks.
+pub fn select_scroll_views(plan: &mut Plan, map: &contract::SourceMap) {
+    map.select_native_scroll_views(plan, "ios", |p, linked| {
+        check_ios_plan(p, map.compiled_app_root(), false, linked)
+    });
+}
+
 /// Run UIKit presentation checks even when shared engine admission already refused the plan.
 /// Return the keys in `apple.permissions` that no selected provider writes to `Info.plist`.
 pub fn check_ios_plan(
@@ -440,12 +447,12 @@ pub fn check_ios_plan(
         || selection::viewport(plan);
 
     let mut paint_gaps = Vec::new();
-    if let Err(err) = link::emit_uikit_with_sites(
+    if let Err(err) = link::emit_apple_with_sites(
         plan,
         images,
         tier2,
-        native_hints,
-        scene_admission,
+        exact_core_plan::AdmissionHost::UIKit,
+        native_hints.then_some(scene_admission),
         false,
         &mut paint_gaps,
     ) {

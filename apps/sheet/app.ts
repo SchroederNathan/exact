@@ -1,9 +1,10 @@
 type Cell = {
   address: string, source: string, value: string, issue: boolean, numeric: boolean,
-  sourceBytes: number, valueBytes: number, fillRows: number,
+  sourceBytes: number, valueBytes: number,
 }
 type Row = { index: number, cells: Cell[] }
-type Sheet = { columns: string[], rows: Row[], formulas: number, error: string, tsv: string }
+type FillLimit = { row: number, column: number, lastRow: number, lastColumn: number }
+type Sheet = { columns: string[], rows: Row[], limits: FillLimit[], formulas: number, error: string, tsv: string }
 
 const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 const decimal = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$/
@@ -142,22 +143,30 @@ function byteLength(text: string): number {
   return bytes
 }
 
-type Edit = { row: number, column: number, text: string, down: number, across: number }
+type Edit = { row: number, column: number, text: string, fill: string, height: number, width: number }
 
-function shifted(source: string, down: number): string {
-  if (!down || !source.trim().startsWith("=")) return source
-  return source.replace(/(^|[=+\-*\/:( ])(\$?[a-zA-Z])([1-9][0-9]{0,2})\b/g,
-    (_, before, column, row) => before + column + (Number(row) + down))
+function shifted(source: string, down: number, right: number): string {
+  if ((!down && !right) || !source.trim().startsWith("=")) return source
+  return source.replace(/(^|[=+\-*\/:( ])(\$?)([a-zA-Z])(\$?)([1-9][0-9]{0,2})\b/g,
+    (_, before, fixedColumn, column, fixedRow, row) => {
+      if (right && !fixedColumn) {
+        const index = letters.indexOf(column.toUpperCase()) + right
+        // Keep the source beyond Z so an out-of-table reference remains visible.
+        const name = index < letters.length ? letters.charAt(index) : "A" + letters.charAt(index - letters.length)
+        column = column === column.toLowerCase() ? name.toLowerCase() : name
+      }
+      return before + fixedColumn + column + fixedRow + (fixedRow ? row : Number(row) + down)
+    })
 }
 
-function fillRows(source: string, remaining: number): number {
-  // Moving at most 511 rows can add at most two digits to each reference.
-  if (source.length <= 128 || shifted(source, remaining).length <= 256) return remaining
+function fillDistance(source: string, remaining: number, axis: "row" | "column"): number {
+  const fits = (n: number) => (axis === "row" ? shifted(source, n, 0) : shifted(source, 0, n)).length <= 256
+  if (fits(remaining)) return remaining
   let low = 0
   let high = remaining
   while (high - low > 1) {
     const mid = Math.floor((low + high) / 2)
-    if (shifted(source, mid).length <= 256) low = mid
+    if (fits(mid)) low = mid
     else high = mid
   }
   return low
@@ -196,7 +205,7 @@ function csvRow(line: string, row: number): string[] {
 }
 
 export function calculate(input: string, edits: readonly Edit[], csv: boolean): Sheet {
-  const empty = (error: string): Sheet => ({ columns: [], rows: [], formulas: 0, error, tsv: "" })
+  const empty = (error: string): Sheet => ({ columns: [], rows: [], limits: [], formulas: 0, error, tsv: "" })
   if (input.length > 65536) return empty("Open a smaller table (64 KiB maximum).")
   if (input.includes("\u0000")) return empty("Remove null characters before opening this table.")
   const lines = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n")
@@ -224,25 +233,51 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
   }
   // A later fill can start inside an earlier one. Carry its original
   // source and total offset until the last edit touching each cell.
-  const fills = new Map<number, { source: string, down: number }>()
+  const fills = new Map<number, { source: string, down: number, right: number }>()
+  // Later pastes can widen a table without moving an earlier fill.
+  const stride = letters.length
   for (const edit of edits) {
-    if (edit.down > 0) {
-      if (edit.row < 0 || edit.row + edit.down >= data.length ||
-          edit.column < 0 || edit.across < 1 || edit.column + edit.across > width) {
+    if (edit.fill && edit.fill !== "expand") {
+      const across = edit.fill === "right"
+      if ((!across && edit.fill !== "down" && edit.fill !== "clear") ||
+          edit.row < 0 || edit.height < 1 || edit.row + edit.height > data.length ||
+          edit.column < 0 || edit.width < 1 || edit.column + edit.width > width) {
         return empty("Choose a range inside the table.")
       }
-      for (let c = edit.column; c < edit.column + edit.across; c++) {
-        const prior = fills.get(edit.row * width + c)
-        const source = prior?.source ?? data.at(edit.row)?.at(c) ?? ""
-        const start = prior?.down ?? 0
-        for (let delta = 1; delta <= edit.down; delta++) {
-          fills.set((edit.row + delta) * width + c, { source, down: start + delta })
+      if (edit.fill === "clear") {
+        const end = edit.column + edit.width
+        for (let r = edit.row; r < edit.row + edit.height; r++) {
+          data.at(r)!.fill("", edit.column, end)
+          for (let c = edit.column; c < end; c++) fills.delete(r * stride + c)
+        }
+        continue
+      }
+      const count = across ? edit.height : edit.width
+      const length = across ? edit.width : edit.height
+      for (let i = 0; i < count; i++) {
+        const r = across ? edit.row + i : edit.row
+        const c = across ? edit.column : edit.column + i
+        const start = r * stride + c
+        const prior = fills.get(start)
+        const source = prior?.source ?? data.at(r)?.at(c) ?? ""
+        for (let delta = 1; delta < length; delta++) {
+          const down = (prior?.down ?? 0) + (across ? 0 : delta)
+          const right = (prior?.right ?? 0) + (across ? delta : 0)
+          fills.set(start + (across ? delta : delta * stride), { source, down, right })
         }
       }
       continue
     }
     const block = edit.text.split("\n").map(line => line.split("\t"))
     const columns = block[0].length
+    if (edit.fill === "expand") {
+      const rows = Math.max(data.length, edit.row + block.length)
+      width = Math.max(width, edit.column + columns)
+      if (rows > 512 || width > letters.length || rows * width > 3072) {
+        return empty("Undo the paste to keep the table within the size limit.")
+      }
+      while (data.length < rows) data.push([])
+    }
     if (edit.row < 0 || edit.column < 0 ||
         edit.column + columns > width || edit.text.length > 256 || /[\r\0]/.test(edit.text) ||
         block.some(row => row.length !== columns)) {
@@ -254,20 +289,21 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
       if (!row) return empty("The pasted cells extend past the table.")
       while (row.length < edit.column) row.push("")
       row.splice(edit.column, columns, ...cells)
-      for (let c = 0; c < columns; c++) fills.delete(r * width + edit.column + c)
+      for (let c = 0; c < columns; c++) fills.delete(r * stride + edit.column + c)
       r++
     }
   }
   for (const [i, fill] of fills) {
-    const row = data.at(Math.floor(i / width))!
-    const c = i % width
-    const source = shifted(fill.source, fill.down)
+    const row = data.at(Math.floor(i / stride))!
+    const c = i % stride
+    const source = shifted(fill.source, fill.down, fill.right)
     if (source.length > 256) return empty("Undo the fill to keep each cell within 256 characters.")
     while (row.length < c) row.push("")
     row.splice(c, 1, source)
   }
   const columns = letters.slice(0, width).split("")
   const rows: Row[] = []
+  const limits: FillLimit[] = []
   const results = new Map<number, number | string>()
   const ranges = new Map<number, Summary>()
   let formulas = 0
@@ -322,8 +358,17 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
       sources += size + 1
       values += (value === source ? size : byteLength(value)) + 1
       const above = rows.at(r - 1)?.cells.at(c)
+      // A shift adds at most two characters per reference. Only send
+      // bounds for formulas that could grow beyond the cell limit.
+      if (computed && source.length > 128) {
+        const lastRow = r + fillDistance(source, data.length - r - 1, "row")
+        const lastColumn = c + fillDistance(source, width - c - 1, "column")
+        if (lastRow < data.length - 1 || lastColumn < width - 1) {
+          limits.push({ row: r, column: c, lastRow, lastColumn })
+        }
+      }
       cells.push({
-        address, source, value, issue, fillRows: fillRows(source, data.length - r - 1),
+        address, source, value, issue,
         numeric: computed ? !issue : decimal.test(text) && Number.isFinite(Number(text)),
         sourceBytes: sources + (above?.sourceBytes || 0),
         valueBytes: values + (above?.valueBytes || 0),
@@ -336,5 +381,5 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
   const suffix = width === 1 && data.at(-1)?.[0] === "" ? "\n" : ""
   const bytes = rows[rows.length - 1].cells[width - 1].sourceBytes - 1 + byteLength(prefix) + suffix.length
   const tsv = bytes > 65536 ? "" : prefix + rows.map(row => row.cells.map(cell => cell.source).join("\t")).join("\n") + suffix
-  return { columns, rows, formulas, error: "", tsv }
+  return { columns, rows, limits, formulas, error: "", tsv }
 }

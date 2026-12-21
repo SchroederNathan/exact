@@ -555,11 +555,8 @@ where
                             if let Some(verdict) = self.open_link_target(&href, &link_target) {
                                 return verdict;
                             }
-                            if href.starts_with('/')
-                                && !href.starts_with("//")
-                                && (link_target.is_empty()
-                                    || link_target.eq_ignore_ascii_case("_self"))
-                            {
+                            // A target that opens no window here navigates in place.
+                            if href.starts_with('/') && !href.starts_with("//") {
                                 return self.navigate_link(id, &href, None, writes);
                             }
                         }

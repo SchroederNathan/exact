@@ -54,12 +54,17 @@ extension FrameObserver {
         let nav = controller.presentedViewController as? UINavigationController,
         let owner = nav.topViewController, let page = owner.viewIfLoaded,
         let layer = page.layer.presentation(),
-        let port = owner.contentScrollView(for: .top)?.layer.presentation()
+        let scroll = owner.contentScrollView(for: .top), let port = scroll.layer.presentation()
       {
         // The sheet scales in window coordinates. Both edges belong to the moving page.
         let guide = layer.bounds.inset(by: page.safeAreaInsets)
         let frame = port.convert(port.bounds, to: layer)
         let checkpoint = walk.count - 1
+        if awaitingDrag, steps[checkpoint]["in-content"] != nil {
+          let y = abs(port.bounds.minY + scroll.adjustedContentInset.top)
+          let peak = walk[checkpoint]["peakSheetScrollY"] as? CGFloat ?? 0
+          walk[checkpoint]["peakSheetScrollY"] = max(peak, y)
+        }
         var samples = walk[checkpoint]["sheetFrames"] as? [[[Double]]] ?? []
         let sample = [rect(guide), rect(frame)]
         if sample != samples.last {
@@ -311,6 +316,7 @@ extension FrameObserver {
             page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
           if let port = stack.topViewController?.contentScrollView(for: .top) {
             reading["sheetScrollFrame"] = rect(port.convert(port.bounds, to: window))
+            reading["sheetScrollY"] = port.contentOffset.y + port.adjustedContentInset.top
           }
         }
       }
@@ -326,6 +332,10 @@ extension FrameObserver {
         reading["modal"] = controller.presentedViewController != nil
         reading["alert"] = controller.presentedViewController is UIAlertController
         reading["modalDepth"] = sheets.count
+        if let id = walk.last?["reopenNode"] as? UInt32, let sheet = sheets.last {
+          walk[walk.count - 1]["reopened"] =
+            h.dialogues.controllers[id] === sheet && sheet.viewIfLoaded?.window === window
+        }
         if walk.count > 0, steps[walk.count - 1]["dismiss-sheet"] != nil {
           reading["dismissalPending"] = h.dialogues.pending != nil
         }
@@ -541,7 +551,8 @@ extension FrameObserver {
           throw NSError(domain: h.sessionError(), code: 1)
         }
         h.take()
-        guard h.views[node.node] === scroll, snapshot.node(node.node)?.generation == node.generation
+        guard h.views[node.node] === scroll,
+          h.snapshot?.node(node.node)?.generation == node.generation
         else {
           throw NSError(domain: "walk resize replaced the scroller", code: 1)
         }
@@ -552,10 +563,22 @@ extension FrameObserver {
             domain: "walk did not leave a publication awaiting acknowledgement", code: 1)
         }
         capture()
-        walk[checkpoint]["capturedBeforeAck"] = h.acknowledgement != nil
       }
+      walk[checkpoint]["pendingAck"] = h.acknowledgement != nil
       guard let captured = h.reports.pending[node.node] else {
         throw NSError(domain: "UIKit did not capture the scroll report", code: 1)
+      }
+      if mode == "retired" {
+        h.reports.pending[node.node] = nil
+        let replay = CFRunLoopObserverCreateWithHandler(
+          nil, CFRunLoopActivity.beforeWaiting.rawValue, false, CFIndex.max
+        ) { [weak self, weak h] _, _ in
+          guard let h, h.acknowledgement == nil else { return }
+          self?.walk[checkpoint]["afterAck"] = true
+          h.reports.pending[node.node] = captured
+          h.flushReports()
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), replay, .commonModes)
       }
       walk[checkpoint]["scrollRevision"] = captured.target.revision
       walk[checkpoint]["scrollSession"] = captured.session
@@ -610,6 +633,15 @@ extension FrameObserver {
       report["callbackRevision"] = captured.target.revision
       report["offset"] = mainAxis(scroll).offset
       #if DEVELOPMENT
+        if h.seeded("portrait-scroll-target") {
+          var target = captured.target
+          target.revision = walk[checkpoint]["portraitRevision"] as! UInt64
+          h.reports.pending[port.node] = ScrollReport(
+            view: scroll, session: captured.session,
+            publicationGeneration: captured.publicationGeneration,
+            target: target, offset: captured.offset, maximum: captured.maximum,
+            interactive: captured.interactive, completed: captured.completed)
+        }
         if h.seeded("rotation-cancels-scroll-observer"), let observer = h.reports.observer {
           CFRunLoopObserverInvalidate(observer)
         }
@@ -1032,22 +1064,7 @@ extension FrameObserver {
             let checkpoint = walk.count - 1
             undeliveredEdit { edit.insertText(held) }
             if step["deliver-held"] != nil { edit.sendActions(for: .editingChanged) }
-            if step["refocus-before-answer"] != nil {
-              guard edit.resignFirstResponder(), edit.becomeFirstResponder() else {
-                throw NSError(domain: "echo walk could not refocus the editor", code: 1)
-              }
-              edit.selectedTextRange = edit.textRange(
-                from: edit.endOfDocument, to: edit.endOfDocument)
-            }
-            walk[checkpoint]["beforeEcho"] = edit.text
-            walk[checkpoint]["postedBeforeEcho"] = h.postedRuns
-            DispatchQueue.main.async {
-              self.walk[checkpoint]["firstAnswerEditor"] = edit.text
-              self.walk[checkpoint]["firstAnswerModel"] = h.views.values.compactMap {
-                ($0 as? UILabel)?.text
-              }
-              .first { $0.hasPrefix("Model:") }
-            }
+            try observeEcho(h, edit, checkpoint, refocus: step["refocus-before-answer"])
           }
           if step["blur-before-answer"] != nil && !edit.resignFirstResponder() {
             throw NSError(domain: "echo walk could not blur the editor", code: 1)
@@ -1446,8 +1463,7 @@ extension FrameObserver {
         self.walk[checkpoint]["fullAtReopen"] =
           !self.postActivation(h, session, &probe) && h.sessionError().contains("QueueFull")
         h.dialogues.show(dialog.node)
-        self.walk[checkpoint]["reopened"] =
-          h.dialogues.controllers[dialog.node]?.presentingViewController != nil
+        self.walk[checkpoint]["reopenNode"] = dialog.node
         for _ in 0..<16 { h.runPosted() }
         #if DEVELOPMENT
           if h.seeded("dialog-retries-refused-retirement") {

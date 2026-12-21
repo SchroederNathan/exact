@@ -1,5 +1,51 @@
+private final class PanTouch: UITouch {
+  var point = CGPoint(x: 83, y: 170)
+  override func location(in view: UIView?) -> CGPoint { point }
+}
+
+private final class TestPan: LayoutPan {
+  let touch = PanTouch()
+  // Outside event delivery UIKit immediately returns to .possible.
+  var refused = false
+  override var state: UIGestureRecognizer.State {
+    willSet { if newValue == .failed { refused = true } }
+  }
+  override func location(in view: UIView?) -> CGPoint { touch.point }
+  override func velocity(in view: UIView?) -> CGPoint {
+    policy & 3 == 2 ? CGPoint(x: 600, y: 1) : CGPoint(x: 1, y: 600)
+  }
+}
+
 @main struct PanProbe {
+  @MainActor static func checkScrollPolicy() {
+    let event = UIEvent()
+    for axis: UInt32 in [2, 3] {
+      let pan = TestPan { _ in }
+      let finger = pan.touch
+      pan.policy = axis | 4
+      pan.touchesBegan([finger], with: event)
+      let component = axis == 3 ? \CGPoint.y : \CGPoint.x
+      let across = axis == 3 ? \CGPoint.x : \CGPoint.y
+      finger.point[keyPath: across] -= 12
+      finger.point[keyPath: component] += 2
+      pan.touchesMoved([finger], with: event)
+      precondition(!pan.refused)
+      precondition(
+        pan.gestureRecognizerShouldBegin(pan), "total travel outweighs a last sideways movement")
+      pan.reset()
+
+      pan.touchesBegan([finger], with: event)
+      finger.point[keyPath: component] -= 3.75
+      pan.touchesMoved([finger], with: event)
+      precondition(!pan.refused, "allow small movements before choosing an axis")
+      finger.point[keyPath: component] -= 0.25
+      pan.touchesMoved([finger], with: event)
+      precondition(pan.refused, "yield to scrolling at four points")
+    }
+  }
+
   @MainActor static func main() {
+    checkScrollPolicy()
     var moves: [CGPoint] = []
     var releases: [CGPoint] = []
     var cancellations = 0

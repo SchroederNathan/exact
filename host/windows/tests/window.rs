@@ -1,5 +1,8 @@
 use exact_windows::{Display, Frame, Held, Input::*};
 
+#[path = "window/close.rs"]
+mod close;
+
 fn boot() -> Display {
     let plan = contract::compile(include_str!("tally.contract")).unwrap();
     Display::boot(
@@ -536,6 +539,35 @@ fn seeded_route_opens_at_its_url_and_uses_the_app_router() {
 }
 
 #[test]
+fn split_targets_follow_the_detail_across_scale_and_compact_resizes() {
+    let plan = contract::compile(include_str!("../../linux/tests/split.contract")).unwrap();
+    let mut display = Display::with_calls(plan, (), (1334, 400), 192, || {}).unwrap();
+    let show = |f, _| Ok(f);
+    for event in [Expose, Down(160, 40), Up(160, 40)] {
+        display.dispatch(event, show).unwrap();
+    }
+    assert_eq!(display.host.url(), "/item");
+    for (width, scale, x) in [(667, 2, 320), (390, 1, 0), (820, 2, 320)] {
+        display
+            .dispatch(Resize((width * scale, 200 * scale), 96 * scale), show)
+            .unwrap();
+        let close = display.host.find("close").unwrap();
+        let shown = display.host.presented().unwrap();
+        let rect = shown
+            .controls
+            .iter()
+            .find(|c| c.node == close)
+            .unwrap()
+            .rect;
+        assert_eq!((rect.x, rect.w), (x, width as i32 - x));
+    }
+    for event in [Down(800, 40), Up(800, 40)] {
+        display.dispatch(event, show).unwrap();
+    }
+    assert_eq!(display.host.url(), "/");
+}
+
+#[test]
 fn seeded_input_from_another_window_cannot_change_the_tally() {
     let mut first = boot();
     let mut other = boot();
@@ -916,6 +948,13 @@ fn seeded_save_file_needs_a_chosen_document_grant_and_text() {
 #[cfg(feature = "copy-text")]
 #[path = "../src/win32/copies.rs"]
 mod copies;
+
+#[cfg(feature = "player")]
+use exact_windows::PlaylistNames;
+
+#[cfg(feature = "player")]
+#[path = "player/export.rs"]
+mod playlist_export;
 
 #[cfg(feature = "text-export")]
 #[test]
@@ -1409,6 +1448,17 @@ mod entry {
 #[cfg(windows)]
 #[path = "../src/win32/keys.rs"]
 mod keys;
+
+#[cfg(windows)]
+#[test]
+fn seeded_delete_reaches_the_display_as_a_keyboard_event() {
+    use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+    assert_eq!(
+        keys::name(WM_KEYDOWN, VK_DELETE, Held::default()),
+        Some("Delete")
+    );
+    assert_eq!(keys::name(WM_SYSKEYDOWN, VK_DELETE, Held::default()), None);
+}
 
 #[cfg(windows)]
 #[test]
