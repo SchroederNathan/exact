@@ -10,8 +10,15 @@ use exact_plan::{
 
 #[derive(Default)]
 struct Checked<'a> {
-    seen: BTreeSet<(bool, u32, usize, bool)>,
+    seen: BTreeSet<(usize, usize, bool, bool)>,
     scope: Option<&'a DisplayScope<'a>>,
+}
+
+enum Goal {
+    Choice,
+    Input(TypesId, bool),
+    // Only the list shape reaches a row index. Its item type is immaterial.
+    Positions(bool),
 }
 
 pub(crate) fn boolean_choice<const COMPONENTS: bool>(
@@ -19,7 +26,7 @@ pub(crate) fn boolean_choice<const COMPONENTS: bool>(
     arm: Option<ArmsId>,
     b: &BindingsRow,
 ) -> bool {
-    result::<COMPONENTS, 0, false>(p, arm, b, None, &mut Checked::default(), 0, false)
+    result::<COMPONENTS, 0, false>(p, arm, b, Goal::Choice, &mut Checked::default(), 0, false)
         == Some(Kind::Bool)
 }
 
@@ -33,7 +40,7 @@ pub(crate) fn filter_choice<const COMPONENTS: bool>(
         scope: Some(scope),
         ..Default::default()
     };
-    check(scope.plan, arm, b, None, &mut checked, 0, true) == Some(Kind::String)
+    check(scope.plan, arm, b, Goal::Choice, &mut checked, 0, true) == Some(Kind::String)
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -44,7 +51,7 @@ pub(crate) fn scalar_choice<const SELECT: u32>(
     calls: bool,
 ) -> bool {
     matches!(
-        result::<true, SELECT, false>(p, arm, b, None, &mut Checked::default(), 0, calls),
+        result::<true, SELECT, false>(p, arm, b, Goal::Choice, &mut Checked::default(), 0, calls),
         Some(Kind::Number | Kind::String)
     )
 }
@@ -55,7 +62,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
     plan: &Plan,
     arm: Option<ArmsId>,
     b: &BindingsRow,
-    expected: Option<(TypesId, bool)>,
+    goal: Goal,
     checked: &mut Checked<'_>,
     depth: usize,
     calls: bool,
@@ -64,17 +71,22 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
         return None;
     }
     let rotation = crate::paint::rotates(b);
-    let mounted = FILTER && expected.is_none_or(|(_, mounted)| mounted);
-    let expected = expected.map(|(ty, _)| ty);
+    let (expected, mounted, positions) = match goal {
+        Goal::Choice => (None, FILTER, false),
+        Goal::Input(ty, mounted) => (Some(ty), FILTER && mounted, false),
+        Goal::Positions(mounted) => (None, mounted, FILTER),
+    };
     let scope = checked.scope;
     let check_body = result::<COMPONENTS, SELECT, FILTER>;
-    let mut checked_input = |reader, op, id| {
+    let checked_input = |checked: &mut Checked<'_>, reader, op, id| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
         let slot = op == Op::LoadSlot;
         if slot && (!mounted || plan.slots[id as usize].owner.is_none()) {
             return Some(ty);
         }
-        if !checked.seen.insert((slot, id, depth, mounted)) {
+        let index = id as usize + if slot { plan.derives.len() } else { 0 };
+        let list = positions && plan.type_(ty).kind == Kind::List;
+        if !checked.seen.insert((index, depth, mounted, list)) {
             return Some(ty);
         }
         let mut check_value = |owner, expr, at_mount| {
@@ -82,7 +94,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 plan,
                 owner,
                 &BindingsRow { expr, ..*b },
-                Some((ty, at_mount)),
+                if list {
+                    Goal::Positions(at_mount)
+                } else {
+                    Goal::Input(ty, at_mount)
+                },
                 checked,
                 depth + 1,
                 calls,
@@ -109,9 +125,13 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
     let mut locals = 0u64;
     let mut falls_through = true;
     let mut direct = None;
+    let mut callback_end = 0;
     let mut ops = exact_plan::bytecode::instructions_of(plan.code_at(b.expr));
     while let Some(step) = ops.next() {
         let step = step.ok()?;
+        if step.pc < callback_end {
+            continue;
+        }
         let incoming = joins.remove(&step.pc);
         if !falls_through {
             (stack, locals) = incoming?;
@@ -126,7 +146,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
         let mut operand_kind = |ty| {
             direct = (step.pc == 0).then_some(ty);
             let kind = plan.type_(ty).kind;
-            (!matches!(kind, Kind::List | Kind::Option) || Some(ty) == expected).then_some(kind)
+            (positions && kind == Kind::List
+                || !matches!(kind, Kind::List | Kind::Option)
+                || Some(ty) == expected)
+                .then_some(kind)
         };
         // A jump into Field could supply a different record on the stack.
         let mut field_type = |row: &exact_plan::TypesRow| {
@@ -145,8 +168,15 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
             Op::Str => Kind::String,
             Op::Number if f64::from_bits(arg).is_finite() => Kind::Number,
             Op::LoadSlot | Op::LoadDerive => {
-                operand_kind(checked_input(arm, step.op, arg as u32)?)?
+                let ty = checked_input(checked, arm, step.op, arg as u32)?;
+                let row = plan.type_(ty);
+                if positions && row.kind == Kind::Record {
+                    operand_kind(field_type(row)?)?
+                } else {
+                    operand_kind(ty)?
+                }
             }
+            Op::LoadResource if positions => operand_kind(plan.resources.get(arg as usize)?.ty)?,
             Op::LoadResource if SELECT & super::VIEWPORT_GUARD != 0 && rotation => {
                 let resource = plan.resources.get(arg as usize)?;
                 let row = plan.type_(resource.ty);
@@ -161,7 +191,18 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                     return None;
                 }
                 if FILTER && step.op == Op::LoadIndex {
-                    scope?.index_subject::<COMPONENTS>(source.subject)?;
+                    check_body(
+                        plan,
+                        source.arm,
+                        &BindingsRow {
+                            expr: source.subject,
+                            ..*b
+                        },
+                        Goal::Positions(true),
+                        checked,
+                        depth + 1,
+                        calls,
+                    )?;
                 }
                 let project = |item| {
                     let row = plan.type_(item);
@@ -171,7 +212,13 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                         operand_kind(item)
                     }
                 };
-                frame_input(plan, source, step.op, &mut checked_input, project)?
+                frame_input(
+                    plan,
+                    source,
+                    step.op,
+                    |arm, op, id| checked_input(checked, arm, op, id),
+                    project,
+                )?
             }
             Op::BindLocal if stack.pop()? == Kind::Bool => {
                 locals += 1;
@@ -181,6 +228,32 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
             Op::DropLocal => {
                 locals = locals.checked_sub(1)?;
                 continue;
+            }
+            Op::List if positions => {
+                stack.truncate(stack.len().checked_sub(arg as usize)?);
+                Kind::List
+            }
+            Op::Map | Op::Filter if positions && stack.last() == Some(&Kind::List) => {
+                // The callback runs in a separate frame and cannot supply the outer result.
+                callback_end = arg as usize;
+                continue;
+            }
+            Op::Call if positions => {
+                let call = Stdlib::from_wire(arg as u8)?;
+                let start = stack.len().checked_sub(call.arity())?;
+                let output = match (call, &stack[start..]) {
+                    (Stdlib::Range, [Kind::Number])
+                    | (Stdlib::Split, [Kind::String, Kind::String])
+                    | (Stdlib::Slice, [Kind::List, Kind::Number, Kind::Number])
+                    | (Stdlib::Flat, [Kind::List])
+                    | (Stdlib::Concat, [Kind::List, Kind::List])
+                    | (Stdlib::SortBy, [Kind::List, Kind::List, Kind::Bool])
+                    | (Stdlib::Stack, [_]) => Kind::List,
+                    (Stdlib::Length, [Kind::String | Kind::List]) => Kind::Number,
+                    _ => return None,
+                };
+                stack.truncate(start);
+                output
             }
             Op::List | Op::Some | Op::None => {
                 let ty = expected?;
@@ -260,13 +333,14 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                         })?;
                     }
                 }
-                return Some(*kind);
+                return (!positions || *kind == Kind::List).then_some(*kind);
             }
             _ => return None,
         };
-        // A list or option can only be the subject's result, never an operand.
+        // A list producer can transform a list before supplying an index.
         match kind {
             Kind::Bool | Kind::Number | Kind::String => {}
+            Kind::List if positions => {}
             Kind::List | Kind::Option if stack.is_empty() && expected.is_some() => {}
             _ => return None,
         }

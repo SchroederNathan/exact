@@ -509,15 +509,63 @@ fn an_index_guard_can_count_a_filtered_list() {
 
 #[test]
 fn an_index_guard_checks_the_list_it_counts() {
-    for argument in [r#"[" "]"#, r#"sample.filter(name => name != "")"#] {
+    for (argument, invalid) in [
+        (r#"[" "]"#, "false"),
+        (r#"sample.filter(name => name != "")"#, r#"some("Lake")"#),
+        (r#"sample.slice(0, 1)"#, "-1"),
+        (r#"show ? sample : ["Peak"]"#, r#""Lake".trim()"#),
+        (
+            r#"sample.map(name => name.trim())"#,
+            r#""Lake".slice(0, 1)"#,
+        ),
+    ] {
         check_blur_prop(
             "string[]",
-            [r#"["Lake"]"#, argument, "false"],
+            [r#"["Lake"]"#, argument, invalid],
             r#"column:
       for name, i in value key=i:
         text name filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")"#,
         );
     }
+}
+
+#[test]
+fn an_index_guard_requires_a_list_on_both_paths() {
+    let mut p = plan(
+        r#"component App:
+  state hidden: string? = none
+  state names = ["Lake"]
+  state active = true
+  state query = ""
+  derive shown = active ? names : ["Peak"]
+  view:
+    column:
+      for name, i in shown key=i:
+        text name filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")
+"#,
+    );
+    check_filter_mount(&p, true);
+    let body = p.derives[0].body;
+    let slot = exact_plan::bytecode::instructions_of(p.code_at(body))
+        .map(Result::unwrap)
+        .find(|s| s.op == Opcode::LoadSlot && s.args[0] == 1)
+        .unwrap();
+    p.code.to_mut()[body.offset as usize + slot.pc + 1] = 0;
+    check_filter_mount(&p, false);
+    p.derives[0].body = p.slots[0].init;
+    check_filter_mount(&p, false);
+}
+
+#[test]
+fn an_index_guard_requires_a_list_field_in_the_hidden_caller() {
+    check_blur_projection(
+        "string[]",
+        "number",
+        r#"["Lake"]"#,
+        "2",
+        r#"for name, i in value key=i:
+        text name filter=(i > 0 && " ".trim().isEmpty() ? "none" : "blur(2px)")"#,
+    );
 }
 
 fn check_blur_projection(ty: &str, other: &str, names: &str, counts: &str, body: &str) {
