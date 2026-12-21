@@ -2,7 +2,7 @@
 use alloc::{collections::BTreeSet, vec, vec::Vec};
 use exact_core::demand::bindings::DependencyOrder;
 use exact_core_regions::template::component_scopes;
-use exact_plan::{ArmsId, BindingsRow, Opcode, Plan, RegionKind};
+use exact_plan::{ArmsId, BindingsRow, Opcode, Plan, RegionKind, SlotsId, TypeKind, TypesId};
 
 #[derive(Default)]
 pub(super) struct FillCallers {
@@ -124,6 +124,48 @@ pub(super) fn guard_in_scope(p: &Plan, arm: Option<ArmsId>, owner: ArmsId) -> bo
         }
     }
     guard_frames::<false>(p, Some(&fills), arm, |id, _| id == owner, |_, _| true)
+}
+
+/// Root slots finish late initialization after the first derive pass and before mount.
+pub(super) fn guard_slot<const COMPONENTS: bool>(
+    p: &Plan,
+    arm: Option<ArmsId>,
+    id: SlotsId,
+    mounted: bool,
+) -> Option<TypesId> {
+    let slot = p.slot(id);
+    ((!slot.late || mounted && slot.owner.is_none())
+        && p.route_hold_slot() != Some(id)
+        && slot
+            .owner
+            .is_none_or(|owner| crate::grid_guard_in_scope::<COMPONENTS>(p, arm, owner)))
+    .then_some(slot.ty)
+}
+
+pub(super) fn input_type<const COMPONENTS: bool>(
+    p: &Plan,
+    arm: Option<ArmsId>,
+    op: Opcode,
+    id: u32,
+    rotation: bool,
+    mounted: bool,
+) -> Option<TypesId> {
+    match op {
+        Opcode::LoadSlot => guard_slot::<COMPONENTS>(p, arm, SlotsId(id), mounted),
+        Opcode::LoadDerive => {
+            let row = p.derives.get(id as usize)?;
+            if row.unsettled {
+                // Inlining can leave a Boolean argument in the caller's row.
+                // Check visibility at every read, even for a body already checked.
+                return (rotation
+                    && p.type_(row.ty).kind == TypeKind::Bool
+                    && crate::grid_guard_in_scope::<COMPONENTS>(p, arm, row.owner?))
+                .then_some(row.ty);
+            }
+            row.owner.is_none().then_some(row.ty)
+        }
+        _ => None,
+    }
 }
 
 fn payload_region<'p, const COMPONENTS: bool>(

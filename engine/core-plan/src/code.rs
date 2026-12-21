@@ -785,62 +785,21 @@ mod domain {
 pub use domain::{display_toggles, literal_numbers, optional_displays};
 pub(crate) use domain::{external_slot, local_display_guard, value_expr, values as binding_values};
 
-/// Root slots finish late initialization after the first derive pass and before mount.
-pub(crate) fn guard_slot<const COMPONENTS: bool>(
-    p: &exact_plan::Plan,
-    arm: Option<exact_plan::ArmsId>,
-    id: exact_plan::SlotsId,
-    mounted: bool,
-) -> Option<exact_plan::TypesId> {
-    let slot = p.slot(id);
-    ((!slot.late || mounted && slot.owner.is_none())
-        && p.route_hold_slot() != Some(id)
-        && slot
-            .owner
-            .is_none_or(|owner| crate::grid_guard_in_scope::<COMPONENTS>(p, arm, owner)))
-    .then_some(slot.ty)
-}
-
 pub(crate) use scalar::{boolean_choice, filter_choice};
 #[cfg(not(exact_core_no_std))]
 pub(crate) use scalar::{frame_kind, scalar_choice};
 
 mod scalar {
     use super::BindingKey;
+    use crate::display_scope::input_type;
     use alloc::{
         collections::{BTreeMap, BTreeSet},
         vec::Vec,
     };
     use exact_plan::{
-        bytecode::instructions, ArmsId, BindingsRow, Opcode as Op, Plan, SlotsId, Stdlib,
-        TypeKind as Kind, TypesId,
+        bytecode::instructions, ArmsId, BindingsRow, Opcode as Op, Plan, Stdlib, TypeKind as Kind,
+        TypesId,
     };
-
-    fn input_type<const COMPONENTS: bool>(
-        p: &Plan,
-        arm: Option<ArmsId>,
-        op: Op,
-        id: u32,
-        rotation: bool,
-        mounted: bool,
-    ) -> Option<TypesId> {
-        match op {
-            Op::LoadSlot => super::guard_slot::<COMPONENTS>(p, arm, SlotsId(id), mounted),
-            Op::LoadDerive => {
-                let row = p.derives.get(id as usize)?;
-                if row.unsettled {
-                    // Inlining can leave a Boolean argument in the caller's row.
-                    // Check visibility at every read, even for a body already checked.
-                    return (rotation
-                        && p.type_(row.ty).kind == Kind::Bool
-                        && crate::grid_guard_in_scope::<COMPONENTS>(p, arm, row.owner?))
-                    .then_some(row.ty);
-                }
-                row.owner.is_none().then_some(row.ty)
-            }
-            _ => None,
-        }
-    }
 
     pub(crate) fn boolean_choice<const COMPONENTS: bool>(
         p: &Plan,
