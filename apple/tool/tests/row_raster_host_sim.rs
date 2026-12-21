@@ -66,6 +66,8 @@ func test_scene_set_node(
 )
 @_silgen_name("test_scene_move")
 func test_scene_move(_ id: UInt32, _ parent: Int64)
+@_silgen_name("test_scene_promote")
+func test_scene_promote(_ id: UInt32, _ children: UInt32)
 @_silgen_name("test_scene_remove_leaf")
 func test_scene_remove_leaf(_ id: UInt32)
 @_silgen_name("test_scene_set_inert")
@@ -649,6 +651,13 @@ struct RowRasterHostSimTests {
     _ = apply([])
     check(resync.reportedNaturalSizes[61] == nil && resync.reportedNaturalSizes[62]?.name == "replacement-62",
       "a whole replacement must keep only live image sources")
+    let owner = deferRows([60])
+    check(view.views[55] == nil && scene.parent(55) == 60, "expected text inside a deferred row")
+    test_scene_promote(55, SceneArray.children.rawValue)
+    view.take()
+    check(scene.parent(55) == -1 && owner.ownsRow(60), "the promotion must leave the row deferred")
+    check(view.views[55] is UILabel && view.views[55]?.superview === view,
+      "a promoted row descendant lost its native view")
   }
 
   @MainActor

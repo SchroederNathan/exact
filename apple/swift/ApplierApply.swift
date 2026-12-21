@@ -147,6 +147,7 @@ extension SessionView {
     let newRoots = Array(revision.children.prefix(Int(revision.header.roots)))
     let movedRoots = newRoots.filter { snapshot.parent($0) >= 0 }
     geometry += movedRoots
+    movedChildren += movedRoots
     #if CANVAS_DEVELOPMENT
       let oldRoots = snapshot.all.filter {
         canvasRootVisits += 1
@@ -304,7 +305,7 @@ extension SessionView {
     #endif
     #if STATUS_ANNOUNCEMENTS
       let postStatus = statusProjection(
-        snapshot, revision, moved: movedChildren + movedRoots,
+        snapshot, revision, moved: movedChildren,
         entries: navChanged ? Array(entryNodes) : [],
         inert: inertRoots ?? [])
     #endif
@@ -768,8 +769,7 @@ extension SessionView {
       revision: revision)
     #if COLOUR_SCOPES
       if let reparented {
-        presentColourScopes(
-          revision, mounted: created + replaced + reparented + movedRoots + entryScope)
+        presentColourScopes(revision, mounted: created + replaced + reparented + entryScope)
       }
     #endif
     #if APPEARANCE
