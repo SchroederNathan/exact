@@ -1138,7 +1138,9 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(raster.contains("let displaced = Set(removed).union(moved)"));
     assert!(raster.contains("!displaced.isDisjoint(with: pending.subtree)"));
     assert!(raster.contains("!displaced.isDisjoint(with: tile.subtree)"));
-    assert!(raster.contains("guard !token.isCancelled, self.inFlightTokens[rowId] === token"));
+    assert!(raster.contains("let current = self.inFlightTokens[rowId] === token"));
+    assert!(raster.contains("guard current, !token.isCancelled,"));
+    assert!(raster.contains("self.scrollOwner(rowId, in: scene) == scrollParent"));
     assert!(raster.contains("self.shelf.envEpoch == expectedEpoch"));
     assert!(raster.contains("private func draftKey(for snap: RowRasterSnapshot) -> RowRasterKey"));
     assert!(painter.contains("case pushClip(rect: CGRect, cornerRadius: CGFloat)"));
