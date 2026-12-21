@@ -167,12 +167,15 @@ fn rotation_on_node_with<const SELECT: u32>(
     }) && axes.next().is_none()
 }
 
-const HIT_SLOP: [StyleId; 4] = [
-    StyleId::HitSlopTop,
-    StyleId::HitSlopRight,
-    StyleId::HitSlopBottom,
-    StyleId::HitSlopLeft,
-];
+fn slop_edge(id: StyleId) -> Option<usize> {
+    match id {
+        StyleId::HitSlopTop => Some(0),
+        StyleId::HitSlopRight => Some(1),
+        StyleId::HitSlopBottom => Some(2),
+        StyleId::HitSlopLeft => Some(3),
+        _ => None,
+    }
+}
 
 /// These declarations need a plan-wide presentation policy. Each mounted
 /// row supplies its rotation directly from paint.
@@ -180,7 +183,7 @@ pub fn resolves_policy(b: &BindingsRow) -> bool {
     let Some(id) = b.style_id() else {
         return b.is_prop(PropId::HeightDragFor) || b.is_prop(PropId::TransformDragFor);
     };
-    HIT_SLOP.contains(&id)
+    slop_edge(id).is_some()
         || matches!(
             id,
             StyleId::CornerShape
@@ -345,7 +348,7 @@ impl Presentation {
 
     fn style(&mut self, plan: &Plan, b: &BindingsRow, parse: Option<StyleLink>) -> Option<()> {
         let id = StyleId::from_bit(b.id.into())?;
-        if let Some(edge) = HIT_SLOP.iter().position(|side| *side == id) {
+        if let Some(edge) = slop_edge(id) {
             let value = crate::literal_value(plan, b)?;
             let length = match value {
                 Value::Number(n) => n as f32,
@@ -365,7 +368,7 @@ impl Presentation {
             if let Some(text) = literal {
                 return self.layout_transition(text);
             }
-            let mut first: Option<Presentation> = None;
+            let mut first: Option<(u32, TransitionTiming)> = None;
             crate::code::closed_values(plan, b, |value| {
                 let text = transition_text(&value)?;
                 if text == "none" {
@@ -373,19 +376,19 @@ impl Presentation {
                 }
                 let mut arm = Presentation::default();
                 arm.layout_transition(text)?;
-                if let Some(base) = first {
-                    arm.layout.duration = base.layout.duration;
-                    if arm.transitions != base.transitions || arm.layout != base.layout {
+                if let Some((bits, layout)) = first {
+                    arm.layout.duration = layout.duration;
+                    if arm.transitions != bits || arm.layout != layout {
                         return None;
                     }
                 } else {
-                    first = Some(arm);
+                    first = Some((arm.transitions, arm.layout));
                 }
                 Some(())
             })?;
-            let base = first.unwrap_or_default();
-            self.layout = base.layout;
-            self.transitions = (self.transitions & !16) | base.transitions;
+            let (bits, layout) = first.unwrap_or_default();
+            self.layout = layout;
+            self.transitions = (self.transitions & !16) | bits;
             return Some(());
         }
         let text = literal?;
