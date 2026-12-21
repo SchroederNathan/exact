@@ -321,6 +321,32 @@ extension MotionHost: AppleKeyframeTracks {
     }
   }
 
+  // A push can gate the outgoing page in the same transaction as touchUpInside.
+  func hasCoveredTap(_ id: UInt32, _ control: UIControl, on session: SessionView) -> Bool {
+    #if NAVIGATION
+      let layer = control.layer
+      guard
+        layer.animation(forKey: "exact.press.transform")?.fillMode == .backwards
+          || layer.animation(forKey: "exact.press.opacity")?.fillMode == .backwards
+          || (paintLayerFor(id, on: session) ?? layer).animation(
+            forKey: "exact.press.backgroundColor")?.fillMode
+            == .backwards,
+        let scene = session.snapshot, let node = scene.node(id),
+        node.flags & SceneFlag.disabled == 0
+      else { return false }
+      var ancestor = Int64(id)
+      while ancestor >= 0 {
+        let current = UInt32(ancestor)
+        guard let row = scene.node(current), row.flags & SceneFlag.authoredInert == 0 else {
+          return false
+        }
+        if (scene.row(current, .covered) as ExactSceneCovered?)?.whole == 1 { return true }
+        ancestor = scene.parent(current)
+      }
+    #endif
+    return false
+  }
+
   // Siblings added after touch-up share the control's animation clock.
   func inheritPressRelease(from source: CALayer, to paint: CALayer?, shadows: [CALayer]) {
     func copy(_ key: String, to layer: CALayer) {

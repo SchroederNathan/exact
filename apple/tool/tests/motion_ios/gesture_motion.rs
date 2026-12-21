@@ -102,6 +102,32 @@ pub(super) fn checks() -> String {
   check(fade.beginTime == tap.beginTime && fill.beginTime == tap.beginTime &&
     abs((fade.fromValue as! NSNumber).floatValue - 0.4) < 0.001 &&
     (fill.fromValue as! CGColor) == pressedFill, "quick tap split its paint channels")
+  // The push gates the retained outgoing control before the first display commit.
+  let pageId: UInt32 = 720
+  snap.nodes[pageId] = ExactSceneNode(node: pageId, generation: 1, width: 390, height: 844)
+  let oldParent = snap.parents.updateValue(Int64(pageId), forKey: btnId)
+  snap.covered[pageId] = ExactSceneCovered(whole: 1)
+  control.isEnabled = false
+  control.isUserInteractionEnabled = false
+  session.syncMotionApply([btnId])
+  check(control.layer.animation(forKey: pressScaleKey)?.beginTime == tap.beginTime &&
+    paintLayer.animation(forKey: pressFillKey)?.beginTime == fill.beginTime &&
+    control.layer.animation(forKey: pressOpacityKey)?.beginTime == fade.beginTime,
+    "covering a released tap erased its pressed frame")
+  checkPressCurve(true)
+  snap.nodes[btnId]?.flags = SceneFlag.disabled
+  session.syncMotionApply([btnId])
+  checkPressCurve(false)
+  check(paintLayer.animation(forKey: pressFillKey) == nil, "disabled outgoing control kept a release")
+  snap.nodes[btnId]?.flags = 0
+  snap.covered[pageId] = nil
+  snap.parents[btnId] = oldParent
+  snap.nodes[pageId] = nil
+  control.isEnabled = true
+  control.isUserInteractionEnabled = true
+  session.syncMotionApply([btnId])
+  triggerEvent(control, .touchDown)
+  triggerEvent(control, .touchUpInside)
   paintLayer.backgroundColor = pressedFill
   session.syncMotionApply([btnId])
   check(paintLayer.animation(forKey: pressFillKey) == nil, "release hid the new selection")

@@ -512,6 +512,16 @@ enum SceneTable: UInt32 {{
   case pressfeedback = 4
   case keyframeanim = 5
   case gesture = 6
+  case covered = 7
+}}
+
+enum SceneFlag {{
+  static let disabled: UInt32 = 1
+  static let authoredInert: UInt32 = 2
+}}
+
+struct ExactSceneCovered {{
+  var whole: UInt32
 }}
 
 struct ExactSceneNode {{
@@ -519,6 +529,7 @@ struct ExactSceneNode {{
   var generation: UInt32
   var width: Float
   var height: Float
+  var flags: UInt32 = 0
 }}
 
 struct ExactScenePaint {{
@@ -602,6 +613,7 @@ func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
 @MainActor
 final class Snapshot {{
   var nodes: [UInt32: ExactSceneNode] = [:]
+  var covered: [UInt32: ExactSceneCovered] = [:]
   var parents: [UInt32: Int64] = [:]
   var paints: [UInt32: ExactScenePaint] = [:]
   var effects: [UInt32: ExactSceneEffect] = [:]
@@ -620,6 +632,7 @@ final class Snapshot {{
 
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {{
     switch table {{
+    case .covered: return covered[id] as? T
     case .paint: return paints[id] as? T
     case .effect: return effects[id] as? T
     case .transform: return transforms[id] as? T

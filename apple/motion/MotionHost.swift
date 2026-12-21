@@ -560,7 +560,8 @@ final class MotionHost: NSObject {
     let previousRow = pressStates[id]?.row
     var state = pressStates[id] ?? PressState(row: row)
     state.row = row
-    if state.control !== control {
+    let retained = state.control === control
+    if !retained {
       state.control?.removeTarget(self, action: nil, for: .allEvents)
       state.control = control
       if let control {
@@ -575,7 +576,10 @@ final class MotionHost: NSObject {
       }
       state.pressedAt = nil
     }
-    guard let control, control.isEnabled, control.isUserInteractionEnabled else {
+    guard let control,
+      (control.isEnabled && control.isUserInteractionEnabled)
+        || (retained && !state.isPressed && hasCoveredTap(id, control, on: session))
+    else {
       let wasPressed = state.isPressed
       state.pressedAt = nil
       pressStates[id] = state
