@@ -6,7 +6,7 @@ use exact_plan::{
     TypesId,
 };
 
-use Detail::{Empty, Member, Plain, Scalar, Typed};
+use Detail::{Empty, ListOf, Member, Plain, Rows, Scalar, Typed};
 use Kind::{Bool, List, Number, Option as Optional, Record, String};
 
 #[derive(Default)]
@@ -26,12 +26,24 @@ enum Detail {
     Empty,
     Scalar(Kind),
     Typed(TypesId),
+    ListOf(Kind),
+    Rows(TypesId),
 }
 
 fn item(p: &Plan, ty: TypesId) -> Detail {
     match p.type_(ty).kind {
         kind @ (Bool | Number | String) => Scalar(kind),
         _ => Typed(ty),
+    }
+}
+
+// A match can carry a list through either a typed option or an inline some().
+fn payload(value: Operand) -> Detail {
+    match value {
+        (List, Scalar(kind)) => ListOf(kind),
+        (List, Typed(ty)) => Rows(ty),
+        (Record, detail) => detail,
+        (kind, _) => Scalar(kind),
     }
 }
 
@@ -42,6 +54,8 @@ fn combine(a: Operand, b: Operand) -> Option<Operand> {
     match (a.0, a.1, b.1) {
         (_, x, y) if x == y => Some(a),
         (String, _, _) => Some((String, Plain)),
+        (Optional, Empty, _) => Some(b),
+        (Optional, _, Empty) => Some(a),
         (List, Empty, _) | (List, Plain, Scalar(_) | Typed(_)) => Some(b),
         (List, _, Empty | Plain) => Some(a),
         _ => None,
@@ -263,7 +277,15 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             }
             match row.kind {
                 String if constraint.is_some_and(|to| enum_fits(plan, ty, to)) => detail = Member,
-                Optional if producer() => detail = Typed(row.elem?),
+                Optional if producer() => {
+                    let elem = row.elem?;
+                    let inner = plan.type_(elem);
+                    detail = if inner.kind == List {
+                        payload((List, item(plan, inner.elem?)))
+                    } else {
+                        item(plan, elem)
+                    };
+                }
                 Record if producer() => detail = Typed(ty),
                 List if producer() => detail = item(plan, row.elem?),
                 List | Optional
@@ -324,11 +346,34 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 stack.push(*locals.get(arg as usize)?);
                 continue;
             }
+            Op::Field if producer() => {
+                let (Record, Typed(ty)) = stack.pop()? else {
+                    return None;
+                };
+                let field = plan.type_(ty).fields.iter().nth(arg as usize)?;
+                operand_kind(plan.field(field).ty)?
+            }
             Op::DropLocal => {
                 locals.pop()?;
                 continue;
             }
+            Op::Some if producer() => {
+                detail = payload(stack.pop()?);
+                Optional
+            }
+            Op::None if producer() => {
+                detail = Empty;
+                Optional
+            }
             Op::Unwrap if producer() => match stack.pop()? {
+                (Optional, ListOf(kind)) => {
+                    detail = Scalar(kind);
+                    List
+                }
+                (Optional, Rows(ty)) => {
+                    detail = Typed(ty);
+                    List
+                }
                 (Optional, Typed(ty)) => operand_kind(ty)?,
                 (Optional, Scalar(kind)) => kind,
                 _ => return None,

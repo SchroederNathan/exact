@@ -17,18 +17,24 @@ fn an_index_guard_can_count_computed_lists() {
         "data.map(name => [name]).flat()",
         r#"data == ["Lake"] ? data : ["Rock"]"#,
         "match maybe { case some(rows) => rows, case none => data }",
+        "match (query.isEmpty() ? some(data) : none) { case some(xs) => xs, case none => data }",
+        r#"match (query.isEmpty() ? some(["Lake"]) : some(data)) { case some(xs) => xs, case none => data }"#,
+        "match (query.isEmpty() ? maybe : some(data)) { case some(xs) => xs, case none => data }",
         "match first(data) { case some(name) => [name], case none => data }",
+        "match first(entries) { case some(row) => [row.name], case none => data }",
+        "match entries.at(0) { case some(row) => row.names, case none => data }",
         "match data.at(0) { case some(name) => [name], case none => [] }",
         "[query.trim()]",
         r#"query.trim().split(" ")"#,
         r#"query.replaceAll(" ", "-").split("-")"#,
         r#"(42).toFixed(2).split(".")"#,
         "match parseNumber(query) { case some(n) => range(n), case none => [1] }",
-        r#"[Entry(name="Lake")]"#,
+        r#"[Entry(name="Lake", names=data)]"#,
     ] {
         let p = plan(&format!(
-            r#"type Entry = {{ name: string }}
+            r#"type Entry = {{ name: string, names: string[] }}
 component App:
+  state entries = [Entry(name="Lake", names=["Peak"])]
   state data: string[] = ["Lake", "Rock"]
   state query = " "
   state maybe: string[]? = some(["Lake"])
@@ -80,8 +86,18 @@ fn an_index_source_can_only_compare_compatible_lists_for_equality() {
 fn an_index_source_checks_the_inputs_to_list_calls() {
     for (initial, invalid, derive) in [
         ("2", r#""no""#, "range(source)"),
+        (
+            r#"["Lake"]"#,
+            "2",
+            "match some(source) { case some(xs) => xs, case none => [] }",
+        ),
         (r#""A,B""#, "1", r#"source.split(",")"#),
         ("[2]", r#"["no"]"#, "range(sum(source))"),
+        (
+            "[2]",
+            r#"["no"]"#,
+            "match some(source) { case some(xs) => range(sum(xs)), case none => [] }",
+        ),
         (
             "2",
             "false",
