@@ -67,19 +67,13 @@ pub(super) fn enclosing(p: &Plan, n: NodesId) -> Option<NodesId> {
     enclosing_row(p, &p.node(n))
 }
 
-pub fn enclosing_row(p: &Plan, node: &exact_plan::NodesRow) -> Option<NodesId> {
-    if node.parent.is_some() {
-        return node.parent;
+pub fn enclosing_row(p: &Plan, node: &NodesRow) -> Option<NodesId> {
+    let (mut parent, mut arm) = (node.parent, node.arm);
+    while parent.is_none() {
+        let region = p.region(p.arm(arm?).region);
+        (parent, arm) = (region.parent, region.arm);
     }
-    let mut arm = node.arm;
-    while let Some(a) = arm {
-        let region = p.region(p.arm(a).region);
-        if region.parent.is_some() {
-            return region.parent;
-        }
-        arm = region.arm;
-    }
-    None
+    parent
 }
 
 pub(super) fn styles<'p>(

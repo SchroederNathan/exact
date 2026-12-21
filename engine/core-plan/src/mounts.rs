@@ -77,10 +77,8 @@ impl<'p> Calls<'p> {
             if let Some(parent) = p.region(p.arm(arm).region).arm {
                 stack.push(parent);
             } else if let Some(entries) = self.entries.get(&arm) {
-                for &(caller, linked) in &entries.bodies {
-                    if linked {
-                        stack.extend(caller.arm);
-                    }
+                for &(caller, _) in entries.bodies.iter().filter(|(_, linked)| *linked) {
+                    stack.extend(caller.arm);
                 }
                 stack.extend(entries.fills.iter().filter_map(|u| u.arm));
             }
@@ -102,6 +100,19 @@ pub struct ComponentCache<'p> {
 pub struct Mounts<'p, const SELECT: u32 = { u32::MAX }> {
     pub(super) plan: &'p Plan,
     pub(super) components: Option<&'p ComponentCache<'p>>,
+}
+
+// A fill returns to its own definition with the same first-node requirement.
+type Outlet = (ComponentDefsId, bool);
+type Caller = (Option<NodesId>, Option<ArmsId>, Option<Outlet>, u32);
+
+#[derive(Default)]
+struct Branches {
+    seen: BTreeSet<NodesId>,
+    nodes: BTreeSet<(NodesId, Option<Outlet>)>,
+    arms: BTreeSet<(ArmsId, Option<Outlet>, bool)>,
+    waiting: BTreeMap<Outlet, Vec<Caller>>,
+    stack: Vec<(Option<NodesId>, Option<ArmsId>, Option<Outlet>, bool, u32)>,
 }
 
 impl<'p> Mounts<'p, { u32::MAX }> {
@@ -143,8 +154,6 @@ impl<'p> Mounts<'p, { u32::MAX }> {
 }
 
 impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
-    const LOCAL_ONLY: bool = SELECT & crate::COMPONENTS == 0;
-
     /// The exclusive borrow keeps two plans from sharing a populated index.
     pub fn new(plan: &'p Plan, index: &'p mut ComponentCache<'p>) -> Self {
         Self {
@@ -156,7 +165,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
     // Checking the mask only at construction leaves the parent walk in
     // products that hide text without mounting components.
     fn selected_cache(&self) -> Option<&'p ComponentCache<'p>> {
-        self.components.filter(|_| !Self::LOCAL_ONLY)
+        self.components.filter(|_| SELECT & crate::COMPONENTS != 0)
     }
 
     pub(super) fn independent(&self, n: &NodesRow) -> bool {
@@ -216,36 +225,41 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         mut boundary: impl FnMut(NodesId, u32, bool) -> bool,
     ) -> Vec<NodesId> {
         let p = self.plan;
-        // A fill must return to its own definition with the same first-node requirement.
-        type Outlet = (ComponentDefsId, bool);
-        let mut seen = BTreeSet::new();
-        let mut nodes = BTreeSet::new();
-        let mut arms = BTreeSet::new();
-        let mut waiting = BTreeMap::new();
         let mut out = Vec::new();
-        let mut stack = Vec::new();
         // One lookup without fills can scan the calls without allocating an index.
         // A second lookup shares the index with every later one.
         let mut scan = None;
-        // Plan validation bounds the local parent chain. Only component
-        // calls can branch or revisit a site through another path.
-        let mut next = Some((start, start_arm, None::<Outlet>, true, 0));
-        while let Some((node, arm, path, pending, order)) = next.take().or_else(|| stack.pop()) {
+        // Plan validation bounds the local chain. Even empty collections
+        // would link their cleanup in products without component calls.
+        let cache = self.selected_cache();
+        let mut storage;
+        let mut paths = None;
+        if cache.is_some() && !p.component_uses.is_empty() {
+            storage = Branches::default();
+            paths = Some(&mut storage);
+        }
+        let mut next = Some((start, start_arm, None, true, 0));
+        while let Some((node, arm, path, pending, order)) =
+            next.take().or_else(|| paths.as_mut()?.stack.pop())
+        {
             if let Some(id) = node {
                 let n = p.node(id);
                 if pending && first.is_some_and(|accept| !accept(id)) {
                     continue;
                 }
-                if Self::LOCAL_ONLY || seen.insert(id) {
+                if paths.as_mut().is_none_or(|b| b.seen.insert(id)) {
                     out.push(id);
                 }
-                if !boundary(id, order, pending) && (Self::LOCAL_ONLY || nodes.insert((id, path))) {
+                if !boundary(id, order, pending)
+                    && paths.as_mut().is_none_or(|b| b.nodes.insert((id, path)))
+                {
                     next = Some((n.parent, n.arm, path, false, n.order));
                 }
                 continue;
             }
             let Some(arm) = arm else { continue };
-            if !Self::LOCAL_ONLY && !arms.insert((arm, path, pending)) {
+            let key = (arm, path, pending);
+            if paths.as_mut().is_some_and(|b| !b.arms.insert(key)) {
                 continue;
             }
             let r = p.region(p.arm(arm).region);
@@ -253,12 +267,10 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
                 next = Some((r.parent, r.arm, path, pending, r.order));
                 continue;
             }
-            let Some(cache) = self
-                .selected_cache()
-                .filter(|_| !p.component_uses.is_empty())
-            else {
-                continue;
+            let Some((branches, cache)) = paths.as_mut().zip(cache) else {
+                break;
             };
+            let stack = &mut branches.stack;
             if *scan.get_or_insert_with(|| {
                 !cache.scanned.replace(true)
                     && (p.component_slots.is_empty()
@@ -272,7 +284,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
                 continue;
             }
             if let Some(owner) = path.filter(|&(def, _)| p.component_def(def).arm == arm) {
-                for &(parent, arm, outer, order) in &waiting[&owner] {
+                for &(parent, arm, outer, order) in &branches.waiting[&owner] {
                     stack.push((parent, arm, outer, pending, order));
                 }
             }
@@ -310,7 +322,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
                 }
                 let definition = p.component_def(u.def).arm;
                 let outlet = (u.def, pending);
-                let uses = waiting.entry(outlet).or_insert_with(Vec::new);
+                let uses = branches.waiting.entry(outlet).or_default();
                 if uses.is_empty() {
                     for s in &calls.outlets[&u.def] {
                         if calls.carries(p, s.arm, u.def) {
@@ -320,7 +332,8 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
                 }
                 uses.push((u.parent, u.arm, path, u.order));
                 for remaining in [false, true] {
-                    if arms.contains(&(definition, Some(outlet), remaining)) {
+                    let key = (definition, Some(outlet), remaining);
+                    if branches.arms.contains(&key) {
                         stack.push((u.parent, u.arm, path, remaining, u.order));
                     }
                 }
