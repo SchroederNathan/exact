@@ -176,6 +176,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         Goal::Producer(_, mounted) => (None, mounted),
     };
     let scope = checked.scope;
+    let inputs = scope.filter(|_| COMPONENTS).and_then(|s| s.inputs.as_ref());
     let child = |checked: &mut Checked<'_>, owner, expr, goal| {
         let inner = BindingsRow { expr, ..*b };
         let check = result::<COMPONENTS, SELECT, FILTER, FRAMES>;
@@ -208,13 +209,14 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         if slot {
             let local = &plan.slots[id as usize];
             check_value(local.owner, local.init, true)?;
-        } else if let Some(expr) = super::domain::alternative_body(plan, id) {
-            let row = &plan.derives[id as usize];
-            check_value(row.owner, expr, mounted && reads_at_use(plan, row))?;
-        } else if COMPONENTS && mounted {
-            scope?.check_arguments(id, |arm, expr| check_value(arm, expr, true))?;
+        } else if let Some(args) = inputs.and_then(|i| i.arguments.get(id.into())) {
+            // A placeholder takes its value from each caller, even in hidden arms.
+            for &(owner, expr) in args {
+                check_value(owner, expr, true)?;
+            }
         } else {
-            return None;
+            let row = &plan.derives[id as usize];
+            check_value(row.owner, row.body, mounted && reads_at_use(plan, row))?;
         }
         Some(ty)
     };
@@ -319,7 +321,6 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 operand_kind(resource.ty)?
             }
             Op::LoadItem | Op::LoadBound | Op::LoadIndex if FRAMES => {
-                let inputs = scope.and_then(|s| s.inputs.as_ref());
                 let source =
                     guard_payload::<COMPONENTS, false>(plan, inputs, arm, arg as usize, step.op)?;
                 // Each region owns its arms. Its subject always runs in the same outer frame.

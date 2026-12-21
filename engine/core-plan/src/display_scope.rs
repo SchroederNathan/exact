@@ -167,10 +167,11 @@ pub(super) fn input_type<const COMPONENTS: bool>(
                 return row.owner.is_none().then_some(row.ty);
             }
             // Mounted inputs have a frame check. An inlined rotation can
-            // also read a Boolean argument visible in its caller's row.
+            // also evaluate a Boolean derive in its own row.
             (mounted
                 || rotation
                     && p.type_(row.ty).kind == TypeKind::Bool
+                    && p.component_prop(id).is_none()
                     && crate::grid_guard_in_scope::<COMPONENTS>(p, arm, row.owner?))
             .then_some(row.ty)
         }
@@ -236,7 +237,7 @@ pub struct DisplayScope<'p> {
 pub(super) struct Inputs {
     ready: Vec<Readiness>,
     calls: Vec<BodyCalls>,
-    arguments: KeyTable<Vec<Argument>>,
+    pub(super) arguments: KeyTable<Vec<Argument>>,
     blocked_arms: Vec<bool>,
     fills: FillCallers,
 }
@@ -372,17 +373,6 @@ impl DisplayScope<'_> {
             && self.reads::<COMPONENTS>(arm, expr, inputs) & UNAVAILABLE == 0
     }
 
-    // A component prop has a placeholder body. Its type must hold in every
-    // caller's frame, including callers that are not mounted at launch.
-    pub(super) fn check_arguments(
-        &self,
-        id: u32,
-        mut check: impl FnMut(Option<ArmsId>, exact_plan::Code) -> Option<()>,
-    ) -> Option<()> {
-        let args = self.inputs.as_ref()?.arguments.get(id.into())?;
-        args.iter().try_for_each(|&(arm, expr)| check(arm, expr))
-    }
-
     fn reads<const COMPONENTS: bool>(
         &self,
         arm: Option<ArmsId>,
@@ -494,10 +484,7 @@ impl DisplayScope<'_> {
                 }
                 continue;
             };
-            if let Some(args) = components
-                .then(|| inputs.arguments.get(i as u128))
-                .flatten()
-            {
+            if let Some(args) = inputs.arguments.get(i as u128) {
                 // A shared body needs an argument from every caller.
                 let Some(owner) = row.owner else { continue };
                 if args.is_empty() || args.len() != inputs.calls[owner.0 as usize].count {
