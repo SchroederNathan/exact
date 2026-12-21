@@ -34,16 +34,16 @@ pub(crate) fn boolean_choice<const COMPONENTS: bool>(
     arm: Option<ArmsId>,
     b: &BindingsRow,
 ) -> bool {
-    result::<COMPONENTS, 0, false>(p, arm, b, Goal::Choice, &mut Checked::default(), 0, false)
-        == Some(Kind::Bool)
+    let check = result::<COMPONENTS, 0, false, true>;
+    check(p, arm, b, Goal::Choice, &mut Checked::default(), 0, false) == Some(Kind::Bool)
 }
 
-pub(crate) fn filter_choice<const COMPONENTS: bool>(
+pub(crate) fn filter_choice<const COMPONENTS: bool, const FRAMES: bool>(
     scope: &DisplayScope<'_>,
     arm: Option<ArmsId>,
     b: &BindingsRow,
 ) -> bool {
-    let check = result::<COMPONENTS, { crate::GUARD_CALLS }, true>;
+    let check = result::<COMPONENTS, { crate::GUARD_CALLS }, true, FRAMES>;
     let mut checked = Checked {
         scope: Some(scope),
         ..Default::default()
@@ -58,15 +58,16 @@ pub(crate) fn scalar_choice<const SELECT: u32>(
     b: &BindingsRow,
     calls: bool,
 ) -> bool {
+    let check = result::<true, SELECT, false, true>;
     matches!(
-        result::<true, SELECT, false>(p, arm, b, Goal::Choice, &mut Checked::default(), 0, calls),
+        check(p, arm, b, Goal::Choice, &mut Checked::default(), 0, calls),
         Some(Kind::Number | Kind::String)
     )
 }
 
 // The domain walk bounds the returned values. Check the stack on every path
 // to a decision, including predicates and alternatives inside derives.
-fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
+fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const FRAMES: bool>(
     plan: &Plan,
     arm: Option<ArmsId>,
     b: &BindingsRow,
@@ -82,13 +83,13 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
     let (expected, mounted, positions) = match goal {
         Goal::Choice => (None, FILTER, false),
         Goal::Input(ty, mounted) => (Some(ty), FILTER && mounted, false),
-        Goal::Positions(mounted) => (None, mounted, FILTER),
+        Goal::Positions(mounted) => (None, mounted, FILTER && FRAMES),
     };
     let scope = checked.scope;
     let child = |checked: &mut Checked<'_>, owner, expr, goal| {
         let inner = BindingsRow { expr, ..*b };
-        result::<COMPONENTS, SELECT, FILTER>(plan, owner, &inner, goal, checked, depth + 1, calls)
-            .map(|_| ())
+        let check = result::<COMPONENTS, SELECT, FILTER, FRAMES>;
+        check(plan, owner, &inner, goal, checked, depth + 1, calls).map(|_| ())
     };
     let checked_input = |checked: &mut Checked<'_>, reader, op, id| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
@@ -198,7 +199,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 }
                 operand_kind(resource.ty)?
             }
-            Op::LoadItem | Op::LoadBound | Op::LoadIndex => {
+            Op::LoadItem | Op::LoadBound | Op::LoadIndex if FRAMES => {
                 let source = guard_source::<COMPONENTS>(plan, arm, arg, step.op)?;
                 if FILTER && !scope?.available::<COMPONENTS>(source.arm, source.subject) {
                     return None;

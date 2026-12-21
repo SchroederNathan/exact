@@ -222,6 +222,15 @@ fn check_filter_mount(p: &Plan, valid: bool) {
     let mut links = DYNAMIC.in_column(StyleColumn::Ios);
     if !p.component_defs.is_empty() {
         links.property_mask |= COMPONENTS;
+    } else if p.regions.is_empty() {
+        links.styles = Some(
+            &const {
+                StyleUnit {
+                    display_scope: Some(root_style_in_scope::<false>),
+                    ..*DYNAMIC.styles.unwrap()
+                }
+            },
+        );
     }
     links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
     let decoded = Plan::decode(&p.encode()).unwrap();

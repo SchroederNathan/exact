@@ -1303,7 +1303,9 @@ fn style_entries(
     };
     let components = !p.component_defs.is_empty();
     let optional = choices & exact_core_plan::OPTIONAL_DISPLAY != 0;
-    let display_scope = if filter_calls {
+    let display_scope = if filter_calls && p.regions.is_empty() && !components {
+        reader(true, "root_style_in_scope", bound_display)
+    } else if filter_calls {
         format!("Some(exact_core_plan::style_in_scope::<{components}, {bound_display}>)")
     } else {
         reader(bound_display, "display_in_scope", components)

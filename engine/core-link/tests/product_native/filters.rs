@@ -189,11 +189,34 @@ fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
     assert!(!links.contains("style_in_scope"));
     let calls = source.replace(r#"query == " ""#, "query.trim().isEmpty()");
     let both = emit(&calls).unwrap();
-    assert!(both.contains("style_in_scope::<false, true>"));
+    assert!(both.contains("root_style_in_scope::<true>"));
     let equal = source
         .replace(r#"query == " ""#, "1 + 1 == 2")
         .replace("blur(4px)", "none");
     assert!(emit(&equal).is_err());
+}
+
+#[test]
+fn row_inputs_are_linked_only_for_products_with_regions() {
+    let source = r#"component App:
+  state query = " "
+  state places = ["Lake"]
+  view:
+    column:
+      text "Lake" filter=(query.trim().isEmpty() ? "none" : "blur(2px)")
+"#;
+    let emit = |src| {
+        let p = contract::compile(src).unwrap();
+        exact_core_link::emit_uikit(&p, false, false, true, false).unwrap()
+    };
+    assert!(emit(source).contains("root_style_in_scope::<false>"));
+    let keyed = source
+        .replace(
+            "      text",
+            "      for place, i in places key=place:\n        text",
+        )
+        .replace("query.trim()", "i == 0 && query.trim()");
+    assert!(emit(&keyed).contains("::style_in_scope::<false, false>"));
 }
 
 #[test]
