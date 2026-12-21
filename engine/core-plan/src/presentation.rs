@@ -149,10 +149,12 @@ fn rotation_on_node_with<const SELECT: u32>(
     };
     let fields = |style| node_bindings(p, node).filter(move |b| b.is_style(style));
     let mut axes = fields(StyleId::RotateAxis);
+    // AppKit already admits broader predicates on its closed angles. Apply
+    // the mounted input check there only when the choice needs a guard call.
+    let appkit = host == AdmissionHost::AppKit;
     let mut computed = false;
     fields(StyleId::Rotate).enumerate().all(|(index, angle)| {
         let choice = SELECT & BOUND_STYLE != 0 && crate::literal_value(p, &angle).is_none();
-        let appkit = host == AdmissionHost::AppKit;
         let needs_calls = SELECT & GUARD_CALLS != 0
             && choice
             && (appkit || !calls)
@@ -511,10 +513,7 @@ pub(crate) fn android_motion_refusal(
     b: &BindingsRow,
     painted_leaf: bool,
 ) -> Option<&'static str> {
-    if b.kind != BindingKind::Style {
-        return None;
-    }
-    let style = StyleId::from_bit(b.id.into())?;
+    let style = b.style_id()?;
     match style {
         StyleId::LayoutTransition => layout_policy(plan, b)
             .is_none_or(|p| !painted_leaf && p.transitions & 16 != 0)
@@ -593,14 +592,11 @@ fn photo_rotation<const SELECT: u32>(
     crate::ancestor_nodes(plan, Some(handle), None)
         .into_iter()
         .find_map(|node| {
-            let (id, angle) = plan
-                .node(node)
-                .bindings
+            let bindings = plan.node(node).bindings;
+            let (id, angle) = bindings
                 .iter()
-                .filter_map(|id| {
-                    let b = plan.binding(id);
-                    (b.is_style(StyleId::Rotate)).then_some((id, b))
-                })
+                .map(|id| (id, plan.binding(id)))
+                .filter(|(_, b)| b.is_style(StyleId::Rotate))
                 .last()?;
             (rotation_choices::<SELECT>(plan, &angle, false) == Some(true)).then_some((node, id))
         })
@@ -821,12 +817,10 @@ pub fn uses_box_transform(plan: &Plan, node: &NodesRow, vector: bool) -> bool {
         if resolves_policy(&b) {
             return true;
         }
-        if b.kind == BindingKind::Style {
-            match StyleId::from_bit(b.id.into()) {
-                Some(StyleId::Rotate) => rotation = Some(b),
-                Some(StyleId::Scale) if !vector => scale = Some(b),
-                _ => {}
-            }
+        if b.is_style(StyleId::Rotate) {
+            rotation = Some(b);
+        } else if !vector && b.is_style(StyleId::Scale) {
+            scale = Some(b);
         }
     }
     let moves = rotation
