@@ -498,7 +498,6 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             ..Default::default()
         };
         let mut closed = false;
-        let mut filter_guard = false;
         if let Some(reason) = unlinked {
             if bound_overflow(p, &b) {
                 c.refused_axis = Some("style.unlinked");
@@ -653,15 +652,18 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         emit(gap);
                     }
                     // A dynamic binder can know calls that the entry does not link.
-                    filter_guard = SELECT & GUARD_CALLS != 0
+                    let filter_guard = SELECT & GUARD_CALLS != 0
                         && filter
                         && closed
                         && code::closed_values(p, &b, |_| Some(())).is_none();
+                    c.node_check = filter_guard;
                     let masked = SELECT & GUARD_CALLS != 0
                         && links.property_mask & GUARD_CALLS == 0
                         && (filter_guard
                             || style == Some(P::DISPLAY) && computed::needs_guard_calls(p, &b));
-                    let paint_ready = paint && (SELECT & GUARD_CALLS != 0 || closed || !filter);
+                    let dynamic = links.product.is_none() && SELECT & GUARD_CALLS != 0;
+                    let paint_ready =
+                        paint && (!filter || SELECT & MOUNTED_STYLE != 0 && (closed || dynamic));
                     c.computed = !masked
                         && !edge_missing
                         && (!block || (!other_display && block_guard.is_some()))
@@ -743,9 +745,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             && style_selection::percent_block_offset::<SELECT>(p, &b, styles);
         c.reverse_scroll =
             styled && b.is_style(StyleId::FlexDirection) && sites::reverses_scroll(p, &b);
-        c.node_check = c.reverse_scroll
+        c.node_check |= c.reverse_scroll
             || c.check_press_target
-            || filter_guard
             || c.refused_axis.is_some()
             || selected::needs_node_check::<SELECT>(&b, rule, c.computed);
         next += 1;

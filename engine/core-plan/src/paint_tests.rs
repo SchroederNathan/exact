@@ -33,6 +33,7 @@ fn foreground_blur_checks_both_choices_with_the_selected_guard_reader() {
     assert_eq!(guard_calls(&guarded), GUARD_CALLS);
     let preview = plan(&source.replace("query.trim().isEmpty()", r#"query.includes("x")"#));
     assert_eq!(guard_calls(&preview), 0);
+    let decorated = plan(&source.replace(" filter=", r##" background-color="#ff0000" filter="##));
     let gap: Counts = [("style-binding.computed".into(), 1)].into();
     let invalid =
         ["blur(65px)", "brightness(2)"].map(|bad| plan(&source.replace("blur(2px)", bad)));
@@ -47,6 +48,15 @@ fn foreground_blur_checks_both_choices_with_the_selected_guard_reader() {
         links.property_mask |= controls;
         assert!(links.admit(&guarded).unwrap().missing.is_empty());
         assert!(links.admit(&preview).unwrap().missing.is_empty());
+        let projection = links.admit(&decorated).unwrap().missing;
+        assert_eq!(projection.get("value.style.filter"), Some(&1));
+        for p in [&guarded, &plain] {
+            let missing = links
+                .admit_linked::<true, { !MOUNTED_STYLE }>(p)
+                .unwrap()
+                .missing;
+            assert_eq!(missing, gap);
+        }
         let without = |p| {
             links
                 .admit_linked::<true, { !GUARD_CALLS }>(p)
@@ -67,6 +77,39 @@ fn foreground_blur_checks_both_choices_with_the_selected_guard_reader() {
         assert_eq!(links.admit(&guarded).unwrap().missing, gap);
         assert!(links.admit(&plain).unwrap().missing.is_empty());
     }
+}
+
+#[test]
+fn open_opacity_does_not_let_a_product_read_an_open_filter() {
+    let source = r#"component App:
+  state query = "Lake"
+  state x = 1
+  view:
+    column:
+      text "Lake" filter=(query.trim().isEmpty() ? "none" : "blur(2px)")
+      text (query.trim()) opacity=(x / 2)
+"#;
+    let mut links = DYNAMIC.in_column(StyleColumn::Ios);
+    links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
+    let open = plan(&source.replace(
+        r#"query.trim().isEmpty() ? "none" : "blur(2px)""#,
+        "query.trim()",
+    ));
+    assert!(links.admit(&open).unwrap().missing.is_empty());
+    links.product = Some(&Product {
+        flex: true,
+        grid: false,
+        buttons: false,
+        bound_edges: &[],
+    });
+    let valid = links.admit(&plan(source)).unwrap().missing;
+    assert!(valid.is_empty(), "{valid:?}");
+    let missing = links.admit(&open).unwrap().missing;
+    assert_eq!(
+        missing.get("style-binding.computed"),
+        Some(&1),
+        "{missing:?}"
+    );
 }
 
 #[test]
