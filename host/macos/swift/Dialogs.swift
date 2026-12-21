@@ -438,7 +438,9 @@ final class MacDialogHost {
         content.setFrameSize(spec.size)
         let page = macPopoverContent(host, content, anchor.view)
         if !explicit { activateClipboardPopover(host, anchor.view) }
-        let shown = nativePopovers.show(dialogId, content: page, anchor: anchor) {
+        let shown = nativePopovers.show(
+          dialogId, content: page, anchor: anchor, transient: spec.closedBy == 2
+        ) {
           [weak self] id in
           self?.popoverClosedByPlatform(id)
         }

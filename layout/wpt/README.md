@@ -488,6 +488,33 @@ refuse lost matches by name, and the ordinary replay names new matches.
   to border-box sizing, 2 px border spacing and 1 px cell padding.
   One or two whole-pixel lengths set the spacing. The outer spacing
   consumes room inside the content box. Rows and groups span their cells.
+  Tables with multiple groups can use only automatic or zero block
+  sizes and minimums. Exclude a preferred ratio and flex or grid item
+  sizing because these can give the groups extra height to divide.
+
+  In horizontal tables, a row group, row or cell can use `height: stretch`
+  when each cell holds one empty block with fixed pixel dimensions. The
+  grid sizes the rows from their contents. The table needs automatic
+  width. Its height can be automatic, or stretched with one row group.
+  When the rows share extra height in proportion to their content, the
+  last nonzero row receives the rounding remainder. If all rows start
+  at zero, they share the height equally and the last takes the remainder.
+  Require zero borders and padding, one static check of table or part
+  sizes, and stable selectors when the harness appends its log. Refuse
+  stretch on vertical table parts, where `height` sizes the inline axis.
+
+  Under the same conditions, a decimal `rowspan` from 0 to 65,534 can
+  reserve a cell's column through later rows in the same group. Zero
+  extends to the last row. Each row must start at least one cell and
+  fill the remaining columns. The spanning content must fit the heights
+  established by single-row cells plus the spacing between those rows.
+
+  A top caption with `height: stretch` can hold one empty block of fixed
+  pixel width and height. The table must have automatic height and zero
+  border spacing. The block must fit the columns' combined width. The
+  caption spans those columns and centers its block with
+  `justify-items: center` in layout and replay. A shifted block fails
+  replay even when every checked size stays the same.
   When only table widths are checked in horizontal flow, cells may
   contain fixed inline blocks if the unverified line strut cannot
   affect those widths. The reader refuses ratio tables as
@@ -642,6 +669,19 @@ refuse lost matches by name, and the ordinary replay names new matches.
   both measure 34 px when their heights are automatic. Revalidate the
   column before the check. Keep the read, write and load handler
   in both browser documents.
+
+  Two synchronous checks at the end of the body can enclose a
+  `borderWidth` write to every absolute child in a static class query.
+  Both checks select the same relatively positioned flex or block
+  parents. Count both calls and every write toward the 256-action
+  limit. Refuse logical or important border widths, floats, scroll
+  containers and an existing harness log. Keep the paragraph labels
+  and the absolute children's text in browser replay. Check only
+  border-box sizes independent of those lines. With a 32 px stretched
+  flex row, a 50% item remains 16 px tall as an absolute child's
+  border grows from 1 px to 7 px.
+  [CSS Flexbox §4.1](https://www.w3.org/TR/css-flexbox-1/#abspos-items) ·
+  [CSS Grid §11](https://www.w3.org/TR/css-grid-2/#algo-overview)
 
   After a body offset read, a script can remove the final item from
   each checked flex container. Walk one live class collection from
@@ -882,47 +922,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   lets an item with a zero basis keep a zero client height even when its
   content needs an 18 px line.
 
-  An inline flex column can contain a second flex column. Both use
-  automatic sizes and a single flex line. Each inner item holds one
-  ASCII letter or digit in regular 16 px serif. It cannot wrap, so its
-  line height supplies its block contribution. Keep its text baseline
-  even when flex sizing shrinks the item below the line height. At the
-  end of a column a 6 px item with an 18 px line can add 12 px to the
-  surrounding line box. Whole columns can wrap in the body.
-  Require each row to fit using the widest item in
-  each column, all horizontal borders and 4 px per collapsed space.
-  In the pinned face a digit occupies 8 px and 16 px bounds each letter.
-  Use these bounds only to exclude wrapping. A single unstyled `br` may
-  end a row. A standalone break would add an unmeasured line box.
-  Check only border-box and client heights. With
-  1 px borders, a 6 px basis limited by an 18 px line and a 27 px basis
-  give the inner column a 49 px intrinsic minimum. A zero minimum lets
-  the column shrink to its zero basis.
-
-  A final body script may construct these columns from nested `for…of`
-  loops over literal strings. Each combination fills one template of
-  locally declared `div` elements. A shallow clone copies the inline
-  style and height expectations, leaving out text and descendants.
-  An append consumes the detached child. One loop can append a `br`
-  after each group. Allow up to eight lists, 256 combinations and 16
-  elements per template. The expanded tree may contain at most 1,280
-  new elements, counting each break at its own loop depth. Require an
-  unstyled document with at most an empty harness log before the script
-  and one final class check. The check runs synchronously while the
-  document is still parsing, so the harness can fill an existing log
-  but cannot append one yet.
-
-  The converter expands only the solver input. In the browser the
-  original script creates every column in both documents. The reading
-  selects each new element by child position, resets the script's inline
-  declarations and applies the converter's styles with `!important`.
-  The replay captures the reading's stylesheets at `DOMContentLoaded`,
-  before the harness appends its results stylesheet. It checks the number
-  of parsed rules and parses each generated declaration in isolation.
-  Otherwise the reset can hide an invalid declaration by giving its
-  property the value `revert`.
-  [DOM §4.4](https://dom.spec.whatwg.org/#dom-node-clonenode) ·
-  [CSS Cascade 5 §7.3](https://www.w3.org/TR/css-cascade-5/#defaulting-keywords)
+  [Nested flex columns](flex-columns.md) can use an intrinsic minimum
+  with a zero basis. Preserve the text baseline of each one-character
+  item and require every row to fit the body. A final body script can
+  construct the columns before one synchronous class check. Replay
+  the script in both browser documents and check every generated rule.
 
   In an auto-sized inline flex row, a single vertical item can supply
   the row's width from its line height. Require automatic sizes, no size
@@ -1455,8 +1459,13 @@ origins remain unsupported.
 [CSS Overflow 3 §2.2](https://www.w3.org/TR/css-overflow-3/#scrollable) ·
 [§3.3](https://www.w3.org/TR/css-overflow-3/#overflow-propagation)
 
-The pinned profile reserves no space for scrollbars. On Linux, the launcher
-passes `--hide-scrollbars` to reproduce the geometry of overlay scrollbars.
+The pinned profile reserves no space for scrollbars. On macOS the launcher
+selects `OverlayScrollbar:mode/overlay` in Chrome so neither the system
+preference nor the pointing device changes the gutter. Hiding classic
+scrollbars on macOS still leaves a 30 px deduction for a stable root
+gutter on both edges. On Linux the launcher passes `--hide-scrollbars`
+to recover the 15 px that Chrome reserves on each scrolling axis.
+
 The live replay checks forced scrollbars on the root and the body. Even with
 `scrollbar-gutter: stable both-edges` on the root, `100vw` by `100vh` remains
 800 by 600 px. Thin overlay scrollbars also leave both client dimensions

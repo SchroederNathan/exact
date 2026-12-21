@@ -3706,6 +3706,7 @@ seeded = "cargo test -p exact-windows-form seeded_"
 interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
+  [36, "Apply the Windows app colour scheme to forms and reject stale frames during a switch (LLP 1197 D5)."],
   [219, "Read selected Markdown notes on demand and verify the file before opening it at a search result (LLP 1197 D6)."],
   [305, "Browse headings in a virtual native list and return to the original Markdown field (LLP 1197 D2)."],
   [41, "Start a document in an independent window and share verified file creation with Save As (LLP 1197 D6)."],
@@ -3846,6 +3847,8 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [5, "Give Player a window-local seed to shuffle the complete selection in Contract (LLP 1197 D1)."],
+  [9, "Share the app colour preference, title bar and native field colours across Windows hosts (LLP 1197 D5)."],
   [36, "Return an explicit choice from a packaged picker after its window closes successfully (LLP 1197 D1)."],
   [46, "List names on demand without retiring the current Files page and find the selected name before paging again (LLP 1197 D1)."],
   [9, "Bind grid navigation to one focus target and keep an unpaired key on its original frame (LLP 1197 D1)."],
@@ -4204,6 +4207,7 @@ grow = [
   [14, "Refresh the cached text transform after a fractional window resize and check reuse at whole scales (LLP 1231.000 D3)."],
   [75, "Restore a surviving field after the window regains keyboard focus and expose the window focus to assistive clients (LLP 1231.000 D3)."],
   [24, "Choose the direct Wayland presenter per window in builds with command support and verify that command windows stay on GTK (LLP 1231.000 D3)."],
+  [327, "Transfer plain text without blocking Wayland input and refuse stale pastes after a field or selection change (LLP 1231.000 D3)."],
 ]
 
 [[piece]]

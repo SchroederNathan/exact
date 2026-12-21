@@ -35,13 +35,12 @@ exact-core-plan = { path = "../../../engine/core-plan" }
 exact-core-link = { path = "../../../engine/core-link" }
 display = { package = "exact-linux", path = "../../linux" }
 exact-scene = { path = "../../../scene" }
-exact-schema = { path = "../../../kernel/schema" }
 exact-windows-editor = { path = "../editor" }
 exact-windows = { path = "..", features = ["fields"] }
 
 [target.'cfg(windows)'.dependencies]
 exact-fs = { path = "../../../fs", optional = true }
-exact-windows = { path = "..", features = ["directwrite"] }
+exact-windows = { path = "..", features = ["directwrite", "system-theme"] }
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [
     "UI_ViewManagement",

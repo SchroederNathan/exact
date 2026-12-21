@@ -43,6 +43,20 @@ fn named(role: Role, name: &str) -> Node {
 }
 
 const ROOT: NodeId = NodeId(1);
+const PANE: NodeId = NodeId(2);
+
+// When focus returns to the window, a reader can treat text inserted in
+// its immediate child as typing and silently move focus to that field.
+fn group_fields(root: &mut Node, nodes: &mut Vec<(NodeId, Node)>, has_fields: bool) {
+    if has_fields {
+        let mut pane = Node::new(Role::Pane);
+        pane.set_bounds(root.bounds().expect("window bounds"));
+        pane.set_children(root.children());
+        root.set_children([PANE]);
+        nodes.insert(0, (PANE, pane));
+    }
+}
+
 #[derive(Clone)]
 struct Notify(Sender<Option<ActionRequest>>, Waker);
 impl accesskit::ActivationHandler for Notify {
@@ -88,16 +102,9 @@ impl Field {
     fn expose(&self, node: &mut Node, editor: Option<&Editor>) -> Node {
         let mut text = Node::new(Role::TextRun);
         text.set_value(self.value.clone());
-        text.set_character_lengths(
-            self.value
-                .chars()
-                .map(|ch| ch.len_utf8() as u8)
-                .collect::<Vec<_>>(),
-        );
-        text.set_word_starts(interaction::word_starts(
-            &self.value,
-            text.character_lengths().len(),
-        ));
+        let lengths: Vec<_> = self.value.chars().map(|c| c.len_utf8() as u8).collect();
+        text.set_word_starts(interaction::word_starts(&self.value, lengths.len()));
+        text.set_character_lengths(lengths);
         node.push_child(self.run);
         if !node.is_disabled() {
             node.add_action(Request::SetTextSelection);
@@ -122,7 +129,7 @@ pub(super) struct Bridge {
     requests: mpsc::Receiver<Option<ActionRequest>>,
     seen: HashMap<Hit, NodeId>,
     fields: HashMap<Target, Field>,
-    next: u64,
+    last_id: u64,
     name: String,
 }
 impl Bridge {
@@ -137,7 +144,7 @@ impl Bridge {
             requests,
             seen: HashMap::new(),
             fields: HashMap::new(),
-            next: ROOT.0 + 1,
+            last_id: PANE.0,
             name: name.to_string(),
         }
     }
@@ -170,12 +177,12 @@ impl Bridge {
             let mut current = HashMap::new();
             let mut editors = HashMap::new();
             let mut focus = ROOT;
+            let mut allocate = || {
+                self.last_id += 1;
+                NodeId(self.last_id)
+            };
             let mut add = |hit: Hit, mut node: Node, r: Rect| {
-                let id = *self.seen.entry(hit).or_insert_with(|| {
-                    let id = NodeId(self.next);
-                    self.next += 1;
-                    id
-                });
+                let id = self.seen.get(&hit).copied().unwrap_or_else(&mut allocate);
                 node.set_bounds(accesskit::Rect::new(
                     r.x.into(),
                     r.y.into(),
@@ -193,14 +200,10 @@ impl Bridge {
                         .fields
                         .remove(&target)
                         .filter(|f| f.session == session && f.value == value)
-                        .unwrap_or_else(|| {
-                            let run = NodeId(self.next);
-                            self.next += 1;
-                            Field {
-                                run,
-                                value: value.to_owned(),
-                                session,
-                            }
+                        .unwrap_or_else(|| Field {
+                            run: allocate(),
+                            value: value.to_owned(),
+                            session,
                         });
                     let mut text = field.expose(&mut node, editor);
                     if editor.is_none_or(|e| e.mark.is_none()) {
@@ -251,6 +254,7 @@ impl Bridge {
             }
             self.seen = current;
             self.fields = editors;
+            group_fields(&mut root, &mut nodes, !self.fields.is_empty());
             nodes.insert(0, (ROOT, root));
             TreeUpdate {
                 nodes,

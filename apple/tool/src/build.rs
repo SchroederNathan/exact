@@ -582,6 +582,7 @@ fn build_at(
         hooks.alerts_acceptance = (development || simulator) && app == "apple-alerts";
         hooks.sdui = selection::sdui(&plan);
         own.config.file_picker = hooks.file_picker;
+        own.config.file_cancel = hooks.file_cancel;
         own.config.bound_path = plan
             .nodes
             .iter()

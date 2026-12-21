@@ -1,7 +1,7 @@
 //! The VM stays on the worker while an imported operation awaits the UI.
 //! Ordinary operations retain their caller. Shared promises belong to the actor.
 use super::{Answers, Batch, Engine, Interim, Request, Runtime, Ticket};
-use crate::app_modules::Nested;
+use crate::app_modules::{ModuleResult, Nested};
 use exact_js_ibex::LocalCall;
 use std::{collections::BTreeMap, sync::mpsc};
 
@@ -22,7 +22,7 @@ pub(super) struct Completion {
     actor: Option<(ActorOperation, Lease, Ticket)>,
     ticket: u64,
     id: u64,
-    result: Option<Result<Vec<u8>, String>>,
+    result: Option<ModuleResult>,
 }
 
 impl Dispatch {
@@ -119,7 +119,7 @@ impl Jobs {
         };
         if done
             .result
-            .is_some_and(|result| job.complete(done.id, result).is_ok())
+            .is_some_and(|result| job.complete_reply(done.id, result).is_ok())
         {
             self.resume(capability, job, &mut answers);
         } else {

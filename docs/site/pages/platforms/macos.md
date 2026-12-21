@@ -304,6 +304,115 @@ component App:
 
 In a real app, call `WordStore.signIn()` after successful authentication. On sign-out, call `signOut()` on that store, clear any private state in the UI and close the old account’s windows before the next login. Finishing a stream alone can leave its last value on screen.
 
+## Undo a database edit in one Mac window
+
+In a Swift provider, use `self.context.displayView?.window?.undoManager`. The module’s `self.context` has the view. The operation’s `context: CallContext` describes the request. Get the manager before the write. Looking up `NSApp.keyWindow` after the write could put the edit in another window’s history.
+
+Extend [Words](#share-a-swift-store-across-mac-windows) to archive three rows in one transaction. Both windows observe the same rows. Only the module that made the edit registers Undo. Leave ⌘Z and ⇧⌘Z to the standard Edit menu so a focused text editor can handle them first through the [AppKit responder chain](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/UndoArchitecture/Articles/AppKitUndo.html).
+
+### Commit before registering Undo
+
+In `WordStore.swift`, add `var archived: Bool = false` to `Word` and include `archived INTEGER NOT NULL DEFAULT 0` in the example’s `CREATE TABLE` statement. In the observation, replace `Word.order` with `Word.where { !$0.archived }.order`. Add this method to `WordStore`, rebuild `WordKit` and copy the framework back into the app.
+
+```swift
+public func setArchived(_ archived: Bool, ids: [Int]) async throws {
+  enum ArchiveError: Error { case rowUnavailable }
+  guard let db else { throw CancellationError() }
+  try await db.write { db in
+    for id in ids {
+      try db.execute(
+        sql: "UPDATE words SET archived = ? WHERE id = ? AND archived = ?",
+        arguments: [archived, id, !archived])
+      guard db.changesCount == 1 else { throw ArchiveError.rowUnavailable }
+    }
+  }
+}
+```
+
+If a row is missing or already has the requested state, throwing rolls back the whole batch. Add `async archive() -> bool` to `module.contract` and import `archive` with the other operations in `app.contract`. Add a mutation and an action to `App`.
+
+```contract
+  mutation archived as shape bool
+  action archiveWords:
+    send archived = archive()
+```
+
+Under `main`, add the button and a place to try text undo.
+
+```contract
+      button "Archive" press=archiveWords disabled=pending(archived) testId="archive"
+      if failed(archived):
+        text "Archive failed" testId="archive-error"
+      textarea aria-label="Draft" height=80 testId="draft"
+```
+
+### Register Redo before starting the async write
+
+Add `import AppKit` and `import enum ExactModules.ModuleCallError` to `Words.swift`. Put these members in `WordsModule`. The operation requires an attached window. One call to `register` after the commit covers all three rows.
+
+This example uses the first three IDs in a fresh database. In an app with a selection, capture the selected IDs once so Undo and Redo always edit the same rows.
+
+```swift
+private weak var history: UndoManager?
+private var pending: [(ids: [Int], archived: Bool)] = []
+private var writer: Task<Void, Never>?
+
+func archive(context: CallContext, args: LocalWords_ArchiveArgs) async throws -> Bool {
+  guard writer == nil else { throw ModuleCallError.busy(resource: "archive") }
+  guard let store, let manager = self.context.displayView?.window?.undoManager
+  else { throw CancellationError() }
+  let ids = [1, 2, 3]
+  try await store.setArchived(true, ids: ids)
+  guard !Task.isCancelled, store === WordStore.current,
+    self.context.displayView?.window?.undoManager === manager
+  else { return true }
+  history = manager
+  register(ids, archived: false)
+  return true
+}
+
+private func register(_ ids: [Int], archived: Bool) {
+  history?.registerUndo(withTarget: self) { module in
+    guard let store = module.store, store === WordStore.current else { return }
+    module.register(ids, archived: !archived)
+    module.pending.append((ids, archived))
+    if module.writer == nil {
+      module.writer = Task { await module.writeEdits(to: store) }
+    }
+  }
+  history?.setActionName("Archive")
+}
+
+private func writeEdits(to store: WordStore) async {
+  defer { writer = nil }
+  do {
+    while !pending.isEmpty && !Task.isCancelled {
+      let (ids, archived) = pending.removeFirst()
+      try await store.setArchived(archived, ids: ids)
+    }
+  } catch {
+    pending.removeAll()
+    history?.removeAllActions(withTarget: self)
+    guard !Task.isCancelled, store === WordStore.current,
+      let window = context.displayView?.window else { return }
+    let alert = NSAlert()
+    alert.messageText = "Could not change the archive. Check the current rows."
+    alert.beginSheetModal(for: window, completionHandler: nil)
+  }
+}
+```
+
+In the existing `destroy()`, call `writer?.cancel()` and `history?.removeAllActions(withTarget: self)` before finishing the stream.
+
+The [undo manager](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/UndoArchitecture/Articles/UndoManager.html) records the inverse as Redo only while the Undo handler runs. Registering it after an `await` would create a new Undo entry. The writer processes rapid Undo and Redo requests in order. If one fails, it discards the remaining requests and clears only this module’s actions. The observations keep showing the committed rows.
+
+### Try it in two windows
+
+1. Rebuild and launch Words. Press **Open** to create a second window. In the first, press **Oak**, **Elm**, then **Archive**, waiting for each change. The third row is missing. Both windows still show **oak elm** and neither has an Undo entry.
+2. Press **Oak** again, then **Archive**. Both windows show **No words**. Only the first offers **Edit → Undo Archive**.
+3. Type in **Draft** and press ⌘Z. The text changes and the rows stay archived. Move focus out of the editor and choose **Undo Archive**. Both windows show **oak elm oak**. Choose **Redo Archive** to hide all three again.
+4. Undo again in the first window. Press **Archive** in the second. **Redo Archive** in the first now fails because the second has already archived the rows. The second window can still undo its edit.
+
 ## Export a prepared file
 
 `exact check macos` refuses both `saveFile` (copy an existing file) and `showSaveFilePicker` (choose a destination). For **Save As**, use the [deck module and Contract button](ios.md#export-a-prepared-file) and implement `exportDeck` in `modules/deck/macos/Deck.swift`.

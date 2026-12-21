@@ -32,6 +32,8 @@ pub(crate) mod shortcut;
 pub(crate) mod entry;
 #[cfg(feature = "system-theme")]
 mod theme;
+#[cfg(feature = "system-theme")]
+pub use theme::app_dark_mode;
 
 const STOPPED: u32 = WM_APP + 1;
 const CAPTION: u32 = WM_APP + 4;
@@ -222,6 +224,8 @@ unsafe fn window(
     if hwnd.is_null() {
         return Err(error("CreateWindowExW"));
     }
+    #[cfg(feature = "system-theme")]
+    theme::title_bar(hwnd);
     let result = initial_size(hwnd).and_then(|()| pump(hwnd));
     DestroyWindow(hwnd);
     UnregisterClassW(class.lpszClassName, class.hInstance);
@@ -371,7 +375,7 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     let notifier = notify.then(|| std::sync::Arc::new(port.tx.clone()));
     let sender = notifier.as_ref().map(std::sync::Arc::downgrade);
     #[cfg(feature = "system-theme")]
-    let _theme = theme::watch(hwnd, targets.clone(), sender.clone().unwrap());
+    let _theme = theme::watch(targets.clone(), sender.clone().unwrap());
     ShowWindow(hwnd, SW_SHOWNORMAL);
     let worker = thread::Builder::new()
         .stack_size(8 << 20)

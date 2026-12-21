@@ -62,6 +62,89 @@ component App:
 }
 
 #[test]
+fn bar_prominence_links_only_for_header_actions_that_can_request_it() {
+    let src = r#"
+routes nav:
+  home "/"
+component App:
+  state active = false
+  state label = "hello"
+  action toggle:
+    active = !active
+    label = label + "x"
+  view:
+    main:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationBar="auto":
+          header:
+            h1 "Edit"
+            button press=toggle buttonStyle="plain":
+              text "Done"
+          button press=toggle buttonStyle="bordered-prominent":
+            text "Continue"
+"#;
+    let linked = |style: &str, reloadable| {
+        let plan = contract::compile(&src.replace(r#""plain""#, style)).unwrap();
+        let mut hooks = super::super::SwiftHooks {
+            button: true,
+            button_face: true,
+            ..Default::default()
+        };
+        hooks.select_chrome_extras(true, &plan, reloadable, &mut Vec::new());
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        links.contains("ButtonFaceOverride.borderedProminent")
+    };
+    for (style, expected) in [
+        (r#""plain""#, false),
+        (r#""bordered-prominent""#, true),
+        (r#"(active ? "plain" : "bordered-prominent")"#, true),
+        (r#"(active ? "plain" : "filled")"#, false),
+        (
+            r#"(label.trim() == "" ? "plain" : "bordered-prominent")"#,
+            true,
+        ),
+        (r#"(label.trim() == "" ? "plain" : "filled")"#, false),
+        (
+            r#"(label.trim() == "bordered-prominent" ? "plain" : "filled")"#,
+            false,
+        ),
+    ] {
+        assert_eq!(linked(style, false), expected, "{style}");
+    }
+    assert!(linked(r#""plain""#, true));
+}
+
+#[test]
+fn bar_prominence_follows_match_results_including_an_open_arm() {
+    for (some, expected) in [
+        (r#""filled""#, false),
+        (r#""bordered-prominent""#, true),
+        ("label.trim()", true),
+    ] {
+        // Compile the match as text because buttonStyle only admits literal choices.
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state label = "hello"
+  view:
+    text (match parseNumber(label) {{ case some(n) => {some}, case none => "plain" }})
+"#
+        ))
+        .unwrap();
+        let text = plan
+            .bindings
+            .iter()
+            .find(|b| b.is_prop(exact_schema::PropId::Text))
+            .unwrap();
+        assert_eq!(
+            selection::may_return_word(&plan, &text, "bordered-prominent"),
+            expected,
+            "{some}"
+        );
+    }
+}
+
+#[test]
 fn fold_env_hooks_are_absent_by_default_and_emitted_when_selected_1245() {
     use super::super::SwiftHooks;
 

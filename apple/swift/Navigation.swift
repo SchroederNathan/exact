@@ -1025,8 +1025,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       }
       // Native tab and split containers above can resize independently of the session.
       if containersOnly { continue }
-      let placed =
-        snapshot?.entries.contains(where: { $0.node == outlet }) == true ? nil : placement(outlet)
+      let placed = entryByNode[outlet] == nil ? placement(outlet) : nil
       var frame = bounds
       if let (parent, rect) = placed {
         frame = parent.convert(rect, to: self)
@@ -1418,7 +1417,7 @@ private func syncInspector(_: some UIView, _: [ExactSceneEntry]) -> UInt64? { ni
 // new scene, its existing placement still determines the page to measure.
 @MainActor func settleWindowPlacement(_ host: SessionView, from previous: CGSize) {
   guard usesOwnerViewport(host) else { return }
-  for outlet in host.navigation.keys {
+  for outlet in host.navigation.keys where host.entryByNode[outlet] == nil {
     if let (parent, frame) = host.placement(outlet), parent === host,
       frame == CGRect(origin: .zero, size: previous)
     {

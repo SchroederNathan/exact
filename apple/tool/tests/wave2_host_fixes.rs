@@ -903,6 +903,7 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
 mod bar_item_seeds;
 
 const CHROME_BAR_ITEMS_HARNESS: &str = concat!(
+    include_str!("../../glass/ButtonConfiguration.swift"),
     include_str!("navigation/BarItemScene.swift"),
     include_str!("navigation/BarTitles.swift"),
 );
@@ -914,8 +915,9 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let start = navigation.find("  func layoutEntries(").unwrap();
     let end = start + navigation[start..].find("\n  }").unwrap() + 4;
     let chrome_src = format!(
-        "{}\nextension SessionView {{\n{}\n}}\n",
+        "{}\n{}\nextension SessionView {{\n{}\n}}\n",
         fs::read_to_string(swift.join("Chrome.swift")).unwrap(),
+        include_str!("../../swift/ChromeProminence.swift"),
         &navigation[start..end]
     );
     let tmp = tempfile::tempdir().unwrap();
@@ -924,7 +926,10 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let harness_path = tmp.path().join("Harness.swift");
     let bin = tmp.path().join("chrome_bar_items");
 
-    fs::write(&harness_path, CHROME_BAR_ITEMS_HARNESS).unwrap();
+    let style = exact_core_plan::measured_button_style("bordered-prominent").unwrap();
+    let harness =
+        format!("let borderedProminentStyle: UInt32 = {style}\n{CHROME_BAR_ITEMS_HARNESS}");
+    fs::write(&harness_path, &harness).unwrap();
     let badge_path = repo_root().join("apple/swift/ChromeBadge.swift");
     let arr_bar_path = repo_root().join("apple/swift/ArrangementBar.swift");
     let readout_path = repo_root().join("apple/swift/ChromeReadout.swift");
@@ -1002,7 +1007,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         &repo_root(),
         tmp.path(),
         &stdout,
-        CHROME_BAR_ITEMS_HARNESS,
+        &harness,
         &sources,
         &mutant,
         compile_swift,

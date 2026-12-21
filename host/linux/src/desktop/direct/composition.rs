@@ -205,6 +205,18 @@ fn in_session(first: u32, last: u32, event: u32) -> bool {
     last.wrapping_sub(event) <= last.wrapping_sub(first)
 }
 
+impl Model {
+    pub(super) fn commit_text(&mut self, delete: (u32, u32), text: Option<&str>) {
+        let Some(e) = &mut self.editor else {
+            return;
+        };
+        if replace(&mut e.value, &mut e.cursor, &mut e.anchor, delete, text) {
+            self.dirty = true;
+            self.send_edit();
+        }
+    }
+}
+
 impl Method {
     pub fn receive(&mut self, host: &mut Model, event: Event) {
         if matches!(event, Event::Enter { .. } | Event::Leave { .. }) {
@@ -250,16 +262,7 @@ impl Method {
                 host.dirty |= e.mark.is_some() || batch.mark.is_some();
                 e.mark = batch.mark;
                 self.from_method = true;
-                if replace(
-                    &mut e.value,
-                    &mut e.cursor,
-                    &mut e.anchor,
-                    batch.delete,
-                    batch.commit.as_deref(),
-                ) {
-                    host.dirty = true;
-                    host.send_edit();
-                }
+                host.commit_text(batch.delete, batch.commit.as_deref());
             }
             _ => {}
         }

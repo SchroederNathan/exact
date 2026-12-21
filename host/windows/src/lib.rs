@@ -34,6 +34,8 @@ pub use playlist::PlaylistNames;
 mod win32;
 #[cfg(all(windows, feature = "file-picker"))]
 pub use choose::{choose, choose_file};
+#[cfg(all(windows, feature = "system-theme"))]
+pub use win32::app_dark_mode;
 #[cfg(all(windows, feature = "quads"))]
 pub use win32::run_animated;
 #[cfg(all(windows, feature = "file-picker"))]

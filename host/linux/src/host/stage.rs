@@ -93,12 +93,16 @@ where
         }
     }
 
+    /// Resolve the same nested color scopes for a native control as for the frame.
+    pub fn palette_at(&self, node: u32) -> crate::paint::Palette {
+        self.palette()
+            .at(&self.snapshot, &self.companion, Some(node))
+    }
+
     /// Field background and text in RGBA order for a native dark editor.
     pub fn dark_field_colors(&self, node: u32) -> Option<(u32, u32)> {
         use exact_scene::ColourRole::{Field, FieldText};
-        let colors = self
-            .palette()
-            .at(&self.snapshot, &self.companion, Some(node));
+        let colors = self.palette_at(node);
         if !colors.dark {
             return None;
         }

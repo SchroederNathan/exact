@@ -673,7 +673,10 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
   private var active: [UInt32: (popover: NSPopover, onClose: (UInt32) -> Void)] = [:]
 
   typealias Anchor = (view: NSView, rect: NSRect)
-  func show(_ id: UInt32, content: NSView, anchor: Anchor, onClose: @escaping (UInt32) -> Void)
+  func show(
+    _ id: UInt32, content: NSView, anchor: Anchor, transient: Bool,
+    onClose: @escaping (UInt32) -> Void
+  )
     -> Bool
   {
     close(id)
@@ -681,7 +684,7 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
     let vc = NSViewController()
     vc.view = content
     let pop = NSPopover()
-    pop.behavior = .transient
+    pop.behavior = transient ? .transient : .applicationDefined
     pop.delegate = self
     pop.contentViewController = vc
     pop.show(relativeTo: anchor.rect, of: anchor.view, preferredEdge: .maxY)

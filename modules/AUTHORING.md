@@ -246,6 +246,7 @@ type Reading = {
 
 module:
   async describe(label: string) -> Reading
+  async import(label: string) -> string
   value ready: boolean
   stream samples: string lossless(8)
   view meter-view:
@@ -276,10 +277,25 @@ must be listed. An import used only for its type brings in no provider.
   Commands targeting a hidden or retired instance can fail.
 
 TypeScript can await an operation from an async function in `app.ts`.
-To use the example declaration, import
-`import { describe as describeMeter } from "local/meter"` and call
-`await describeMeter({ label: "A" })`. Use `Uint8Array` for bytes.
-Keep subscriptions, published values and view bindings in Contract.
+For example, add `import { describe as describeMeter } from "local/meter"`
+and call `await describeMeter({ label: "A" })`.
+
+The module exports each operation under its declared name. Since
+`import` is a keyword, give it a local alias with
+`import { import as importWord } from "local/meter"` and call
+`await importWord({ label: "A" })`.
+
+Use `Uint8Array` for bytes. Keep subscriptions, published values and
+view bindings in Contract.
+
+On iOS and macOS, a Swift operation can throw `ModuleCallError.busy` or
+`ModuleCallError.invalidArgument`. In an app session, check the rejected
+error's `code` in TypeScript or `Failure.code` in Contract for `busy` or
+`invalidArgument`. For example, offer a retry for `busy`. The resource,
+field and detail stay private. Other Swift errors have no TypeScript code
+and use `error` in Contract. An iOS background handler receives the same
+TypeScript codes. When a provider throws, both callers receive the
+message `native provider declined the request`.
 
 In `exact test`, set up a reply before the step that makes `app.ts` call
 a local module operation. For the starter's `read`, add
@@ -413,7 +429,7 @@ import against its own `packages` list in `app.json` and its own
 | Host | Provider entry | Libraries and resources |
 |---|---|---|
 | Web | Export operations from one `web/index.mjs`, `index.js` or `index.ts`. Each receives an options object and a context with an abort signal. Export `implementation(context)` for per-session state. | Use statically resolvable imports within the app. The publisher bundles lazy imports into the same content-addressed module. A second output such as an extracted CSS file requires separate packaging. |
-| iOS and macOS | Put shared Swift in `apple/`, and platform-specific files in `ios/` or `macos/`. Give each selected file a distinct name. Import `ExactAppModules`, subclass `ExactModule` and implement the generated method signature. An operation named after a Swift keyword keeps its name, written in backticks, as in `` func `import`(context: CallContext, args: LocalMeter_ImportArgs) async throws -> String ``. The generator also puts backticks around Swift keywords used as argument names, record fields or view properties, as in `` public let `default`: String ``. Wire keys and argument validation errors use the declared names without backticks. | Put a Swift package under `SDK/<Product>/Package.swift` in the platform directory. Use the product name for its directory. Keep the shared lock at `modules/Package.resolved`. Use `Resources/*.bundle` and `Frameworks/<sdk>/*.framework` for native inputs. |
+| iOS and macOS | Put shared Swift in `apple/`, and platform-specific files in `ios/` or `macos/`. Give each selected file a distinct name. Import `ExactAppModules`, subclass `ExactModule` and implement the generated method signature. An operation named after a Swift keyword keeps its name, written in backticks, as in `` func `import`(context: CallContext, args: LocalMeter_ImportArgs) async throws -> String ``. The generator also puts backticks around Swift keywords used as argument names, record fields or view properties, as in `` public let `default`: String ``. Wire keys and argument validation errors use the declared names without backticks. | Put a Swift package under `SDK/<Product>/Package.swift` in the platform directory. Use the product name for its directory. [Pin Swift dependencies](#pin-swift-dependencies) in `modules/Package.resolved`. Use `Resources/*.bundle` and `Frameworks/<sdk>/*.framework` for native inputs. |
 | Android | Put Kotlin sources under `android/` in the generated package. Implement a suspending function with `ExactModuleContext` first, followed by the declared arguments in order. | Place JARs and AARs alongside the Kotlin provider. Give resource libraries distinct namespaces. A byte-identical shared archive is packaged once. |
 | Linux | Put the provider in one `linux/lib.rs`. Any other file or directory in `linux/` is refused. Import the generated `super::api` module. For `async` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. For `present` operations, implement `Presentations` on a `pub struct Presenter`. For a view, implement the view's `Implementation` on a `pub struct` named after the view in PascalCase, such as `ItemEntry`. Its `widget` method returns a `gtk::Widget`. | The provider builds against the `exact-linux` crate alone, and any other compiler input is refused. Keep it self-contained in `lib.rs`. Use GTK from `exact_linux::desktop::views::gtk`. Operation arguments and view props must be required `bool`, `number` or `string` values, and view events take no payload or one of those types. A result can also be `unit` or a record of such fields. A Linux module can require at most one capability: `clipboard.write` or `media.camera`. With a capability, it needs at least one operation, and every operation must be `present` and return `bool` (`media.camera` also allows `string` and needs a view). A view command must use `once` and take only required `bool`, `number` or `string` arguments, none named `target`. Streams and published values are refused. An app that uses Linux modules cannot also use an `app.ts` worker, a Rust query worker or custom protocol handlers. |
 
@@ -481,6 +497,71 @@ Review and check in the pins. Exact invokes Gradle offline on a copy of
 the selected inputs. Warm the cache or include a local Maven repository
 in the SDK. Use the host Kotlin standard library. Resolve conflicting
 versions of a shared dependency before building.
+
+### Pin Swift dependencies
+
+If two modules depend on remote Swift packages, resolve them together.
+Running `swift package resolve` inside one SDK sees only its dependencies.
+SwiftPM ignores that SDK's lock when building the app. Exact builds the
+selected products together for each target. Both iOS and macOS read
+`modules/Package.resolved` with automatic resolution disabled.
+
+To create the shared lock, give SwiftPM one temporary package that
+depends on every selected product. Start with an empty `.exact/SwiftPins/`
+in your app and save this as `.exact/SwiftPins/Package.swift`. Replace
+the paths and product names with yours.
+
+```swift
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+  name: "SwiftPins",
+  dependencies: [
+    .package(path: "../../modules/books/ios/SDK/BookKit"),
+    .package(path: "../../modules/labels/ios/SDK/LabelKit")
+  ],
+  targets: [
+    .target(name: "SwiftPins", dependencies: [
+      .product(name: "BookKit", package: "BookKit"),
+      .product(name: "LabelKit", package: "LabelKit")
+    ])
+  ]
+)
+```
+
+Here the `macos/SDK/` packages require the same dependencies as their
+`ios/SDK/` counterparts, so each product appears once. Include any
+macOS-only products with their `macos/SDK/` paths. A shared dependency
+needs a version that satisfies both platforms.
+
+Run this from the app directory to create the lock or refresh it after
+a manifest change. SwiftPM keeps existing pins that still satisfy the
+requirements. If resolution fails, the app's lock stays untouched.
+
+```sh
+(
+  set -e
+  pins=.exact/SwiftPins
+  mkdir -p "$pins/Sources/SwiftPins"
+  touch "$pins/Sources/SwiftPins/Anchor.swift"
+  if [ -f modules/Package.resolved ]; then
+    cp modules/Package.resolved "$pins/"
+  fi
+  xcrun swift package --package-path "$pins" resolve
+  cp "$pins/Package.resolved" modules/
+)
+```
+
+To [update dependencies](https://docs.swift.org/main/documentation/packagemanagerdocs/resolvingpackageversions/)
+within the declared ranges, replace `resolve` with `update`. To request an
+update for one package, use its `identity` from the lock, for example
+`update pagestore`.
+
+Review and commit `modules/Package.resolved` with the SDK manifests.
+Leave `.exact/SwiftPins/` out of version control. From a clean checkout,
+run `exact build ios --sdk simulator` and `exact build macos`. Both builds
+should use the committed pins without changing the lock.
 
 ### Reuse a Swift package result
 
@@ -909,14 +990,23 @@ For Sign in with Apple on iOS and macOS, declare `requires signin.apple`
 in the provider's `module.contract` and add `"signin.apple"` to `grants`
 in `app.json`. When the app links that provider, Exact requests the
 [Sign in with Apple entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.applesignin)
-with the value `["Default"]`. On iOS, enable the capability for the app ID
-and use a provisioning profile that includes it when signing for a device.
+with the value `["Default"]`. Enable the capability for the app ID. When
+signing for an iOS device, use a provisioning profile that includes it.
 
 On macOS, Exact cannot embed the provisioning profile this provider
 needs. It refuses ad hoc signing, any `--sign-identity` and `exact dev macos`.
 Run `exact build macos --unsigned`, adding `--release` for a release.
-The builder writes the entitlements plist beside the app and prints its
-path (`result.entitlements_path` with `--json`).
+For example, the builder writes `Probe.entitlements.plist` beside
+`Probe.app`. It prints the plist path (`result.entitlements_path` with
+`--json`).
+
+Exact reports
+[`build.entitlements-conflict`](../diag/REFERENCE.md#build.entitlements-conflict)
+if it cannot verify an existing plist or if a directory, symlink or other
+non-regular entry blocks the digest path (`work/Probe.entitlements.sha`
+in this example). Rebuild with a fresh `--out` directory. To reuse the
+same directory, first move aside the plist, if present, and any entry
+blocking the digest path.
 
 Embed a Mac development or Mac App Store provisioning profile that sets
 `com.apple.developer.applesignin` to `["Default"]`, then sign the app

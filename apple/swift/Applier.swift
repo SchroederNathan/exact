@@ -432,7 +432,7 @@ final class SessionView: UIView {
   #if IMAGES
     let imageLoader = ImageLoader()
     var pendingImageSizes: [UInt32: (ExactSceneNaturalImageSize, String)] = [:],
-      imageSizePosted = false
+      imageSizePosted = false, buttonFaceSizePending = false, flushingButtonFaceSizes = false
     #if RESIDENT
       var heldImageReport: (ExactSceneNaturalImageSize, String)?
     #endif
@@ -839,6 +839,8 @@ final class SessionView: UIView {
       for view in views.values { (view as? SceneImageView)?.cancelImage() }
       pendingImageSizes.removeAll()
       imageSizePosted = false
+      buttonFaceSizePending = false
+      flushingButtonFaceSizes = false
     #endif
     #if ALERTS
       dialogues.dispose()

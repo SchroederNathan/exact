@@ -321,8 +321,8 @@ struct ProbeEntry {
 @MainActor func usesOwnerRegions(_ view: SessionView) -> Bool { true }
 @MainActor func acceptsOwner(_ view: SessionView, _ route: UInt32) -> Bool { route == 1 }
 func bindLinkDestination(_: SessionView, _: UIView) {}
-@MainActor func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView) {
-  if let c = content as? SceneContent { view.scheduleOwnerReport(c) }
+@MainActor func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView, layout: Bool = false) {
+  if let c = content as? SceneContent { view.scheduleOwnerReport(c, layout: layout) }
 }
 @MainActor func refreshScrollTerms(_ view: SessionView, within owner: UIView? = nil) {
   view.refreshes += 1
@@ -1234,7 +1234,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         ..hooks.find("@MainActor func scrollPaddingHook").unwrap()];
     let completion = &reports[..reports.find("struct ScrollReport").unwrap()];
     let axis =
-        format!("typealias ReportingScrollBase = UIScrollView\ntypealias SceneContentBase = UIView\n{completion}\n{clip}\n{axis}");
+        format!("typealias ReportingScrollBase = UIScrollView\n\n{completion}\n{clip}\n{axis}");
     let backing = axis.replace("stripClipWidth(s as UIView, port.width)", "port.width");
     assert_ne!(backing, axis);
     let sheets = include_str!("navigation/SheetInsets.swift");

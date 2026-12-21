@@ -241,7 +241,7 @@ fn resolve_packages(
             provider.sources.push(app.join("AudioInput.swift"));
         }
         let module = codegen::pascal_slug(&schema.package_id);
-        let stem = module.strip_prefix("Local").unwrap_or(&module);
+        let provider_type = codegen::swift_provider(&module);
         if let Some(first) = seen.insert(module.clone(), id) {
             return Err(format!("Swift target {module} belongs to both {first} and {id}").into());
         }
@@ -265,7 +265,7 @@ fn resolve_packages(
         bindings.push_str("import Foundation\nimport ExactAppModules\n");
         writeln!(
             bindings,
-            "@MainActor public func {module}Provider() -> ExactModule.Type {{ {stem}Module.self }}"
+            "@MainActor public func {module}Provider() -> ExactModule.Type {{ {provider_type}.self }}"
         )
         .unwrap();
         // Updates may use any public sibling of this package. Generate the
@@ -297,8 +297,8 @@ fn resolve_packages(
                 .any(|d| local::view_tag(id, &d.name) == tag) =>
                 "{id} has no view for {tag}");
         }
-        super::calls::adapter(&schema, &module, stem, &mut bindings);
-        super::views::emit(&schema, &module, stem, &mut bindings);
+        super::calls::adapter(&schema, &module, &provider_type, &mut bindings);
+        super::views::emit(&schema, &module, &provider_type, &mut bindings);
         if bindings.contains("ExactByteLayout.") {
             bindings.push_str(include_str!("../../../../native-views/NativeBytes.swift"));
         }

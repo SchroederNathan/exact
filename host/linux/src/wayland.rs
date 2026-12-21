@@ -177,7 +177,16 @@ fn xrgb(pixels: &[u32]) -> std::borrow::Cow<'_, [u8]> {
     std::borrow::Cow::Owned(pixels.iter().flat_map(|p| p.to_le_bytes()).collect())
 }
 
+#[cfg(feature = "wayland-fields")]
+impl Output {
+    fn transfers(&self) -> std::iter::Empty<rustix::event::PollFd<'_>> {
+        std::iter::empty()
+    }
+}
+
 impl Input {
+    #[cfg(feature = "wayland-fields")]
+    const KEY_DOWN: fn(u32, u32) -> Self = |code, _| Self::KeyDown(code);
     const RESIZE: Option<fn(u32, u32) -> Self> = None;
     const KEY_UP: Option<fn(u32) -> Self> = Some(Self::KeyUp);
     fn repeats(code: u32) -> bool {

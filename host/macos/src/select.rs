@@ -131,6 +131,7 @@ selection_flags! {
         hatches: false,
         key_routes: false,
         file_picker: false,
+        file_cancel: false,
         bound_path: true,
         date_picker: true,
         select_control: true,

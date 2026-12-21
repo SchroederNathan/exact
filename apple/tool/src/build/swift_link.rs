@@ -1,7 +1,7 @@
 //! Swift compiler invocation assembly, linker flags, and executable verification
 //! helpers extracted from `build.rs`.
 use super::*;
-use exact_core_plan::BindingKey;
+use exact_core_plan::{handles, BindingKey};
 
 impl swift_hooks::SwiftHooks {
     pub(super) fn emit_media_hooks(&self, out: &mut String) {
@@ -222,6 +222,10 @@ pub(super) fn select_opt_in_hosts(
         hooks.file_picker || hooks.date_picker.day,
         "swift/PickerButton",
     );
+    hooks.file_cancel = hooks.file_picker
+        && (reloadable
+            || exact_core_plan::file_inputs(plan)
+                .any(|id| handles(plan, &plan.node(id), exact_plan::EventKind::Cancel)));
     sources.swift(hooks.file_picker, "scene/PickedFiles");
     sources.swift(hooks.file_picker, "swift/FilePicker");
     sources.swift(hooks.date_picker.any(), "scene/PickerValue");

@@ -60,6 +60,7 @@ component Files:
   state parents: Visit[] = []
   state future: Visit[] = []
   state returning = false
+  state pageStep = 0
   state overview = false
   state nameCursor = 0
   state revealName = ""
@@ -81,8 +82,11 @@ component Files:
   derive needle = filtering ? query.toLowerCase() : ""
   derive nameFilter = overview && query != listing.term ? query.toLowerCase() : ""
   derive names = nameFilter == "" ? directoryNames : directoryNames.filter(name => name.toLowerCase().includes(nameFilter))
-  derive entries = needle == "" || query == listing.term ? listing.entries : listing.entries.filter(item => item.name.toLowerCase().includes(needle))
-  derive revealKey = revealName == "" ? destination : (entries.find(item => item.name == revealName)?.id ?? "")
+  derive wholePage = needle == "" || query == listing.term
+  derive entries = wholePage ? listing.entries : listing.entries.filter(item => item.name.toLowerCase().includes(needle))
+  derive crossed = returning && pageStep != 0
+  derive edge = pageStep > 0 && listing.page == page ? 0 : entries.length - 1
+  derive revealKey = crossed ? entryAt(entries, edge).id : revealName == "" ? destination : (entries.find(item => item.name == revealName)?.id ?? "")
   derive anchor = rangeFrom == "" ? -1 : entries.map(item => item.id).indexOf(rangeFrom)
   derive picked = rangeFrom == "" ? (returning ? revealKey : choice) : anchor >= 0 ? rangeTo : ""
   derive cursor = entries.map(item => item.id).indexOf(picked)
@@ -137,6 +141,7 @@ component Files:
     reading = ""
   action browse(id: string, number: number, term: string):
     rangeFrom = ""
+    pageStep = 0
     overview = false
     revealName = ""
     search = term
@@ -147,6 +152,10 @@ component Files:
     page = number
     choice = ""
     revision = revision + 1
+  action crossPage(delta: number):
+    browse(folderId, listing.page + delta, listing.term)
+    pageStep = delta
+    returning = true
   action reverseOrder:
     descending = !descending
     browse(folderId, 0, listing.term)
@@ -263,6 +272,7 @@ component Files:
     if selected.folder:
       descend(selected)
     else:
+      returning = false
       reading = ""
       choice = ""
   action activate:
@@ -320,8 +330,14 @@ component Files:
             preventDefault()
           elif key == "Home" || key == "End" || key == "ArrowUp" || key == "ArrowDown":
             let index = moveTo(key, cursor, entries.length)
-            if event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && cursor >= 0:
+            let local = !event.ctrlKey && !event.altKey && !event.metaKey
+            let boundary = local && !event.shiftKey && !multiple && !inText && wholePage && index == cursor
+            if local && event.shiftKey && cursor >= 0:
               extend(multiple ? anchor : cursor, index)
+            elif boundary && key == "ArrowDown" && listing.more:
+              crossPage(1)
+            elif boundary && key == "ArrowUp" && listing.page > 0:
+              crossPage(-1)
             else:
               select(entryAt(entries, index))
             preventDefault()
@@ -461,13 +477,13 @@ component Files:
                     scroll flex=1 min-height=0 width="100%" padding=(readingText ? 6 : 0) box-sizing="border-box" tabindex=(readingText ? 0 : -1) aria-label=`Text preview of ${selected.name}` testId="reader":
                       text (content == "" ? "This file is empty." : content) font-size=15 white-space="pre-wrap" color="light-dark(#19313e, #e5f4fc)" testId="content"
             row height=32 flex-shrink=0 align-items="center" gap=8:
-              text (selected.folder ? `${selected.name}    /    ${returning ? "Folder" : "Enter to open"}` : selected.file ? `${selected.name}    /    ${selected.size} ${selected.size == 1 ? "byte" : "bytes"}` : "This item is unavailable.") color="light-dark(#1a594f, #97e4d9)" flex=1 min-width=0 font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="detail"
+              text (selected.folder ? `${selected.name}    /    ${returning && !crossed ? "Folder" : "Enter to open"}` : selected.file ? `${selected.name}    /    ${selected.size} ${selected.size == 1 ? "byte" : "bytes"}` : "This item is unavailable.") color="light-dark(#1a594f, #97e4d9)" flex=1 min-width=0 font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="detail"
               if showing:
                 button "List" press=showList width=72 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="selection"
               else:
-                button (selected.folder ? "Open" : "Clear") press=openOrClear contextPopover="file-actions" width=72 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="selection"
+                button (selected.folder ? "Open" : "Clear") press=openOrClear aria-keyshortcuts=(crossed && selected.folder ? "Enter" : "") contextPopover="file-actions" width=72 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="selection"
               if selected.file:
-                button (reading == "" ? "Preview" : "Hide") press=preview contextPopover="file-actions" width=84 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="preview"
+                button (reading == "" ? "Preview" : "Hide") press=preview aria-keyshortcuts=(crossed && !readingText ? "Enter" : "") contextPopover="file-actions" width=84 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="preview"
               button "Copy name" press=copyName aria-keyshortcuts="Control+C" width=100 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 background-color="light-dark(#146657, #8cdeca)" color="light-dark(#ffffff, #173643)" font-size=14 font-weight=600 testId="copy"
           row height=34 align-items="center" gap=8 flex-shrink=0:
             if !filtering && query != "":

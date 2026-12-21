@@ -518,7 +518,7 @@ fn modal_sheet_layout_hook_is_emitted_only_for_sheet_products() {
     let mut sheet_out = String::new();
     sheet_hooks.emit(&mut sheet_out);
     assert!(sheet_out
-        .contains("func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView)"));
+        .contains("func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView, layout: Bool = false)"));
     assert!(sheet_out.contains("func scheduleModalBoundsSyncHook(_ view: SessionView)"));
 }
 

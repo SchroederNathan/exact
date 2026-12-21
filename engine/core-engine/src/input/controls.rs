@@ -382,6 +382,19 @@ where
         Accepted
     }
 
+    #[cfg(any(
+        exact_engine_development,
+        all(exact_native, any(not(exact_core_product), exact_file_cancel))
+    ))]
+    pub(super) fn cancel_file_pick(&mut self, id: SlotId, writes: &mut Vec<Write>) -> Verdict {
+        let session = self.session.as_ref().expect("mounted target");
+        if session.handler(id, EventKind::Cancel).is_some() {
+            self.deliver_action(id, EventKind::Cancel, None, writes)
+        } else {
+            Verdict::Accepted
+        }
+    }
+
     #[cfg(exact_engine_development)]
     pub(super) fn authored_pick(
         &mut self,
@@ -389,7 +402,6 @@ where
         wire: Option<&str>,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        use EventKind::Cancel;
         use Verdict::{Accepted, AppRefused, Dropped};
         if !self.authored_test() {
             return AppRefused;
@@ -407,11 +419,7 @@ where
             return Dropped;
         }
         let Some(wire) = wire else {
-            return if session.handler(id, Cancel).is_some() {
-                self.deliver_action(id, Cancel, None, writes)
-            } else {
-                Accepted
-            };
+            return self.cancel_file_pick(id, writes);
         };
         let multiple = props.flag(PropId::Multiple as u16) == Some(true);
         let Some(files) = picked_files(wire, multiple) else {

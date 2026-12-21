@@ -617,7 +617,7 @@ class ScreenController: LaunchScreen {
 
       override func layoutSubviews() {
         super.layoutSubviews()
-        if let host { sceneContentDidLayoutHook(host, self) }
+        if let host { sceneContentDidLayoutHook(host, self, layout: true) }
       }
       override func layoutMarginsDidChange() {
         super.layoutMarginsDidChange()
@@ -666,7 +666,7 @@ private func rowAccessElement<T: UIView, N>(_: T, _: N, _ parent: UIView) -> UIA
   UIAccessibilityElement(accessibilityContainer: parent)
 }
 private func applyWindowAccent(_: some UIView) {}
-private func sceneContentDidLayoutHook(_: some UIView, _: UIView) {}
+private func sceneContentDidLayoutHook(_: some UIView, _: UIView, layout: Bool = false) {}
 private func keepsViewportHeight(_: some UIView) -> Bool { false }
 private func installIbexCarrier<S: UIViewController, V: UIView>(_: S, _: V) {}
 private func flushWindowOwner(_: some UIView) {}

@@ -238,6 +238,8 @@ pub(crate) struct TrackFit {
     index: usize,
     base_sum: LayoutSum,
     pub table_max: Option<LayoutSum>,
+    pub table_rows: bool,
+    table_remainder_index: usize,
     growth_count: usize,
     next_growth_count: usize,
     auto_count: usize,
@@ -784,6 +786,11 @@ impl TrackFit {
             self.leading_collapsed += usize::from(self.active_count == 0);
             self.base_sum = self.base_sum.add_unit(t.base);
             if let Some(total) = self.table_max {
+                // The last column takes the remainder. Rows with zero height
+                // participate only when every row has zero height.
+                if !self.table_rows || total == LayoutSum::ZERO || t.limit() > LayoutUnit::ZERO {
+                    self.table_remainder_index = self.index;
+                }
                 self.table_max = (t.min == Breadth::Auto && t.max == Breadth::Auto)
                     .then(|| total.add_unit(t.limit()));
             }
@@ -956,11 +963,9 @@ impl TrackFit {
             let count = self.active_count as i64;
             let remaining = (self.auto_count as i128 - self.prefix) as i64;
             let increase = match self.table_max {
-                Some(max) if remaining > 1 => {
-                    table_growth(track, positive, self.base_sum, max, count)
-                }
-                // The last track receives the rounding remainder.
-                _ => (positive - self.distributed) / remaining,
+                Some(_) if self.index == self.table_remainder_index => positive - self.distributed,
+                Some(max) => table_growth(track, positive, self.base_sum, max, count),
+                None => (positive - self.distributed) / remaining,
             };
             track.base = track.base + unit(increase);
             self.distributed += increase;

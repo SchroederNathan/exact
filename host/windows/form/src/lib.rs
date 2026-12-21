@@ -12,7 +12,7 @@ use display::{Host, Painted, Rect};
 pub use document::SelectedNote;
 #[cfg(feature = "documents")]
 pub use document::LIMIT as DOCUMENT_BYTES;
-use exact_scene::{flag, Font, Kind, Text, TextColour};
+use exact_scene::{flag, Font, Kind, Text};
 use exact_windows_editor::{Edit, Field};
 use std::sync::Arc;
 
@@ -239,6 +239,10 @@ impl Form {
         self.resize_scaled(size, self.desired.1).map(|_| ())
     }
 
+    pub fn set_dark(&mut self, dark: bool) {
+        self.host.set_dark(dark);
+    }
+
     pub fn resize_scaled(&mut self, size: (u32, u32), scale: f32) -> Result<bool, String> {
         if !(1.0..=2.25).contains(&scale) {
             return Err("unsupported Windows text size".into());
@@ -392,27 +396,24 @@ impl Form {
                 }),
                 Kind::Field => {
                     let mount = mounts.next();
-                    fields.push(Face::project(
+                    let mut face = Face::project(
                         snap,
                         &self.host.companion().nodes[&node],
                         node,
                         area,
                         mount.map(|m| m.initial.clone()).unwrap_or_default(),
                         mount.and_then(|m| m.keyboard),
-                    ));
+                    );
+                    face.colors = self.host.dark_field_colors(node);
+                    fields.push(face);
                 }
                 Kind::Text => {
                     if let Some((_, text)) = snap.row::<Text>(node) {
                         let size = snap.row::<Font>(node).map_or(16., |(f, _)| f.size);
-                        // A role stores zero in the literal color slot. A literal
-                        // transparent color must still draw no ink.
-                        let color = snap
-                            .row::<exact_scene::ColourRoles>(node)
-                            .and_then(|(roles, _)| (roles.text as u8).checked_sub(1))
-                            .and_then(exact_schema::metrics::role_of)
-                            .map(|role| role.neutral_light)
-                            .or_else(|| snap.row::<TextColour>(node).map(|(c, _)| c.light))
-                            .unwrap_or(0x000000ff);
+                        let palette = self.host.palette_at(node);
+                        let color = palette
+                            .text_ink(snap, node)
+                            .unwrap_or_else(|| palette.pick([0x000000ff, 0xffffffff]));
                         let meta = self.host.companion().nodes.get(&node);
                         // Only pre-wrap opts into paragraphs. Live summaries keep one line.
                         let wrap = display::paint::white_space(meta)

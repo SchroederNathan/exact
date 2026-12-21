@@ -55,6 +55,21 @@ fn seeded_keyboard_uses_each_shared_keymap_from_the_start() {
         assert!(read(size - 1).is_none());
         let map = read(size).unwrap();
         assert_eq!(map.translate(30).text, Some('z'));
+        #[cfg(feature = "wayland-fields")]
+        {
+            let mut map = map;
+            for (mask, allowed) in [
+                (0, false),
+                (4, true),
+                (5, false),
+                (12, false),
+                (68, false),
+                (132, false),
+            ] {
+                map.masks(mask, 0, 0, 0);
+                assert_eq!(map.clipboard_chord(), allowed, "mask {mask}");
+            }
+        }
         assert_eq!(file.stream_position().unwrap(), offset);
     }
 }

@@ -110,6 +110,7 @@ fn legacy_native_identity_matrix() {
             | NativeEvent::Contextmenu
             | NativeEvent::ControlInput
             | NativeEvent::ControlChange
+            | NativeEvent::FileCancel
             | NativeEvent::Load
             | NativeEvent::ImageError
             | NativeEvent::Message

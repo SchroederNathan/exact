@@ -78,6 +78,19 @@ unsafe extern "system" fn child(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
     LRESULT(super::procedure(hwnd.0, msg, w.0, l.0))
 }
 
+impl Face {
+    pub fn contrast(&self) -> Option<Contrast> {
+        let rgb = |rgba: u32| {
+            let [r, g, b, _] = rgba.to_be_bytes();
+            COLORREF(u32::from_le_bytes([r, g, b, 0]))
+        };
+        self.colors.map(|(paper, text)| Contrast {
+            paper: rgb(paper),
+            text: rgb(text),
+        })
+    }
+}
+
 impl Port {
     fn post_field(&self, message: Message) -> Result<()> {
         self.tx
@@ -202,14 +215,7 @@ impl FieldHost for Port {
             return Err(E_UNEXPECTED.into());
         }
         control.revision.set(version);
-        let rgb = |rgba: u32| {
-            let [r, g, b, _] = rgba.to_be_bytes();
-            COLORREF(u32::from_le_bytes([r, g, b, 0]))
-        };
-        let colors = face.colors.map(|(paper, text)| Contrast {
-            paper: rgb(paper),
-            text: rgb(text),
-        });
+        let colors = face.contrast();
         let recolor = control.line.contrast() != colors;
         control.line.set_contrast(colors);
         let area = face.area;

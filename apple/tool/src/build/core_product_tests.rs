@@ -364,6 +364,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "exact_canvas_images",
         "exact_bound_path",
         "exact_file_input",
+        "exact_file_cancel",
         "exact_arrangement",
         "exact_date_input",
         "exact_wall_clock",
@@ -386,7 +387,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
     );
     assert!(
         !mac.iter()
-            .any(|arg| arg.contains("exact_file_input") || arg.contains("exact_key_routes")),
+            .any(|arg| arg.contains("exact_file_") || arg.contains("exact_key_routes")),
         "{mac:?}"
     );
     let mac_plain = dynamic_recipe(

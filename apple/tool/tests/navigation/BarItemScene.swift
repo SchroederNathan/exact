@@ -15,6 +15,13 @@ struct ExactSceneTextColour {
   var dark: UInt32
 }
 
+struct ExactSceneTextStyle { var weight: UInt32 }
+
+func sceneButtonFace(_ scene: Snapshot, _ id: UInt32) -> ButtonFaceOverride? {
+  scene.faceReads += 1
+  return scene.faces[id]
+}
+
 struct ExactScenePaint {
   var background_light: UInt32 = 0x0000_ffff
   var background_dark: UInt32 = 0xff00_00ff
@@ -122,6 +129,8 @@ final class Snapshot {
   var chromeItems: [UInt32: ExactSceneChromeItem] = [:]
   var kinds: [UInt32: SceneKind] = [:]
   var colours: [UInt32: ExactSceneTextColour] = [:]
+  var faceReads = 0
+  var faces: [UInt32: ButtonFaceOverride] = [:]
   var paints: [UInt32: ExactScenePaint] = [:]
   var covered: [UInt32: ExactSceneCovered] = [:]
   var entries: [ExactSceneEntry] = []
@@ -285,6 +294,7 @@ struct ChromeBarItemsMain {
       "0:9:gearshape8:Settings"
 
     snap.colours[24] = ExactSceneTextColour(light: 0xff00_00ff, dark: 0x0000_ffff)
+    snap.faces[24] = ButtonFaceOverride(style: borderedProminentStyle)
     session.applyNavigationChrome(changed: true, coverage: [21])
     check(headerView.isHidden, "authored header view must be hidden when covered by native bar")
     check(detailVC.title == "Detail", "native title must match header heading")
@@ -334,6 +344,9 @@ struct ChromeBarItemsMain {
         && gear.tintColor?.resolvedColor(with: dark) == UIColor.blue,
       "symbol item lost its authored foreground")
     check(rightItems[1].tintColor == nil, "unstyled item must inherit UIKit tint")
+    if #available(iOS 26, *) {
+      check(gear.style == .prominent && rightItems[1].style == .plain, "missing bar prominence")
+    }
 
     // Re-applying with unchanged spec keeps exact UIBarButtonItem instances (P1).
     session.applyNavigationChrome(changed: true, coverage: [])
@@ -392,6 +405,15 @@ struct ChromeBarItemsMain {
         && session.pressed.count == 2 && session.pressed.last?.0 == 24,
       "sibling edit interrupted the Settings action")
     session.pressed.removeLast()
+    if #available(iOS 26, *) {
+      check(gear.style == .prominent, "sibling edit removed bar prominence")
+      snap.faces[24] = nil
+      session.applyNavigationChrome(changed: false, coverage: [], touched: [24])
+      check(
+        gear.style == .plain && gear.primaryAction === pendingSettings
+          && detailVC.navigationItem.rightBarButtonItem === gear,
+        "removing prominence must restore the same button to plain")
+    }
 
     // An outstanding action cannot acquire a new target when the same face is rebound.
     snap.blockedTargets.remove(23)
@@ -615,8 +637,10 @@ struct ChromeBarItemsMain {
         "refreshChromeBadges must preserve passive readout hidesSharedBackground")
     }
     // Live text changes inside a status readout must not rebuild its UIBarButtonItem.
+    let reads = snap.faceReads
     snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 28] = "4:Sync0:0:"
-    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20], touched: [28])
+    check(snap.faceReads == reads, "status update read a button face")
     let afterTextUpdate = (bar.leftBarButtonItems ?? []).first { $0.customView === leadingStatus }
     check(
       afterTextUpdate === leadingReadout,

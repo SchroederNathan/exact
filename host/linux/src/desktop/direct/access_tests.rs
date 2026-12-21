@@ -73,3 +73,26 @@ fn seeded_static_text_is_read_without_changing_button_or_field_names() {
     assert!(field.supports_action(Request::Focus));
     assert!(!field.supports_action(Request::Click));
 }
+
+#[test]
+fn seeded_first_field_focus_is_distinct_from_window_updates() {
+    let mut root = Node::new(Role::Window);
+    root.set_bounds(accesskit::Rect::new(0., 0., 800., 600.));
+    let controls = [NodeId(3), NodeId(4), NodeId(5)];
+    root.set_children(controls);
+    let mut nodes = Vec::new();
+    group_fields(&mut root, &mut nodes, false);
+    assert!(nodes.is_empty());
+    assert_eq!(root.children(), controls);
+
+    group_fields(&mut root, &mut nodes, true);
+    assert_eq!(root.children(), [PANE]);
+    assert_eq!(nodes.len(), 1);
+    let (id, pane) = &nodes[0];
+    assert_eq!(*id, PANE);
+    assert_ne!(PANE, ROOT);
+    assert_eq!(pane.role(), Role::Pane);
+    assert_eq!(pane.children(), controls);
+    assert_eq!(pane.bounds(), root.bounds());
+    assert!(!pane.supports_action(Request::Focus));
+}

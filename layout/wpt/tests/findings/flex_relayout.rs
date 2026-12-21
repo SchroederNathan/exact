@@ -1,6 +1,115 @@
 use super::*;
 use crate::seeds::HARNESS;
 
+const BADGE: &str = r#"<div class="badge">Test</div>"#;
+
+pub(crate) const ABSOLUTE: &str = r#"
+    <style>
+      .grid { display:grid }
+      .row { display:flex; position:relative }
+      .badge { position:absolute; border:1px solid }
+      p { margin:0 }
+      p + div { margin-bottom:12px }
+    </style>
+    <p>Flexible row</p>
+    <div class="grid">
+      <div class="row" data-expected-height="32">
+        <div class="badge">Test</div>
+        <div style="height:32px"></div>
+        <div style="height:50%" data-expected-height="16"></div>
+      </div>
+    </div>
+    <script>
+      checkLayout('.row');
+      for (badge of document.querySelectorAll(".badge")) {
+        badge.style.borderWidth = "7px";
+      }
+      checkLayout('.row');
+    </script>"#;
+
+#[test]
+fn absolute_border_changes_leave_the_stretched_flex_height_definite() {
+    let run = fixture(ABSOLUTE, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.calls, run.reading.harness_tests), (2, 2));
+    assert_eq!(run.reading.expectations, 4);
+    let html = run.html.unwrap();
+    assert!(html.contains("Flexible row") && html.contains(">Test</div>"));
+    assert!(html.contains(r#"badge.style.borderWidth = "7px""#));
+    admit(&ABSOLUTE.replace("badge of", "const badge of"), "");
+    let changed = ABSOLUTE.replace("height:50%", "height:25%");
+    assert!(matches!(fixture(&changed, "", HARNESS).outcome, Outcome::Differs(d) if d.got == "8"));
+}
+
+#[test]
+fn both_absolute_children_receive_the_border_after_the_first_check() {
+    // The runner reports the first mismatch. Expecting 14 px exposes the
+    // initial height. Expecting 2 px exposes the height after the write.
+    let empty = |height| format!(r#"<div class="badge" data-expected-height="{height}"></div>"#);
+    for (children, height) in [
+        (empty(14), "2"),
+        (format!("{}{BADGE}", empty(2)), "14"),
+        (format!("{BADGE}{}", empty(2)), "14"),
+    ] {
+        let page = ABSOLUTE.replace(BADGE, &children);
+        let run = fixture(&page, "", HARNESS);
+        assert!(
+            matches!(&run.outcome, Outcome::Differs(d) if d.got == height),
+            "{children}: {:?}",
+            run.outcome
+        );
+    }
+}
+
+#[test]
+fn border_rechecks_need_a_stable_loop_and_local_measurements() {
+    for page in [
+        ABSOLUTE.replace("7px", "1em"),
+        ABSOLUTE.replace("7px", "-1px"),
+        ABSOLUTE.replace("badge.style", "other.style"),
+        ABSOLUTE.replace("badge of", "badge in"),
+        ABSOLUTE.replace("badge", "location"),
+        ABSOLUTE.replace("badge", "async"),
+        ABSOLUTE.replace("<script>", r#"<script>"use strict";"#),
+        ABSOLUTE.replacen("'.row'", "'.grid'", 1),
+        ABSOLUTE.replace(".badge\"", ".missing\""),
+        ABSOLUTE.replace("<p>", "<div id=\"log\"></div><p>"),
+        ABSOLUTE.replace(
+            "border:1px solid",
+            "border:1px solid; border-inline-start-width:2px",
+        ),
+        format!("<style>[style]{{height:3px}}</style>{ABSOLUTE}"),
+        format!("<style>div:last-child{{height:4px}}</style>{ABSOLUTE}"),
+    ] {
+        refuse(&page, "", "script");
+    }
+    for page in [
+        ABSOLUTE.replace(":absolute", ":relative"),
+        ABSOLUTE.replace(":relative", ":static"),
+        ABSOLUTE.replace(">Test", r#" data-expected-height="20">Test"#),
+        ABSOLUTE.replace("<p>", r#"<p data-expected-height="18">"#),
+        ABSOLUTE.replace("data-expected-height", "data-offset-y"),
+        ABSOLUTE.replace("display:grid", "display:grid; float:left"),
+        ABSOLUTE.replace("display:flex", "display:flex; overflow:auto"),
+        ABSOLUTE.replace("Test", "<div>Test</div>"),
+        ABSOLUTE.replace("height:32px", "height:32px; position:absolute"),
+        ABSOLUTE.replace("display:flex", "display:none"),
+        ABSOLUTE.replace("display:flex", "display:flex; writing-mode:vertical-rl"),
+        format!("<style>.row::before{{content:'';display:block}}</style>{ABSOLUTE}"),
+    ] {
+        refuse(&page, "", "flex relayout context");
+    }
+    let important = ABSOLUTE.replace("1px solid", "1px solid!important");
+    refuse(&important, "", "script priority");
+}
+
+#[test]
+fn both_calls_count_toward_the_border_write_limit() {
+    let page = |count| ABSOLUTE.replace(BADGE, &BADGE.repeat(count));
+    admit(&page(254), "");
+    refuse(&page(255), "", "script");
+}
+
 pub(crate) const PADDING: &str = r#"
     <body onload="checkLayout('.stack')">
     <div id="log"></div>

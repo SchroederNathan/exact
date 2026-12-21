@@ -2,7 +2,7 @@
 use super::*;
 #[cfg(exact_mac_calls)]
 use exact_apple_session::app_modules::Inbox;
-use exact_apple_session::app_modules::{Cancel, Notice, Pending, Receive};
+use exact_apple_session::app_modules::{provider_reply, Cancel, Notice, Pending, Receive};
 
 #[derive(Default)]
 pub(super) struct Publisher {
@@ -113,9 +113,7 @@ impl WorkerCore {
                 Ok(bytes) => pending.publish(engine, id, &bytes),
                 Err(_) => Verdict::Dropped,
             },
-            Answer::Finish(id) => {
-                pending.complete(engine, id, value.is_ok(), &value.unwrap_or_default())
-            }
+            Answer::Finish(id) => pending.complete(engine, id, value),
         }
     }
 }
@@ -153,7 +151,7 @@ worker_ffi! {
 }
 
 impl WorkerSession {
-    fn answer_module(&mut self, answer: Answer, body: Option<&[u8]>) -> bool {
+    fn answer_module(&mut self, answer: Answer, body: Result<&[u8], CallFailure>) -> bool {
         let info = {
             let mut meta = self.meta.0.lock().unwrap();
             let live = &mut meta.appkit.modules.live;
@@ -172,9 +170,7 @@ impl WorkerSession {
             app_call: None,
             module: Some(answer),
         };
-        let bytes = body
-            .map(<[u8]>::to_vec)
-            .ok_or_else(|| CallFailure::new(CallFailureKind::Unavailable, String::new()));
+        let bytes = body.map(<[u8]>::to_vec);
         self.pending_replies
             .push_back((capability, Reply::Called(bytes)));
         // Reuse the transport's ordered retry queue when all worker slots are occupied.
@@ -195,12 +191,12 @@ worker_ffi! {
         !bytes.is_null()
             && session.answer_module(
                 Answer::Sample(id),
-                Some(slice::from_raw_parts(bytes, length)),
+                Ok(slice::from_raw_parts(bytes, length)),
             )
     }
 
     /// # Safety
-    /// Main owns this live session. On success the JSON result is readable until return.
+    /// Main owns this live session. The result or refusal code is readable until return.
     unsafe fn exact_worker_app_modules_reply(
         &mut session,
         id: u64,
@@ -208,7 +204,7 @@ worker_ffi! {
         bytes: *const u8,
         length: usize,
     ) -> bool {
-        let body = (success && !bytes.is_null()).then(|| slice::from_raw_parts(bytes, length));
-        session.answer_module(Answer::Finish(id), body)
+        let body = if bytes.is_null() { &[] } else { slice::from_raw_parts(bytes, length) };
+        session.answer_module(Answer::Finish(id), provider_reply(success && !bytes.is_null(), body))
     }
 }

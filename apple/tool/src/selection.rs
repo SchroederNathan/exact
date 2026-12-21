@@ -947,6 +947,51 @@ pub fn pinned_headers(plan: &Plan) -> bool {
     })
 }
 
+fn in_header(mounts: &Mounts, node: &NodesRow) -> bool {
+    let plan = mounts.plan();
+    mounts.ancestors(node).into_iter().any(|parent| {
+        node_props(plan, &plan.node(parent)).any(|b| {
+            b.is_prop(PropId::SemanticTag) && literal_string(plan, b.expr) == Some("header")
+        })
+    })
+}
+
+pub(crate) fn may_return_word(plan: &Plan, binding: &exact_plan::BindingsRow, word: &str) -> bool {
+    use exact_apple_stamp::popovers::all_closed_words;
+    use exact_plan::{Opcode::*, StrId};
+
+    // A literal replaces any condition value. A jump carries the arm's
+    // result to its join, and dropping match locals leaves the result intact.
+    let mut incoming = std::collections::BTreeSet::new();
+    let mut possible = true;
+    for step in instructions_of(plan.code_at(binding.expr)) {
+        let Ok(i) = step else { return true };
+        possible |= incoming.remove(&i.pc);
+        if matches!(i.op, JumpIfFalse | JumpIfNone) || (i.op == Jump && possible) {
+            incoming.insert(i.args[0] as usize);
+        }
+        possible = match i.op {
+            Str => plan.str(StrId(i.args[0] as u32)) == word,
+            DropLocal | Return => possible,
+            _ => true,
+        };
+    }
+    // A slot or derive can itself have a closed set of values.
+    possible && !all_closed_words(plan, binding, |s| s != word)
+}
+
+pub(crate) fn prominent_header_button(plan: &Plan) -> bool {
+    use exact_apple_stamp::popovers::last_prop;
+
+    let mut cache = ComponentCache::default();
+    let mounts = Mounts::new(plan, &mut cache);
+    plan.nodes.iter().any(|node| {
+        last_prop(plan, &node, PropId::ButtonStyle).is_some_and(|style| {
+            in_header(&mounts, &node) && may_return_word(plan, &style, "bordered-prominent")
+        })
+    })
+}
+
 pub fn header_search(plan: &Plan) -> bool {
     let mut cache = ComponentCache::default();
     let mounts = Mounts::new(plan, &mut cache);
@@ -955,12 +1000,7 @@ pub fn header_search(plan: &Plan) -> bool {
             node_props(plan, &node).any(|b| {
                 b.id == PropId::Type as u16
                     && literal_string(plan, b.expr).is_none_or(|value| value == "search")
-            }) && mounts.ancestors(&node).into_iter().any(|parent| {
-                node_props(plan, &plan.node(parent)).any(|b| {
-                    b.id == PropId::SemanticTag as u16
-                        && literal_string(plan, b.expr) == Some("header")
-                })
-            })
+            }) && in_header(&mounts, &node)
         })
 }
 

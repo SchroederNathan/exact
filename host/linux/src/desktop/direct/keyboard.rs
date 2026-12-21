@@ -80,6 +80,12 @@ impl Keyboard {
         self.active(c"Mod1") && !self.active(c"Mod4")
     }
 
+    #[cfg(feature = "wayland-fields")]
+    pub fn clipboard_chord(&self) -> bool {
+        let extra = [c"Shift", c"Mod1", c"Mod4", c"Mod5"];
+        self.active(c"Control") && !extra.iter().any(|m| self.active(m))
+    }
+
     pub fn shift(&self) -> bool {
         self.active(c"Shift")
     }

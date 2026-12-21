@@ -1,5 +1,14 @@
 import UIKit
 
+class SceneContentBase: UIView {
+  var extraRight: CGFloat = 0
+  override var safeAreaInsets: UIEdgeInsets {
+    var safe = super.safeAreaInsets
+    safe.right += extraRight
+    return safe
+  }
+}
+
 private final class SheetPresenter: UIViewController {
   var presented: UIViewController?
   override var presentedViewController: UIViewController? { presented }
@@ -100,6 +109,52 @@ extension FoldHostProbeMain {
     check(probe_owner().safe_area.top == 12, "sheet resize lost the new inset")
     check(immediate, "sheet acknowledgement waited for the run loop")
     check(!flushOwnerLayout(host, Revision()), "sheet resize escaped layout")
+
+    // Folding the display can resize a sheet with only the default large stop.
+    nav.sheet?.detents = [.large()]
+    for width: CGFloat in [653, 374, 653] {
+      let calls = probe_owner_calls()
+      page.bounds.size.width = width
+      page.setNeedsLayout()
+      page.layoutIfNeeded()
+      check(probe_owner_calls() == calls + 1, "single-stop sheet width waited for the next turn")
+      check(probe_owner().width == Float(width), "single-stop sheet kept its previous width")
+    }
+    let calls = probe_owner_calls()
+    page.bounds.size.height += 74
+    page.setNeedsLayout()
+    page.layoutIfNeeded()
+    check(probe_owner_calls() == calls + 1, "single-stop sheet height waited for the next turn")
+    check(
+      probe_owner().height == Float(page.bounds.height), "single-stop sheet kept its old height")
+    // The horizontal inset may settle after the last bounds change.
+    probe_cover()
+    let originalRight = page.safeAreaInsets.right
+    for right: CGFloat in [76, 0] {
+      let before = probe_owner_calls()
+      page.extraRight = right
+      page.safeAreaInsetsDidChange()
+      check(probe_owner_calls() == before, "sheet published the inset before layout")
+      page.setNeedsLayout()
+      page.layoutIfNeeded()
+      check(probe_owner_calls() == before + 1, "sheet missed an inset at fixed bounds")
+      check(
+        probe_owner().safe_area.right == Float(originalRight + right), "sheet kept the old inset")
+    }
+    let settled = probe_owner_calls()
+    page.setNeedsLayout()
+    page.layoutIfNeeded()
+    check(probe_owner_calls() == settled, "unchanged sheet layout reentered the session")
+    host.acknowledgement = 1
+    page.bounds.size.width -= 10
+    page.setNeedsLayout()
+    page.layoutIfNeeded()
+    check(probe_owner_calls() == settled, "sheet resize crossed a pending acknowledgement")
+    host.acknowledgement = nil
+    page.setNeedsLayout()
+    page.layoutIfNeeded()
+    check(probe_owner_calls() == settled + 1, "sheet resize lost after acknowledgement")
+    probe_contain()
     page.host = nil
   }
 }

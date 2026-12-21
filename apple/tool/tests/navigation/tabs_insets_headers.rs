@@ -383,6 +383,18 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "inactive tab root must not gain routeBackAction",
         ),
         (
+            "scan-outlet-entries",
+            "entryByNode[outlet] == nil ? placement(outlet) : nil",
+            "snapshot?.entries.contains(where: { $0.node == outlet }) == true ? nil : placement(outlet)",
+            "outlet layout copied the route table",
+        ),
+        (
+            "remeasure-route-outlet",
+            "host.navigation.keys where host.entryByNode[outlet] == nil",
+            "host.navigation.keys",
+            "resize measured a route as its own outlet",
+        ),
+        (
             "fixed-outlet",
             "frame == CGRect(origin: .zero, size: previous)",
             "false",

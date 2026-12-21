@@ -125,6 +125,17 @@ impl Surface {
                     rustix::event::PollFd::new(&fd, readable),
                     rustix::event::PollFd::new(woken, readable),
                 ];
+                #[cfg(feature = "wayland-fields")]
+                let mut more = self.output.transfers().peekable();
+                #[cfg(feature = "wayland-fields")]
+                let mut extended;
+                #[cfg(feature = "wayland-fields")]
+                let mut ready = if more.peek().is_some() {
+                    extended = ready.into_iter().chain(more).collect::<Vec<_>>();
+                    &mut extended[..]
+                } else {
+                    &mut ready[..]
+                };
                 match rustix::event::poll(&mut ready, wait.as_ref()) {
                     Ok(_) => (
                         !ready[0].revents().is_empty(),
@@ -327,9 +338,14 @@ dispatch!(wl_keyboard::WlKeyboard, (), |state, _, event, _| {
     match event {
         wl_keyboard::Event::Key {
             key: code,
+            #[cfg(feature = "wayland-fields")]
+            serial,
             state: WEnum::Value(wl_keyboard::KeyState::Pressed),
             ..
         } => {
+            #[cfg(feature = "wayland-fields")]
+            state.input.push((Input::KEY_DOWN)(code, serial));
+            #[cfg(not(feature = "wayland-fields"))]
             state.input.push(Input::KeyDown(code));
             // A modifier does not repeat, and does not end the repeat of the key held.
             if Input::repeats(code) {

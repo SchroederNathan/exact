@@ -19,6 +19,7 @@ fn plan() -> Result<Plan, String> {
 struct Playlist {
     files: MediaFiles,
     names: Option<PlaylistNames>,
+    seed: u32,
     rows: Vec<(String, String, &'static str)>,
 }
 
@@ -54,6 +55,7 @@ impl Playlist {
         Ok(Some(Self {
             files,
             names: PlaylistNames::new(&paths),
+            seed: getrandom::u32().map_err(|e| e.to_string())?,
             rows,
         }))
     }
@@ -176,7 +178,10 @@ impl Calls for Playlist {
                 ])
             })
             .collect();
-        answer.give(Ok(Value::record(vec![Value::list(tracks)])));
+        answer.give(Ok(Value::record(vec![
+            Value::list(tracks),
+            Value::Number(self.seed.into()),
+        ])));
     }
 }
 

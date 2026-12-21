@@ -3,30 +3,34 @@
 use super::*;
 use crate::control_emission::{choose, pick};
 use crate::events::Template;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
 pub(super) fn mutation_sends(plan: &Plan) -> Checked<(bool, bool)> {
-    use exact_plan::{bytecode::instructions, StrId};
+    use exact_plan::{bytecode::instructions, SlotsId, StrId};
     let (module, mut any_send, mut app_send) = (&plan.facts.app_module, false, false);
     for action in &plan.actions {
-        let (mut has_send, mut has_app, mut has_mut) = (false, false, false);
+        let mut sent = BTreeSet::new();
+        let mut written = BTreeSet::new();
         for step in instructions(plan.code(action.body)) {
             let op = step.map_err(|error| format!("{error:?}"))?;
             if op.op == Opcode::Send {
-                has_send = true;
-                has_app |=
+                any_send = true;
+                let Some(mutation) = plan.mutations.get(op.args[0] as usize) else {
+                    return Err("unknown mutation".into());
+                };
+                sent.insert(mutation.slot);
+                app_send |=
                     module.enabled() && module.has_source(plan.str(StrId(op.args[1] as u32)));
-            } else if op.op == Opcode::StoreSlot {
-                has_mut |= plan.mutations.iter().any(|m| m.slot.0 == op.args[0] as u32);
+            } else if op.op == Opcode::StoreSlot && !plan.mutations.is_empty() {
+                written.insert(SlotsId(op.args[0] as u32));
             }
         }
-        if has_send {
-            any_send = true;
-            app_send |= has_app;
-            if has_mut {
-                return Err("mutation actions cannot mix sends and mutation assignments; put the assignment in a separate action".into());
-            }
+        if let Some(slot) = sent.intersection(&written).next() {
+            let name = plan.str(plan.slot(*slot).name);
+            return Err(format!(
+                "An action cannot send and assign the same mutation (`{name}`). Move the assignment to a separate action."
+            ));
         }
     }
     Ok((any_send, app_send))

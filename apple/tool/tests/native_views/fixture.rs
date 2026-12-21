@@ -7,7 +7,20 @@ pub fn create(app: &Path, platform: &str) {
     fs::write(
         app.join("app.ts"),
         r#"import { read as check } from "local/first";
+async function refusal(label: string): Promise<string> {
+  try {
+    await check({label});
+    return "unexpected success";
+  } catch (error) {
+    const e = error as Error & {code?: string};
+    if (e.message !== "native provider declined the request") return "unexpected message";
+    return e.code ?? "generic";
+  }
+}
 export async function lookup(): Promise<string> {
+  const codes = [await refusal("busy"), await refusal("date"),
+                 await refusal("custom"), await refusal("unknown")].join(",");
+  if (codes !== "busy,invalidArgument,generic,generic") return codes;
   return await check({label:"start"});
 }
 "#,
@@ -23,6 +36,7 @@ component App:
   resource nested = lookup() as shape string else empty()
   mutation answer as shape string
   derive display = match answer { case some(v) => v, case none => "" }
+  derive checked = nested == "answer-start" ? display : `received ${nested}`
   action receive(value: string):
     label = value
     send answer = read(label=value)
@@ -30,7 +44,7 @@ component App:
   view:
     column:
       tap-view label=label changed=receive width=240 height=100
-      other-view id="panel" label=(available && nested == "answer-start" && latest == "two" ? display : "waiting") width=240 height=100
+      other-view id="panel" label=(available && !pending(nested) && latest == "two" ? checked : "waiting") width=240 height=100
 "#).unwrap();
     for (slug, name) in [("first", "First"), ("other", "Other")] {
         let dir = app.join("modules").join(slug);
@@ -43,8 +57,14 @@ component App:
         fs::write(dir.join("module.contract"),format!("module:\n{operation}  view tap-view:\n    prop label: string\n    event changed(value: string)\n    command highlight(amount: number) once\n")).unwrap();
         let call = if slug == "first" {
             r#"func read(context: CallContext, args: LocalFirst_ReadArgs) async throws -> String {
-                "answer-" + args.label
-            }"#
+    switch args.label {
+    case "busy": throw ModuleCallError.busy(resource: "import")
+    case "date": throw ModuleCallError.invalidArgument(field: "date", detail: "private SQL")
+    case "custom": throw ModuleCallError.custom(code: "busy", message: "private SQL")
+    case "unknown": throw NSError(domain: "private SQL", code: 1)
+    default: return "answer-" + args.label
+    }
+  }"#
         } else {
             r#"var ready: Bool { true }
   func samples(context: CallContext) -> AsyncStream<String> {
@@ -58,6 +78,7 @@ component App:
         fs::write(dir.join(platform).join("Provider.swift"),r#"import Foundation
 import ExactAppModules
 import struct ExactModules.CallContext
+import enum ExactModules.ModuleCallError
 #if os(macOS)
 import AppKit
 #else
@@ -89,13 +110,14 @@ final class Panel: LocalNAME_TapView {
     try check()
   }
   func check() throws {
-    if "NAME" == "Other", answer == "answer-fresh", highlighted {
+    if "NAME" == "Other", highlighted, answer == "answer-fresh" || answer.hasPrefix("received ") {
       #if os(macOS)
       let report = URL(fileURLWithPath: ProcessInfo.processInfo.environment["EXACT_TEST_RESULT"]!)
       #else
       let report = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("result")
       #endif
-      try "visible".write(to: report, atomically: true, encoding: .utf8)
+      let result = answer == "answer-fresh" ? "visible" : answer
+      try result.write(to: report, atomically: true, encoding: .utf8)
     }
   }
 }

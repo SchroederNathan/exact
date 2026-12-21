@@ -7,7 +7,11 @@ type Track = {
 
 type Queue = {
   tracks: Track[],
+  seed: number,
 }
+
+fn turn(x: number) -> number = (x % 65536) * 32768 + floor(x / 65536)
+fn stir(x: number) -> number = turn((x * (16807 + floor(x / 65536))) % 2147483647)
 
 fn trackAt(tracks: Track[], index: number) -> Track:
   match tracks.at(index) {
@@ -22,6 +26,7 @@ fn clock(seconds: number) -> string:
 
 component Player:
   state ordered: Track[] = []
+  state shuffles = 0
   state position = 0
   state mode = "off"
   state expanded = false
@@ -101,12 +106,22 @@ component Player:
   action choose(index: number):
     moveTo(index)
     paused = false
-  action place(picked: Track, rest: Track[], index: number):
+  action arrange(updated: Track[], reveal: string):
     let current = track.id
-    let updated = rest.slice(0, index).concat([picked]).concat(rest.slice(index))
     ordered = updated
     position = updated.map(song => song.id).indexOf(current)
-    scrollIntoView("tracks", picked.id, block="nearest")
+    scrollIntoView("tracks", reveal, block="nearest")
+  action place(picked: Track, rest: Track[], index: number):
+    arrange(rest.slice(0, index).concat([picked]).concat(rest.slice(index)), picked.id)
+  action shuffle:
+    if tracks.length >= 3:
+      let rest = tracks.filter(item => item.id != track.id)
+      let seed = stir(stir(1 + queue.seed % 2147483646)) + tracks.length * shuffles
+      let mixed = sortBy(rest, (item, i) => stir(stir(stir(1 + (seed + i) % 2147483646))))
+      let unchanged = position == 0 && mixed.every((item, i) => item.id == trackAt(rest, i).id)
+      let following = unchanged ? rest.slice(1).concat(rest.slice(0, 1)) : mixed
+      shuffles = (shuffles + 1) % 65536
+      arrange([track].concat(following), track.id)
   action playNext(index: number):
     if index != position && index != position + 1:
       let picked = trackAt(tracks, index)
@@ -207,12 +222,14 @@ component Player:
           text (expanded ? `Track ${position + 1} of ${tracks.length}` : "Play queue") font-weight=700 font-size=19 color="light-dark(#202f31, #ecf3f2)" flex=1
           button `Repeat ${mode}` press=changeRepeat testId="repeat" aria-keyshortcuts="Control+R" width=110 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=6 background-color=(mode == "off" ? "light-dark(#e3eeeb, #283c39)" : "light-dark(#066755, #8ce2c7)") color=(mode == "off" ? "light-dark(#185f52, #b9e5da)" : "light-dark(#ffffff, #132e29)")
           if !expanded:
+            if tracks.length >= 3:
+              button "Shuffle" press=shuffle testId="shuffle" aria-keyshortcuts="Control+H" aria-label="Shuffle the queue after the current track" width=82 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=6 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
             if ordered.length > 0:
               button "Restore order" press=restore testId="restore-order" width=120 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=5 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
             if track.name != "":
               button "Save playlist…" press=savePlaylist testId="save-playlist" width=132 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=5 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
             else:
-              text "Use unique, plain filenames to save" testId="save-limit" font-size=13 color="light-dark(#4d605f, #b1bebb)"
+              text "Use unique, plain filenames to save" testId="save-limit" width=132 font-size=12 color="light-dark(#4d605f, #b1bebb)"
         if !expanded:
           list id="tracks" virtualized=true reorderdrop=moveTrack flex=1 min-height=0 width="100%" estimated-item-height=48 background-color="light-dark(#ffffff, #22282c)" testId="queue":
             for item, i in tracks key=item.id:

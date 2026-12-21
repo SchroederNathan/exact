@@ -732,11 +732,20 @@ use menus::POPOVER_ERR;
 const HOST_POPOVERS: bool = cfg!(any(exact_host_appkit, exact_android_canvas));
 const UIKIT_BAR_MENUS: bool = !HOST_POPOVERS && cfg!(any(not(exact_core_product), exact_bar_menus));
 
+fn popover_default_closedby(popover: Option<&Value>) -> u32 {
+    let light =
+        |s: &str| s.is_empty() || s.eq_ignore_ascii_case("auto") || s.eq_ignore_ascii_case("hint");
+    match popover {
+        Some(Value::Str(mode)) if mode.with_str(light) => 2,
+        _ => 0,
+    }
+}
+
 #[cfg(any(exact_popovers, all(exact_android_canvas, not(exact_core_product))))]
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     super::CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
-    /// The scene carries the modal policy. Only a popover opening uses HTML mode defaults.
+    /// On the Android canvas, the scene carries the modal policy. Only a popover opening uses HTML mode defaults.
     pub fn popover_closedby(&self, row: &exact_scene::Dialog) -> u32 {
         let props = self
             .view
@@ -750,13 +759,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if props.get(PropId::Closedby as u16).is_some() {
             return row.closedby;
         }
-        let light = |s: &str| {
-            s.is_empty() || s.eq_ignore_ascii_case("auto") || s.eq_ignore_ascii_case("hint")
-        };
-        match props.get(PropId::Popover as u16) {
-            Some(Value::Str(mode)) if mode.with_str(light) => 2,
-            _ => 0,
-        }
+        popover_default_closedby(props.get(PropId::Popover as u16))
     }
 }
 
@@ -797,11 +800,12 @@ impl Dialogs {
                     0
                 }
             } else if has_popover {
-                if cfg!(exact_android_canvas)
-                    && matches!(popover, Some(Value::Str(mode)) if *mode == "auto")
-                    && prop(PropId::Closedby).is_none()
-                {
-                    closes = 2;
+                if prop(PropId::Closedby).is_none() {
+                    if !cfg!(exact_android_canvas) {
+                        closes = popover_default_closedby(popover);
+                    } else if matches!(popover, Some(Value::Str(mode)) if *mode == "auto") {
+                        closes = 2;
+                    }
                 }
                 3
             } else {

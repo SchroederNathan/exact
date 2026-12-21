@@ -2019,8 +2019,8 @@
         "stack-in-own-entry"
       ],
       "infrastructure": false,
-      "find": "      let placed =\n        snapshot?.entries.contains(where: { $0.node == outlet }) == true ? nil : placement(outlet)\n      var frame = bounds\n",
-      "replace": "      let placed =\n        snapshot?.entries.contains(where: { $0.node == outlet }) == true\n          && !seeded(\"stack-in-own-entry\") ? nil : placement(outlet)\n      var frame = bounds\n"
+      "find": "      let placed = entryByNode[outlet] == nil ? placement(outlet) : nil\n      var frame = bounds\n",
+      "replace": "      let placed = entryByNode[outlet] == nil || seeded(\"stack-in-own-entry\") ? placement(outlet) : nil\n      var frame = bounds\n"
     },
     {
       "file": "Navigation.swift",

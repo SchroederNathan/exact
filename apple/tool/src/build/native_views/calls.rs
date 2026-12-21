@@ -58,6 +58,7 @@ pub(super) fn encode(schema: &ModuleSchema, ty: &TypeRef) -> String {
 }
 
 fn codable_record(name: &str, fields: &[FieldDecl], out: &mut String) {
+    let name = codegen::swift_type_name(name);
     if !fields
         .iter()
         .any(|f| f.optional || matches!(f.ty, TypeRef::Option { .. }))
@@ -80,14 +81,19 @@ fn codable_record(name: &str, fields: &[FieldDecl], out: &mut String) {
     out.push_str("  }\n}\n");
 }
 
-pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut String) {
+pub(super) fn adapter(schema: &ModuleSchema, module: &str, provider_type: &str, out: &mut String) {
     let slices: Vec<_> = schema.slices.iter().map(|s| s.name.as_str()).collect();
     let types = codegen::reachable_types(schema, &slices);
     for shape in types.shapes {
         codable_record(&shape.name, &shape.fields, out);
     }
     for e in types.enums {
-        writeln!(out, "extension {}: Codable {{}}", e.name).unwrap();
+        writeln!(
+            out,
+            "extension {}: Codable {{}}",
+            codegen::swift_type_name(&e.name)
+        )
+        .unwrap();
     }
     if schema.operations.is_empty()
         && schema.published_values.is_empty()
@@ -101,7 +107,7 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
     }
     writeln!(out,r#"
 @MainActor public func {module}Invoke(_ instance: ExactModule, _ name: String, _ context: CallContext, _ bytes: Data, _ publish: @MainActor (Data) -> Bool = {{ _ in false }}) async throws -> Data {{
-  guard let provider = instance as? {stem}Module else {{ throw ModuleCallError.declaredRefusal(reason: "wrong provider") }}
+  guard let provider = instance as? {provider_type} else {{ throw ModuleCallError.declaredRefusal(reason: "wrong provider") }}
   switch name {{"#).unwrap();
     for op in &schema.operations {
         let name = &op.name;
@@ -126,10 +132,12 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
         if op.result == TypeRef::Unit {
             out.push_str("    try await call(context, args)\n    return Data(\"null\".utf8)\n");
         } else {
+            let output = encode(schema, &op.result);
             writeln!(
                 out,
-                "    let result = try await call(context, args)\n    return try {}",
-                encode(schema, &op.result)
+                r#"    let result = try await call(context, args)
+    try Swift.Task.checkCancellation()
+    return try {output}"#
             )
             .unwrap();
         }
@@ -137,11 +145,12 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
     for stream in &schema.streams {
         let item = codegen::swift_type(&stream.item, false);
         let name = &stream.name;
+        let member = codegen::swift_member(name);
         let output = encode(schema, &stream.item);
         let source = if matches!(stream.contract, StreamContract::LatestValue { .. }) {
-            format!("let (stream, producer) = ExactLatestSamples<{item}>.observe(provider.{name}(context: context), provider.context)\n    defer {{ producer.cancel() }}")
+            format!("let (stream, producer) = ExactLatestSamples<{item}>.observe(provider.{member}(context: context), provider.context)\n    defer {{ producer.cancel() }}")
         } else {
-            format!("let stream: AsyncStream<{item}> = provider.{name}(context: context)")
+            format!("let stream: AsyncStream<{item}> = provider.{member}(context: context)")
         };
         writeln!(
             out,
@@ -149,7 +158,7 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
     {source}
     var last: Data?
     for await result in stream {{
-      try Task.checkCancellation()
+      try Swift.Task.checkCancellation()
       let sample = try {output}
       guard publish(sample) else {{ throw CancellationError() }}
       last = sample
@@ -162,11 +171,12 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
     for value in &schema.published_values {
         let result = codegen::swift_type(&value.ty, false);
         let name = &value.name;
+        let member = codegen::swift_member(name);
         let output = encode(schema, &value.ty);
         writeln!(
             out,
             r#"  case {name:?}:
-    let result: {result} = provider.{name}
+    let result: {result} = provider.{member}
     return try {output}"#
         )
         .unwrap();

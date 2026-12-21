@@ -141,8 +141,11 @@ impl CoreLeaf {
                     .natural()
                     .map(|(w, h)| (points(w), points(h)))
                     .unwrap_or_default();
-                let mut w = def_w.max(face_w);
-                let mut h = def_h.max(face_h);
+                let (mut w, mut h) = if face_w > 0 || face_h > 0 {
+                    (face_w, face_h)
+                } else {
+                    (def_w, def_h)
+                };
                 if let Some(chrome) = self.button_chrome() {
                     let label = self.text.trim();
                     if !label.is_empty() {
@@ -181,8 +184,9 @@ impl CoreLeaf {
                                 } else {
                                     (text_w, text_h)
                                 };
+                            let min_h = if face_h > 0 { face_h } else { floor };
                             w = content_w.saturating_add(chrome_x).max(face_w);
-                            h = content_h.saturating_add(chrome_y).max(floor).max(face_h);
+                            h = content_h.saturating_add(chrome_y).max(min_h);
                         }
                     } else if face_w == 0 && face_h == 0 && chrome.symbol_extent > 0 {
                         let [chrome_x, chrome_y, floor] = chrome.dimensions(def_h);
