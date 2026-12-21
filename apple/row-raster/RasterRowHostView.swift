@@ -185,6 +185,14 @@ extension RowRasterHost {
     else { return }
     if fresh.snapshot.key != activeTiles[rowId]?.key {
       guard let cached = shelf.cachedImage(for: fresh.snapshot.key) else {
+        // One cache hit can resolve siblings before their requests start.
+        if let tickets = warmingAssets[rowId] {
+          for (id, held) in tickets where !fresh.pendingAssets.contains(held.request) {
+            warmingAssets[rowId]?[id] = nil
+            held.cancel(view)
+          }
+          if warmingAssets[rowId]?.isEmpty == true { warmingAssets[rowId] = nil }
+        }
         if !enqueueRaster(rowId: rowId, nodeGeneration: nodeGeneration, captured: fresh),
           let parent = UInt32(exactly: scene.parent(rowId))
         {

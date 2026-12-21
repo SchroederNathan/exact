@@ -673,6 +673,18 @@ struct RowRasterHostSimTests {
     scroll.warmReplies.removeAll()
     scroll.cachedImages.removeAll()
     scroll.warmRequests.removeAll()
+    let cachedPair = deferRows([60])
+    scroll.cachedImages = [61: image, 62: image]
+    scroll.contentOffset.y = 590
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    check(
+      scroll.warmRequests.count <= 1 && cachedPair.deferredAssetRepaints.isEmpty,
+      "a synchronous hit requested an already resolved sibling")
+    check(
+      waitUntil { cachedPair.activeTiles[60]?.decodedImages.count == 2 }
+        && cachedPair.warmingAssets.isEmpty, "both cached images must reach the same tile")
+    scroll.cachedImages.removeAll()
+    scroll.warmRequests.removeAll()
     let refused = deferRows([60])
     scroll.contentOffset.y = 590
     RowRasterHost.materializeApproachingRows(view, scroll: scroll)
