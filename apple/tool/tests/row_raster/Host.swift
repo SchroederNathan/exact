@@ -426,7 +426,10 @@ struct RowRasterHostSimTests {
     check(
       apply([], moving: [60]) == [60, 61, 62, 57] && pending.activeTiles.isEmpty,
       "a pending row leaving the list lost its native descendants")
+    RowRasterHost.setScrollerActive(view, scrollId: 56, active: true)
     view.views[56] = nil
+    _ = apply([])
+    check(!pending.shelf.isScrolling, "a removed pane kept an active drag")
 
     test_scene_move(60, 2)
     let active = deferRows([60])
@@ -538,10 +541,12 @@ struct RowRasterHostSimTests {
     scroll.contentOffset.y = 590
     RowRasterHost.materializeApproachingRows(view, scroll: scroll)
     check(formerList.activeTiles[60] != nil, "expected a tile before changing the scroll container")
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: true)
     setNode(2, kind: .box, frame: scroll.frame, parent: 1)
     check(
       apply([2, 61]) == [2, 60, 61, 62, 57] && formerList.activeTiles[60] == nil,
       "a former scroll container kept its tile")
+    check(!formerList.shelf.isScrolling, "a retired scroller kept the shelf in motion")
     setNode(2, kind: .box, flags: SceneFlag.scrolls, frame: scroll.frame, parent: 1)
 
     let late = startFling(240, 300)
@@ -867,12 +872,7 @@ struct RowRasterHostSimTests {
   static func main() {
     test_scene_reset()
 
-    // Root (1) -> Scrolling List (2, flags = SceneFlag.scrolls) -> 5 rows:
-    //   Row 10: eligible static box + text (11)
-    //   Row 20: eligible pressable card box + text (21)
-    //   Row 30: disqualified editable text (31, SceneFlag.editable)
-    //   Row 40: disqualified by SceneTable.href on child (41)
-    //   Row 50: disqualified by SceneTable.gesture on child (51)
+    // Rows 10 and 20 can rasterize. Editing, links and gestures keep the other rows native.
     setNode(1, kind: .box, frame: CGRect(x: 0, y: 0, width: 390, height: 844), parent: -1)
     setNode(
       2, kind: .scroll,

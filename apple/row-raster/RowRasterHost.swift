@@ -94,9 +94,7 @@ final class RowRasterHost {
     let screenWidth = screen.bounds.width
     let screenHeight = screen.bounds.height
     let screenScale = max(1, screen.scale)
-    // Size the tile shelf for ~4.5× the device's full-screen pixel area so a 3×-viewport
-    // mounted window of 2× tiles + in-flight lookahead never hits `.refusedPinnedBudget`
-    // (on a 12.9" iPad Pro @2x, 3× viewport is ~67 MiB -> 96 MiB budget; phones stay 32 MiB).
+    // Three screens of mounted rows plus lookahead, bounded for tablets.
     let screenBytes = Int(ceil(screenWidth * screenScale) * ceil(screenHeight * screenScale)) * 4
     let budget = max(32 * 1024 * 1024, min(96 * 1024 * 1024, (screenBytes * 9) / 2))
     self.shelf = RowRasterShelf(sessionId: owner.identity, maxBytes: budget)
@@ -151,21 +149,23 @@ final class RowRasterHost {
     objc_setAssociatedObject(view, assocKey(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
+  private func endMotion(_ id: UInt32) {
+    programmaticEnds.removeValue(forKey: id)?.cancel()
+    activeScrollers.remove(id)
+    lastScrollSample[id] = nil
+    shelf.isScrolling = !activeScrollers.isEmpty || !programmaticEnds.isEmpty
+    if !shelf.isScrolling { shelf.trimRestingTo(targetBytes: shelf.maxBytes / 4) }
+  }
+
   static func setScrollerActive(_ view: SessionView, scrollId: UInt32, active: Bool) {
     guard let host = attached(to: view) else { return }
-    host.programmaticEnds.removeValue(forKey: scrollId)?.cancel()
     if active {
+      host.programmaticEnds.removeValue(forKey: scrollId)?.cancel()
       host.activeScrollers.insert(scrollId)
-    } else {
-      host.activeScrollers.remove(scrollId)
-      host.lastScrollSample.removeValue(forKey: scrollId)
+      host.shelf.isScrolling = true
+      return
     }
-    let anyActive = !host.activeScrollers.isEmpty || !host.programmaticEnds.isEmpty
-    host.shelf.isScrolling = anyActive
-    if !anyActive {
-      host.shelf.trimRestingTo(targetBytes: host.shelf.maxBytes / 4)
-    }
-    guard !active else { return }
+    host.endMotion(scrollId)
     host.upgradeDraftTilesIfNeeded(view: view, scrollId: scrollId)
     if !host.deferredAssetRepaints.isEmpty,
       let scroll = view.views[scrollId] as? UIScrollView
@@ -188,7 +188,6 @@ final class RowRasterHost {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
   }
 
-  /// Use scroll velocity to materialize deferred rows as they approach the viewport.
   static func materializeApproachingRows(
     _ view: SessionView, scroll: UIScrollView, at now: CFTimeInterval = CACurrentMediaTime()
   ) {
@@ -560,6 +559,13 @@ final class RowRasterHost {
     var skipped = Set<UInt32>()
     var restored: [UInt32] = []
 
+    // UIKit can retire a scroll view without ending its drag or deceleration.
+    for id in activeScrollers.union(programmaticEnds.keys)
+    where !(view.views[id] is UIScrollView)
+      || (snapshot.node(id)?.flags ?? 0) & SceneFlag.scrolls == 0
+    {
+      endMotion(id)
+    }
     // A moved subtree can leave its scroll view without a presentation change.
     let displaced = Set(removed).union(moved)
     for id in moved { inFlightTokens.removeValue(forKey: id)?.cancel() }
@@ -593,7 +599,6 @@ final class RowRasterHost {
         }
       }
     }
-    // Keep hidden pooled tiles cleaned up when a scroll view leaves the scene.
     for (sid, views) in Array(scrollerViewPool) where view.views[sid] == nil {
       for v in views {
         v.clearForReuse()
@@ -706,10 +711,8 @@ final class RowRasterHost {
             }
           }
         } else if scroll != nil && scroll!.bounds.height > 0 {
-          // Visible cold row during a jump landing or fast-scroll refill: batch for parallel P-core raster.
           jumpVisibleBatch.append((rowId, rowNode.generation, captured))
         } else if !shelf.isScrolling {
-          // While resting, warm visible rows into the shelf so subsequent scroll-back is instant.
           _ = enqueueRaster(rowId: rowId, nodeGeneration: rowNode.generation, captured: captured)
         }
       }
@@ -1302,18 +1305,13 @@ final class RowRasterHost {
       activeTiles[rowId] == nil && captured.snapshot.scale > 1
       && isExtremeScrollVelocity(scrollParent)
     let renderSnap = fastOffscreen ? draft(captured.snapshot) : captured.snapshot
-    var admission = shelf.reserve(
-      node: rowId,
-      nodeGeneration: nodeGeneration,
-      key: renderSnap.key
-    )
+    func reserve() -> RowRasterAdmission {
+      shelf.reserve(node: rowId, nodeGeneration: nodeGeneration, key: renderSnap.key)
+    }
+    var admission = reserve()
     if case .refusedBudgetDuringScroll = admission {
       shelf.trimUnpinnedForRefill(neededBytes: renderSnap.key.alignedByteCount ?? 0)
-      admission = shelf.reserve(
-        node: rowId,
-        nodeGeneration: nodeGeneration,
-        key: renderSnap.key
-      )
+      admission = reserve()
     }
     let stamp: RowRasterStamp?
     let scrollPressure = admission == .refusedBudgetDuringScroll
