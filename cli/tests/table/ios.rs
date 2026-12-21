@@ -111,24 +111,44 @@ fn ios_reports_the_open_scheme_and_filter_with_their_own_repairs() {
         text "Lake" color-scheme=(query.trim()) opacity=(x / 2)
         text "Peak" filter=(query.trim())
 "#;
+    check_filter_and_other_repair(source, "color-scheme", "color-scheme=");
+}
+
+#[test]
+fn ios_keeps_filter_guidance_after_extracting_a_percentage_repair() {
+    let source = r#"component App:
+  state wide = false
+  state query = " "
+  view:
+    row(width=300):
+      column(width=wide ? "50%" : "33.333%", height=8)
+      text "Lake" filter=(query.trim())
+"#;
+    check_filter_and_other_repair(source, "width", "33.33%");
+}
+
+fn check_filter_and_other_repair(source: &str, other: &str, example: &str) {
     let out = run("exact check ios", &[("app.contract", source.as_bytes())]).0;
-    let mut repairs: Vec<_> = out
+    let repairs: Vec<_> = out
         .findings
         .iter()
         .filter(|f| f.actual.as_deref() == Some("style-binding.computed"))
         .map(|f| {
             let r = f.range.as_ref().unwrap();
-            (&source[r.start..r.end], f.expected.as_deref().unwrap())
+            (
+                &source[r.start..r.end],
+                f.expected.as_deref().unwrap_or_default(),
+            )
         })
         .collect();
-    repairs.sort_unstable();
     assert_eq!(repairs.len(), 2, "{:?}", out.findings);
-    for ((key, hint), (style, example)) in repairs
-        .into_iter()
-        .zip([("color-scheme", "color-scheme="), ("filter", "blur(4px)")])
-    {
-        assert_eq!(key, style);
-        assert!(hint.contains(example), "{hint}");
+    for (style, hint) in [(other, example), ("filter", "blur(4px)")] {
+        assert!(
+            repairs
+                .iter()
+                .any(|&(name, text)| name == style && text.contains(hint)),
+            "{repairs:?}"
+        );
     }
     assert!(finding(&out, "regions.style-binding.computed").is_none());
 }

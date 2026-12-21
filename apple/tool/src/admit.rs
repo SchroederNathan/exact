@@ -120,31 +120,29 @@ fn collect_paint_refusals(
     refusals.len() > before
 }
 
-/// A display failure can share the filter's key. It still blocks emission of
-/// other paints, but the grouped diagnostic must not suggest a blur for it.
-pub fn collect_filter_repairs(
+/// A rejected filter can stop link generation before it reports other open paints.
+pub fn collect_open_paint_refusals(
     plan: &Plan,
     missing: &BTreeMap<String, usize>,
     sites: &BTreeMap<String, BTreeSet<AdmissionSite>>,
     refusals: &mut Vec<IosAdmissionRefusal>,
-) -> Option<String> {
-    let key = "style-binding.computed";
-    let count = *missing.get(key)?;
-    let computed = sites.get(key)?;
+) {
+    let Some(computed) = sites.get("style-binding.computed") else {
+        return;
+    };
     if !computed.iter().any(|site| match *site {
         AdmissionSite::Binding(id) | AdmissionSite::NodeBinding(_, id) => {
             plan.binding(id).is_style(exact_schema::StyleId::Filter)
         }
         _ => false,
     }) {
-        return None;
+        return;
     }
     let other: Vec<_> = link::unlinked_uikit_paint(plan, missing).collect();
     if !other.is_empty() {
         let reported = |site| sites.values().any(|group| group.contains(&site));
         collect_paint_refusals(plan, &other, reported, refusals);
     }
-    link::uikit_filter_repair(plan, count, computed)
 }
 
 pub(crate) fn paint_failure(

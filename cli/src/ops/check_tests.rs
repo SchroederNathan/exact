@@ -57,7 +57,7 @@ component App:
             &ctx,
             &missing,
             &admit::Sites::new(),
-            |_| None,
+            |_, _, _| None,
             &mut findings,
         );
         let sites = |key: &str| {

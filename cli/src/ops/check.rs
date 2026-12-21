@@ -509,21 +509,21 @@ pub(super) fn check_source(
         }
         if let Some((mut missing, mut sites)) = gaps {
             admit::prefer_style_refusals(&mut missing, &mut sites, &ios_refusals);
-            let filter = if host == "ios" && !preview {
-                ios::collect_filter_repairs(&plan, &missing, &sites, &mut ios_refusals)
-            } else {
-                None
-            };
+            if host == "ios" && !preview {
+                ios::collect_open_paint_refusals(&plan, &missing, &sites, &mut ios_refusals);
+            }
             admit::push_admission_missing(
                 &ctx,
                 &missing,
                 &sites,
-                |k| match (preview, host, k) {
+                |k, count, remaining| match (preview, host, k) {
                     (true, _, "command.openURL.reply") => Some(
                         "The preview cannot report whether a URL opened. Call openURL(url).".into(),
                     ),
                     (true, _, _) => None,
-                    (_, "ios", "style-binding.computed") => filter.clone(),
+                    (_, "ios", "style-binding.computed") => {
+                        exact_core_link::uikit_filter_repair(&plan, count, remaining?)
+                    }
                     (_, "android", "command.openURL.reply") => {
                         android_url.as_ref().map(|(_, message)| message.clone())
                     }

@@ -196,7 +196,7 @@ pub(super) fn push_admission_missing(
     ctx: &AdmissionContext<'_>,
     missing: &BTreeMap<String, usize>,
     admission_sites: &Sites,
-    guidance_for: impl Fn(&str) -> Option<String>,
+    guidance_for: impl Fn(&str, usize, Option<&BTreeSet<AdmissionSite>>) -> Option<String>,
     findings: &mut Vec<Diagnostic>,
 ) {
     let sources: BTreeMap<&Path, &str> = ctx.map.compiled_sources().collect();
@@ -242,7 +242,7 @@ pub(super) fn push_admission_missing(
             {
                 Some("Wrap the root `svg` in a `column`. The conditional selects whole drawings and needs a stable parent.".into())
             } else {
-                guidance_for(key).or_else(|| binding_repair(key).map(String::from))
+                guidance_for(key, count, sites).or_else(|| binding_repair(key).map(String::from))
             };
             let mut msg = format!("{host} host does not admit `{key}` ({uses})");
             if let Some(h) = &hint {
