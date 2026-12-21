@@ -696,6 +696,55 @@ fn a_refused_timer_does_not_stop_a_later_due_timer_before_a_press() {
     assert_eq!(open, Some(Value::Bool(false)));
 }
 
+#[cfg(all(exact_native, not(exact_host_appkit)))]
+#[test]
+fn uikit_origin_keeps_a_dialog_show_until_its_revision_is_acknowledged() {
+    extern "C" fn receive(ctx: *mut c_void, id: u32, show: bool) {
+        unsafe { (*ctx.cast::<Vec<(u32, bool)>>()).push((id, show)) }
+    }
+    let app = timed_view(
+        "  action show:\n    showModal(\"confirm\")\n",
+        r#"      button "Show" press=show testId="show"
+      dialog id="confirm" testId="confirm":
+        text "Confirm"
+"#,
+    );
+    let (raw, _directory) = mounted(&app);
+    host_clock!(now, 50_000., 50_000.);
+    unsafe {
+        assert!(exact_origin_view_live_clock(raw, now));
+        open(raw, true);
+        let take = || {
+            let frame = exact_origin_view_take(raw).cast::<Revision>();
+            assert!(!frame.is_null());
+            Box::from_raw(frame)
+        };
+        let acknowledge = |revision: &Revision| {
+            let h = &revision.header;
+            let mut commands = Vec::<(u32, bool)>::new();
+            assert!(exact_origin_view_acknowledge_dialogs(
+                raw,
+                &Acknowledgement::new(h.session, h.revision, h.generation),
+                ptr::from_mut(&mut commands).cast(),
+                receive
+            ));
+            commands
+        };
+        let first = take();
+        let button = target(raw, &first, "show");
+        let dialog = target(raw, &first, "confirm");
+        assert!(!exact_origin_view_has_pending_dialog_show(raw));
+        assert!(acknowledge(&first).is_empty());
+        assert!(exact_origin_view_press(raw, &button));
+        assert!(exact_origin_view_run(raw));
+        let next = take();
+        assert!(exact_origin_view_has_pending_dialog_show(raw));
+        assert_eq!(acknowledge(&next), [(dialog.node, true)]);
+        assert!(!exact_origin_view_has_pending_dialog_show(raw));
+        exact_origin_view_free(raw);
+    }
+}
+
 #[cfg(all(exact_native, exact_host_appkit))]
 #[test]
 fn an_appkit_origin_acknowledges_a_popover_and_its_toggle_handler() {
