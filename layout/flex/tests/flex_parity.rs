@@ -1327,14 +1327,7 @@ fn flex_rows_export_the_group_at_each_physical_edge() {
 
 #[test]
 fn columns_export_baselines_from_the_items_at_their_logical_edges() {
-    let items = [
-        item(20.),
-        BoxStyle {
-            align_self: AlignSelf::Baseline,
-            ..item(30.)
-        },
-        item(40.),
-    ];
+    let mut items = [item(20.), item(30.), item(40.)];
     use FlexDirection::{Column, ColumnReverse};
     use FlexWrap::{Nowrap, Wrap, WrapReverse};
     for (flex_direction, flex_wrap, height, edges) in [
@@ -1351,15 +1344,18 @@ fn columns_export_baselines_from_the_items_at_their_logical_edges() {
             size: [LengthValue::Px(100.), LengthValue::Px(height)],
             ..container()
         };
-        for slice in [1, u32::MAX] {
-            let (tree, root) = flat(parent.clone(), &items);
-            let (result, _) = run(tree, root, ConstraintSpace::default(), flex_factory, slice);
-            let lines = result.fragments[result.root.0 as usize].baselines;
-            assert_eq!(
-                [lines.first, lines.last],
-                edges.map(|v| Some(px(v))),
-                "{flex_direction:?} {flex_wrap:?} at {slice}"
-            );
+        for align in [AlignSelf::Auto, AlignSelf::Baseline] {
+            items[1].align_self = align;
+            for slice in [1, u32::MAX] {
+                let (tree, root) = flat(parent.clone(), &items);
+                let (result, _) = run(tree, root, ConstraintSpace::default(), flex_factory, slice);
+                let lines = result.fragments[result.root.0 as usize].baselines;
+                assert_eq!(
+                    [lines.first, lines.last],
+                    edges.map(|v| Some(px(v))),
+                    "{flex_direction:?} {flex_wrap:?} {align:?} at {slice}"
+                );
+            }
         }
     }
 }
