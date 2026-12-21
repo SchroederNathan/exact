@@ -97,7 +97,14 @@ final class CanvasContactTest {
         check(reports.size() == 3, "duplicate report after urgent drag");
     }
 
-    private void writeDuringQuietDrag(int end, boolean nativeHost) {
+    private void publishWrite(boolean nativeHost) {
+        if (nativeHost) canvas.syncGesturesFromScene$main();
+        canvas.applyAuthoredScroll$main();
+        if (!nativeHost) canvas.syncGesturesFromScene$main();
+        canvas.onSceneUpdated();
+    }
+
+    private void writeDuringQuietDrag(int end, boolean nativeHost, boolean hidden) {
         check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260), "missing drag");
         check(list.getScrollY() == 40 && reports.isEmpty(), "expected a quiet drag");
         // A second publication can share the first revision and still carry a new write.
@@ -108,13 +115,17 @@ final class CanvasContactTest {
         scene.applyDelta(delta.array());
         var write = SceneMetadataKt.readScrollRequest(scene, list, 8, ByteBuffer.allocate(4).putFloat(120).flip());
         check(SceneMetadataKt.applyScrollBounds(list, null, write, false), "missing write");
-        if (nativeHost) canvas.syncGesturesFromScene$main();
-        canvas.applyAuthoredScroll$main();
-        if (!nativeHost) canvas.syncGesturesFromScene$main();
-        canvas.onSceneUpdated();
-        check(reports.equals(List.of(120f)), "suppressed a write on a held scroller " + reports);
+        if (hidden) list.setOpacity(0);
+        publishWrite(nativeHost);
+        if (hidden) {
+            check(send(ACTION_MOVE, 240) && list.getScrollY() == 140 && reports.isEmpty(), "missing hidden move");
+            scene.applyDelta(delta.array());
+            list.setOpacity(1);
+            publishWrite(nativeHost);
+        }
+        check(reports.equals(List.of(hidden ? 140f : 120f)), "suppressed a write on a held scroller " + reports);
         canvas.onScrollReportComplete(3, false, 0, 300);
-        check(send(end, 260) && reports.size() == 1, "write reported twice");
+        check(send(end, hidden ? 240 : 260) && reports.size() == 1, "repeated a visible write " + reports);
     }
 
     private void revealSibling(boolean writeFirst) {
@@ -419,8 +430,10 @@ final class CanvasContactTest {
             CanvasHandoffTest.contact().revealWhileQuiet(end, 240, false);
             CanvasHandoffTest.contact().revealWhileQuiet(end, 240, true);
             CanvasHandoffTest.contact().revealOutsideQuiet(end);
-            CanvasHandoffTest.contact().writeDuringQuietDrag(end, false);
-            CanvasHandoffTest.contact().writeDuringQuietDrag(end, true);
+            for (boolean nativeHost : new boolean[]{false, true}) {
+                CanvasHandoffTest.contact().writeDuringQuietDrag(end, nativeHost, false);
+                CanvasHandoffTest.contact().writeDuringQuietDrag(end, nativeHost, true);
+            }
             CanvasHandoffTest.contact().revealBesideFadedDrag(true, end);
         }
         CanvasHandoffTest.contact().retiredGlide(false, ACTION_UP);
