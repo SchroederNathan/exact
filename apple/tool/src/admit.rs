@@ -6,6 +6,7 @@ use exact_apple_stamp::classify::{touch_action_refusal, TOUCH_ACTION_HINT};
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
 use exact_core_link as link;
+use exact_core_plan::{AdmissionSite, BindingKey};
 use exact_diag::Range;
 use exact_plan::{NodesId, NodesRow, Plan};
 use exact_scene::{Host, Kind, Role};
@@ -97,16 +98,20 @@ fn paint_sites(
 
 fn collect_paint_refusals(
     plan: &Plan,
-    gaps: &[exact_core_plan::AdmissionSite],
-    message: &str,
+    gaps: &[AdmissionSite],
+    reported: impl Fn(AdmissionSite) -> bool,
     refusals: &mut Vec<IosAdmissionRefusal>,
 ) -> bool {
     let before = refusals.len();
     for (node, id) in paint_sites(plan, gaps) {
+        let site = AdmissionSite::NodeBinding(node, id);
+        if reported(site) || reported(AdmissionSite::Binding(id)) {
+            continue;
+        }
         refusals.push(IosAdmissionRefusal {
             range: None,
             key: Some("style-binding.computed".into()),
-            message: message.into(),
+            message: link::paint_refusal(plan, &[site]),
             guidance: Some(link::uikit_paint_repair(&plan.binding(id)).into()),
             nodes: vec![node],
             binding: Some(id),
@@ -115,20 +120,31 @@ fn collect_paint_refusals(
     refusals.len() > before
 }
 
-/// Keep unrelated paint repairs separate from a complete group of filter sites.
+/// A display failure can share the filter's key. It still blocks emission of
+/// other paints, but the grouped diagnostic must not suggest a blur for it.
 pub fn collect_filter_repairs(
     plan: &Plan,
     missing: &BTreeMap<String, usize>,
-    sites: &BTreeMap<String, BTreeSet<exact_core_plan::AdmissionSite>>,
+    sites: &BTreeMap<String, BTreeSet<AdmissionSite>>,
     refusals: &mut Vec<IosAdmissionRefusal>,
 ) -> Option<String> {
     let key = "style-binding.computed";
-    let repair = link::uikit_filter_repair(plan, *missing.get(key)?, sites.get(key)?)?;
+    let count = *missing.get(key)?;
+    let computed = sites.get(key)?;
+    if !computed.iter().any(|site| match *site {
+        AdmissionSite::Binding(id) | AdmissionSite::NodeBinding(_, id) => {
+            plan.binding(id).is_style(exact_schema::StyleId::Filter)
+        }
+        _ => false,
+    }) {
+        return None;
+    }
     let other: Vec<_> = link::unlinked_uikit_paint(plan, missing).collect();
     if !other.is_empty() {
-        collect_paint_refusals(plan, &other, &link::paint_refusal(plan, &other), refusals);
+        let reported = |site| sites.values().any(|group| group.contains(&site));
+        collect_paint_refusals(plan, &other, reported, refusals);
     }
-    Some(repair)
+    link::uikit_filter_repair(plan, count, computed)
 }
 
 pub(crate) fn paint_failure(
@@ -512,7 +528,8 @@ pub fn check_ios_plan(
         false,
         &mut paint_gaps,
     ) {
-        if !paint_gaps.is_empty() && collect_paint_refusals(plan, &paint_gaps, &err, &mut refusals)
+        if !paint_gaps.is_empty()
+            && collect_paint_refusals(plan, &paint_gaps, |_| false, &mut refusals)
         {
             return Err(refusals);
         }

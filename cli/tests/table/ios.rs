@@ -124,6 +124,64 @@ fn ios_does_not_suggest_literal_values_for_an_unsupported_style() {
 }
 
 #[test]
+fn ios_keeps_independent_paint_repairs_at_their_own_sites() {
+    let check = |styles: &str| {
+        let source = format!(
+            r#"component App:
+  state query = "none"
+  view:
+    column:
+      text "Lake" filter=(query.trim())
+      {styles}
+"#
+        );
+        run("exact check ios", &[("app.contract", source.as_bytes())]).0
+    };
+    let computed = "style-binding.computed";
+    let image = r#"background-image=(query.trim())"#;
+    let scheme = "color-scheme=(query.trim())";
+    for (first, second, key) in [
+        (
+            format!(r#"text "Sky" {image}"#),
+            format!("view {image}"),
+            "value.style.background_image",
+        ),
+        (
+            "view rotate=(query.trim())".into(),
+            format!("view {scheme}"),
+            "value.style.rotate",
+        ),
+        (
+            "view transform-origin=(query.trim())".into(),
+            format!("view {scheme}"),
+            "value.style.transform_origin",
+        ),
+    ] {
+        let out = check(&format!("{first}\n      {second}"));
+        assert_eq!(finding_sites(&out, key), [("app.contract", 6)]);
+        let lines: Vec<_> = out
+            .findings
+            .iter()
+            .filter(|f| f.actual.as_deref() == Some(computed))
+            .map(|f| f.range.as_ref().unwrap().line)
+            .collect();
+        assert_eq!(lines, [5, 7], "{key}");
+    }
+    let mixed = check(&format!("view display=(query.trim())\n      view {scheme}"));
+    assert_eq!(
+        finding_sites(&mixed, computed),
+        [("app.contract", 5), ("app.contract", 6)]
+    );
+    assert!(finding(&mixed, computed).unwrap().expected.is_none());
+    assert!(mixed.findings.iter().any(|f| {
+        f.range.as_ref().is_some_and(|r| r.line == 7)
+            && f.expected
+                .as_deref()
+                .is_some_and(|e| e.contains("color-scheme="))
+    }));
+}
+
+#[test]
 fn ios_accepts_a_shared_filter_and_marks_a_bad_arm_once() {
     let source = r#"component App:
   state term = "Lake"
