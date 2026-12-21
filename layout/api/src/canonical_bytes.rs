@@ -136,6 +136,7 @@ record!(ConstraintSpace {
     ignore_own_bounds,
     layout_root,
     new_formatting_context,
+    leading_margin_only,
     margin_strut,
     bfc_offset,
     clearance_floor,

@@ -20,8 +20,6 @@ enum InlineFit {
     FitContent(U),
     Stretch,
 }
-type Assumption = (U, Option<ExclusionSpaceId>, bool);
-
 pub(super) struct Child {
     node: NodeKey,
     stage: Stage,
@@ -44,8 +42,6 @@ pub(super) struct Child {
     inline_fit: InlineFit,
     inline_limits: [U; 2],
     probe_height: U,
-    assumed: Option<Assumption>,
-    attempts: usize,
     export_origin: LayoutPoint,
     exports: Vec<ExclusionRect>,
     /// The box's inline alignment and whether it is safe (CSS Box
@@ -209,10 +205,11 @@ fn has_children(ctx: &StepContext<'_>, node: NodeKey) -> bool {
     !ctx.tree.children(node).is_empty() || !ctx.tree.text(node).is_empty()
 }
 impl MeasuredBlockFrame {
-    fn probes_margin(&self) -> bool {
-        matches!(self.kind, QuestionTag::Measure)
-            && self.space.exclusions.is_some()
-            && self.space.bfc_offset.is_none()
+    pub(super) fn margin_probe(&self) -> bool {
+        self.space.leading_margin_only && matches!(self.kind, QuestionTag::Measure)
+    }
+    fn hypothetical(&self) -> bool {
+        self.margin_probe() && self.space.bfc_offset.is_none()
     }
 }
 impl Child {
@@ -369,8 +366,6 @@ impl Child {
             inline_fit,
             inline_limits,
             probe_height,
-            assumed: None,
-            attempts: 0,
             export_origin: LayoutPoint::default(),
             exports: vec![],
             justify,
@@ -604,17 +599,20 @@ impl Child {
             }
         }
         let origin = f.origin();
-        let mut lead = sum(self.strut);
-        if !self.bfc && self.assumed.is_none() {
-            lead = frag_bfc_block_offset.unwrap_or(lead)
-        }
+        let placed = self
+            .space
+            .bfc_offset
+            .filter(|_| !self.space.leading_margin_only);
+        let lead = frag_bfc_block_offset
+            .filter(|_| !self.bfc)
+            .unwrap_or_else(|| sum(self.strut));
         // A leading margin starts outside the parent. Moving below a float
         // ends that collapse without adding the margin again (CSS 2 §9.5.2).
-        let adjoins = f.adjoins && (self.y == self.base || f.probes_margin());
+        let adjoins = f.adjoins && (self.y == self.base || f.hypothetical());
         let mut offset = if self.bfc || f.adjoins {
             self.y
-        } else if let Some((y, ..)) = self.assumed {
-            y - origin.y
+        } else if let Some(at) = placed {
+            at.y - origin.y
         } else {
             (self.base + lead).max(self.clearance.unwrap_or(U::MIN))
         };
@@ -623,27 +621,17 @@ impl Child {
                 offset = offset.max(floor - at.y);
             }
         }
-        if self.space.exclusions.is_some() && !f.probes_margin() {
+        if self.space.leading_margin_only && !f.margin_probe() {
             let y = origin.y + offset;
-            let produced = (y, frag_exclusions_out, frag_self_collapsing);
-            if self.assumed != Some(produced) {
-                // An unresolved margin gives a candidate origin. Only there
-                // can inherited floats decide whether it still collapses.
-                if self.space.bfc_offset.is_some() {
-                    if adjoins && self.assumed.is_none() {
-                        f.resolved_leading = lead
-                    }
-                    self.assumed = Some(produced);
-                    self.attempts += 1;
+            if self.space.bfc_offset.is_some() {
+                if adjoins {
+                    f.resolved_leading = lead;
                 }
-                let limit = f.rects().len().saturating_mul(2) + 3;
-                debug_assert!(self.attempts < limit, "float layout did not converge");
-                if self.attempts < limit {
-                    self.space.bfc_offset = Some(point(origin.x + self.x, y));
-                    self.stage = Stage::Layout;
-                    return FrameStep::Continue;
-                }
+                self.space.leading_margin_only = false;
             }
+            self.space.bfc_offset = Some(point(origin.x + self.x, y));
+            self.stage = Stage::Layout;
+            return FrameStep::Continue;
         }
         let (block_offset, advance) = if style.rendered_legend {
             let border = ctx.tree.style(ctx.node).border;
@@ -721,7 +709,7 @@ impl Child {
                     f.resolved_leading = sum(f.leading);
                 }
             } else {
-                if adjoins && self.assumed.is_none() {
+                if adjoins && placed.is_none() {
                     f.resolved_leading = lead;
                 }
                 f.has_content = true;
@@ -791,7 +779,7 @@ impl Child {
                 }
                 // Hypothetical collapse includes the preceding margin, which
                 // clearance would discard before the origin is known.
-                let check_clearance = s.clear != ClearSide::None && !f.probes_margin();
+                let check_clearance = s.clear != ClearSide::None && !f.hypothetical();
                 if let Some(ex) = f.extras.as_deref().filter(|_| check_clearance) {
                     let bottom = ex
                         .clear_bottom
@@ -923,7 +911,8 @@ impl Child {
                 if !self.bfc {
                     if !f.rects().is_empty() && has_children(ctx, self.node) {
                         self.space.exclusions = f.exclusion_id(ctx);
-                        if !f.probes_margin() && (self.clearance.is_some() || f.adjoins) {
+                        self.space.leading_margin_only = true;
+                        if !f.hypothetical() && (self.clearance.is_some() || f.adjoins) {
                             self.space.bfc_offset =
                                 Some(point(origin.x + self.x, origin.y + self.y));
                         }
@@ -943,7 +932,7 @@ impl Child {
             }
             Stage::Layout => {
                 self.stage = Stage::Receive;
-                if self.assumed.is_none() && self.space.exclusions.is_some() {
+                if self.space.leading_margin_only {
                     return FrameStep::Ask(Question {
                         node: self.node,
                         solver: solver(s),

@@ -1053,6 +1053,10 @@ impl MeasuredBlockFrame {
         }
     }
     fn next(&mut self, ctx: &StepContext<'_>, scan: &mut ScanText<'_>) -> FrameStep {
+        if self.margin_probe() && !self.adjoins {
+            self.phase = Phase::Publish;
+            return FrameStep::Continue;
+        }
         let child = if self.own_text {
             FlowChild::Text(ctx.node)
         } else {
