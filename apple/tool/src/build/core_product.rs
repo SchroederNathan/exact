@@ -449,8 +449,8 @@ impl Selected {
                 &mut gaps,
             );
             self.links = Some(links.map_err(|reason| {
-                if let Some(failure) = map
-                    .and_then(|map| crate::admit::paint_failure(plan, map, &gaps, &reason))
+                if let Some(failure) =
+                    map.and_then(|map| crate::admit::paint_failure(plan, map, &gaps, &reason))
                 {
                     return failure;
                 }
