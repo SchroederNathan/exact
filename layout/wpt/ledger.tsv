@@ -1,6 +1,6 @@
 directory	selected	matched	differs	unsupported	refused	trapped	matched-sha256
 css/CSS2	18	16	0	2	0	0	4da0d3b98306be812abaeeab0896f50168465fd744632ceb35340f582fc960d8
-css/css-align	107	68	0	39	0	0	6cdd202537a6f05c7bab8810f7bedac6e282fc33c5fc0597323470cf5dc7047e
+css/css-align	107	69	0	38	0	0	09aa54e22e84d0f5ac9724536b34c9f210b85d2c546baabde6b9c8464b1739fb
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-flexbox	235	159	0	76	0	0	e43f6df05f52fbb30d2d500c62d5a661e05b41d231688e00d974c83dbd3a1d66
@@ -70,6 +70,7 @@ css/css-align/abspos/stretch-intrinsic-size-vrl-htb.html
 css/css-align/abspos/stretch-intrinsic-size-vrl-vrl.html
 css/css-align/abspos/table-align-self-stretch.html
 css/css-align/abspos/table-justify-self-stretch.html
+css/css-align/baseline-rules/synthesized-baseline-inline-block-001.html
 css/css-align/blocks/align-content-block-float-001.html
 css/css-align/blocks/justify-self-htb-ltr-htb.html
 css/css-align/blocks/justify-self-htb-ltr-vlr.html
