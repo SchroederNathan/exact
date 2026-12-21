@@ -111,7 +111,7 @@ fn scan_summary_from(
         width,
         next: p.first_break(start, break_hint),
         leading: p.leading(start),
-        measuring: false,
+        measuring: None,
         seen: [false; 2],
     };
     let (mut first, mut last, mut counts) = ([None; 2], [None; 2], [0; 2]);
@@ -120,8 +120,7 @@ fn scan_summary_from(
         &mut Budget::new(u32::MAX),
         #[cfg(test)]
         &mut AtomicBreakWork::default(),
-        |emergency, i, b, used| {
-            let k = usize::from(emergency);
+        |k, i, b, used| {
             first[k].get_or_insert(i);
             last[k] = Some((i, used, b));
             counts[k] += 1;

@@ -753,32 +753,30 @@ fn inline_edge_overflows(
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum CandidateAction {
+enum CandidateAction {
     Skip,
     Stop,
-    Push {
-        emergency: bool,
-        stop: bool,
-        wrap_newline: bool,
-    },
+    Push { stop: bool, wrap_newline: bool },
 }
 
 /// Single shared candidate-decision rule used by both `LineJob::candidate` and
 /// `PreparedCore`'s glyphless line walker (`P11`, `LLP 1186.004` D2).
 #[inline]
-pub(super) fn classify_candidate(
+fn classify_candidate(
+    scan: &mut Scan,
     p: PreparedRef<'_>,
-    line: Range<usize>,
     b: BreakPoint,
-    measure: &Measure,
-    width: f64,
-    [regular, emergency]: [bool; 2],
-    (used, fits_line): (f64, bool),
-) -> CandidateAction {
-    let Range { start, end } = line;
+    end: usize,
+    used: f64,
+    fits_line: bool,
+    budget: &mut Budget,
+) -> Poll<CandidateAction> {
+    let (start, width) = (scan.leading, scan.width);
+    let measure = &scan.measure;
+    let [regular, emergency] = scan.seen;
     let has_any = regular || emergency;
     if !has_any && b.kind == BreakKind::Soft && p.joins_continuation(start, end) {
-        return CandidateAction::Skip;
+        return Poll::Ready(CandidateAction::Skip);
     }
     // A leading space must fit with its own closing edge. The next
     // empty box can overflow or pull that edge back with a negative margin.
@@ -789,17 +787,16 @@ pub(super) fn classify_candidate(
             let (open, close) = p.edge_width_at(next);
             through += (open + close).min(0.);
         }
-        return if fits(through, width) {
+        return Poll::Ready(if fits(through, width) {
             CandidateAction::Skip
         } else if has_any {
             CandidateAction::Stop
         } else {
             CandidateAction::Push {
-                emergency: true,
                 stop: true,
                 wrap_newline: false,
             }
-        };
+        });
     }
     // Prefer an earlier soft break to separating the newline. An
     // emergency opportunity does not move a fitting run of spaces.
@@ -812,7 +809,7 @@ pub(super) fn classify_candidate(
             && (separate && hang.opening_overflows
                 || (hang.resumed || separate && can_wrap) && fits(hang.through, width));
         if overflow && regular {
-            return CandidateAction::Stop;
+            return Poll::Ready(CandidateAction::Stop);
         }
         overflow
     } else {
@@ -821,10 +818,24 @@ pub(super) fn classify_candidate(
             && wrap_before_newline(p, start, end, used, width, has_any)
     };
     let mut stop = !fits_line || matches!(b.kind, BreakKind::Forced | BreakKind::End);
-    if b.kind == BreakKind::Soft && p.filter == BreakFilter::Layout && !fits(used, width) {
+    if b.kind == BreakKind::Soft
+        && p.filter == BreakFilter::Layout
+        && !fits(used, width)
+        && p.flow.has_atomics()
+    {
         let cut = p.trim_end_at(end);
         let cells = &p.flow.cells;
-        if cut > start && cells[cut - 1].is_atomic() && !cells[cut - 1].is_place() {
+        // The break follows the bidi controls, but the adjoining box
+        // precedes them. Keep the opening edge at the actual break.
+        let mut last = scan.measuring.unwrap().min(cut);
+        while last > start && cells[last - 1].is_bidi_control() {
+            if !budget.charge(1) {
+                scan.measuring = Some(last);
+                return Poll::Pending;
+            }
+            last -= 1;
+        }
+        if last > start && cells[last - 1].is_atomic() && !cells[last - 1].is_place() {
             // An opening edge can pull the atomic back before the next word.
             // Another atomic can do so only if no earlier break fits.
             let advance = if has_any || p.flow.opens_inline_at(p.flow.byte(cut)) {
@@ -835,29 +846,24 @@ pub(super) fn classify_candidate(
             stop = !fits(used + advance, width);
             // Both the preceding separator and an enclosing inline's
             // opening edge must fit before the atomic arrives.
-            let before = used - (p.prefix[cut] - p.prefix[cut - 1]);
-            let open = p.edge_width_at(cut - 1).0;
+            let before = used - (p.prefix[cut] - p.prefix[last - 1]);
+            let open = p.edge_width_at(last - 1).0;
             if !stop && has_any && fits(before + open.max(0.), width) {
-                return CandidateAction::Skip;
+                return Poll::Ready(CandidateAction::Skip);
             }
         }
     }
     if !fits_line && has_any && !wrap_newline {
-        return CandidateAction::Stop;
+        return Poll::Ready(CandidateAction::Stop);
     }
     // The first character can overflow. Its hanging spaces still fit.
     if !fits_line
         && (b.kind == BreakKind::Emergency && p.hangs_at(end)
             || p.filter == BreakFilter::Layout && p.keeps_separator_group(end, p.settings))
     {
-        return CandidateAction::Skip;
+        return Poll::Ready(CandidateAction::Skip);
     }
-    let emergency = b.kind == BreakKind::Emergency;
-    CandidateAction::Push {
-        emergency,
-        stop,
-        wrap_newline,
-    }
+    Poll::Ready(CandidateAction::Push { stop, wrap_newline })
 }
 
 impl Measure {
@@ -1010,8 +1016,8 @@ pub struct LineJob {
     pub continuation: bool,
     break_cursor: usize,
     filtering_band: bool,
-    regular_buf: Vec<usize>,
-    emergency_buf: Vec<usize>,
+    /// Regular choices first, then emergency choices, as in `Scan::seen`.
+    choices: [Vec<usize>; 2],
     paint_scratch: paint::PaintScratch,
     scan: Option<Scan>,
     synchronous: bool,
@@ -1038,7 +1044,8 @@ struct Scan {
     next: usize,
     /// Where the line's first content begins: no line ends before it.
     leading: usize,
-    measuring: bool,
+    /// While measuring a candidate, the end still to check for bidi controls.
+    measuring: Option<usize>,
     seen: [bool; 2],
 }
 impl Scan {
@@ -1049,10 +1056,10 @@ impl Scan {
         p: PreparedRef<'_>,
         budget: &mut Budget,
         #[cfg(test)] work: &mut AtomicBreakWork,
-        mut record: impl FnMut(bool, usize, BreakPoint, f64),
+        mut record: impl FnMut(usize, usize, BreakPoint, f64),
     ) -> Poll<bool> {
         loop {
-            if !self.measuring && !budget.charge(1) {
+            if self.measuring.is_none() && !budget.charge(1) {
                 return Poll::Pending;
             }
             let i = self.next;
@@ -1062,12 +1069,12 @@ impl Scan {
             };
             let end = p.flow.index(b.byte());
             let soft = matches!(b.kind, BreakKind::Soft | BreakKind::Emergency);
-            if !self.measuring {
+            if self.measuring.is_none() {
                 if end <= self.leading && soft || !p.allowed_with(&b, p.settings.joining) {
                     self.next += 1;
                     continue;
                 }
-                self.measuring = true;
+                self.measuring = Some(end);
             }
             let Some(used) = self.measure.through(p, end, soft, Some(self.width), budget) else {
                 return Poll::Pending;
@@ -1107,8 +1114,6 @@ impl Scan {
                     }
                 }
             }
-            self.measuring = false;
-            self.next += 1;
             let mut fits_line = fits(used, self.width);
             if fits_line && soft && !self.measure.plain {
                 let width = self.width + FIT_ALLOWANCE;
@@ -1125,24 +1130,17 @@ impl Scan {
                 }
                 fits_line = !overflows();
             }
-            match classify_candidate(
-                p,
-                self.leading..end,
-                b,
-                &self.measure,
-                self.width,
-                self.seen,
-                (used, fits_line),
-            ) {
+            let action =
+                core::task::ready!(classify_candidate(self, p, b, end, used, fits_line, budget));
+            self.measuring = None;
+            self.next += 1;
+            match action {
                 CandidateAction::Stop => return Poll::Ready(false),
                 CandidateAction::Skip => continue,
-                CandidateAction::Push {
-                    emergency,
-                    stop,
-                    wrap_newline,
-                } => {
-                    self.seen[usize::from(emergency)] = true;
-                    record(emergency, i, b, used);
+                CandidateAction::Push { stop, wrap_newline } => {
+                    let kind = usize::from(b.kind == BreakKind::Emergency);
+                    self.seen[kind] = true;
+                    record(kind, i, b, used);
                     if stop {
                         return Poll::Ready(wrap_newline);
                     }
@@ -1311,15 +1309,14 @@ impl LineJob {
                     continue;
                 }
             }
-            self.regular_buf.clear();
-            self.emergency_buf.clear();
+            self.choices.iter_mut().for_each(Vec::clear);
             self.scan = Some(Scan {
                 measure: Measure::new(p, self.start, tab_origin(segment.0, segment.1)),
                 origin: segment.0.to_f64() + indent,
                 width: segment.1.to_f64() - segment.0.to_f64() - indent,
                 next,
                 leading: p.leading(self.start),
-                measuring: false,
+                measuring: None,
                 seen: [false; 2],
             });
         }
@@ -1329,15 +1326,11 @@ impl LineJob {
             budget,
             #[cfg(test)]
             &mut self.atomic_break_work,
-            |emergency, i, _, _| {
+            |kind, i, _, _| {
                 // A line's candidates are few. A list that has filled 256 places is a line
                 // as long as its paragraph: it takes a place for every break left, once, so
                 // a candidate found moves none before it.
-                let found = if emergency {
-                    &mut self.emergency_buf
-                } else {
-                    &mut self.regular_buf
-                };
+                let found = &mut self.choices[kind];
                 if found.len() == found.capacity() && found.len() >= 256 {
                     found.reserve_exact(p.breaks.len() - i);
                 }
@@ -1345,8 +1338,7 @@ impl LineJob {
             },
         ));
         let scan = self.scan.take().unwrap();
-        let regular = core::mem::take(&mut self.regular_buf);
-        let emergency = core::mem::take(&mut self.emergency_buf);
+        let [regular, emergency] = core::mem::take(&mut self.choices);
         let (choices, mut earlier) = if regular.is_empty() {
             (emergency, regular)
         } else {
@@ -1434,8 +1426,7 @@ impl LineJob {
         if !wrap_newline {
             self.break_cursor = finished.choices[index] + 1;
         }
-        self.regular_buf = finished.choices;
-        self.emergency_buf = finished.earlier;
+        self.choices = [finished.choices, finished.earlier];
         Poll::Ready(Some(line))
     }
 }

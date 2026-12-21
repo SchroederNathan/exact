@@ -206,6 +206,24 @@ fn a_negative_inline_start_can_keep_an_oversized_atomic_on_the_line() {
 }
 
 #[test]
+fn a_bidi_boundary_keeps_the_opening_margin_next_to_the_image() {
+    for bidi in [
+        "isolate",
+        "embed",
+        "bidi-override",
+        "isolate-override",
+        "plaintext",
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="width:40px;font:10px/1 Ahem"
+            data-expected-height="10"><img style="width:50px;height:6px"><span
+            style="unicode-bidi:{bidi};margin-left:-40px">XXX</span></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn adjacent_inline_edges_can_cancel_after_the_word_fits() {
     for (word, height) in [("X", 10), ("XX", 20)] {
         let page = format!(
