@@ -28,7 +28,8 @@ typedef struct {
     uint32_t child_array;
     uint32_t revision_children[10];
     size_t revision_child_count;
-    uint32_t promoted;
+    uint32_t moved;
+    int64_t destination;
     ExactScenePaintOrder stacking;
     uint32_t stacking_array;
     uint32_t stacking_table;
@@ -158,24 +159,29 @@ void test_scene_commit_revision(uint64_t revision, uint32_t whole, const uint32_
     g_scene.pending_revision = 1;
 }
 
-// Only the former parent changes in the delta. The snapshot keeps its old
-// parent links until exact_snapshot_apply, when the promoted child becomes a root.
-void test_scene_promote(uint32_t id, uint32_t array) {
-    if (id >= MAX_NODES || g_scene.nodes[id].parent < 0) abort();
-    uint32_t parent = (uint32_t)g_scene.nodes[id].parent;
+// Move a node between a parent and the roots. The snapshot keeps the old
+// links until the revision is applied.
+void test_scene_reparent(uint32_t id, int64_t destination, uint32_t array) {
+    if (id >= MAX_NODES || !g_scene.nodes[id].present) abort();
+    bool promote = destination < 0;
+    if (promote == (g_scene.nodes[id].parent < 0)) abort();
+    uint32_t parent = promote ? g_scene.nodes[id].parent : destination;
+    if (parent >= MAX_NODES || !g_scene.nodes[parent].present) abort();
     test_scene_commit_revision(g_scene.header.revision + 1, 0, &parent, 1);
-    g_scene.promoted = id;
+    g_scene.moved = id;
+    g_scene.destination = destination;
     g_scene.child_array = array;
-    g_scene.header.roots = 2;
+    g_scene.header.roots = promote ? 2 : 1;
     g_scene.revision_children[0] = 1;
     g_scene.revision_children[1] = id;
-    g_scene.revision_child_count = 2;
+    g_scene.revision_child_count = g_scene.header.roots;
     FakeNode *p = &g_scene.nodes[parent];
     for (size_t i = 0; i < p->children_count; ++i) {
         if (p->children[i] != id) g_scene.revision_children[g_scene.revision_child_count++] = p->children[i];
     }
-    g_scene.touched_nodes[0].children_offset = 2;
-    g_scene.touched_nodes[0].children_count = g_scene.revision_child_count - 2;
+    if (!promote) g_scene.revision_children[g_scene.revision_child_count++] = id;
+    g_scene.touched_nodes[0].children_offset = g_scene.header.roots;
+    g_scene.touched_nodes[0].children_count = g_scene.revision_child_count - g_scene.header.roots;
 }
 
 uint32_t test_scene_ack_calls(void) { return g_scene.ack_calls; }
@@ -280,9 +286,9 @@ double exact_clock_now(void) { return 0.0; }
 void *exact_snapshot_create(void) { return &g_scene; }
 bool exact_snapshot_admits_canvas(void) { return false; }
 bool exact_snapshot_apply(void *s, const void *r) {
-    if (g_scene.promoted) {
-        test_scene_move(g_scene.promoted, -1);
-        g_scene.promoted = 0;
+    if (g_scene.moved) {
+        test_scene_move(g_scene.moved, g_scene.destination);
+        g_scene.moved = 0;
     }
     return true;
 }

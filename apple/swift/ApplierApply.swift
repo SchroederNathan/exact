@@ -603,6 +603,11 @@ extension SessionView {
       }
       orderIndex = nil
       orderKeeps.removeAll(keepingCapacity: true)
+      #if APPEARANCE && SCROLL
+        for id in scrolls where whole || containers.contains(Int64(id)) {
+          if let list = views[id] as? SceneScroll, list.restoredBarEdge { list.lowerBarContent() }
+        }
+      #endif
     }
     applyFoldLayout(self, enabled: prevAnim && !whole, frames: frames, replaced: replacedSet) {
       applyKeyboardLayout(self, enabled: prevAnim && !whole && !navChanged, placeFrames)

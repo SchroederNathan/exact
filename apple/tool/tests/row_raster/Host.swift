@@ -42,8 +42,8 @@ func test_scene_set_node(
 )
 @_silgen_name("test_scene_move")
 func test_scene_move(_ id: UInt32, _ parent: Int64)
-@_silgen_name("test_scene_promote")
-func test_scene_promote(_ id: UInt32, _ children: UInt32)
+@_silgen_name("test_scene_reparent")
+func test_scene_reparent(_ id: UInt32, _ parent: Int64, _ children: UInt32)
 @_silgen_name("test_scene_remove_leaf")
 func test_scene_remove_leaf(_ id: UInt32)
 @_silgen_name("test_scene_set_inert")
@@ -814,7 +814,7 @@ struct RowRasterHostSimTests {
       "a whole replacement must keep only live image sources")
     let owner = deferRows([60])
     check(view.views[55] == nil && scene.parent(55) == 60, "expected text inside a deferred row")
-    test_scene_promote(55, SceneArray.children.rawValue)
+    test_scene_reparent(55, -1, SceneArray.children.rawValue)
     view.take()
     check(scene.parent(55) == -1 && owner.ownsRow(60), "the promotion must leave the row deferred")
     check(
@@ -881,8 +881,16 @@ struct RowRasterHostSimTests {
 
     setNode(
       3, kind: .box, flags: SceneFlag.scrolls | SceneFlag.scrollChanges, frame: .zero, parent: 1)
-    setNode(4, kind: .box, flags: SceneFlag.scrolls, frame: .zero, parent: 1)
-    let allNodes: [UInt32] = [1, 2, 10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 3, 4]
+    setNode(4, kind: .scroll, flags: SceneFlag.scrolls, frame: .zero, parent: 1)
+    var allNodes: [UInt32] = [1, 2, 10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 3, 4]
+    #if APPEARANCE
+      let area = CGRect(x: 0, y: 0, width: 180, height: 20)
+      setNode(8, kind: .text, flags: SceneFlag.editable, frame: area, parent: 4, text: "Header")
+      setNode(
+        54, kind: .text, flags: SceneFlag.editable, frame: area.offsetBy(dx: 0, dy: 24),
+        parent: -1, text: "Footer")
+      allNodes += [8, 54]
+    #endif
     allNodes.withUnsafeBufferPointer { ptr in
       test_scene_commit_revision(1, 1, ptr.baseAddress, ptr.count)
     }
@@ -1017,6 +1025,19 @@ struct RowRasterHostSimTests {
         check(last.isHidden, "retiring the last row should hide its tile")
         edge.removeFromSuperlayer()
       }
+      guard let plain = view.views[4] as? SceneScroll else {
+        return check(false, "expected a scroll without tiles")
+      }
+      plain.layer.addSublayer(edge)
+      plain.lowerBarContent()
+      test_scene_reparent(54, 4, SceneArray.children.rawValue)
+      view.take()
+      guard let label = view.views[54], label.superview === plain else {
+        return check(false, "expected a native footer")
+      }
+      let layers = (plain.layer.sublayers ?? []).filter { $0 === edge || $0 === label.layer }
+      check(layers == [label.layer, edge], "a native footer covered the restored scroll edge")
+      edge.removeFromSuperlayer()
     #else
       func tileStops() -> [UIAccessibilityElement] {
         (view.accessibilityElements ?? []).compactMap { $0 as? UIAccessibilityElement }
