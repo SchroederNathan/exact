@@ -1034,6 +1034,8 @@ impl GridFrame {
         let (size, lines) = ctx
             .arena
             .with(id, |f| (logical_size(parent.writing, f.size), f.baselines));
+        let table_cell_baselines = ctx.tree.style(ctx.node).display == Display::Table
+            && self.placement.as_ref().unwrap().has_table_cells;
         for (axis, sz) in size.into_iter().enumerate() {
             let Some((b, use_end)) = geometry.baseline(parent, axis, sz, lines) else {
                 continue;
@@ -1057,6 +1059,10 @@ impl GridFrame {
                     AlignSelf::Start
                 };
                 geometry.safe[axis] = true;
+                continue;
+            }
+            // Explicit table cells alone define shared row baselines.
+            if table_cell_baselines && style.display != Display::TableCell {
                 continue;
             }
             let (side, line) = sharing_edge(track, use_end);

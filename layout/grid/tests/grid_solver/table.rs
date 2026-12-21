@@ -73,6 +73,49 @@ fn table_baselines_come_from_the_edge_rows_even_with_captions() {
     }
 }
 
+#[test]
+fn non_cell_children_do_not_supply_table_row_baselines() {
+    for budget in [1, u32::MAX] {
+        let mut style = source(vec![length(30.)], vec![length(20.)]);
+        style.display = Display::Table;
+        let (mut tree, root, items) = fixture(style, 2);
+        let placement = [[GridLine::Line(1), GridLine::Line(2)]; 2];
+        let mut cell = BoxStyle {
+            display: Display::TableCell,
+            size: [LengthValue::Px(10.), LengthValue::Px(10.)],
+            align_self: AlignSelf::Baseline,
+            ..Default::default()
+        };
+        cell.grid_item.placement = placement;
+        tree.set_style(items[0], cell);
+
+        let mut block = BoxStyle {
+            size: [LengthValue::Px(10.), LengthValue::Px(10.)],
+            margin: [
+                LengthValue::Px(10.),
+                LengthValue::Px(0.),
+                LengthValue::Px(0.),
+                LengthValue::Px(0.),
+            ],
+            align_self: AlignSelf::Baseline,
+            ..Default::default()
+        };
+        block.grid_item.placement = placement;
+        tree.set_style(items[1], block);
+
+        let mut solvers = registry();
+        solvers.table = solvers.grid;
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+        job.start(root, ConstraintSpace::default(), Solver::Table)
+            .unwrap();
+        let (id, _, spent) = finish(&mut job, budget);
+        assert!(spent <= budget);
+        let table = job.arena().get(id);
+        assert_eq!(table.baselines.first, Some(px(7)));
+        assert_eq!(table.baselines.last, Some(px(7)));
+    }
+}
+
 fn grid_with_table(
     grid: BoxStyle,
     table: BoxStyle,
