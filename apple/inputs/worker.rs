@@ -1449,3 +1449,41 @@ pub use carrier_ffi::*;
 #[cfg(all(test, not(feature = "shown-archive"), not(exact_core_product)))]
 #[path = "worker_tests.rs"]
 mod worker_tests;
+
+#[cfg(all(test, exact_native, not(exact_core_product)))]
+impl WorkerCore {
+    fn for_input_test(engine: CoreEngine) -> Self {
+        Self {
+            loaded: Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |e| {
+                e.next_turn_index() as usize
+            }),
+            meta: Default::default(),
+            fixtures_rx: Default::default(),
+            clock: Default::default(),
+            pending_signals: Default::default(),
+            pending_kept_seed: Default::default(),
+            #[cfg(exact_host_appkit)]
+            requests: Default::default(),
+            recovery: mac::Recovery::Ready,
+            deadline_changed: false,
+            #[cfg(exact_mac_modules)]
+            modules: Default::default(),
+            live_scroll_nodes: Default::default(),
+            #[cfg(not(exact_host_appkit))]
+            quiet: Default::default(),
+            live_exchanges: Default::default(),
+            delivery_pending: false,
+            #[cfg(target_os = "macos")]
+            burst: false,
+        }
+    }
+
+    fn queue_test_identity(&self, identity: ShownIdentity, _sequence: u64) {
+        let mut meta = self.meta.0.lock().unwrap();
+        meta.pending_shown.push_back(ShownInput {
+            identity,
+            #[cfg(any(exact_mac_selection, exact_mac_replacements))]
+            sequence: _sequence,
+        });
+    }
+}

@@ -71,7 +71,8 @@ fn worker_orders_shown_inputs_by_admission() {
             Target::new(first.header.revision, n.node, n.generation)
         };
         let clock = session.clock.clone();
-        let advance = |ms| clock.lock().unwrap().last_ms = ms;
+        let start_ms = clock.lock().unwrap().to_engine_ms(0.);
+        let advance = |ms| clock.lock().unwrap().last_ms = start_ms + ms;
         let mut queued = false;
         assert!(unsafe { exact_worker_acknowledge(raw, &receipt(&first)) });
         if let Some(at) = press {
@@ -103,9 +104,15 @@ fn worker_orders_shown_inputs_by_admission() {
         } else {
             at
         };
-        assert_eq!((arrival.ms(), arrival.observed_ms()), (floor, Some(10.)));
+        assert_eq!(
+            (arrival.ms(), arrival.observed_ms()),
+            (start_ms + floor, Some(start_ms + 10.))
+        );
         let arm = session.meta.0.lock().unwrap().armed_deadline;
-        assert_eq!(arm.map(|a| a.time.at_ms), (at < 5.).then_some(5.));
+        assert_eq!(
+            arm.map(|a| a.time.at_ms),
+            (at < 5.).then_some(start_ms + 5.)
+        );
         if let Some(arm) = arm {
             assert!(unsafe { exact_worker_acknowledge(raw, &receipt(&revision)) });
             assert!(unsafe { exact_worker_wake(raw, &arm, 10., &mut queued) } && queued);
@@ -150,27 +157,9 @@ fn worker_keeps_the_issuing_field_revision_through_reveal() {
         .iter()
         .find(|n| n.flags & exact_scene::flag::PRESSABLE != 0)
         .unwrap();
-    let mut worker = WorkerCore {
-        loaded: Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |e| {
-            e.next_turn_index() as usize
-        }),
-        meta: Default::default(),
-        fixtures_rx: Default::default(),
-        clock: Arc::new(Mutex::new(SharedClock::new())),
-        pending_signals: Default::default(),
-        pending_shown: Default::default(),
-        pending_kept_seed: Default::default(),
-        #[cfg(exact_host_appkit)]
-        requests: Default::default(),
-        recovery: mac::Recovery::Ready,
-        deadline_changed: false,
-        #[cfg(exact_mac_modules)]
-        modules: Default::default(),
-        live_scroll_nodes: Default::default(),
-        live_exchanges: Default::default(),
-    };
-    let post = |worker: &mut WorkerCore, generation, input| {
-        worker.pending_shown.lock().unwrap().push_back(shown);
+    let mut worker = WorkerCore::for_input_test(engine);
+    let post = |worker: &mut WorkerCore, sequence, generation, input| {
+        worker.queue_test_identity(shown, sequence);
         let event = Event::Shown {
             revision: first.header.revision,
             generation,
@@ -180,6 +169,7 @@ fn worker_keeps_the_issuing_field_revision_through_reveal() {
     };
     post(
         &mut worker,
+        1,
         button.generation,
         Event::Press { node: button.node },
     );
@@ -187,6 +177,7 @@ fn worker_keeps_the_issuing_field_revision_through_reveal() {
     let next = worker.loaded.engine.take_revision().unwrap().unwrap();
     post(
         &mut worker,
+        2,
         field.generation,
         Event::Text {
             node: field.node,

@@ -75,7 +75,7 @@ component App
                 kind: exact_scene::NativeEvent::Activate,
                 request: 0,
                 value: if gesture == "mouse" {
-                    "1,2,0".into()
+                    "1,2,0,1".into()
                 } else {
                     String::new()
                 },
@@ -88,25 +88,9 @@ component App
             engine.live_clock(Box::new(move || time.get())),
             Verdict::Accepted
         );
-        let mut core = WorkerCore {
-            loaded: Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |e| {
-                e.next_turn_index() as usize
-            }),
-            clock: Arc::new(Mutex::new(SharedClock::new())),
-            meta: Default::default(),
-            fixtures_rx: Default::default(),
-            pending_signals: Default::default(),
-            pending_shown: Default::default(),
-            pending_kept_seed: Default::default(),
-            requests: Default::default(),
-            recovery: mac::Recovery::Ready,
-            deadline_changed: false,
-            modules: Default::default(),
-            live_scroll_nodes: Default::default(),
-            live_exchanges: Default::default(),
-        };
+        let mut core = WorkerCore::for_input_test(engine);
         clock.set(6.);
-        core.pending_shown.lock().unwrap().push_back(shown);
+        core.queue_test_identity(shown, 1);
         let event = Event::Shown {
             revision: h.revision,
             generation,
