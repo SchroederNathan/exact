@@ -97,11 +97,12 @@ fn clearance_keeps_a_descendant_margin_only_after_the_parent_edge_is_separate() 
 
 #[test]
 fn an_empty_block_tests_clearance_before_its_bottom_margin_collapses() {
-    for (top, parent_y, empty_y, next_y) in [
-        (-5, 10, 20, 70),
-        (5, 10, 20, 65),
-        (19, 10, 20, 51),
-        (20, 60, 0, 0),
+    for (top, bottom, parent_y, empty_y, next_y) in [
+        (-5, 50, 10, 20, 70),
+        (5, 50, 10, 20, 65),
+        (19, 50, 10, 20, 51),
+        (20, 50, 60, 0, 0),
+        (22, -9, 23, 0, 0),
     ] {
         for budget in [1, u32::MAX] {
             let mut tree = SimpleTree::default();
@@ -112,7 +113,7 @@ fn an_empty_block_tests_clearance_before_its_bottom_margin_collapses() {
             let mut empty = block();
             empty.clear = ClearSide::Both;
             empty.margin[0] = LengthValue::Px(top as f32);
-            empty.margin[2] = LengthValue::Px(50.);
+            empty.margin[2] = LengthValue::Px(bottom as f32);
             tree.insert(Some(parent), empty);
             tree.insert(Some(parent), sized(100., 10.));
             let mut job = session(tree);
@@ -123,6 +124,66 @@ fn an_empty_block_tests_clearance_before_its_bottom_margin_collapses() {
             assert_eq!(parent.children.get(0).unwrap().offset.y, px(empty_y));
             assert_eq!(parent.children.get(1).unwrap().offset.y, px(next_y));
         }
+    }
+}
+
+#[test]
+fn clearance_distinguishes_a_negative_margin_on_the_block_from_one_inside_it() {
+    for (outer, inner, top) in [(-10., 15., -3), (5., -9., 0)] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            tree.insert(Some(root), float(30., 30., FloatSide::Left));
+            tree.insert(Some(root), float(30., 20., FloatSide::Right));
+            let mut preceding = sized(100., 18.);
+            preceding.margin[2] = LengthValue::Px(5.);
+            tree.insert(Some(root), preceding);
+            let parent = tree.insert(Some(root), block());
+            let mut cleared = block();
+            cleared.clear = ClearSide::Right;
+            cleared.margin[0] = LengthValue::Px(outer);
+            let cleared = tree.insert(Some(parent), cleared);
+            let mut wide = sized(80., 10.);
+            wide.display = Display::FlowRoot;
+            wide.margin[0] = LengthValue::Px(inner);
+            tree.insert(Some(cleared), wide);
+            let mut job = session(tree);
+            let root = run(&mut job, root, 100, budget).root;
+            let (offset, parent) = child(&job, root, 3);
+            assert_eq!(offset.y, px(23));
+            assert_eq!(parent.size.height, px(17));
+            let inner = parent.children.get(0).unwrap();
+            assert_eq!(inner.offset.y, px(top));
+            assert_eq!(child(&job, inner.fragment, 0).0.y, px(7 - top));
+        }
+    }
+}
+
+#[test]
+fn a_local_float_preserves_the_origin_of_an_incoming_margin() {
+    for (local, margin, top, height) in [(false, 8, -10, 0), (true, 8, 0, 3), (true, 0, -2, 1)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        tree.insert(Some(root), float(30., 30., FloatSide::Left));
+        let mut preceding = sized(100., 32.);
+        preceding.margin[2] = LengthValue::Px(margin as f32);
+        tree.insert(Some(root), preceding);
+        let parent = tree.insert(Some(root), block());
+        if local {
+            tree.insert(Some(parent), float(30., 17., FloatSide::Right));
+        }
+        let mut empty = block();
+        empty.clear = ClearSide::Left;
+        empty.margin[0] = LengthValue::Px(-20.);
+        tree.insert(Some(parent), empty);
+        tree.insert(Some(parent), sized(100., 3.));
+        let mut job = session(tree);
+        let root = run(&mut job, root, 100, 1).root;
+        let (offset, parent) = child(&job, root, 2);
+        assert_eq!(offset.y, px(32 + margin));
+        assert_eq!(parent.size.height, px(height));
+        let cleared = parent.children.get(usize::from(local)).unwrap();
+        assert_eq!(cleared.offset.y, px(top));
     }
 }
 

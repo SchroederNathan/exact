@@ -31,7 +31,6 @@ pub(super) struct Child {
     clearance: Option<U>,
     /// Clearance separates the margins of a self-collapsing box.
     clears: bool,
-    previous_origin: Option<U>,
     margin_probes: usize,
     base: U,
     y: U,
@@ -358,7 +357,6 @@ impl Child {
             float,
             clearance: None,
             clears: false,
-            previous_origin: None,
             margin_probes: 0,
             base,
             y,
@@ -551,31 +549,21 @@ impl Child {
         else {
             unreachable!()
         };
-        let (
-            frag_size,
-            frag_bfc_block_offset,
-            frag_exclusions_out,
-            frag_self_collapsing,
-            frag_proof,
-            frag_baselines,
-            frag_end_margin_strut,
-        ) = ctx.arena.with(id, |frag| {
-            (
-                frag.size,
-                frag.bfc_block_offset,
-                frag.exclusions_out,
-                frag.self_collapsing,
-                frag.proof,
-                frag.baselines,
-                frag.end_margin_strut,
-            )
-        });
+        let Fragment {
+            size,
+            bfc_block_offset,
+            exclusions_out,
+            self_collapsing,
+            proof,
+            baselines,
+            end_margin_strut,
+            ..
+        } = *ctx.arena.borrow(id);
         let style = ctx.tree.style(self.node);
         let parent_writing = ctx.tree.style(ctx.node).writing;
         let lm = logical::LogicalMargins::from_physical(parent_writing, self.m);
-        let [child_inline, child_block] = logical::logical_size(parent_writing, frag_size);
-        let has_rects = !f.rects().is_empty();
-        if self.bfc && child_block > self.probe_height && has_rects {
+        let [child_inline, child_block] = logical::logical_size(parent_writing, size);
+        if self.bfc && child_block > self.probe_height && !f.rects().is_empty() {
             let previous = (self.l, self.r);
             self.probe_height = child_block;
             self.fit_band(f, lm);
@@ -614,7 +602,7 @@ impl Child {
             .space
             .bfc_offset
             .filter(|_| !self.space.leading_margin_only);
-        let lead = frag_bfc_block_offset
+        let lead = bfc_block_offset
             .filter(|_| !self.bfc)
             .unwrap_or_else(|| sum(self.strut));
         // A leading margin starts outside the parent. Moving below a float
@@ -640,10 +628,12 @@ impl Child {
                 }
                 // Losing a margin can expose another float. If the box now
                 // fits above a float, restoring that margin would undo the fit.
-                if self.previous_origin == Some(y) {
+                if self.space.clearance_test == Some(y) && y != origin.y + self.y {
                     y = at.y;
                 }
-                self.previous_origin = Some(at.y);
+                if y != at.y {
+                    self.space.clearance_test = Some(at.y);
+                }
                 self.space.leading_margin_only = y < at.y && self.margin_probes < f.rects().len();
                 self.margin_probes += 1;
             }
@@ -673,7 +663,7 @@ impl Child {
         let parent_padding = f.metrics.padding;
         if let Some(scroll) = f.scroll_content_mut() {
             let mut margin = logical::flow_sides(parent_writing, self.m);
-            if frag_self_collapsing && !self.float {
+            if self_collapsing && !self.float {
                 margin.top = Z;
                 margin.bottom = Z;
             }
@@ -712,13 +702,13 @@ impl Child {
                     super::resume::child_placed_ok(frag, style, self.m, x, inner_w, left_edge)
                 });
             }
-            f.measured &= frag_proof != HeightProof::Unproved;
+            f.measured &= proof != HeightProof::Unproved;
             if !style.rendered_legend && parent_writing.mode == style.writing.mode {
-                let last = super::alignment_baseline(style.display, frag_baselines);
-                f.baseline(frag_baselines.first, last, visual.y);
+                let last = super::alignment_baseline(style.display, baselines);
+                f.baseline(baselines.first, last, visual.y);
             }
-            if frag_self_collapsing && !self.clears {
-                f.pending = margin(join(self.strut, frag_end_margin_strut), lm.block_end);
+            if self_collapsing && !self.clears {
+                f.pending = margin(join(self.strut, end_margin_strut), lm.block_end);
                 if adjoins {
                     f.leading = f.pending;
                     f.resolved_leading = sum(f.leading);
@@ -735,26 +725,22 @@ impl Child {
                 // they and its bottom margin follow it collapsed together
                 // (CSS 2 §8.3.1; the pinned browser's cleared-empty-block
                 // controls and margins seed 10094).
-                f.cleared_end_margin = frag_self_collapsing;
+                f.cleared_end_margin = self_collapsing;
                 f.cursor = f
                     .cursor
                     .add_unit(offset - self.base)
                     .add_unit(advance)
                     .sub_unit(if f.cleared_end_margin {
-                        sum(frag_end_margin_strut)
+                        sum(end_margin_strut)
                     } else {
                         Z
                     });
-                f.pending = margin(frag_end_margin_strut, lm.block_end);
+                f.pending = margin(end_margin_strut, lm.block_end);
             }
-            if !self.bfc && frag_exclusions_out != self.space.exclusions {
-                if let Some(e) = frag_exclusions_out {
+            if !self.bfc && exclusions_out != self.space.exclusions {
+                if let Some(e) = exclusions_out {
                     self.exports = ctx.arena.exclusions(e).rects.into_vec();
-                    self.scan = if self.space.exclusions.is_some() {
-                        f.rects().len()
-                    } else {
-                        0
-                    };
+                    self.scan = self.space.exclusions.map_or(0, |_| f.rects().len());
                     self.export_origin = translate(origin, p);
                     self.stage = Stage::Export;
                     return FrameStep::Continue;
@@ -800,9 +786,18 @@ impl Child {
                         .filter(|(i, _)| clears(s.clear, *i == 0, parent_writing.direction))
                         .filter_map(|(_, bottom)| bottom)
                         .max();
+                    let mut top = origin.y + self.y;
+                    let adjoining = f.adjoins
+                        && !self.bfc
+                        && (ex.float_bottom == Z || f.space.margin_strut == MarginStrut::default());
+                    if let Some(test) = f.space.clearance_test.filter(|_| adjoining) {
+                        // Only this block's negative margins can move its
+                        // tested edge across the final collapsed position.
+                        top = test.clamp(top + lm.block_start.min(Z), top - lm.block_end.min(Z));
+                    }
                     self.clearance = bottom
-                        .map(|b| b - origin.y)
-                        .filter(|&b| !f.hypothetical() && b > self.y);
+                        .filter(|&b| !f.hypothetical() && b > top)
+                        .map(|b| b - origin.y);
                     // Test the hypothetical top before an empty child's
                     // bottom margin can carry it past the float.
                     self.clears = bottom.is_some()
@@ -924,6 +919,9 @@ impl Child {
                         if !f.hypothetical() && (self.clearance.is_some() || f.adjoins) {
                             self.space.bfc_offset =
                                 Some(point(origin.x + self.x, origin.y + self.y));
+                            if self.clearance.is_none() {
+                                self.space.clearance_test = f.space.clearance_test;
+                            }
                         }
                     }
                     self.space.clearance_floor = if let Some(clearance) = self.clearance {

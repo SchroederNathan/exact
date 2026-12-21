@@ -108,6 +108,8 @@ pub struct ConstraintSpace {
     /// A block measurement can stop when later children cannot change
     /// the leading margin. Its fragment cannot answer a full size query.
     pub leading_margin_only: bool,
+    /// The hypothetical top used to test clearance before margins recollapse.
+    pub clearance_test: Option<LayoutUnit>,
     pub margin_strut: MarginStrut,
     pub bfc_offset: Option<LayoutPoint>,
     /// The cleared block edge in the shared formatting context.
@@ -183,6 +185,7 @@ impl ConstraintSpace {
     fn has_rare(&self) -> bool {
         (self.margin_strut.positive.raw() | self.margin_strut.negative.raw()) != 0
             || self.leading_margin_only
+            || self.clearance_test.is_some()
             || self.bfc_offset.is_some()
             || self.clearance_floor.is_some()
             || self.exclusions.is_some()
@@ -198,6 +201,7 @@ impl ConstraintSpace {
     fn eq_rare(&self, other: &Self) -> bool {
         self.margin_strut == other.margin_strut
             && self.leading_margin_only == other.leading_margin_only
+            && self.clearance_test == other.clearance_test
             && self.bfc_offset == other.bfc_offset
             && self.clearance_floor == other.clearance_floor
             && self.exclusions == other.exclusions
@@ -213,6 +217,7 @@ impl ConstraintSpace {
     fn hash_rare<H: Hasher>(&self, state: &mut H) {
         self.margin_strut.hash(state);
         self.leading_margin_only.hash(state);
+        self.clearance_test.hash(state);
         self.bfc_offset.hash(state);
         self.clearance_floor.hash(state);
         self.exclusions.hash(state);
