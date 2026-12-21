@@ -58,6 +58,8 @@ impl Document {
 }
 
 impl Sources for Document {
+    #[cfg(feature = "paired-arrows")]
+    const ROOT_GRID: Option<&'static str> = super::ROOT_GRID;
     const TEXT_EXPORT: bool = true;
     const SINGLE_INPUT: bool = true;
     const NAMES: &'static [&'static str] = super::SOURCES;

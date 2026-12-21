@@ -126,13 +126,24 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   selection by key. Keep the text until the preview closes. [Check a
   file that changes during reading](../host/windows/tests/files/folder.rs).
   Close the preview when the filter or selection changes. Retire previous keys on a
-  successful directory read. **Search folder** submits a term of up
+  successful page read. **Search folder** submits a term of up
   to 128 UTF-16 units. Match immediate names by lowercase substring
   before sorting and paging. Return the applied term, count and page
   with the rows. Clamp the page if the directory shrinks. Request
   metadata for up to 128 entries. Keep a selection on the
   current page by entry key. Retire it when the listing changes.
   Filter that page in Contract without another directory read.
+  For a name listing with more than one page, Ctrl+G can request
+  up to 8,192 sorted names from the same directory and submitted
+  search. Limit the UTF-8 payload plus four bytes per name to 1 MiB.
+  Keep pages available beyond either limit. Issue no entry keys,
+  retire none and read no metadata or contents for this list.
+  Virtualize and filter the result in Contract. Escape keeps the
+  page usable. On selection, find the exact name in a fresh listing
+  before paging. Reveal it by its new key without opening it. Show
+  an empty selection if the name disappeared. A name identifies
+  the current entry only. [Check cancellation, insertion, removal,
+  filtering and both bounds](../host/windows/tests/files/folder.rs).
   Show the current name order in the folder bar. Reverse the sorted
   names before paging, including the candidate names for text search.
   Changing order returns to the first page with the current filter
@@ -473,8 +484,11 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   order](../host/windows/tests/window.rs) and [copying values and
   formulas](../host/windows/tests/sheet/app.rs). Sheet copies the
   rectangle in reading order with tabs between cells and a newline
-  between rows. Reject nulls at import. Count the UTF-8 bytes of
-  the displayed selection before enabling Copy. A formula can
+  between rows. For a single column with multiple rows and an empty
+  last cell, include a final newline. Paste consumes one terminator.
+  [Check the last blank and the byte limit](../host/windows/tests/sheet/history.rs).
+  Reject nulls at import. Count the UTF-8 bytes including any
+  terminator before enabling Copy. A formula can
   expand beyond the limit even when its source fits.
 - **Audio.** A packaged display can select `desktop-audio` for the
   built-in audio element. [Admit](../engine/core-plan/src/admission_tests.rs)
@@ -712,8 +726,17 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     the table. Apply the whole rectangle on one explicit command. Preserve
     formulas as entered and clear cells with empty values. Treat one
     paste as one edit for undo and redo. Ignore a paste that matches
-    the entire destination. Keep up to 128 edits
-    of at most 256 UTF-16 units each in window state. Undo and redo
+    the entire destination. Compare one source row at a time.
+    Allow 4,096 UTF-16 units in the draft after newline conversion.
+    A column of 512 seven-digit numbers fits with a final newline.
+    Keep each cell within 256 units. Check these bounds before
+    applying or expanding and again when replaying the edits.
+    Keep up to 128 edits in window state. For the first N edits,
+    limit the combined replacement text to 32,768 + 256 × N units.
+    This leaves room for a full cell in every remaining edit even
+    after eight large pastes. Count the stored text after removing
+    one terminator. [Check the column, a correction and a new branch
+    after undo](../host/windows/tests/sheet/history.rs). Undo and redo
     move through the applied prefix. After undo, a new edit replaces
     the remaining history. The input owns its editing keys while focused.
   - For a rectangular paste starting at one cell and crossing a table
@@ -759,12 +782,24 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     permission to replace an applied draft. Only **Apply** changes
     the table. [Check](../host/windows/tests/sheet/app.rs) that a
     formula edit recalculates on Apply and undoes in one step.
-  - Recalculate the snapshot and applied prefix in TypeScript. Typing
+  - Replay the snapshot and applied edits in TypeScript. Typing
     into the draft issues no calculation. Disable copying while a result
     is pending. [Check](../host/windows/tests/sheet/app.rs) dependent
     references, cycles, undo, redo, formula export, a four-cell paste
     with an empty cell and an edit to F512.
     A window cannot overwrite the original file.
+  - On an edit, undo or redo, keep settled rows before both the
+    changed range and the first formula. A formula above the range
+    can read a changed cell below it. Recalculate every formula in
+    the original order under the same read and depth limits.
+    Restart at row one on a size change, an error or fewer than two
+    reusable rows. Sending one row to save one row breaks even.
+    Otherwise pass the last retained row to carry cumulative byte
+    counts into the reply. Keep enough rows for the previous view
+    while waiting. Join the reply at its first row and export the
+    entire table from the replayed sources.
+    [Check](../host/windows/tests/sheet/history.rs) reply length, a
+    new forward reference after undo and both copy limits at L512.
   - **Save a copy** exports the applied cells as TSV even when the grid
     displays calculated values. Pad each row to the table width. Preserve
     an initial byte order mark in a cell and a final empty row through
@@ -824,6 +859,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   [Check](../host/windows/tests/files/folder.rs) photo order, focus
   transfer, a competing listener, an immediate read failure, a reversal
   and a stale Enter.
+  - A grid may name one persistent focus target for these pairs.
+    Its root updates the cursor synchronously in the same collection.
+    Under the same checks, also allow Home or End followed by one
+    plain arrow. The second key uses the new cursor. Require the
+    named target before and after the first step. Keep the second
+    key pending with its original revision if the owner changes or a
+    request starts. [Check](../host/windows/tests/sheet/history.rs)
+    End then Left to K512, focus transfer, shortcuts and a stale Delete.
 - **Apartments and thread ownership:**
   - The Win32 UI thread initializes **COM STA (`OleInitialize`)**—required by OLE `RegisterDragDrop`, TSF, and `ICoreWebView2CompositionController`—and owns HWNDs, message dispatch, input, TSF, UIA, and modal loops.
   - The engine runs off the UI thread (`LLP 1172.023` E14), publishing atomic scene revisions (`LLP 1172.023` E13).

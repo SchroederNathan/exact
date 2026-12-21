@@ -272,7 +272,7 @@ export const sections: NavSection[] = [
       {
         route: 'notes',
         path: '/docs/examples/notes',
-        source: '@main/apps/notes/README.md',
+        source: 'site/pages/notes.md',
         description: 'Explore account-specific local storage and offline edits in the Notes app.',
       },
       {
@@ -429,7 +429,7 @@ export const sections: NavSection[] = [
       {
         route: 'webBuild',
         path: '/docs/reference/web',
-        source: '@main/web/README.md',
+        source: '@main/web/REFERENCE.md',
         description: 'Inspect a static build, its output files and the checks the web compiler performs.',
       },
       {

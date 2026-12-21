@@ -150,9 +150,7 @@ fn main() {
         sim.edit(|w| {
             let mut farm = w.resource_mut::<exact_game_plant_life::Farm>();
             farm.coins = 50_000;
-            for k in 0..8 {
-                farm.seeds[k] = 5;
-            }
+            farm.seeds[..8].fill(5);
             farm.held = Some(0);
         });
         let offsets = [

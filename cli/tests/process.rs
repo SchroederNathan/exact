@@ -127,7 +127,7 @@ fn explain_names_the_reference_for_compiler_and_web_ids() {
             "type-unknown-name",
             Some("contract/reference/DIAGNOSTICS.md"),
         ),
-        ("web.static-required", Some("web/README.md#refusals")),
+        ("web.static-required", Some("web/REFERENCE.md#refusals")),
         ("cli.unknown-verbb", None),
     ] {
         let (status, stdout, _) = exact(&["explain", id, "--json"]);

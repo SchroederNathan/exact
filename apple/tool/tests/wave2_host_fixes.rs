@@ -1092,6 +1092,10 @@ extension SessionView {{
     for (from, failure) in [
         ("item.flags & 8 == 0", "search replaced the keyboard"),
         ("item.flags & 16 == 0", "search replaced autocorrection"),
+        (
+            "exact_snapshot_native_chrome_control_exposed(scene.raw, node.node)",
+            "search exposure ignored coverage",
+        ),
     ] {
         assert_eq!(defaults.matches(from).count(), 1);
         fs::write(&changed, defaults.replace(from, "true")).unwrap();

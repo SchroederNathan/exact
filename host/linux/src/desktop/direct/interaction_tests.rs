@@ -35,8 +35,16 @@ const REPLACEMENT: Target = Target {
 };
 
 #[test]
+fn seeded_tab_keeps_only_unacknowledged_edits() {
+    assert!(keep_draft(7, 6, false));
+    assert!(!keep_draft(7, 7, false));
+    assert!(!keep_draft(7, 8, false));
+    assert!(keep_draft(7, 7, true));
+}
+
+#[test]
 fn seeded_keyboard_return_checks_field_and_value() {
-    let current = |target, value, serial| resumable(FIELD, "abc", 7, target, value, serial);
+    let current = |target, value, serial| resumable((FIELD, "abc"), (target, value), serial < 7);
     assert!(current(FIELD, "abc", 7));
     assert!(current(FIELD, "ab", 6));
     assert!(!current(FIELD, "", 7));

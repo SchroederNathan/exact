@@ -229,6 +229,10 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// through the same data. No step may replace the navigation scope.
     #[cfg(feature = "paired-arrows")]
     const ROOT_ARROWS: bool = false;
+    /// A permanent root moves one grid cursor synchronously. Use the
+    /// focus target's id to pair Home or End with an arrow in this grid.
+    #[cfg(feature = "paired-arrows")]
+    const ROOT_GRID: Option<&'static str> = None;
     /// Open a confirmed folder in a new window. Runs on a worker thread.
     #[cfg(feature = "folder-drop")]
     const OPEN_FOLDER: Option<fn(&std::path::Path) -> Result<(), String>> = None;
@@ -456,7 +460,7 @@ impl Program {
 
     fn checked<C: Sources>(plan: Plan, url: &str, _calls: &C) -> Result<Self, String> {
         #[cfg(feature = "paired-arrows")]
-        if C::ROOT_ARROWS {
+        if C::ROOT_ARROWS || C::ROOT_GRID.is_some() {
             let key = exact_plan::EventKind::Key;
             let mut listeners = exact_core_plan::native_tables::listeners(&plan, key);
             if !listeners.next().is_some_and(|(_, node)| {

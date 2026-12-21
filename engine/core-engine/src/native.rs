@@ -728,10 +728,9 @@ struct DialogRoot {
 mod menus;
 use menus::POPOVER_ERR;
 
-const UIKIT_BAR_MENUS: bool = cfg!(all(
-    not(exact_host_appkit),
-    any(not(exact_core_product), exact_bar_menus)
-));
+// These hosts present the authored subtree and need an invocation even for a hide-only button.
+const HOST_POPOVERS: bool = cfg!(any(exact_host_appkit, exact_android_canvas));
+const UIKIT_BAR_MENUS: bool = !HOST_POPOVERS && cfg!(any(not(exact_core_product), exact_bar_menus));
 
 impl Dialogs {
     pub fn entry(
@@ -743,9 +742,10 @@ impl Dialogs {
         let alert = props
             .string(StringProperty::RoleTokens)
             .is_some_and(|s| s.with_str(exact_core_plan::native_tables::is_alertdialog_role));
-        let has_popover = props
-            .carried()
-            .is_some_and(|c| c.get(PropId::Popover as u16).is_some());
+        let columns = props.carried();
+        let prop = |id: PropId| columns.as_ref()?.get(id as u16);
+        let popover = prop(PropId::Popover);
+        let has_popover = popover.is_some();
         let commanded = props
             .string(StringProperty::SemanticTag)
             .is_some_and(|s| s == "dialog")
@@ -759,7 +759,7 @@ impl Dialogs {
             let label = props
                 .owned(StringProperty::Label)
                 .map_err(|e| format!("{e:?}"))?;
-            let (closes, detents, grabber) = links
+            let (mut closes, detents, grabber) = links
                 .and_then(|l| l.dialog)
                 .map_or_else(|| Ok((1, String::new(), 0)), |read| read(props))?;
             let kind = if alert {
@@ -769,6 +769,12 @@ impl Dialogs {
                     0
                 }
             } else if has_popover {
+                if cfg!(exact_android_canvas)
+                    && matches!(popover, Some(Value::Str(mode)) if *mode == "auto")
+                    && prop(PropId::Closedby).is_none()
+                {
+                    closes = 2;
+                }
                 3
             } else {
                 1
@@ -785,15 +791,13 @@ impl Dialogs {
             });
         }
         if links.is_some_and(|l| l.dialog_part.is_some())
-            || props.carried().is_some_and(|c| {
-                c.get(PropId::ContextPopover as u16).is_some()
-                    || c.get(PropId::Popover as u16).is_some()
-            })
+            || has_popover
+            || prop(PropId::ContextPopover).is_some()
         {
             entry.id = props
                 .owned(StringProperty::Id)
                 .map_err(|e| format!("{e:?}"))?;
-            if props.carried().is_some() {
+            if columns.is_some() {
                 entry.part = Some((props.clone(), pressed));
             }
         }
@@ -921,7 +925,6 @@ impl Dialogs {
         tables.sides.dialogparts.clear();
         tables.sides.invocations.clear();
         tables.sides.context_menus.clear();
-        let popovers_presented = cfg!(exact_host_appkit);
         // The projection has already placed every row, including rows shifted by splices.
         let item_at = |node| {
             numbers
@@ -931,7 +934,7 @@ impl Dialogs {
                 .filter(|item| item.node.node == node)
                 .ok_or_else(|| format!("dialog node {node} has no matching published row"))
         };
-        let menus = if popovers_presented {
+        let menus = if HOST_POPOVERS {
             menus::Menus::default()
         } else {
             self.menus(reader, &tables.sides, item_at)?
@@ -968,7 +971,7 @@ impl Dialogs {
             ) {
                 return Some((target, "close"));
             }
-            (popovers_presented || menus.panels.contains(&target)).then_some((target, action))
+            (HOST_POPOVERS || menus.panels.contains(&target)).then_some((target, action))
         };
         for (&node, (props, _)) in &self.parts {
             let context = if UIKIT_BAR_MENUS {
@@ -979,9 +982,6 @@ impl Dialogs {
             if let Some(menu) = context {
                 side(&mut tables.sides, menu);
             }
-            let has_popovertarget = props
-                .carried()
-                .is_some_and(|c| c.get(PropId::Popovertarget as u16).is_some());
             if UIKIT_BAR_MENUS {
                 if let Some(&menu) = menus.openers.get(&node) {
                     side(
@@ -994,35 +994,32 @@ impl Dialogs {
                     continue;
                 }
             }
-            if !popovers_presented {
-                if let Some(columns) = props.carried() {
-                    if let Some(Value::Str(cmd)) = columns.get(PropId::Command as u16) {
-                        if cmd.with_str(exact_core_plan::native_tables::is_popover_command) {
-                            return Err(POPOVER_ERR.into());
-                        }
-                    }
-                }
+            let Some(columns) = props.carried() else {
+                continue;
+            };
+            let command = match columns.get(PropId::Command as u16) {
+                Some(Value::Str(cmd)) => Some(cmd),
+                _ => None,
+            };
+            if !HOST_POPOVERS
+                && command.is_some_and(|cmd| {
+                    cmd.with_str(exact_core_plan::native_tables::is_popover_command)
+                })
+            {
+                return Err(POPOVER_ERR.into());
             }
-            if has_popovertarget {
+            if columns.get(PropId::Popovertarget as u16).is_some() {
                 if let Some((target, cmd_name)) = popover_target_cmd(props) {
                     side(
                         &mut tables.sides,
                         Invocation::new(node, target, exact_scene::native_command(cmd_name)?),
                     );
-                } else if !popovers_presented {
+                } else if !HOST_POPOVERS {
                     return Err(POPOVER_ERR.into());
                 }
-            } else if let Some((cmd, id)) = command_of(props) {
-                let command = match cmd {
-                    Some(text) => text.with_str(|s| {
-                        if !popovers_presented
-                            && exact_core_plan::native_tables::is_popover_command(s)
-                        {
-                            Err(POPOVER_ERR.into())
-                        } else {
-                            exact_scene::native_command(s)
-                        }
-                    })?,
+            } else if let Some(Value::Str(id)) = columns.get(PropId::Commandfor as u16) {
+                let command = match command {
+                    Some(text) => text.with_str(exact_scene::native_command)?,
                     None => exact_scene::native_command("")?,
                 };
                 let target = id.with_str(|id| {
@@ -1129,18 +1126,6 @@ pub(super) fn has_dialog_prop(props: &Properties) -> bool {
     ]
     .into_iter()
     .any(|p| c.get(p as u16).is_some())
-}
-
-fn command_of(props: &Properties) -> Option<(Option<Text>, Text)> {
-    let columns = props.carried()?;
-    let Value::Str(id) = columns.get(PropId::Commandfor as u16)? else {
-        return None;
-    };
-    let cmd = match columns.get(PropId::Command as u16) {
-        Some(Value::Str(command)) => Some(command.clone()),
-        _ => None,
-    };
-    Some((cmd, id.clone()))
 }
 
 fn close_id(props: &Properties) -> Option<Text> {
@@ -1439,6 +1424,6 @@ pub(super) fn record_colour_scope(
     );
 }
 
-#[cfg(all(test, not(exact_host_appkit)))]
+#[cfg(all(test, not(any(exact_host_appkit, exact_android_canvas))))]
 #[path = "native_menu_tests.rs"]
 mod menu_tests;

@@ -79,6 +79,7 @@ A block colon ends the element header, even when indented attributes follow it. 
 
 ### D2. Inside `contract-syntax`: Direct AST Construction, Lossless CST, Formatter, and Tooling Continuity (`P11`, `P12`, `P19`)
 
+- Parse each element header and its attribute continuations in a separate call that returns before parsing children. This keeps attribute parsing off the session worker’s stack during descent through a deeply nested view.
 - **No separate `contract-slate` crate cycle:** The Slate lexer, parser, CST builder, canonical formatter (`format_slate`), and temporary `legacy_to_slate` converter live inside `contract-syntax` (`contract/syntax/src/slate/`), directly constructing `contract_syntax::File`, `NameSpans` (`expressions`, `collections`, `vnext`), and `Span.expression` via crate-internal APIs with zero Cargo cycles and zero `exact-kernel` dependency (`LLP 1233.000` D2.2).
 - **Explicit transitional dispatch (Waves 1–2 only, deleted in Wave 3):**
   - While Waves 1–2 convert the corpus incrementally, `contract_syntax::parse_source*` dispatches per file cleanly on unambiguous Slate markers (`// slate` pragma, top-level `type Name =`, `enum Name =`, `fn ... ->`, or column-0 declaration header ending in `:`) so mixed-wave product builds (`engine/core-products/build.rs`, `contract/lib/{motion,content}.contract` alongside unconverted test fixtures) compile cleanly without needing a manifest field.

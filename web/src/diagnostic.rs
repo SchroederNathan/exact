@@ -73,7 +73,7 @@ pub(crate) fn refusal(id: Id, message: impl Into<String>, fix: impl Into<String>
             Applicability::None,
             ["exact", "--static-web", "build", "APP", "--out", "DIRECTORY"],
         ));
-    d.doc = "web/README.md#refusals".into();
+    d.doc = "web/REFERENCE.md#refusals".into();
     d
 }
 

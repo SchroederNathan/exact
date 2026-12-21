@@ -315,6 +315,34 @@ pub(super) fn check_list(plan: &Plan, value: &mut Entry) {
     );
 }
 
+pub(super) fn inline_derive(
+    plan: &Plan,
+    id: u32,
+    scope: &Scope,
+    errors: Option<&mut Vec<super::CollectedError>>,
+    traps: &mut bool,
+) -> Checked<Entry> {
+    let d = &plan.derives[id as usize];
+    let owner = scope.owner(plan, d.owner)?;
+    let mut value = super::lower_checked(plan, d.body, &owner, errors, traps, None)?;
+    if scope.string_choices && value.condition_key.is_none() {
+        value.condition_key = Some(value.js.clone());
+    }
+    if !super::capture_thunk(plan, d) && crate::active::numeric(plan, d.ty) && guarded(plan, None) {
+        *traps = true;
+        plan.facts.expr_finite.set(true);
+        value.js = format!("finite({},{})", value.js, quote(plan.str(d.name)));
+    }
+    if plan.facts.development {
+        value.js = format!(
+            "($work.derives[{id}]=($work.derives[{id}]||0)+1,{})",
+            value.js
+        );
+    }
+    value.option = plan.type_(d.ty).kind == exact_plan::TypeKind::Option;
+    Ok(value)
+}
+
 pub(super) fn ordered_instruction(plan: &Plan, instruction: &Instruction) -> bool {
     matches!(instruction.op, Opcode::Div | Opcode::Rem) || can_refuse(plan, instruction)
 }

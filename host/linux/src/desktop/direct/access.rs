@@ -229,12 +229,7 @@ impl Bridge {
                 let mut node = match c.kind {
                     Kind::Field => {
                         let mut field = Node::new(Role::TextInput);
-                        let value = model
-                            .editor
-                            .as_ref()
-                            .filter(|e| e.target == c.target)
-                            .map_or(&c.title, |e| &e.value);
-                        field.set_value(value.clone());
+                        field.set_value(model.field_value(c));
                         field.add_action(Request::Focus);
                         field
                     }

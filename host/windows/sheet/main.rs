@@ -16,6 +16,7 @@ fn plan() -> Result<Plan, String> {
 mod file;
 type Table = file::Document;
 
+const ROOT_GRID: Option<&str> = Some("selection");
 const INPUT: &str = "tableText";
 const EXPORT: &str = "calculate";
 const SOURCES: &[&str] = &[EXPORT, INPUT];

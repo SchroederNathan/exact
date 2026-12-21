@@ -528,119 +528,127 @@ fn lower_checked(
     };
     let prove_id_text =
         scope.prove_id_text || ops.iter().any(|i| crate::commands::dialog_command(plan, i));
+    // Keep branch, opcode and result temporaries off the stack while
+    // recursively lowering the body of an uncached derive.
     for (at, i) in ops.iter().enumerate() {
         scope.spend(stack.last().map_or(0, |e| e.js.len()))?;
-        loop {
-            if joins
-                .last()
-                .is_some_and(|j| j.end == i.pc && j.callbacks == callbacks.len())
-            {
-                let join = joins.pop().unwrap();
-                let base = join.stack.len();
-                let test = join.test;
-                let condition = test.condition();
-                let mut no_statements = statements.split_off(join.prefix);
-                let mut yes_statements = join.statements;
-                let pure = yes_statements.is_empty() && no_statements.is_empty();
-                let staged = ordered && !pure;
-                for (prefix, values, saved) in [
-                    ("l", &mut locals[..], join.locals),
-                    ("b", &mut stack[..base], join.stack),
-                ] {
-                    let name = || format!("{prefix}{}_", i.pc);
-                    let arms = staged.then(|| (&mut yes_statements, &mut no_statements, name()));
-                    merge_entries(values, saved, &condition, arms, scope)?;
-                }
-                let statement_branch = join.value.is_none();
-                match join.value {
-                    Some(mut yes) => {
-                        reject_if(stack.len() != base + 1, "resource branch result shape")?;
-                        let mut no = pop(&mut stack)?;
-                        let arms =
-                            yes_statements.len() + no_statements.len() + condition.printed_len();
-                        scope.spend(arms + yes.js.len() + no.js.len())?;
-                        let js = if staged {
-                            let name = format!("b{}", i.pc);
-                            materialize(name.clone(), &mut yes, &mut yes_statements);
-                            materialize(name.clone(), &mut no, &mut no_statements);
-                            name
-                        } else if pure {
-                            condition.select(&yes.js, &no.js)
-                        } else {
-                            let yes = format!("{yes_statements}return {};", yes.js);
-                            let no = format!("{no_statements}return {};", no.js);
-                            format!("(()=>{{{}}})()", condition.branch(&yes, &no))
-                        };
-                        let mut result = entry(js, yes.scalar && no.scalar);
-                        result.style_type = yes.join_type(&no);
-                        if scope.string_choices && (yes.empty || no.empty) {
-                            let empty = test.arm(yes.empty);
-                            result.empty = yes.empty && no.empty
-                                || choices.iter().any(|c| c.0.arm(true) == empty)
-                                || joins.iter().any(|j| j.test.arm(false) == empty);
-                        }
-                        result.needs_resource_projection =
-                            yes.needs_resource_projection || no.needs_resource_projection;
-                        if staged {
-                            result.option = yes.option || no.option;
-                        }
-                        result.carried = yes.carried && no.carried;
-                        result.forwards = yes.forwards && no.forwards;
-                        if pure {
-                            let fold = scope.finite_items || scope.string_choices;
-                            if let (true, Some(Value::Bool(taken))) = (fold, test.value) {
-                                stack.push(if taken { yes } else { no });
-                            } else {
-                                let choice = match test.negates {
-                                    Some(positive) => (positive, no, yes),
-                                    None => (condition, yes, no),
-                                };
-                                let bounded = scope.credential_alternatives.is_some();
-                                stack.push(alternatives::choice(result, choice, bounded));
-                            }
-                            continue;
-                        }
-                        stack.push(result);
-                    }
-                    None if stack.len() == base => (),
-                    None => return Err("resource statement branch leaves a value".into()),
-                }
-                if staged || statement_branch {
-                    statements.push_str(&condition.branch(&yes_statements, &no_statements));
-                }
-            } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
-                let (_, caller, call, start, filter) = callbacks.pop().unwrap();
-                let body = pop(&mut stack)?;
-                let at = locals.len() - 2;
-                reject_if(!stack.is_empty(), "callback result")?;
-                let item = &locals[at];
-                let style_type = if filter { item } else { &body }.style_type;
-                let empty = item.empty || filter && body.value == Some(Value::Bool(false));
-                locals.truncate(at);
-                stack = caller;
-                let result = if !scope.page
-                    && statements.len() == start
-                    && !(ordered && call.starts_with("$range("))
+        let mut close_branches = || -> Checked<()> {
+            loop {
+                if joins
+                    .last()
+                    .is_some_and(|j| j.end == i.pc && j.callbacks == callbacks.len())
                 {
-                    format!("{call}(a{at},a{})=>{})", at + 1, body.js)
+                    let join = joins.pop().unwrap();
+                    let base = join.stack.len();
+                    let test = join.test;
+                    let condition = test.condition();
+                    let mut no_statements = statements.split_off(join.prefix);
+                    let mut yes_statements = join.statements;
+                    let pure = yes_statements.is_empty() && no_statements.is_empty();
+                    let staged = ordered && !pure;
+                    for (prefix, values, saved) in [
+                        ("l", &mut locals[..], join.locals),
+                        ("b", &mut stack[..base], join.stack),
+                    ] {
+                        let name = || format!("{prefix}{}_", i.pc);
+                        let arms =
+                            staged.then(|| (&mut yes_statements, &mut no_statements, name()));
+                        merge_entries(values, saved, &condition, arms, scope)?;
+                    }
+                    let statement_branch = join.value.is_none();
+                    match join.value {
+                        Some(mut yes) => {
+                            reject_if(stack.len() != base + 1, "resource branch result shape")?;
+                            let mut no = pop(&mut stack)?;
+                            let arms = yes_statements.len()
+                                + no_statements.len()
+                                + condition.printed_len();
+                            scope.spend(arms + yes.js.len() + no.js.len())?;
+                            let js = if staged {
+                                let name = format!("b{}", i.pc);
+                                materialize(name.clone(), &mut yes, &mut yes_statements);
+                                materialize(name.clone(), &mut no, &mut no_statements);
+                                name
+                            } else if pure {
+                                condition.select(&yes.js, &no.js)
+                            } else {
+                                let yes = format!("{yes_statements}return {};", yes.js);
+                                let no = format!("{no_statements}return {};", no.js);
+                                format!("(()=>{{{}}})()", condition.branch(&yes, &no))
+                            };
+                            let mut result = entry(js, yes.scalar && no.scalar);
+                            result.style_type = yes.join_type(&no);
+                            if scope.string_choices && (yes.empty || no.empty) {
+                                let empty = test.arm(yes.empty);
+                                result.empty = yes.empty && no.empty
+                                    || choices.iter().any(|c| c.0.arm(true) == empty)
+                                    || joins.iter().any(|j| j.test.arm(false) == empty);
+                            }
+                            result.needs_resource_projection =
+                                yes.needs_resource_projection || no.needs_resource_projection;
+                            if staged {
+                                result.option = yes.option || no.option;
+                            }
+                            result.carried = yes.carried && no.carried;
+                            result.forwards = yes.forwards && no.forwards;
+                            if pure {
+                                let fold = scope.finite_items || scope.string_choices;
+                                if let (true, Some(Value::Bool(taken))) = (fold, test.value) {
+                                    stack.push(if taken { yes } else { no });
+                                } else {
+                                    let choice = match test.negates {
+                                        Some(positive) => (positive, no, yes),
+                                        None => (condition, yes, no),
+                                    };
+                                    let bounded = scope.credential_alternatives.is_some();
+                                    stack.push(alternatives::choice(result, choice, bounded));
+                                }
+                                continue;
+                            }
+                            stack.push(result);
+                        }
+                        None if stack.len() == base => (),
+                        None => return Err("resource statement branch leaves a value".into()),
+                    }
+                    if staged || statement_branch {
+                        statements.push_str(&condition.branch(&yes_statements, &no_statements));
+                    }
+                } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
+                    let (_, caller, call, start, filter) = callbacks.pop().unwrap();
+                    let body = pop(&mut stack)?;
+                    let at = locals.len() - 2;
+                    reject_if(!stack.is_empty(), "callback result")?;
+                    let item = &locals[at];
+                    let style_type = if filter { item } else { &body }.style_type;
+                    let empty = item.empty || filter && body.value == Some(Value::Bool(false));
+                    locals.truncate(at);
+                    stack = caller;
+                    let result = if !scope.page
+                        && statements.len() == start
+                        && !(ordered && call.starts_with("$range("))
+                    {
+                        format!("{call}(a{at},a{})=>{})", at + 1, body.js)
+                    } else {
+                        let effects = statements.split_off(start);
+                        let callback =
+                            format!("(a{at},a{})=>{{{effects}return {};}}", at + 1, body.js);
+                        let call = format!("{call}{callback})");
+                        // An effectful callback runs once even if its result is discarded.
+                        let result = format!("callback{}", i.pc);
+                        statements.push_str(&format!("var {result}={call};"));
+                        result
+                    };
+                    stack.push(Entry {
+                        style_type,
+                        empty,
+                        ..entry(result, false)
+                    });
                 } else {
-                    let effects = statements.split_off(start);
-                    let callback = format!("(a{at},a{})=>{{{effects}return {};}}", at + 1, body.js);
-                    let call = format!("{call}{callback})");
-                    // An effectful callback runs once even if its result is discarded.
-                    let result = format!("callback{}", i.pc);
-                    statements.push_str(&format!("var {result}={call};"));
-                    result
-                };
-                stack.push(Entry {
-                    style_type,
-                    empty,
-                    ..entry(result, false)
-                });
-            } else {
-                break;
+                    return Ok(());
+                }
             }
-        }
+        };
+        close_branches()?;
         let id = i.args[0] as u32;
         let state = || {
             slots(plan)
@@ -881,39 +889,7 @@ fn lower_checked(
                 }
                 Opcode::LoadDerive => {
                     let option = is_option(plan.derives[id as usize].ty);
-                    if let Some(lazy) =
-                        finite_eval::lazy_derive_entry(plan, id, scope, traps, option)?
-                    {
-                        return Ok(Some(lazy));
-                    }
-                    let d = &plan.derives[id as usize];
-                    let mut value = lower_checked(
-                        plan,
-                        d.body,
-                        &scope.owner(plan, d.owner)?,
-                        errors.as_deref_mut(),
-                        traps,
-                        None,
-                    )?;
-                    if scope.string_choices && value.condition_key.is_none() {
-                        value.condition_key = Some(value.js.clone());
-                    }
-                    if !capture_thunk(plan, d)
-                        && crate::active::numeric(plan, d.ty)
-                        && guarded(plan, None)
-                    {
-                        *traps = true;
-                        plan.facts.expr_finite.set(true);
-                        value.js = format!("finite({},{})", value.js, quote(plan.str(d.name)));
-                    }
-                    if plan.facts.development {
-                        value.js = format!(
-                            "($work.derives[{id}]=($work.derives[{id}]||0)+1,{})",
-                            value.js
-                        );
-                    }
-                    value.option = is_option(d.ty);
-                    Some(value)
+                    finite_eval::lazy_derive_entry(plan, id, scope, traps, option)?
                 }
                 Opcode::None => Some(Entry {
                     option: true,
@@ -1406,90 +1382,105 @@ fn lower_checked(
                 }
             })
         })();
+        // A derive without a component, cached or lazy read needs its body here.
         let next = match next {
-            Ok(next) => next,
-            Err(e) => match errors.as_mut() {
-                None => return Err(e),
-                Some(errors) => {
-                    errors.push(CollectedError {
-                        message: e,
-                        command_pc: (i.op == Opcode::Command).then_some(i.pc),
-                    });
-                    match i.op {
-                        Opcode::StoreSlot
-                        | Opcode::Refresh
-                        | Opcode::MoreResource
-                        | Opcode::RetryResource
-                        | Opcode::Send
-                        | Opcode::CallActionProp
-                        | Opcode::Command => {
-                            statements.push(';');
-                            None
-                        }
-                        _ => Some(Entry {
-                            option: i.op == Opcode::Some
-                                || i.op == Opcode::Call
-                                    && Stdlib::from_wire(id as u8).is_some_and(optional_result),
-                            ..entry("undefined".into(), false)
-                        }),
-                    }
-                }
-            },
+            Ok(None) if i.op == Opcode::LoadDerive => {
+                printer::inline_derive(plan, id, scope, errors.as_deref_mut(), traps).map(Some)
+            }
+            other => other,
         };
-        if let Some(mut next) = next {
-            if scope.numeric_style.is_some() || scope.svg_length.is_some() {
-                next.style_input(plan, scope, i);
+        let push = || -> Checked<()> {
+            let next = match next {
+                Ok(next) => next,
+                Err(e) => match errors.as_mut() {
+                    None => return Err(e),
+                    Some(errors) => {
+                        errors.push(CollectedError {
+                            message: e,
+                            command_pc: (i.op == Opcode::Command).then_some(i.pc),
+                        });
+                        match i.op {
+                            Opcode::StoreSlot
+                            | Opcode::Refresh
+                            | Opcode::MoreResource
+                            | Opcode::RetryResource
+                            | Opcode::Send
+                            | Opcode::CallActionProp
+                            | Opcode::Command => {
+                                statements.push(';');
+                                None
+                            }
+                            _ => Some(Entry {
+                                option: i.op == Opcode::Some
+                                    || i.op == Opcode::Call
+                                        && Stdlib::from_wire(id as u8).is_some_and(optional_result),
+                                ..entry("undefined".into(), false)
+                            }),
+                        }
+                    }
+                },
+            };
+            if let Some(mut next) = next {
+                if scope.numeric_style.is_some() || scope.svg_length.is_some() {
+                    next.style_input(plan, scope, i);
+                }
+                if ordered && i.op == Opcode::LoadDerive && crate::derive::read_may_refuse(plan, id)
+                {
+                    materialize(format!("$v{}", i.pc), &mut next, &mut statements);
+                }
+                stack.push(next);
+            } else if matches!(i.op, Opcode::Str | Opcode::Number | Opcode::Bool) {
+                return Err(unlowered());
             }
-            if ordered && i.op == Opcode::LoadDerive && crate::derive::read_may_refuse(plan, id) {
-                materialize(format!("$v{}", i.pc), &mut next, &mut statements);
+            Ok(())
+        };
+        push()?;
+    }
+    let finish = || {
+        if !choices.is_empty() || !joins.is_empty() {
+            return Err("unclosed resource branch".into());
+        }
+        if !callback_reads.is_empty() {
+            let declarations = callback_reads
+                .iter()
+                .map(|name| format!("let {name};"))
+                .collect::<String>();
+            statements.insert_str(0, &declarations);
+        }
+        match (statements.is_empty(), stack.len()) {
+            (true, 0)
+                if action
+                    && ops.iter().all(|i| {
+                        matches!(
+                            i.op,
+                            Opcode::Bool
+                                | Opcode::Number
+                                | Opcode::Str
+                                | Opcode::Unit
+                                | Opcode::BindLocal
+                                | Opcode::LoadLocal
+                                | Opcode::LoadParam
+                                | Opcode::DropLocal
+                                | Opcode::Pop
+                                | Opcode::Return
+                        )
+                    }) =>
+            {
+                Ok(entry(String::new(), false))
             }
-            stack.push(next);
-        } else if matches!(i.op, Opcode::Str | Opcode::Number | Opcode::Bool) {
-            return Err(unlowered());
+            (true, 1) => Ok(stack.pop().unwrap()),
+            (false, 0) if defer_writes => Ok(entry(
+                format!("const $stores=[];{statements}for(const $store of $stores)$store();"),
+                false,
+            )),
+            (false, 0) => Ok(entry(statements, false)),
+            (false, 1) if ordered || !callback_reads.is_empty() => {
+                let mut result = stack.pop().unwrap();
+                result.js = format!("(()=>{{{statements}return {};}})()", result.js);
+                Ok(result)
+            }
+            _ => Err("resource expression result".into()),
         }
-    }
-    if !choices.is_empty() || !joins.is_empty() {
-        return Err("unclosed resource branch".into());
-    }
-    if !callback_reads.is_empty() {
-        let declarations = callback_reads
-            .iter()
-            .map(|name| format!("let {name};"))
-            .collect::<String>();
-        statements.insert_str(0, &declarations);
-    }
-    match (statements.is_empty(), stack.len()) {
-        (true, 0)
-            if action
-                && ops.iter().all(|i| {
-                    matches!(
-                        i.op,
-                        Opcode::Bool
-                            | Opcode::Number
-                            | Opcode::Str
-                            | Opcode::Unit
-                            | Opcode::BindLocal
-                            | Opcode::LoadLocal
-                            | Opcode::LoadParam
-                            | Opcode::DropLocal
-                            | Opcode::Pop
-                            | Opcode::Return
-                    )
-                }) =>
-        {
-            Ok(entry(String::new(), false))
-        }
-        (true, 1) => Ok(stack.pop().unwrap()),
-        (false, 0) if defer_writes => Ok(entry(
-            format!("const $stores=[];{statements}for(const $store of $stores)$store();"),
-            false,
-        )),
-        (false, 0) => Ok(entry(statements, false)),
-        (false, 1) if ordered || !callback_reads.is_empty() => {
-            let mut result = stack.pop().unwrap();
-            result.js = format!("(()=>{{{statements}return {};}})()", result.js);
-            Ok(result)
-        }
-        _ => Err("resource expression result".into()),
-    }
+    };
+    finish()
 }

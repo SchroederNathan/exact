@@ -329,10 +329,13 @@ func preserveSidebarEdit(_ primary: UINavigationController) {
 
 @MainActor
 func applySearchGate(_ view: UIView, _ scene: Snapshot, _ node: ExactSceneNode) {
-  let blocked = !scene.acceptsTarget(node.node, generation: node.generation)
-  let enabled = !blocked && node.flags & SceneFlag.disabled == 0
-  (view as? UIControl)?.isEnabled = enabled && node.flags & SceneFlag.editable != 0
-  view.accessibilityElementsHidden = blocked && node.flags & SceneFlag.disabled == 0
+  let disabled = node.flags & SceneFlag.disabled != 0
+  let exposed =
+    disabled
+    ? exact_snapshot_native_chrome_control_exposed(scene.raw, node.node)
+    : scene.acceptsTarget(node.node, generation: node.generation)
+  (view as? UIControl)?.isEnabled = exposed && !disabled && node.flags & SceneFlag.editable != 0
+  view.accessibilityElementsHidden = !exposed
 }
 
 @MainActor

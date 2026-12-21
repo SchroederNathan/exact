@@ -3845,6 +3845,8 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [46, "List names on demand without retiring the current Files page and find the selected name before paging again (LLP 1197 D1)."],
+  [9, "Bind grid navigation to one focus target and keep an unpaired key on its original frame (LLP 1197 D1)."],
   [21, "Admit one keyed scroll after a listing arrives without allowing tasks to edit a Windows input or transfer focus (LLP 1197 D2)."],
   [45, "Apply the window's volume before playback and validate video before releasing its mute (LLP 1197 D1)."],
   [49, "Sample a captured range on Windows and publish the final seek position even when paused (LLP 1197 D1)."],
@@ -3946,6 +3948,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [28, "Check the grid cursor, shortcuts and pending requests between paired Windows movements in the shared display (LLP 1197 D1)."],
   [16, "Hold the reading line through measurement and correct a keyed scroll once on the shared display (LLP 1197 D1)."],
   [207, "Paint a horizontal range and commit its captured or keyboard adjustment through the shared form edit path (LLP 1197 D1)."],
   [7, "Settle a beforeunload veto and explicit close on the shared display for Windows (LLP 1197 D1)."],

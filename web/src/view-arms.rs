@@ -336,29 +336,31 @@ pub(super) fn regions(
                 None => {}
             }
         }
-        let arm_scope = |n| {
-            match region.kind {
-                RegionKind::Each => scope.with(Some(v.clone()), index.clone(), false),
-                RegionKind::Match if n == 0 => {
-                    scope.with(Some(v.clone()), None, subject.ends_with(".failure"))
-                }
-                _ => scope.with(None, None, false),
-            }
-            .in_region(id as u32)
-        };
         let mut arms = Vec::with_capacity(region.arms.len as usize);
         for (n, a) in region.arms.iter().enumerate() {
             let skipped = !plan.baked_arm(a)
                 || crate::bindings::dead_length_arms(plan).contains(&a)
-                || selected.is_some_and(|selected| selected != n);
-            if skipped || census.literal_regions && plan.empty_arm(a) {
-                let empty = (!census.literal_regions).then(|| "[]".to_owned());
-                arms.push((empty, scope.clone()));
-                continue;
+                || selected.is_some_and(|selected| selected != n)
+                || census.literal_regions && plan.empty_arm(a);
+            // Store the scope with its arm before descending into its children.
+            let arm = || {
+                if skipped {
+                    let empty = (!census.literal_regions).then(|| "[]".to_owned());
+                    return (empty, scope.clone());
+                }
+                let inner = match region.kind {
+                    RegionKind::Each => scope.with(Some(v.clone()), index.clone(), false),
+                    RegionKind::Match if n == 0 => {
+                        scope.with(Some(v.clone()), None, subject.ends_with(".failure"))
+                    }
+                    _ => scope.with(None, None, false),
+                };
+                (None, inner.in_region(id as u32))
+            };
+            let (body, inner) = arms.push_mut(arm());
+            if !skipped {
+                *body = Some(super::nested(plan, None, Some(a), census, inner, split)?);
             }
-            let inner = arm_scope(n);
-            let body = super::nested(plan, None, Some(a), census, &inner, split)?;
-            arms.push((Some(body), inner));
         }
         if census.literal_regions && arms.iter().all(|(arm, _)| arm.is_none()) {
             continue;

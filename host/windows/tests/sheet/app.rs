@@ -913,7 +913,7 @@ fn seeded_edit_a_formula_from_the_grid() {
     let (revision, edit) = app.take_replacement().expect("F2 requests a native edit");
     assert_eq!(revision, 0);
     assert_eq!(edit.text, "=A1*3");
-    assert_eq!(edit.range, Some([0, 256]));
+    assert_eq!(edit.range, Some([0, 4096]));
     assert_eq!(edit.selection, display::ReplacementSelection::End);
     assert!(app.take_replacement().is_none());
     let (face, shown) = app.input_face().unwrap();
@@ -1153,11 +1153,12 @@ fn seeded_select_all_copies_unmounted_rows_without_mounting_them() {
         .on_copy(move |text| copy.send(text.to_owned()).unwrap());
     click(&mut app, "column-F");
     assert_eq!(app.host.text("range").as_deref(), Some("F1:F512"));
-    assert!(app.host.find("paste-limit").is_some());
+    assert!(app.host.find("range-limit").is_none());
     click(&mut app, "copy");
     assert_eq!(out.try_recv().unwrap(), vec!["🦊"; 512].join("\n"));
     click(&mut app, "all");
     assert_eq!(app.host.text("range").as_deref(), Some("A1:L512"));
+    assert!(app.host.find("range-limit").is_some());
     assert!(app.host.presented().unwrap().controls.len() < 192);
     click(&mut app, "copy");
     assert!(out.try_recv().unwrap() == input);
