@@ -1,0 +1,187 @@
+use super::*;
+
+#[test]
+fn seeded_field_hit_uses_bytes_and_the_whole_cluster() {
+    let value = "àe\u{301}界";
+    assert_eq!(cursor_byte(value, 0, 1), Some(2));
+    assert_eq!(cursor_byte(value, 2, 0), Some(2));
+    assert_eq!(cursor_byte(value, 2, 2), Some(5));
+    assert_eq!(cursor_byte(value, 5, 1), Some(8));
+    assert_eq!(cursor_byte(value, 8, 0), Some(8));
+    assert_eq!(cursor_byte(value, 1, 0), None);
+    assert_eq!(cursor_byte(value, 8, 1), None);
+    assert_eq!(cursor_byte(value, -1, 0), None);
+}
+
+#[test]
+fn seeded_list_cover_requires_every_pixel() {
+    let port = Rect::new(0, 0, 300, 120);
+    let cover = |scale, clip, top, rows| covers(port, scale, clip, top, 48, rows);
+    assert!(cover(ONE, port, 24, 3));
+    assert!(cover(2 * ONE, port, 0, 3));
+    assert!(!cover(ONE, port, 25, 3));
+    assert!(!cover(ONE, port, 0, 2));
+    assert!(!cover(ONE, Rect::new(1, 0, 299, 120), 0, 3));
+    assert!(!cover(ONE * 5 / 4, port, 0, 3));
+}
+
+#[test]
+fn seeded_click_maps_the_visible_composition_to_the_stored_selection() {
+    let hit = |shown: &str, i| committed_hit("aé😀c", shown, Some(("仮名", 1, 7)), i);
+    assert_eq!(hit("a仮名c", 0), Some(0));
+    assert_eq!(hit("a仮名c", 4), Some(1));
+    assert_eq!(hit("a仮名c", 7), Some(7));
+    assert_eq!(hit("a仮名c", 8), Some(8));
+    assert_eq!(hit("a仮名c", 2), None);
+    assert_eq!(hit("a仮称c", 7), None);
+    assert_eq!(hit("b仮名c", 0), None);
+    assert_eq!(hit("a仮名d", 8), None);
+    assert_eq!(
+        committed_hit("ac", "a仮名c", Some(("仮名", 1, 1)), 8),
+        Some(2)
+    );
+    assert_eq!(committed_hit("ac", "a仮名c", None, 8), None);
+    assert_eq!(committed_hit("ac", "ac", None, 1), Some(1));
+}
+
+#[test]
+fn seeded_accessible_characters_reject_old_text_and_visual_reordering() {
+    let canvas = cairo::ImageSurface::create(cairo::Format::Rgb24, 240, 40).unwrap();
+    let ctx = Canvas::new(&canvas).unwrap();
+    let layout = layout(&ctx);
+    for (value, rtl) in [("abcé", false), ("שלום", true)] {
+        layout.set_text(value);
+        let mut run = accesskit::Node::new(accesskit::Role::TextRun);
+        locate(&mut run, value, &layout, -8, 3);
+        assert_eq!(run.bounds().unwrap().x0, -8.);
+        assert_eq!(run.character_widths().unwrap().len(), value.chars().count());
+        assert_eq!(
+            run.text_direction(),
+            Some(if rtl {
+                accesskit::TextDirection::RightToLeft
+            } else {
+                accesskit::TextDirection::LeftToRight
+            })
+        );
+    }
+    layout.set_text("abcאב");
+    for value in ["old", "abcאב"] {
+        let mut run = accesskit::Node::new(accesskit::Role::TextRun);
+        locate(&mut run, value, &layout, 0, 0);
+        assert!(run.bounds().is_none());
+    }
+}
+
+#[test]
+fn seeded_single_run_preserves_caption_pixels_and_declines_clipping() {
+    let run = text::Run::opening(16, 0xacead1ff);
+    for scale in [1., 1.25, 2.] {
+        let image = || cairo::ImageSurface::create(cairo::Format::Rgb24, 800, 96).unwrap();
+        let (mut expected, mut drawn) = (image(), image());
+        {
+            let a = Canvas::new(&expected).unwrap();
+            let b = Canvas::new(&drawn).unwrap();
+            for c in [&a, &b] {
+                c.scale(scale, scale);
+            }
+            let label = layout(&a);
+            label.set_attributes(Some(&run.attributes()));
+            let probe = layout(&b);
+            probe.set_attributes(Some(&run.attributes()));
+            let mut latin = Latin::new(&probe, run).unwrap();
+            let narrow = Rect::new(0, 0, 3, 48);
+            let wide = Rect::new(0, 0, 399, 48);
+            assert!(Latin::new(&probe, text::Run::opening(16, 0xfacede80)).is_none());
+            for title in ["A valid title 9", "Checking ffi 44", "AV T 145"] {
+                assert!(!latin.draw(&b, narrow, true, title));
+                let integral = latin.glyphs.width() % pango::SCALE == 0;
+                let reused = latin.draw(&b, wide, false, title);
+                assert_eq!(reused, integral);
+                if !reused {
+                    probe.set_width(wide.w * pango::SCALE);
+                    probe.set_text(title);
+                    caption(&b, &probe, wide);
+                }
+                label.set_width(wide.w * pango::SCALE);
+                label.set_text(title);
+                caption(&a, &label, wide);
+            }
+        }
+        assert!(drawn.data().unwrap()[..] == expected.data().unwrap()[..]);
+    }
+}
+
+#[test]
+fn seeded_strip_preserves_overlap_and_rejects_large_shifts() {
+    for height in 1..=23i32 {
+        let width = 7;
+        let mut source = Vec::new();
+        for i in 0..height * width * 4 {
+            source.push((i % 251) as u8);
+        }
+        for delta in -height - 2..=height + 2 {
+            let mut data = source.clone();
+            assert!(shift(&mut data, width as u32, height as u32, delta, || false).is_none());
+            assert_eq!(data, source);
+            let strip = shift(&mut data, width as u32, height as u32, delta, || true);
+            if delta == 0 || delta.abs() * 2 >= height {
+                assert_eq!(data, source);
+                assert!(strip.is_none());
+                continue;
+            }
+            let (start, end) = strip.unwrap();
+            for row in 0..height {
+                let old = row + delta;
+                assert_eq!((start..end).contains(&row), (0..height).contains(&old));
+                if (0..height).contains(&old) {
+                    let line = |i: i32| (i * width * 4) as usize..((i + 1) * width * 4) as usize;
+                    assert_eq!(data[line(row)], source[line(old)]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn seeded_strip_rejects_overhanging_or_stale_ink() {
+    let image = cairo::ImageSurface::create(cairo::Format::Rgb24, 800, 96).unwrap();
+    let ctx = Canvas::new(&image).unwrap();
+    let run = text::Run::opening(16, 0xacead1ff);
+    let label = layout(&ctx);
+    label.set_attributes(Some(&run.attributes()));
+    let mut latin = Latin::new(&label, run).unwrap();
+    assert!(latin.draw(&ctx, Rect::new(0, 0, 399, 48), true, "Test gj"));
+    let mut slot = Slot {
+        run,
+        serial: label.context().serial(),
+        layout: label,
+        latin: Some(latin),
+        bounded: None,
+    };
+    assert!(slot.fits(48));
+    slot.bounded = None;
+    assert!(!slot.fits(4));
+    slot.bounded = Some(false);
+    assert!(!slot.fits(48));
+    slot.bounded = None;
+    assert!(slot.fits(48));
+    slot.layout.context().changed();
+    assert!(!slot.fits(48));
+}
+
+#[test]
+fn seeded_strip_repaints_both_partial_rows() {
+    // Moving the bottom of a large glyph on screen must also redraw its top.
+    let top = Rect::new(0, -23, 800, 48);
+    let whole = Rect::new(0, 481, 800, 48);
+    let edge = Rect::new(0, 505, 800, 48);
+    assert!(!retained(None, whole));
+    let forward = Some((0, 529));
+    assert!(!retained(forward, top));
+    assert!(retained(forward, whole));
+    assert!(!retained(forward, edge));
+    let back = Some((71, 600));
+    assert!(!retained(back, Rect::new(0, 48, 800, 48)));
+    assert!(retained(back, Rect::new(0, 71, 800, 48)));
+    assert!(!retained(back, Rect::new(0, 576, 800, 48)));
+}

@@ -1201,8 +1201,12 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
 
   func isPushing(_ owner: UIViewController?) -> Bool {
     guard let owner, let nav = owner.navigationController, let change = nav.transitionCoordinator,
-      !isInteractiveTransition(change), nav.topViewController === owner,
-      change.viewController(forKey: .to) === owner,
+      !isInteractiveTransition(change), nav.topViewController === owner
+    else { return false }
+    if change.viewController(forKey: .to) === nav {
+      return nav.isBeingPresented && nav.presentationController is UISheetPresentationController
+    }
+    guard change.viewController(forKey: .to) === owner,
       let from = change.viewController(forKey: .from)
     else { return false }
     // A pop has already removed its source from the stack.
@@ -1241,8 +1245,18 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       return l.sublayers?.contains { moving($0, in: nav) } ?? false
     }
     func blocks(_ nav: UINavigationController) -> Bool {
-      nav.navigationBar.window != nil && moving(nav.navigationBar.layer, in: nav)
-        && !(ignoringPushes && isPushing(nav.topViewController))
+      guard nav.navigationBar.window != nil, moving(nav.navigationBar.layer, in: nav) else {
+        return false
+      }
+      // UIKit moves the presenting bar with the sheet. Waiting for it leaves
+      // the sheet laid out against the window for the whole transition.
+      if ignoringPushes, let sheet = nav.presentedViewController as? UINavigationController,
+        sheet.isBeingPresented, nav.transitionCoordinator?.viewController(forKey: .to) === sheet,
+        isPushing(sheet.topViewController)
+      {
+        return false
+      }
+      return !(ignoringPushes && isPushing(nav.topViewController))
     }
     return navigation.values.contains(where: blocks) || splitColumnNavs().contains(where: blocks)
   }

@@ -1,6 +1,8 @@
 //! Standalone sessions that need code outside the prebuilt catalogues.
-use super::{catalogue_flags, core_product, push_rustflags, rust_archive_in, swift_hooks};
-use crate::{run, Failure, Result};
+use super::{
+    catalogue, catalogue_flags, core_product, push_rustflags, rust_archive_in, swift_hooks,
+};
+use crate::{root, Failure, Result};
 use exact_core_plan::host_facts::PRODUCTION;
 use std::path::{Path, PathBuf};
 
@@ -59,8 +61,14 @@ impl SessionArchive {
         (archive != Self::default()).then_some(archive)
     }
 
-    fn recipe(self, target: &str, catalogue: &str, piece: &str) -> (String, String, Vec<String>) {
-        let mut dir = format!("target/skelios/{catalogue}");
+    fn recipe(
+        self,
+        base: &str,
+        target: &str,
+        catalogue: &str,
+        piece: &str,
+    ) -> (String, String, Vec<String>) {
+        let mut dir = format!("{base}/{catalogue}");
         let mut features = Vec::new();
         let prefix = match piece {
             "session" | "image_reports" => "",
@@ -109,8 +117,16 @@ impl SessionArchive {
     }
 
     pub(super) fn build(self, target: &str, catalogue: &str, piece: &str) -> Result<PathBuf> {
-        let (package, library, args) = self.recipe(target, catalogue, piece);
-        let messages = run("cargo", &args)?;
+        let workspace = root();
+        let directory = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("target/skelios"));
+        let base = directory
+            .to_str()
+            .ok_or("the session archive path is not UTF-8")?;
+        let (package, library, mut args) = self.recipe(base, target, catalogue, piece);
+        let cargo = catalogue::device_cargo(&workspace, &directory, &mut args)?;
+        let messages = catalogue::run_recipe_command(&workspace, cargo, "cargo", &args)?;
         core_product::artifact_archive(&messages, &library)
             .ok_or_else(|| Failure::Internal(format!("Cargo did not report the {package} archive")))
     }

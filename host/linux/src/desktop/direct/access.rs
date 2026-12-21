@@ -1,7 +1,8 @@
 //! Publish the visible controls only while an assistive client needs the tree.
 use super::*;
 use accesskit::{
-    Action as Request, ActionRequest, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate,
+    Action as Request, ActionData, ActionRequest, Node, NodeId, Role, TextPosition, TextSelection,
+    TreeId, TreeInfo, TreeUpdate,
 };
 use accesskit_unix::Adapter;
 use std::time::{Duration, Instant};
@@ -47,28 +48,83 @@ impl accesskit::DeactivationHandler for Notify {
     fn deactivate_accessibility(&mut self) {}
 }
 
+// A field keeps its accessible identity across edits. A selection refers
+// to the particular text and editor that were exposed to the reader.
+struct Field {
+    run: NodeId,
+    session: Option<u64>,
+    value: String,
+}
+
+fn selected_bytes(value: &str, run: NodeId, selection: TextSelection) -> Option<(usize, usize)> {
+    let offset = |position: TextPosition| {
+        if position.node != run {
+            return None;
+        }
+        value
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([value.len()])
+            .nth(position.character_index)
+    };
+    Some((offset(selection.anchor)?, offset(selection.focus)?))
+}
+
+impl Field {
+    fn expose(&self, node: &mut Node, editor: Option<&Editor>) -> Node {
+        let mut text = Node::new(Role::TextRun);
+        text.set_value(self.value.clone());
+        text.set_character_lengths(
+            self.value
+                .chars()
+                .map(|ch| ch.len_utf8() as u8)
+                .collect::<Vec<_>>(),
+        );
+        node.push_child(self.run);
+        if !node.is_disabled() {
+            node.add_action(Request::SetTextSelection);
+        }
+        if let Some(editor) = editor {
+            let position = |i| TextPosition {
+                node: self.run,
+                character_index: self.value[..i].chars().count(),
+            };
+            node.set_text_selection(TextSelection {
+                anchor: position(editor.anchor),
+                focus: position(editor.cursor),
+            });
+        }
+        text
+    }
+}
+
 pub(super) struct Bridge {
     adapter: Adapter,
     updates: ScrollUpdates,
     requests: mpsc::Receiver<Option<ActionRequest>>,
     seen: HashMap<Hit, NodeId>,
+    fields: HashMap<Target, Field>,
     next: u64,
     name: String,
 }
 impl Bridge {
-    pub fn new(name: &str, waker: Waker) -> Self {
+    pub fn new(name: &str, waker: Waker, active: bool) -> Self {
         let (send, requests) = mpsc::channel();
         let n = Notify(send, waker);
         let mut adapter = Adapter::new(n.clone(), n.clone(), n);
-        adapter.update_window_focus_state(true);
+        adapter.update_window_focus_state(active);
         Self {
             adapter,
             updates: ScrollUpdates::default(),
             requests,
             seen: HashMap::new(),
+            fields: HashMap::new(),
             next: ROOT.0 + 1,
             name: name.to_string(),
         }
+    }
+    pub fn window_focus(&mut self, active: bool) {
+        self.adapter.update_window_focus_state(active);
     }
     pub fn changed(&mut self, owner: Target, focus: Option<Hit>, next: Option<Hit>) {
         let retained = focus.and_then(|hit| self.seen.get(&hit).copied());
@@ -88,6 +144,7 @@ impl Bridge {
         let Self {
             adapter,
             seen,
+            fields,
             next,
             name,
             ..
@@ -101,6 +158,7 @@ impl Bridge {
             root.set_bounds(accesskit::Rect::new(0., 0., w.into(), h.into()));
             let mut nodes = Vec::new();
             let mut current = HashMap::new();
+            let mut editors = HashMap::new();
             let mut focus = ROOT;
             let mut add = |hit: Hit, mut node: Node, r: Rect| {
                 let id = *seen.entry(hit).or_insert_with(|| {
@@ -117,6 +175,29 @@ impl Bridge {
                 if Some(hit) == model.focused {
                     focus = id;
                 }
+                if let (Hit::Control(target), Role::TextInput) = (hit, node.role()) {
+                    let editor = model.editor.as_ref().filter(|e| e.target == target);
+                    let value = node.value().unwrap_or_default();
+                    let session = editor.map(|e| e.session);
+                    let field = fields
+                        .remove(&target)
+                        .filter(|f| f.session == session && f.value == value)
+                        .unwrap_or_else(|| {
+                            let run = NodeId(*next);
+                            *next += 1;
+                            Field {
+                                run,
+                                value: value.to_owned(),
+                                session,
+                            }
+                        });
+                    let mut text = field.expose(&mut node, editor);
+                    if editor.is_none_or(|e| e.mark.is_none()) {
+                        model.locate_text(target, &field.value, &mut text);
+                    }
+                    nodes.push((field.run, text));
+                    editors.insert(target, field);
+                }
                 root.push_child(id);
                 current.insert(hit, id);
                 nodes.push((id, node));
@@ -129,9 +210,7 @@ impl Bridge {
                 if let Some(data) = c.port.as_ref().and_then(|p| p.program.as_ref()) {
                     let h = data.height;
                     let top = model.top(c.target);
-                    let start = (top / h) as usize;
-                    let end = (((top + p.rect.h + h - 1) / h) as usize).min(data.rows.len());
-                    for i in start..end {
+                    for i in data.visible(top, p.rect.h) {
                         let mut node = Node::new(Role::Button);
                         node.set_label(data.rows[i].name().to_owned());
                         node.add_action(Request::Focus);
@@ -146,7 +225,12 @@ impl Bridge {
                 let mut node = match c.kind {
                     Kind::Field => {
                         let mut field = Node::new(Role::TextInput);
-                        field.set_value(c.title.clone());
+                        let value = model
+                            .editor
+                            .as_ref()
+                            .filter(|e| e.target == c.target)
+                            .map_or(&c.title, |e| &e.value);
+                        field.set_value(value.clone());
                         field.add_action(Request::Focus);
                         field
                     }
@@ -166,6 +250,7 @@ impl Bridge {
                 add(Hit::Control(c.target), node, p.clip);
             }
             *seen = current;
+            *fields = editors;
             nodes.insert(0, (ROOT, root));
             TreeUpdate {
                 nodes,
@@ -176,6 +261,7 @@ impl Bridge {
         });
         if !active {
             seen.clear();
+            fields.clear();
         }
     }
 }
@@ -229,6 +315,28 @@ impl Model {
                 }
             }
             match r.action {
+                Request::SetTextSelection => {
+                    let (Hit::Control(t), Some(ActionData::SetTextSelection(selection))) =
+                        (hit, r.data)
+                    else {
+                        continue;
+                    };
+                    let Some(field) = self.bridge.as_ref().and_then(|b| b.fields.get(&t)) else {
+                        continue;
+                    };
+                    let Some((anchor, cursor)) = selected_bytes(&field.value, field.run, selection)
+                    else {
+                        continue;
+                    };
+                    self.keyboard_focus = true;
+                    self.focus(Some(hit));
+                    if let Some(e) = self.editor.as_mut().filter(|e| e.target == t) {
+                        e.cancel_mark();
+                        e.anchor = anchor;
+                        e.cursor = cursor;
+                        self.dirty = true;
+                    }
+                }
                 Request::Focus => {
                     self.keyboard_focus = true;
                     self.focus(Some(hit));
@@ -245,21 +353,6 @@ impl Model {
     }
 }
 
-#[test]
-fn seeded_scroll_updates_never_postpone_the_last_viewport() {
-    let mut updates = ScrollUpdates::default();
-    let start = Instant::now();
-    let at = |ms| start + Duration::from_millis(ms);
-    assert!(updates.publish(true, start));
-    assert_eq!(updates.deadline(), None);
-    for ms in [1, 8, 16, 31] {
-        assert!(!updates.publish(true, at(ms)));
-        assert_eq!(updates.deadline(), Some(at(32)));
-    }
-    assert!(updates.publish(true, at(32)));
-    assert_eq!(updates.deadline(), None);
-    assert!(!updates.publish(true, at(33)));
-    assert!(updates.publish(false, at(34)));
-    assert_eq!(updates.deadline(), None);
-    assert!(updates.publish(true, at(35)));
-}
+#[cfg(test)]
+#[path = "access_tests.rs"]
+mod tests;

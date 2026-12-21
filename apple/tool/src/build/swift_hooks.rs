@@ -236,7 +236,7 @@ impl SwiftHooks {
         self.menu_interactions |= dynamic_core;
     }
 
-    fn live_routes(&self) -> bool {
+    pub(super) fn live_routes(&self) -> bool {
         self.window_host && self.owner.reloadable
     }
 
@@ -306,6 +306,32 @@ pub(super) enum DeliveryHooks {
     Origin,
     /// An account product's start, whose scene is the account origin's.
     Account,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum LayoutPan {
+    #[default]
+    None,
+    Standard,
+    Axis,
+}
+
+impl LayoutPan {
+    pub(super) fn for_plan(plan: &exact_plan::Plan) -> Self {
+        use exact_core_plan::presentation;
+        if !presentation::hears_pan(plan) {
+            return Self::None;
+        }
+        // The pan handler (bit 2) and explicit axis (bit 1) must share a row.
+        if presentation::resolve(plan)
+            .iter()
+            .any(|(_, row)| row.touch & 6 == 6)
+        {
+            Self::Axis
+        } else {
+            Self::Standard
+        }
+    }
 }
 
 /// Optional Swift host hooks emitted into generated `Links.swift`.
@@ -432,7 +458,7 @@ pub(super) struct SwiftHooks {
     pub background_tasks: Vec<exact_apple_stamp::plist::BackgroundTaskSpec>,
     pub gestures: bool,
     pub gesture_commits: bool,
-    pub layout_pan: bool,
+    pub layout_pan: LayoutPan,
     pub window_host: bool,
     pub account_view: bool,
     pub in_app_abi: bool,

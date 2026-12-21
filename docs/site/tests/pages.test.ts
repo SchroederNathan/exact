@@ -428,7 +428,7 @@ test("sitemap.md gives each page its section's type and names what to read first
     SITEMAP_SECTION_TYPES['Language & UI'],
     SITEMAP_SECTION_TYPES['Web & games'],
   ]).toEqual(['Guide', 'Guide', 'Guide', 'Reference', 'Reference', 'Reference']);
-  expect(() => checkSitemapSectionTypes(['Learn', 'Unknown'])).toThrow('Unknown');
+  expect(() => checkSitemapSectionTypes(['Core', 'Learn', 'Reference'])).toThrow('Learn, Reference');
   const missingHtml = await (await fetch(`${origin}/nope`)).text();
   expect(missingHtml).toContain('Build a website');
   expect(missingHtml).not.toContain('Website recipe');

@@ -80,8 +80,12 @@ the text. The page already consumes the rectangular safe area.
 `status_bar_sheet_text_clears_the_local_corners` checks the remaining
 padding at each side and its removal when the corner report goes away.
 
-After each toggle sample the top control and guide in the same page
-coordinates after each main run loop commit until the next checkpoint.
+After each toggle and during sheet presentation, find the top control by
+its test identifier. Compare its top with its own controller’s guide in
+page coordinates at each commit from the first window attachment through
+the next checkpoint. Require at least one sample.
+Read configured buttons from their configuration and fall back to the
+current title for buttons without a configured title.
 UIKit can change its guide later than the visibility preference or leave
 it unchanged. The control must follow the sampled guide within half a point
 at every observation. The last sample must reach the settled guide. Run

@@ -124,7 +124,14 @@ impl Folder {
         run_with_context(&context, op, "doc:/1", None, None).map_err(|e| e.to_string())
     }
 
-    fn read(&mut self, id: &str, page: usize, term: &str, contents: bool) -> Result<Page, String> {
+    fn read(
+        &mut self,
+        id: &str,
+        page: usize,
+        term: &str,
+        contents: bool,
+        descending: bool,
+    ) -> Result<Page, String> {
         let relative = if id.is_empty() {
             ""
         } else {
@@ -149,6 +156,9 @@ impl Folder {
             names.retain(|name| name.to_lowercase().contains(&needle));
         }
         names.sort_by_cached_key(|s| s.to_lowercase());
+        if descending {
+            names.reverse();
+        }
         let total = names.len();
         let page = page.min(total.saturating_sub(1) / PAGE);
         let start = page * PAGE;
@@ -274,9 +284,9 @@ impl Folder {
             .spawn(move || {
                 for (request, answer) in recv {
                     let result = match request {
-                        Request::Folder(key, page, term, contents) => {
-                            self.read(&key, page, &term, contents).map(Page::value)
-                        }
+                        Request::Folder(key, page, term, contents, descending) => self
+                            .read(&key, page, &term, contents, descending)
+                            .map(Page::value),
                         Request::Text(key) => self.text(&key).map(Value::from),
                         Request::Picture(key) => self.picture(&key, &preview),
                         Request::Thumbnails(keys) => {
@@ -331,7 +341,7 @@ fn first_hit(text: &str, needle: &str) -> Option<(usize, String)> {
 }
 
 enum Request {
-    Folder(String, usize, String, bool),
+    Folder(String, usize, String, bool, bool),
     Text(String),
     Picture(String),
     Thumbnails(Vec<String>),
@@ -372,12 +382,18 @@ impl Calls for DirectoryCalls {
             (
                 "folder",
                 Some(key),
-                [_, Value::Number(page), term, Value::Bool(contents), Value::Number(_)],
+                [_, Value::Number(page), term, Value::Bool(contents), Value::Bool(descending), Value::Number(_)],
             ) if *page >= 0. && page.fract() == 0. => {
                 let Some(term) = term.as_str().filter(|s| s.encode_utf16().count() <= 128) else {
                     return answer.give(Err("Expected a folder search term.".into()));
                 };
-                Request::Folder(key.to_owned(), *page as usize, term.to_owned(), *contents)
+                Request::Folder(
+                    key.to_owned(),
+                    *page as usize,
+                    term.to_owned(),
+                    *contents,
+                    *descending,
+                )
             }
             ("fileText", Some(key), [_]) => Request::Text(key.to_owned()),
             ("filePicture", Some(key), [_]) => Request::Picture(key.to_owned()),

@@ -122,7 +122,7 @@ pub(crate) fn scan_quotes(line: &str, mut marker: impl FnMut(B)) -> (u8, usize) 
 /// `#` to `######` and the spaces or tabs after, as (level, marker length).
 /// CommonMark 0.31.2 §4.2: up to three spaces of indent come first, inside the
 /// marker.
-pub(crate) fn heading(s: &str) -> Option<(u8, usize)> {
+pub fn heading(s: &str) -> Option<(u8, usize)> {
     let indent = s.bytes().take(4).take_while(|&c| c == b' ').count();
     let level = (indent <= 3).then(|| s[indent..].bytes().take_while(|&c| c == b'#').count())?;
     if !(1..=6).contains(&level) {

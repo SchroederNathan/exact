@@ -556,7 +556,8 @@ final class SceneTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   func configure(
     text: String, font: NSFont, lightInk: UInt32, darkInk: UInt32, hasInk: Bool,
     alignment: NSTextAlignment, decoration: UInt32, spacing: Float, lineHeight: CGFloat?,
-    clamp: Int, ellipsis: Bool, whitespace: UInt32, paint: ExactScenePaint?, runs: MacInlineRuns
+    clamp: Int, ellipsis: Bool, whitespace: UInt32, paint: ExactScenePaint?, runs: MacInlineRuns,
+    insets: NSEdgeInsets
   ) {
     configurations += 1
   }
@@ -738,6 +739,7 @@ func isMacGlyphTextView(_ v: NSView) -> Bool { false }
 func makeMacGlyphTextView() -> NSView { NSView() }
 func resetRecycledMacGlyphText(_ v: NSView, _ s: Snapshot?, _ id: UInt32) {}
 func snapshotFieldHints(_ s: Snapshot, _ id: UInt32) -> Int? { nil }
+func macFieldInsets(_ s: Snapshot, _ id: UInt32) -> NSEdgeInsets { NSEdgeInsets() }
 func matchesMacFieldView(_ v: NSView, multiline: Bool, hints: Int?) -> Bool { false }
 private final class ReluctantField: NSTextField {
   var attempts = 0

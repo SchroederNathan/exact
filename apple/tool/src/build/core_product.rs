@@ -451,57 +451,53 @@ impl Selected {
             self.config.root_settings = plan.root_settings_required();
             let mut gaps = Vec::new();
             let development = self.development && self.packages.can_reuse_host();
-            self.links = Some(
-                exact_core_link::emit_uikit_with_sites(
-                    plan,
-                    images,
-                    self.is_tier2(),
-                    native_hints,
-                    scene_admission,
-                    development,
-                    &mut gaps,
-                )
-                .map_err(|reason| {
-                    if let Some(map) = map.filter(|_| !gaps.is_empty()) {
-                        let mut findings = Vec::new();
-                        for (node, id) in crate::admit::paint_sites(plan, &gaps) {
-                            let binding = plan.binding(id);
-                            let Some((file, span)) =
-                                map.binding_source(node.0 as usize, binding.kind, binding.id)
-                            else {
-                                continue;
-                            };
-                            let Some((_, text)) =
-                                map.compiled_sources().find(|(path, _)| *path == file)
-                            else {
-                                continue;
-                            };
-                            let Some((start, end)) = contract::edits::span_byte_range(text, span)
-                            else {
-                                continue;
-                            };
-                            let mut finding =
-                                crate::failure::check_failed(&reason, &["exact", "check", "ios"])
-                                    .range(exact_diag::Range::in_text(
-                                        file.to_string_lossy(),
-                                        text,
-                                        start,
-                                        end,
-                                    ));
-                            finding.actual = Some("style-binding.computed".into());
-                            finding.expected = Some(exact_core_link::UIKIT_PAINT_REPAIR.into());
-                            findings.push(finding);
-                        }
-                        if !findings.is_empty() {
-                            return Failure::Admission(findings);
-                        }
-                    }
-                    Failure::finding(
-                        format!("the incremental core does not admit this plan whole: {reason}"),
-                        &build_fix("device"),
-                    )
-                })?,
+            let links = self.config.emit_links(
+                plan,
+                self.is_tier2(),
+                native_hints.then_some(scene_admission),
+                development,
+                &mut gaps,
             );
+            self.links = Some(links.map_err(|reason| {
+                if let Some(map) = map.filter(|_| !gaps.is_empty()) {
+                    let mut findings = Vec::new();
+                    for (node, id) in crate::admit::paint_sites(plan, &gaps) {
+                        let binding = plan.binding(id);
+                        let Some((file, span)) =
+                            map.binding_source(node.0 as usize, binding.kind, binding.id)
+                        else {
+                            continue;
+                        };
+                        let Some((_, text)) =
+                            map.compiled_sources().find(|(path, _)| *path == file)
+                        else {
+                            continue;
+                        };
+                        let Some((start, end)) = contract::edits::span_byte_range(text, span)
+                        else {
+                            continue;
+                        };
+                        let mut finding =
+                            crate::failure::check_failed(&reason, &["exact", "check", "ios"])
+                                .range(exact_diag::Range::in_text(
+                                    file.to_string_lossy(),
+                                    text,
+                                    start,
+                                    end,
+                                ));
+                        finding.actual = Some("style-binding.computed".into());
+                        finding.expected = Some(exact_core_link::UIKIT_PAINT_REPAIR.into());
+                        findings.push(finding);
+                    }
+                    if !findings.is_empty() {
+                        return Failure::Admission(findings);
+                    }
+                }
+                Failure::finding(
+                    format!("the incremental core does not admit this plan whole: {reason}"),
+                    &build_fix("device"),
+                )
+            })?);
             if !self.development && !self.config.worlds {
                 self.bodies = Some(delivery::linked_bodies(plan, images)?);
             }
@@ -774,6 +770,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         (plan.data_actor.is_some(), "exact_data_actor"),
         (plan.tier2, TIER2_TEXT),
         (plan.switch_control, "exact_switch_control"),
+        (plan.select_control, "exact_select_control"),
         (plan.grouped_rows, "exact_grouped_rows"),
         (plan.root_settings, "exact_root_settings"),
         (plan.wall_clock, "exact_wall_clock"),
@@ -785,7 +782,6 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
             (plan.delivery_check, "exact_delivery_check"),
             (!plan.timer_delays, "exact_literal_timers"),
             (plan.button_metrics, "exact_button_metrics"),
-            (plan.select_control, "exact_select_control"),
             (plan.key_routes, "exact_key_routes"),
             (plan.bar_menus, "exact_bar_menus"),
             (plan.arrangement, "exact_arrangement"),
@@ -836,7 +832,7 @@ fn dynamic_recipe(
         (ios, "exact_file_input"),
         (ios, "exact_switch_control"),
         (ios, "exact_grouped_rows"),
-        (ios, "exact_select_control"),
+        (true, "exact_select_control"),
     ]));
     catalogue_flags(&mut flags, catalogue, catalogue.ends_with("-images"));
     if flags.contains(&"exact_native") {
@@ -918,6 +914,7 @@ pub struct CoreArchivePlan {
     pub geometry_observers: bool,
     /// Swift entry points that need the full session even in the minimal scene catalogue.
     pub host_requires_std: bool,
+    pub paint_order: bool,
     /// Enable `ibex-carrier` when `app.ibc` ships beside `app.contract` (LLP 1208, P9).
     pub ibex_carrier: bool,
     pub data_actor: Option<String>,
@@ -956,11 +953,35 @@ pub struct CoreArchivePlan {
 }
 
 impl CoreArchivePlan {
+    /// Read the stacking requirement from the same selection the engine will open.
+    pub fn emit_links(
+        &mut self,
+        plan: &exact_plan::Plan,
+        tier2: bool,
+        scene_admission: Option<bool>,
+        development: bool,
+        gaps: &mut Vec<exact_plan::BindingsId>,
+    ) -> std::result::Result<String, String> {
+        use exact_core_plan::AdmissionHost::{AppKit, UIKit};
+        let (links, mask) = exact_core_link::emit_apple_with_sites(
+            plan,
+            self.images,
+            tier2,
+            if self.appkit_host { AppKit } else { UIKit },
+            scene_admission,
+            development,
+            gaps,
+        )?;
+        self.paint_order = mask & exact_core_plan::PAINT_ORDER != 0;
+        Ok(links)
+    }
+
     /// The minimal generated session omits styled text, identifier and window entry points.
     /// Swift link selection and the archive's Rust flags must agree on this ABI.
     pub fn uses_no_std(&self) -> bool {
         !self.development
             && !self.host_requires_std
+            && !self.paint_order
             && !self.bundle_version
             && !self.root_settings
             && !self.button_metrics

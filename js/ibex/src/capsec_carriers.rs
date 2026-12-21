@@ -83,11 +83,22 @@ pub trait HttpTransport: Send + Sync {
 pub struct ExactHttpCarrier {
     session: CapSecSession,
     transport: Arc<dyn HttpTransport>,
+    armed: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl ExactHttpCarrier {
     pub fn new(session: CapSecSession, transport: Arc<dyn HttpTransport>) -> Self {
-        Self { session, transport }
+        Self {
+            session,
+            transport,
+            armed: None,
+        }
+    }
+
+    /// Refuse every request while `armed` is clear.
+    pub fn gated(mut self, armed: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.armed = Some(armed);
+        self
     }
 
     /// Execute an HTTP request with manual redirect re-admission and SSRF protection.
@@ -100,6 +111,23 @@ impl ExactHttpCarrier {
         body: Vec<u8>,
         vm_heap_headroom: usize,
     ) -> Result<HttpResponse, CarrierError> {
+        if self
+            .armed
+            .as_ref()
+            .is_some_and(|armed| !armed.load(std::sync::atomic::Ordering::Acquire))
+        {
+            let denial = DenialRecord {
+                turn_id: self.session.turn_id(),
+                principal: principal.to_string(),
+                cap: "net.fetch".into(),
+                operation_summary: "request outside a declared HTTP operation".into(),
+                reason: DenialReason::OutsideGrant,
+                untrusted: true,
+                suggested_minimal_grant: None,
+            };
+            self.session.emit_denial(&denial);
+            return Err(CarrierError::Denied(denial));
+        }
         let mut current_url = url.to_string();
         let mut current_method = HttpMethod::parse(method_str).ok_or_else(|| {
             CarrierError::InvalidInput(format!("unsupported HTTP method `{method_str}`"))

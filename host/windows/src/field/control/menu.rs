@@ -21,6 +21,15 @@ const STYLES: [(Format, PCWSTR); 6] = [
     ),
 ];
 #[cfg(feature = "field-markdown")]
+const PARAGRAPHS: [(Format, PCWSTR); 6] = [
+    (Format::Heading(1), w!("Heading &1")),
+    (Format::Heading(2), w!("Heading &2")),
+    (Format::Heading(3), w!("Heading &3")),
+    (Format::Bullet, w!("B&ulleted list")),
+    (Format::Ordered, w!("&Numbered list")),
+    (Format::Quote, w!("Block &quote")),
+];
+#[cfg(feature = "field-markdown")]
 const FORMAT: u32 = 4;
 const SUGGESTION: u32 = 0x1000;
 
@@ -115,7 +124,7 @@ unsafe fn build(
     #[cfg(feature = "field-markdown")]
     if !private && writable && store.markdown()?.is_some() {
         separator()?;
-        for (id, label) in Control::markdown_commands() {
+        for (id, label) in Control::markdown_commands().take(STYLES.len()) {
             add(id, label, !store.is_composing())?;
         }
     }
@@ -128,6 +137,7 @@ impl Control {
     pub fn markdown_commands() -> impl Iterator<Item = (u32, PCWSTR)> {
         STYLES
             .into_iter()
+            .chain(PARAGRAPHS)
             .enumerate()
             .map(|(i, (_, label))| (FORMAT + i as u32, label))
     }
@@ -146,7 +156,8 @@ impl Control {
         {
             return Ok(());
         }
-        if let Some(&(style, _)) = STYLES.get((id - FORMAT) as usize) {
+        let mut commands = STYLES.into_iter().chain(PARAGRAPHS);
+        if let Some((style, _)) = commands.nth((id - FORMAT) as usize) {
             self.edit_key(window, EditKey::Format(style), 1)?;
         }
         Ok(())

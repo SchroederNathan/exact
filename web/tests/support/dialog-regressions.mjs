@@ -190,7 +190,7 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
     column:
       button "Open" id="launch" press=reveal
       if shown:
-        dialog id="notice":
+        dialog id="notice" aria-label="Notice":
           button "Close" id="done" press=dismiss
 `;
     const product = await publish('release', source, undefined, {mountedRefs:true});
@@ -219,7 +219,7 @@ component Shell
   action dismiss
     close(name)
   view
-    dialog id=name
+    dialog id=name aria-label="Details"
       button press=dismiss
         text "Close"
 `;
@@ -238,19 +238,19 @@ component Shell
     column
       button press=open
         text "Open"
-      dialog id=name
+      dialog id=name aria-label="Details"
         button press=dismiss
           text "Close"
 `;
   const layout = 'component App\n  state wide = false\n';
   const arms = `      if wide
-        dialog id="d1"
+        dialog id="d1" aria-label="Layout"
           text "Wide"
       else
-        dialog id="d1"
+        dialog id="d1" aria-label="Layout"
           text "Narrow"
 `;
-  const single = `      dialog id="d1"
+  const single = `      dialog id="d1" aria-label="Layout"
         if wide
           text "Wide"
         else
@@ -286,8 +286,8 @@ component Shell
   // The finite target binds its observed presses before the first focus action.
   // There are no mutation writes to schedule in this fixture.
   const finiteDialogDigests = {
-    release: '49c3450d34c4a9e2efdb741c34cf5cb231d182267014eacbfe0ec86b7811427e',
-    development: '1242d0cf57c48a5071a786979652a1fc8cec214d10c28f6e76fe3181d8308e22',
+    release: '60ccb12e8909f9a513b440cdbf92a00d9ea55211214d82a35c90fbb52d714d4c',
+    development: 'f8f22be34b588bb033481870ed45d2f341c48d1d3801e88a6aa477efd461bf72',
   };
 
   for (const mode of modes) {
@@ -363,7 +363,7 @@ component Shell
       ${source}
         column
           button "Reveal" press=reveal
-          dialog id="confirm"
+          dialog id="confirm" aria-label="Confirmation"
             text "Confirmation"
 `;
   }

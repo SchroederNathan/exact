@@ -114,13 +114,14 @@ pub(super) fn text_sources(
             "swift/TextBox",
         );
     }
+    let mut cache = Default::default();
+    let mounts = exact_core_plan::Mounts::new(plan, &mut cache);
     let text = exact_schema::NodeType::Text as u8;
     let controls = reloadable
         || plan.nodes.iter().filter(|n| n.node_type == text).any(|n| {
-            let href = selection::has_prop(plan, &n, exact_schema::PropId::Href);
-            let press = selection::handles(plan, &n, exact_plan::EventKind::Press);
-            (href || press)
-                && exact_core_plan::ancestor_nodes(plan, n.parent, n.arm)
+            exact_core_plan::has_press_action(plan, &n)
+                && mounts
+                    .ancestors(&n)
                     .iter()
                     .any(|&id| plan.node(id).node_type == text)
         });
@@ -884,9 +885,8 @@ fn link_and_finalize(
         let archive = if let Some(session) = ctx.session_archive {
             session.build(target, catalogue, piece)?
         } else if let Some(origin) = ctx.origin {
-            if !ctx.app_worlds.is_empty() {
-                return Err("worlds cannot combine with an origin archive".into());
-            }
+            reject_if!(!ctx.app_worlds.is_empty() =>
+                "worlds cannot combine with an origin archive");
             let archive = origin_product::product_archive(
                 ctx.out,
                 target,
@@ -1036,18 +1036,16 @@ fn link_and_finalize(
     let binary = fs::read(ctx.executable).map_err(|e| e.to_string())?;
     let index = selection::SymbolIndex::parse(&symbols)?;
     let image_roots = index.image_roots();
-    if !ctx.hooks.images && !ctx.hooks.vectors && !image_roots.is_empty() {
-        return Err(format!("an app without images reaches {image_roots:?}; select the image catalogue and Swift sources by use").into());
-    }
+    reject_if!(!ctx.hooks.images && !ctx.hooks.vectors && !image_roots.is_empty() =>
+        "an app without images reaches {image_roots:?}; select the image catalogue and Swift sources by use");
     let hooks = &ctx.hooks;
     macro_rules! check_hosts {
         ($($selected:expr, $feature:literal, $source:literal => [$($root:literal),+];)+) => {
             $(
                 if !$selected {
                     let roots = index.matching(&[$($root),+]);
-                    if !roots.is_empty() {
-                        return Err(format!("an app without {} reaches {roots:?}; select {} only by use", $feature, $source).into());
-                    }
+                    reject_if!(!roots.is_empty() =>
+                        "an app without {} reaches {roots:?}; select {} only by use", $feature, $source);
                 }
             )+
         };
@@ -1055,26 +1053,20 @@ fn link_and_finalize(
     check_hosts! {
         hooks.select_control, "<select>", "Select.swift" => ["SceneSelect"];
     }
-    if !hooks.slider && index.has_root("SceneSlider") {
-        return Err("an app without a range control links Slider.swift".into());
-    }
-    if !hooks.switch_control && index.has_root("SceneSwitch") {
-        return Err(
-            "an app without a switch reaches SceneSwitch; select Switch.swift only by use".into(),
-        );
-    }
+    reject_if!(!hooks.slider && index.has_root("SceneSlider") =>
+        "an app without a range control links Slider.swift");
+    reject_if!(!hooks.switch_control && index.has_root("SceneSwitch") =>
+        "an app without a switch reaches SceneSwitch; select Switch.swift only by use");
     for (selected, kind, class) in [
         (hooks.file_picker, "file", "SceneFilePicker"),
         (hooks.date_picker.day, "date", "SceneDatePicker"),
         (hooks.date_picker.time, "time", "SceneTimePicker"),
     ] {
-        if !selected && index.has_root(class) {
-            return Err(format!("an app without {kind} inputs reaches {class}").into());
-        }
+        reject_if!(!selected && index.has_root(class) =>
+            "an app without {kind} inputs reaches {class}");
     }
-    if symbols.contains("SceneAudioView") != ctx.own.config.audio {
-        return Err("SceneAudioView must link exactly when the plan declares audio".into());
-    }
+    reject_if!(symbols.contains("SceneAudioView") != ctx.own.config.audio =>
+        "SceneAudioView must link exactly when the plan declares audio");
     check_hosts! {
         hooks.video, "video", "VideoView.swift and AVFoundation" => ["SceneVideoView", "AVQueuePlayer", "AVPlayerLooper"];
         hooks.native_views, "native views", "NativeViewHost.swift" => ["NativeViewHost", "SceneNativeViewContainer"];
@@ -1088,12 +1080,8 @@ fn link_and_finalize(
         hooks.custom_fonts, "custom fonts", "FontsHost.swift" => ["CustomFontsHost", "CTFontManagerRegisterFontsForURL"];
         ctx.keyboard_host, "keyboard resize", "KeyboardHost.swift" => ["KeyboardHost"];
     }
-    if !ctx.hooks.image_events.any() && index.has_root("ImageLoadHost") {
-        return Err(
-            "an app without <image load=...> reaches ImageLoadHost; select ImageLoad.swift only by use"
-                .into(),
-        );
-    }
+    reject_if!(!ctx.hooks.image_events.any() && index.has_root("ImageLoadHost") =>
+        "an app without <image load=...> reaches ImageLoadHost; select ImageLoad.swift only by use");
     let sites_symbol = sites_symbol(ctx.origin, ctx.selected_inputs, ctx.hooks.worker_engine);
     publication::verify_executable_markers(
         &index,

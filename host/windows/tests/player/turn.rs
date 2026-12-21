@@ -174,14 +174,71 @@ fn seeded_transport_only_publishes_the_latest_active_load() {
     assert!(!status.publish(None));
 }
 
+#[test]
+fn seeded_system_track_controls_expire_before_window_dispatch() {
+    use exact_windows::Sources;
+    assert!(super::Playlist::SYSTEM_TRACKS);
+    assert!(!<()>::SYSTEM_TRACKS);
+    for (enabled, count) in [(false, 2), (true, 0), (true, 1)] {
+        let mut status = audio::Status::new(enabled, count);
+        status.publish(Some(false));
+        status.minimize(true);
+        assert!(status.navigation().upgrade().is_none());
+    }
+    let mut status = audio::Status::new(true, 2);
+    status.publish(Some(false));
+    status.take();
+    assert!(status.navigation().upgrade().is_none());
+    assert!(status.minimize(true));
+    let held = status.navigation();
+    assert!(held.upgrade().is_some());
+    assert!(!status.publish(Some(true)));
+    assert_eq!(status.take(), Some(Some(true)));
+    assert!(held.ptr_eq(&status.navigation()));
+    assert!(status.minimize(false));
+    assert!(held.upgrade().is_none());
+    assert!(!status.minimize(true));
+    let next = status.navigation();
+    assert!(next.upgrade().is_some());
+    assert!(!status.publish(None));
+    assert!(!status.publish(Some(false)));
+    assert!(next.upgrade().is_none());
+    let latest = status.navigation();
+    assert!(latest.upgrade().is_some());
+    status.failed();
+    assert!(latest.upgrade().is_none());
+    assert_eq!(status.take(), Some(Some(false)));
+    let replacement = status.navigation();
+    assert!(replacement.upgrade().is_some());
+    status.failed();
+    assert!(replacement.upgrade().is_none());
+    assert!(status.navigation().upgrade().is_none());
+    assert_eq!(status.take(), None);
+    assert!(status.publish(Some(true)));
+    let latest = status.navigation();
+    assert!(latest.upgrade().is_some());
+    drop(status);
+    assert!(latest.upgrade().is_none());
+}
+
 #[cfg(windows)]
 #[test]
-fn seeded_panel_only_accepts_absolute_play_and_pause() {
+fn seeded_panel_accepts_relative_commands_only_for_a_live_queue() {
     use windows::Media::SystemMediaTransportControlsButton as Button;
-    assert_eq!(audio::button(Button::Play), Some("MediaPlay"));
-    assert_eq!(audio::button(Button::Pause), Some("MediaPause"));
-    for b in [Button::Next, Button::Previous, Button::Stop, Button::Rewind] {
-        assert_eq!(audio::button(b), None);
+    for enabled in [false, true] {
+        assert_eq!(audio::button(Button::Play, enabled), Some("MediaPlay"));
+        assert_eq!(audio::button(Button::Pause, enabled), Some("MediaPause"));
+        assert_eq!(
+            audio::button(Button::Next, enabled),
+            enabled.then_some("MediaTrackNext")
+        );
+        assert_eq!(
+            audio::button(Button::Previous, enabled),
+            enabled.then_some("MediaTrackPrevious")
+        );
+        for b in [Button::Stop, Button::Rewind, Button::FastForward] {
+            assert_eq!(audio::button(b, enabled), None);
+        }
     }
 }
 
@@ -207,6 +264,7 @@ fn seeded_same_track_replay_retires_the_first_load() {
     assert!(state.update(Some(&first)));
     assert_eq!(state.session(true), Some(false));
     let old = state.load;
+    let reader = state.reader(old);
     let pixel = || display::Picture {
         width: 1,
         height: 1,
@@ -225,7 +283,10 @@ fn seeded_same_track_replay_retires_the_first_load() {
     assert!(!state.update(Some(&first)));
     assert!(state.update(Some(&pause)));
     assert_eq!(state.load, old);
+    assert!(reader.upgrade().is_some());
     state.update(Some(&other));
+    assert!(reader.upgrade().is_none());
+    assert!(state.reader(old).upgrade().is_none());
     let queued = AudioTrack {
         paused: true,
         ..other.clone()
@@ -238,7 +299,9 @@ fn seeded_same_track_replay_retires_the_first_load() {
     assert!(!state.frame(old, pixel()));
     assert!(state.take_frame("a").is_none());
     let new = state.load;
+    let replay = state.reader(new);
     assert!(state.complete(new, AudioEvent::Error));
+    assert!(replay.upgrade().is_none());
     assert!(!state.frame(new, pixel()));
     assert!(!state.complete(new, AudioEvent::Ended));
     assert!(matches!(state.take_event(false), Some(AudioEvent::Error)));
@@ -247,7 +310,9 @@ fn seeded_same_track_replay_retires_the_first_load() {
     state.update(Some(&first));
     assert!(!state.complete(new, AudioEvent::Error));
     let active = state.load;
+    let closing = state.reader(active);
     state.update(None);
+    assert!(closing.upgrade().is_none());
     assert!(!state.complete(active, AudioEvent::Ended));
 }
 

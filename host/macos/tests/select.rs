@@ -6,17 +6,71 @@ use exact_macos::{
 use std::path::Path;
 
 #[test]
-fn seeded_popup_is_linked_only_for_a_plan_with_choices() {
+fn single_archive_links_paint_order_and_its_matching_session_constructor() {
+    let config = MacosAppConfig::defaults_for("badge");
+    for (style, stacking) in [
+        ("", false),
+        (r#" position="absolute" top=0 left=0"#, true),
+        (" opacity=0.5", true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  view:
+    column position="relative":
+      box height=80
+      column height=40:
+        text "Badge"{style}
+"#
+        ))
+        .unwrap();
+        let (selected, args) =
+            exact_macos::build::preview_recipe_args(&plan, &config, true).unwrap();
+        let (_, swift) = emit_links(&selected);
+        assert_eq!(
+            args.iter().any(|arg| arg.contains("exact_core_no_std")),
+            !stacking,
+            "{style}"
+        );
+        assert_eq!(
+            swift.contains("exact_session_create_styled("),
+            stacking,
+            "{style}"
+        );
+    }
+}
+
+#[test]
+fn seeded_popup_measurement_is_linked_only_for_a_select() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/select");
     let (plan, _) = compile_app_plan(&app).unwrap();
     admit_plan(&plan, &app, false).unwrap();
     let plain = contract::compile("component App:\n  view:\n    text \"Hi\"\n").unwrap();
+    let slider = contract::compile(
+        "component App:\n  view:\n    input type=\"range\" aria-label=\"Level\"\n",
+    )
+    .unwrap();
     let config = MacosAppConfig::load(&app).unwrap();
     for release in [false, true] {
-        for (plan, expected) in [(&plan, true), (&plain, false)] {
+        for (plan, controls, popup) in [
+            (&plan, true, true),
+            (&plain, false, false),
+            (&slider, true, false),
+        ] {
             let selected = select_for_plan(plan, &config, release);
             let (_, links) = emit_links(&selected);
-            assert_eq!(links.contains("SceneSelectView("), expected);
+            assert_eq!(links.contains("SceneSelectView("), controls);
+            for path in [None, Some("links.rs")] {
+                let args = exact_apple_tool::build::core_archive_recipe(
+                    "target",
+                    &selected.archive_plan,
+                    path,
+                )
+                .unwrap();
+                assert_eq!(
+                    args.iter().any(|a| a.contains("exact_select_control")),
+                    popup
+                );
+            }
         }
     }
 }

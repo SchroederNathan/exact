@@ -39,6 +39,63 @@ fn settle(display: &mut Display<Table>, rx: &mpsc::Receiver<()>) {
 }
 
 #[test]
+fn seeded_close_keeps_newer_drafts_and_leaves_save_available() {
+    let show = |frame, _| Ok(frame);
+    assert!(!open("2").dispatch(Input::Close, show).unwrap());
+    let (mut app, wake) = open_with_wake("2\t=A1*3");
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "5").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), show).unwrap();
+    for _ in 0..2 {
+        assert!(app.dispatch(Input::Close, show).unwrap());
+        assert_eq!(app.host.focus(), Some(app.host.find("keep").unwrap()));
+    }
+    let stale = pointer(&app, "discard").map(|input| app.targets().capture(input));
+    let edit = draft.replace(0..1, "7").unwrap().unwrap();
+    assert!(app.deliver(app.targets().edit(edit), show).unwrap());
+    for message in stale {
+        assert!(app.deliver(message, show).unwrap());
+    }
+    assert!(app.host.find("discard").is_none());
+    assert_eq!(app.host.field_text(face.field.node), "7");
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    let key = |name| Input::Stroke(name, Held::default(), false);
+    assert!(app.dispatch(key("Escape"), show).unwrap());
+    assert!(app.host.find("discard").is_none());
+    click(&mut app, "apply");
+    settle(&mut app, &wake);
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    click(&mut app, "keep");
+    assert_eq!(export(&mut app), "7\t=A1*3");
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    assert!(app.dispatch(key("Tab"), show).unwrap());
+    assert_eq!(app.host.focus(), app.host.find("discard"));
+    assert!(app
+        .dispatch(Input::Stroke("Enter", Held::default(), true), show)
+        .unwrap());
+    assert!(!app.dispatch(key("Enter"), show).unwrap());
+}
+
+#[test]
+fn seeded_close_discard_requires_a_current_confirmation() {
+    let (mut app, wake) = open_with_wake("2");
+    click(&mut app, "clear-cells");
+    settle(&mut app, &wake);
+    let show = |frame, _| Ok(frame);
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    click(&mut app, "undo");
+    settle(&mut app, &wake);
+    assert!(app.host.find("discard").is_none());
+    click(&mut app, "redo");
+    settle(&mut app, &wake);
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    let [down, up] = pointer(&app, "discard");
+    assert!(app.dispatch(down, show).unwrap());
+    assert!(!app.dispatch(up, show).unwrap());
+}
+
+#[test]
 fn seeded_retry_recalculates_the_edit_and_preserves_the_draft() {
     let app = retry::run(
         Source {
@@ -149,6 +206,326 @@ fn seeded_range_functions_skip_headings_and_blanks_but_keep_zero_and_errors() {
 }
 
 #[test]
+fn seeded_fill_right_shifts_columns_then_fills_down_from_the_applied_formula() {
+    let original = "5\t10\t20\t30\n7\t=SUM($A$1:a$1)+$A2\t\t\n8\tA1\t\t\n9\t=Z1\t\t";
+    let (mut app, rx) = open_with_wake(original);
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    let ctrl = Held {
+        control: true,
+        ..Held::default()
+    };
+    click(&mut app, "D4");
+    for key in ["ArrowLeft", "ArrowLeft", "ArrowUp", "ArrowUp"] {
+        app.dispatch(Input::Stroke(key, shift, false), |f, _| Ok(f))
+            .unwrap();
+    }
+    assert_eq!(app.host.text("range").as_deref(), Some("B2:D4"));
+    app.dispatch(Input::Stroke("r", ctrl, true), |f, _| Ok(f))
+        .unwrap();
+    assert_eq!(app.host.title(), Some("Sheet"));
+    app.dispatch(Input::Stroke("r", ctrl, false), |f, _| Ok(f))
+        .unwrap();
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-D2").as_deref(), Some("42"));
+    assert_eq!(app.host.text("value-D3").as_deref(), Some("A1"));
+    assert_eq!(app.host.text("value-D4").as_deref(), Some("#REF!"));
+    let filled = export(&mut app);
+    assert!(filled.contains("\t=SUM($A$1:c$1)+$A2\n"));
+    assert!(filled.ends_with("\t=Z1\t=AA1\t=AB1"));
+    click(&mut app, "fill-right");
+    settle(&mut app, &rx);
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), original);
+    click(&mut app, "redo");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), filled);
+    click(&mut app, "D2");
+    app.dispatch(Input::Stroke("ArrowDown", shift, false), |f, _| Ok(f))
+        .unwrap();
+    click(&mut app, "fill-down");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-D3").as_deref(), Some("43"));
+    assert_eq!(
+        open(&export(&mut app)).host.text("value-D3").as_deref(),
+        Some("43")
+    );
+}
+
+#[test]
+fn seeded_fill_right_checks_reference_growth_before_changing_a_whole_row() {
+    let data = format!(
+        "{}\n=A1*$A$1\t",
+        (1..=26)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join("\t")
+    );
+    let (mut app, rx) = open_with_wake(&data);
+    click(&mut app, "row-2");
+    click(&mut app, "fill-right");
+    settle(&mut app, &rx);
+    assert!(export(&mut app).ends_with("\t=Z1*$A$1"));
+
+    let data = format!("={}Z1\t{}", " ".repeat(253), "2\t".repeat(24));
+    let mut app = open(&data);
+    click(&mut app, "row-1");
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:Z1"));
+    assert!(app.host.find("fill-limit").is_some());
+    click(&mut app, "fill-right");
+    assert_eq!(app.host.title(), Some("Sheet"));
+    assert_eq!(app.host.unanswered(), 0);
+}
+
+#[test]
+fn seeded_fill_down_moves_only_relative_rows_and_undoes_the_rectangle() {
+    let original = "5\t\t\t\n2\t=SUM($A$2:a2)\t=$A2*A$1\tA2\n7\t99\t\told\n3\t\t\t";
+    let (mut app, rx) = open_with_wake(original);
+    let (face, frame) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+    let change = draft.replace(0..0, "untouched").unwrap().unwrap();
+    app.deliver(app.targets().edit(change), |f, _| Ok(f))
+        .unwrap();
+    click(&mut app, "D4");
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    for key in ["ArrowUp", "ArrowUp", "ArrowLeft", "ArrowLeft"] {
+        app.dispatch(Input::Stroke(key, shift, false), |f, _| Ok(f))
+            .unwrap();
+    }
+    assert_eq!(app.host.text("range").as_deref(), Some("B2:D4"));
+    let ctrl = Held {
+        control: true,
+        ..Held::default()
+    };
+    app.dispatch(Input::Stroke("d", ctrl, true), |f, _| Ok(f))
+        .unwrap();
+    assert_eq!(app.host.title(), Some("Sheet"));
+    app.dispatch(Input::Stroke("d", ctrl, false), |f, _| Ok(f))
+        .unwrap();
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-B4").as_deref(), Some("12"));
+    assert_eq!(app.host.text("value-C3").as_deref(), Some("35"));
+    assert_eq!(app.host.field_text(face.field.node), "untouched");
+    assert_eq!(app.host.text("range").as_deref(), Some("B2:D4"));
+    let filled = export(&mut app);
+    assert!(filled.ends_with("7\t=SUM($A$2:a3)\t=$A3*A$1\tA2\n3\t=SUM($A$2:a4)\t=$A4*A$1\tA2"));
+    assert_eq!(open(&filled).host.text("value-C4").as_deref(), Some("15"));
+    click(&mut app, "fill-down");
+    settle(&mut app, &rx);
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), original);
+    click(&mut app, "redo");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), filled);
+}
+
+#[test]
+fn seeded_fill_down_uses_applied_sources_and_freezes_dependent_fills() {
+    let (mut app, rx) = open_with_wake("1\t=A1\n2\t\n3\t\n4\t\n5\t");
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    for first in ["B1", "B3"] {
+        click(&mut app, first);
+        for _ in 0..2 {
+            app.dispatch(Input::Stroke("ArrowDown", shift, false), |f, _| Ok(f))
+                .unwrap();
+        }
+        click(&mut app, "fill-down");
+        settle(&mut app, &rx);
+    }
+    assert_eq!(app.host.text("value-B5").as_deref(), Some("5"));
+    click(&mut app, "B3");
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), "1\t=A1\n2\t=A2\n3\t\n4\t=A4\n5\t=A5");
+}
+
+#[test]
+fn seeded_delete_clears_the_selected_range_once_and_keeps_the_draft() {
+    let original = "6\t=A1*2\t=SUM(A1:B2)\n4\t3\t=COUNT(A1:B2)";
+    let (mut app, rx) = open_with_wake(original);
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "next").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    click(&mut app, "column-A");
+    let delete = |app: &mut Display<Table>, shift, repeat| {
+        let held = Held {
+            shift,
+            ..Held::default()
+        };
+        app.dispatch(Input::Stroke("Delete", held, repeat), |f, _| Ok(f))
+            .unwrap();
+        settle(app, &rx);
+    };
+    delete(&mut app, true, false);
+    delete(&mut app, false, true);
+    assert_eq!(app.host.title(), Some("Sheet"));
+    delete(&mut app, false, false);
+    assert_eq!(app.host.text("value-C1").as_deref(), Some("3"));
+    assert_eq!(app.host.text("value-C2").as_deref(), Some("2"));
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:A2"));
+    assert_eq!(app.host.field_text(face.field.node), "next");
+    delete(&mut app, false, false);
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.title(), Some("Sheet"));
+    assert_eq!(export(&mut app), original);
+    click(&mut app, "redo");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), "\t=A1*2\t=SUM(A1:B2)\n\t3\t=COUNT(A1:B2)");
+    click(&mut app, "B1");
+    delete(&mut app, false, false);
+    assert_eq!(app.host.text("value-C2").as_deref(), Some("1"));
+}
+
+#[test]
+fn seeded_full_grid_fill_keeps_cells_intact_past_the_export_limit() {
+    let field = "茶".repeat(256);
+    let data = format!("{}\n{}", [field.as_str(); 6].join("\t"), "1\n".repeat(511));
+    let (mut app, rx) = open_with_wake(&data);
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    app.dispatch(Input::Stroke("End", shift, false), |f, _| Ok(f))
+        .unwrap();
+    click(&mut app, "fill-down");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-F512").as_deref(), Some(field.as_str()));
+    assert!(app.host.find("copy-limit").is_some());
+    click(&mut app, "clear-cells");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), ["\t\t\t\t\t"; 512].join("\n"));
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-F512").as_deref(), Some(field.as_str()));
+    assert!(app.host.find("copy-limit").is_some());
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert!(export(&mut app).ends_with("1\t\t\t\t\t"));
+}
+
+#[test]
+fn seeded_fill_down_reaches_unmounted_cells_and_checks_growth_before_editing() {
+    let mut data = String::from("1\t=SUM(A$1:A1)\n");
+    for i in 2..=512 {
+        data.push_str(&format!("{i}\n"));
+    }
+    let (mut app, rx) = open_with_wake(&data);
+    click(&mut app, "B1");
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    app.dispatch(Input::Stroke("End", shift, false), |f, _| Ok(f))
+        .unwrap();
+    click(&mut app, "fill-down");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-B512").as_deref(), Some("131328"));
+    assert!(app.host.presented().unwrap().controls.len() < 192);
+    assert!(export(&mut app).ends_with("512\t=SUM(A$1:A512)"));
+
+    let long = format!("1\t={}A9\n{}", " ".repeat(253), "1\t2\n".repeat(9));
+    let mut app = open(&long);
+    click(&mut app, "B1");
+    app.dispatch(Input::Stroke("ArrowDown", shift, false), |f, _| Ok(f))
+        .unwrap();
+    assert!(app.host.find("fill-limit").is_some());
+    click(&mut app, "fill-down");
+    assert_eq!(app.host.title(), Some("Sheet"));
+    assert_eq!(app.host.unanswered(), 0);
+}
+
+#[test]
+fn seeded_running_totals_reach_the_last_row_after_edit_and_undo() {
+    let ledger = (1..=512)
+        .map(|i| format!("{i}\t=SUM(A1:A{i})\t=AVERAGE(A1:A{i})\n"))
+        .collect::<String>();
+    let (mut app, rx) = open_with_wake(&ledger);
+    let check = |app: &mut Display<Table>, total: &str, average: &str| {
+        app.dispatch(Input::Stroke("End", Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(app.host.text("value-B512").as_deref(), Some(total));
+        assert_eq!(app.host.text("value-C512").as_deref(), Some(average));
+        assert!(app.host.presented().unwrap().controls.len() < 192);
+    };
+    check(&mut app, "131328", "256.5");
+    app.dispatch(Input::Stroke("Home", Held::default(), false), |f, _| Ok(f))
+        .unwrap();
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let change = draft.replace(0..0, "513").unwrap().unwrap();
+    app.deliver(app.targets().edit(change), |f, _| Ok(f))
+        .unwrap();
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    check(&mut app, "131840", "257.5");
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    check(&mut app, "131328", "256.5");
+}
+
+#[test]
+fn seeded_running_totals_only_extend_complete_matching_ranges() {
+    let app = open(concat!(
+        "100\t7\t=SUM(A1:B1)\t=SUM(A1:B2)\t=MIN(A1:B2)\n",
+        "-5\t0\t=SUM(A1:B1)\t=SUM(A2:B2)\t=COUNT(A2:B3)\n",
+        "Tea\t9\t=MAX(A2:B3)\t=SUM(A2:A3)\t=SUM(B2:B3)\n",
+        "6\t=1/0\t=SUM(A2:B4)\t=SUM(A2:B4)\t=SUM(A2:B3)\n",
+        "1\t=SUM(A5:B5)\t=COUNT(A5:B5)\t\t"
+    ));
+    for (address, expected) in [
+        ("D1", "102"),
+        ("E1", "-5"),
+        ("C2", "107"),
+        ("D2", "-5"),
+        ("E2", "3"),
+        ("C3", "9"),
+        ("D3", "-5"),
+        ("E3", "9"),
+        ("C4", "#DIV/0!"),
+        ("D4", "#DIV/0!"),
+        ("E4", "4"),
+        ("C5", "#CYCLE!"),
+    ] {
+        assert_eq!(
+            app.host.text(&format!("value-{address}")).as_deref(),
+            Some(expected),
+            "{address}"
+        );
+    }
+}
+
+#[test]
+fn seeded_running_totals_still_bound_unshared_reads_and_deep_references() {
+    let ledger = (1..=512)
+        .map(|i| format!("1\t=SUM(A{i}:A512)\n"))
+        .collect::<String>();
+    let mut app = open(&ledger);
+    app.dispatch(Input::Stroke("End", Held::default(), false), |f, _| Ok(f))
+        .unwrap();
+    assert_eq!(app.host.text("value-B512").as_deref(), Some("#LIMIT!"));
+
+    let mut chain = String::from("1\t=SUM(A1:A1)\t=C2\n");
+    for row in 3..=33 {
+        chain.push_str(&format!("\t\t=C{row}\n"));
+    }
+    chain.push_str("\t\t=SUM(A1:A1)");
+    let app = open(&chain);
+    assert_eq!(app.host.text("value-C1").as_deref(), Some("#LIMIT!"));
+}
+
+#[test]
 fn seeded_sheet_retains_error_cells_and_rejects_invalid_tables() {
     let display = open("\u{feff}=B1\t=A1\t=1/0\t=2+3*4\t=(2+3)*4\t=0.1+0.2\r\n=ZZ9\t=2+\t=F2*3\t=SUM(D1:E1)\t  \t茶\r\n");
     for (address, expected) in [
@@ -181,6 +558,47 @@ fn seeded_sheet_retains_error_cells_and_rejects_invalid_tables() {
         assert!(display.host.text("error").is_some());
         assert!(display.host.find("grid").is_none());
     }
+}
+
+#[test]
+fn seeded_wider_cells_hold_the_selection_draft_and_undo_history() {
+    let (mut app, rx) = open_with_wake("1\t2\t3\t4\t5\t6\t7\t8\n2\t3\t4\t5\t6\t7\t8\t=SUM(A$1:G2)");
+    let (face, frame) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+    let edit = draft.replace(0..0, "9").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    app.dispatch(Input::Stroke("End", shift, false), |f, _| Ok(f))
+        .unwrap();
+    click(&mut app, "toggle");
+    assert!(
+        app.host.find("width").is_some(),
+        "long formulas are clipped"
+    );
+    click(&mut app, "width");
+    assert_eq!(app.host.text("columns").as_deref(), Some("F–H"));
+    assert!(app.host.find("E2").is_none());
+    let node = app.host.find("value-H2").unwrap();
+    assert!(app.host.snapshot().item(node).unwrap().node.width > 160.);
+    assert_eq!(app.host.text("value-H2").as_deref(), Some("=SUM(A$1:G2)"));
+    click(&mut app, "prev-columns");
+    assert_eq!(app.host.text("columns").as_deref(), Some("D–F"));
+    click(&mut app, "show-active");
+    assert_eq!(app.host.text("columns").as_deref(), Some("F–H"));
+    click(&mut app, "width");
+    assert_eq!(app.host.text("columns").as_deref(), Some("C–H"));
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:H2"));
+    assert_eq!(app.host.field_text(face.field.node), "9");
+    assert_eq!(app.host.unanswered(), 0);
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.title(), Some("Sheet"));
+    assert_eq!(app.host.text("result").as_deref(), Some("63"));
 }
 
 #[test]
@@ -383,6 +801,48 @@ fn seeded_sheet_rejects_large_or_malformed_files() {
 }
 
 #[test]
+fn seeded_control_arrows_follow_data_and_extend_across_empty_cells() {
+    let first = "0\tlabel\t=1/0\t\t\t\t\t7\t8\t9";
+    let mut app = open(&format!("{first}\n1\n2\n{}\n3\n4\n", "\n".repeat(250)));
+    let jump = |app: &mut Display<Table>, key, shift| {
+        let held = Held {
+            control: true,
+            shift,
+            ..Default::default()
+        };
+        app.dispatch(Input::Stroke(key, held, false), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(app.host.unanswered(), 0);
+    };
+    for (arrow, target) in [
+        ("ArrowRight", "C1"),
+        ("ArrowRight", "H1"),
+        ("ArrowRight", "J1"),
+        ("ArrowRight", "J1"),
+        ("ArrowLeft", "H1"),
+        ("ArrowLeft", "C1"),
+        ("ArrowLeft", "A1"),
+        ("ArrowDown", "A3"),
+        ("ArrowDown", "A255"),
+        ("ArrowDown", "A256"),
+        ("ArrowUp", "A255"),
+        ("ArrowUp", "A3"),
+    ] {
+        jump(&mut app, arrow, false);
+        assert_eq!(app.host.text("address").as_deref(), Some(target));
+        assert!(app.host.find(target).is_some(), "{target}");
+    }
+    jump(&mut app, "ArrowUp", true);
+    jump(&mut app, "ArrowRight", true);
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:C3"));
+    click(&mut app, "D1");
+    jump(&mut app, "ArrowRight", false);
+    assert_eq!(app.host.text("address").as_deref(), Some("H1"));
+    jump(&mut app, "ArrowDown", false);
+    assert_eq!(app.host.text("address").as_deref(), Some("H256"));
+}
+
+#[test]
 fn seeded_arrow_keys_keep_the_active_row_visible() {
     let mut display = open(&"Tea\t3\t2\n".repeat(512));
     let count = display.host.presented().unwrap().controls.len();
@@ -413,7 +873,7 @@ fn seeded_arrow_keys_keep_the_active_row_visible() {
     }
 }
 
-fn click(display: &mut Display<Table>, id: &str) {
+fn pointer(display: &Display<Table>, id: &str) -> [Input; 2] {
     let cell = display.host.find(id).unwrap();
     let clicked = display
         .host
@@ -425,7 +885,11 @@ fn click(display: &mut Display<Table>, id: &str) {
         .unwrap()
         .rect;
     let (x, y) = (clicked.x + 8, clicked.y + 8);
-    for event in [Input::Down(x, y), Input::Up(x, y)] {
+    [Input::Down(x, y), Input::Up(x, y)]
+}
+
+fn click(display: &mut Display<Table>, id: &str) {
+    for event in pointer(display, id) {
         display.dispatch(event, |frame, _| Ok(frame)).unwrap();
     }
 }
@@ -506,6 +970,7 @@ fn seeded_enter_after_moving_keeps_the_new_cell() {
     for stop in [
         "selection",
         "edit-cell",
+        "clear-cells",
         "export",
         "copy",
         "toggle",
@@ -898,6 +1363,64 @@ fn seeded_paste_keeps_a_rectangle_together_through_undo_and_redo() {
         copies.try_recv().unwrap(),
         "Tea\t=3+4\t2\t=B1*C1\nFruit\t5\t\t=B2*C2\nTotal\t\t\t=SUM(D1:D2)"
     );
+}
+
+#[test]
+fn seeded_expand_paste_replays_fills_and_reverses_the_size_change() {
+    let (mut app, rx) = open_with_wake("=B1*2\t2\t=D3+1\n\t3");
+    click(&mut app, "column-A");
+    click(&mut app, "fill-down");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-C1").as_deref(), Some("#REF!"));
+    let original = export(&mut app);
+    click(&mut app, "C2");
+    let (face, frame) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+    let text = "4\t8\n6\t9\n";
+    let edit = draft.replace(0..0, text).unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    click(&mut app, "apply");
+    assert_eq!(app.host.unanswered(), 0, "Apply extended the grid");
+    assert_eq!(app.host.text("destination").as_deref(), Some("C2:D3"));
+    click(&mut app, "expand");
+    settle(&mut app, &rx);
+    let expanded = "=B1*2\t2\t=D3+1\t\n=B2*2\t3\t4\t8\n\t\t6\t9";
+    assert_eq!(export(&mut app), expanded);
+    assert_eq!(app.host.text("value-A2").as_deref(), Some("6"));
+    assert_eq!(app.host.text("value-C1").as_deref(), Some("10"));
+    click(&mut app, "D3");
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("address").as_deref(), Some("C2"));
+    assert!(app.host.find("D3").is_none());
+    assert_eq!(app.host.field_text(face.field.node), text);
+    assert_eq!(export(&mut app), original);
+    assert_eq!(app.host.text("value-C1").as_deref(), Some("#REF!"));
+    click(&mut app, "redo");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), expanded);
+    assert_eq!(open(expanded).host.text("value-C1").as_deref(), Some("10"));
+}
+
+#[test]
+fn seeded_expand_paste_respects_the_full_table_limits() {
+    for (source, paste) in [
+        ("1\n".repeat(512), "1\n2"),
+        ("1\t".repeat(25), "1\t2"),
+        ("1\t2\t3\t4\t5\t6\n".repeat(440), "1\t2"),
+        ("1".to_string(), "1\n2\t3"),
+    ] {
+        let mut app = open(&source);
+        app.dispatch(Input::Stroke("End", Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+        let (face, frame) = app.input_face().unwrap();
+        let mut draft = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+        let edit = draft.replace(0..0, paste).unwrap().unwrap();
+        app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+        assert!(app.host.find("paste-error").is_some());
+        assert!(app.host.find("expand").is_none());
+        assert_eq!(app.host.title(), Some("Sheet"));
+    }
 }
 
 #[test]

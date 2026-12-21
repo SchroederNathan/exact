@@ -1,4 +1,5 @@
 //! The declared dependency graph is emitted data, not discovered by executing a derive.
+use crate::control_emission::optional;
 use crate::events::Template;
 use crate::{expr::Scope, plan::Plan, resource::slots};
 use exact_plan::bytecode::{
@@ -16,31 +17,26 @@ pub(crate) fn equality() -> &'static str {
 pub(crate) const RUNTIME: &str = include_str!("derive.js");
 
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> Result<String, String> {
+    let mut code = RUNTIME.to_owned();
+    let identity = "const identity=id+'|'+key,";
     // The unscoped range runtime has no owner path or retirement journal.
     if root_only {
-        return crate::active::events::replace_once(
-            RUNTIME,
-            "const identity=id+'|'+key,",
-            "const identity=id,",
-        );
+        code.patch(identity, "const identity=id,")?;
+        return Ok(code);
     }
-    let runtime = if journal {
-        crate::active::events::replace_once(
-            RUNTIME,
+    if journal {
+        code.patch(
             "const deriveCache=new Map();",
             "const deriveCache=cacheTrack(new Map());",
-        )?
-    } else {
-        RUNTIME.into()
-    };
-    if !scoped {
-        return Ok(runtime);
+        )?;
     }
-    crate::active::events::replace_once(
-        &runtime,
-        "const identity=id+'|'+key,old=deriveCache.get(identity);",
-        "const identity=id+'|'+key;scopeUse('d',identity);const old=deriveCache.get(identity);",
-    )
+    if scoped {
+        code.patch(
+            "const identity=id+'|'+key,old=deriveCache.get(identity);",
+            "const identity=id+'|'+key;scopeUse('d',identity);const old=deriveCache.get(identity);",
+        )?;
+    }
+    Ok(code)
 }
 
 fn field_view(flat: PageProjection) -> String {
@@ -298,11 +294,7 @@ pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String
     let joined = d.owner.is_some() && crate::routes::joined(plan);
     let args = if joined {
         let offset = owner.shift();
-        let slice = if offset == 0 {
-            String::new()
-        } else {
-            format!(".slice({offset})")
-        };
+        let slice = optional(offset != 0, || format!(".slice({offset})"));
         if crate::expr::indexed(plan) {
             format!("items{slice},indices{slice}")
         } else {
@@ -368,11 +360,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     )
                 })
             });
-        let params = if d.owner.is_some() {
+        let params = optional(d.owner.is_some(), || {
             crate::shapes::environment(plan, &declared).join(",")
-        } else {
-            String::new()
-        };
+        });
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined, "const v=items[0];");

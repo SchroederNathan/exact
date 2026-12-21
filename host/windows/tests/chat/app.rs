@@ -69,7 +69,11 @@ fn seeded_attachments_stay_with_their_message_and_leave_text_intact() {
         app.host.text("image-index").as_deref(),
         Some("Image 1 of 3")
     );
+    key(&mut app, "ArrowLeft");
+    assert_eq!(app.host.focus(), app.host.find("detail"));
+    key(&mut app, "ArrowRight");
     key(&mut app, "Escape");
+    assert_eq!(app.host.focus(), app.host.find("detail"));
     assert_eq!(app.host.text("body").as_deref(), Some("Paint"));
     assert!(!painted(&app));
     key(&mut app, "ArrowRight");
@@ -87,6 +91,56 @@ fn seeded_attachments_stay_with_their_message_and_leave_text_intact() {
     key(&mut app, "End");
     assert_eq!(app.host.text("body").as_deref(), Some("Red"));
     assert!(!painted(&app));
+}
+
+#[test]
+fn seeded_long_replies_scroll_independently_of_each_other_and_the_timeline() {
+    let messages = (1..=80)
+        .map(|n| serde_json::json!({"role":"assistant","content":format!("Message {n}\n{}", "Read another line.\n".repeat(30))}))
+        .collect::<Vec<_>>();
+    let mut app = open(&serde_json::json!({"messages":messages}).to_string());
+    let scroll = |app: &Display<History>, name| {
+        let node = app.host.find(name).unwrap();
+        *app.host
+            .presented()
+            .unwrap()
+            .scrollers
+            .iter()
+            .find(|s| s.node == node)
+            .unwrap()
+    };
+    let key = |app: &mut Display<History>, name| {
+        app.dispatch(Input::Stroke(name, Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+    };
+    let start = scroll(&app, "detail");
+    app.dispatch(Input::Wheel(460, 250, 96.), |f, _| Ok(f))
+        .unwrap();
+    assert_eq!(scroll(&app, "detail").offset, 96.);
+    key(&mut app, "ArrowDown");
+    assert_eq!(
+        scroll(&app, "detail").offset,
+        0.,
+        "new message inherited the previous scroll"
+    );
+    key(&mut app, "PageDown");
+    let moved = scroll(&app, "detail").offset;
+    assert!(moved > start.port.h as f32 * 0.5 && moved < start.port.h as f32);
+    assert_eq!(scroll(&app, "timeline").offset, 0.);
+    key(&mut app, "PageUp");
+    assert_eq!(scroll(&app, "detail").offset, 0.);
+    key(&mut app, "PageDown");
+    let latest = app.host.find("latest").unwrap();
+    app.host.press(latest).unwrap();
+    app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+    visible(&app, 79);
+    assert_eq!(app.host.text("position").as_deref(), Some("80 of 80"));
+    assert_eq!(scroll(&app, "detail").offset, 0.);
+    let bottom = scroll(&app, "timeline").offset;
+    assert!(bottom > 0.);
+    key(&mut app, "PageDown");
+    assert_eq!(scroll(&app, "detail").offset, moved);
+    assert_eq!(scroll(&app, "timeline").offset, bottom);
 }
 
 #[test]
@@ -237,10 +291,12 @@ fn seeded_search_uses_whole_messages_and_intersects_the_reply_filter() {
         assert_eq!(app.host.unanswered(), 0);
     };
     search(&mut app, "mAnGo");
+    assert!(app.host.find("latest").is_none());
     assert_eq!(app.host.text("position").as_deref(), Some("1 of 96"));
     assert_eq!(app.host.text("matches").as_deref(), Some("95 matches"));
     visible(&app, 0);
     search(&mut app, "");
+    assert!(app.host.find("latest").is_some());
     assert_eq!(app.host.text("position").as_deref(), Some("1 of 96"));
     visible(&app, 0);
     search(&mut app, "mAnGo");

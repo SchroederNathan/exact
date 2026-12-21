@@ -39,7 +39,7 @@ pub mod wire;
 
 pub use atoms::{Atom, AtomFace, AtomForm, AtomKind, AtomRole, Atoms};
 pub use block::{
-    continues_table, has_fence_marker, has_table_rule, is_blank_line, source_lines,
+    continues_table, has_fence_marker, has_table_rule, heading, is_blank_line, source_lines,
     starts_list_item, starts_marked_block, SourceLine,
 };
 pub use edit::{edit, Command, Edit};

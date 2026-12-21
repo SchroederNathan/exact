@@ -196,6 +196,72 @@ fn seeded_probe_failures_do_not_claim_a_capture() {
         .starts_with(b"\x89PNG\r\n\x1a\n"));
 }
 
+fn check_refusals(
+    run: impl FnOnce(&str) -> serde_json::Value,
+    steps: &[&str],
+) -> serde_json::Value {
+    let probe = run(&steps.join(";"));
+    let script = &probe["script"];
+    assert_eq!(script["missed"], serde_json::json!(steps), "{probe}");
+    assert_eq!(script["steps"], 0, "{probe}");
+    for metric in ["median_ms", "p95_ms", "max_ms"] {
+        assert_eq!(script[metric].as_f64(), Some(0.0), "{probe}");
+    }
+    probe
+}
+
+pub(super) fn control_replies<const N: usize>(
+    executable: &Path,
+    requests: [&str; N],
+) -> [serde_json::Value; N] {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("control");
+    let mut child = Command::new(executable)
+        .args(["--exact-background", "--exact-control-socket"])
+        .arg(&socket)
+        .spawn()
+        .unwrap();
+    let call = |request: &str| -> std::io::Result<serde_json::Value> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut stream = loop {
+            match UnixStream::connect(&socket) {
+                Ok(stream) => break stream,
+                Err(e)
+                    if matches!(e.kind(), NotFound | ConnectionRefused)
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        writeln!(stream, "{request}")?;
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line)?;
+        Ok(serde_json::from_str(&line)?)
+    };
+    let mut send = |request: &str| {
+        call(request).unwrap_or_else(|e| {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("control request {request} failed with {e}")
+        })
+    };
+    let ping = send(r#"{"op":"ping"}"#);
+    let replies = requests.map(&mut send);
+    let closed = send(r#"{"op":"close"}"#);
+    assert!(wait_for_probe(executable, child).success());
+    assert_eq!(ping["ok"], true);
+    assert_eq!(ping["host"], "macos");
+    assert_eq!(closed["ok"], true);
+    replies
+}
+
 #[test]
 #[ignore = "drives a packaged AppKit view that delivers its event on the next main queue turn"]
 fn seeded_probe_waits_only_for_the_named_mount() {
@@ -204,7 +270,7 @@ fn seeded_probe_waits_only_for_the_named_mount() {
     fs::create_dir_all(app.join("modules/apple")).unwrap();
     fs::write(
         app.join("app.json"),
-        r#"{"app":{"id":"org.example.probewait","name":"ProbeWait"},"modules":["sample-panel"]}"#,
+        r#"{"app":{"id":"org.example.probewait","name":"ProbeWait"},"modules":["sample-panel","sample-typist"]}"#,
     )
     .unwrap();
     fs::write(
@@ -214,23 +280,57 @@ fn seeded_probe_waits_only_for_the_named_mount() {
   state ready = false
   state label = "Ready"
   state query = ""
+  state day = "2026-01-01"
+  state clock = "10:00"
+  state sent = 0
+  state draft = ""
+  state cue = ""
+  state typed = false
   action play:
     playing = true
   action receive(value: string):
     ready = value == "mounted"
   action step:
     label = "Resume"
+  action send:
+    sent = sent + 1
+  action keep:
+    sent = sent
+  action commit(value: string):
+    draft = value
+  action prompt(value: string):
+    cue = value
+  action inserted(value: string):
+    typed = true
   view:
     column:
       button "Once" testId="once" disabled=playing press=play
       button "Play" testId="playtest" press=play
       button "Locked" testId="locked" disabled=true press=step
-      input bind=query aria-label="Query" testId="query" width=120 height=24
-      input bind=query aria-label="Frozen" testId="frozen" disabled=true width=120 height=24
+      input bind=query submit=send aria-label="Query" testId="query" width=120 height=24
+      input bind=query submit=send aria-label="Frozen" testId="frozen" disabled=true width=120 height=24
+      input bind=query aria-label="Fixed" testId="fixed" readonly=true width=120 height=24
+      input bind=query submit=keep aria-label="Quiet" testId="quiet" width=120 height=24
+      input bind=query submit=send pointer-events="none" aria-label="Ghost" testId="ghost" width=120 height=24
+      input type="date" bind=day aria-label="Day" testId="day"
+      input type="time" bind=clock aria-label="Time" testId="clock"
+      if draft == "":
+        input value=draft change=commit submit=send aria-label="Draft" testId="draft" width=120 height=24
+      input value=draft change=commit aria-label="Plain" testId="plain" width=120 height=24
+      input value=cue input=prompt aria-label="Cue" testId="cue" width=120 height=24
       sample-panel phase=playing message=receive width=50 height=50
+      sample-typist phase=cue message=inserted width=10 height=10
+      if typed:
+        text "Typed" testId="typed"
       if ready:
         button "Step" testId="Step" press=step
       text label testId="label"
+      text query testId="echo"
+      text `Sent ${sent}` testId="sent"
+      text `Draft ${draft}` testId="drafted"
+      // A scroll view selects the engine inputs that deliver a submit.
+      scroll height=24:
+        text "Scrolled"
 "#,
     )
     .unwrap();
@@ -240,9 +340,14 @@ fn seeded_probe_waits_only_for_the_named_mount() {
 let exactModule: ExactModule.Type = PanelModule.self
 final class PanelModule: ExactModule {
   override class var views: [String: ExactNativeFactory] {
-    ["sample-panel": ExactNativeFactory(for: PanelModule.self, firstFrame: true) { _, _, events in
-      Panel(events: events)
-    }]
+    [
+      "sample-panel": ExactNativeFactory(for: PanelModule.self, firstFrame: true) { _, _, events in
+        Panel(events: events)
+      },
+      "sample-typist": ExactNativeFactory(for: PanelModule.self) { _, _, events in
+        Typist(events: events)
+      },
+    ]
   }
 }
 final class Panel: ExactNativeInstance {
@@ -250,6 +355,20 @@ final class Panel: ExactNativeInstance {
   override var view: ExactNativeView { box }
   override func setProps(_ props: [String: String]) throws {
     DispatchQueue.main.async { [events] in events.message("mounted") }
+  }
+}
+// Types into the focused editor without moving focus, leaving an uncommitted draft.
+final class Typist: ExactNativeInstance {
+  let box = NSView()
+  override var view: ExactNativeView { box }
+  override func setProps(_ props: [String: String]) throws {
+    guard let text = props["phase"], !text.isEmpty else { return }
+    DispatchQueue.main.async { [events] in
+      guard let editor = NSApp.windows.lazy.compactMap({ $0.firstResponder as? NSTextView }).first
+      else { return }
+      editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+      events.message(editor.string)
+    }
   }
 }
 "#,
@@ -261,10 +380,7 @@ final class Panel: ExactNativeInstance {
         run_with_probe_and_script(&host.executable, &app.join("report"), Some(script))
     };
 
-    let refused = run("press:locked");
-    for metric in ["median_ms", "p95_ms", "max_ms"] {
-        assert_eq!(refused["script"][metric].as_f64(), Some(0.0), "{refused}");
-    }
+    check_refusals(run, &["press:locked"]);
 
     // A field that already owns its editor still counts. Refusals keep it focused.
     let focus = run("focus:query;focus:query;focus:frozen;focus:label");
@@ -275,6 +391,105 @@ final class Panel: ExactNativeInstance {
     );
     assert_eq!(focus["script"]["steps"], 2);
     assert_eq!(focus["focused_test_id"], "query", "{focus}");
+
+    let [fixed, edited, cleared, refused @ .., quiet, query] = control_replies(
+        &host.executable,
+        [
+            r#"{"op":"type","testId":"fixed","text":"blocked"}"#,
+            r#"{"op":"type","testId":"query","text":"ok"}"#,
+            r#"{"op":"type","testId":"query","text":""}"#,
+            r#"{"op":"submit","testId":"frozen"}"#,
+            r#"{"op":"submit","testId":"ghost"}"#,
+            r#"{"op":"submit","testId":"plain"}"#,
+            r#"{"op":"submit","testId":"day"}"#,
+            r#"{"op":"submit","testId":"echo"}"#,
+            r#"{"op":"submit","testId":"absent"}"#,
+            r#"{"op":"submit","testId":"quiet"}"#,
+            r#"{"op":"submit","testId":"query"}"#,
+        ],
+    );
+    assert_eq!(fixed["ok"], false, "{fixed}");
+    assert!(!probe_texts(&fixed).contains(&"blocked"));
+    assert_eq!(edited["ok"], true, "{edited}");
+    assert!(probe_texts(&edited).contains(&"ok"));
+    assert_eq!(cleared["ok"], true, "{cleared}");
+    assert!(!probe_texts(&cleared).contains(&"ok"));
+    for reply in refused {
+        assert_eq!(reply["ok"], false, "{reply}");
+    }
+    assert_eq!(quiet["ok"], true, "{quiet}");
+    assert!(probe_texts(&quiet).contains(&"Sent 0"), "{quiet}");
+    assert_eq!(query["ok"], true, "{query}");
+    assert!(probe_texts(&query).contains(&"Sent 1"), "{query}");
+
+    let typed = check_refusals(
+        run,
+        &[
+            "type:frozen:blocked",
+            "type:fixed:blocked",
+            "type:label:blocked",
+            "type:absent:blocked",
+        ],
+    );
+    assert!(!probe_texts(&typed).contains(&"blocked"), "{typed}");
+
+    // Keep the colon in the time and the empty value when clearing a field.
+    let typed = run(
+        "type:query:ok;type:query:ok;type:query:;type:frozen:blocked;\
+         type:query:ok;type:day:2026-03-04;type:clock:14:30",
+    );
+    assert_eq!(
+        typed["script"]["missed"],
+        serde_json::json!(["type:frozen:blocked"]),
+        "{typed}"
+    );
+    assert_eq!(typed["script"]["steps"], 6, "{typed}");
+    assert!(probe_texts(&typed).contains(&"14:30"), "{typed}");
+    assert!(probe_texts(&typed).contains(&"ok"), "{typed}");
+    assert!(probe_texts(&typed).contains(&"2026-03-04"), "{typed}");
+
+    // A handler can accept a submit without changing the scene.
+    check_refusals(
+        run,
+        &[
+            "submit:frozen",
+            "submit:ghost",
+            "submit:plain",
+            "submit:day",
+            "submit:echo",
+            "submit:absent",
+        ],
+    );
+    let sent = run("submit:frozen;submit:query;submit:quiet;submit:query");
+    assert_eq!(
+        sent["script"]["missed"],
+        serde_json::json!(["submit:frozen"]),
+        "{sent}"
+    );
+    assert_eq!(sent["script"]["steps"], 3, "{sent}");
+    assert!(probe_texts(&sent).contains(&"Sent 2"), "{sent}");
+    // Commit even when the field has no handler or the commit removes the field.
+    for field in ["plain", "draft"] {
+        let submit = format!("submit:{field}");
+        let drafted = run(&format!(
+            "focus:{field};type:cue:x;wait-for:typed:2000;{submit}"
+        ));
+        assert_eq!(
+            drafted["script"]["missed"],
+            serde_json::json!([submit]),
+            "{drafted}"
+        );
+        assert_eq!(drafted["script"]["steps"], 3, "{drafted}");
+        assert!(probe_texts(&drafted).contains(&"Draft x"), "{drafted}");
+        assert!(probe_texts(&drafted).contains(&"Sent 0"), "{drafted}");
+    }
+    let direct = run("focus:draft;submit:draft");
+    assert_eq!(
+        direct["script"]["missed"],
+        serde_json::json!([]),
+        "{direct}"
+    );
+    assert!(probe_texts(&direct).contains(&"Sent 1"), "{direct}");
 
     // An already mounted target must not yield to the queued callback.
     let misses = [
@@ -318,16 +533,7 @@ final class Panel: ExactNativeInstance {
     assert!(probe_texts(&late).contains(&"Resume"), "{late}");
 
     // A burst counts and times only accepted presses, then the script continues.
-    let refused = run("bench-press:locked:3;bench-press:absent:2");
-    assert_eq!(
-        refused["script"]["missed"],
-        serde_json::json!(["bench-press:locked:3", "bench-press:absent:2"]),
-        "{refused}"
-    );
-    assert_eq!(refused["script"]["steps"], 0, "{refused}");
-    for metric in ["median_ms", "p95_ms", "max_ms"] {
-        assert_eq!(refused["script"][metric].as_f64(), Some(0.0), "{refused}");
-    }
+    check_refusals(run, &["bench-press:locked:3", "bench-press:absent:2"]);
     let bursts = [
         "bench-press:once:3",
         "bench-press:playtest",
@@ -727,4 +933,91 @@ fn process_identity_survives_refresh_windows_and_runtime_replacement() {
     assert!(!valid(&first, &first));
     first[2] = next[2].clone();
     assert!(!valid(&first, &next));
+}
+
+#[test]
+#[ignore = "packages a release app whose engine runs on a worker thread"]
+fn seeded_worker_probe_misses_text_a_person_cannot_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"org.example.workertype","name":"WorkerType"}}"#,
+    )
+    .unwrap();
+    let source = r#"component App:
+  state query = ""
+  state sent = 0
+  state rows = range(40)
+  action edit(value: string):
+    query = value
+  action send:
+    sent = sent + 1
+  view:
+    column width="100%" height="100%":
+      input value=query input=edit submit=send aria-label="Query" testId="query" width=120 height=24
+      input value=query input=edit submit=send aria-label="Locked" testId="locked" disabled=true width=120 height=24
+      input value=query input=edit aria-label="Fixed" testId="fixed" readonly=true width=120 height=24
+      column inert=true:
+        input value=query input=edit submit=send aria-label="Inert" testId="inert" width=120 height=24
+      input value=query aria-label="Shown" testId="shown" width=120 height=24
+      input value=query submit=send pointer-events="none" aria-label="Ghost" testId="ghost" width=120 height=24
+      text `echo:${query}` testId="echo"
+      text `Sent ${sent}` testId="sent"
+      list virtualized=true width="100%" height=200:
+        for i in rows key=i:
+          row width="100%" height=40:
+            text `Row ${i}`
+"#;
+    fs::write(app.join("app.contract"), source).unwrap();
+    let plan = contract::compile(source).unwrap();
+    let config = exact_macos::MacosAppConfig::load(app).unwrap();
+    assert!(exact_macos::build::select_for_plan(&plan, &config, true).worker_engine);
+    let built = build_app(
+        app,
+        &release_in(workspace_root().join("target/macos-worker-type")),
+    )
+    .unwrap();
+    let run = |script: &str| {
+        run_with_probe_and_script(&built.executable, &app.join("report"), Some(script))
+    };
+
+    // A worker post does not report these refusals, so the host checks each target.
+    let refused = check_refusals(
+        run,
+        &[
+            "type:locked:blocked",
+            "type:fixed:blocked",
+            "type:inert:blocked",
+            "type:shown:blocked",
+            "type:echo:blocked",
+        ],
+    );
+    assert!(probe_texts(&refused).contains(&"echo:"), "{refused}");
+
+    let typed = run("type:locked:blocked;type:query:ok;type:query:ok");
+    assert_eq!(
+        typed["script"]["missed"],
+        serde_json::json!(["type:locked:blocked"]),
+        "{typed}"
+    );
+    assert_eq!(typed["script"]["steps"], 2, "{typed}");
+    assert!(probe_texts(&typed).contains(&"echo:ok"), "{typed}");
+
+    // The host checks for an enabled handler before the worker accepts the post.
+    let refusals = [
+        "submit:locked",
+        "submit:inert",
+        "submit:ghost",
+        "submit:shown",
+        "submit:echo",
+    ];
+    let sent = run(&format!("{};submit:query", refusals.join(";")));
+    assert_eq!(
+        sent["script"]["missed"],
+        serde_json::json!(refusals),
+        "{sent}"
+    );
+    assert_eq!(sent["script"]["steps"], 1, "{sent}");
+    assert!(probe_texts(&sent).contains(&"Sent 1"), "{sent}");
 }

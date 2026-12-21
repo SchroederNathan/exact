@@ -1,7 +1,7 @@
 //! The development host runtime: the host template of a development page, its reply hook,
 //! and the omitted-style and member-target hooks it places in that template.
 use super::*;
-use crate::control_emission::pick;
+use crate::control_emission::{choose, pick};
 use crate::events::Template;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -37,11 +37,7 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
     let blur = plan.facts.route_blur.get();
     let modes = crate::mode::retained(plan);
     let leaves = modes && crate::leaf_updates::enabled(plan);
-    let previous = if window {
-        "hostStamp?.rows"
-    } else {
-        "hostStamp"
-    };
+    let previous = choose(window, "hostStamp?.rows", "hostStamp");
     let result = if window { "rows" } else { "stamp" };
     let (commit, prepared, finish) = if window {
         // A redirect can install the final view's stamp inside hostCommit.
@@ -224,11 +220,7 @@ pub(super) fn reply_recovery(
     crate::active::events::replace_once(
         template,
         "/*reply.recovery*/",
-        if reply_source {
-            &with_verdict
-        } else {
-            recovery
-        },
+        choose(reply_source, &with_verdict, recovery),
     )
 }
 
@@ -238,11 +230,7 @@ pub(super) fn checkpoint(
     late: bool,
     instances: Option<&crate::routes::InstanceSlots<'_>>,
 ) -> Checked<String> {
-    let (save, restore) = if late {
-        ("initialized,", "initialized=saved.initialized;")
-    } else {
-        ("", "")
-    };
+    let (save, restore) = pick(late, ("initialized,", "initialized=saved.initialized;"));
     let (locals, rollback) = match instances {
         Some(slots) if slots.keeps() => (
             ",kept:keptBegin(),instances:structuredClone(routeLocals)",
@@ -545,9 +533,9 @@ pub(super) fn route_turn(
         let (outer, nested) = if plan.timers.is_empty() {
             ("", "")
         } else {
-            runtime.patch(
+            runtime.after(
                 "/*clock.prepare*/",
-                "/*clock.prepare*/if(!routeBlur.field)routeBlur.timing=timing;",
+                "if(!routeBlur.field)routeBlur.timing=timing;",
             )?;
             ("const {timing}=routeBlur;", "routeBlur.timing=timing;")
         };
@@ -555,13 +543,13 @@ pub(super) fn route_turn(
             !local && crate::app_data::esm::enabled(plan),
             "$appPending=saved.jobs.concat($appPending);",
         );
-        runtime.patch(
+        runtime.before(
             "/*clock.release*/",
-            &format!("if(!routeBlur.field){{{outer}/*clock.release*/"),
+            &format!("if(!routeBlur.field){{{outer}"),
         )?;
-        runtime.patch(
+        runtime.before(
             "/*mode.accept*/",
-            &format!("}}else{{{nested}{jobs}verdict='Accepted';}}/*mode.accept*/"),
+            &format!("}}else{{{nested}{jobs}verdict='Accepted';}}"),
         )?;
     }
     // History can refuse a write after the new rows are visible. The platform
@@ -576,10 +564,7 @@ pub(super) fn route_turn(
         } else {
             "if(saved?.rows&&prepared!==saved.rows)patch(r,prepared=saved.rows);"
         };
-        runtime.patch(
-            "turn.error=error;",
-            &format!("{restore_rows}turn.error=error;"),
-        )?;
+        runtime.before("turn.error=error;", restore_rows)?;
         "return {rows:prepared,navigation:nav,slots:read(),"
     } else {
         "return {navigation:nav,slots:read(),"

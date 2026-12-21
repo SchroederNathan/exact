@@ -1,12 +1,24 @@
 use crate::events::Template;
 use std::borrow::Cow;
 
-pub(crate) fn pick(enabled: bool, fragment: &str) -> &str {
+pub(crate) fn choose<'a>(enabled: bool, yes: &'a str, no: &'a str) -> &'a str {
+    if enabled {
+        yes
+    } else {
+        no
+    }
+}
+
+pub(crate) fn pick<T: Default>(enabled: bool, fragment: T) -> T {
     if enabled {
         fragment
     } else {
-        ""
+        T::default()
     }
+}
+
+pub(crate) fn optional(enabled: bool, emit: impl FnOnce() -> String) -> String {
+    enabled.then(emit).unwrap_or_default()
 }
 
 pub(crate) fn when(enabled: bool) -> impl Fn(&str) -> &str {

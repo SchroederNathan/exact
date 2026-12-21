@@ -60,6 +60,9 @@ Omit credentials, query strings and fragments from the URL.
   `app.json`. See [Linux signed updates](../../docs/site/pages/platforms/linux.md#signed-updates).
 - The Android hybrid builder (`exact build android` and
   `toolchain/mobile_worker.py`) does not bundle `delivery.json` yet.
+  If the file is present, `exact build android` warns that the app cannot
+  receive signed updates. The warning also appears with `--plan`. Add
+  `--strict` to stop before packaging.
 
 ### Create a trust root
 

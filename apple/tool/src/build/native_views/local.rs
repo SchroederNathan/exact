@@ -302,9 +302,8 @@ fn resolve_packages(
         }
         for row in plan.modules.iter().filter(|m| plan.str(m.package) == id) {
             let name = plan.str(row.declared);
-            if schema.streams.iter().any(|s| s.name == name) != row.live {
-                return Err(format!("{id}.{name} has an incompatible subscription mode").into());
-            }
+            reject_if!(schema.streams.iter().any(|s| s.name == name) != row.live =>
+                "{id}.{name} has an incompatible subscription mode");
             if row.live {
                 continue;
             }
@@ -497,12 +496,8 @@ impl Packages {
     /// Compile only the selected app code. The caller supplies the matching host
     /// object and links the two SDK archives once in the final executable.
     pub fn attach_installed(&self, ctx: &Build<'_>, sdk_dir: &Path) -> Result<Vec<String>, String> {
-        if !self.can_register(ctx.has_exact_modules) {
-            return Err(
-                "the installed host requires a clipboard writer or supported local Swift providers"
-                    .into(),
-            );
-        }
+        reject_if!(!self.can_register(ctx.has_exact_modules) =>
+            "the installed host requires a clipboard writer or supported local Swift providers");
         fs::create_dir_all(ctx.out).map_err(|e| e.to_string())?;
         let mode = Composition::Installed(sdk_dir);
         let mut flags = strings(&["-Onone"]);

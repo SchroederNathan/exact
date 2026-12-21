@@ -1,4 +1,4 @@
-use crate::control_emission::pick;
+use crate::control_emission::{choose, pick};
 use crate::events::Template;
 use crate::{expr::Scope, mode::dom_parent, plan::Plan};
 use exact_plan::bytecode::{instructions, Instruction};
@@ -345,11 +345,7 @@ pub(crate) fn scroll_session(
         (
             {
                 let literal = !split && !retained;
-                let name = if literal {
-                    "routeScrollQuery"
-                } else {
-                    "scrollers"
-                };
+                let name = choose(literal, "routeScrollQuery", "scrollers");
                 let selector = scroll_selector(plan, kinds, literal);
                 let runtime = crate::control_emission::parts(
                     &format!("const {name}='{selector}';{SCROLL_RUNTIME}"),

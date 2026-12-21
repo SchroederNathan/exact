@@ -179,7 +179,9 @@ function mediaUnmount(node) {
     st.observer?.disconnect();
     st.observer = null;
     if (st.onMeta) node.removeEventListener('loadedmetadata', st.onMeta);
-    try { node.pause?.(); } catch {}
+    // Pausing alone leaves the last frame and buffered ranges available on the detached element.
+    node.removeAttribute('src');
+    node.load();
     mediaStates.delete(node);
     mediaMounted.delete(node);
   }

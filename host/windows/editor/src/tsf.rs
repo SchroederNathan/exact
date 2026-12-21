@@ -398,16 +398,10 @@ impl Store {
         let Some(target) = self.edit_target() else {
             return Ok(false);
         };
-        if target.revision != revision
-            || self.read_only
-            || self.append_start.get().is_some()
-            || self.rejecting.get()
-            || text.contains(['\0', '\r'])
-            || (!self.multiline && text.contains('\n'))
-        {
+        if target.revision != revision {
             return Ok(false);
         }
-        let old = target.selection;
+        let old = &target.selection;
         let doc = self.document.borrow();
         let range = match offsets {
             Some([a, b]) if a <= b => (a as usize).min(doc.units())..(b as usize).min(doc.units()),
@@ -436,6 +430,59 @@ impl Store {
             AfterReplacement::Start => start..start,
             AfterReplacement::End => end..end,
         };
+        self.commit_replacement(&target, range, text, selection)
+    }
+
+    /// Replace a range in the captured draft and select another original
+    /// range, if supplied. Both ranges use UTF-16 offsets before the edit.
+    pub fn replace_at(
+        &self,
+        target: &EditTarget,
+        range: Range<usize>,
+        text: &str,
+        following: Option<Range<usize>>,
+        max_bytes: usize,
+    ) -> Result<bool> {
+        if self.edit_target().as_ref() != Some(target) {
+            return Ok(false);
+        }
+        let doc = self.document.borrow();
+        let Ok(chars) = doc.chars(&range) else {
+            return Ok(false);
+        };
+        let inserted = text.encode_utf16().count();
+        let kept = doc.text.len_bytes() - doc.text.slice(chars).len_bytes();
+        if !doc.fits(range.len(), inserted) || kept + text.len() > max_bytes {
+            return Ok(false);
+        }
+        let end = range.start + inserted;
+        let shift = |at| at - range.end + end;
+        let selection = match following {
+            None => end..end,
+            Some(next) if doc.chars(&next).is_err() => return Ok(false),
+            Some(next) if next.end <= range.start => next,
+            Some(next) if next.start >= range.end => shift(next.start)..shift(next.end),
+            Some(_) => return Ok(false),
+        };
+        drop(doc);
+        self.commit_replacement(target, range, text, selection)
+    }
+
+    fn commit_replacement(
+        &self,
+        target: &EditTarget,
+        range: Range<usize>,
+        text: &str,
+        selection: Range<usize>,
+    ) -> Result<bool> {
+        if self.read_only
+            || self.append_start.get().is_some()
+            || self.rejecting.get()
+            || text.contains(['\0', '\r'])
+            || (!self.multiline && text.contains('\n'))
+        {
+            return Ok(false);
+        }
         self.enable_history();
         self.service_write(|| {
             let mut change = None;
@@ -443,8 +490,11 @@ impl Store {
                 change = self.replace(range, text, Kind::Atomic)?;
                 self.set_selection(selection, caret())
             })?;
-            let changed = self.document.borrow().revision() != revision;
-            self.notify(change.filter(|_| changed), self.selection() != old)
+            let changed = self.document.borrow().revision() != target.revision;
+            self.notify(
+                change.filter(|_| changed),
+                self.selection() != target.selection,
+            )
         })?;
         Ok(true)
     }

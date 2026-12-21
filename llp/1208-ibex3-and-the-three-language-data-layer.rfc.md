@@ -100,7 +100,12 @@ For hostless app calls, the CLI supplies a build function to the test file. The 
 
 Named sources receive only their declared arguments. No app links SQLite (LLP 1207 D4), so native and hostless builds refuse a `sqlite.open` grant in `app.ts` before running the source. Mobile and strict preview checks use the same parser to locate the grant declaration without invoking the TypeScript tools.
 
-Both builds carry the stateless grants in the app artifact covered by its digest. After the last Ibex section, the optional Exact section consists of `XG01` and one byte. Bit 0 grants `clock` and bit 1 grants `crypto.random`. Omit the section when neither is granted. The loader rejects an empty mask, unknown bits and any other trailing bytes before initialization. The template key includes the whole artifact. Only the Ibex sections go to the VM.
+Both builds carry the stateless grants in the app artifact covered by its digest. Two optional sections follow the last Ibex section, in order.
+
+- `XG01` carries one byte. Bit 0 grants `clock` and bit 1 grants `crypto.random`. Omit the section when neither is granted.
+- `XF01` carries a little-endian 32-bit byte count followed by the UTF-8 `net.fetch` grant lines separated by line feeds. Emit it only when the native bundle retains the `exact:http` import and has at least one such grant (LLP 1209.001 D1).
+
+Before initialization the loader rejects empty sections, unknown flag bits, invalid UTF-8, length mismatches and any other trailing bytes. A loader that knows only `XG01` rejects an artifact containing `XF01`. The template key includes the whole artifact. Only the Ibex sections go to the VM.
 
 ### D5. Eight-point production readiness bar
 

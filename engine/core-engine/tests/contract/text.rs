@@ -252,14 +252,9 @@ fn a_host_presents_hello_and_can_refuse_its_frozen_revision() {
 
 #[test]
 fn mounted_hidden_labels_reserve_space_and_stay_out_of_text_queries() {
-    check_mounted_labels("column");
-    check_mounted_labels(SHORT_SCROLL);
-}
-
-fn check_mounted_labels(parent: &str) {
-    use exact_engine_api::{Answered, Event, Question};
-    let source = format!(
-        r#"component App:
+    for parent in ["column", SHORT_SCROLL] {
+        let source = format!(
+            r#"component App:
   state shown = true
   action toggle:
     shown = !shown
@@ -271,10 +266,127 @@ fn check_mounted_labels(parent: &str) {
           text `Reserved ${{i}}` visibility="hidden" height=24 aria-label="Private"
       text "Footer"
 "#
-    );
-    let mut engine =
-        exact_core_engine::CoreEngine::new(&contract::compile(&source).unwrap(), 1, host(VIEWPORT))
-            .unwrap();
+        );
+        check_mounted_labels(&contract::compile(&source).unwrap(), parent == SHORT_SCROLL);
+    }
+}
+
+#[test]
+fn shared_hidden_labels_reflow_like_visible_text_when_their_value_or_width_changes() {
+    use exact_engine_api::Event;
+    use exact_scene::{Kind, Label, Paint};
+
+    let render = |visibility: &str| {
+        let visible = visibility.is_empty();
+        let source = format!(
+            r##"component App:
+  state long = true
+  action toggle:
+    long = !long
+  view:
+    column:
+      Line(long=long)
+      Line(long=long)
+      button "Toggle" press=toggle
+component Line(long: bool):
+  view:
+    text (long ? "One two red blue" : "One") aria-label="Label" background-color="#ff0000" {visibility}
+"##
+        );
+        let plan = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
+        assert_eq!(plan.component_uses.len(), 2);
+        let mut engine = exact_core_engine::CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
+        #[cfg(exact_tier2_text)]
+        engine.set_tier2_layout_factory(
+            Box::new(|| {
+                let shaper = exact_layout::DeterministicShaper::default();
+                exact_core_layout::driver_all_with_inline(std::rc::Rc::new(
+                    std::cell::RefCell::new(shaper),
+                ))
+            }),
+            Box::new(()),
+        );
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        std::array::from_fn(|step| {
+            let ack = received(&mut engine, &mut scene);
+            let root = scene.tables().roots[0];
+            let children = &scene.item(root).unwrap().children;
+            let (&button, labels) = children.split_last().unwrap();
+            assert_eq!(labels.len(), 2);
+            for &id in labels {
+                let kind = if visible { Kind::Text } else { Kind::Box };
+                assert_eq!(scene.item(id).unwrap().node.kind, kind as u32);
+                assert_eq!(scene.inert(id), !visible);
+                assert_eq!(scene.row::<Text>(id).is_some(), visible);
+                assert_eq!(scene.row::<Label>(id).is_some(), visible);
+                assert_eq!(scene.row::<Paint>(id).is_some(), visible);
+                #[cfg(exact_tier2_text)]
+                assert_eq!(scene.row::<exact_scene::GlyphLines>(id).is_some(), visible);
+            }
+            let frame = [labels[0], labels[1], button].map(|id| {
+                let mut node = scene.item(id).unwrap().node;
+                if visible && id != button {
+                    node.kind = Kind::Box as u32;
+                    node.flags = exact_scene::flag::AUTHOREDINERT;
+                }
+                node
+            });
+            assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+            match step {
+                0 => assert_eq!(engine.resize(sample(64.)), Verdict::Accepted),
+                1 | 2 => {
+                    assert_eq!(engine.post(Event::Press { node: button }), Verdict::Queued);
+                    assert_eq!(engine.run(), Verdict::Accepted);
+                }
+                _ => {}
+            }
+            frame
+        })
+    };
+    let visible = render("");
+    let [wide, narrow, short, restored] = visible;
+    assert!(narrow[0].height > wide[0].height);
+    assert!(narrow[2].y > short[2].y);
+    assert_eq!(narrow, restored);
+    assert_eq!(render(r#"visibility="hidden""#), visible);
+}
+
+#[test]
+fn mounted_hidden_component_labels_reserve_space_after_remount() {
+    let source = r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    view height=32:
+      button "Toggle" press=toggle
+      if shown:
+        Reserved()
+        Reserved()
+      text "Footer"
+component Reserved:
+  view:
+    text "Reserved" visibility="hidden" height=24 aria-label="Private"
+"#;
+    let mut plan = contract::compile(source).unwrap();
+    assert_eq!(plan.component_uses.len(), 2);
+    check_mounted_labels(&Plan::decode(&plan.encode()).unwrap(), false);
+
+    // The compiler inlines calls under scroll. A plain view preserves them with the same bindings.
+    let root = plan
+        .nodes
+        .to_mut()
+        .iter_mut()
+        .find(|n| n.parent.is_none() && n.arm.is_none())
+        .unwrap();
+    root.node_type = exact_core_plan::vocab::NodeType::ScrollView as u8;
+    check_mounted_labels(&Plan::decode(&plan.encode()).unwrap(), true);
+}
+
+fn check_mounted_labels(plan: &Plan, scroll: bool) {
+    use exact_engine_api::{Answered, Event, Question};
+    let mut engine = exact_core_engine::CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     let mut footer_at = Vec::new();
@@ -299,7 +411,7 @@ fn check_mounted_labels(parent: &str) {
         assert!(words.iter().any(|s| s == "Footer"));
         assert!(!words.iter().any(|s| s.starts_with("Reserved")));
         assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
-        if parent == SHORT_SCROLL {
+        if scroll {
             let footer = scene.item(footer).unwrap().node;
             let port = scene.item(root).unwrap().node;
             assert_eq!(port.kind, exact_scene::Kind::Scroll as u32);
@@ -803,7 +915,7 @@ fn date_input_keeps_accepted_verdict_when_change_is_refused_or_skipped() {
 
 #[cfg(exact_select_control)]
 #[test]
-fn native_popup_follows_the_host_font_within_authored_heights() {
+fn native_popup_respects_authored_heights_when_rem_changes() {
     let plan = contract::compile(
         r#"component App:
   view:
@@ -828,7 +940,15 @@ fn native_popup_follows_the_host_font_within_authored_heights() {
         }
         super::present(&mut engine, &mut scene);
         let controls = &scene.item(scene.tables().roots[0]).unwrap().children;
-        assert_eq!(scene.item(controls[0]).unwrap().node.height, font.max(44.));
+        let title_size = if cfg!(exact_host_appkit) {
+            VIEWPORT.font
+        } else {
+            font
+        };
+        assert_eq!(
+            scene.item(controls[0]).unwrap().node.height,
+            title_size.max(44.)
+        );
         assert_eq!(scene.item(controls[1]).unwrap().node.height, 40.);
     }
 }

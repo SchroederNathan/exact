@@ -336,6 +336,26 @@ private func checkIdleLayerParity() {
     lineHeight: 20, clamp: 2, ellipsis: true, whitespace: 0)
   panel.addSubview(wrappedLabel)
 
+  let padded = SceneTextView(frame: NSRect(x: 0, y: 0, width: 240, height: 64))
+  func origins(_ insets: NSEdgeInsets, painted: Bool) -> [CGPoint] {
+    padded.configure(
+      text: wrapped, font: font, lightInk: 0, darkInk: 0, hasInk: false,
+      alignment: .left, decoration: 0, spacing: 0, lineHeight: 20, clamp: 0, ellipsis: false,
+      whitespace: 0, paint: painted ? ExactScenePaint() : nil, insets: insets)
+    let value = padded.label!
+    return padded.textLines(value, padded.readerText(value)).1
+  }
+  let plain = origins(NSEdgeInsets(), painted: false)
+  let edges = NSEdgeInsets(top: 7, left: 16, bottom: 3, right: 84)
+  let reference = wrappedLabel.label!
+  let expected = wrappedLabel.textLines(reference, wrappedLabel.readerText(reference)).1.map {
+    CGPoint(x: $0.x + edges.left, y: $0.y + edges.top)
+  }
+  precondition(plain.count == 1 && expected.count == 2)
+  precondition(origins(edges, painted: false) == expected, "text ignored its content box")
+  precondition(origins(edges, painted: true) == expected, "paint moved padded text")
+  precondition(origins(NSEdgeInsets(), painted: false) == plain, "text kept stale insets")
+
   let glyph = MacGlyphTextView(frame: NSRect(x: 0, y: 56, width: 520, height: 24))
   let wire = makeWire("Tier-2 shaped label", font: font)
   glyph.apply(wire: wire, lightInk: 0x1122_33ff, darkInk: 0xeeff_ddff, hasInk: true, host: host)

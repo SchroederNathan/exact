@@ -23,7 +23,7 @@ pub(super) fn window(
     platform: impl crate::core_product::Measurer,
     wake: impl Fn() + Send + Sync + 'static,
 ) -> Result<crate::CoreEngine, String> {
-    let mut engine = crate::core_product::product(handle.app.plan(), id, platform, viewport)?;
+    let mut engine = crate::core_product::product(handle.app.plan_input(), id, platform, viewport)?;
     engine.set_rooted(rooted);
     engine.attach_app(handle.app.clone(), primary, wake);
     Ok(engine)

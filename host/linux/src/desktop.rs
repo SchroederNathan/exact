@@ -22,7 +22,7 @@ pub mod canvas;
 mod commands;
 #[cfg(all(feature = "commands", any(feature = "local", feature = "reads")))]
 pub mod data;
-#[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+#[cfg(feature = "wayland-desktop")]
 mod direct;
 #[cfg(feature = "transfers")]
 mod drag;
@@ -866,14 +866,16 @@ fn show<const MOTION: bool, H: Http + 'static>(
     let catalogue = vector::decode(&app)?;
     let mut options = Options::single(&app, &plan, entry, dev);
     options.motion::<MOTION>(&plan);
-    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    #[cfg(feature = "wayland-desktop")]
     if !MOTION
         && !dev
         && options.entry.url() == "/"
         && std::env::var_os("EXACT_WAYLAND").is_some_and(|s| s == "direct")
     {
         options.prepare_direct(&plan);
-        options.first = direct::First::lower(&plan);
+        if options.direct {
+            options.first = direct::First::lower(&plan);
+        }
     }
     let name = app.name.clone();
     let start = worker::work::<MOTION, _, H>(plan, options.reorder, catalogue, move |_| {
@@ -885,11 +887,11 @@ fn show<const MOTION: bool, H: Http + 'static>(
 
 #[derive(Default)]
 struct Options {
-    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    #[cfg(feature = "wayland-desktop")]
     first: Option<direct::First>,
-    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    #[cfg(feature = "wayland-desktop")]
     direct: bool,
-    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    #[cfg(feature = "wayland-desktop")]
     text_input: bool,
     #[cfg(feature = "transfers")]
     photos: api::photos::Photos,
@@ -981,13 +983,16 @@ fn window(
     options: Options,
     launch: impl FnOnce(text::Font, worker::Channels) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
-    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    #[cfg(feature = "wayland-desktop")]
     if options.direct
         && !options.dev
         && options.gesture.is_none()
         && std::env::var_os("EXACT_WAYLAND").is_some_and(|s| s == "direct")
     {
-        if let Ok(display) = wayland_client::Connection::connect_to_env() {
+        if let Some(display) = wayland_client::Connection::connect_to_env()
+            .ok()
+            .and_then(direct::prepare)
+        {
             return direct::run(display, &name, options, launch);
         }
     }

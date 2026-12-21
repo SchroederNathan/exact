@@ -9,6 +9,7 @@ publish = false
 desktop-audio = []
 text-export = []
 range-text = []
+before-unload = []
 gtk-live = []
 app-modules = ["exact-core-regions/app-modules"]
 

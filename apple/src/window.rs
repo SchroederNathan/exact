@@ -271,11 +271,11 @@ pub unsafe extern "C" fn exact_app_create(bytes: *const u8, len: usize) -> *mut 
     #[cfg(exact_core_product)]
     {
         let Ok(input) =
-            crate::core_product::decode::<{ exact_plan::table_id::ALL_MASK }>(slice, false)
+            crate::core_product::decode::<{ crate::core_product::INSPECTION_TABLES }>(slice, false)
         else {
             return ptr::null_mut();
         };
-        let app = exact_core_engine::ExactApp::new(exact_core_plan::IntoPlan::into_plan(input));
+        let app = exact_core_engine::ExactApp::new(input);
         Box::into_raw(Box::new(AppHandle {
             app,
             #[cfg(exact_host_appkit)]

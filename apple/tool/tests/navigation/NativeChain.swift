@@ -31,6 +31,7 @@ struct ProbeSnapshot {
 
 // The fold probe uses page views without presenting a navigation controller.
 struct ProbeSheets {
+  var resizingSheet = false
   func group(of nav: UINavigationController) -> UInt32? { nil }
   let dismissalOwners: [UInt32: (UInt64, UInt32, UInt32)] = [:]
   let navigation: [UInt32: UINavigationController] = [:]
@@ -41,7 +42,6 @@ struct ProbeSheets {
 }
 
 extension SessionView {
-  var modals: ProbeSheets { ProbeSheets() }
   func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
     fatalError("unexpected sheet dismissal")
   }
@@ -89,6 +89,67 @@ extension FoldHostProbeMain {
           inherited: inset(24), safe: inset(safe), extra: inset(12))
         check(split.remainder == bounds.inset(by: inset(80)), "wrong sidebar edge or width")
       }
+    }
+  }
+
+  @available(iOS 18.0, *)
+  private static func verifySidebarReadings(_ host: SessionView) {
+    final class Page: UIView {
+      var reads = 0
+      var left: CGFloat?
+      override var safeAreaInsets: UIEdgeInsets {
+        reads += 1
+        var safe = super.safeAreaInsets
+        if let left { safe.left = left }
+        return safe
+      }
+    }
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+    let tabs = UITabBarController()
+    tabs.traitOverrides.userInterfaceIdiom = .pad
+    tabs.traitOverrides.horizontalSizeClass = .regular
+    tabs.mode = .tabSidebar
+    let child = UIViewController()
+    let page = Page(frame: window.bounds)
+    child.view = page
+    child.title = "Gallery"
+    tabs.viewControllers = [child]
+    window.rootViewController = tabs
+    window.isHidden = false
+    defer { window.isHidden = true }
+    tabs.sidebar.isHidden = false
+    tabs.view.layoutIfNeeded()
+    page.layoutIfNeeded()
+    var sample = probe_owner()
+    var regions = probe_regions()
+    page.left = 76
+    page.reads = 0
+    _ = reportController(
+      host, child, host.session!, ExactContentOwnerId(node: 7, generation: 2),
+      &sample, 0, 0, nil, &regions)
+    let measured = probe_band(0)
+    check(page.reads == 1, "sidebar and page read the same safe area twice")
+    check(
+      measured.insets.left == 76 && measured.bar_side == 2 && measured.bar_width == 76,
+      "sidebar disagreed with the live page")
+    let captured = ExactSafeAreaInsets(top: 0, right: 0, bottom: 0, left: 98)
+    page.reads = 0
+    _ = reportController(
+      host, child, host.session!, ExactContentOwnerId(node: 7, generation: 2),
+      &sample, 0, 0, nil, &regions, captured)
+    let reported = probe_band(0)
+    check(
+      page.reads == 0 && reported.insets.left == 98 && reported.bar_width == 98,
+      "sidebar resampled the captured page")
+    if #available(iOS 26.0, *) {
+      let guide = probe_band(5)
+      let parent = probe_band(1)
+      let rect = tabs.contentLayoutGuide.layoutFrame
+      check(
+        guide.available == 1 && guide.relation == 5 && guide.kinds == 0
+          && guide.frame.width == parent.frame.width && guide.frame.height == parent.frame.height
+          && guide.insets.top == Float(max(0, rect.minY - tabs.view.bounds.minY)),
+        "wrong tab guide")
     }
   }
 
@@ -169,6 +230,7 @@ extension FoldHostProbeMain {
         && probe_band(2).relation == 4, "missing session or window")
 
     verifySheetReadings()
+    if #available(iOS 18.0, *) { verifySidebarReadings(host) }
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let child = UIViewController()
     let navigation = UINavigationController(rootViewController: child)
@@ -206,7 +268,7 @@ extension FoldHostProbeMain {
           && probe_band(1).bar_side == 0, "clear allocation or parent was misreported")
       var empty = ExactNativeBand()
       let unloaded = UIViewController()
-      readAdjacentBar(unloaded, &empty)
+      readAdjacentBar(unloaded, &empty, guide: nil) { _ in nil }
       check(!unloaded.isViewLoaded && empty.bar_side == 0, "loaded an offscreen page")
     }
     check(probe_band(0).sidebar_available == 0, "invented a sidebar outside tabs")
@@ -357,6 +419,32 @@ extension FoldHostProbeMain {
       "viewport insets replaced the root")
     report()
     check(probe_band(0).insets.top == first.insets.top, "stale session safe area")
+
+    // An embedded session can be the root controller's own view.
+    host.removeFromSuperview()
+    root.view = host
+    window.layoutIfNeeded()
+    check(host.window === window, "session root did not mount")
+    let shared = documentBands(host, insets: captured, matching: nil)!
+    check(shared.count == 4 && shared[2].relation == 3, "lost the named root")
+    let edge = shared[2].insets
+    check(
+      edge.top == 7 && edge.right == 11 && edge.bottom == 13 && edge.left == 17,
+      "session root resampled the viewport")
+    check(
+      documentBands(host, insets: captured, matching: shared) == nil,
+      "shared root repeated an unchanged sample")
+    var sample = probe_owner()
+    sample.safe_area = captured
+    _ = reportController(
+      host, root, host.session!, ExactContentOwnerId(node: 7, generation: 2),
+      &sample, 0, 0, nil, nil, captured)
+    for i in 0...2 {
+      let band = probe_band(i)
+      check(
+        band.insets.left == 17 && band.insets.right == 11 && band.insets.bottom == 13
+          && band.insets.top == 7, "owner, session and root used different samples")
+    }
   }
 }
 

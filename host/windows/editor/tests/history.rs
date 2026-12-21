@@ -22,6 +22,38 @@ fn splice(store: &Store) -> Edit {
 }
 
 #[test]
+fn seeded_replacement_tracks_the_original_match_and_requires_the_same_selection() -> Result<()> {
+    let s = store("a🦊a");
+    s.select_span(0..1)?;
+    let target = s.edit_target().unwrap();
+    for next in [1..2, 0..1, 3..5] {
+        assert!(!s.replace_at(&target, 0..1, "新", Some(next), 8)?);
+    }
+    assert!(!s.replace_at(&target, 0..1, "新", Some(3..4), 7)?);
+    assert_eq!(s.selection(), 0..1);
+    s.select_span(3..4)?;
+    assert!(!s.replace_at(&target, 0..1, "新", None, 8)?);
+    assert!(s.take_edits().is_empty());
+    assert_eq!(s.value()?, "a🦊a");
+    let target = s.edit_target().unwrap();
+    assert!(s.replace_at(&target, 3..4, "", Some(0..1), 5)?);
+    assert_eq!(s.selection(), 0..1);
+    assert_eq!(splice(&s).replaced, 3..4);
+    let start = s.edit_target().unwrap();
+    assert!(s.replace_at(&start, 0..1, "bb", Some(1..3), 6)?);
+    assert_eq!(s.selection(), 2..4);
+    assert_eq!(s.selected_text()?, "🦊");
+    assert_eq!(splice(&s).inserted, "bb");
+    assert!(s.undo()?);
+    assert_eq!(s.selection(), 0..1);
+    assert!(!s.replace_at(&start, 0..1, "stale", None, 16)?);
+    assert!(s.undo()?);
+    assert_eq!(s.value()?, "a🦊a");
+    assert_eq!(s.selection(), 3..4);
+    Ok(())
+}
+
+#[test]
 fn seeded_range_text_is_one_undo_and_refuses_a_stale_draft() -> Result<()> {
     use exact_windows_editor::tsf::AfterReplacement::*;
     let entry = store("a🦊b");
