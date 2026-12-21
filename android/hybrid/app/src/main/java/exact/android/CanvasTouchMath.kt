@@ -511,17 +511,17 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
         pendingScrolls?.remove(id)
     }
 
-    fun sendPending(renderRootOverride: Int, captured: Int = 0) {
+    fun sendPending(renderRootOverride: Int, captured: Int = 0, moving: Int = 0) {
         val pending = pendingScrolls ?: return
         if (scrollReportInFlight) return
         // Only the reply tells us whether the displaced drag still needs to wake the engine.
-        val held = pending[captured]
+        val held = pending[if (captured != 0) captured else moving]
         val node = held?.let { scene.nodes[it.id] }
         if (held != null && !held.settled && node != null && held.matches(node) &&
             node.reportOffset in node.quietLo..node.quietHi
         ) {
             deferred?.let { pending[it.id] = it }
-            deferred = pending.remove(captured)
+            deferred = pending.remove(held.id)
         }
         scene.takePendingScroll(pending, renderRootOverride, captured)?.let { sendScrollReport(it) }
     }

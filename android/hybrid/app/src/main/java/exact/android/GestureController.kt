@@ -135,7 +135,8 @@ class GestureController(
     private var reorderDragging = false
     private var reorderActive = false
     private var reorderPointerId = -1
-    private var autoScrollListId = 0
+    var autoScrollListId = 0
+        private set
     var hiddenReorderRowId: Int = 0
         private set
     private var liftedActive = false

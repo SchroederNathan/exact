@@ -85,6 +85,21 @@ final class CanvasContactTest {
         check(reports.size() == 3, "quiet drag settled twice");
     }
 
+    private void replyDuringFling(boolean earlyStop) {
+        list.setQuietHi(30);
+        VelocityTracker.yForTest.put(0, -400f);
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_MOVE, 240), "missing drag");
+        revealSibling(false);
+        check(send(ACTION_UP, 240) && canvas.frameForTest != null, "no fling after release");
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(reports.equals(List.of(40f, 240f)), "fling woke inside the returned interval " + reports);
+        if (!earlyStop) canvas.onScrollReportComplete(6, false, 0, 300);
+        check(send(ACTION_DOWN, 316) && send(ACTION_UP, 316) && canvas.frameForTest == null, "missed fling");
+        if (earlyStop) canvas.onScrollReportComplete(6, false, 0, 300);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(reports.equals(List.of(40f, 240f, 60f)), "wrong fling settlement " + reports);
+    }
+
     private void revealOutsideQuiet(int end) {
         list.setQuietHi(30);
         check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_MOVE, 240), "missing drag");
@@ -420,6 +435,8 @@ final class CanvasContactTest {
 
     static void full() {
         CanvasHandoffTest.contact().revealAfterWrite();
+        CanvasHandoffTest.contact().replyDuringFling(false);
+        CanvasHandoffTest.contact().replyDuringFling(true);
         for (int end : new int[]{ACTION_UP, ACTION_CANCEL}) {
             CanvasHandoffTest.contact().dragAfterReveal(false, end);
             CanvasHandoffTest.contact().dragAfterReveal(true, end);

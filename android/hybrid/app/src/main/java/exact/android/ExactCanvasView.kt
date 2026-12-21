@@ -210,7 +210,7 @@ class ExactCanvasView(
         }
         invalidate()
         ax.onSceneUpdated()
-        reports.sendPending(renderRootOverride, capturedScroll)
+        reports.sendPending(renderRootOverride, capturedScroll, movingScroll)
     }
 
     internal fun scrolledLocally(node: SceneNode, syncOverlays: Boolean = true) {
@@ -576,7 +576,7 @@ class ExactCanvasView(
 
     fun onScrollReportComplete(nodeId: Int, hasDelta: Boolean, quietLo: Float, quietHi: Float) {
         reports.complete(nodeId, hasDelta, quietLo, quietHi)
-        reports.sendPending(renderRootOverride, capturedScroll)
+        reports.sendPending(renderRootOverride, capturedScroll, movingScroll)
         reports.flush(renderRootOverride, !dragging && !flinging && !gestures.isReorderAutoScrolling(), capturedScroll)
     }
 
@@ -1334,6 +1334,7 @@ class ExactCanvasView(
 
     private val draggingScroll get() = dragging && activeScrollId != 0 && activeScrollAxis != SCROLL_AXIS_NONE
     private val capturedScroll get() = if (draggingScroll) activeScrollId else 0
+    private val movingScroll get() = if (flinging) activeScrollId else gestures.autoScrollListId
 
     private inline fun finishHandoff(endScroll: () -> Unit) {
         if (LAYOUT_PANS) downHit?.discardPans()
