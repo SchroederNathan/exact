@@ -67,7 +67,7 @@ pub mod lines {
         cut_lines, cut_lines_with_baselines, line_boxes, line_inline_extents,
     };
 }
-use alloc::{collections::VecDeque, rc::Rc};
+use alloc::collections::VecDeque;
 use inline::InlineStep;
 use positioned::{PositionedBox, PositionedStep};
 
@@ -253,7 +253,7 @@ enum FlowChild {
     End,
 }
 struct Bubble {
-    fragment: Rc<Fragment>,
+    fragment: FragmentId,
     offset: LayoutPoint,
     index: usize,
 }
@@ -672,54 +672,42 @@ impl MeasuredBlockFrame {
     }
     #[inline(never)]
     fn place(&mut self, ctx: &StepContext<'_>, id: FragmentId, offset: LayoutPoint) {
-        let (node, size, r, has_oof) = ctx.arena.with(id, |f| {
-            let style = ctx.tree.style(f.node);
-            (
-                f.node,
-                f.size,
-                f.overflow_for_parent(style),
-                !f.out_of_flow.is_empty(),
-            )
-        });
-        let owner_vertical = ctx.tree.style(ctx.node).writing.mode.is_vertical();
         let placed = PlacedChild {
             fragment: id,
             offset,
         };
         self.children.push(ctx.arena, placed);
-        if owner_vertical {
-            // Vertical block containers finalize physical child coordinates, OOF forwarding,
-            // overflow, and scroll geometry once the container's physical size is resolved.
+        let owner = ctx.tree.style(ctx.node);
+        let vertical = owner.writing.mode.is_vertical();
+        // Vertical flow gets physical offsets at finalization. Positioned
+        // children placed afterwards already have physical offsets.
+        if vertical && !matches!(self.phase, Phase::Position) {
             return;
         }
-        let style = ctx.tree.style(node);
-        let width = self.metrics.used(0, self.width);
-        let height = self.height;
-        let has_scroll = if let Some(scroll) = self.scroll_content_mut() {
-            let owner = ctx.tree.style(ctx.node);
-            let port = owner.scrollport(LayoutSize { width, height });
-            let axes = owner.writing.reversed_physical_axes();
-            if positioned(style) {
-                scroll.include_positioned(r, offset, size, port, axes);
-            } else {
-                scroll.include_in_flow(r, offset, port, axes);
-            }
-            true
-        } else {
-            false
-        };
-        // One accumulator a contribution: a scroll container publishes its
-        // scroll bounds, any other box its overflow rectangle.
-        if !has_scroll && has_scrollable_area(r) {
-            self.include_overflow(r, offset);
-        }
-        if has_oof {
-            let f = ctx.arena.get(id);
+        let child = ctx.arena.borrow(id);
+        if !child.out_of_flow.is_empty() {
             self.extras().bubbles.push_back(Bubble {
-                fragment: f,
+                fragment: id,
                 offset,
                 index: 0,
             });
+        }
+        if vertical {
+            return;
+        }
+        let style = ctx.tree.style(child.node);
+        let r = child.overflow_for_parent(style);
+        let size = self.border_box_size(owner.writing);
+        if let Some(scroll) = self.scroll_content_mut() {
+            let port = owner.scrollport(size);
+            let axes = owner.writing.reversed_physical_axes();
+            if positioned(style) {
+                scroll.include_positioned(r, offset, child.size, port, axes);
+            } else {
+                scroll.include_in_flow(r, offset, port, axes);
+            }
+        } else if has_scrollable_area(r) {
+            self.include_overflow(r, offset);
         }
     }
     fn include_overflow(&mut self, r: LayoutRect, offset: LayoutPoint) {
@@ -1172,14 +1160,11 @@ impl MeasuredBlockFrame {
     ) -> FrameStep {
         if let Some(ex) = self.extras.as_deref_mut() {
             if let Some(b) = ex.bubbles.front_mut() {
+                let child = ctx.arena.borrow(b.fragment);
                 ex.pending_oof
-                    .push_back(b.fragment.out_of_flow[b.index].forwarded(
-                        b.offset,
-                        &b.fragment,
-                        ctx.tree,
-                    ));
+                    .push_back(child.out_of_flow[b.index].forwarded(b.offset, &child, ctx.tree));
                 b.index += 1;
-                if b.index == b.fragment.out_of_flow.len() {
+                if b.index == child.out_of_flow.len() {
                     ex.bubbles.pop_front();
                 }
                 return FrameStep::Continue;
