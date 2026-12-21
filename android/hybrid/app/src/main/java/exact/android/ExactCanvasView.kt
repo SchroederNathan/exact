@@ -219,7 +219,7 @@ class ExactCanvasView(
         ripple.reconcile()
         invalidate()
         ax.onSceneUpdated()
-        reports.sendPending(capturedScroll)
+        reports.sendPending(capturedScroll, movingScroll)
     }
 
     internal fun scrolledLocally(node: SceneNode, syncOverlays: Boolean = true) {
@@ -250,10 +250,7 @@ class ExactCanvasView(
     internal fun finishReveal(node: SceneNode) = reports.finishReveal(node)
 
     internal fun admitReveal(node: SceneNode, moving: Boolean): Boolean {
-        if (fling.owns(node.id)) {
-            fling.stop(report = !moving)
-            if (!moving) reports.flush()
-        }
+        fling.interruptReveal(node.id, moving)
         if (!moving || node.id != revealDrag) return true
         reports.offer(node, force = true)
         return false
@@ -564,8 +561,8 @@ class ExactCanvasView(
 
     fun onScrollReportComplete(nodeId: Int, hasDelta: Boolean, quietLo: Float, quietHi: Float) {
         reports.complete(nodeId, hasDelta, quietLo, quietHi)
-        reports.sendPending(capturedScroll)
-        reports.flush(!dragging && !fling.running && !gestures.isReorderAutoScrolling(), capturedScroll)
+        reports.sendPending(capturedScroll, movingScroll)
+        reports.flush(!revealBusy && !fling.running, capturedScroll)
     }
 
     internal fun reportVelocity(pxPerSec: Float) {
@@ -1353,6 +1350,7 @@ class ExactCanvasView(
 
     private val draggingScroll get() = dragging && activeScrollId != 0 && activeScrollAxis != SCROLL_AXIS_NONE
     private val capturedScroll get() = if (draggingScroll) activeScrollId else 0
+    private val movingScroll get() = if (fling.running) fling.owner else gestures.autoScrollListId
 
     private inline fun finishHandoff(endScroll: () -> Unit) {
         if (LAYOUT_PANS) downHit?.discardPans()

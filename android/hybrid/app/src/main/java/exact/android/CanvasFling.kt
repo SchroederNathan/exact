@@ -28,7 +28,8 @@ internal class CanvasFling(
     private fun glideChanged(node: SceneNode) =
         glideAcross == node.reportsScrollX && (glideMoved || node.reportOffset != glideFrom)
     private val root get() = view.renderRootOverride
-    private var owner = 0
+    var owner = 0
+        private set
     private var token: Any? = null
     // Carry the initiating hit past finger-up so placement settles the same mount.
     private var gesture: CanvasHitResult? = null
@@ -90,6 +91,12 @@ internal class CanvasFling(
                 reports.offer(cur, force = pending)
             }
         }
+    }
+
+    fun interruptReveal(id: Int, moving: Boolean) {
+        if (!owns(id)) return
+        stop(report = !moving)
+        if (!moving) reports.flush()
     }
 
     fun interruptWrites() {
