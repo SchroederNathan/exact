@@ -1132,6 +1132,7 @@ impl Build<'_, '_, '_> {
         if !style.hidden && style.display == Display::Table {
             return self.table(index, key);
         }
+        // CSS Pseudo 4 §4.1 suppresses generated children of replaced elements.
         if let Some(leaf) = &self.leaves[index] {
             let epoch = self.tree.epoch(key);
             self.tree
@@ -1149,7 +1150,11 @@ impl Build<'_, '_, '_> {
             }
             return Ok(());
         }
-        // CSS Pseudo 4 §4.1 suppresses generated children of replaced elements.
+        // An in-flow block splits its inline parent into separate
+        // boxes (CSS 2 §9.2.1.1). The reader builds a single run.
+        if style.display == Display::Inline && self.has_in_flow_block(index) {
+            return Err("block in inline".into());
+        }
         self.insert_before_box(index, key);
         let maintained_space = matches!(
             computed.text.white_space,

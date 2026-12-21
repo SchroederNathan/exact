@@ -498,6 +498,33 @@ fn inline_labels_do_not_add_form_controls_or_script_targets() {
 }
 
 #[test]
+fn a_block_inside_an_inline_splits_the_line_even_when_generated() {
+    let page = format!(
+        r#"{AHEM}<style>label::before {{ content:'';display:block;width:20px;height:20px }}</style>
+        <body onload="checkLayout('#t')">
+          <div id="t" style="display:flex;width:200px;font:16px/1 Ahem" data-expected-height="23">
+            <div><label>XXX</label></div>
+          </div>"#
+    );
+    refuse(&page, "", "block in inline");
+    refuse(&page.replace("label", "span"), "", "block in inline");
+    let plain = page.replace("content:''", "content:none");
+    admit(&plain.replace("23", "16"), "");
+    let atom = plain.replace(
+        "<label>XXX</label>",
+        r#"<span><span style="display:inline-block;width:20px;height:20px"></span>XXX</span>"#,
+    );
+    admit(&atom, "");
+    for display in ["block", "flow-root", "flex", "grid"] {
+        refuse(
+            &atom.replace("inline-block", display),
+            "",
+            "block in inline",
+        );
+    }
+}
+
+#[test]
 fn flex_lines_at_load_require_uniform_white_space_within_each_run() {
     let item = format!(
         r#"{AHEM}<body onload="checkLayout('#t')">
