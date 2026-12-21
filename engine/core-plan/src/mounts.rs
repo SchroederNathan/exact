@@ -143,6 +143,8 @@ impl<'p> Mounts<'p, { u32::MAX }> {
 }
 
 impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
+    const LOCAL_ONLY: bool = SELECT & crate::COMPONENTS == 0;
+
     /// The exclusive borrow keeps two plans from sharing a populated index.
     pub fn new(plan: &'p Plan, index: &'p mut ComponentCache<'p>) -> Self {
         Self {
@@ -154,7 +156,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
     // Checking the mask only at construction leaves the parent walk in
     // products that hide text without mounting components.
     fn selected_cache(&self) -> Option<&'p ComponentCache<'p>> {
-        self.components.filter(|_| SELECT & crate::COMPONENTS != 0)
+        self.components.filter(|_| !Self::LOCAL_ONLY)
     }
 
     pub(super) fn independent(&self, n: &NodesRow) -> bool {
@@ -225,28 +227,30 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         // One lookup without fills can scan the calls without allocating an index.
         // A second lookup shares the index with every later one.
         let mut scan = None;
-        let mut initial = Some((start, start_arm, None::<Outlet>, true, 0));
-        while let Some((node, arm, path, pending, order)) = initial.take().or_else(|| stack.pop()) {
+        // Plan validation bounds the local parent chain. Only component
+        // calls can branch or revisit a site through another path.
+        let mut next = Some((start, start_arm, None::<Outlet>, true, 0));
+        while let Some((node, arm, path, pending, order)) = next.take().or_else(|| stack.pop()) {
             if let Some(id) = node {
                 let n = p.node(id);
                 if pending && first.is_some_and(|accept| !accept(id)) {
                     continue;
                 }
-                if seen.insert(id) {
+                if Self::LOCAL_ONLY || seen.insert(id) {
                     out.push(id);
                 }
-                if !boundary(id, order, pending) && nodes.insert((id, path)) {
-                    stack.push((n.parent, n.arm, path, false, n.order));
+                if !boundary(id, order, pending) && (Self::LOCAL_ONLY || nodes.insert((id, path))) {
+                    next = Some((n.parent, n.arm, path, false, n.order));
                 }
                 continue;
             }
             let Some(arm) = arm else { continue };
-            if !arms.insert((arm, path, pending)) {
+            if !Self::LOCAL_ONLY && !arms.insert((arm, path, pending)) {
                 continue;
             }
             let r = p.region(p.arm(arm).region);
             if r.parent.is_some() || r.arm.is_some() {
-                stack.push((r.parent, r.arm, path, pending, r.order));
+                next = Some((r.parent, r.arm, path, pending, r.order));
                 continue;
             }
             let Some(cache) = self

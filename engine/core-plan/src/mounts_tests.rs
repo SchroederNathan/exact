@@ -8,6 +8,37 @@ fn text_selection_alone_needs_no_component_cleanup() {
 }
 
 #[test]
+fn a_local_text_run_needs_only_the_result_vector_across_a_region() {
+    let plan = contract::compile(
+        r#"component App:
+  state shown = true
+  view:
+    column user-select="text":
+      if shown:
+        text:
+          text "One"
+          text "Two" user-select="none"
+"#,
+    )
+    .unwrap();
+    let run = plan.nodes.iter().last().unwrap();
+    let paragraph = run.parent.unwrap();
+    let text = plan.node(paragraph);
+    assert!(text.parent.is_none() && text.arm.is_some());
+    let group = enclosing_row(&plan, &text).unwrap();
+    let mut cache = ComponentCache::default();
+    let mounts = Mounts::<{ crate::support::PLAIN_TEXT_NONE }>::new(&plan, &mut cache);
+    let (allocations, _) = state::work_tests::allocation_work(|| {
+        let parents = mounts.ancestors_until(run.parent, run.arm, None, |id, _, _| id == group);
+        assert_eq!(parents, [paragraph, group]);
+    });
+    assert!(
+        allocations <= 1,
+        "local walk took {allocations} allocations"
+    );
+}
+
+#[test]
 fn hidden_text_without_components_skips_even_a_populated_parent_cache() {
     let plan = contract::compile(
         r#"component App:
