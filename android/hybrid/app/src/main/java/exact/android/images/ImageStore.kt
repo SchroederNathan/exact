@@ -84,9 +84,10 @@ internal fun preferredPngTarget(
 }
 
 internal fun canAverageCover(nw: Int, nh: Int, w: Int, h: Int, maxBytes: Int): Boolean {
-    // Four workers can each hold one source temporarily. Bound it to an eighth
-    // of the decoded cache budget and at most 2 MiB of RGBA.
-    return w in 64..256 && h in 64..256 && nw >= 2 * w && nh >= 2 * h &&
+    // Cropping a portrait can require more than 256 pixels on the long side.
+    // Cap the output area and the temporary source held by each decode worker.
+    return w in 64..512 && h in 64..512 && w * h <= 256 * 256 &&
+        nw >= 2 * w && nh >= 2 * h &&
         nw.toLong() * nh <= minOf(512 * 1024, maxBytes / 32)
 }
 

@@ -237,6 +237,19 @@ internal object ImageEventsTest {
             check(cover.getPixel(127, 63) == 0x80ff0000.toInt())
             check(store.getOrFetch(url, 64, 64, FIT_COVER) === cover)
 
+            val portrait = BufferedImage(402, 874, BufferedImage.TYPE_INT_RGB)
+            for (y in 0 until portrait.height) portrait.setRGB(0, y, -1)
+            ImageIO.write(portrait, "png", File(assets, "portrait.png"))
+            val portraitUrl = "assets/portrait.png"
+            check(store.getOrFetch(portraitUrl, 108, 108, FIT_COVER) == null)
+            drain()
+            val cropped = checkNotNull(store.getOrFetch(portraitUrl, 108, 108, FIT_COVER, header))
+            check(cropped.width == 128 && cropped.height == 279)
+            check(header.right == 402f && header.bottom == 874f)
+            // The first source column covers 128/402 of the first output column.
+            check(cropped.getPixel(0, 0) == 0xff515151.toInt()) { "Lost portrait cover detail at 3x" }
+            check(cropped.getPixel(1, 0) == 0xff000000.toInt())
+
             val late = 1 to "app:/data/late.png"
             show(late)
             drain()

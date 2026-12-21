@@ -8,6 +8,11 @@ import exact.android.images.preferredPngTarget
 private fun testPngAverages() {
     val limit = 12 * 1024 * 1024
     requireHybridTrue(canAverageCover(402, 874, 118, 256, limit)) { "small PNG cover" }
+    requireHybridTrue(canAverageCover(874, 402, 279, 128, limit)) { "landscape cover at 3x" }
+    requireHybridTrue(canAverageCover(256, 1024, 128, 512, limit)) { "largest portrait area" }
+    requireHybridTrue(!canAverageCover(258, 1024, 129, 512, limit)) { "output pixel limit" }
+    requireHybridTrue(!canAverageCover(128, 1026, 64, 513, limit)) { "long strip" }
+    requireHybridTrue(!canAverageCover(402, 874, Int.MAX_VALUE, 128, limit)) { "oversized target" }
     requireHybridTrue(!canAverageCover(402, 874, 118, 256, 402 * 874 * 32 - 1)) { "decode worker budget" }
     requireHybridTrue(!canAverageCover(1024, 1024, 128, 128, Int.MAX_VALUE)) { "large sources stay sampled" }
     requireHybridTrue(!canAverageCover(320, 320, 224, 224, limit)) { "near-native scale" }
