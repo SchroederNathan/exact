@@ -24,6 +24,27 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
         "",
     ),
     (
+        "blur-query",
+        r#"component App:
+  state query = " "
+  state shown = true
+  derive effect = query.trim().isEmpty() ? "blur(4px)" : "none"
+  action change:
+    query = query == " " ? "Lake" : " "
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Change" press=change testId="change"
+      button "Toggle" press=toggle testId="toggle"
+      if shown:
+        for name in ["Lake", "Peak"] key=name:
+          text name testId=name filter=(name == "Lake" ? effect : "none")
+"#,
+        "query.trim().isEmpty()",
+        r#"query == " ""#,
+    ),
+    (
         "selection-transition",
         r#"component App:
   view:

@@ -41,6 +41,71 @@ fn grouped_button_uses_both_colours_when_disabled_depends_on_trim() {
 }
 
 #[test]
+fn the_blur_guard_follows_keyed_labels_across_remounts() {
+    const WITH: Links = include!(concat!(env!("OUT_DIR"), "/blur-query.with.rs"));
+    const PLAIN: Links = include!(concat!(env!("OUT_DIR"), "/blur-query.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/blur-query.plan"))).unwrap();
+    assert_eq!(WITH.selection() ^ PLAIN.selection(), GUARD_CALLS);
+    let uikit = Links {
+        native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
+        ..WITH
+    };
+    let missing = uikit
+        .admit_linked::<{ WITH.data.is_some() }, { WITH.selection() & !GUARD_CALLS }>(&plan)
+        .unwrap()
+        .missing;
+    assert_eq!(
+        missing.get("style-binding.computed"),
+        Some(&1),
+        "{missing:?}"
+    );
+    #[cfg(exact_native)]
+    {
+        let mut inputs = measured();
+        inputs.column = StyleColumn::Ios;
+        let mut engine = CoreEngine::<
+            { WITH.data.is_some() },
+            { edits(&WITH) },
+            { routes(&WITH) },
+            { WITH.selection() },
+        >::product(&plan, 1, inputs, uikit)
+        .unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        for (press, radius) in [
+            (None, Some(4.)),
+            (Some("change"), Some(0.)),
+            (Some("toggle"), None),
+            (Some("change"), None),
+            (Some("toggle"), Some(4.)),
+        ] {
+            if let Some(id) = press {
+                let node = find(&mut engine, id);
+                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+            }
+            drain_scene(&mut engine, &mut scene);
+            for (name, expected) in [("Lake", radius), ("Peak", radius.map(|_| 0.))] {
+                let q = Question::Find {
+                    test_id: name.into(),
+                };
+                let Answered::Node(node) = engine.sync(q).unwrap() else {
+                    panic!("missing result for {name}")
+                };
+                let actual = node.map(|id| {
+                    scene
+                        .row::<exact_scene::ForegroundBlur>(id)
+                        .unwrap()
+                        .0
+                        .radius
+                });
+                assert_eq!(actual, expected, "{name} after {press:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn apple_grouped_cards_retain_the_window_ground_and_authored_fills() {
     const MAC: Links = include!(concat!(env!("OUT_DIR"), "/apple-form-mac.rs"));
     const IOS: Links = include!(concat!(env!("OUT_DIR"), "/apple-form-ios.rs"));
