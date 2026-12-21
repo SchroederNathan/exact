@@ -8,74 +8,70 @@ use exact_plan::{
     TypesId,
 };
 
+use Detail::{Empty, Member, Plain, Scalar, Typed};
+use Kind::{Bool, List, Number, Option as Optional, Record, String};
+
 #[derive(Default)]
 struct Checked<'a> {
     seen: BTreeSet<(usize, usize, bool, bool)>,
     scope: Option<&'a DisplayScope<'a>>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Operand {
-    kind: Kind,
-    payload: Option<Payload>,
-    // Only a literal or a compatible type proves membership. A call such
-    // as trim can produce a string outside the argument's declared set.
-    member: bool,
-}
+type Operand = (Kind, Detail);
 
 #[derive(Clone, Copy, PartialEq)]
-enum Payload {
+enum Detail {
+    Plain,
+    // Trim can take a string outside its enum. Only literals and typed reads
+    // prove membership in the expected set.
+    Member,
+    Empty,
     Scalar(Kind),
     Typed(TypesId),
-    Empty,
 }
 
-fn item(kind: Kind, ty: Option<TypesId>) -> Option<Payload> {
-    match kind {
-        Kind::Bool | Kind::Number | Kind::String => Some(Payload::Scalar(kind)),
-        _ => ty.map(Payload::Typed),
+fn item(p: &Plan, ty: TypesId) -> Detail {
+    match p.type_(ty).kind {
+        kind @ (Bool | Number | String) => Scalar(kind),
+        _ => Typed(ty),
     }
 }
 
-// A list producer can use helpers that are not filter predicates. Match the
-// argument kinds here without linking the standard library's signature strings.
-fn producer_call(
-    p: &Plan,
-    stack: &mut Vec<Operand>,
-    call: Stdlib,
-) -> Option<(Kind, Option<Payload>)> {
-    use Kind::{Bool, List, Number, String};
-    use Payload::{Empty, Scalar, Typed};
+fn combine(a: Operand, b: Operand) -> Option<Operand> {
+    if a.0 != b.0 {
+        return None;
+    }
+    match (a.0, a.1, b.1) {
+        (_, x, y) if x == y => Some(a),
+        (String, _, _) => Some((String, Plain)),
+        (List, Empty, _) | (List, Plain, Scalar(_) | Typed(_)) => Some(b),
+        (List, _, Empty | Plain) => Some(a),
+        _ => None,
+    }
+}
+
+// An index can count the result of a list operation. Check its arguments
+// without linking the standard library's signature strings.
+fn producer_call(p: &Plan, stack: &mut Vec<Operand>, call: Stdlib) -> Option<Operand> {
     use Stdlib::*;
-    let last = stack.pop()?;
-    let mut take = |kind| stack.pop().filter(|v| v.kind == kind);
-    let list = |payload| Some((List, payload));
-    let kind = match (call, last.kind, last.payload) {
-        (Range, Number, _) => return list(Some(Scalar(Number))),
-        (Split, String, _) if take(String).is_some() => return list(Some(Scalar(String))),
+    let (kind, detail) = stack.pop()?;
+    let mut take = |kind| stack.pop().filter(|v| v.0 == kind).map(|v| v.1);
+    let result = match (call, kind, detail) {
+        (Range, Number, _) => return Some((List, Scalar(Number))),
+        (Split, String, _) if take(String).is_some() => return Some((List, Scalar(String))),
         (Slice, Number, _) if take(Number).is_some() => {
-            let first = stack.pop().filter(|v| matches!(v.kind, String | List))?;
-            return Some((first.kind, first.payload));
+            return stack.pop().filter(|v| matches!(v.0, String | List))
         }
-        (SortBy, Bool, _) => {
-            let keys = take(List)?;
-            if matches!(keys.payload, Some(Scalar(Bool) | Typed(_))) {
-                return None;
-            }
-            return list(take(List)?.payload);
+        (SortBy, Bool, _) if !matches!(take(List)?, Scalar(Bool) | Typed(_)) => {
+            return Some((List, take(List)?))
         }
-        (Concat, List, right) => {
-            let left = take(List)?.payload;
-            return list(if left == Some(Empty) { right } else { left });
+        (Concat, List, right) => return combine((List, take(List)?), (List, right)),
+        (Flat, List, Typed(ty)) if p.type_(ty).kind == List => {
+            return Some((List, item(p, p.type_(ty).elem?)))
         }
-        (Flat, List, Some(Typed(ty))) => {
-            let inner = p.type_(ty);
-            return list(item(p.type_(inner.elem?).kind, inner.elem))
-                .filter(|_| inner.kind == List);
-        }
-        (Flat, List, value @ (None | Some(Empty))) => return list(value),
-        (Join, String, _) if !matches!(take(List)?.payload, Some(Typed(_))) => String,
-        (Sum, List, None | Some(Empty | Scalar(Number))) => Number,
+        (Flat, List, Plain | Empty) => return Some((List, detail)),
+        (Join, String, _) if !matches!(take(List)?, Typed(_)) => String,
+        (Sum, List, Plain | Empty | Scalar(Number)) => Number,
         (Length, List | String, _) => Number,
         (IsEmpty, List | String, _) => Bool,
         (Trim | ToLowerCase | ToUpperCase | EscapeHtml, String, _) => String,
@@ -83,11 +79,9 @@ fn producer_call(
         (Min | Max, Number, _) if take(Number).is_some() => Number,
         (Round | Ceil | Floor | Sin | Cos, Number, _) => Number,
         (StartsWith | EndsWith, String, _) if take(String).is_some() => Bool,
-        (IndexOf | Includes, _, _) => {
-            match (stack.pop()?.kind, last.kind) {
-                (List, _) | (String, String) => {}
-                _ => return None,
-            }
+        (IndexOf | Includes, _, _)
+            if matches!((stack.pop()?.0, kind), (List, _) | (String, String)) =>
+        {
             if call == Includes {
                 Bool
             } else {
@@ -96,7 +90,7 @@ fn producer_call(
         }
         _ => return None,
     };
-    Some((kind, None))
+    Some((result, Plain))
 }
 
 enum Goal {
@@ -112,7 +106,7 @@ pub(crate) fn boolean_choice<const COMPONENTS: bool>(
     b: &BindingsRow,
 ) -> bool {
     let check = result::<COMPONENTS, 0, false, true>;
-    check(p, arm, b, Goal::Choice, &mut Checked::default(), 0, false) == Some(Kind::Bool)
+    check(p, arm, b, Goal::Choice, &mut Checked::default(), 0, false) == Some(Bool)
 }
 
 pub(crate) fn filter_choice<const COMPONENTS: bool, const FRAMES: bool>(
@@ -125,7 +119,7 @@ pub(crate) fn filter_choice<const COMPONENTS: bool, const FRAMES: bool>(
         scope: Some(scope),
         ..Default::default()
     };
-    check(scope.plan, arm, b, Goal::Choice, &mut checked, 0, true) == Some(Kind::String)
+    check(scope.plan, arm, b, Goal::Choice, &mut checked, 0, true) == Some(String)
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -138,7 +132,7 @@ pub(crate) fn scalar_choice<const SELECT: u32>(
     let check = result::<true, SELECT, false, true>;
     matches!(
         check(p, arm, b, Goal::Choice, &mut Checked::default(), 0, calls),
-        Some(Kind::Number | Kind::String)
+        Some(Number | String)
     )
 }
 
@@ -158,8 +152,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
     }
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && calls;
-    // Capturing a Boolean here keeps list operations linked in products without regions.
-    let producer = || FILTER && FRAMES && matches!(goal, Goal::Producer(..));
+    let producer = FILTER && FRAMES && matches!(goal, Goal::Producer(..));
     let (expected, mounted) = match goal {
         Goal::Choice => (None, FILTER),
         Goal::Input(ty, mounted) => (Some(ty), FILTER && mounted),
@@ -204,23 +197,17 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
     };
     let constraint = expected
         .map(|ty| plan.type_(ty).elem.unwrap_or(ty))
-        .filter(|&ty| {
-            FILTER && plan.type_(ty).kind == Kind::String && !plan.type_(ty).fields.is_empty()
-        });
+        .filter(|&ty| FILTER && plan.type_(ty).kind == String && !plan.type_(ty).fields.is_empty());
     let mut stack: Vec<Operand> = Vec::new();
-    let pair = |stack: &mut Vec<Operand>| {
-        let right = stack.pop()?;
-        let left = stack.pop()?;
-        if left.kind != right.kind {
+    let pair = |stack: &mut Vec<Operand>| Some(combine(stack.pop()?, stack.pop()?)?.0);
+    let merge = |stack: &mut [Operand], other: &[Operand]| {
+        if stack.len() != other.len() {
             return None;
         }
-        match left.kind {
-            Kind::Bool | Kind::Number | Kind::String => {}
-            Kind::List if [left.payload, right.payload].contains(&Some(Payload::Empty)) => {}
-            _ if left.payload? != right.payload? => return None,
-            _ => {}
+        for (a, &b) in stack.iter_mut().zip(other) {
+            *a = combine(*a, b)?;
         }
-        Some(left.kind)
+        Some(())
     };
     let mut joins: BTreeMap<usize, (Vec<Operand>, Vec<Operand>)> = BTreeMap::new();
     // Short-circuit guards save their left Boolean until the deciding arm
@@ -238,15 +225,15 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         if !falls_through {
             (stack, locals) = incoming?;
             falls_through = true;
-        } else if incoming.is_some_and(|(other, saved)| other != stack || saved != locals) {
-            return None;
+        } else if let Some((other, saved)) = incoming {
+            (saved == locals).then_some(())?;
+            merge(&mut stack, &other)?;
         }
         let arg = step.args[0];
-        let mut member = false;
-        let mut payload = None;
+        let mut detail = Plain;
         let mut operand_kind = |mut ty| {
             let mut row = plan.type_(ty);
-            while row.kind == Kind::Record
+            while row.kind == Record
                 && (FILTER || matches!(step.op, Op::LoadItem | Op::LoadResource))
                 && ops.peek()?.as_ref().ok()?.op == Op::Field
             {
@@ -262,36 +249,37 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                     break;
                 }
             }
-            member =
-                row.kind == Kind::String && constraint.is_some_and(|to| enum_fits(plan, ty, to));
             match row.kind {
-                Kind::Option if producer() => payload = row.elem.map(Payload::Typed),
-                Kind::Record if producer() => payload = Some(Payload::Typed(ty)),
-                Kind::List if producer() => payload = item(plan.type_(row.elem?).kind, row.elem),
-                Kind::List | Kind::Option
+                String if constraint.is_some_and(|to| enum_fits(plan, ty, to)) => detail = Member,
+                Optional if producer => detail = Typed(row.elem?),
+                Record if producer => detail = Typed(ty),
+                List if producer => detail = item(plan, row.elem?),
+                List | Optional
                     if FILTER && expected.is_some_and(|to| container_fits(plan, ty, to)) => {}
-                Kind::Record | Kind::List | Kind::Option if Some(ty) != expected => return None,
+                Record | List | Optional if Some(ty) != expected => return None,
                 _ => {}
             }
             Some(row.kind)
         };
         let kind = match step.op {
-            Op::Bool => Kind::Bool,
+            Op::Bool => Bool,
             Op::Str => {
-                member = constraint
-                    .is_some_and(|ty| enum_member(plan, ty, exact_plan::StrId(arg as u32)));
-                Kind::String
+                if constraint.is_some_and(|ty| enum_member(plan, ty, exact_plan::StrId(arg as u32)))
+                {
+                    detail = Member;
+                }
+                String
             }
-            Op::Number if f64::from_bits(arg).is_finite() => Kind::Number,
+            Op::Number if f64::from_bits(arg).is_finite() => Number,
             Op::LoadSlot | Op::LoadDerive => {
-                let ty = checked_input(checked, arm, step.op, arg as u32, producer())?;
+                let ty = checked_input(checked, arm, step.op, arg as u32, producer)?;
                 operand_kind(ty)?
             }
-            Op::LoadResource if producer() => operand_kind(plan.resources.get(arg as usize)?.ty)?,
+            Op::LoadResource if producer => operand_kind(plan.resources.get(arg as usize)?.ty)?,
             Op::LoadResource if SELECT & super::VIEWPORT_GUARD != 0 && rotation => {
                 let resource = plan.resources.get(arg as usize)?;
                 let row = plan.type_(resource.ty);
-                if plan.str(resource.source) != "exactViewport" || row.kind != Kind::Record {
+                if plan.str(resource.source) != "exactViewport" || row.kind != Record {
                     return None;
                 }
                 operand_kind(resource.ty)?
@@ -306,7 +294,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                         .available::<COMPONENTS>(source.arm, source.subject)
                         .then_some(())?;
                     if count {
-                        let goal = Goal::Producer(Kind::List, true);
+                        let goal = Goal::Producer(List, true);
                         child(checked, source.arm, source.subject, goal)?;
                     }
                 }
@@ -314,7 +302,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 let input = |arm, op, id| checked_input(checked, arm, op, id, false);
                 frame_input(plan, source, step.op, input, operand_kind)?
             }
-            Op::BindLocal if producer() || stack.last()?.kind == Kind::Bool => {
+            Op::BindLocal if producer || stack.last()?.0 == Bool => {
                 locals.push(stack.pop()?);
                 continue;
             }
@@ -326,132 +314,128 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 locals.pop()?;
                 continue;
             }
-            Op::Unwrap if producer() && stack.last()?.kind == Kind::Option => {
-                let Payload::Typed(ty) = stack.pop()?.payload? else {
+            Op::Unwrap if producer => {
+                let (Optional, Typed(ty)) = stack.pop()? else {
                     return None;
                 };
                 operand_kind(ty)?
             }
-            Op::Pop if producer() => {
+            Op::Pop if producer => {
                 stack.pop()?;
                 continue;
             }
-            Op::Record if producer() => {
+            Op::Record if producer => {
                 let ty = TypesId(arg as u32);
                 let fields = plan.type_(ty).fields;
                 stack.truncate(stack.len().checked_sub(fields.len as usize)?);
-                payload = Some(Payload::Typed(ty));
-                Kind::Record
+                detail = Typed(ty);
+                Record
             }
-            Op::List if producer() => {
+            Op::List if producer => {
                 let start = stack.len().checked_sub(arg as usize)?;
-                payload = Some(Payload::Empty);
-                for value in &stack[start..] {
-                    let ty = match value.kind {
-                        Kind::Record => value.payload,
-                        _ => item(value.kind, None),
+                detail = Empty;
+                for (kind, value) in stack.drain(start..) {
+                    let next = match kind {
+                        Bool | String | Number => Scalar(kind),
+                        Record => value,
+                        _ => Plain,
                     };
-                    if payload != Some(Payload::Empty) && payload != ty {
-                        return None;
-                    }
-                    payload = ty;
+                    detail = combine((List, detail), (List, next))?.1;
                 }
-                stack.truncate(start);
-                Kind::List
+                List
             }
-            Op::Map | Op::Filter if producer() && stack.last()?.kind == Kind::List => {
+            Op::Map | Op::Filter if producer && stack.last()?.0 == List => {
                 // The callback runs in a separate frame and cannot supply the outer result.
                 callback_end = arg as usize;
                 if step.op == Op::Map {
-                    stack.last_mut()?.payload = None;
+                    stack.last_mut()?.1 = Plain;
                 }
                 continue;
             }
-            Op::Call if producer() => {
-                let (kind, result) =
-                    producer_call(plan, &mut stack, Stdlib::from_wire(arg as u8)?)?;
-                payload = result;
-                kind
+            Op::Call if producer => {
+                let call = Stdlib::from_wire(arg as u8)?;
+                let operand = producer_call(plan, &mut stack, call)?;
+                stack.push(operand);
+                continue;
             }
-            Op::Concat if producer() && pair(&mut stack)? == Kind::String => Kind::String,
+            Op::Concat if producer && pair(&mut stack)? == String => String,
             Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem
-                if producer() && pair(&mut stack)? == Kind::Number =>
+                if producer && pair(&mut stack)? == Number =>
             {
-                Kind::Number
+                Number
             }
             Op::List | Op::Some | Op::None => {
                 let ty = expected?;
                 let row = plan.type_(ty);
                 let count = match (step.op, row.kind) {
-                    (Op::List, Kind::List) => arg,
-                    (Op::Some, Kind::Option) => 1,
-                    (Op::None, Kind::Option) => 0,
+                    (Op::List, List) => arg,
+                    (Op::Some, Optional) => 1,
+                    (Op::None, Optional) => 0,
                     _ => return None,
                 };
                 let item = plan.type_(row.elem?);
                 if stack.len() as u64 != count
                     || plan.list_length_violation(ty, stack.len()).is_some()
-                    || !matches!(item.kind, Kind::Bool | Kind::Number | Kind::String)
+                    || !matches!(item.kind, Bool | Number | String)
                     || !FILTER && !item.fields.is_empty()
-                    || stack
-                        .iter()
-                        .any(|v| v.kind != item.kind || !item.fields.is_empty() && !v.member)
+                    || stack.iter().any(|&(kind, value)| {
+                        kind != item.kind || !item.fields.is_empty() && value != Member
+                    })
                 {
                     return None;
                 }
                 stack.clear();
                 row.kind
             }
-            Op::Call if guard_calls && stack.pop()?.kind == Kind::String => {
+            Op::Call if guard_calls && stack.pop()?.0 == String => {
                 match super::guard_call(b, step.op, arg)? {
-                    Stdlib::Trim => Kind::String,
-                    Stdlib::IsEmpty => Kind::Bool,
+                    Stdlib::Trim => String,
+                    Stdlib::IsEmpty => Bool,
                     _ => return None,
                 }
             }
-            Op::Neg if stack.last()?.kind == Kind::Number => continue,
-            Op::Not if stack.last()?.kind == Kind::Bool => continue,
-            Op::Eq | Op::Ne if pair(&mut stack).is_some() => Kind::Bool,
-            Op::Lt | Op::Le | Op::Gt | Op::Ge
-                if matches!(pair(&mut stack)?, Kind::Number | Kind::String) =>
-            {
-                Kind::Bool
+            Op::Neg if stack.last()?.0 == Number => continue,
+            Op::Not if stack.last()?.0 == Bool => continue,
+            Op::Eq | Op::Ne if pair(&mut stack).is_some() => Bool,
+            Op::Lt | Op::Le | Op::Gt | Op::Ge if matches!(pair(&mut stack)?, Number | String) => {
+                Bool
             }
             Op::JumpIfFalse | Op::JumpIfNone | Op::Jump => {
                 // A short-circuit expression on the right of a comparison
                 // leaves its left operand on the stack across both jumps.
                 falls_through = step.op != Op::Jump;
-                if step.op == Op::JumpIfFalse && stack.pop()?.kind != Kind::Bool
-                    || step.op == Op::JumpIfNone
-                        && (!producer() || stack.last()?.kind != Kind::Option)
+                if step.op == Op::JumpIfFalse && stack.pop()?.0 != Bool
+                    || step.op == Op::JumpIfNone && (!producer || stack.last()?.0 != Optional)
                 {
                     return None;
                 }
-                if stack.len() + locals.len() > super::MAX_CHOICE_DEPTH
-                    || joins
-                        .insert(arg as usize, (stack.clone(), locals.clone()))
-                        .is_some_and(|(other, saved)| other != stack || saved != locals)
-                {
+                if stack.len() + locals.len() > super::MAX_CHOICE_DEPTH {
                     return None;
+                }
+                if let Some((other, saved)) = joins.get_mut(&(arg as usize)) {
+                    (*saved == locals).then_some(())?;
+                    merge(other, &stack)?;
+                } else {
+                    joins.insert(arg as usize, (stack.clone(), locals.clone()));
                 }
                 continue;
             }
             Op::Return => {
-                let [value] = stack.as_slice() else {
+                let &[(result, value)] = stack.as_slice() else {
                     return None;
                 };
                 if !locals.is_empty() || !joins.is_empty() || ops.next().is_some() {
                     return None;
                 }
                 if let Goal::Producer(kind, _) = goal {
-                    return (value.kind == kind).then_some(kind);
+                    return (result == kind).then_some(kind);
                 }
                 if let Some(ty) = expected {
                     let row = plan.type_(ty);
-                    if row.kind != value.kind {
+                    if row.kind != result {
                         return None;
                     }
-                    if value.kind == Kind::String && !row.fields.is_empty() && !value.member {
+                    if result == String && !row.fields.is_empty() && value != Member {
                         // A caller owes the declared enum, even if its slot has no writes.
                         if FILTER {
                             return None;
@@ -461,23 +445,19 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                         })?;
                     }
                 }
-                return Some(value.kind);
+                return Some(result);
             }
             _ => return None,
         };
         // A list producer can transform a list before supplying an index.
         match kind {
-            Kind::Bool | Kind::Number | Kind::String => {}
-            _ if producer() => {}
-            Kind::Record if FILTER && stack.is_empty() && expected.is_some() => {}
-            Kind::List | Kind::Option if stack.is_empty() && expected.is_some() => {}
+            Bool | Number | String => {}
+            _ if producer => {}
+            Record if FILTER && stack.is_empty() && expected.is_some() => {}
+            List | Optional if stack.is_empty() && expected.is_some() => {}
             _ => return None,
         }
-        stack.push(Operand {
-            kind,
-            member,
-            payload,
-        });
+        stack.push((kind, detail));
     }
     None
 }
@@ -488,10 +468,7 @@ fn container_fits(p: &Plan, source: TypesId, target: TypesId) -> bool {
         return false;
     };
     from.kind == to.kind
-        && (a == b
-            || p.type_(a).kind == Kind::String
-                && p.type_(b).kind == Kind::String
-                && enum_fits(p, a, b))
+        && (a == b || p.type_(a).kind == String && p.type_(b).kind == String && enum_fits(p, a, b))
         && p.list_maximum(target)
             .is_none_or(|limit| p.list_maximum(source).is_some_and(|max| max <= limit))
 }
@@ -531,14 +508,14 @@ fn frame_input(
     project: impl FnOnce(TypesId) -> Option<Kind>,
 ) -> Option<Kind> {
     if op == Op::LoadIndex {
-        return Some(Kind::Number);
+        return Some(Number);
     }
     let body = p.code_at(source.subject);
     for load in [Op::LoadSlot, Op::LoadDerive] {
         if let Some(id) = crate::direct(&body, load) {
             let row = p.type_(input(source.arm, load, id)?);
             return match (op, row.kind) {
-                (Op::LoadItem, Kind::List) | (Op::LoadBound, Kind::Option) => project(row.elem?),
+                (Op::LoadItem, List) | (Op::LoadBound, Optional) => project(row.elem?),
                 _ => None,
             };
         }
@@ -549,10 +526,10 @@ fn frame_input(
     loop {
         let i = ops.next()?.ok()?;
         let next = match i.op {
-            Op::Bool => Kind::Bool,
-            Op::Str => Kind::String,
-            Op::Number if f64::from_bits(i.args[0]).is_finite() => Kind::Number,
-            Op::Neg if kind == Some(Kind::Number) => continue,
+            Op::Bool => Bool,
+            Op::Str => String,
+            Op::Number if f64::from_bits(i.args[0]).is_finite() => Number,
+            Op::Neg if kind == Some(Number) => continue,
             Op::List if op == Op::LoadItem && count == i.args[0] => break,
             Op::Some if op == Op::LoadBound && count == 1 => break,
             _ => return None,

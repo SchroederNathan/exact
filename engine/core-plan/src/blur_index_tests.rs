@@ -10,6 +10,8 @@ fn an_index_guard_can_count_computed_lists() {
         "range(count + 1)",
         "range(max(1, sum([count, 2])))",
         "data.isEmpty() ? data : data.slice(0, 1)",
+        "data.isEmpty() ? [] : data",
+        "data.isEmpty() ? data : data.map(name => name.trim())",
         r#"data.join(",").split(",")"#,
         "data.concat(data)",
         "data.map(name => [name]).flat()",
@@ -76,6 +78,7 @@ fn an_index_source_checks_the_inputs_to_list_calls() {
         (r#""A,B""#, "1", r#"source.split(",")"#),
         ("[2]", r#"["no"]"#, "range(sum(source))"),
         (r#"[["A"]]"#, r#"["A"]"#, "source.flat()"),
+        ("[2]", r#"["no"]"#, "source.concat([1])"),
     ] {
         let mut p = plan(&format!(
             r#"component App:
