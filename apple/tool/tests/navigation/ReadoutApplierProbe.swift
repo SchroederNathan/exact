@@ -407,7 +407,7 @@ final class SessionView: UIView {
     var scrollInsets = ViewportScrollInsets()
     var searchCover: Set<UInt32>?
     var viewportCover = true
-    var dialogOpening = false
+    var dialogQueued = false
     weak var arrangedPage: UIViewController?
     var selectPane: (() -> Void)?
   #endif

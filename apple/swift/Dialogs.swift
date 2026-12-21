@@ -262,6 +262,10 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
   #endif
   private var sheetInvokers: [UInt32: (UInt32, UInt32)] = [:]
   var moving: Bool { controllers.values.contains { $0.isBeingPresented || $0.isBeingDismissed } }
+  fileprivate var ownsPresentation: Bool {
+    !presented.isEmpty || !pendingShows.isEmpty || !dismissEpochs.isEmpty || pending != nil
+      || moving
+  }
   init(_ host: SessionView) { self.host = host }
   func row(_ id: UInt32) -> ExactSceneDialog? {
     let dialog: ExactSceneDialog? = host?.snapshot?.row(id, .dialog)
@@ -552,7 +556,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     close(.afterPostedTurn)
     return queued
   }
-  fileprivate func activeDialogIDs(in s: Snapshot, host: SessionView) -> [UInt32] {
+  private func activeDialogIDs(in s: Snapshot, host: SessionView) -> [UInt32] {
     #if NAVIGATION
       let ids = s.all.filter { row($0) != nil && !s.inert($0) }
     #else
@@ -742,7 +746,6 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         sheet.viewIfLoaded?.accessibilityLabel = s.name(id)
         if !fresh { configure(sheet, r, resized: reframed.contains(id)) }
       }
-      if fresh && row(id)?.commanded == 0 { show(id, animated: animated) }
     }
   }
   func retryPendingShows() {
@@ -1338,9 +1341,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     }
   #endif
 }
-@MainActor func hasActiveDialog(_ view: SessionView, _ scene: Snapshot) -> Bool {
-  !view.dialogues.activeDialogIDs(in: scene, host: view).isEmpty
-}
+@MainActor func hasActiveDialog(_ view: SessionView) -> Bool { view.dialogues.ownsPresentation }
 @MainActor @inline(__always)
 func retainDepartingDialogLayers(_ view: SessionView, replaced: [UInt32], animated: Bool) {
   view.dialogues.retainDepartingLayers(replaced: replaced, animated: animated)

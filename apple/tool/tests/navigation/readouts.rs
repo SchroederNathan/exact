@@ -143,12 +143,12 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
             "the detail behind search results animated its bar",
         ),
         (
-            "incoming-dialog",
+            "queued-dialog",
             0,
             3,
-            "&& !hasActiveDialog(self, snapshot)",
+            "&& !hasActiveDialog(self)",
             "",
-            "an incoming dialog let the page animate",
+            "a queued dialog let the page animate",
         ),
         (
             "replaced-viewport",

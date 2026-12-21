@@ -1200,67 +1200,66 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
                 "{tag}: {failures:?}"
             );
         }
-        let (f4, _) = seed_run(&dialog_retain_seed, "dialog-races.json", "retain_content")?;
-        let (f5, _) = seed_run(
-            &dialog_present_race_seed,
-            "dialog-races.json",
-            "present_dismiss_race",
-        )?;
-        let (f6, _) = seed_run(&dialog_race_seed, "dialog-races.json", "close_toggle_races")?;
-        let (f6b, _) = seed_run(
-            &dialog_close_retire_seed,
-            "dialog-races.json",
-            "close_retire_during_present",
-        )?;
-        let (f6c, _) = seed_run(
-            &dialog_inflight_close_seed,
-            "dialog-races.json",
-            "retire_during_inflight_close",
-        )?;
-        let (f6d, _) = seed_run(
-            &dialog_dispose_seed,
-            "dialog-races.json",
-            "dispose_retiring_during_present",
-        )?;
-        let (f6e, _) = seed_run(
-            &dialog_deferred_reopen_seed,
-            "dialog-races.json",
-            "deferred_cascade_reopen",
-        )?;
-        let (f6f, _) = seed_run(&dialog_fifo_seed, "dialog-races.json", "pending_shows_fifo")?;
-        let (f6g, _) = seed_run(
-            &dialog_reentrant_seed,
-            "dialog-races.json",
-            "reentrant_cascading_close",
-        )?;
-        let (f6h, _) = seed_run(
-            &dialog_queue_jump_seed,
-            "dialog-races.json",
-            "pending_shows_no_queue_jump",
-        )?;
-        let (f6i, _) = seed_run(
+        let mut dialog_case = |app: &exact_apple_tool::build::Product, case: &str| {
+            seed_run(app, "dialog-races.json", case)
+        };
+        let presentation = "!presented.isEmpty || !pendingShows.isEmpty";
+        assert_eq!(dialogs_src.matches(presentation).count(), 1);
+        for (tag, replacement, case, expected) in [
+            (
+                "bar-closed",
+                "!controllers.isEmpty",
+                "retain_content",
+                "Closed dialogs blocked a bar reveal",
+            ),
+            (
+                "bar-visible",
+                "!pendingShows.isEmpty",
+                "retain_content",
+                "A presented sheet allowed a bar reveal",
+            ),
+            (
+                "bar-queued",
+                "!presented.isEmpty",
+                "pending_shows_no_queue_jump",
+                "Queued sheets allowed a bar reveal",
+            ),
+        ] {
+            let app = build_dialog_seed(tag, &dialogs_src.replace(presentation, replacement))?;
+            let (failures, _) = dialog_case(&app, case)?;
+            assert!(
+                failures.iter().any(|f| f == expected),
+                "{tag}: {failures:?}"
+            );
+        }
+        let (f4, _) = dialog_case(&dialog_retain_seed, "retain_content")?;
+        let (f5, _) = dialog_case(&dialog_present_race_seed, "present_dismiss_race")?;
+        let (f6, _) = dialog_case(&dialog_race_seed, "close_toggle_races")?;
+        let (f6b, _) = dialog_case(&dialog_close_retire_seed, "close_retire_during_present")?;
+        let (f6c, _) = dialog_case(&dialog_inflight_close_seed, "retire_during_inflight_close")?;
+        let (f6d, _) = dialog_case(&dialog_dispose_seed, "dispose_retiring_during_present")?;
+        let (f6e, _) = dialog_case(&dialog_deferred_reopen_seed, "deferred_cascade_reopen")?;
+        let (f6f, _) = dialog_case(&dialog_fifo_seed, "pending_shows_fifo")?;
+        let (f6g, _) = dialog_case(&dialog_reentrant_seed, "reentrant_cascading_close")?;
+        let (f6h, _) = dialog_case(&dialog_queue_jump_seed, "pending_shows_no_queue_jump")?;
+        let (f6i, _) = dialog_case(
             &dialog_parent_retire_seed,
-            "dialog-races.json",
             "retire_parent_keeps_cascade_guard",
         )?;
-        let (f6j, _) = seed_run(
+        let (f6j, _) = dialog_case(
             &dialog_middle_req_seed,
-            "dialog-races.json",
             "pending_middle_request_cascade_order",
         )?;
-        let (f6k, _) = seed_run(
+        let (f6k, _) = dialog_case(
             &dialog_inflight_barrier_seed,
-            "dialog-races.json",
             "pending_middle_inflight_upper_close",
         )?;
-        let (f6l, _) = seed_run(
+        let (f6l, _) = dialog_case(
             &dialog_pending_owner_seed,
-            "dialog-races.json",
             "pending_middle_inflight_upper_close",
         )?;
-        let (f6m, _) = seed_run(
+        let (f6m, _) = dialog_case(
             &dialog_posted_barrier_seed,
-            "dialog-races.json",
             "pending_middle_inflight_upper_close",
         )?;
         let (f7a, _) = seed_run(

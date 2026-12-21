@@ -18,9 +18,7 @@ func usesScrollPadding(_: SessionView) -> Bool { false }
 @MainActor func coveredSearchRoots(_ host: SessionView) -> Set<UInt32>? {
   host.searchCover
 }
-@MainActor func hasActiveDialog(_ host: SessionView, _ scene: Snapshot) -> Bool {
-  host.dialogOpening
-}
+@MainActor func hasActiveDialog(_ host: SessionView) -> Bool { host.dialogQueued }
 @MainActor func arrangementOwnsBar(_ host: SessionView, _ page: UIViewController) -> Bool {
   host.arrangedPage === page
 }
@@ -140,10 +138,10 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   expect(false, "a presenting modal let the page animate")
   scene.hasModal = false
   reset()
-  host.dialogOpening = true
+  host.dialogQueued = true
   publish(false)
-  expect(false, "an incoming dialog let the page animate")
-  host.dialogOpening = false
+  expect(false, "a queued dialog let the page animate")
+  host.dialogQueued = false
   reset()
   host.viewportCover = false
   publish(false)

@@ -259,8 +259,7 @@ extension SessionView {
     #if SCROLL && VIEWPORT && NAV_CHROME
       // Navigation can retag a controller without moving its view.
       var checkScrollRoutes = navChanged && !scrollInsets.routes.isEmpty
-      // Removing an inline header can briefly enlarge the list before
-      // UIKit reveals the bar. Save the reader before that frame clamps it.
+      // Removing an inline header can clamp the reader's offset before UIKit reveals the bar.
       var barReaders: [(UInt32, UIScrollView, ViewportScrollInsets.Position)] = []
       let insetBarChanges =
         revision.chrome.compactMap { row -> UInt32? in
@@ -292,7 +291,7 @@ extension SessionView {
             && !snapshot.inert(entry.node) && self.modalEntryGroups().isEmpty
             && coveredSearchRoots(self)?.contains(entry.node) != true
             && self.hostViewController()?.presentedViewController == nil
-            && !hasActiveDialog(self, snapshot)
+            && !hasActiveDialog(self)
             && !barReaders.contains(where: { $0.1 === reader })
             && self.prepareBarReveal(entry.node, reader, writes, &positions)
           withAnimationsEnabled(animate) { nav.setNavigationBarHidden(false, animated: animate) }
@@ -1399,7 +1398,7 @@ private func acceptsOwner(_: some UIView, _: UInt32) -> Bool { false }
 private func refreshFitDetents(_: some UIView, _: [UInt32]) {}
 @inline(__always) func publishShownInputs<T>(_: T, _: UnsafeMutableRawPointer?) {}
 private func retainDepartingDialogLayers(_: some UIView, replaced _: [UInt32], animated _: Bool) {}
-private func hasActiveDialog(_: some UIView, _: Snapshot) -> Bool { false }
+private func hasActiveDialog(_: some UIView) -> Bool { false }
 private func separatorViewType(_: some UIView, _: UInt32, _ type: UIView.Type) -> UIView.Type {
   type
 }

@@ -295,7 +295,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     if shouldRun("retain_content") {
       registerSheet(10, kind: 1)
       registerSheet(99, kind: 0)
+      registerSheet(98, kind: 3)
       d.refresh(replaced: [], animated: false)
+      check(!hasActiveDialog(host), "Closed dialogs blocked a bar reveal")
       UIView.performWithoutAnimation { d.show(10, animated: true) }
       guard let sheetVC = d.controllers[10] else {
         check(false, "retain_content: missing sheet controller 10")
@@ -312,12 +314,16 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       }
 
       check(d.coversAccessibility(of: rootVC), "The open sheet must hide its presenter")
+      check(hasActiveDialog(host), "A presented sheet allowed a bar reveal")
       let originalHeight = sheetVC.view.bounds.height
       d.close(10)
+      check(hasActiveDialog(host), "A dismissing sheet allowed a bar reveal")
       let closed = await waitUntil {
         sheetVC.presentingViewController == nil && sheetVC.transitionCoordinator == nil
       }
       check(closed, "The sheet must finish closing before it reopens")
+      await drain()
+      check(!hasActiveDialog(host), "A dismissed sheet blocked a bar reveal")
       // UIKit can clear the modal flag on dismissal when accessibility is active.
       sheetVC.view.accessibilityViewIsModal = false
       d.show(10, animated: false)
@@ -393,7 +399,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       // Alert (kind == 0) must NOT retain departingLayers.
       d.show(99, animated: false)
       _ = await waitUntil { d.controllers[99]?.viewIfLoaded?.window != nil }
-      s.all.removeAll { $0 == 99 }
+      s.all.removeAll { $0 == 99 || $0 == 98 }
       retainDepartingDialogLayers(host, replaced: [], animated: true)
       check(host.departingLayers.isEmpty, "UIAlertController must not enter departingLayers")
       d.refresh(replaced: [], animated: false)
@@ -1198,6 +1204,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         )
         d.show(55, animated: animatedMode)
         d.show(56, animated: animatedMode)
+        check(hasActiveDialog(host), "Queued sheets allowed a bar reveal")
         let settled = await waitUntil(timeoutMs: 4500) {
           presentedTags().count == 3 && !d.moving
         }
