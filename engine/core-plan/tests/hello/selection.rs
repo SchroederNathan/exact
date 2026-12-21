@@ -69,7 +69,8 @@ fn uikit_pressables_exclude_text_without_a_selection_presenter() {
 fn selection_exclusion_cannot_compete_with_a_group_or_theme() {
     use exact_kernel_style::StyleId;
     let label = "component App:\n  view:\n    text \"Caption\" user-select=\"none\"\n";
-    for source in [CAPTION, label, &CAPTION.replace("column", "button")] {
+    let button = CAPTION.replace("column", "button");
+    for (source, mixed_refusals) in [(CAPTION, 1), (label, 1), (button.as_str(), 2)] {
         let mut builder = exact_plan::builder::PlanBuilder::from_plan(compile(source));
         builder.theme_entry("none", "", "#123456");
         let themed = builder.finish().unwrap();
@@ -82,8 +83,16 @@ fn selection_exclusion_cannot_compete_with_a_group_or_theme() {
             .find(|b| b.kind == exact_plan::BindingKind::Style && b.id == StyleId::Cursor as u16)
             .unwrap();
         cursor.id = StyleId::UserSelect as u16;
-        for plan in [themed, mixed] {
+        for (plan, expected) in [(themed, 1), (mixed, mixed_refusals)] {
             let wire = Plan::decode(&plan.encode()).unwrap();
+            let report = exact_core_link::DYNAMIC
+                .admit_on(exact_core_plan::AdmissionHost::UIKit, &wire, |_, _| {})
+                .unwrap();
+            assert_eq!(
+                report.missing.get("value.style.user_select"),
+                Some(&expected),
+                "{source}"
+            );
             for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
                 let result = emit(&wire, false, false, true, false);
                 assert!(
