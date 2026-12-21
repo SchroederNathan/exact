@@ -266,7 +266,7 @@ extension SessionView {
         revision.chrome.compactMap { row -> UInt32? in
           let old = chrome(row.node)
           guard ((old?.bar ?? 2) == 2) != (row.bar == 2) else { return nil }
-          if old != nil, row.bar != 2, row.scroll != 0,
+          if row.bar != 2, row.scroll != 0,
             scrollInsets.routes[row.scroll] == .some(row.node),
             let list = views[row.scroll] as? UIScrollView
           {

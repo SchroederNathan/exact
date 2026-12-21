@@ -175,6 +175,14 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
             "a finishing refresh joined the bar reveal",
         ),
         (
+            "first-bar-refresh",
+            "ApplierApply.swift",
+            Reveal,
+            "if row.bar != 2, row.scroll != 0,",
+            "if old != nil, row.bar != 2, row.scroll != 0,",
+            "a first bar animated during refresh completion",
+        ),
+        (
             "search-title",
             "ApplierApply.swift",
             Reveal,

@@ -160,20 +160,27 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   publish(false)
   expect(false, "a changing viewport joined the bar reveal")
   host.viewportCover = true
-  reset()
   let refresh = UIRefreshControl()
   list.refreshControl = refresh
-  refresh.beginRefreshing()
-  list.contentOffset.y = -list.adjustedContentInset.top
-  check(refresh.isRefreshing, "refresh must start before the reveal")
-  host.onProjection = { _ in
-    refresh.endRefreshing()
+  for missing in [false, true] {
+    reset()
+    if missing { scene.chromes[20] = nil }
+    refresh.beginRefreshing()
     list.contentOffset.y = -list.adjustedContentInset.top
+    check(refresh.isRefreshing, "refresh must start before the reveal")
+    host.onProjection = { _ in
+      refresh.endRefreshing()
+      list.contentOffset.y = -list.adjustedContentInset.top
+    }
+    publish(false)
+    check(!refresh.isRefreshing, "refresh must finish during publication")
+    expect(
+      false,
+      missing
+        ? "a first bar animated during refresh completion"
+        : "a finishing refresh joined the bar reveal")
+    host.onProjection = nil
   }
-  publish(false)
-  check(!refresh.isRefreshing, "refresh must finish during publication")
-  expect(false, "a finishing refresh joined the bar reveal")
-  host.onProjection = nil
   if #available(iOS 27.0, *) {
     reset()
     var applied = false
