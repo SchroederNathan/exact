@@ -19,20 +19,8 @@ pub(super) fn validate_positioned(
     let local_offset = |i: usize| {
         let item = &computed[i].style;
         stable
-            && item.position == Position::Absolute
-            && item.inset.into_iter().all(LengthValue::is_nonneg_finite_px)
+            && super::flow::local_absolute(doc, computed, i)
             && (item.display != Display::Table || item.margin == [LengthValue::Auto; 4])
-            && doc.elements[i].parent.is_some_and(|p| {
-                let parent = &computed[p].style;
-                parent.position == Position::Relative
-                    && matches!(parent.display, Display::Block | Display::InlineBlock)
-                    && parent
-                        .size
-                        .into_iter()
-                        .all(LengthValue::is_nonneg_finite_px)
-                    && !parent.writing.mode.is_vertical()
-                    && item.writing == parent.writing
-            })
     };
     if !crate::compare::only_border_boxes(doc, local_offset) {
         return Err("positioned table".into());

@@ -42,6 +42,40 @@ fn flex_items_blockify_hyphenated_elements_but_keep_their_inline_children() {
 }
 
 #[test]
+fn a_rule_can_separate_fixed_offset_parents_without_moving_their_children() {
+    let cell = r#"<div style="display:inline-block;position:relative;width:24px;height:32px">
+            <div class="item" style="position:absolute;width:12px;height:14px;
+                margin:auto;inset:21px 17px 15px 14px" data-offset-x="14" data-offset-y="14"></div>
+        </div>"#;
+    let page = format!("{cell} {cell}<hr>{cell} <br> {cell}");
+    let check = "<script>checkLayout('.item')</script>";
+    let read = fixture(&page, check, crate::seeds::HARNESS);
+    assert!(
+        matches!(read.outcome, Outcome::Matched),
+        "{:?}",
+        read.outcome
+    );
+    assert_eq!((read.reading.elements, read.reading.expectations), (4, 8));
+    assert!(read.html.unwrap().contains("<hr"));
+    let moved = page.replacen("21px", "22px", 1);
+    let result = fixture(&moved, check, crate::seeds::HARNESS);
+    assert!(matches!(result.outcome, Outcome::Differs(d)
+        if d.attribute == "data-offset-y" && d.got == "15"));
+    for other in [
+        page.replacen("position:absolute", "position:static", 1),
+        page.replace("position:absolute", "position:fixed"),
+        page.replace("position:relative", "position:static"),
+        page.replace("width:24px", "width:auto"),
+        page.replace("inset:21px", "inset:auto"),
+        page.replace("data-offset-x", "data-total-x"),
+        page.replace("<hr>", "<hr><hr style='float:left'>"),
+        page.replace("display:inline-block", "display:inline-flex"),
+    ] {
+        refuse(&other, check, "font");
+    }
+}
+
+#[test]
 fn flex_padding_moves_children_within_a_positioned_item_after_body_text() {
     let page = r#"Introductory text.
         <card-row id="t" style="display:flex;width:240px">

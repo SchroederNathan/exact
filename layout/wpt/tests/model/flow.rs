@@ -67,6 +67,23 @@ pub(super) fn only_child(doc: &Document<'_>, i: usize) -> Option<usize> {
     Some(*id)
 }
 
+pub(super) fn local_absolute(doc: &Document<'_>, computed: &[parity::Computed], i: usize) -> bool {
+    let item = &computed[i].style;
+    item.position == Position::Absolute
+        && item.inset.into_iter().all(LengthValue::is_nonneg_finite_px)
+        && doc.elements[i].parent.is_some_and(|p| {
+            let parent = &computed[p].style;
+            parent.position == Position::Relative
+                && matches!(parent.display, Display::Block | Display::InlineBlock)
+                && parent
+                    .size
+                    .into_iter()
+                    .all(LengthValue::is_nonneg_finite_px)
+                && !parent.writing.mode.is_vertical()
+                && item.writing == parent.writing
+        })
+}
+
 fn text_only(children: &[Child]) -> bool {
     children.iter().all(|c| matches!(c, Child::Text(_)))
         && children

@@ -926,6 +926,17 @@ refuse lost matches by name, and the ordinary replay names new matches.
   For body rows of inline containers alone, a script must leave expectation
   attributes unchanged and all possible check targets must satisfy the
   same geometry limits.
+
+  Plain `br` elements and empty static blocks such as horizontal rules can
+  separate rows of relatively positioned inline-blocks. Moving a row leaves
+  each child's offset from its parent's padding edge unchanged. In standards mode,
+  allow checks of absolute children's border-box sizes and local offsets
+  when their parents have fixed pixel dimensions. Require four nonnegative
+  pixel insets and the same horizontal writing direction as the parent.
+  The root and body must be unstyled. Exclude floats, generated boxes,
+  script edits and checks affected by the harness log. Both browser
+  documents retain the spaces and separators.
+
   A normal block directly inside the body can also group text-free inline
   containers with fixed widths and heights. In that case every check must
   measure the border-box size of a container or its direct child. This
