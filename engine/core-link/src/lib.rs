@@ -115,7 +115,7 @@ pub use style::parse as parse_style;
 const DYNAMIC_STYLES: StyleUnit = StyleUnit {
     borders: Some(exact_core_plan::read_border),
     block: Some(exact_core_plan::unsupported_blocks::<true>),
-    display_scope: Some(exact_core_plan::display_in_scope::<true>),
+    display_scope: Some(exact_core_plan::style_in_scope::<true, true>),
     grid: Some(grid::LINK),
     math: Some(style::math::attach),
     font_math: Some(style::math::resolve_font),
@@ -877,6 +877,7 @@ fn style_entries(
     let (grid_choices, mut baked) = exact_core_plan::grid_style_links(p);
     let mut bound_block = false;
     let mut bound_display = false;
+    let mut filter_calls = false;
     let mut table_choices = BTreeSet::new();
     let mut computed = grid_choices;
     let mut open_scalar = false;
@@ -1233,6 +1234,8 @@ fn style_entries(
             bound_block |= block;
             bound_display |= !block;
         }
+        filter_calls |=
+            id == StyleId::Filter && guarded && exact_core_plan::needs_guard_calls(p, &b);
         computed |= !paint;
         paints |= paint;
         bound_paint |= paint;
@@ -1275,7 +1278,9 @@ fn style_entries(
         ));
     }
     let components = !p.component_defs.is_empty();
-    let display_scope = if bound_display {
+    let display_scope = if filter_calls {
+        format!("Some(exact_core_plan::style_in_scope::<{components}, {bound_display}>)")
+    } else if bound_display {
         format!("Some(exact_core_plan::display_in_scope::<{components}>)")
     } else {
         "None".into()

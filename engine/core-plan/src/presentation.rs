@@ -103,7 +103,8 @@ fn paired_rotations<const CHOICES: bool>(
         computed |= CHOICES && crate::literal_value(p, &angle).is_none();
         axes.next()
             .is_some_and(|axis| p.code_at(axis.expr) == p.code_at(angle.expr))
-            && (!computed || (index == 0 && crate::code::scalar_choice(p, node.arm, &angle)))
+            && (!computed
+                || (index == 0 && crate::code::scalar_choice::<0>(p, node.arm, &angle, false)))
             && accepts(&angle)
     }) && axes.next().is_none()
 }

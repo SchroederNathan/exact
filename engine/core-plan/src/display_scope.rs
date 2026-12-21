@@ -1,4 +1,4 @@
-//! Inputs available to display choices at mount and during row replay.
+//! Inputs available to style choices at mount and during row replay.
 use alloc::{collections::BTreeSet, vec, vec::Vec};
 use exact_core::demand::bindings::DependencyOrder;
 use exact_core_regions::template::component_scopes;
@@ -333,6 +333,20 @@ fn input_order(p: &Plan, inputs: &[Argument]) -> Vec<usize> {
     order.resolvable()
 }
 
+/// Only products with a filter that calls a text function need its type check.
+pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool>(
+    scope: &mut DisplayScope<'_>,
+    node: &exact_plan::NodesRow,
+    binding: &BindingsRow,
+) -> bool {
+    use crate::{vocab::StyleId, BindingKey};
+    if binding.is_style(StyleId::Filter) {
+        crate::code::scalar_choice::<{ crate::GUARD_CALLS }>(scope.plan, node.arm, binding, true)
+    } else {
+        DISPLAY && display_in_scope::<COMPONENTS>(scope, node, binding)
+    }
+}
+
 /// A binding reads in its node's frame. A derive reads in its own frame, even
 /// when the node that uses it is deeper in the tree.
 pub fn display_in_scope<const COMPONENTS: bool>(
@@ -340,7 +354,9 @@ pub fn display_in_scope<const COMPONENTS: bool>(
     node: &exact_plan::NodesRow,
     binding: &BindingsRow,
 ) -> bool {
-    if !COMPONENTS && !scope.plan.component_defs.is_empty() {
+    if binding.id != crate::vocab::StyleId::Display as u16
+        || !COMPONENTS && !scope.plan.component_defs.is_empty()
+    {
         return false;
     }
     if scope.inputs.is_none() {

@@ -629,10 +629,14 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     }
                     // A dynamic binder can know calls that the entry does not link.
                     let filter = b.is_style(StyleId::Filter);
+                    c.filter_guard = SELECT & GUARD_CALLS != 0
+                        && filter
+                        && closed
+                        && code::closed_values(p, &b, |_| Some(())).is_none();
                     let masked = SELECT & GUARD_CALLS != 0
                         && links.property_mask & GUARD_CALLS == 0
-                        && (style == Some(P::DISPLAY) || filter)
-                        && computed::needs_guard_calls(p, &b);
+                        && (c.filter_guard
+                            || style == Some(P::DISPLAY) && computed::needs_guard_calls(p, &b));
                     let paint_ready = paint && (SELECT & GUARD_CALLS != 0 || closed || !filter);
                     c.computed = !masked
                         && !edge_missing
@@ -715,6 +719,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             styled && b.is_style(StyleId::FlexDirection) && sites::reverses_scroll(p, &b);
         c.node_check = c.reverse_scroll
             || c.check_press_target
+            || c.filter_guard
             || c.refused_axis.is_some()
             || selected::needs_node_check::<SELECT>(&b, rule, c.computed);
         next += 1;
@@ -841,7 +846,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let cache_boxes = styled && p.nodes.len() >= 128;
     let mut box_cache = selected::BoxCache::new();
     let mut sig = Vec::new();
-    let mut display_checked = KeyTable::<bool>::new();
+    let mut guard_checked = KeyTable::<bool>::new();
     for (i, n) in p.nodes.iter().enumerate() {
         let node_id = NodesId(i as u32);
         if SELECT & links.property_mask & LISTS != 0
@@ -1257,16 +1262,17 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let grid = b.id == StyleId::GridTemplateColumns as u16;
                 let display = b.id == StyleId::Display as u16;
                 // The block reader checks its own narrower set of root guards and theme names.
-                if display
+                if (display || checked.filter_guard)
                     && checked.block_choice.is_none()
                     && ((checked.themed_display && in_region(n))
                         || !display_scope.is_some_and(|check| {
-                            let key = (u128::from(n.arm.map_or(u32::MAX, |a| a.0)) << 64)
+                            let key = (u128::from(b.id) << 96)
+                                | (u128::from(n.arm.map_or(u32::MAX, |a| a.0)) << 64)
                                 | (u128::from(b.expr.offset) << 32)
                                 | u128::from(b.expr.len);
-                            let (idx, _) = display_checked
-                                .get_or_insert_with(key, || check(&mut scope, &n, &b));
-                            *display_checked.by_index(idx)
+                            let (idx, _) =
+                                guard_checked.get_or_insert_with(key, || check(&mut scope, &n, &b));
+                            *guard_checked.by_index(idx)
                         }))
                 {
                     mark(location, "style-binding.computed", false);

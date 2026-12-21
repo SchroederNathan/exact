@@ -52,6 +52,65 @@ fn foreground_blur_checks_both_choices_with_the_selected_guard_reader() {
 }
 
 #[test]
+fn foreground_blur_checks_inputs_where_the_condition_runs() {
+    let choice = r#"(query.trim().isEmpty() ? "none" : "blur(4px)")"#;
+    let mut links = DYNAMIC.in_column(StyleColumn::Ios);
+    links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
+    let check = |p: &Plan, valid| {
+        let decoded = Plan::decode(&p.encode()).unwrap();
+        let gaps = links.admit(&decoded).unwrap().missing;
+        if valid {
+            assert!(gaps.is_empty(), "{gaps:?}");
+            boot_selected(
+                &decoded,
+                1,
+                Constraints::new(320 * 64, 640 * 64),
+                "/",
+                0.,
+                links,
+            )
+            .unwrap();
+        } else {
+            assert_eq!(gaps, [("style-binding.computed".into(), 1)].into());
+        }
+    };
+    for (derive, value) in [
+        (String::new(), choice),
+        (format!("derive effect = {choice}"), "effect"),
+    ] {
+        let p = plan(&format!(
+            r#"component App:
+  state flag = true
+  state query = " "
+  {derive}
+  view:
+    column:
+      text "Lake" filter={value}
+      if flag:
+        text "Peak"
+"#
+        ));
+        check(&p, true);
+        let mut scoped = p.clone();
+        scoped.slots[1].owner = p.regions[0].arms.iter().next();
+        check(&scoped, false);
+        let mut wrong = p.clone();
+        let b = p
+            .bindings
+            .iter()
+            .find(|b| b.is_style(StyleId::Filter))
+            .unwrap();
+        let expr = code::value_expr(&p, &b).unwrap();
+        assert_eq!(p.code(expr)[..2], [Opcode::LoadSlot as u8, 1]);
+        wrong.code.to_mut()[expr.offset as usize + 1] = 0;
+        check(&wrong, false);
+        let mut late = p;
+        late.slots[1].late = true;
+        check(&late, derive.is_empty());
+    }
+}
+
+#[test]
 fn preview_keeps_column_rotations_in_paint() {
     use native_tables::NativeTables;
     const PREVIEW: NativeTables = {

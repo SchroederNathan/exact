@@ -596,7 +596,7 @@ mod domain {
                         && (jump || op == Opcode::Map)
                         && (arg <= *decision || arg == *other))
                     || (const { SELECT & crate::GUARD_CALLS != 0 }
-                        && super::guard_call(row, op, arg))
+                        && super::guard_call(row, op, arg).is_some())
             })
         {
             return None;
@@ -777,15 +777,15 @@ mod domain {
 pub use domain::{display_toggles, literal_numbers, optional_displays};
 pub(crate) use domain::{external_slot, local_display_guard, value_expr, values as binding_values};
 
-/// A slot can belong to an enclosing instance. Late slots and the route
-/// hold do not supply an ordinary state value when a guard first runs.
+/// Root slots finish late initialization after the first derive pass and before mount.
 pub(crate) fn guard_slot<const COMPONENTS: bool>(
     p: &exact_plan::Plan,
     arm: Option<exact_plan::ArmsId>,
     id: exact_plan::SlotsId,
+    mounted: bool,
 ) -> Option<exact_plan::TypesId> {
     let slot = p.slot(id);
-    (!slot.late
+    ((!slot.late || mounted && slot.owner.is_none())
         && p.route_hold_slot() != Some(id)
         && slot
             .owner
@@ -793,18 +793,19 @@ pub(crate) fn guard_slot<const COMPONENTS: bool>(
     .then_some(slot.ty)
 }
 
-pub(crate) use scalar::boolean_choice;
 #[cfg(not(exact_core_no_std))]
-pub(crate) use scalar::{frame_kind, scalar_choice};
+pub(crate) use scalar::frame_kind;
+pub(crate) use scalar::{boolean_choice, scalar_choice};
 
 mod scalar {
+    use super::BindingKey;
     use alloc::{
         collections::{BTreeMap, BTreeSet},
         vec::Vec,
     };
     use exact_plan::{
-        bytecode::instructions, ArmsId, BindingsRow, Opcode as Op, Plan, SlotsId, TypeKind as Kind,
-        TypesId,
+        bytecode::instructions, ArmsId, BindingsRow, Opcode as Op, Plan, SlotsId, Stdlib,
+        TypeKind as Kind, TypesId,
     };
 
     fn input_type<const COMPONENTS: bool>(
@@ -813,9 +814,10 @@ mod scalar {
         op: Op,
         id: u32,
         rotation: bool,
+        mounted: bool,
     ) -> Option<TypesId> {
         match op {
-            Op::LoadSlot => super::guard_slot::<COMPONENTS>(p, arm, SlotsId(id)),
+            Op::LoadSlot => super::guard_slot::<COMPONENTS>(p, arm, SlotsId(id), mounted),
             Op::LoadDerive => {
                 let row = p.derives.get(id as usize)?;
                 if row.unsettled {
@@ -837,33 +839,41 @@ mod scalar {
         arm: Option<ArmsId>,
         b: &BindingsRow,
     ) -> bool {
-        result::<COMPONENTS>(p, arm, b, None, &mut BTreeSet::new(), 0) == Some(Kind::Bool)
+        result::<COMPONENTS, 0>(p, arm, b, None, &mut BTreeSet::new(), 0, false) == Some(Kind::Bool)
     }
 
-    #[cfg(not(exact_core_no_std))]
-    pub(crate) fn scalar_choice(p: &Plan, arm: Option<ArmsId>, b: &BindingsRow) -> bool {
+    pub(crate) fn scalar_choice<const SELECT: u32>(
+        p: &Plan,
+        arm: Option<ArmsId>,
+        b: &BindingsRow,
+        calls: bool,
+    ) -> bool {
         matches!(
-            result::<true>(p, arm, b, None, &mut BTreeSet::new(), 0),
+            result::<true, SELECT>(p, arm, b, None, &mut BTreeSet::new(), 0, calls),
             Some(Kind::Number | Kind::String)
         )
     }
 
     // The domain walk bounds the returned values. Check the stack on every path
     // to a decision, including predicates and alternatives inside derives.
-    fn result<const COMPONENTS: bool>(
+    fn result<const COMPONENTS: bool, const SELECT: u32>(
         plan: &Plan,
         arm: Option<ArmsId>,
         b: &BindingsRow,
         expected: Option<TypesId>,
         seen: &mut BTreeSet<(u32, usize)>,
         depth: usize,
+        calls: bool,
     ) -> Option<Kind> {
         if depth == super::MAX_CHOICE_DEPTH {
             return None;
         }
         let rotation = crate::paint::rotates(b);
+        let mounted = SELECT & crate::GUARD_CALLS != 0
+            && expected.is_none()
+            && b.is_style(crate::vocab::StyleId::Filter);
         let mut checked_input = |reader, op, id| {
-            let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation)?;
+            let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
             if op == Op::LoadDerive && seen.insert((id, depth)) {
                 let inner = BindingsRow {
                     expr: super::domain::alternative_body(plan, id)?,
@@ -871,12 +881,13 @@ mod scalar {
                 };
                 let owner = plan.derives[id as usize].owner;
                 let row = plan.type_(ty);
-                if result::<COMPONENTS>(plan, owner, &inner, Some(ty), seen, depth + 1)? != row.kind
-                {
+                let check_body = result::<COMPONENTS, SELECT>;
+                let kind = check_body(plan, owner, &inner, Some(ty), seen, depth + 1, calls)?;
+                if kind != row.kind {
                     return None;
                 }
                 if row.kind == Kind::String && !row.fields.is_empty() {
-                    super::binding_closed_values(plan, &inner, |v| {
+                    super::binding_closed_values_with::<SELECT>(plan, &inner, true, |v| {
                         v.conforms(plan, ty).then_some(())
                     })?;
                 }
@@ -962,6 +973,17 @@ mod scalar {
                     stack.clear();
                     row.kind
                 }
+                Op::Call
+                    if SELECT & crate::GUARD_CALLS != 0
+                        && calls
+                        && stack.pop()? == Kind::String =>
+                {
+                    match super::guard_call(b, step.op, arg)? {
+                        Stdlib::Trim => Kind::String,
+                        Stdlib::IsEmpty => Kind::Bool,
+                        _ => return None,
+                    }
+                }
                 Op::Neg if stack.last() == Some(&Kind::Number) => continue,
                 Op::Not if stack.last() == Some(&Kind::Bool) => continue,
                 Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
@@ -1019,7 +1041,7 @@ mod scalar {
             arm,
             op,
             depth,
-            |owner, op, id| input_type::<true>(p, owner, op, id, false),
+            |owner, op, id| input_type::<true>(p, owner, op, id, false, false),
             |item| Some(p.type_(item).kind),
         )
     }
@@ -1323,16 +1345,16 @@ pub(crate) fn guarded_values<const SELECT: u32>(
     domain::values::<SELECT>(p, b, false, false, add)
 }
 
-/// Whether an instruction of a guard is a call the table's `guards` block admits for the
-/// style the binding sets. A product whose links do not select the block holds none of
-/// this.
+/// Return the call only when the binding's style admits it in the guards table.
 #[inline(never)]
-pub(crate) fn guard_call(b: &exact_plan::BindingsRow, op: Opcode, function: u64) -> bool {
-    op == Opcode::Call
-        && b.kind == exact_plan::BindingKind::Style
-        && crate::support::GUARD_CALLS
-            .iter()
-            .any(|&(style, call)| style == b.id && Stdlib::from_wire(function as u8) == Some(call))
+fn guard_call(b: &BindingsRow, op: Opcode, function: u64) -> Option<Stdlib> {
+    if op != Opcode::Call || b.kind != exact_plan::BindingKind::Style {
+        return None;
+    }
+    let call = Stdlib::from_wire(function as u8)?;
+    crate::support::GUARD_CALLS
+        .contains(&(b.id, call))
+        .then_some(call)
 }
 
 /// Returns the direct static literal [`exact_plan::Value`] of a binding expression (matching
