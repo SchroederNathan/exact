@@ -103,14 +103,11 @@ fn run_recipe_output(
                 "cannot start {program}: {error}; check the pinned toolchain"
             ))
         })?;
-    if !output.status.success() {
-        return Err(Failure::Internal(format!(
-            "{program} {} refused ({}):\n{}\n{}",
-            args.join(" "),
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
+    reject_if!(!output.status.success() =>
+        "{program} {} refused ({}):\n{}\n{}",
+        args.join(" "),
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr));
     Ok(output)
 }

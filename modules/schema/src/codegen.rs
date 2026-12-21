@@ -126,8 +126,11 @@ fn operations<'a>(schema: &'a ModuleSchema, slice: &str) -> Vec<&'a OperationDec
         .collect()
 }
 
-fn args_name(type_prefix: &str, op: &OperationDecl) -> String {
-    format!("{type_prefix}_{}Args", pascal_ident(&op.name))
+/// Swift and Kotlin argument types preserve underscores in operation identifiers.
+pub fn args_name<'a>(schema: &'a ModuleSchema, op: &'a OperationDecl) -> impl fmt::Display + 'a {
+    let prefix = PascalSlug(&schema.package_id);
+    let name = PascalIdent(&op.name);
+    fmt::from_fn(move |f| write!(f, "{prefix}_{name}Args"))
 }
 
 fn callback_name(type_prefix: &str, op: &OperationDecl, callback: &str) -> String {
@@ -223,7 +226,7 @@ fn check_native_declarations<'a>(
     for &slice in slices {
         for op in schema.operations.iter().filter(|o| o.slice == slice) {
             record(
-                Cow::Owned(args_name(&type_prefix, op)),
+                Cow::Owned(args_name(schema, op).to_string()),
                 DeclSource::OpArgs(slice, &op.name),
             );
             for cb in &op.callbacks {
@@ -320,6 +323,21 @@ fn native_package(
     Ok(files.into_iter().map(|(file, _)| file).collect())
 }
 
+/// Quote Swift keywords only where the declared name appears as a Swift member.
+pub fn swift_member(name: &str) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| match name {
+        "Any" | "Self" | "Type" | "as" | "associatedtype" | "break" | "case" | "catch"
+        | "class" | "continue" | "default" | "defer" | "deinit" | "do" | "else" | "enum"
+        | "extension" | "fallthrough" | "false" | "fileprivate" | "for" | "func" | "guard"
+        | "if" | "import" | "in" | "init" | "inout" | "internal" | "is" | "let" | "nil"
+        | "open" | "operator" | "precedencegroup" | "private" | "protocol" | "public"
+        | "repeat" | "rethrows" | "return" | "self" | "static" | "struct" | "subscript"
+        | "super" | "switch" | "throw" | "throws" | "true" | "try" | "typealias" | "var"
+        | "where" | "while" => write!(f, "`{name}`"),
+        _ => f.write_str(name),
+    })
+}
+
 /// Generates Swift 6 (`-swift-version 6`) strict-concurrency typed stubs importing
 /// `module_alias` (`ExactModules` or `ExactModules_<ToolchainABI>`) for one slice, with the
 /// enums and shapes it reaches ([`reachable_types`]) and no other. Two slices of one package
@@ -392,12 +410,8 @@ fn emit_swift_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
     let type_prefix = PascalSlug(&schema.package_id);
     let ops = operations(schema, slice);
     for op in &ops {
-        let op_pascal = PascalIdent(&op.name);
-        writeln!(
-            out,
-            "public struct {type_prefix}_{op_pascal}Args: Sendable, Equatable {{"
-        )
-        .unwrap();
+        let args = args_name(schema, op);
+        writeln!(out, "public struct {args}: Sendable, Equatable {{").unwrap();
         for f in &op.args {
             writeln!(
                 out,
@@ -429,7 +443,8 @@ fn emit_swift_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
         for cb in &op.callbacks {
             writeln!(
                 out,
-                "public struct {type_prefix}_{op_pascal}_{}Callback: Sendable {{",
+                "public struct {type_prefix}_{}_{}Callback: Sendable {{",
+                PascalIdent(&op.name),
                 PascalIdent(&cb.name)
             )
             .unwrap();
@@ -454,9 +469,9 @@ fn emit_swift_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
         }
         writeln!(
             out,
-            "    func {}(context: CallContext, args: {type_prefix}_{}Args) async throws -> {}",
-            op.name,
-            PascalIdent(&op.name),
+            "    func {}(context: CallContext, args: {}) async throws -> {}",
+            swift_member(&op.name),
+            args_name(schema, op),
             SwiftType(&op.result, false)
         )
         .unwrap();
@@ -704,13 +719,13 @@ fn emit_kotlin_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
     let type_prefix = PascalSlug(&schema.package_id);
     let ops = operations(schema, slice);
     for op in &ops {
-        let op_pascal = PascalIdent(&op.name);
+        let args = args_name(schema, op);
         if op.args.is_empty() {
-            writeln!(out, "object {type_prefix}_{op_pascal}Args {{").unwrap();
+            writeln!(out, "object {args} {{").unwrap();
             writeln!(out, "    fun validate() {{}}").unwrap();
             writeln!(out, "}}\n").unwrap();
         } else {
-            writeln!(out, "data class {type_prefix}_{op_pascal}Args(").unwrap();
+            writeln!(out, "data class {args}(").unwrap();
             for (i, f) in op.args.iter().enumerate() {
                 let comma = if i + 1 == op.args.len() { "" } else { "," };
                 writeln!(
@@ -767,7 +782,8 @@ fn emit_kotlin_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
         for cb in &op.callbacks {
             writeln!(
                 out,
-                "data class {type_prefix}_{op_pascal}_{}Callback(",
+                "data class {type_prefix}_{}_{}Callback(",
+                PascalIdent(&op.name),
                 PascalIdent(&cb.name)
             )
             .unwrap();
@@ -783,9 +799,9 @@ fn emit_kotlin_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
     for op in &ops {
         writeln!(
             out,
-            "    suspend fun {}(context: CallContext, args: {type_prefix}_{}Args): {}",
+            "    suspend fun {}(context: CallContext, args: {}): {}",
             op.name,
-            PascalIdent(&op.name),
+            args_name(schema, op),
             KotlinType(&op.result, false)
         )
         .unwrap();

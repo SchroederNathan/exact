@@ -525,6 +525,29 @@ component Panel:
         }
 
         #[test]
+        fn uikit_rotation_follows_a_trimmed_query_and_clears_both_fields() {
+            let (mut engine, mut scene) = open_ios(
+                r#"component App:
+  state query = " "
+  action change:
+    query = query == "North" ? "" : "North"
+  view:
+    column:
+      button "Change" press=change testId="change"
+      text "Next" testId="arrow" rotate=(query.trim().isEmpty() ? "none" : "y 90deg")
+"#,
+            );
+            let [change, arrow] = ["change", "arrow"].map(|id| find_by_test_id(&mut engine, id));
+            assert_eq!(rotation(&scene, arrow), None);
+            for pose in [Some(([0., 1., 0.], 90.)), None] {
+                assert_eq!(engine.post(Event::Press { node: change }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+                apply_next(&mut engine, &mut scene);
+                assert_eq!(rotation(&scene, arrow), pose);
+            }
+        }
+
+        #[test]
         fn uikit_rotation_tracks_short_circuit_inputs_when_the_active_guard_changes() {
             let (mut engine, mut scene) = open_ios(
                 r#"component App:

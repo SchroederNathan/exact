@@ -1,4 +1,5 @@
 use super::*;
+use crate::windows_host as android;
 use std::process::Command;
 
 fn prepare_stage(sdk: &Sdk, stage: &Path) {
@@ -81,7 +82,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
         fs::write(path, b"replacement").unwrap();
     }
     fs::write(resources.join(HYBRID_PLAN), bytes).unwrap();
-    assert!(!assemble(&sdk, Some(&stage), dir.path(), Some(&resources)).unwrap());
+    assert!(!assemble(&sdk, Some(&stage), dir.path(), Some(&resources), None).unwrap());
     let apk = dir.path().join("aligned.apk");
     let list = Command::new(&sdk.zip)
         .args(["list", "-v"])
@@ -148,7 +149,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
     assert_eq!(fs::read(stage.join("unsigned.apk")).unwrap(), original);
 }
 
-fn hello_plan(app: &Path, body: &str) -> Plan {
+fn write_app(app: &Path, body: &str) {
     let entry = app.join("app.contract");
     fs::write(
         app.join("app.json"),
@@ -156,24 +157,41 @@ fn hello_plan(app: &Path, body: &str) -> Plan {
     )
     .unwrap();
     fs::write(&entry, format!("component Hello:\n  view:\n    {body}\n")).unwrap();
+}
+
+fn hello_plan(app: &Path, body: &str) -> Plan {
+    write_app(app, body);
     let contract::PortCompiled::Ordinary(plan, _) =
-        contract::compile_path_ported_for_target(&entry, "android").unwrap()
+        contract::compile_path_ported_for_target(&app.join("app.contract"), "android").unwrap()
     else {
         panic!("expected an ordinary plan");
     };
     plan
 }
 
+const CARD: &str = r##"column display="flex" padding=8:
+      text "Card" color="#123456"
+      image "assets/sample.png" width=96 height=48"##;
+
 #[test]
-fn seeded_source_build_accepts_only_the_fixed_hello_interface() {
+fn seeded_source_build_admits_static_views_and_refuses_optional_features() {
     let dir = tempfile::tempdir().unwrap();
     let check = |body: &str| check_resource_plan(None, &hello_plan(dir.path(), body));
     check(r#"text "Edited""#).unwrap();
+    check(r#"text "Edited" width=80"#).unwrap();
+    check(CARD).unwrap();
     for body in [
-        r#"text "Edited" width=80"#,
-        "column:\n      text \"Edited\"",
+        r#"column:
+      if true:
+        text "Conditional""#,
+        r#"image "https://example.com/card.png" width=96 height=48"#,
+        r#"column background-color="Canvas":
+      text "Edited""#,
+        r##"text:
+      text "Hello "
+      text "world" color="#123456""##,
     ] {
-        assert!(check(body).unwrap_err().contains("Hello"), "{body}");
+        assert!(check(body).unwrap_err().contains("host-pack"), "{body}");
     }
 }
 
@@ -181,19 +199,42 @@ fn seeded_source_build_accepts_only_the_fixed_hello_interface() {
 #[test]
 #[ignore = "requires Android SDK, JDK, Kotlin, pinned Android Rust target and offline Cargo dependencies"]
 fn source_build_packages_hello_from_checkout() {
+    build_source_fixture(r#"text "Hello from source""#, "EXACT_ANDROID_TEST_APK");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires Android SDK, JDK, Kotlin, pinned Android Rust target and offline Cargo dependencies"]
+fn source_build_packages_card_from_checkout() {
+    build_source_fixture(CARD, "EXACT_ANDROID_CARD_APK");
+}
+
+#[cfg(unix)]
+fn build_source_fixture(body: &str, export: &str) {
     let (sdk, root) = crate::hybrid_sdk(true).unwrap();
     crate::windows_host::check_source(&root.unwrap(), &sdk).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
-    let plan = hello_plan(app, r#"text "Hello from source""#);
-    let assets = app.join("staged resources");
-    fs::create_dir_all(assets.join("assets")).unwrap();
-    let bytes = plan.encode();
-    fs::write(assets.join(HYBRID_PLAN), &bytes).unwrap();
+    write_app(app, body);
+    fs::create_dir(app.join("assets")).unwrap();
+    fs::write(
+        app.join("assets/sample.png"),
+        include_bytes!("../../../../../apps/apple-images/assets/sample.png"),
+    )
+    .unwrap();
+    let plan = android::compile(app, None, true).unwrap();
+    let assets = android::stage(app, app, &plan).unwrap();
     let apk = app.join("app.apk");
     let sizes = package_hybrid_to(None, app, &apk, Some(&plan), Some(&assets)).unwrap();
-    assert_eq!(sizes.plan, bytes.len() as u64);
-    if let Some(output) = std::env::var_os("EXACT_ANDROID_TEST_APK") {
+    assert_eq!(sizes.plan, plan.encode().len() as u64);
+    let bytes = fs::read(&apk).unwrap();
+    for key in [
+        b"assets/app_assets/sample.png".as_slice(),
+        b"Lexact/android/images/ImageDiskCache;",
+    ] {
+        assert_eq!(bytes.windows(key.len()).any(|w| w == key), body == CARD);
+    }
+    if let Some(output) = std::env::var_os(export) {
         let mut file = fs::File::create_new(output).unwrap();
         std::io::copy(&mut fs::File::open(apk).unwrap(), &mut file).unwrap();
     }
@@ -338,7 +379,7 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
     }
     let assemble_stage = |dir: &Path| {
         fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk")).unwrap();
-        assemble(&sdk, Some(&stage), &tool_path(dir)?, None)
+        assemble(&sdk, Some(&stage), &tool_path(dir)?, None, None)
     };
     let scratch = tempfile::tempdir_in(&home).unwrap();
     assert!(assemble_stage(scratch.path()).unwrap());
@@ -456,7 +497,7 @@ fn windows_compiles_selected_kotlin_in_private_storage() {
     let scratch = tempfile::tempdir().unwrap();
     let compile = |dir: &Path| {
         fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk")).unwrap();
-        assemble(&sdk, Some(&stage), &tool_path(dir)?, None)
+        assemble(&sdk, Some(&stage), &tool_path(dir)?, None, None)
     };
     assert!(compile(scratch.path()).unwrap());
     let dex = scratch.path().join("payload");
@@ -475,4 +516,149 @@ fn windows_compiles_selected_kotlin_in_private_storage() {
     let other = tempfile::tempdir().unwrap();
     let error = compile(other.path()).unwrap_err();
     assert!(error.contains("compile Android host Kotlin"), "{error}");
+}
+
+#[test]
+fn android_relink_refuses_video_and_generated_activity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let check = |manifest: &str, node: &str, reason: &str| {
+        std::fs::write(app.join("app.json"), manifest).unwrap();
+        std::fs::write(
+            app.join("app.contract"),
+            format!("component App:\n  view:\n    {node}\n"),
+        )
+        .unwrap();
+        let err = android::compile(app, Some(app), true).err().unwrap();
+        assert!(err.contains(reason), "{err}");
+    };
+    let hello = r#"{"app":{"id":"com.exact.hello","name":"Hello"}}"#;
+    check(
+        hello,
+        r#"video src="https://example.com/clip.mp4""#,
+        "text or images",
+    );
+    check(
+        &hello.replacen('{', r#"{"orientation":"portrait","#, 1),
+        r#"text "Hi""#,
+        "generated host providers",
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn android_images_keep_nested_paths_and_skip_private_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("assets");
+    for name in [
+        "icons/test.PNG",
+        "icons/private.txt",
+        ".cache/debug.png",
+        ".hidden.jpg",
+        "hidden.png",
+        "private/photo.jpg",
+    ] {
+        let path = src.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"current").unwrap();
+    }
+    for name in ["hidden.png", "private"] {
+        assert!(std::process::Command::new("attrib.exe")
+            .arg("+H")
+            .arg(src.join(name))
+            .status()
+            .unwrap()
+            .success());
+    }
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("private.png"), b"secret").unwrap();
+    assert!(std::process::Command::new("cmd.exe")
+        .current_dir(tmp.path())
+        .args(["/d", "/c", "mklink", "/J", r"assets\linked", "outside"])
+        .status()
+        .unwrap()
+        .success());
+    if let Err(e) =
+        std::os::windows::fs::symlink_file(outside.join("private.png"), src.join("link.png"))
+    {
+        assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+    }
+    assert!(src.join("linked/private.png").is_file());
+    let mut found = Vec::new();
+    for dir in [&src, &src.join("private"), &src.join("linked")] {
+        android::visit_images(dir, &mut |file| {
+            found.push(file.to_owned());
+            Ok(())
+        })
+        .unwrap();
+    }
+    assert_eq!(found, [src.join("icons/test.PNG")]);
+}
+
+#[test]
+fn seeded_source_selects_the_kotlin_image_host_only_for_an_image_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (body, images) in [(r#"text "Card""#, false), (CARD, true)] {
+        let plan = hello_plan(dir.path(), body);
+        let sources = kotlin_sources(&root, exact_core_link::plan_uses_images(&plan)).unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        for name in [
+            "ImageStore.kt",
+            "AppFiles.kt",
+            "ImageDiskCache.kt",
+            "ExactSymbolRenderer.kt",
+            "ImageResultsStub.kt",
+        ] {
+            assert_eq!(has(name), images, "{name}");
+        }
+        for name in ["ImageStoreStub.kt", "ExactSymbolStub.kt"] {
+            assert_eq!(has(name), !images, "{name}");
+        }
+        assert!(!has("ImageEvents.kt") && !has("ImageResults.kt"));
+        assert!(sources.iter().all(|p| p.is_file()));
+    }
+}
+
+#[test]
+fn seeded_source_and_relink_require_exact_nonempty_paths_at_staging() {
+    use crate::hybrid_fixture::build_zip;
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    let input = app.join("assets/icons");
+    fs::create_dir_all(&input).unwrap();
+    let image = input.join("card.png");
+    fs::write(&image, b"card").unwrap();
+    fs::write(input.join("unused.png"), []).unwrap();
+    fs::write(input.join("other.png"), b"unused").unwrap();
+    fs::write(input.join(".hidden.png"), b"hidden").unwrap();
+    let compile = |name: &str| {
+        let body = format!(r#"image "assets/icons/{name}" width=96 height=48"#);
+        let plan = hello_plan(app, &body);
+        let pack = build_zip(&[(HYBRID_PLAN, &plan.encode(), 0)], false);
+        fs::write(app.join("unsigned.apk"), pack).unwrap();
+        plan
+    };
+    let plan = compile("card.png");
+    for pack in [None, Some(app)] {
+        android::compile(app, pack, true).unwrap();
+    }
+    let stage = android::stage(app, app, &plan).unwrap();
+    let output = stage.join("assets/app_assets/icons");
+    assert_eq!(fs::read(output.join("card.png")).unwrap(), b"card");
+    assert_eq!(fs::read_dir(output).unwrap().count(), 1);
+    fs::remove_file(&image).unwrap();
+    let next = tempfile::tempdir().unwrap();
+    let error = android::stage(app, next.path(), &plan).unwrap_err();
+    assert!(error.contains("assets/icons/card.png"), "{error}");
+    fs::write(&image, b"card").unwrap();
+    for name in ["unused.png", "missing.png", "CARD.png", ".hidden.png"] {
+        compile(name);
+        assert!(android::compile(app, Some(app), false).is_ok());
+        for pack in [None, Some(app)] {
+            let reason = android::compile(app, pack, true).err().unwrap();
+            assert!(reason.contains(&format!("assets/icons/{name}")), "{reason}");
+        }
+    }
 }

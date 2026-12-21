@@ -40,7 +40,7 @@ impl IosAdmissionRefusal {
     }
 }
 
-const ROTATION_HINT: &str = "On macOS, use a literal rotation around z. On iOS, use one rotate declaration with a literal angle or a Boolean choice between literal angles. If the guard reads a component prop, rotate a wrapper in the caller. Give the dataset literal keys and vary only their values. On a gesture node, rotate around the z axis. Move nonzero rotations off the transformDragFor handle and its ancestors.";
+const ROTATION_HINT: &str = "Use one `rotate` declaration with a literal angle or a Boolean choice between literal angles. On macOS and on iOS gesture nodes, rotate around the z axis. If the guard reads a component prop, rotate a wrapper in the caller. Give the dataset literal keys and vary only their values. Move nonzero rotations off the transformDragFor handle and its ancestors.";
 
 const TRANSITION_HINT: &str = "Use a literal transition list or `none`. On iOS, you can choose among literal lists with the same properties and delay per property. Vary only duration and supported easing, such as `linear` or `ease-out`.";
 
@@ -220,6 +220,13 @@ pub fn admit_ios_plan(
     is_origin: bool,
 ) -> Result<(), Vec<IosAdmissionRefusal>> {
     check_ios_plan(plan, app_dir, is_origin, true).map(drop)
+}
+
+/// Apply the same whole-plan checks to a scroll view for builds and target checks.
+pub fn select_scroll_views(plan: &mut Plan, map: &contract::SourceMap) {
+    map.select_native_scroll_views(plan, "ios", |p, linked| {
+        check_ios_plan(p, map.compiled_app_root(), false, linked)
+    });
 }
 
 /// Run UIKit presentation checks even when shared engine admission already refused the plan.

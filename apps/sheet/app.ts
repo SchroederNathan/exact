@@ -234,32 +234,50 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
   // A later fill can start inside an earlier one. Carry its original
   // source and total offset until the last edit touching each cell.
   const fills = new Map<number, { source: string, down: number, right: number }>()
+  // Later pastes can widen a table without moving an earlier fill.
+  const stride = letters.length
   for (const edit of edits) {
-    if (edit.fill) {
+    if (edit.fill && edit.fill !== "expand") {
       const across = edit.fill === "right"
-      if ((!across && edit.fill !== "down") ||
+      if ((!across && edit.fill !== "down" && edit.fill !== "clear") ||
           edit.row < 0 || edit.height < 1 || edit.row + edit.height > data.length ||
           edit.column < 0 || edit.width < 1 || edit.column + edit.width > width) {
         return empty("Choose a range inside the table.")
+      }
+      if (edit.fill === "clear") {
+        const end = edit.column + edit.width
+        for (let r = edit.row; r < edit.row + edit.height; r++) {
+          data.at(r)!.fill("", edit.column, end)
+          for (let c = edit.column; c < end; c++) fills.delete(r * stride + c)
+        }
+        continue
       }
       const count = across ? edit.height : edit.width
       const length = across ? edit.width : edit.height
       for (let i = 0; i < count; i++) {
         const r = across ? edit.row + i : edit.row
         const c = across ? edit.column : edit.column + i
-        const start = r * width + c
+        const start = r * stride + c
         const prior = fills.get(start)
         const source = prior?.source ?? data.at(r)?.at(c) ?? ""
         for (let delta = 1; delta < length; delta++) {
           const down = (prior?.down ?? 0) + (across ? 0 : delta)
           const right = (prior?.right ?? 0) + (across ? delta : 0)
-          fills.set(start + (across ? delta : delta * width), { source, down, right })
+          fills.set(start + (across ? delta : delta * stride), { source, down, right })
         }
       }
       continue
     }
     const block = edit.text.split("\n").map(line => line.split("\t"))
     const columns = block[0].length
+    if (edit.fill === "expand") {
+      const rows = Math.max(data.length, edit.row + block.length)
+      width = Math.max(width, edit.column + columns)
+      if (rows > 512 || width > letters.length || rows * width > 3072) {
+        return empty("Undo the paste to keep the table within the size limit.")
+      }
+      while (data.length < rows) data.push([])
+    }
     if (edit.row < 0 || edit.column < 0 ||
         edit.column + columns > width || edit.text.length > 256 || /[\r\0]/.test(edit.text) ||
         block.some(row => row.length !== columns)) {
@@ -271,13 +289,13 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
       if (!row) return empty("The pasted cells extend past the table.")
       while (row.length < edit.column) row.push("")
       row.splice(edit.column, columns, ...cells)
-      for (let c = 0; c < columns; c++) fills.delete(r * width + edit.column + c)
+      for (let c = 0; c < columns; c++) fills.delete(r * stride + edit.column + c)
       r++
     }
   }
   for (const [i, fill] of fills) {
-    const row = data.at(Math.floor(i / width))!
-    const c = i % width
+    const row = data.at(Math.floor(i / stride))!
+    const c = i % stride
     const source = shifted(fill.source, fill.down, fill.right)
     if (source.length > 256) return empty("Undo the fill to keep each cell within 256 characters.")
     while (row.length < c) row.push("")

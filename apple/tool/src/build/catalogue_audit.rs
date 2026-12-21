@@ -49,9 +49,7 @@ pub(super) fn check_compiler_inputs(
             }
         }
     }
-    if records.is_empty() {
-        return Err("Cargo reported no compiler dependency records".into());
-    }
+    reject_if!(records.is_empty() => "Cargo reported no compiler dependency records");
     for message in messages
         .iter()
         .filter(|m| m["reason"] == "build-script-executed")
@@ -95,16 +93,11 @@ pub(super) fn check_compiler_inputs(
 }
 
 fn read_record(record: &Path, build: &Path) -> Result<String> {
-    if !record
+    let local = record
         .canonicalize()
-        .is_ok_and(|path| path.starts_with(build))
-    {
-        return Err(format!(
-            "Cargo record {} is missing or outside its build directory",
-            record.display()
-        )
-        .into());
-    }
+        .is_ok_and(|path| path.starts_with(build));
+    reject_if!(!local =>
+        "Cargo record {} is missing or outside its build directory", record.display());
     fs::read_to_string(record)
         .map_err(|error| format!("read Cargo record {}: {error}", record.display()).into())
 }
@@ -115,12 +108,8 @@ pub(super) fn check_build_environment(data: &str) -> Result<()> {
             .strip_prefix("cargo:rerun-if-env-changed=")
             .or_else(|| line.strip_prefix("cargo::rerun-if-env-changed="))
         {
-            if !super::declared_build_environment(variable) {
-                return Err(format!(
-                    "build script observes undeclared environment variable {variable}"
-                )
-                .into());
-            }
+            reject_if!(!super::declared_build_environment(variable) =>
+                "build script observes undeclared environment variable {variable}");
         }
     }
     Ok(())

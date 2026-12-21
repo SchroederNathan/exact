@@ -364,6 +364,70 @@ fn seeded_save_playlist_exports_only_the_selected_filenames_in_live_order() {
 }
 
 #[test]
+fn seeded_repeat_retires_the_finished_load_even_with_one_track() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ["Intro.wav", "Harbor.mp4"].map(|name| {
+        let file = root.path().join(name);
+        std::fs::write(&file, [0; 8]).unwrap();
+        file
+    });
+    for count in [1, 2] {
+        let queue = Playlist::open(&paths[..count]).unwrap();
+        let mut app = Display::with_calls(plan().unwrap(), queue, (640, 480), 96, || {}).unwrap();
+        let show = |frame, _| Ok(frame);
+        let track =
+            |app: &Display<Playlist>| app.host.companion().audio.values().next().unwrap().clone();
+        let send = |app: &mut Display<Playlist>, event| {
+            app.host.audio_event(&track(app), event).unwrap();
+            app.dispatch(Input::Tick, show).unwrap();
+        };
+        app.dispatch(Input::Expose, show).unwrap();
+        click(&mut app, "repeat");
+        assert!(track(&app).paused);
+        click(&mut app, "toggle");
+        let first = track(&app);
+        if count == 2 {
+            send(&mut app, AudioEvent::Ended);
+            assert_ne!(track(&app).source, first.source);
+        }
+        send(&mut app, AudioEvent::Ended);
+        let wrapped = track(&app);
+        assert_eq!(wrapped.source, first.source);
+        assert!(!wrapped.paused);
+        assert_ne!(wrapped, first);
+        click(&mut app, "next");
+        let before = track(&app);
+        send(&mut app, AudioEvent::TimeUpdate(5.));
+        let ctrl = Held {
+            control: true,
+            ..Held::default()
+        };
+        for repeat in [false, true] {
+            app.dispatch(Input::Stroke("r", ctrl, repeat), show)
+                .unwrap();
+        }
+        assert_eq!(track(&app), before);
+        assert_eq!(app.host.text("time").as_deref(), Some("0:05 / –:––"));
+        send(&mut app, AudioEvent::Ended);
+        let after = track(&app);
+        assert_eq!(after.source, before.source);
+        assert_ne!(after, before);
+        assert!(!after.paused);
+        assert_eq!(app.host.text("time").as_deref(), Some("0:00 / –:––"));
+        app.host.audio_event(&before, AudioEvent::Error).unwrap();
+        app.dispatch(Input::Tick, show).unwrap();
+        assert_eq!(track(&app), after);
+        send(&mut app, AudioEvent::Error);
+        assert!(track(&app).paused);
+        click(&mut app, "repeat");
+        click(&mut app, "toggle");
+        send(&mut app, AudioEvent::Ended);
+        assert_eq!(app.host.text("status").as_deref(), Some("Finished"));
+        assert!(track(&app).paused);
+    }
+}
+
+#[test]
 fn seeded_play_next_keeps_the_current_load_and_uses_track_identity() {
     let root = tempfile::tempdir().unwrap();
     let paths = ["Intro.wav", "Harbor.wav", "Outro.wav", "Harbor.mp3"].map(|name| {

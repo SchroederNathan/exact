@@ -4,10 +4,11 @@ use super::{
     LineHeight, Resolved, Writing, DEFAULT_SERIF, VIEWPORT,
 };
 use crate::{css::Subject, document::DomNode, reading::LineStyle};
-use exact_layout::{LayoutUnit, LeafMetrics, LengthValue};
+use exact_layout::{CalcTable, LayoutUnit, LeafMetrics, LengthValue};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod flex_items;
+mod grid_items;
 
 #[derive(Default)]
 pub(super) struct Formatted {
@@ -57,6 +58,10 @@ fn line_rules(doc: &Document<'_>, body: usize) -> Result<BTreeMap<usize, LineSty
 
 fn regular_serif(style: &Resolved) -> bool {
     style.font.family == Family::Serif && style.font.weight == 400 && style.font.size == 16.
+}
+
+fn is_log(node: &DomNode) -> bool {
+    node.attrs.get("id").is_some_and(|id| id == "log")
 }
 
 fn empty_log(node: &DomNode, style: &Resolved, body: usize) -> bool {
@@ -141,6 +146,7 @@ pub(super) fn prepare(
     styles: &[Resolved],
     computed: &[parity::Computed],
     generated: bool,
+    calc: &CalcTable,
 ) -> Result<Formatted, String> {
     let pseudo = doc.rules.iter().any(|r| r.styles_first_line());
     if generated
@@ -163,7 +169,19 @@ pub(super) fn prepare(
         .position(|n| n.name == "body")
         .ok_or(CONTEXT)?;
     if !pseudo {
-        return Ok(flex_items::prepare(doc, styles, computed, body).unwrap_or_default());
+        // The harness replaces the log's contents before measuring the boxes.
+        if !styles[body].unstyled
+            || doc
+                .elements
+                .iter()
+                .zip(styles)
+                .any(|(node, style)| is_log(node) && !empty_log(node, style, body))
+        {
+            return Ok(Formatted::default());
+        }
+        return Ok(flex_items::prepare(doc, styles, computed, body)
+            .or_else(|| grid_items::prepare(doc, styles, computed, body, calc))
+            .unwrap_or_default());
     }
     let rules = line_rules(doc, body)?;
     if rules.is_empty() {
@@ -178,7 +196,7 @@ pub(super) fn prepare(
     for (i, cascade) in doc.cascades().enumerate() {
         let node = &doc.elements[i];
         let style = &styles[i];
-        if node.attrs.get("id").is_some_and(|id| id == "log") {
+        if is_log(node) {
             if !empty_log(node, style, body) || rules.contains_key(&i) {
                 return Err(CONTEXT.into());
             }

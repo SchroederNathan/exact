@@ -142,6 +142,23 @@ impl Control {
             .map(|(i, (_, label))| (FORMAT + i as u32, label))
     }
 
+    /// Frequent commands with short, literal captions for native buttons.
+    #[cfg(feature = "field-markdown")]
+    pub fn markdown_buttons() -> impl Iterator<Item = (u32, &'static str)> {
+        STYLES
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, (style, _))| {
+                let label = match style {
+                    Format::Bold => "Bold",
+                    Format::Italic => "Italic",
+                    Format::Code => "Code",
+                    _ => return None,
+                };
+                Some((FORMAT + i as u32, label))
+            })
+    }
+
     #[cfg(feature = "field-markdown")]
     pub unsafe fn format_selection(
         &self,

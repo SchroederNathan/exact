@@ -935,6 +935,15 @@ pub(crate) fn merge_noopener(rel: Option<&str>) -> String {
 pub(crate) fn has_prop(plan: &Plan, site: usize, id: PropId) -> bool {
     binding(plan, site, id).is_some()
 }
+
+pub(crate) fn hidden(plan: &Plan, site: usize) -> Option<bool> {
+    let binding = binding(plan, site, PropId::AccessibilityElementsHidden)?;
+    match crate::expr::constant(plan, binding.expr, &Scope::default())? {
+        exact_plan::Value::Bool(hidden) => Some(hidden),
+        _ => None,
+    }
+}
+
 /// Per-site attributes share the same declaration and value printer. References
 /// select a lifetime before emission; a repeated target follows its row's key.
 #[allow(clippy::too_many_arguments, reason = "Grouping adds a one-use type.")]
@@ -1111,8 +1120,7 @@ pub(crate) fn expression_scoped(
         && tag == "svg"
         && plan.node(exact_plan::NodesId(site as u32)).node_type
             == exact_kernel_style::NodeType::Image as u8
-        && !has_prop(plan, site, PropId::AccessibilityRole)
-        && !has_prop(plan, site, PropId::AccessibilityElementsHidden)
+        && artwork::hide_when_empty(plan, site)
     {
         match serde_json::from_str::<String>(value) {
             Ok(label) if !label.is_empty() => {}

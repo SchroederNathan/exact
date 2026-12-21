@@ -142,12 +142,22 @@ impl Reads {
 /// One declared JSON exchange per press. Only the owning window can use it.
 #[cfg(feature = "loopback")]
 pub struct Loopback {
+    #[cfg(feature = "post-attention")]
+    pub(crate) attention: Option<PostAttention>,
     #[cfg(feature = "loopback-stream")]
     pub(crate) stream: Option<crate::ndjson::Streams>,
     plan: Arc<exact_plan::Plan>,
     active: Option<(exact_engine_api::Ticket, bool)>,
     reads: Reads,
     agent: ureq::Agent,
+}
+
+#[cfg(feature = "post-attention")]
+pub(crate) struct PostAttention {
+    pub gate: &'static str,
+    pub success: &'static str,
+    pub ticket: Option<u64>,
+    pub ready: bool,
 }
 
 #[cfg(feature = "loopback")]
@@ -193,6 +203,8 @@ impl Loopback {
             #[cfg(feature = "loopback-stream")]
             stream: None,
             plan: plan.clone(),
+            #[cfg(feature = "post-attention")]
+            attention: None,
             active: None,
             reads: Reads::workers(&agent, 1, 1, single_json)?,
             agent,
@@ -202,6 +214,21 @@ impl Loopback {
     pub(super) fn finished(&mut self, cap: &Capability) {
         if self.active.is_some_and(|(id, _)| id == cap.ticket()) {
             self.active = None;
+        }
+    }
+
+    #[cfg(feature = "post-attention")]
+    pub(crate) fn submitted(
+        &mut self,
+        work: &Work<Capability>,
+        enabled: impl FnOnce(&str) -> bool,
+    ) {
+        if let Some(a) = &mut self.attention {
+            let ticket = work.capability.ticket();
+            if self.active.is_some_and(|(id, _)| id == ticket) {
+                a.ready = false;
+                a.ticket = (work.method == "POST" && enabled(a.gate)).then_some(ticket);
+            }
         }
     }
 

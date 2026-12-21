@@ -30,6 +30,7 @@ type Visit = {
   page: number,
   term: string,
   filter: string,
+  descending: bool,
 }
 
 fn entryAt(entries: Entry[], index: number) -> Entry:
@@ -56,10 +57,11 @@ component Files:
   state filtering = false
   state search = ""
   state inText = false
+  state descending = false
   state picked = ""
   state reading = ""
   state photoPage = 0
-  resource listing = folder(folderId, page, search, inText, revision) as shape Directory else empty()
+  resource listing = folder(folderId, page, search, inText, descending, revision) as shape Directory else empty()
   derive needle = filtering ? query.toLowerCase() : ""
   derive entries = needle == "" || query == listing.term ? listing.entries : listing.entries.filter(item => item.name.toLowerCase().includes(needle))
   derive cursor = entries.map(item => item.id).indexOf(picked)
@@ -90,6 +92,9 @@ component Files:
     page = number
     picked = ""
     revision = revision + 1
+  action reverseOrder:
+    descending = !descending
+    browse(folderId, 0, listing.term)
   action openFolder(id: string):
     if id == "":
       parents = []
@@ -97,14 +102,15 @@ component Files:
     inText = false
     browse(id, 0, "")
   action descend(id: string):
-    let visit = Visit(page=listing.page, term=listing.term, filter=filtering ? query : "")
+    let visit = Visit(page=listing.page, term=listing.term, filter=filtering ? query : "", descending=descending)
     parents = [visit].concat(parents.slice(0, 31))
     openFolder(id)
   action ascend(restore: bool):
-    let previous = match parents.at(0) { case some(visit) => visit, case none => Visit(page=0, term="", filter="") }
+    let previous = match parents.at(0) { case some(visit) => visit, case none => Visit(page=0, term="", filter="", descending=descending) }
     parents = parents.slice(1)
     if restore:
       filtering = query != "" && query == previous.filter
+      descending = previous.descending
       inText = false
       browse(listing.up, previous.page, previous.term)
     else:
@@ -134,10 +140,13 @@ component Files:
     scrollIntoView("entries", item.id, block="nearest")
   action copyName:
     copyText(selected.name)
-  action showPhotos(index: number):
-    reading = ""
+  action pickPhoto(index: number, previewing: bool):
+    let id = entryAt(pictures, index).id
+    reading = previewing ? id : ""
     photoPage = floor(index / 4) + 1
-    picked = entryAt(pictures, index).id
+    picked = id
+  action showPhotos(index: number):
+    pickPhoto(index, false)
   action showList:
     reading = ""
     photoPage = 0
@@ -174,9 +183,14 @@ component Files:
           showPhotos(next)
           preventDefault()
         else:
-          if key == "ArrowLeft" || key == "ArrowRight" || key == "Home" || key == "End":
-            let index = moveTo(key == "ArrowRight" ? "ArrowDown" : key, position - start, group.length)
-            showPhotos(start + index)
+          if key == "ArrowLeft" || key == "ArrowRight":
+            let index = key == "ArrowRight" ? position + 1 : position - 1
+            if index >= 0 && index < pictures.length:
+              pickPhoto(index, reading != "")
+              focus("preview")
+            preventDefault()
+          elif key == "Home" || key == "End":
+            showPhotos(key == "Home" ? start : start + group.length - 1)
             focus("preview")
             preventDefault()
       else:
@@ -205,6 +219,8 @@ component Files:
         else:
           row height=(canSearch || canFind || inText ? 30 : 24) align-items="center" gap=8 flex-shrink=0:
             text (showing && listing.term != "" ? `${listing.location}   ·   ${listing.term}` : listing.location) font-size=16 font-weight=600 color="light-dark(#147563, #79d7c0)" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="location"
+            if !showing:
+              button (descending ? "Z–A" : "A–Z") press=reverseOrder aria-label=(descending ? "Name, descending. Sort ascending" : "Name, ascending. Sort descending") width=46 height=24 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" testId="order"
             if canSearch:
               button (inText ? "Search names" : "Search folder") press=searchFolder width=120 height=30 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=6 font-size=14 font-weight=600 color="light-dark(#ffffff, #12312b)" background-color="light-dark(#146657, #8cdeca)" testId="search-folder"
             if canFind || inText:
@@ -255,7 +271,7 @@ component Files:
                       text (item.folder ? "Folder   ›" : item.file ? `${item.size} B` : "Unavailable") font-size=13 color="light-dark(#49616b, #adc7d3)" white-space="nowrap"
           if cursor >= 0:
             if reading == selected.id && picture:
-              column height=184 width="100%" flex-shrink=0 padding=10 gap=6 box-sizing="border-box" border-radius=6 background-color="light-dark(#ffffff, #202b34)":
+              column min-height=184 width="100%" flex=(showing ? 2 : 0) padding=10 gap=6 box-sizing="border-box" border-radius=6 background-color="light-dark(#ffffff, #202b34)":
                 row height=20 align-items="center" justify-content="space-between":
                   text "Image preview" font-weight=600 font-size=14 color="light-dark(#147563, #79d7c0)"
                   if !pending(photo) && !failed(photo):
@@ -266,7 +282,7 @@ component Files:
                   if failed(photo):
                     text "Choose a still PNG, JPEG or WebP up to 8 MiB and 4 megapixels." color="light-dark(#88391c, #ffb7a0)" testId="preview-error"
                   else:
-                    image photo.source width="100%" height=138 object-fit="contain" aria-label=selected.name testId="photo"
+                    image photo.source width="100%" flex=1 min-height=0 object-fit="contain" aria-label=selected.name testId="photo"
             if reading == selected.id && !picture:
               column height=128 width="100%" flex-shrink=0 gap=8 padding=12 box-sizing="border-box" border-radius=6 background-color="light-dark(#ffffff, #202b34)":
                 text (inText ? "Current file · Text preview" : "Text preview") font-weight=600 font-size=14 color="light-dark(#147563, #79d7c0)"

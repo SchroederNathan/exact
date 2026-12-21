@@ -367,9 +367,8 @@ fn bake_and_verify_world_shaders(
         if world_audit::world_requires_assets(dir, package)? {
             let asset_file = world_audit::asset_bundle_filename(index);
             let path = crate_dir.join(&asset_file);
-            if !run(bake_command("--bake-assets").arg(&path))? {
-                return Err(format!("baking multi-family assets for {package} failed").into());
-            }
+            reject_if!(!run(bake_command("--bake-assets").arg(&path))? =>
+                "baking multi-family assets for {package} failed");
             let bytes = fs::read(&path)
                 .map_err(|e| format!("cannot read asset bundle {}: {e}", path.display()))?;
             world_audit::verify_asset_bundle_magic(&bytes, package, &path)?;
@@ -380,11 +379,7 @@ fn bake_and_verify_world_shaders(
             }
         }
 
-        if !run(&mut bake)? {
-            return Err(
-                format!("baking Metal shaders for {package} ({bake_target}) failed").into(),
-            );
-        }
+        reject_if!(!run(&mut bake)? => "baking Metal shaders for {package} ({bake_target}) failed");
         world_audit::require_verifier_success(run(&mut verify)?, package, bake_target, &dest)?;
 
         let bytes = fs::read(&dest)
@@ -475,12 +470,8 @@ fn table_crate_with_dirs(
         None
     };
     for (surface, package) in worlds {
-        if package == TABLE_PACKAGE || package == "exact-apple-world" {
-            return Err(format!(
-                "worlds.{surface} names {package}, which is reserved for the generated world table; fix: name the world's own Cargo package"
-            )
-            .into());
-        }
+        reject_if!(package == TABLE_PACKAGE || package == "exact-apple-world" =>
+            "worlds.{surface} names {package}, which is reserved for the generated world table; fix: name the world's own Cargo package");
         let dir = if own == Some(package.as_str()) {
             app_dir.to_path_buf()
         } else {
@@ -612,14 +603,10 @@ fn xcrun(args: &[impl AsRef<std::ffi::OsStr>], paths: &[&Path]) -> Result<String
         .args(paths)
         .output()
         .map_err(|e| Failure::environment(format!("cannot run xcrun {tool:?}: {e}")))?;
-    if !output.status.success() {
-        return Err(format!(
-            "xcrun {tool:?} failed for the world build ({}) on {paths:?}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        )
-        .into());
-    }
+    reject_if!(!output.status.success() =>
+        "xcrun {tool:?} failed for the world build ({}) on {paths:?}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim());
     String::from_utf8(output.stdout)
         .map_err(|e| format!("invalid xcrun {tool:?} output: {e}").into())
 }
@@ -792,12 +779,8 @@ pub(super) fn build_archive_with_options(
         .stderr(std::process::Stdio::inherit())
         .output()
         .map_err(|e| format!("failed to spawn cargo for the world table: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "the world table for {target} did not build (Cargo's output is above); fix: each package a worlds row names exports `pub fn {ENTRY}`, an `exact_apple_world::WorldMake`"
-        )
-        .into());
-    }
+    reject_if!(!output.status.success() =>
+        "the world table for {target} did not build (Cargo's output is above); fix: each package a worlds row names exports `pub fn {ENTRY}`, an `exact_apple_world::WorldMake`");
     // Cargo names the archive it wrote, so no path inside the target directory is assumed.
     let name = TABLE_PACKAGE.replace('-', "_");
     let archive = core_product::archives(&String::from_utf8_lossy(&output.stdout), &name)
@@ -846,12 +829,8 @@ fn verify_world_link(globals: &str) -> Result<()> {
     if let Some(leak) = globals.lines().find(|s| s.starts_with(PRIVATE_PREFIX)) {
         return Err(format!("linked app exports private world symbol {leak}. Check that the linker honors -unexported_symbol.").into());
     }
-    if !globals.lines().any(|s| s == "_exact_world_mount") {
-        return Err(
-            "linked app is missing _exact_world_mount. Check the world archive and link flags."
-                .into(),
-        );
-    }
+    reject_if!(!globals.lines().any(|s| s == "_exact_world_mount") =>
+        "linked app is missing _exact_world_mount. Check the world archive and link flags.");
     Ok(())
 }
 
@@ -874,11 +853,8 @@ fn parse_archive_globals(archive: &str, defined: &str) -> Result<BTreeSet<String
             .and_then(|rest| rest.split_once(": "))
             .map(|(_, name)| name)
             .ok_or_else(|| format!("unexpected llvm-nm line for the world archive: {line:?}"))?;
-        if name.is_empty() || name.contains(char::is_whitespace) || name.contains('#') {
-            return Err(
-                format!("world archive symbol {name:?} cannot be renamed for isolation").into(),
-            );
-        }
+        reject_if!(name.is_empty() || name.contains(char::is_whitespace) || name.contains('#') =>
+            "world archive symbol {name:?} cannot be renamed for isolation");
         names.insert(name.to_owned());
     }
     Ok(names)
@@ -923,11 +899,8 @@ fn public_exports(
         renamed.clear();
         renamed.push_str(PRIVATE_PREFIX);
         renamed.push_str(name);
-        if !actual.remove(&renamed) {
-            return Err(
-                format!("missing renamed world symbol {name}. Check llvm-objcopy output.").into(),
-            );
-        }
+        reject_if!(!actual.remove(&renamed) =>
+            "missing renamed world symbol {name}. Check llvm-objcopy output.");
     }
     Ok(actual)
 }

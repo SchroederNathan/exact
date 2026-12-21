@@ -171,6 +171,39 @@ fn positioned_margins_credit_clearance_only_at_padding_edges() {
 }
 
 #[test]
+fn a_nested_absolute_box_fits_from_its_static_position_in_the_grid_area() {
+    use GridLine::Line;
+    use LengthValue::Px;
+    for budget in [1, u32::MAX] {
+        for (column, padding, start) in [(2, 0, 100), (1, 50, 50)] {
+            let mut tree = SimpleTree::default();
+            let mut grid = BoxStyle {
+                display: Display::Grid,
+                position: Position::Relative,
+                ..sized(200., 40.)
+            };
+            grid.grid.columns = vec![GridTrackSize::Length(Px(100.)); 2];
+            grid.padding[3] = Px(padding as f32);
+            let root = tree.insert(None, grid);
+            let mut item = block();
+            item.grid_item.placement[0] = [Line(column), Line(column + 1)];
+            let parent = tree.insert(Some(root), item.clone());
+            item.position = Position::Absolute;
+            let child = tree.insert(Some(parent), item);
+            tree.set_text(child, "XX XX".into());
+            let mut job = session(tree);
+            job.start(root, space(200 + padding), Solver::Grid).unwrap();
+            let id = finish(&mut job, budget).root;
+            let grid = job.arena().get(id);
+            let placed = grid.children.get(1).unwrap();
+            let f = job.arena().get(placed.fragment);
+            assert_eq!(f.node, child);
+            assert_eq!((placed.offset.x, f.size.width), (px(start), px(80)));
+        }
+    }
+}
+
+#[test]
 fn positioned_stretch_fits_the_space_left_by_insets() {
     use LengthValue::{Auto, Keyword, Percent, Px};
     let stretch = Keyword(SizeKeyword::Stretch);

@@ -338,6 +338,7 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
         "release hello must select exact_core_no_std"
     );
     assert!(!sel_rel.styled_measure);
+    assert!(!sel_rel.heading);
     assert!(
         args_rel.iter().any(|a| a.contains("exact_core_no_std")),
         "{args_rel:?}"
@@ -355,13 +356,14 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
 
     // Interactive plan with scroll selects strictly ONE archive (`inputs`) and captured ABI.
     let interactive = contract::compile(
-        "component App:\n  state n = 0\n  action bump:\n    n = n + 1\n  view:\n    scroll height=200 width=300:\n      button \"Tap\" press=bump\n      text `${n}`\n",
+        "component App:\n  state n = 0\n  action bump:\n    n = n + 1\n  view:\n    scroll height=200 width=300:\n      button \"Tap\" press=bump\n      text `${n}` role=\"status\"\n",
     )
     .unwrap();
     let sel_int = select_for_plan(&interactive, &cfg, true);
     assert_eq!(sel_int.archive_plan.piece, "inputs");
     assert!(!sel_int.no_std);
     assert!(sel_int.styled_measure);
+    assert!(!sel_int.heading);
     let (hdr, links_int) = emit_links(&sel_int);
     assert!(!links_int.contains("ExactSceneScrollPosition"));
     assert!(hdr.contains("exact_clock_shown_scroll_quiet"));
@@ -434,6 +436,7 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     let (shop_plan, _, _) = exact_macos::build::compile_app_or_origin(&shop_path.parent().unwrap())
         .expect("compile apps/shop");
     let sel_shop = select_for_plan(&shop_plan, &cfg, false);
+    assert!(sel_shop.heading);
     assert!(sel_shop.tier2, "apps/shop must select Tier-2 text");
     assert!(sel_shop.archive_plan.images, "apps/shop must select images");
     assert!(sel_shop.vectors, "apps/shop must select vectors");

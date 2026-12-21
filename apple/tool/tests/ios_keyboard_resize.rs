@@ -1147,6 +1147,18 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             "interrupted resize overshot the screen",
         ),
         (
+            "guide_withdrawal",
+            "if let previous, previous != reported, let controller { keyboardGuideMoved(controller) }",
+            "",
+            "the sheet kept a withdrawn floating guide",
+        ),
+        (
+            "guide_pinch",
+            " || end == undockedFrame",
+            "",
+            "a pinch dismissed the last live guide before the frame caught up",
+        ),
+        (
             "guide_stretched",
             "guard guide.width < root.bounds.width else { return }",
             "guard guide.width < root.bounds.width else { undockedFrame = nil; return }",
@@ -1225,6 +1237,18 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             "the caret stopped inside the clipped band",
         ),
         (
+            "floating_single_axis",
+            "guard cost < best",
+            "guard dx == 0 || dy == 0, cost < best",
+            "the caret stayed outside the clip corner",
+        ),
+        (
+            "floating_cross_range",
+            "guard dx == 0 || (next.minX",
+            "guard dy != 0 || dx == 0 || (next.minX",
+            "an unreachable corner moved the editor",
+        ),
+        (
             "floating_mask",
             "guard port != nil || view.clipsToBounds else",
             "guard port != nil else",
@@ -1238,8 +1262,8 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         ),
         (
             "floating_vertical_only",
-            "guard abs(step) < best",
-            "guard !horizontal, abs(step) < best",
+            "guard cost < best",
+            "guard dx == 0, cost < best",
             "the horizontal port failed to reveal its caret",
         ),
         (

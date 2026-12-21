@@ -16,7 +16,7 @@ use exact_core::keyed::tree::{Node, Placed};
 use exact_core_eval::equivalent;
 pub(super) use exact_core_eval::same as identical;
 use exact_core_regions::template::{
-    Enclosing, Forest, Fresh, Keyed, Occurrences, Rendered, Sole, SoleSite,
+    Enclosing, Forest, Fresh, Keyed, Occurrence, Occurrences, Rendered, Sole, SoleSite,
 };
 
 /// A staged order shares the existing index until it changes a position.
@@ -146,13 +146,32 @@ pub(crate) struct Program<'a> {
     pub enclosing: &'a [Enclosing],
 }
 
-/// Shared by the keyed renderer and its descendant renders within one turn.
-pub(crate) trait WindowHook {
-    fn borrow(&self) -> core::cell::RefMut<'_, dyn Sole + '_>;
+/// Only the window registry schedules and places ports across renders.
+pub(crate) trait Placement: Sole {
+    fn placed(&mut self, key: &str, id: SlotId) -> bool;
+    fn replaced(&mut self, ids: &[SlotId]);
+    fn retiring(&mut self, ids: &[SlotId]);
+    /// The nodes of occurrences about to render again: their kept regions' charges are
+    /// spent before any of them renders.
+    fn released(&mut self, ids: &[SlotId]);
+    /// Whether kept regions wait to be visited in document order.
+    fn schedules(&self) -> bool;
+    fn before_kept(
+        &mut self,
+        plan: &Plan,
+        node: SlotId,
+        scope: &mut dyn Scope,
+        turn: &Turn<'_>,
+    ) -> Result<(), Trap>;
 }
 
-impl<S: Sole> WindowHook for core::cell::RefCell<S> {
-    fn borrow(&self) -> core::cell::RefMut<'_, dyn Sole + '_> {
+/// Shared by the keyed renderer and its descendant renders within one turn.
+pub(crate) trait WindowHook {
+    fn borrow(&self) -> core::cell::RefMut<'_, dyn Placement + '_>;
+}
+
+impl<S: Placement> WindowHook for core::cell::RefCell<S> {
+    fn borrow(&self) -> core::cell::RefMut<'_, dyn Placement + '_> {
         self.borrow_mut()
     }
 }
@@ -301,21 +320,6 @@ impl Sole for Nest<'_> {
         Ok(())
     }
     fn release_outer(&mut self, _: usize) {}
-    fn placed(&mut self, _: &str, _: SlotId) -> bool {
-        false
-    }
-    fn replaced(&mut self, _: &[SlotId]) {}
-    fn retiring(&mut self, _: &[SlotId]) {}
-    fn before_kept(
-        &mut self,
-        _: &Plan,
-        _: SlotId,
-        _: &mut dyn Scope,
-        _: &Turn<'_>,
-    ) -> Result<(), Trap> {
-        Ok(())
-    }
-
     fn render(
         &mut self,
         forest: &Forest,
@@ -383,7 +387,7 @@ fn charge(total: usize, bytes: usize) -> Result<usize, Trap> {
 
 /// Run `f` with the scope's reads recorded apart; returns what `f` read, which the scope
 /// keeps as well.
-fn reading<T>(
+pub(crate) fn reading<T>(
     scope: &mut dyn Scope,
     f: impl FnOnce(&mut dyn Scope) -> Result<T, Trap>,
 ) -> Result<(T, BTreeSet<usize>), Trap> {
@@ -397,14 +401,7 @@ fn reading_with<T>(
 ) -> Result<(T, BTreeSet<usize>), Trap> {
     let earlier = scope.reads().map(|now| core::mem::replace(now, empty));
     let value = f(scope);
-    let mine = match (scope.reads(), earlier) {
-        (Some(now), Some(earlier)) => {
-            let mine = core::mem::replace(now, earlier);
-            now.extend(mine.iter().copied());
-            mine
-        }
-        _ => BTreeSet::new(),
-    };
+    let mine = exact_core_regions::finish_reads(scope, earlier);
     Ok((value?, mine))
 }
 
@@ -478,7 +475,14 @@ impl<'a> Program<'a> {
         index: usize,
         nest: bool,
     ) -> Result<(Rendered, Vec<Nested>), Trap> {
-        let (region, path, context) = at;
+        let row = Occurrence {
+            plan: p,
+            at,
+            previous,
+            writes,
+            keyed,
+            index,
+        };
         let mut hook = Nest {
             program: self,
             previous,
@@ -488,20 +492,7 @@ impl<'a> Program<'a> {
         };
         let mut sole: exact_core_regions::template::Hook<'_> =
             (nest || self.hook.is_some()).then_some(&mut hook as _);
-        let mut r = (self.links.occurrence)(
-            self.program,
-            p,
-            region,
-            path,
-            context,
-            scope,
-            previous,
-            writes,
-            live,
-            keyed,
-            index,
-            &mut sole,
-        )?;
+        let mut r = (self.links.occurrence)(self.program, &row, scope, live, &mut sole)?;
         drop(sole);
         if let Some(theme) = self.theme {
             (theme.rows)(p, &mut r.nodes);
@@ -617,12 +608,16 @@ impl Kept {
 
     /// The occurrence as its key last ran.
     fn keyed(&self) -> Keyed {
+        self.with_item(None)
+    }
+
+    fn with_item(&self, replacement: Option<&Value>) -> Keyed {
         Keyed {
             identity: String::from(&*self.identity),
             key: self.key.clone(),
-            item: self.item.clone(),
+            item: replacement.unwrap_or(&self.item).clone(),
             bytes: self.key_bytes,
-            own: self.own,
+            own: self.own && replacement.is_none(),
         }
     }
 }
@@ -752,8 +747,10 @@ impl Rows {
         let mut render: Vec<(Keyed, usize)> = Vec::new();
         // The occurrences whose nested regions alone a change reaches, as they stay.
         let mut staying: BTreeMap<String, (Keyed, usize)> = BTreeMap::new();
-        let stay = |keyed: Keyed, index: usize, staying: &mut BTreeMap<String, (Keyed, usize)>| {
-            if inner.contains_key(keyed.identity.as_str()) {
+        let mut schedule = |keyed: Keyed, index, render_row| {
+            if render_row {
+                render.push((keyed, index));
+            } else if inner.contains_key(keyed.identity.as_str()) {
                 staying.insert(keyed.identity.clone(), (keyed, index));
             }
         };
@@ -769,6 +766,11 @@ impl Rows {
         let stationary =
             !subject_changed && inner.is_empty() && writes.is_empty() && program.hook.is_none();
         let whole = stationary && all_readers_dirty;
+        if all_readers_dirty && !whole {
+            for &cell in changed {
+                dirty.extend(self.readers.ids(cell));
+            }
+        }
         if !subject_changed || items.is_some() {
             let items = items.unwrap_or_default();
             // Stable membership lets one direct leaf keep its layout fields.
@@ -806,11 +808,6 @@ impl Rows {
                 }
             }
             if !whole {
-                if all_readers_dirty {
-                    for &cell in changed {
-                        dirty.extend(self.readers.ids(cell));
-                    }
-                }
                 let mut ids: BTreeSet<&str> = dirty.iter().chain(inner.keys()).copied().collect();
                 for index in items.keys().copied() {
                     ids.insert(&self.kept.get(index).ok_or(CoreFault::StaleBase)?.identity);
@@ -819,26 +816,11 @@ impl Rows {
                     let index = self.position(id);
                     let kept = &self.kept[index];
                     let item = items.get(&index);
-                    let keyed = Keyed {
-                        identity: id.into(),
-                        key: kept.key.clone(),
-                        item: item.unwrap_or(&kept.item).clone(),
-                        bytes: kept.key_bytes,
-                        own: kept.own && item.is_none(),
-                    };
-                    if item.is_some() || dirty.contains(id) {
-                        render.push((keyed, index));
-                    } else {
-                        stay(keyed, index, &mut staying);
-                    }
+                    let keyed = kept.with_item(item);
+                    schedule(keyed, index, item.is_some() || dirty.contains(id));
                 }
             }
         } else {
-            if all_readers_dirty {
-                for &cell in changed {
-                    dirty.extend(self.readers.ids(cell));
-                }
-            }
             let kept = Recurring(self, Default::default());
             let (items, subject) = reading(scope, |scope| {
                 program.occurrences(p, self.region, scope, &kept)
@@ -867,26 +849,14 @@ impl Rows {
                     let Some(new_idx) = run_patch.map_old(old_idx) else {
                         continue;
                     };
-                    let keyed = self.kept[old_idx].keyed();
-                    if dirty.contains(*id) {
-                        render.push((keyed, new_idx));
-                    } else {
-                        stay(keyed, new_idx, &mut staying);
-                    }
+                    schedule(self.kept[old_idx].keyed(), new_idx, dirty.contains(*id));
                 }
                 for (index, keyed) in items.keyed {
-                    let changed = match self.at.get(keyed.identity.as_str()) {
-                        None => true,
-                        Some(&old_idx) => {
-                            dirty.contains(keyed.identity.as_str())
-                                || !equivalent(&self.kept[old_idx].item, &keyed.item)
-                        }
-                    };
-                    if changed {
-                        render.push((keyed, index));
-                    } else {
-                        stay(keyed, index, &mut staying);
-                    }
+                    let changed = dirty.contains(keyed.identity.as_str())
+                        || self
+                            .get(&keyed.identity)
+                            .is_none_or(|old| !equivalent(&old.item, &keyed.item));
+                    schedule(keyed, index, changed);
                 }
                 render.sort_unstable_by_key(|&(_, idx)| idx);
                 turn.table_work().count(|c| c.rows_visited += kept.1.take());
@@ -909,14 +879,9 @@ impl Rows {
                         reached.insert(index, keyed);
                     }
                     for (index, keyed) in reached {
-                        let kept = &self.kept[index];
-                        if dirty.contains(keyed.identity.as_str())
-                            || !equivalent(&kept.item, &keyed.item)
-                        {
-                            render.push((keyed, index));
-                        } else {
-                            stay(keyed, index, &mut staying);
-                        }
+                        let changed = dirty.contains(keyed.identity.as_str())
+                            || !equivalent(&self.kept[index].item, &keyed.item);
+                        schedule(keyed, index, changed);
                     }
                 } else if width != 1 {
                     return Ok(None);
@@ -928,22 +893,12 @@ impl Rows {
                     (first, order_edits, survivors) =
                         self.structure(turn, &items, previous.len() != 0, &mut patch);
                     for (index, (keyed, old_idx)) in items.into_iter().zip(survivors).enumerate() {
-                        let changed = match old_idx {
-                            None => true,
-                            Some(old_idx) => {
-                                dirty.contains(keyed.identity.as_str())
-                                    || (self.positions && old_idx != index)
-                                    || !equivalent(
-                                        compared(&kept, &self.kept[old_idx]),
-                                        &keyed.item,
-                                    )
-                            }
-                        };
-                        if changed {
-                            render.push((keyed, index));
-                        } else {
-                            stay(keyed, index, &mut staying);
-                        }
+                        let changed = old_idx.is_none_or(|old| {
+                            dirty.contains(keyed.identity.as_str())
+                                || (self.positions && old != index)
+                                || !equivalent(compared(&kept, &self.kept[old]), &keyed.item)
+                        });
+                        schedule(keyed, index, changed);
                     }
                     let order = patch.order.as_ref().expect("a new order");
                     turn.table_work()

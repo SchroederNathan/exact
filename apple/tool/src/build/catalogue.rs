@@ -482,9 +482,8 @@ pub(super) fn compile_archive(
     store::remove_if_present(&target)
         .map_err(|error| format!("reset fresh Apple archive after a key miss: {error}"))?;
     let output = run()?;
-    if archive_fresh(&archive, &output) != Some(false) {
-        return Err("Cargo did not compile the selected Apple archive in a clean directory".into());
-    }
+    reject_if!(archive_fresh(&archive, &output) != Some(false) =>
+        "Cargo did not compile the selected Apple archive in a clean directory");
     Ok(output)
 }
 
@@ -529,11 +528,8 @@ pub(super) fn cargo_configuration(log: &str) -> Result<Vec<PathBuf>> {
             discovered.push(PathBuf::from(path));
         }
     }
-    if !command_line {
-        return Err(
-            "Cargo did not report the configuration it loaded; check the pinned toolchain".into(),
-        );
-    }
+    reject_if!(!command_line =>
+        "Cargo did not report the configuration it loaded; check the pinned toolchain");
     Ok(discovered)
 }
 
@@ -1168,26 +1164,23 @@ impl ReadFiles {
     }
 
     pub(super) fn unchanged(&self) -> Result<()> {
-        if let Some(dir) = self
+        let directory = self
             .dirs
             .borrow_mut()
             .first_changed()
-            .map_err(|error| format!("check watched Cargo directory: {error}"))?
-        {
+            .map_err(|error| format!("check watched Cargo directory: {error}"))?;
+        let changed = match directory {
+            Some(dir) => Some(dir),
+            None => self.snapshot.borrow().first_changed()?,
+        };
+        if let Some(path) = changed {
             return Err(format!(
                 "development host input {} changed during rebuild; retry open ios",
-                dir.display()
+                path.display()
             )
             .into());
         }
-        match self.snapshot.borrow().first_changed()? {
-            Some(file) => Err(format!(
-                "development host input {} changed during rebuild; retry open ios",
-                file.display()
-            )
-            .into()),
-            None => Ok(()),
-        }
+        Ok(())
     }
 
     /// Each configuration file Cargo loaded was one the key read, present. A file created

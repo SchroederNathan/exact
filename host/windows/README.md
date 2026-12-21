@@ -28,6 +28,21 @@ the window the default title, **Exact**.
 folder. [Sheet](../../apps/sheet/app.contract) marks applied changes as
 unsaved until you undo them all. Typing a draft leaves the title alone.
 
+## Protect a draft on close
+
+Enable `before-unload` on `exact-windows`. Put one `beforeunload` listener
+on the permanent root view. The app decides whether to keep the window
+open. In [Sheet](../../apps/sheet/app.contract), the action calls
+`preventDefault()` when the table has edits or the draft has changed.
+It focuses **Keep editing** and leaves the native input mounted.
+The **Discard and close** button calls `close()` to exit directly.
+
+Check the decision in the action that calls `close()`. Withdraw the offer
+when an edit arrives. Windows checks the native draft revision again
+before exiting. Finish text composition or a save before retrying Close.
+This hook covers ordinary window close requests. A crash or Windows
+shutdown can still lose work.
+
 ## Follow the Windows colour scheme
 
 Enable `system-theme` for a packaged display. Files, Player, Sheet and
@@ -123,9 +138,15 @@ Press Space to play or pause. Ctrl+Left and Ctrl+Right move through the
 queue. Once the duration appears, press Left or Right to move ten
 seconds back or forward. The buttons work while paused too. Player
 aims for the start or the last full second near the ends. The decoder
-can land nearby. Select a track title to play it. Playback continues while minimized
-and stops at the end of the queue. If Windows cannot decode a track,
-choose another row or press Play to retry.
+can land nearby. Select a track title to play it. Playback continues
+while minimized and stops at the end of the queue by default.
+
+Choose **Repeat off** or press Ctrl+R to cycle through **Repeat all**,
+**Repeat one** and **Repeat off**. Repeat all returns to the first
+track after the last. Repeat one replays the current track until
+you change modes or select a different track. Next and Previous
+still work. A playback error stops even in repeat mode. Choose
+another track or press Play to retry.
 
 To change the order without interrupting playback, choose **Play next**
 beside a track. It moves to the spot marked **Up next**. Previous,
@@ -252,6 +273,19 @@ changes to **Reply ready** when a complete answer arrives. After
 Stop, a failed request or an invalid answer, look for **Reply incomplete**.
 The title contains no message text or model name.
 
+For one reply, choose **Flash off** in Review. Check that it reads
+**Flash on**, send the question and minimize the window. When the
+reply is ready, Local Chat asks Windows to flash the taskbar button
+once. Restoring the window clears the request. A failed or stopped
+reply stays quiet. Each new review starts with the option off.
+
+To offer this in another packaged local form, enable `post-attention`.
+Set `Sources::POST_ATTENTION` to the names of a boolean state for
+consent and a boolean derive for a complete response. Start both
+false. Reset consent on each new review. The display checks the
+state when it admits the POST and checks the derive when it accepts
+that request's final response.
+
 To watch an answer arrive, choose **Stream off** during Review.
 Check that it reads **Stream on**, then choose **Send once**.
 The choice lasts until you change it or choose **Models**. Use
@@ -282,8 +316,13 @@ arrive while you type without taking focus from the draft.
 Use **Older**, **Newer** and **Latest** to read earlier replies
 without losing your draft. The window keeps up to eight earlier
 complete exchanges of at most 10,000 UTF-16 units each. Starting
-a review leaves history and shows just the draft. Choosing **Models**
-or closing the window clears the history.
+a review leaves history and shows just the draft.
+
+Before clearing a conversation, **Models** offers **Keep chat** or
+**Clear and switch**. Switching keeps the draft. Closing the window
+clears both the chat and the draft. Press Escape at either prompt
+to go back. Typing in the editor also cancels the choice. To keep
+the complete exchanges on disk, export them first.
 
 **Copy reply** puts just the displayed answer on the Windows
 clipboard. Clipboard history may keep a copy. **Save as .md** lets
@@ -476,6 +515,11 @@ and Enter or click **Apply to B2**. D2 becomes 140. Press End to see
 426.5 after fees. The input keeps the last replacement. Select its
 contents to type another. An empty input offers to clear the cell.
 
+To clear several cells, select a range, row or column. Choose **Clear**
+or press Delete in the grid. Ctrl+Z restores the whole selection,
+including formulas and cells outside the view. The draft stays intact.
+Inside the input, Delete edits the draft.
+
 To change one number in a formula, select D2 and press F2 or click
 **Edit**. The draft now shows `=B2*C2`. Type `+1` at the end. Press
 Tab and Enter to apply the change. The selected cell changes only
@@ -533,11 +577,18 @@ and press Up. The same two values fill B2 and B3 from top to bottom.
 The draft must have exactly as many rows and columns as the selection.
 Press Escape to return to one starting cell.
 
-Paste a rectangle that fits in the grid. Each row needs the same
+Paste a rectangle in the input. Each row needs the same
 number of columns. One final line break ends the last row. The
 entire replacement, including tabs and line breaks, must fit in
 256 UTF-16 units. A longer paste leaves the previous draft intact.
 Check the draft before applying it.
+
+To paste past the edge, select one starting cell. **Apply** stays
+disabled. Check the destination at the bottom, then choose **Expand
+and apply**. Sheet adds only the rows and columns needed for the
+paste. Ctrl+Z in the grid restores the previous size and cells in
+one step. The table must still fit in 512 rows, 26 columns and
+3,072 cells including blanks.
 
 Sheet keeps up to 128 changes in this window. Ctrl+Z and Ctrl+Y undo
 and redo a change in the grid. Inside the input, they edit the
@@ -547,10 +598,16 @@ Apply the draft before choosing **Save a copy** or pressing
 Ctrl+Shift+S in the grid. Choose a new `.tsv` name. The copy keeps
 formulas even when the grid shows their values. It includes empty
 cells through the last column of every row. That padding counts
-towards the 64 KiB limit. The original stays unchanged. The window
-still marks changes against it and discards them on close.
+towards the 64 KiB limit. The original stays unchanged. Sheet still
+asks before discarding changes when you close the window. Choose
+**Keep editing** or press Escape to return to the table. To discard
+the changes, tab from **Keep editing** to **Discard and close** and
+press Enter.
 
-Use the arrows, Home and End to move.
+Use the arrows, Home and End to move. In the grid, Ctrl+Arrow moves
+to the end of a block of values. Across a gap it finds the next
+filled cell, or the table edge if the rest is empty. A formula
+counts as filled even when it reports an error.
 Hold Shift while moving to select a rectangle. Press Ctrl+A or choose
 **All** to select the table. Escape returns to the active cell.
 Click a column letter or press Ctrl+Space in the grid to select the
@@ -668,6 +725,12 @@ grants unchanged. Files passes the opened directory as the new
 process's standard input handle. Its command line contains no path
 to the selected folder.
 
+Choose **A–Z** beside the folder name to reverse the order. **Z–A**
+switches back. Files sorts all names before it shows the first page.
+Changing order clears the selection and keeps your filter and search.
+For text searches, it reads the files on the new first page.
+Back restores the parent folder's page and order.
+
 Press Ctrl+F or click **Filter this page** and type part of a name. The
 filter applies to the current page of up to 128 items. Changing the
 search term shows the first match, even after End. Paging and Refresh
@@ -714,12 +777,23 @@ Changing the selection or filter closes it too. A preview shows the
 file as it was when you opened it. Close and reopen it to read changes.
 
 Choose **Photos** to see up to four pictures from the filtered page.
-Start at a selected picture or the first match. Use Left and Right
-to select a picture, then Enter to preview it. Page Up and Page Down
-switch groups. Escape closes the preview, then returns to the list
-at the selected file. Changing the filter also closes Photos.
+Start at a selected picture or the first match. Left and Right move
+one picture at a time across groups on this page. Press Enter to
+preview a picture. Enlarge the window to see more detail. Left and
+Right now open the adjacent previews.
+Page Up and Page Down switch groups and close the preview.
+Escape closes the preview, then returns to the list at the selected
+file. Changing the filter also closes Photos.
 An unavailable picture keeps its name and place. Choose **Preview**
 to try reading it again. Files skips offline data in a chosen folder.
+
+Files enables `paired-arrows` and sets `Sources::ROOT_ARROWS` to
+keep two matching arrow presses queued on the same frame. Opt in
+only when a single permanent root handles navigation and both steps
+operate on the same collection. Consume each step with `preventDefault()`.
+Changing focus cancels the second step. A fast reply to the first
+step waits until the display checks the next queued message.
+Modifiers and auto-repeat keep individual dispatch.
 
 To support a single image preview in a packaged app, enable
 `picture-preview`. Give each window a [PicturePreview](src/picture.rs)
@@ -848,7 +922,7 @@ an active composition or a result over `maxlength` cancels the request.
 Build the [Notes document](../../apps/notes/document/app.contract) on Windows.
 
 ```powershell
-cargo build --release -p exact-windows-form --features documents
+cargo build --release -p exact-windows-form --features format-bar
 Copy-Item target/release/exact-windows-form.exe target/release/Notes.exe
 cargo run -p contract --bin contract -- build apps/notes/document/app.contract --target windows -o target/release/Notes.plan
 .\target\release\Notes.exe
@@ -877,7 +951,13 @@ original. Undo still works in the new file. If you cancel or pick a
 name that is taken, automatic saving continues in the original unless
 that file also failed to save.
 
-Select text and open **Format** with Alt+O. Choose Bold, Italic,
+Select text and choose **Bold**, **Italic** or **Code** above the
+note. Tab moves from the note to the first button. Press Enter to
+apply the command or Escape to return to the note. If space runs
+out, use the Format menu. Build with `documents` alone to omit
+the buttons.
+
+Open **Format** with Alt+O. Choose Bold, Italic,
 Inline code or Strikethrough. Ctrl+B and Ctrl+I toggle bold and
 italic directly. Markdown markers stay visible. Ctrl+Z undoes the
 formatting in one step.
@@ -894,6 +974,11 @@ the heading. To format several lines, select them and choose
 **Bulleted list**, **Numbered list** or **Block quote** from Format.
 Headings and lists replace existing list markers, including checked
 boxes. Ctrl+Z restores them in one step.
+
+Jump to the next heading with Ctrl+Page Down or the previous one with
+Ctrl+Page Up. Both commands are on the Search menu. They skip the
+current line and wrap around. The caret lands after the heading marker.
+Headings inside quotes, code and table rows are skipped.
 
 Press Enter at the end of a bullet, task or numbered item to continue
 the list. The new task starts unchecked. Later numbers stay as written.

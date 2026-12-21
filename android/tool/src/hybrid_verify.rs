@@ -511,7 +511,7 @@ pub fn parse_verify_hybrid_args(
     Ok(opts)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub fn bundled_image(name: &str) -> bool {
     valid_asset_path(name, &BUNDLED_IMAGE_EXTS)
 }
@@ -533,9 +533,11 @@ fn valid_asset_path(rel: &str, extensions: &[&str]) -> bool {
 #[cfg(any(windows, test))]
 mod package;
 
+#[cfg(any(windows, test))]
+pub use package::check_resource_plan;
 /// Sign a plain hybrid stage with a fresh test key and publish only after verification.
 #[cfg(windows)]
-pub use package::{check_resource_plan, package_hybrid, package_hybrid_to};
+pub use package::{package_hybrid, package_hybrid_to};
 
 // Video and font payloads have independent per-entry and total budgets in MiB.
 fn check_media(item: &verify::Entry, video: &mut u64, font: &mut u64) -> Result<()> {

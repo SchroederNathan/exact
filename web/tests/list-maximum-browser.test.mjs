@@ -12,7 +12,7 @@ import { once } from './support/differential.mjs';
 
 import { intrinsicWidths, tooltipContent, tooltipFixture } from './support/tooltip-content.mjs';
 import { dialogHints, followingHints, pointerHints, pointerPolicies, shortcutHints } from './support/shortcut-hints.mjs';
-import { componentPercent, functionIcons, symbolTests } from './support/component-values.mjs';
+import { componentPercent, functionIcons, imageAlternatives, symbolTests } from './support/component-values.mjs';
 import { registerPublications } from './support/publications.mjs';
 import { appShortcuts } from './support/app-shortcuts.mjs';
 
@@ -601,6 +601,7 @@ test('reused components preserve percentage widths through startup and updates',
 symbolTests(publish, visit);
 
 test('a function selects declared SVG artwork on startup and after a press', () => functionIcons(build, visit));
+test('file and symbol alternatives follow state through an empty label', () => imageAlternatives(publish, visit));
 
 test('numeric styles reject unknown units and keep the last valid width', async () => {
   const source = readFileSync(join(import.meta.dir, 'numeric-lengths.contract.in'), 'utf8');

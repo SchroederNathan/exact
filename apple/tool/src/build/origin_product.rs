@@ -15,9 +15,8 @@ pub(super) fn select_code(cargo: &mut std::process::Command, paged: bool) {
 /// Link the Notebook origin product for SDK qualification and size recording.
 #[doc(hidden)]
 pub fn build(options: Options) -> Result<Product> {
-    if options.reference || options.development {
-        return Err("origin qualification requires a release host".into());
-    }
+    reject_if!(options.reference || options.development =>
+        "origin qualification requires a release host");
     link_notebook(options, BuildAction::LinkOrigin)
 }
 
@@ -217,12 +216,8 @@ pub(super) fn command(
     (catalogue, piece): (&str, &str),
     (probe, selected, timer): (bool, OriginArchive, bool),
 ) -> Result<(std::process::Command, Vec<String>)> {
-    if !matches!((catalogue, piece), ("rust", "shown" | "inputs")) {
-        return Err(format!(
-            "origin qualification needs the shown or inputs Rust archive, but this plan selects {catalogue}/{piece}"
-        )
-        .into());
-    }
+    reject_if!(!matches!((catalogue, piece), ("rust", "shown" | "inputs")) =>
+        "origin qualification needs the shown or inputs Rust archive, but this plan selects {catalogue}/{piece}");
     let private = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET").map(PathBuf::from);
     let directory = archive_directory(out, private.as_deref(), probe, (selected.collection, timer));
     let directory = directory

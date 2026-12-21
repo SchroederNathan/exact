@@ -1122,7 +1122,7 @@ impl CoreSession {
                 &mut self.scratch.journal,
                 &mut self.layout_links.driver,
             )?,
-            #[cfg(exact_select_control)]
+            #[cfg(all(exact_select_control, not(exact_host_appkit)))]
             Write::Property(
                 id,
                 scene_delta::PropertyWrite::String(scene_delta::StringProperty::Value, value),

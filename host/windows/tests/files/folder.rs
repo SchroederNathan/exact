@@ -5,6 +5,58 @@ use std::fs;
 mod folder_drop;
 
 #[test]
+fn seeded_paired_arrows_need_one_root_and_the_same_focus() {
+    use exact_windows::{Display, Held, Input};
+    struct App;
+    impl Calls for App {
+        fn call(&mut self, _: &str, _: &[Value], answer: Answer) {
+            answer.give(Err("Unreadable picture".into()));
+        }
+    }
+    impl Sources for App {
+        const ROOT_ARROWS: bool = true;
+        const NAMES: &'static [&'static str] = &["read"];
+    }
+    let source = r#"component App:
+  state count = 0
+  resource picture = read(count) when count > 0 as shape string
+  action move(key: string):
+    if key == "ArrowRight":
+      count = count + 1
+      focus("other")
+      preventDefault()
+  action activate:
+    count = count + 10
+  view:
+    column keydown=move:
+      text `${count}` testId="count"
+      if failed(picture):
+        text "Unavailable" testId="failed"
+      button "First" press=activate
+      button "Other" id="other" press=activate
+"#;
+    let open =
+        |text| Display::with_calls(contract::compile(text).unwrap(), App, (320, 240), 96, || {});
+    let nested = source.replace("id=", "keydown=move id=");
+    assert!(open(&nested).err().unwrap().contains("permanent root"));
+    let mut app = open(source).unwrap();
+    for input in [Input::Expose, Input::Stroke("Tab", Held::default(), false)] {
+        app.dispatch(input, |f, _| Ok(f)).unwrap();
+    }
+    let targets = app.targets();
+    let right = || targets.capture(Input::Stroke("ArrowRight", Held::default(), false));
+    for expected in ["1", "3"] {
+        let mut second = Some(right());
+        let mut pending = None;
+        let event = app.sample(right(), &mut pending, || second.take()).unwrap();
+        app.deliver(event, |f, _| Ok(f)).unwrap();
+        assert!(pending.is_none() && second.is_none());
+        assert_eq!(app.host.text("count").as_deref(), Some(expected));
+        assert!(app.host.find("failed").is_some());
+    }
+}
+
+#[test]
 fn seeded_one_local_drop_per_window_until_the_handoff_finishes() {
     let inbox = folder_drop::Inbox::default();
     let offer = |count, name: &str| inbox.claim(count, &name.encode_utf16().collect::<Vec<_>>());
@@ -57,9 +109,19 @@ fn seeded_picture_needs_a_current_file_within_the_read_limit() {
     fs::write(&path, sample(2049, 1)).unwrap();
     let mut folder = Folder::open(temp.path()).unwrap();
     let slot = PicturePreview::default();
-    let first = folder.read("", 0, "", false).unwrap().entries.remove(0).id;
+    let first = folder
+        .read("", 0, "", false, false)
+        .unwrap()
+        .entries
+        .remove(0)
+        .id;
     assert!(folder.picture("Preview.PNG", &slot).is_err());
-    let current = folder.read("", 0, "", false).unwrap().entries.remove(0).id;
+    let current = folder
+        .read("", 0, "", false, false)
+        .unwrap()
+        .entries
+        .remove(0)
+        .id;
     assert!(folder.picture(&first, &slot).is_err());
     assert!(folder.picture(&current, &slot).is_ok());
     fs::write(&path, sample(8193, 1)).unwrap();
@@ -124,10 +186,15 @@ fn seeded_preview_only_reads_small_text_on_the_current_page() {
     let path = temp.path().join("Walk.txt");
     fs::write(&path, "\u{feff}朝の散歩\r\nTea").unwrap();
     let mut folder = Folder::open(temp.path()).unwrap();
-    let id = folder.read("", 0, "", false).unwrap().entries.remove(0).id;
+    let id = folder
+        .read("", 0, "", false, false)
+        .unwrap()
+        .entries
+        .remove(0)
+        .id;
     assert_eq!(folder.text(&id).unwrap(), "朝の散歩\r\nTea");
     assert!(folder.text("Walk.txt").is_err());
-    assert!(folder.read(&id, 0, "", false).is_err());
+    assert!(folder.read(&id, 0, "", false, false).is_err());
     fs::write(&path, vec![b'x'; 12 * 1024]).unwrap();
     assert_eq!(folder.text(&id).unwrap().len(), 12 * 1024);
     for bad in [vec![0xff], vec![b'a', 0], vec![b'x'; 12 * 1024 + 1]] {
@@ -136,7 +203,12 @@ fn seeded_preview_only_reads_small_text_on_the_current_page() {
     }
     fs::write(&path, "").unwrap();
     assert!(folder.text(&id).unwrap().is_empty());
-    let current = folder.read("", 0, "", false).unwrap().entries.remove(0).id;
+    let current = folder
+        .read("", 0, "", false, false)
+        .unwrap()
+        .entries
+        .remove(0)
+        .id;
     assert!(folder.text(&id).is_err());
     fs::remove_file(&path).unwrap();
     #[cfg(unix)]
@@ -155,14 +227,20 @@ fn seeded_text_search_matches_complete_lines_in_small_local_files_only() {
     let path = dir.path().join("Walk.TXT");
     fs::write(&path, format!("{}Tea", "a".repeat(TEXT_BYTES - 3))).unwrap();
     let mut folder = Folder::open(dir.path()).unwrap();
-    let page = folder.read("", 0, "tea", true).unwrap();
+    let page = folder.read("", 0, "tea", true, false).unwrap();
     assert_eq!(page.entries[0].excerpt, format!("…{}Tea", "a".repeat(16)));
     assert_eq!(page.skipped, 0);
+    let second = dir.path().join("Zoo.md");
+    fs::write(&second, "Tea").unwrap();
+    let page = folder.read("", 0, "tea", true, true).unwrap();
+    assert_eq!(page.entries[0].name, "Zoo.md");
+    assert_eq!(page.entries[1].name, "Walk.TXT");
+    fs::remove_file(second).unwrap();
     fs::write(&path, format!("Tea{}", "a".repeat(TEXT_BYTES - 2))).unwrap();
-    let page = folder.read("", 0, "tea", true).unwrap();
+    let page = folder.read("", 0, "tea", true, false).unwrap();
     assert!(page.entries.is_empty());
     assert_eq!(page.skipped, 1);
-    assert!(folder.read("", 0, " ", true).is_err());
+    assert!(folder.read("", 0, " ", true, false).is_err());
     let short = "Walk along the river to the ferry.";
     assert_eq!(first_hit(short, "ferry"), Some((1, short.into())));
     let line = format!("first\r{}Tea{}\r\nTea", "İ".repeat(32), "🍵".repeat(160));
@@ -178,7 +256,7 @@ fn seeded_text_search_matches_complete_lines_in_small_local_files_only() {
         fs::write(target.path(), "Tea").unwrap();
         fs::remove_file(path).unwrap();
         std::os::unix::fs::symlink(target.path(), dir.path().join("link.md")).unwrap();
-        let page = folder.read("", 0, "tea", true).unwrap();
+        let page = folder.read("", 0, "tea", true, false).unwrap();
         assert!(page.entries.is_empty());
         assert_eq!(page.skipped, 1);
     }
@@ -190,24 +268,26 @@ fn seeded_folder_page_exposes_only_current_entry_ids() {
     fs::create_dir(temp.path().join("Trips")).unwrap();
     fs::write(temp.path().join("Trips/お茶.md"), "Tea").unwrap();
     let mut folder = Folder::open(temp.path()).unwrap();
-    let page = folder.read("", 0, "", false).unwrap();
+    let page = folder.read("", 0, "", false, false).unwrap();
     assert_eq!(page.entries.len(), 1);
     let trips = &page.entries[0];
     assert!(trips.folder);
     assert_eq!(trips.name, "Trips");
     assert_ne!(trips.id, trips.name);
-    assert!(folder.read("../", 0, "", false).is_err());
-    assert!(folder.read("Trips", 0, "", false).is_err());
+    assert!(folder.read("../", 0, "", false, false).is_err());
+    assert!(folder.read("Trips", 0, "", false, false).is_err());
     let mut other = Folder::open(temp.path()).unwrap();
-    assert!(other.read(&trips.id, 0, "", false).is_err());
-    let nested = folder.read(&trips.id, 0, "", false).unwrap();
+    assert!(other.read(&trips.id, 0, "", false, false).is_err());
+    let nested = folder.read(&trips.id, 0, "", false, false).unwrap();
     assert_eq!(nested.entries[0].name, "お茶.md");
     assert_eq!(nested.entries[0].size, 3);
     assert!(!nested.entries[0].folder);
-    assert!(folder.read(&nested.entries[0].id, 0, "", false).is_err());
-    let back = folder.read(&nested.up, 0, "", false).unwrap();
+    assert!(folder
+        .read(&nested.entries[0].id, 0, "", false, false)
+        .is_err());
+    let back = folder.read(&nested.up, 0, "", false, false).unwrap();
     assert_eq!(back.entries.len(), 1);
-    assert!(folder.read(&trips.id, 0, "", false).is_err());
+    assert!(folder.read(&trips.id, 0, "", false, false).is_err());
 }
 
 #[cfg(unix)]
@@ -218,11 +298,13 @@ fn seeded_replaced_folder_cannot_redirect_a_grant() {
     let path = root.path().join("Trips");
     fs::create_dir(&path).unwrap();
     let mut folder = Folder::open(root.path()).unwrap();
-    let first = folder.read("", 0, "", false).unwrap();
+    let first = folder.read("", 0, "", false, false).unwrap();
     fs::remove_dir(&path).unwrap();
     std::os::unix::fs::symlink(outside.path(), path).unwrap();
-    assert!(folder.read(&first.entries[0].id, 0, "", false).is_err());
-    let next = folder.read("", 0, "", false).unwrap();
+    assert!(folder
+        .read(&first.entries[0].id, 0, "", false, false)
+        .is_err());
+    let next = folder.read("", 0, "", false, false).unwrap();
     assert!(!next.entries[0].folder);
 }
 
@@ -241,7 +323,7 @@ fn seeded_open_a_local_folder_without_following_a_junction() {
     assert!(status.success());
     let mut folder = Folder::open(&path).unwrap();
     assert_eq!(
-        folder.read("", 0, "", false).unwrap().entries[0].name,
+        folder.read("", 0, "", false, false).unwrap().entries[0].name,
         "Tea.md"
     );
     assert!(Folder::open(&path.join("Tea.md")).is_err());
@@ -290,12 +372,12 @@ fn seeded_retiring_photos_stops_the_next_read_and_discards_the_first() {
         panic!()
     };
     let dir = tempfile::tempdir().unwrap();
-    for name in ["a.png", "b.png"] {
+    for name in ["a.png", "b.png", "c.png"] {
         fs::write(dir.path().join(name), b"").unwrap();
     }
     let page = Folder::open(dir.path())
         .unwrap()
-        .read("", 0, "", false)
+        .read("", 0, "", false, false)
         .unwrap();
     listing.give(Ok(page.value()));
     app.dispatch(Input::Tick, show).unwrap();
@@ -304,7 +386,7 @@ fn seeded_retiring_photos_stops_the_next_read_and_discards_the_first() {
     let (Request::Thumbnails(ids), answer) = rx.try_recv().unwrap() else {
         panic!()
     };
-    assert_eq!(ids.len(), 2);
+    assert_eq!(ids.len(), 3);
     let mut reads = 0;
     let retired = preview.thumbnails(answer.key(), &ids, |_| {
         reads += 1;
@@ -318,6 +400,34 @@ fn seeded_retiring_photos_stops_the_next_read_and_discards_the_first() {
     app.dispatch(Input::Tick, show).unwrap();
     assert!(app.host.find("range").is_none());
     assert!(rx.try_recv().is_err());
+    press(&mut app, "photos");
+    let (Request::Thumbnails(_), answer) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    answer.give(Err("No thumbnails".into()));
+    app.dispatch(Input::Tick, show).unwrap();
+    press(&mut app, "preview");
+    let (Request::Picture(_), answer) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    answer.give(Err("No preview".into()));
+    app.dispatch(Input::Tick, show).unwrap();
+    let targets = app.targets();
+    let right = || targets.capture(Input::Stroke("ArrowRight", Default::default(), false));
+    let mut waiting = None;
+    let event = app
+        .sample(right(), &mut None, || {
+            let (Request::Picture(_), next) = rx.try_recv().ok()? else {
+                panic!()
+            };
+            waiting = Some(next);
+            Some(right())
+        })
+        .unwrap();
+    app.deliver(event, show).unwrap();
+    assert!(app.host.text("detail").unwrap().starts_with("c.png"));
+    waiting.unwrap().give(Err("Retired preview".into()));
+    assert!(matches!(rx.try_recv(), Ok((Request::Picture(_), _))));
     preview.begin_thumbnails(5);
     let ids: Vec<_> = (0..5).map(|n| n.to_string()).collect();
     assert!(preview
@@ -338,9 +448,10 @@ fn seeded_thumbnails_follow_the_visible_group_and_keep_bad_files_in_place() {
     let write = |name: &str, bytes: &[u8]| fs::write(dir.path().join(name), bytes).unwrap();
     write("00.txt", b"non-image");
     let png = sample(417, 126);
-    for name in ["1.PNG", "2.png", "3.png", "4.png", "5.png"] {
+    for name in ["1.PNG", "2.png", "3.png", "4.png"] {
         write(name, &png);
     }
+    write("5.png", &sample(83, 131));
     let (tx, rx) = mpsc::channel();
     let mut app = Display::with_calls(
         plan().unwrap(),
@@ -393,17 +504,76 @@ fn seeded_thumbnails_follow_the_visible_group_and_keep_bad_files_in_place() {
         app.dispatch(Input::Stroke(key, Default::default(), false), show)
             .unwrap()
     };
+    key(&mut app, "ArrowRight");
+    settle(&mut app);
+    assert_eq!(app.host.text("range").as_deref(), Some("Photos 5 of 5"));
+    assert_eq!(app.host.text("dimensions").as_deref(), Some("83 × 131"));
+    app.dispatch(Input::Resize((960, 840), 96), show).unwrap();
+    assert_eq!(app.host.unanswered(), 0);
+    let frame = &app.host.presented().unwrap().frame;
+    let picture_rows = (300..740)
+        .filter(|&y| matches!(frame.pixel(480, y), Some(0xff366ba0 | 0xff073e75)))
+        .count();
+    assert!(
+        picture_rows >= 320,
+        "only {picture_rows} rows of the portrait in the larger window"
+    );
+    app.dispatch(Input::Resize((640, 480), 96), show).unwrap();
+    key(&mut app, "ArrowRight");
+    assert_eq!(app.host.unanswered(), 0);
+    assert!(app.host.find("photo").is_some());
+    key(&mut app, "ArrowLeft");
+    settle(&mut app);
+    assert!(app.host.text("detail").unwrap().starts_with("4.png"));
+    assert_eq!(app.host.text("dimensions").as_deref(), Some("417 × 126"));
+    key(&mut app, "ArrowLeft");
+    key(&mut app, "ArrowLeft");
+    settle(&mut app);
+    assert!(app.host.text("detail").unwrap().starts_with("2.png"));
+    assert!(app.host.find("preview-error").is_some());
+    assert!(app.host.find("photo").is_none());
+    key(&mut app, "ArrowRight");
+    key(&mut app, "ArrowRight");
+    settle(&mut app);
+    assert!(app.host.find("photo").is_some());
     key(&mut app, "Escape");
     assert!(app.host.find("photo").is_none());
     key(&mut app, "ArrowLeft");
     assert_eq!(app.host.unanswered(), 0);
     assert!(app.host.text("detail").unwrap().starts_with("3.png"));
+    let burst = |app: &mut Display<DirectoryCalls>, a, b| {
+        let targets = app.targets();
+        let capture = |key| targets.capture(Input::Stroke(key, Default::default(), false));
+        let mut queued = Some(capture(b));
+        let mut pending = None;
+        let first = app
+            .sample(capture(a), &mut pending, || queued.take())
+            .unwrap();
+        app.deliver(first, show).unwrap();
+        if let Some(next) = pending.or(queued) {
+            app.deliver(next, show).unwrap();
+        }
+    };
+    burst(&mut app, "ArrowLeft", "ArrowLeft");
+    assert!(app.host.text("detail").unwrap().starts_with("1.PNG"));
+    burst(&mut app, "ArrowRight", "ArrowLeft");
+    assert!(app.host.text("detail").unwrap().starts_with("2.png"));
+    burst(&mut app, "ArrowRight", "Enter");
+    assert!(app.host.text("detail").unwrap().starts_with("3.png"));
+    assert_eq!(app.host.unanswered(), 0);
+    assert!(app.host.find("photo").is_none());
     press(&mut app, "more-photos");
     settle(&mut app);
     assert_eq!(app.host.text("label-0").as_deref(), Some("5.png"));
     assert_eq!(app.host.text("range").as_deref(), Some("Photos 5 of 5"));
     assert!(app.host.find("thumb-0").is_some());
     assert!(app.host.find("thumb-1").is_none());
+    key(&mut app, "ArrowLeft");
+    settle(&mut app);
+    assert!(app.host.text("detail").unwrap().starts_with("4.png"));
+    assert!(app.host.find("photo").is_none());
+    key(&mut app, "ArrowRight");
+    settle(&mut app);
     press(&mut app, "previous-photos");
     key(&mut app, "Escape");
     settle(&mut app);
@@ -453,6 +623,14 @@ fn seeded_back_returns_to_the_parent_page_and_name_search() {
     let edit = draft.replace(0..0, "Trip").unwrap().unwrap();
     app.deliver(app.targets().edit(edit), show).unwrap();
     click(&mut app, "search-folder");
+    assert_eq!(click(&mut app, "order").as_deref(), Some("Trip West"));
+    assert_eq!(click(&mut app, "next").as_deref(), Some("Trip 000"));
+    assert_eq!(click(&mut app, "previous").as_deref(), Some("Trip West"));
+    assert_eq!(click(&mut app, "open-0").as_deref(), Some("Coast"));
+    click(&mut app, "order");
+    assert_eq!(click(&mut app, "back").as_deref(), Some("Trip West"));
+    assert_eq!(app.host.text("term").as_deref(), Some("Trip"));
+    assert_eq!(click(&mut app, "order").as_deref(), Some("Trip 000"));
     assert_eq!(click(&mut app, "next").as_deref(), Some("Trip West"));
     assert_eq!(click(&mut app, "open-0").as_deref(), Some("Coast"));
     let location = app.host.find("location").unwrap();
@@ -496,9 +674,9 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     let photo = temp.path().join("Ticket 129.png");
     fs::rename(temp.path().join("Ticket 129"), &photo).unwrap();
     let mut folder = Folder::open(temp.path()).unwrap();
-    let first = folder.read("", 0, "", false).unwrap();
+    let first = folder.read("", 0, "", false, false).unwrap();
     assert_eq!(first.entries.len(), PAGE);
-    let next = folder.read("", 1, "", false).unwrap();
+    let next = folder.read("", 1, "", false, false).unwrap();
     assert_eq!(next.entries[0].name, format!("Ticket {PAGE:03}"));
     let (send, recv) = mpsc::channel();
     let mut display = Display::with_calls(
@@ -523,6 +701,31 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     assert_eq!(display.host.text("count").as_deref(), Some("513 items"));
     assert_eq!(display.host.text("entry-0").as_deref(), Some("Ticket 000"));
     assert!(display.host.presented().unwrap().controls.len() < PAGE);
+    let first_name = |app: &mut Display<DirectoryCalls>, id| {
+        press(app, id);
+        settle(app);
+        app.host.text("entry-0")
+    };
+    assert_eq!(
+        first_name(&mut display, "order").as_deref(),
+        Some("Ticket 512")
+    );
+    assert_eq!(
+        first_name(&mut display, "next").as_deref(),
+        Some("Ticket 384")
+    );
+    assert_eq!(
+        first_name(&mut display, "refresh").as_deref(),
+        Some("Ticket 384")
+    );
+    press(&mut display, "open-0");
+    assert!(display.host.find("detail").is_some());
+    assert_eq!(
+        first_name(&mut display, "order").as_deref(),
+        Some("Ticket 000")
+    );
+    assert!(display.host.find("detail").is_none());
+    assert!(display.host.find("previous").is_none());
     let (face, shown) = display.input_face().expect("filter this page");
     assert_eq!(face.label, "Filter this page");
     let field = face.field;
@@ -742,9 +945,12 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
         key(&mut display, "F5", plain, false).as_deref(),
         Some("Breakfast")
     );
-    for _ in 0..5 {
+    let mut order_reached = false;
+    for _ in 0..6 {
         key(&mut display, "Tab", plain, false);
+        order_reached |= display.host.focus() == Some(display.host.find("order").unwrap());
     }
+    assert!(order_reached);
     assert_eq!(
         key(&mut display, "Enter", plain, false).as_deref(),
         Some("Tea")

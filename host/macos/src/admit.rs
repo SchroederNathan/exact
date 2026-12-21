@@ -6,10 +6,18 @@
 use crate::{build::select_for_plan, MacosAppConfig};
 pub use exact_apple_tool::admit::format_refusal_guidance;
 use exact_apple_tool::build::account_origin;
+use exact_apple_tool::reject_if;
 use exact_core_plan::AdmissionSite;
 use exact_plan::{BindingsRow, EventKind, Plan};
 use std::collections::BTreeSet;
 use std::path::Path;
+
+/// Check the complete AppKit presentation, including uses outside the candidate subtree.
+pub fn select_scroll_views(plan: &mut Plan, map: &contract::SourceMap) {
+    map.select_native_scroll_views(plan, "macos", |p, linked| {
+        check_macos_plan(p, map.compiled_app_root(), Some(map), false, linked)
+    });
+}
 
 /// One structured macOS target admission refusal with actionable guidance.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -18,6 +26,14 @@ pub struct MacosAdmissionRefusal {
     pub sites: BTreeSet<AdmissionSite>,
     pub message: String,
     pub guidance: Option<String>,
+}
+
+pub(super) fn keyed(key: impl Into<String>, message: impl Into<String>) -> MacosAdmissionRefusal {
+    MacosAdmissionRefusal {
+        key: Some(key.into()),
+        message: message.into(),
+        ..Default::default()
+    }
 }
 
 pub fn admit_collection(compiled: &contract::CompiledCollection) -> Result<(), String> {
@@ -38,27 +54,20 @@ pub(crate) fn collection_product(
     let plan = collection.plan();
     let selected = select_for_plan(plan, &config, false);
     let name = &collection.declaration().name;
-    if dir.join("app.ibc").is_file() {
-        return Err(format!(
-            "Remove bundled `app.ibc` from the macOS account collection `{name}`."
-        ));
-    }
-    if selected.multi_window
+    reject_if!(dir.join("app.ibc").is_file() =>
+        "Remove bundled `app.ibc` from the macOS account collection `{name}`.");
+    reject_if!(selected.multi_window
         || selected.workspace
         || selected.keep_running
         || selected.accessory
-        || crate::launches_documents(&contract::Manifest::read(dir)?.json)
-    {
-        return Err(format!("The macOS account collection `{name}` supports one window. Remove new window links, window commands, workspaces and document windows. Leave keepRunning and accessory off."));
-    }
-    if dir.join("delivery.json").exists()
+        || crate::launches_documents(&contract::Manifest::read(dir)?.json) =>
+        "The macOS account collection `{name}` supports one window. Remove new window links, window commands, workspaces and document windows. Leave keepRunning and accessory off.");
+    reject_if!(dir.join("delivery.json").exists()
         || dir.join("app.ts").exists()
         || config.store
-        || crate::build::app_has_worlds(dir)?
-    {
-        return Err(format!("Remove delivery.json, app.ts, worlds and host.macos.store from the macOS account collection `{name}`."));
-    }
-    if selected.native_events
+        || crate::build::app_has_worlds(dir)? =>
+        "Remove delivery.json, app.ts, worlds and host.macos.store from the macOS account collection `{name}`.");
+    reject_if!(selected.native_events
         || selected.host_commands
         || selected.custom_fonts
         || selected.archive_plan.ibex_carrier
@@ -66,10 +75,8 @@ pub(crate) fn collection_product(
         || selected.webview
         || selected.video
         || selected.menus
-        || selected.viewport
-    {
-        return Err(format!("The macOS account collection `{name}` supports plain text, input, buttons and lists. Remove native controls and events, custom fonts, host commands, app sources, navigation bars, embedded pages, video, menus and viewport reads."));
-    }
+        || selected.viewport =>
+        "The macOS account collection `{name}` supports plain text, input, buttons and lists. Remove native controls and events, custom fonts, host commands, app sources, navigation bars, embedded pages, video, menus and viewport reads.");
     exact_core_link::admit_ios_account(plan)?;
     Ok(Some(account))
 }
@@ -99,9 +106,8 @@ fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRef
         }
         out.push(MacosAdmissionRefusal {
             sites,
-            key: Some(key.into()),
-            message: message.into(),
             guidance: Some(repair.into()),
+            ..keyed(key, message)
         });
         true
     };
@@ -126,15 +132,29 @@ fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRef
         );
     }
     let mut wheels = BTreeSet::new();
+    let mut submits = BTreeSet::new();
     for (index, node) in (0..).zip(plan.nodes.iter()) {
-        for (id, handler) in node.handlers.iter().map(|id| (id, plan.handler(id))) {
-            if handler.event == exact_plan::EventKind::Wheel
+        for id in node.handlers.iter() {
+            let handler = plan.handler(id);
+            let site = AdmissionSite::Handler(exact_plan::NodesId(index), id);
+            if handler.event == EventKind::Wheel
                 && exact_core_plan::wheel_consumption(plan, handler.action).is_none()
             {
-                wheels.insert(AdmissionSite::Handler(exact_plan::NodesId(index), id));
+                wheels.insert(site);
+            } else if is_origin
+                && handler.event == EventKind::Submit
+                && node.node_type == exact_schema::NodeType::TextInput as u8
+            {
+                submits.insert(site);
             }
         }
     }
+    report(
+        submits,
+        "host.macos.field-submit",
+        "A macOS Origin app cannot run a field's `submit` handler.",
+        "Move the action to a button with `press=`.",
+    );
     report(
         wheels,
         "handlers.event.wheel",
@@ -173,11 +193,10 @@ fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRef
         }
     }
     if is_origin && crate::select::uses_page_zoom(plan) {
-        out.push(MacosAdmissionRefusal {
-            key: Some(format!("command.{}", exact_core_plan::PAGE_ZOOM_COMMAND)),
-            message: "Page zoom requires a standalone AppKit session with window commands".into(),
-            ..Default::default()
-        });
+        out.push(keyed(
+            format!("command.{}", exact_core_plan::PAGE_ZOOM_COMMAND),
+            "Page zoom requires a standalone AppKit session with window commands",
+        ));
     }
     (out, presses || animations)
 }
@@ -198,11 +217,10 @@ pub(crate) fn check_list_placement(plan: &Plan, linked: bool) -> Result<(), Maco
     if linked || !exact_core_plan::lists::starts_at_end(plan) {
         return Ok(());
     }
-    Err(MacosAdmissionRefusal {
-        key: Some("list.window-policy".into()),
-        message: r#"Opening a list with scroll-start="end" requires a standalone AppKit product with list placement. Use scroll-start="start" in a shared host."#.into(),
-        ..Default::default()
-    })
+    Err(keyed(
+        "list.window-policy",
+        r#"Opening a list with scroll-start="end" requires a standalone AppKit product with list placement. Use scroll-start="start" in a shared host."#,
+    ))
 }
 
 pub(super) fn plan_refusals(
@@ -222,10 +240,8 @@ pub(super) fn plan_refusals(
             if !inactive_site(plan, id) {
                 let entry = refusals.entry(key.clone());
                 let r = entry.or_insert_with(|| MacosAdmissionRefusal {
-                    key: Some(key),
-                    message,
                     guidance: Some(repair.into()),
-                    ..Default::default()
+                    ..keyed(key, message)
                 });
                 r.sites.insert(AdmissionSite::Node(id));
             }
@@ -291,11 +307,7 @@ pub(super) fn plan_refusals(
                 .and_then(|m| clipboard_writer(plan, &m.json).map(|_| ()))
         };
         if let Err(message) = result {
-            out.push(MacosAdmissionRefusal {
-                key: Some("command.copyText".into()),
-                message,
-                ..Default::default()
-            });
+            out.push(keyed("command.copyText", message));
         }
     }
     if is_origin {
@@ -309,10 +321,8 @@ pub(super) fn plan_refusals(
         };
         let fix = "Omit `wakelock` or build a standalone AppKit app without a world.";
         out.push(MacosAdmissionRefusal {
-            key: Some("prop.wakelock".into()),
-            message,
             guidance: Some(fix.into()),
-            ..Default::default()
+            ..keyed("prop.wakelock", message)
         });
     }
     (out, has_motion)
@@ -359,18 +369,22 @@ pub fn check_macos_plan(
             selected.native_hints || has_motion_refusal,
             selected.scene_admission,
         ) {
-            let raw = err.to_string();
-            let (key, guidance) = format_refusal_guidance(&raw);
-            let fix = guidance
-                .as_ref()
-                .map_or_else(String::new, |h| format!("; fix: {h}"));
-            refusals.push(MacosAdmissionRefusal {
-                sites: BTreeSet::new(),
-                key,
-                message: format!("exact-core-link did not admit plan whole: {raw}{fix}"),
-                guidance,
-            });
+            refusals.push(link_refusal(err.to_string()));
         }
     }
     refusals.is_empty().then_some(()).ok_or(refusals)
+}
+
+pub(super) fn link_refusal(raw: String) -> MacosAdmissionRefusal {
+    let (key, guidance) = format_refusal_guidance(&raw);
+    let message = match &guidance {
+        Some(hint) => format!("exact-core-link did not admit plan whole: {raw}; fix: {hint}"),
+        None => format!("exact-core-link did not admit plan whole: {raw}"),
+    };
+    MacosAdmissionRefusal {
+        key,
+        message,
+        guidance,
+        ..Default::default()
+    }
 }

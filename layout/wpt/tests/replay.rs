@@ -149,6 +149,14 @@ mod seeds {
                 </div>
             </div>"#
         );
+        let area = simple("", crate::findings::grid_position::AREA);
+        let aligned = page("", AHEM, crate::findings::grid_position::ALIGNED, READY);
+        let clamped = page(
+            "",
+            AHEM,
+            &format!("<p>Label</p>{}", crate::findings::grid_position::LINES),
+            READY,
+        );
         let lines = simple("", crate::findings::first_line::GRID);
         let resized = format!(
             "<!doctype html>{HARNESS}{}{}",
@@ -166,6 +174,10 @@ mod seeds {
                 <span style="writing-mode:vertical-rl;line-height:22px">Some text</span>
             </div>"#,
         );
+        let relative = format!(
+            "<!doctype html>{HARNESS}{AHEM}{}",
+            crate::findings::flex_lines::RELATIVE_INLINE
+        );
         let flex_after_break = simple(
             "",
             r#"First<br>Second<box-row id="t" style="display:flex;width:240px">
@@ -178,8 +190,11 @@ mod seeds {
         let ratio = quirks(crate::findings::flex_percentages::RATIO);
         let limits = quirks(crate::findings::flex_percentages::LIMITS);
         let wrappers = quirks(crate::findings::flex_percentages::WRAPPERS);
-        let flex_edit = |body: &str| format!("<!doctype html>{HARNESS}{body}");
-        let auto_height = flex_edit(crate::findings::flex_relayout::AUTO);
+        let scripted = |body: &str| format!("<!doctype html>{HARNESS}{body}");
+        let field = scripted(crate::findings::flex_text_fields::CHANGE);
+        let auto_height = scripted(crate::findings::flex_relayout::AUTO);
+        let empty_grid = scripted(crate::findings::grid_position::EMPTY);
+        let lists = scripted(crate::findings::containment::LISTS);
         let graphic = simple(
             "",
             r#"<div style="width:240px"><svg id="t" viewBox="0 0 6 1"
@@ -247,14 +262,48 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
-            same("flex-padding-before-load", flex_edit(crate::findings::flex_relayout::PADDING), "pass"),
-            same("remove-flex-items", flex_edit(crate::findings::flex_relayout::REMOVE), "pass"),
+            same("flex-padding-before-load", scripted(crate::findings::flex_relayout::PADDING), "pass"),
+            same("input-value", field.clone(), "pass"),
+            Seed {
+                edit: Some((".value = 'word'", ".value = ''")),
+                ..same("lost-input-value", field, "reading-differs")
+            },
+            same("remove-flex-items", scripted(crate::findings::flex_relayout::REMOVE), "pass"),
             same("flex-auto-height", auto_height.clone(), "pass"),
             Seed {
                 edit: Some(("body.fit>.frame{height:auto!important}", "")),
                 ..same("stale-flex-height", auto_height, "reading-differs")
             },
             same("subgrid-at-load", subgrid, "pass"),
+            same("absolute-grid-area", area.clone(), "pass"),
+            Seed {
+                edit: Some(("grid-column-end:1;", "grid-column-end:auto;")),
+                ..same("lost-grid-end", area, "reading-differs")
+            },
+            same("absolute-grid-alignment", aligned.clone(), "pass"),
+            Seed {
+                edit: Some(("justify-self:center;", "justify-self:end;")),
+                ..same("wrong-grid-alignment", aligned, "reading-differs")
+            },
+            same("absolute-grid-height", clamped.clone(), "pass"),
+            Seed {
+                edit: Some(("max-height:52px;", "max-height:none;")),
+                ..same("lost-grid-maximum", clamped, "reading-differs")
+            },
+            same("temporary-grid-item", empty_grid.clone(), "pass"),
+            Seed {
+                edit: Some(("host.removeChild(item);", "")),
+                ..same("retained-grid-item", empty_grid, "reading-differs")
+            },
+            same("select-rows", lists.clone(), "pass"),
+            Seed {
+                edit: Some(("= across;", "= across + 1;")),
+                ..same("changed-select-width", lists.clone(), "reading-differs")
+            },
+            Seed {
+                edit: Some(("test.size || 4", "test.size || 2")),
+                ..same("stale-select-rows", lists, "reading-differs")
+            },
             same("empty-columns", simple("", crate::findings::containment::COLUMNS), "pass"),
             Seed {
                 edit: Some(("column-count:3;", "column-count:2;")),
@@ -315,6 +364,12 @@ mod seeds {
                 ..same("lost-quirks-mode", wrappers, "reading-differs")
             },
             same("first-line-grid", lines.clone(), "pass"),
+            same("relative-inline-at-load", relative.clone(), "pass"),
+            Seed {
+                // Removing one line preserves the top of the first fragment.
+                edit: Some(("XXX XXX XXX", "XXX XXX")),
+                ..same("missing-inline-line", relative, "reading-differs")
+            },
             same("vertical-flex-line", vertical.clone(), "pass"),
             Seed {
                 // The width still passes, but the browser must catch the shorter line.

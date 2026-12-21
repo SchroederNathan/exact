@@ -1,5 +1,8 @@
 use exact_windows::{Display, Frame, Held, Input::*};
 
+#[path = "window/close.rs"]
+mod close;
+
 fn boot() -> Display {
     let plan = contract::compile(include_str!("tally.contract")).unwrap();
     Display::boot(
@@ -1445,6 +1448,17 @@ mod entry {
 #[cfg(windows)]
 #[path = "../src/win32/keys.rs"]
 mod keys;
+
+#[cfg(windows)]
+#[test]
+fn seeded_delete_reaches_the_display_as_a_keyboard_event() {
+    use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+    assert_eq!(
+        keys::name(WM_KEYDOWN, VK_DELETE, Held::default()),
+        Some("Delete")
+    );
+    assert_eq!(keys::name(WM_SYSKEYDOWN, VK_DELETE, Held::default()), None);
+}
 
 #[cfg(windows)]
 #[test]

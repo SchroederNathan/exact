@@ -600,11 +600,8 @@ pub(super) fn stamp_with<'a>(
         resident::Resident::validate(session, app)?;
     }
     let manifest = contract::Manifest::read(app)?;
-    if previous.is_some_and(|publication| publication.manifest().declared) && !manifest.declared {
-        return Err(
-            "captured app.json is missing; restore it or close and reopen the iOS host".into(),
-        );
-    }
+    reject_if!(previous.is_some_and(|old| old.manifest().declared) && !manifest.declared =>
+        "captured app.json is missing; restore it or close and reopen the iOS host");
     let plan_started = Instant::now();
     let editing = compile_session.is_some();
     let failure = |mut errors: Vec<contract::CompileError>| {

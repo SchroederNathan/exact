@@ -1187,7 +1187,10 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             if rule.is_some()
                 && presentation::rotates(&b)
                 && rotations.zip(styles).is_some_and(|(check, unit)| {
-                    !*rotation.get_or_insert_with(|| (check.node)(p, &n, host, unit.parse))
+                    !*rotation.get_or_insert_with(|| {
+                        let calls = SELECT & links.property_mask & GUARD_CALLS != 0;
+                        (check.node)(p, &n, host, unit.parse, calls)
+                    })
                 })
             {
                 mark(location, &format!("value.{bname}"), true);

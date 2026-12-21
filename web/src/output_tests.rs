@@ -31,10 +31,9 @@ fn only_unnamed_symbols_in_controls_are_decorative_by_default() {
       button:
         image#reference "symbol:more" aria-labelledby="label"
       button aria-label="Options":
-        image#authored "symbol:more" role="presentation"
-        image#title "symbol:more" title="More"
-        image#visible "symbol:more" aria-hidden=false
-      image#standalone "symbol:add"
+        image#authored "symbol:more" role="presentation" alt=""
+        image#title "symbol:more" title="More" alt="More"
+        image#visible "symbol:more" aria-hidden=false alt="More"
       image#named "symbol:add" alt="Add"
 "#,
     )
@@ -50,14 +49,7 @@ fn only_unnamed_symbols_in_controls_are_decorative_by_default() {
     for id in ["labelled", "referenced", "nested", "widget"] {
         assert!(symbol(id).contains(r#"aria-hidden="true""#), "{id}");
     }
-    for id in [
-        "caption",
-        "reference",
-        "authored",
-        "title",
-        "standalone",
-        "named",
-    ] {
+    for id in ["caption", "reference", "authored", "title", "named"] {
         assert!(!symbol(id).contains("aria-hidden"), "{id}");
     }
     assert!(symbol("visible").contains(r#"aria-hidden="false""#));
@@ -82,6 +74,12 @@ fn symbol_needs_a_named_widget_to_hide() {
         image "symbol:add"
       row role=(on ? "group" : "button"):
         image "symbol:add"
+      button aria-label="Options":
+        image "symbol:more" role="presentation"
+        image "symbol:more" title="More"
+        image "symbol:more" aria-hidden=false
+        image "symbol:add" tabindex=0
+      image "symbol:add"
 "#,
     )
     .unwrap();
@@ -94,21 +92,27 @@ fn symbol_needs_a_named_widget_to_hide() {
             images += 1;
         }
     }
-    assert_eq!(images, 2);
+    assert_eq!(images, 7);
 }
 
 #[test]
 fn symbol_visibility_uses_each_initial_role() {
-    let page = crate::expr_tests::build(
-        r#"component App:
+    let source = r#"component App:
   view:
     column:
       for kind in ["group", "button", "link"] key=kind:
         row role=kind aria-label="Add":
           image "symbol:add"
-"#,
-    )
-    .unwrap();
+"#;
+    let (_temp, request) = crate::regressions_tests::fixture(source);
+    let entry = request.app.join("app.contract");
+    let (raw, map) = contract::compile_path_mapped(&entry).unwrap();
+    let runner = crate::projection::boot(raw, "/").unwrap();
+    let mut census = crate::census::Census::default();
+    let page =
+        crate::projection::project(&runner, &map, &request.app, &[], &mut census, false, false)
+            .unwrap()
+            .html;
     let hidden: Vec<_> = page
         .split("<svg ")
         .skip(1)
@@ -120,6 +124,10 @@ fn symbol_visibility_uses_each_initial_role() {
         })
         .collect();
     assert_eq!(hidden, [false, true, true]);
+    // The group exposes its symbol, so the shared declaration needs an alternative.
+    let findings = crate::check_source(&entry, source);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].message.contains("no text alternative"));
 }
 
 #[test]

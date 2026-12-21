@@ -70,10 +70,11 @@ pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Ve
             ))
         })
         .collect();
-    for range in findings
-        .iter_mut()
-        .filter_map(|finding| finding.range.as_mut())
-    {
+    for range in findings.iter_mut().flat_map(|f| {
+        f.range
+            .iter_mut()
+            .chain(f.related.iter_mut().map(|r| &mut r.range))
+    }) {
         if let Some(relative) = sources.get(Path::new(&range.file)) {
             range.file = relative.to_string_lossy().into_owned();
         }
@@ -180,6 +181,86 @@ pub(crate) fn omit_native_hatch_props(plan: &mut exact_plan::Plan) {
     }
 }
 
+fn image_refusal(plan: &Plan, site: usize, decorative: Option<bool>) -> Option<Diagnostic> {
+    use crate::diagnostic::INPUT;
+    use crate::projection::props;
+    use exact_kernel_style::PropId::*;
+
+    if let Some(label) = props::binding(plan, site, AccessibilityLabel) {
+        let text = crate::plan::literal_string(plan, label.expr)?;
+        if !text.is_empty() {
+            return text.trim().is_empty().then(|| refusal(
+                INPUT,
+                "This image alternative contains only whitespace",
+                r#"Describe the image or remove the whitespace to write `alt=""` for decoration"#,
+            ));
+        }
+        let conflict = if props::has_prop(plan, site, TabIndex) {
+            "tabindex"
+        } else if props::direct(plan, site, AccessibilityRole) == Some("img") {
+            "role"
+        } else if props::hidden(plan, site) == Some(false) {
+            "aria-hidden"
+        } else {
+            return None;
+        };
+        return Some(refusal(
+            INPUT,
+            format!("An empty image alternative conflicts with `{conflict}`"),
+            format!(
+                "Remove `{conflict}` for decoration or describe the image with a nonempty `alt`"
+            ),
+        ));
+    }
+    let labelled = props::binding(plan, site, AccessibilityLabelledBy).is_some_and(|b| {
+        crate::plan::literal_string(plan, b.expr).is_none_or(|s| !s.trim().is_empty())
+    });
+    if labelled
+        || props::hidden(plan, site) == Some(true)
+        || props::artwork::decorative(plan, site, decorative)
+    {
+        return None;
+    }
+    Some(refusal(
+        INPUT,
+        "This image has no text alternative",
+        r#"Describe the image with `alt="…"` or mark it as decorative with `alt=""`"#,
+    ))
+}
+
+pub(crate) fn images(
+    plan: &Plan,
+    map: &contract::SourceMap,
+    app: &Path,
+    census: &mut crate::census::Census,
+) {
+    let mut images = std::collections::BTreeMap::new();
+    for &site in &census.image_sites {
+        let decorative = census.decorative_images.get(&site).copied();
+        let Some(issue) = image_refusal(plan, site, decorative) else {
+            continue;
+        };
+        let (_, finding) = images
+            .entry((map.node(site), issue.message.clone()))
+            .or_insert((site, issue));
+        for (file, span) in map.node_calls(plan, site) {
+            let at = [span.line, span.col, span.line, span.end_col];
+            let Ok(range) = provenance::location(map, file, at, app) else {
+                continue;
+            };
+            if !finding.related.iter().any(|r| r.range == range) {
+                finding.related.push(exact_diag::Related {
+                    range,
+                    note: "This call includes the image".into(),
+                });
+            }
+        }
+    }
+    for (site, finding) in images.into_values() {
+        census.record_refusal(format!("node:{site}"), finding);
+    }
+}
+
 fn authored_nodes(
     plan: &Plan,
     manifest: &serde_json::Value,
@@ -190,6 +271,9 @@ fn authored_nodes(
     use crate::projection::props;
     let mut unnamed = std::collections::BTreeSet::new();
     for (site, node) in plan.view_nodes() {
+        if node.node_type == exact_kernel_style::NodeType::Image as u8 {
+            census.image_sites.push(site);
+        }
         if props::dialog(plan, &node)
             && !props::dialog_named(plan, site)
             && map
@@ -492,3 +576,7 @@ fn reject(
 #[cfg(test)]
 #[path = "../tests/support/hatch-plan.rs"]
 mod hatch_plan_tests;
+
+#[cfg(test)]
+#[path = "labelled_by_tests.rs"]
+mod labelled_by;

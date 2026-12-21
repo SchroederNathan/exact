@@ -140,12 +140,6 @@ fn type_may_be_long_list(plan: &Plan, ty: TypesId) -> bool {
             .is_none_or(|max| max.get() as usize >= LONG_LIST_THRESHOLD)
 }
 
-/// The type of the field a `Field` instruction reads: its operand is the field's position.
-fn field_type(plan: &Plan, ty: TypesId, position: usize) -> Option<TypesId> {
-    let row = plan.types.get(ty.0 as usize)?;
-    row.fields.iter().nth(position).map(|id| plan.field(id).ty)
-}
-
 fn resource_may_be_long(plan: &Plan, code: Code, visited: &mut BTreeSet<u32>) -> bool {
     let Ok(ops) = crate::plan::decode(plan, code) else {
         return false;
@@ -161,7 +155,7 @@ fn resource_may_be_long(plan: &Plan, code: Code, visited: &mut BTreeSet<u32>) ->
                 let mut ty = res.ty;
                 while i + 1 < ops.len() && ops[i + 1].op == Opcode::Field {
                     i += 1;
-                    let Some(next) = field_type(plan, ty, ops[i].args[0] as usize) else {
+                    let Some(next) = plan.field_type(ty, ops[i].args[0] as usize) else {
                         break;
                     };
                     ty = next;
@@ -181,7 +175,7 @@ fn resource_may_be_long(plan: &Plan, code: Code, visited: &mut BTreeSet<u32>) ->
                 while i + 1 < ops.len() && ops[i + 1].op == Opcode::Field {
                     i += 1;
                     projected = true;
-                    let Some(next) = field_type(plan, ty, ops[i].args[0] as usize) else {
+                    let Some(next) = plan.field_type(ty, ops[i].args[0] as usize) else {
                         break;
                     };
                     ty = next;

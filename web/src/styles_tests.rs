@@ -335,7 +335,9 @@ pub(crate) fn lower(cases: &[Case]) -> (Vec<Outcome>, String) {
                     StyleId::PositionArea | StyleId::PositionTryFallbacks => {
                         "view popover=\"auto\""
                     }
-                    StyleId::VerticalAlign | StyleId::BaselineShift => "image \"/image.svg\"",
+                    StyleId::VerticalAlign | StyleId::BaselineShift => {
+                        "image \"/image.svg\" alt=\"\""
+                    }
                     StyleId::BorderSpacing => "table",
                     StyleId::TextBoxTrim => "text \"Ag gA\"",
                     _ => "view",

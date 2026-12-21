@@ -55,6 +55,21 @@ fn readCell(rows: SheetRow[], r: number, c: number) -> Cell:
 fn step(index: number, size: number, key: string, back: string, forward: string) -> number:
   key == "Home" ? 0 : key == "End" ? size - 1 : key == forward ? min(index + 1, size - 1) : key == back ? max(index - 1, 0) : index
 
+fn edge(line: bool[], start: number, direction: number, within: bool) -> number:
+  match line.map((full, i) => (i - start) * direction > 0 && full != within ? i : -1).filter(i => i >= 0).at(direction > 0 ? 0 : -1) {
+    case some(index) => within ? index - direction : index,
+    case none => direction > 0 ? line.length - 1 : 0
+  }
+
+fn occupied(line: bool[], index: number) -> bool:
+  match line.at(index) { case some(full) => full, case none => false }
+
+fn jump(line: bool[], start: number, direction: number) -> number:
+  edge(line, start, direction, occupied(line, start) && occupied(line, start + direction))
+
+fn filledAt(row: SheetRow, column: number) -> bool:
+  match row.cells.at(column) { case some(cell) => cell.source != "", case none => false }
+
 fn bytesAt(rows: SheetRow[], r: number, c: number, formulas: bool) -> number:
   r < 0 || c < 0 ? 0 : formulas ? readCell(rows, r, c).sourceBytes : readCell(rows, r, c).valueBytes
 
@@ -75,6 +90,8 @@ component SheetApp:
   state showFormulas = false
   state draft = ""
   state appliedDraft = false
+  state loadedDraft = ""
+  state confirming = false
   state revisions: Edit[] = []
   state applied = 0
   resource input = tableText() as shape TableSource else empty()
@@ -101,23 +118,43 @@ component SheetApp:
   derive canEdit = active.address != "" && !multiple && !interrupted && !pending(sheet) && applied < 128 && !keepDraft
   derive growsDown = bottom > top && sheet.limits.some(cell => cell.row == top && cell.column >= left && cell.column <= right && cell.lastRow < bottom)
   derive growsRight = right > left && sheet.limits.some(cell => cell.column == left && cell.row >= top && cell.row <= bottom && cell.lastColumn < right)
-  derive filled = match revisions.at(applied - 1) {
-    case some(edit) => applied > 0 && edit.row == top && edit.column == left && edit.height == bottom - top + 1 && edit.width == right - left + 1 ? edit.fill : "",
-    case none => ""
+  derive recent = match revisions.at(applied - 1) {
+    case some(edit) => edit,
+    case none => Edit(row=0, column=0, text="", fill="", height=0, width=0)
   }
+  derive filled = applied > 0 && recent.row == top && recent.column == left && recent.height == bottom - top + 1 && recent.width == right - left + 1 ? recent.fill : ""
   derive canFill = active.address != "" && !interrupted && !pending(sheet) && applied < 128
+  derive newRows = max(sheet.rows.length, top + height)
+  derive newColumns = max(sheet.columns.length, left + width)
+  derive canExpand = canFill && !multiple && rectangular && !fits && newRows <= 512 && newColumns <= 26 && newRows * newColumns <= 3072
   derive canFillDown = canFill && bottom > top && !growsDown && filled != "down"
   derive canFillRight = canFill && right > left && !growsRight && filled != "right"
   derive canApply = active.address != "" && !interrupted && !pending(sheet) && applied < 128 && fits && replacement != existing
   derive applyLabel = !fits ? "Apply" : width * height > 1 ? `Apply ${width * height} cells` : replacement == "" ? `Clear ${active.address}` : `Apply to ${active.address}`
   derive bytesThroughBottom = bytesAt(sheet.rows, bottom, right, showFormulas) - bytesAt(sheet.rows, bottom, left - 1, showFormulas)
   derive bytesAboveTop = bytesAt(sheet.rows, top - 1, right, showFormulas) - bytesAt(sheet.rows, top - 1, left - 1, showFormulas)
-  derive tooLarge = bytesThroughBottom - bytesAboveTop - 1 > 65536
+  derive selectedBytes = bytesThroughBottom - bytesAboveTop
+  derive tooLarge = selectedBytes - 1 > 65536
+  derive canClear = canFill && selectedBytes > (bottom - top + 1) * (right - left + 1)
+  action requestClose:
+    if applied > 0 || (draft != "" && draft != loadedDraft):
+      preventDefault()
+      confirming = true
+      focus("keep")
+  action keepEditing:
+    confirming = false
+    focus("selection")
+  action discard:
+    if confirming:
+      close()
   action typeValue(value: string):
     draft = value
+    confirming = false
     appliedDraft = false
   action editCell:
     if canEdit:
+      confirming = false
+      loadedDraft = active.source
       setRangeText("draft", active.source, 0, 256, "end")
   action changeWidth:
     let count = visibleCount == 6 ? 3 : 6
@@ -137,6 +174,7 @@ component SheetApp:
     else:
       refresh sheet
   action commit(change: Edit):
+    confirming = false
     firstColumn = reveal(firstColumn, activeColumn, visibleCount)
     revisions = revisions.slice(0, applied).concat([change])
     applied = applied + 1
@@ -145,15 +183,25 @@ component SheetApp:
     if canApply:
       commit(Edit(row=top, column=left, text=replacement, fill="", height=height, width=width))
       appliedDraft = true
-  action fill(direction: string):
-    if (direction == "down" && canFillDown) || (direction == "right" && canFillRight):
-      commit(Edit(row=top, column=left, text="", fill=direction, height=bottom - top + 1, width=right - left + 1))
+  action expand:
+    if canExpand:
+      commit(Edit(row=top, column=left, text=replacement, fill="expand", height=height, width=width))
+      appliedDraft = true
+  action fill(kind: string):
+    if (kind == "down" && canFillDown) || (kind == "right" && canFillRight) || (kind == "clear" && canClear):
+      commit(Edit(row=top, column=left, text="", fill=kind, height=bottom - top + 1, width=right - left + 1))
   action undo:
     if applied > 0 && !pending(sheet):
+      confirming = false
+      if recent.fill == "expand":
+        choose(recent.row, recent.column)
+        firstColumn = max(0, recent.column + 1 - visibleCount)
+        scrollIntoView("grid", recent.row, block="nearest")
       applied = applied - 1
       focus("selection")
   action redo:
     if applied < revisions.length && !pending(sheet):
+      confirming = false
       applied = applied + 1
       focus("selection")
   action choose(r: number, c: number):
@@ -187,15 +235,21 @@ component SheetApp:
     if key == " " && event.ctrlKey != event.shiftKey && !event.altKey && !event.metaKey && active.address != "":
       selectLine(event.ctrlKey ? "column" : "row", activeRow, activeColumn)
       preventDefault()
-    if key == "Escape" && active.address != "":
+    if key == "Escape" && confirming:
+      keepEditing()
+      preventDefault()
+    elif key == "Escape" && active.address != "":
       whole = ""
       showActive()
       anchorRow = activeRow
       anchorColumn = activeColumn
     if sheet.rows.length > 0 && (key == "Home" || key == "End" || key == "ArrowRight" || key == "ArrowLeft" || key == "ArrowDown" || key == "ArrowUp"):
       whole = ""
-      let r = step(activeRow, sheet.rows.length, key, "ArrowUp", "ArrowDown")
-      let c = step(activeColumn, sheet.columns.length, key, "ArrowLeft", "ArrowRight")
+      let jumping = event.ctrlKey && !event.altKey && !event.metaKey
+      let vertical = jumping && (key == "ArrowUp" || key == "ArrowDown")
+      let horizontal = jumping && (key == "ArrowLeft" || key == "ArrowRight")
+      let r = vertical ? jump(sheet.rows.map(row => filledAt(row, activeColumn)), activeRow, key == "ArrowUp" ? -1 : 1) : step(activeRow, sheet.rows.length, key, "ArrowUp", "ArrowDown")
+      let c = horizontal ? jump(sheet.columns.map((letter, i) => readCell(sheet.rows, activeRow, i).source != ""), activeColumn, key == "ArrowLeft" ? -1 : 1) : step(activeColumn, sheet.columns.length, key, "ArrowLeft", "ArrowRight")
       if !event.shiftKey:
         anchorRow = r
         anchorColumn = c
@@ -206,8 +260,13 @@ component SheetApp:
       scrollIntoView("grid", r, block="nearest")
       preventDefault()
   view:
-    column keydown=move width="100%" height="100%" padding=16 box-sizing="border-box" gap=10 background-color="light-dark(#f4f6f9, #171e28)":
+    column beforeunload=requestClose keydown=move width="100%" height="100%" padding=16 box-sizing="border-box" gap=10 background-color="light-dark(#f4f6f9, #171e28)":
       head title=(applied == 0 ? "Sheet" : "Sheet — Unsaved changes")
+      if confirming:
+        row height=44 align-items="center" gap=8 flex-shrink=0 background-color="light-dark(#fff1d8, #49372a)" border-radius=6 padding=6 box-sizing="border-box":
+          text (applied > 0 ? "Discard unsaved changes?" : "Discard this draft?") font-size=17 font-weight=600 color="light-dark(#663711, #ffdfaa)" flex=1
+          button "Keep editing" id="keep" testId="keep" press=keepEditing aria-keyshortcuts="Escape" appearance="none" display="flex" align-items="center" justify-content="center" width=118 height=32 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#244996, #abcafa)" color="light-dark(#ffffff, #17213a)"
+          button "Discard and close" testId="discard" press=discard appearance="none" display="flex" align-items="center" justify-content="center" width=152 height=32 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#ffffff, #30252a)" color="light-dark(#92281d, #ffb4a9)"
       row height=36 align-items="center" gap=8 flex-shrink=0:
         column width=6 height=24 border-radius=3 background-color="light-dark(#3964bf, #94b7fc)"
         text (input.csv ? "Sheet · CSV" : "Sheet") font-size=23 font-weight=700 color="light-dark(#192f55, #e3edff)" flex=1
@@ -243,6 +302,7 @@ component SheetApp:
                 button "Fill right" press=fill("right") disabled=(!canFillRight) testId="fill-right" aria-keyshortcuts="Control+R" aria-label=`Fill right from column ${letterAt(sheet.columns, left)} through column ${letterAt(sheet.columns, right)}` appearance="none" display="flex" justify-content="center" align-items="center" height=28 width=88 border-radius=4 font-size=14 font-weight=600 color=(canFillRight ? "light-dark(#244996, #b3d1ff)" : "light-dark(#526384, #a3b1ca)") background-color="light-dark(#e4ebf6, #38475c)"
               if !multiple:
                 button "Edit  F2" press=editCell disabled=(!canEdit) testId="edit-cell" aria-keyshortcuts="F2" aria-label=`Edit ${active.address}` appearance="none" display="flex" justify-content="center" align-items="center" height=28 width=72 border-radius=4 font-size=14 font-weight=600 color=(canEdit ? "light-dark(#244996, #b3d1ff)" : "light-dark(#526384, #a3b1ca)") background-color="light-dark(#e4ebf6, #38475c)"
+              button "Clear" press=fill("clear") disabled=(!canClear) testId="clear-cells" aria-keyshortcuts="Delete" aria-label="Clear selected cells" appearance="none" display="flex" justify-content="center" align-items="center" height=28 width=60 border-radius=4 font-size=14 font-weight=600 color=(canClear ? "light-dark(#244996, #b3d1ff)" : "light-dark(#526384, #a3b1ca)") background-color="light-dark(#e4ebf6, #38475c)"
               text active.source color="light-dark(#203956, #deecff)" font-size=15 flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="expression"
               text active.value color="light-dark(#244996, #b3d1ff)" font-weight=600 max-width="35%" padding-right=12 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="result"
               if sheet.columns.length > visibleCount:
@@ -277,6 +337,8 @@ component SheetApp:
                     text "Select less to copy up to 64 KiB." testId="copy-limit" font-size=14 color="light-dark(#a33025, #ffafa9)"
                   elif applied == 128:
                     text "128 edits. Undo or save a copy to keep your changes." font-size=14 color="light-dark(#a33025, #ffafa9)"
+                  elif filled == "clear":
+                    text "Cleared selection · Ctrl+Z to undo" testId="cleared" font-size=14 color="light-dark(#254d92, #c5dcff)"
                   elif filled == "right":
                     text `Filled from column ${letterAt(sheet.columns, left)} through ${letterAt(sheet.columns, right)} · Ctrl+Z to undo` testId="filled" font-size=14 color="light-dark(#254d92, #c5dcff)"
                   elif filled == "down":
@@ -290,7 +352,12 @@ component SheetApp:
                   else:
                     text `${(bottom - top + 1) * (right - left + 1)} cells selected` font-size=14 color="light-dark(#445a78, #b7cbe5)"
               else:
-                if !fits:
+                if canExpand:
+                  row height=32 align-items="center" gap=10 flex-shrink=0:
+                    text "Past table edge" testId="paste-error" font-size=14 color="light-dark(#445a78, #b7cbe5)"
+                    text `${active.address}:${"ABCDEFGHIJKLMNOPQRSTUVWXYZ".slice(left + width - 1, left + width)}${top + height}` testId="destination" font-size=14 font-weight=700 color="light-dark(#254d92, #c5dcff)"
+                    button "Expand and apply" press=expand testId="expand" height=30 width=148 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#244996, #abcafa)" color="light-dark(#ffffff, #17213a)"
+                elif !fits:
                   text (rectangular ? "The pasted cells extend past the table." : "Paste the same number of columns in each row.") height=22 font-size=14 color="light-dark(#a33025, #ffafa9)" testId="paste-error"
                 else:
                   if applied == 128:

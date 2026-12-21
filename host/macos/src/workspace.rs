@@ -1,5 +1,6 @@
 //! Manifest opt-ins for the native document workspace (LLP 1115.002).
 use crate::MacosAppConfig;
+use exact_apple_tool::reject_if;
 use exact_plan::Plan;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,16 +26,12 @@ impl WorkspaceConfig {
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if self.panes.len() < 2 || self.dividers.len() + 1 != self.panes.len() {
-            return Err("host.macos.workspace needs two or more panes with one divider between adjacent panes".into());
-        }
+        reject_if!(self.panes.len() < 2 || self.dividers.len() + 1 != self.panes.len() =>
+            "host.macos.workspace needs two or more panes with one divider between adjacent panes");
         let mut names = BTreeSet::new();
         for id in self.identifiers() {
-            if id.trim().is_empty() || id.contains(char::is_control) || !names.insert(id) {
-                return Err(
-                    "host.macos.workspace must reference distinct, nonempty testId values".into(),
-                );
-            }
+            reject_if!(id.trim().is_empty() || id.contains(char::is_control) || !names.insert(id) =>
+                "host.macos.workspace must reference distinct, nonempty testId values");
         }
         Ok(())
     }
@@ -44,7 +41,10 @@ impl MacosAppConfig {
     pub fn validate_workspace(&self, plan: &Plan) -> Result<(), String> {
         use exact_apple_tool::selection::literal_string;
         use exact_plan::BindingKind;
-        use exact_schema::{NodeType, PropId};
+        use exact_schema::{
+            NodeType::{self, Control, ScrollView, TextInput, View},
+            PropId,
+        };
         let Some(workspace) = &self.workspace else {
             return Ok(());
         };
@@ -60,41 +60,31 @@ impl MacosAppConfig {
             };
             if let Some(id) = property(PropId::TestId) {
                 let kind = (NodeType::from_wire(node.node_type), property(PropId::Type));
-                if names.insert(id, kind).is_some()
-                    && workspace.identifiers().any(|name| name == id)
-                {
-                    return Err(format!(
-                        "host.macos.workspace testId {id:?} occurs more than once"
-                    ));
-                }
+                reject_if!(names.insert(id, kind).is_some()
+                    && workspace.identifiers().any(|name| name == id) =>
+                    "host.macos.workspace testId {id:?} occurs more than once");
             }
         }
         for id in workspace.identifiers() {
-            let Some(&(kind, ty)) = names.get(id.as_str()) else {
-                return Err(format!(
-                    "host.macos.workspace references missing literal testId {id:?}"
-                ));
-            };
-            let expected = if workspace.panes.contains(id) {
-                Some((kind == Some(NodeType::View), "pane"))
+            let &(kind, ty) = names.get(id.as_str()).ok_or_else(|| {
+                format!("host.macos.workspace references missing literal testId {id:?}")
+            })?;
+            let (valid, description) = if workspace.panes.contains(id) {
+                (kind == Some(View), "pane")
             } else if workspace.dividers.contains(id) {
-                Some((
-                    kind == Some(NodeType::Control) && ty == Some("range"),
-                    "range input",
-                ))
+                (kind == Some(Control) && ty == Some("range"), "range input")
             } else if *id == workspace.rows {
-                Some((kind == Some(NodeType::ScrollView), "scroll"))
+                (kind == Some(ScrollView), "scroll")
             } else if *id == workspace.document_field || *id == workspace.document_title {
-                Some((
-                    kind == Some(NodeType::TextInput) && ty != Some("password"),
+                (
+                    kind == Some(TextInput) && ty != Some("password"),
                     "text field",
-                ))
+                )
             } else {
-                None
+                continue;
             };
-            if let Some((false, description)) = expected {
-                return Err(format!("host.macos.workspace testId {id:?} requires a {description}, found {kind:?} {ty:?}"));
-            }
+            reject_if!(!valid =>
+                "host.macos.workspace testId {id:?} requires a {description}, found {kind:?} {ty:?}");
         }
         Ok(())
     }

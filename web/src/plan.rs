@@ -10,7 +10,7 @@ use exact_location::url::web_path_key;
 use exact_plan::{
     bytecode::Instruction, ActionsId, ArmsId, BindingKind, BindingsRow, Code, HandlersId,
     HandlersRow, NodesId, NodesRow, Opcode, Plan as RawPlan, RegionKind, RegionsId, StrId,
-    TimersRow, Value,
+    TimersRow, TypesId, Value,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -480,6 +480,12 @@ pub(crate) struct ColdRegion {
 }
 
 impl<'p> Plan<'p> {
+    /// A Field operand is a position within the record's own field range.
+    pub(crate) fn field_type(&self, ty: TypesId, position: usize) -> Option<TypesId> {
+        let row = self.types.get(ty.0 as usize)?;
+        row.fields.iter().nth(position).map(|id| self.field(id).ty)
+    }
+
     /// Operands consumed and whether a value replaces them on the fallthrough path.
     /// Map and filter account for their callback as one operation. A return ends
     /// the path, leaving the result for the analysis to inspect.

@@ -3,7 +3,7 @@ use std::path::Path;
 mod sdk;
 #[cfg(any(windows, test))]
 #[path = "../../hybrid/compile/windows.rs"]
-mod windows_host;
+pub mod windows_host;
 
 const MIN_SDK: u32 = 31;
 pub type Result<T> = std::result::Result<T, String>;

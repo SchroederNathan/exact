@@ -28,6 +28,35 @@ extension FoldHostProbeMain {
     check(port.contentOffset.x > 0, "a wide document lost horizontal reveal")
   }
 
+  static func appendedCards() {
+    for growth: CGFloat in [0, 80] {
+      for (left, right): (CGFloat, CGFloat) in [(0, 84), (42, 42), (84, 0)] {
+        let strip = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 140))
+        let host = insetHost(strip, size: CGSize(width: 920, height: 140))
+        let native = UIScrollView(frame: host.bounds)
+        host.addSubview(native)
+        native.contentSize = strip.contentSize
+        strip.contentOffset.x = 600
+        native.contentOffset = strip.contentOffset
+        let saved = ViewportScrollInsets.Position(strip)
+        native.contentSize.width += growth
+        strip.contentSize.width += left + right + growth
+        host.terms.overlap.left = Float(left)
+        host.terms.overlap.right = Float(right)
+        host.padding = host.terms.overlap
+        host.applyReportedInsets([11: saved])
+        let expected = native.contentOffset.x + left + (growth == 0 ? right : 0)
+        check(
+          strip.contentOffset.x == expected,
+          "clearance followed appended cards: expected \(expected), got \(strip.contentOffset.x)")
+        check(strip.contentInset == .zero, "the cards duplicated the safe area")
+        check(strip.horizontalScrollIndicatorInsets.right == right, "last card hid the indicator")
+        host.applyReportedInsets()
+        check(strip.contentOffset.x == expected, "the repeated sample moved the strip")
+      }
+    }
+  }
+
   // The phone can show every card in landscape without any side inset.
   static func compactStrip() {
     checkEditorReveal()

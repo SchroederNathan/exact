@@ -1,6 +1,7 @@
 use crate::{
     css::{self, Cascade, Rule, Selectors},
     input::{related, Files},
+    model_names::{font_face, Family},
     mutations::{self, ScriptAction},
 };
 use exact_layout::Display;
@@ -294,7 +295,8 @@ pub const MAX_VISITS: usize = 1 << 16;
 pub enum AhemLoad {
     Unavailable,
     FontsReady,
-    CheckAtLoad,
+    SubgridAtLoad,
+    FlexAtLoad,
 }
 
 pub struct Document<'a> {
@@ -303,8 +305,7 @@ pub struct Document<'a> {
     pub elements: Vec<DomNode>,
     /// One visit list per selected element of each call: its parent, then its subtree in preorder.
     pub checked: Vec<Vec<usize>>,
-    /// Ordered script actions when the document uses `support/style-change.js` or inline
-    /// `.style.<prop> = "..."` mutations executed via `LayoutJob::txn_set_style`.
+    /// Script actions in execution order, including synchronous measurements.
     pub actions: Vec<ScriptAction>,
     pub grid_resize: Option<mutations::GridResize>,
     pub harness_tests: usize,
@@ -321,13 +322,30 @@ pub struct DomNode {
     pub parent: Option<usize>,
 }
 
+impl DomNode {
+    // Leave defaults to the control. A multiple select displays four rows
+    // when its size attribute is absent, but scripts read zero (HTML §4.10.7).
+    pub fn size_or_cols(&self) -> Option<u16> {
+        let attr = if self.name == "textarea" {
+            "cols"
+        } else {
+            "size"
+        };
+        match self.attrs.get(attr) {
+            None => Some(0),
+            Some(value) if value.bytes().all(|b| b.is_ascii_digit()) => value.parse().ok(),
+            _ => None,
+        }
+    }
+}
+
 pub enum Child {
     Element(usize),
     Text(String),
 }
 
 pub fn form_control(name: &str) -> bool {
-    matches!(name, "input" | "textarea" | "button")
+    matches!(name, "input" | "textarea" | "button" | "select")
 }
 
 pub fn hyphenated_name(name: &str) -> bool {
@@ -349,7 +367,7 @@ pub fn default_display(name: &str) -> Option<Display> {
         | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
         | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "fieldset" | "legend" | "hr" => Display::Block,
         _ if crate::replaced::is_replaced_tag(name) => Display::Inline,
-        "span" | "em" | "a" | "br" | "code" | "container" | "item" => Display::Inline,
+        "span" | "em" | "a" | "br" | "code" | "label" | "container" | "item" => Display::Inline,
         // The script grammar excludes custom element registration and shadow trees.
         _ if hyphenated_name(name) => Display::Inline,
         _ => return None,
@@ -438,6 +456,9 @@ fn tag(element: ElementRef<'_>, markers: &mut BTreeSet<String>) -> Result<(), St
     if ns != "http://www.w3.org/1999/xhtml" || default_display(name).is_none() {
         return Err(format!("element {name}"));
     }
+    if name == "label" && element.child_elements().next().is_some() {
+        return Err("label content".into());
+    }
     if name == "video" && element.child_elements().next().is_some() {
         return Err("video content".into());
     }
@@ -457,7 +478,10 @@ fn tag(element: ElementRef<'_>, markers: &mut BTreeSet<String>) -> Result<(), St
             (_, "dir") if matches!(value, "ltr" | "rtl") => (),
             (_, "lang") if matches!(value, "" | "en") => (),
             ("html", "xmlns") if value == "http://www.w3.org/1999/xhtml" => (),
-            ("img", "src" | "width" | "height" | "alt")
+            ("input", "size")
+            | ("select", "multiple" | "size")
+            | ("textarea", "cols")
+            | ("img", "src" | "width" | "height" | "alt")
             | ("canvas" | "div", "width" | "height")
             | ("a", "href")
             | ("body", "onload")
@@ -578,12 +602,21 @@ fn load_stylesheet(
     Ok(ahem)
 }
 
-fn redundant_body_start(html: &Html, source: &str) -> bool {
-    let Some((before, after)) = source.rsplit_once("<body>") else {
-        return false;
-    };
-    let single = Html::parse_document(&format!("{before}{after}"));
-    single.errors.is_empty() && single.quirks_mode == html.quirks_mode && single.tree == html.tree
+fn redundant_tag(html: &Html, source: &str) -> bool {
+    // HTML §13.2.6.4.7 can ignore a duplicate body start or a stray div end.
+    // Keep even the whitespace after the tag when checking the original DOM.
+    ["<body>", "</div>"].into_iter().any(|tag| {
+        let Some((before, after)) = source.rsplit_once(tag) else {
+            return false;
+        };
+        if tag == "</div>" && !after.chars().all(css::space) {
+            return false;
+        }
+        let parsed = Html::parse_document(&format!("{before}{after}"));
+        parsed.errors.is_empty()
+            && parsed.quirks_mode == html.quirks_mode
+            && parsed.tree == html.tree
+    })
 }
 
 fn implied_row_starts(html: &Html, source: &str) -> bool {
@@ -845,7 +878,7 @@ impl<'a> Document<'a> {
         match html.errors.len() {
             0 => (),
             1 if quirks => (),
-            1 if redundant_body_start(html, source) => (),
+            1 if redundant_tag(html, source) => (),
             n if n == HARNESS.len() && harness_after_head(html, source) => (),
             _ if implied_row_starts(html, source) => (),
             _ => return Err("HTML parse error".into()),
@@ -899,11 +932,12 @@ impl<'a> Document<'a> {
                     && body_str.starts_with("test(")
                     && !style_change_loaded
                 {
-                    let parsed = mutations::resize_test(body_str, &result).ok_or("script")?;
+                    let parsed = mutations::synchronous_test(body_str, &result).ok_or("script")?;
                     // The enclosing test registers before the checker registers its targets.
                     result.harness_tests = 1;
                     parsed
                 } else if let Some(parsed) = mutations::flex::auto_height(&source, &result)
+                    .or_else(|| mutations::select::measurements(&source, &result))
                     .filter(|_| when == When::Here && !setup && !style_change_loaded)
                 {
                     parsed
@@ -920,6 +954,15 @@ impl<'a> Document<'a> {
                 }
                 (when, parsed)
             };
+            if setup
+                && matches!(
+                    parsed.actions.first(),
+                    Some(ScriptAction::TemporaryGridItem { .. })
+                )
+            {
+                // The temporary item's helper and entry point enclose their own setup.
+                return Err("script order".into());
+            }
             if markers.iter().any(|name| !parsed.guards.contains(name)) {
                 return Err("script".into());
             }
@@ -973,19 +1016,6 @@ impl<'a> Document<'a> {
             }
             inline_time = Some(when);
             calls = found;
-        }
-        if font_sheet && inline_time.is_some_and(When::waits_for_fonts) {
-            result.ahem = AhemLoad::FontsReady;
-        } else if font_sheet
-            && inline_time == Some(When::Load)
-            && result.cascades().any(|rule| {
-                rule.is_ok_and(|c| {
-                    (c.get("grid-template-columns") == Some("subgrid"))
-                        != (c.get("grid-template-rows") == Some("subgrid"))
-                })
-            })
-        {
-            result.ahem = AhemLoad::CheckAtLoad;
         }
         if scripts != HARNESS.len() {
             return Err("script harness order".into());
@@ -1045,7 +1075,65 @@ impl<'a> Document<'a> {
                 );
             }
         }
+        if font_sheet && inline_time.is_some_and(When::waits_for_fonts) {
+            result.ahem = AhemLoad::FontsReady;
+        } else if font_sheet && inline_time == Some(When::Load) {
+            result.ahem = result.font_at_load()?;
+        }
         Ok(result)
+    }
+
+    // A later call can read a new harness log. The reading applies
+    // style rules only to elements present before the first call.
+    pub fn single_static_check(&self) -> bool {
+        self.calls == 1 && self.actions.is_empty()
+    }
+
+    fn font_at_load(&self) -> Result<AhemLoad, String> {
+        let mut visited = vec![false; self.elements.len()];
+        for &index in self.checked.iter().flatten() {
+            visited[index] = true;
+        }
+        let mut text = false;
+        let mut scopes = Vec::with_capacity(self.elements.len());
+        for (index, (node, cascade)) in self.elements.iter().zip(self.cascades()).enumerate() {
+            let rule = cascade?;
+            if (rule.get("grid-template-columns") == Some("subgrid"))
+                != (rule.get("grid-template-rows") == Some("subgrid"))
+            {
+                return Ok(AhemLoad::SubgridAtLoad);
+            }
+            let (hidden, flex, inherited) = node
+                .parent
+                .map_or((false, false, (Family::Serif, 400)), |p| scopes[p]);
+            let hidden = hidden
+                || metadata(&node.name)
+                || crate::replaced::is_replaced_tag(&node.name)
+                || rule.get("display") == Some("none");
+            let flex = flex || matches!(rule.get("display"), Some("flex" | "inline-flex"));
+            let face = font_face(
+                &node.name,
+                rule.get("font-family"),
+                rule.get("font-weight"),
+                inherited,
+            );
+            scopes.push((hidden, flex, face));
+            // Only the regular face supplies measured glyphs. Unchecked
+            // text cannot justify requiring a font load on a sibling.
+            text |= visited[index]
+                && !hidden
+                && flex
+                && face == (Family::Ahem, 400)
+                && node
+                    .children
+                    .iter()
+                    .any(|child| matches!(child, Child::Text(t) if !t.trim().is_empty()));
+        }
+        if text && self.single_static_check() && self.stable_when_logging() {
+            Ok(AhemLoad::FlexAtLoad)
+        } else {
+            Ok(AhemLoad::Unavailable)
+        }
     }
 
     fn push(&mut self, element: ElementRef<'_>, parent: Option<usize>) -> usize {

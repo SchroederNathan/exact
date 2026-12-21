@@ -40,17 +40,90 @@ fn single_archive_links_paint_order_and_its_matching_session_constructor() {
 }
 
 #[test]
-fn seeded_popup_is_linked_only_for_a_plan_with_choices() {
+fn macos_field_submit_links_on_every_archive_piece() {
+    let config = MacosAppConfig::defaults_for("composer");
+    let scroll = "\n      scroll height=40:\n        text \"Log\"";
+    let hinted_scroll = format!(r#" title="Send"{scroll}"#);
+    // Without a handler, only the inputs piece keeps the site, as before,
+    // so a plan update can add one there.
+    for (handler, extra, piece, post, install) in [
+        (" submit=send", "", "shown", true, true),
+        (" submit=send", r#" title="Send""#, "shown", true, true),
+        (" submit=send", scroll, "inputs", true, true),
+        ("", "", "shown", false, false),
+        ("", r#" title="Send""#, "shown", true, false),
+        ("", scroll, "inputs", false, false),
+        ("", &hinted_scroll, "inputs", true, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state draft = ""
+  state count = 0
+  action send:
+    count = count + 1
+  view:
+    column:
+      input bind=draft{handler} aria-label="Draft"{extra}
+      text `Count ${{count}}`
+"#
+        ))
+        .unwrap();
+        for release in [false, true] {
+            let case = format!("{handler:?} {extra:?} release={release}");
+            let selected = select_for_plan(&plan, &config, release);
+            assert_eq!(selected.archive_plan.piece, piece, "{case}");
+            let (header, links) = emit_links(&selected);
+            assert_eq!(
+                header.contains("install_field_submit(void *)"),
+                install,
+                "{case}"
+            );
+            assert_eq!(
+                links.contains("install_field_submit(session)"),
+                install,
+                "{case}"
+            );
+            assert_eq!(
+                links.contains("@inline(__always) func postAppFieldSubmit("),
+                !post,
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn seeded_popup_measurement_is_linked_only_for_a_select() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/select");
     let (plan, _) = compile_app_plan(&app).unwrap();
     admit_plan(&plan, &app, false).unwrap();
     let plain = contract::compile("component App:\n  view:\n    text \"Hi\"\n").unwrap();
+    let slider = contract::compile(
+        "component App:\n  view:\n    input type=\"range\" aria-label=\"Level\"\n",
+    )
+    .unwrap();
     let config = MacosAppConfig::load(&app).unwrap();
     for release in [false, true] {
-        for (plan, expected) in [(&plan, true), (&plain, false)] {
+        for (plan, controls, popup) in [
+            (&plan, true, true),
+            (&plain, false, false),
+            (&slider, true, false),
+        ] {
             let selected = select_for_plan(plan, &config, release);
             let (_, links) = emit_links(&selected);
-            assert_eq!(links.contains("SceneSelectView("), expected);
+            assert_eq!(links.contains("SceneSelectView("), controls);
+            for path in [None, Some("links.rs")] {
+                let args = exact_apple_tool::build::core_archive_recipe(
+                    "target",
+                    &selected.archive_plan,
+                    path,
+                )
+                .unwrap();
+                assert_eq!(
+                    args.iter().any(|a| a.contains("exact_select_control")),
+                    popup
+                );
+            }
         }
     }
 }

@@ -315,7 +315,53 @@ pub(super) struct Slot {
     layout: pango::Layout,
     run: text::Run,
     serial: u32,
+    bounded: Option<bool>,
 }
+impl Slot {
+    // A clipped redraw cannot add or remove ink in an adjacent row.
+    // Check the shaped glyphs only when a buffer can actually be reused.
+    fn fits(&mut self, height: i32) -> bool {
+        if self.serial != self.layout.context().serial() {
+            return false;
+        }
+        *self.bounded.get_or_insert_with(|| {
+            let Some(latin) = &mut self.latin else {
+                return false;
+            };
+            let (ink, _) = latin.glyphs.extents(&latin.item.analysis().font());
+            let baseline = (height - latin.height).div_euclid(2) as f64 + latin.baseline;
+            let y = baseline + f64::from(ink.y()) / f64::from(pango::SCALE);
+            let end = y + f64::from(ink.height()) / f64::from(pango::SCALE);
+            y >= 1. && end <= f64::from(height - 1)
+        })
+    }
+}
+
+fn shift(
+    page: &mut [u8],
+    w: u32,
+    h: u32,
+    delta: i32,
+    fits: impl FnOnce() -> bool,
+) -> Option<(i32, i32)> {
+    if delta == 0 || delta.unsigned_abs() >= h.div_ceil(2) || !fits() {
+        return None;
+    }
+    let n = delta.unsigned_abs() as usize * w as usize * 4;
+    if delta > 0 {
+        page.copy_within(n.., 0);
+        Some((0, h as i32 - delta))
+    } else {
+        page.copy_within(..page.len() - n, n);
+        Some((-delta, h as i32))
+    }
+}
+
+// A glyph cut by a surface edge can rasterize differently when fully visible.
+fn retained(overlap: Option<(i32, i32)>, row: Rect) -> bool {
+    overlap.is_some_and(|(start, end)| row.y >= start && row.y + row.h <= end)
+}
+
 impl Model {
     fn rows(
         &self,
@@ -324,6 +370,7 @@ impl Model {
         data: &Snapshot,
         run: text::Run,
         owner: Option<Target>,
+        overlap: Option<(i32, i32)>,
     ) -> Result<(), String> {
         let h = data.height;
         let top = owner.map_or(0, |t| self.top(t));
@@ -332,6 +379,9 @@ impl Model {
         slots.resize_with(count, || None);
         for i in data.visible(top, r.h) {
             let row = Rect::new(r.x, r.y + i as i32 * h - top, r.w, h);
+            if retained(overlap, row) {
+                continue;
+            }
             fill(ctx, row, data.fill(i))?;
             let item = &data.rows[i];
             let place = &mut slots[i % count];
@@ -352,6 +402,7 @@ impl Model {
                     run,
                     latin,
                     serial,
+                    bounded: None,
                 }
             });
             let title = &item.caption;
@@ -360,7 +411,9 @@ impl Model {
                 slot.layout.set_text(title);
             }
             let fast = slot.latin.as_mut().filter(|_| item.basic_latin);
-            if !fast.is_some_and(|l| l.draw(ctx, row, changed, title)) {
+            let drawn = fast.is_some_and(|l| l.draw(ctx, row, changed, title));
+            slot.bounded = (!drawn).then_some(false);
+            if !drawn {
                 slot.layout.set_width(r.w.saturating_mul(pango::SCALE));
                 caption(ctx, &slot.layout, row);
             }
@@ -370,24 +423,24 @@ impl Model {
         }
         Ok(())
     }
-    fn covered(&self) -> bool {
+    fn cover(&self) -> Option<(i32, i32)> {
         let [p] = self.placed.as_slice() else {
-            return false;
+            return None;
         };
         let c = &self.frame.controls[p.index];
-        let Some(data) = c.port.as_ref().and_then(|port| port.program.as_ref()) else {
-            return false;
-        };
+        let data = c.port.as_ref()?.program.as_ref()?;
         let (w, h) = self.viewport;
-        p.rect == p.clip
+        let top = self.top(c.target);
+        (p.rect == p.clip
             && covers(
                 Rect::new(0, 0, w as i32, h as i32),
                 self.scale,
                 p.clip,
-                self.top(c.target),
+                top,
                 data.height,
                 data.rows.len(),
-            )
+            ))
+        .then_some((top, data.height))
     }
     fn base(&self, ctx: &Canvas) -> Result<(), String> {
         let (w, h) = self.frame.size;
@@ -425,13 +478,13 @@ impl Model {
             .map_err(|e| e.to_string())?;
         ctx.paint().map_err(|e| e.to_string())
     }
-    fn draw(&self, ctx: &Canvas) -> Result<(), String> {
+    fn draw(&self, ctx: &Canvas, covered: bool, overlap: Option<(i32, i32)>) -> Result<(), String> {
         if let Some(first) = &self.first {
             color(ctx, 0xffffffff);
             ctx.paint().map_err(|e| e.to_string())?;
             let (w, h) = (self.viewport.0 as i32, self.viewport.1 as i32);
             let run = text::Run::opening(first.size, first.ink);
-            self.rows(ctx, Rect::new(0, 0, w, h), &first.table, run, None)?;
+            self.rows(ctx, Rect::new(0, 0, w, h), &first.table, run, None, None)?;
             let total = first.table.rows.len() as i32 * first.table.height;
             if total > h && h > 1 && w >= 5 {
                 let thumb = (i64::from(h) * i64::from(h) / i64::from(total))
@@ -442,7 +495,6 @@ impl Model {
             }
             return ctx.status().map_err(|e| e.to_string());
         }
-        let covered = self.covered();
         if !covered {
             self.base(ctx)?;
         }
@@ -479,7 +531,7 @@ impl Model {
                 let Some(run) = self.frame.controls.get(2).and_then(|c| c.runs.first()) else {
                     return Err("no label for the row template".into());
                 };
-                self.rows(ctx, r, program, run.whole(), Some(c.target))?;
+                self.rows(ctx, r, program, run.whole(), Some(c.target), overlap)?;
             } else if !c.title.is_empty() || c.kind == Kind::Field {
                 let label = layout(ctx);
                 label.set_attributes(Some(&text::attrs(c)));
@@ -505,11 +557,24 @@ impl Model {
         }
         ctx.status().map_err(|e| e.to_string())
     }
-    pub fn write(&self, page: &mut [u8]) -> Result<(), String> {
+    pub fn write(&self, page: &mut [u8], previous: Option<i32>) -> Result<Option<i32>, String> {
         let (w, h) = self.physical()?;
         if page.len() != (w as usize) * (h as usize) * 4 {
             return Err("buffer size mismatch".into());
         }
+        let (top, height) = self.cover().unzip();
+        let origin = top.filter(|_| self.scale == ONE && !self.keyboard_focus);
+        let fits = || {
+            let mut slots = self.labels.borrow_mut();
+            !slots.is_empty()
+                && slots
+                    .iter_mut()
+                    .flatten()
+                    .all(|slot| slot.fits(height.unwrap_or(0)))
+        };
+        let overlap = origin
+            .zip(previous)
+            .and_then(|(top, old)| shift(page, w, h, top - old, fits));
         // SAFETY: the image and canvas stay local and drop before commit. Cached
         // Pango layouts retain text and font data only.
         let surface = unsafe {
@@ -527,9 +592,13 @@ impl Model {
             w as f64 / self.viewport.0 as f64,
             h as f64 / self.viewport.1 as f64,
         );
-        self.draw(&ctx)?;
+        self.draw(&ctx, top.is_some(), overlap)?;
+        if overlap.is_some() && !fits() {
+            // Incoming text can also cross the overlap boundary.
+            self.draw(&ctx, true, None)?;
+        }
         surface.flush();
-        Ok(())
+        Ok(origin)
     }
 }
 

@@ -1,8 +1,9 @@
 mod margins;
 
 use crate::{
-    document::{js_space, Document, DomNode},
-    model::{display_name, Case, LaidOut},
+    document::{js_space, AhemLoad, Document, DomNode},
+    model::{display_name, grid_area_parent, Case, LaidOut},
+    model_names::flex,
     mutations::{ElementRef, ScriptAction},
 };
 use exact_layout::*;
@@ -175,6 +176,7 @@ pub fn only_local_geometry(
                 ScriptAction::SetDataAttr { .. }
                     | ScriptAction::SetViewportSize { .. }
                     | ScriptAction::SetMeasuredSizes { .. }
+                    | ScriptAction::SelectMeasurements { .. }
             )
         }) && (0..doc.elements.len()).all(local)
     }
@@ -198,7 +200,9 @@ pub fn only_subtree_geometry(
             } => ATTRIBUTES.iter().any(|&(name, metric)| {
                 name == attr && local_metric(metric, |axis| local_size(*i, axis), || offset(*i))
             }),
-            ScriptAction::SetDataAttr { .. } | ScriptAction::SetMeasuredSizes { .. } => false,
+            ScriptAction::SetDataAttr { .. }
+            | ScriptAction::SetMeasuredSizes { .. }
+            | ScriptAction::SelectMeasurements { .. } => false,
             ScriptAction::SetViewportSize { target, axis, .. } => {
                 target.resolve(doc).is_some_and(|i| local_size(i, *axis))
             }
@@ -217,18 +221,19 @@ pub fn only_item_edges(doc: &Document<'_>, grid: usize) -> bool {
 }
 
 pub fn only_box_sizes(doc: &Document<'_>, allow: impl Fn(usize, usize) -> bool) -> bool {
-    doc.actions.is_empty()
-        && doc.elements.iter().enumerate().all(|(i, node)| {
-            ATTRIBUTES.iter().all(|&(name, metric)| {
-                !node.attrs.contains_key(name)
-                    || match metric {
-                        Metric::OffsetSize(a) | Metric::Bounds(a) | Metric::Client(a) => {
-                            allow(i, a)
-                        }
-                        _ => false,
-                    }
-            })
+    doc.actions.is_empty() && box_size_attributes(doc, allow)
+}
+
+pub fn box_size_attributes(doc: &Document<'_>, allow: impl Fn(usize, usize) -> bool) -> bool {
+    doc.elements.iter().enumerate().all(|(i, node)| {
+        ATTRIBUTES.iter().all(|&(name, metric)| {
+            !node.attrs.contains_key(name)
+                || match metric {
+                    Metric::OffsetSize(a) | Metric::Bounds(a) | Metric::Client(a) => allow(i, a),
+                    _ => false,
+                }
         })
+    })
 }
 
 pub fn checked_size_axis(
@@ -399,17 +404,75 @@ pub(crate) fn integer_px(value: LengthValue) -> bool {
     matches!(value, LengthValue::Px(value) if value.fract() == 0.)
 }
 
+fn relative_inline_top(
+    doc: &Document<'_>,
+    tree: &SimpleTree,
+    nodes: &[NodeKey],
+    index: usize,
+) -> bool {
+    let Some(parent) = doc.elements[index].parent else {
+        return false;
+    };
+    let Some(container) = doc.elements[parent].parent else {
+        return false;
+    };
+    let key = nodes[index];
+    let item = tree.style(nodes[parent]);
+    doc.single_static_check()
+        // A full line can break before the opening edge of an inline
+        // whose first character is a collapsible space.
+        && tree.children(nodes[parent]) == [key]
+        && tree.style(key).position == Position::Relative
+        && tree.text_style(key).font.font.0 == crate::ahem::AHEM_FACE.0
+        && tree.children(key).is_empty()
+        && !tree.text(key).trim().is_empty()
+        && item.display == Display::Block
+        && matches!(item.position, Position::Static | Position::Relative)
+        && flex(tree.style(nodes[container]).display)
+        && [index, parent, container]
+            .iter()
+            .all(|&i| tree.style(nodes[i]).writing.mode == WritingMode::HorizontalTb)
+}
+
 impl Checks {
     pub fn new(doc: &Document<'_>, case: &Case) -> Result<Self, String> {
         let empty = std::collections::BTreeMap::new();
-        Self::from_visits_with_overrides(
+        let checks = Self::from_visits_with_overrides(
             doc,
             case.tree(),
             &case.nodes,
             &case.hidden,
             &doc.checked,
             &empty,
-        )
+        )?;
+        checks.check_inline_white_space(doc, case)?;
+        Ok(checks)
+    }
+
+    fn check_inline_white_space(&self, doc: &Document<'_>, case: &Case) -> Result<(), String> {
+        let tree = case.tree();
+        let inline = |i: usize| {
+            let style = tree.style(case.nodes[i]);
+            !case.hidden[i] && style.display == Display::Inline && !style.leaf_sizing.is_replaced()
+        };
+        let flex_text = doc.ahem == AhemLoad::FlexAtLoad
+            || doc.elements.iter().any(|node| node.name == "label")
+            || self.by_element.iter().any(|(i, checks)| {
+                inline(*i) && checks.iter().any(|c| c.metric == Metric::Offset(1))
+            });
+        // Changing white-space within a run can make a trial break
+        // consume a hanging tab again at the next forced break.
+        let space = |i: usize| tree.text_style(case.nodes[i]).white_space;
+        if flex_text
+            && doc
+                .elements
+                .iter()
+                .enumerate()
+                .any(|(i, node)| inline(i) && node.parent.is_some_and(|p| space(p) != space(i)))
+        {
+            return Err("inline white space".into());
+        }
+        Ok(())
     }
 
     pub fn from_visits_with_overrides(
@@ -476,17 +539,16 @@ impl Checks {
             }
             let style = tree.style(nodes[index]);
             let mut assertions = Vec::new();
-            let serializable_edge = |value: LengthValue| {
-                integer_px(value)
-                    || (value.is_percentage()
-                        && !hidden[index]
-                        && matches!(style.position, Position::Static | Position::Relative)
-                        && node.parent.is_some_and(|p| {
-                            matches!(
-                                tree.style(nodes[p]).display,
-                                Display::Grid | Display::InlineGrid
-                            )
-                        }))
+            let serializable_edge = |value: LengthValue, metric| {
+                if !value.is_percentage() || hidden[index] {
+                    return integer_px(value);
+                }
+                let eligible = matches!(style.position, Position::Static | Position::Relative)
+                    || (style.position == Position::Absolute
+                        && matches!(metric, Metric::Padding(_)));
+                eligible
+                    && grid_area_parent(doc, index, style.position, |p| tree.style(nodes[p]))
+                        .is_some()
             };
             for (attribute, metric) in ATTRIBUTES {
                 let raw = overrides
@@ -507,16 +569,28 @@ impl Checks {
                     && !hidden[index]
                     && !matches!(metric, Metric::Display | Metric::Client(_))
                 {
-                    return Err("inline CSSOM geometry".into());
+                    if metric != Metric::Offset(1) || !relative_inline_top(doc, tree, nodes, index)
+                    {
+                        return Err("inline CSSOM geometry".into());
+                    }
+                } else if doc.ahem == AhemLoad::FlexAtLoad
+                    && style.size_containment().is_none()
+                    && (!matches!(style.position, Position::Static | Position::Relative)
+                        || !(flex(style.display)
+                            || node
+                                .parent
+                                .is_some_and(|p| flex(tree.style(nodes[p]).display))))
+                {
+                    return Err("font".into());
                 }
                 if let Metric::Margin(side) = metric {
                     let margin = style.margin[side];
                     let automatic = margin == LengthValue::Auto && !hidden[index];
-                    if !automatic && !serializable_edge(margin) {
+                    if !automatic && !serializable_edge(margin, metric) {
                         return Err("margin serialization".into());
                     }
                 }
-                if matches!(metric, Metric::Padding(side) if !serializable_edge(style.padding[side]))
+                if matches!(metric, Metric::Padding(side) if !serializable_edge(style.padding[side], metric))
                 {
                     return Err("padding serialization".into());
                 }
@@ -657,6 +731,10 @@ fn frames(laid: &LaidOut) -> HashMap<NodeKey, BoxGeometry> {
                 inside_scrollport || fragment.scroll.is_some(),
             )
         }));
+        // CSSOM View §7 takes offsetTop from the first box in line order.
+        if fragment.index != 0 && laid.job.tree().style(fragment.node).display == Display::Inline {
+            continue;
+        }
         frames.insert(
             fragment.node,
             BoxGeometry {
@@ -825,6 +903,31 @@ fn unsupported_overflow(laid: &LaidOut, frames: &HashMap<NodeKey, BoxGeometry>, 
     })
 }
 
+pub fn client_size(
+    doc: &Document<'_>,
+    nodes: &[NodeKey],
+    hidden: &[bool],
+    laid: &LaidOut,
+    index: usize,
+) -> Result<[f64; 2], String> {
+    let frames = frames(laid);
+    let read = |axis| {
+        observe(
+            doc,
+            nodes,
+            hidden,
+            laid,
+            &frames,
+            index,
+            Metric::Client(axis),
+        )
+    };
+    match (read(0)?, read(1)?) {
+        (Actual::Number(width), Actual::Number(height)) => Ok([width, height]),
+        _ => Err("script".into()),
+    }
+}
+
 pub fn width_difference(
     doc: &Document<'_>,
     nodes: &[NodeKey],
@@ -912,10 +1015,12 @@ fn observe(
         && style.display == Display::Inline
         && !style.leaf_sizing.is_replaced()
     {
-        // A client box excludes inlines. Non-client inline geometry is refused at admission.
         return Ok(Actual::Number(0.));
     }
     let Some(frame) = frame else {
+        if style.display == Display::Inline && !style.leaf_sizing.is_replaced() {
+            return Err("inline CSSOM geometry");
+        }
         return Ok(Actual::Missing);
     };
     let f = &frame.fragment;

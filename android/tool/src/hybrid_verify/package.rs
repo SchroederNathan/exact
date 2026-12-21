@@ -10,7 +10,7 @@ pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
     package_hybrid_to(Some(stage), app, &stage.join("signed.apk"), None, None)
 }
 
-/// Without a pack, build the host for the checked Hello plan from this checkout.
+/// Without a pack, build the host for the checked static plan from this checkout.
 pub fn package_hybrid_to(
     stage: Option<&Path>,
     app: &Path,
@@ -32,7 +32,7 @@ pub fn package_hybrid_to(
             "copy linked resources",
         )?;
     }
-    let from_host_jars = assemble(sdk, stage, dir, assets)?;
+    let from_host_jars = assemble(sdk, stage, dir, assets, plan)?;
     let key = dir.join("development.p12");
     development_key(sdk, &key, "365")?;
     let opts = HybridVerifyOptions {
@@ -48,10 +48,16 @@ pub fn package_hybrid_to(
 }
 
 /// Return whether D8 compiled the payload so verification can check unshrunk classes.
-fn assemble(sdk: &Sdk, stage: Option<&Path>, dir: &Path, assets: Option<&Path>) -> Result<bool> {
+fn assemble(
+    sdk: &Sdk,
+    stage: Option<&Path>,
+    dir: &Path,
+    assets: Option<&Path>,
+    plan: Option<&Plan>,
+) -> Result<bool> {
     let payload = dir.join("payload");
     io(fs::create_dir(&payload), "stage hybrid APK inputs")?;
-    let jars = prepare_host(sdk, stage, dir, assets)?;
+    let jars = prepare_host(sdk, stage, dir, assets, plan)?;
     let from_host_jars = jars.is_some();
     if let Some(jars) = jars {
         run(
@@ -102,10 +108,11 @@ fn prepare_host(
     stage: Option<&Path>,
     dir: &Path,
     assets: Option<&Path>,
+    plan: Option<&Plan>,
 ) -> Result<Option<[PathBuf; 2]>> {
     use crate::windows_host::{compile_rust, KOTLIN};
     use crate::{host_code, kotlin_lib, HostCode, HOST_JARS, STAGED_HOST};
-    let (src, lib) = if let Some(pack) = stage {
+    let (src, lib, images) = if let Some(pack) = stage {
         io(
             fs::copy(pack.join(STAGED_HOST), dir.join("host.so")),
             "stage Android library",
@@ -117,22 +124,23 @@ fn prepare_host(
                 let pack = absolute()?;
                 return Ok(Some(HOST_JARS.map(|name| pack.join(name))));
             }
-            HostCode::Kotlin(lib) => (absolute()?.join("kotlin"), lib),
+            HostCode::Kotlin(lib) => (absolute()?.join("kotlin"), lib, false),
         }
     } else {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let src = tool_path(&root.join(KOTLIN))?;
         let lib = kotlin_lib(&src)?;
-        let plan = assets
+        let images = exact_core_link::plan_uses_images(plan.ok_or("Missing Android plan")?);
+        let input = assets
             .ok_or("Missing Android assets")?
             .join("assets/app.plan");
-        compile_rust(&root, sdk, dir, &plan)?;
-        (src, lib)
+        compile_rust(&root, sdk, dir, &input, images)?;
+        (src, lib, images)
     };
-    compile_kotlin(sdk, &src, dir, &tool_path(&lib)?).map(Some)
+    compile_kotlin(sdk, &src, dir, &tool_path(&lib)?, images).map(Some)
 }
 
-fn compile_kotlin(sdk: &Sdk, src: &Path, dir: &Path, lib: &Path) -> Result<[PathBuf; 2]> {
+fn kotlin_sources(src: &Path, images: bool) -> Result<Vec<PathBuf>> {
     let mut sources = Vec::new();
     let stub = src.join("Tier2HostStub.kt").is_file();
     for entry in io(fs::read_dir(src), "list Kotlin sources")? {
@@ -144,7 +152,27 @@ fn compile_kotlin(sdk: &Sdk, src: &Path, dir: &Path, lib: &Path) -> Result<[Path
             sources.push(file);
         }
     }
+    if images {
+        sources.retain(|p| !p.ends_with("ExactSymbolStub.kt") && !p.ends_with("ImageStoreStub.kt"));
+        sources.push(src.join("symbols/ExactSymbolRenderer.kt"));
+        for name in ["AppFiles.kt", "ImageDiskCache.kt", "ImageStore.kt"] {
+            sources.push(src.join("images").join(name));
+        }
+        let hybrid = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hybrid");
+        sources.push(tool_path(&hybrid.join("compile/ImageResultsStub.kt"))?);
+    }
     sources.sort();
+    Ok(sources)
+}
+
+fn compile_kotlin(
+    sdk: &Sdk,
+    src: &Path,
+    dir: &Path,
+    lib: &Path,
+    images: bool,
+) -> Result<[PathBuf; 2]> {
+    let sources = kotlin_sources(src, images)?;
     let runtime = lib.join("kotlin-stdlib.jar");
     let cp = std::env::join_paths([&sdk.jar, &runtime]).map_err(|e| e.to_string())?;
     let compiler = std::env::join_paths([lib.join("*")]).map_err(|e| e.to_string())?;
@@ -242,11 +270,7 @@ fn link(sdk: &Sdk, app: &Path, dir: &Path) -> Result<()> {
 
 pub fn check_resource_plan(stage: Option<&Path>, plan: &Plan) -> Result<()> {
     let Some(stage) = stage else {
-        // Keep the host interface fixed even when the checkout's Hello sample changes.
-        let mut hello = contract::compile("component Hello:\n  view:\n    text \"Hello world\"\n")
-            .map_err(|e| e.to_string())?;
-        hello.app_id = crate::Product::Hello.package().into();
-        return check_interface(&hello, plan, "Windows source builds support Hello with literal text edits. Supply --host-pack STAGE for another app.");
+        return crate::windows_host::check_source_plan(plan);
     };
     let archive = stage.join("unsigned.apk");
     let bytes = io(fs::read(archive), "read Android host pack")?;
@@ -267,12 +291,8 @@ fn check_plan(bytes: &[u8], plan: &Plan) -> Result<()> {
     }
     let bytes = stored.ok_or("Missing stored app.plan in Android host pack.")?;
     let old = Plan::decode(bytes).map_err(|e| e.to_string())?;
-    check_interface(&old, plan, "Restage the Android host after a plan change.")
-}
-
-fn check_interface(old: &Plan, plan: &Plan, remedy: &str) -> Result<()> {
-    if old.code != plan.code || text_interface(old)? != text_interface(plan)? {
-        return Err(remedy.into());
+    if old.code != plan.code || text_interface(&old)? != text_interface(plan)? {
+        return Err("Restage the Android host after a plan change.".into());
     }
     Ok(())
 }
