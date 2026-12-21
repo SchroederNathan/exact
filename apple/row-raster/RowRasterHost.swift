@@ -42,7 +42,15 @@ final class RowRasterHost {
   var activeTiles: [UInt32: ActiveTile] = [:]
   private var accessElements: [UInt32: (generation: UInt32, element: UIAccessibilityElement)] = [:]
   private var pendingOffscreenRows: [UInt32: PendingRow] = [:]
-  enum AssetWait { case remote, viewport, raster }
+  enum AssetWait {
+    case remote, viewport
+    case raster(RowRasterKey)
+
+    var rasterKey: RowRasterKey? {
+      if case .raster(let key) = self { return key }
+      return nil
+    }
+  }
   var deferredAssetRepaints: [UInt32: (scrollId: UInt32, nodeGeneration: UInt32, wait: AssetWait)] =
     [:]
   private var inFlightTokens: [UInt32: RasterCancelToken] = [:]

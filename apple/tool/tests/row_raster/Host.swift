@@ -486,7 +486,7 @@ struct RowRasterHostSimTests {
       let readyKey = updateText("Photo ready"),
       case .refusedPinnedBudget = shelf.reserve(node: 60, nodeGeneration: 1, key: readyKey)
     else { return check(false, "expected the active tile to pin the remaining space") }
-    active.deferredAssetRepaints[60] = (2, 1, .raster)
+    active.deferredAssetRepaints[60] = (2, 1, .raster(readyKey))
     active.flushDeferredAssetRepaints(view: view, scroll: scroll)
     check(
       waitUntil { active.activeTiles[60]?.key == readyKey },
@@ -659,10 +659,21 @@ struct RowRasterHostSimTests {
     guard let ready = capture(), let local = RowRasterPainter.render(ready.snapshot) else {
       return check(false, "expected a cached icon beside a remote photo")
     }
-    mixed.shelf.storeRendered(key: ready.snapshot.key, image: local)
+    guard
+      case .admitted(let duplicate) = mixed.shelf.reserve(
+        node: 20, nodeGeneration: 1, key: ready.snapshot.key)
+    else { return check(false, "expected another row to reserve the same image") }
     mixed.scheduleAssetWarm(
       rowId: 60, nodeGeneration: row.generation,
       pendingAssets: pending.pendingAssets, view: view)
+    let reads = scroll.imageReads
+    mixed.retryWaitingRasters(view: view, scene: scene)
+    mixed.flushDeferredAssetRepaints(view: view, scroll: scroll)
+    check(
+      scroll.imageReads == reads && mixed.deferredAssetRepaints[60] != nil,
+      "a visible row recaptured a tile still rendering for another row")
+    mixed.shelf.finishWorker(stamp: duplicate, image: local, currentNodeGeneration: 1)
+    mixed.retryWaitingRasters(view: view, scene: scene)
     check(
       waitUntil { mixed.activeTiles[60]?.key == ready.snapshot.key }
         && scroll.warmRequests.sorted() == [61, 62],
@@ -766,7 +777,7 @@ struct RowRasterHostSimTests {
     scroll.warmReplies[61]?(loaded)
     scroll.warmReplies[62]?(loaded)
     check(
-      paired.deferredAssetRepaints[60]?.wait == .raster,
+      paired.deferredAssetRepaints[60]?.wait.rasterKey != nil,
       "the second image must wait for the active redraw")
     let busyReads = scroll.imageReads
     paired.retryWaitingRasters(view: view, scene: scene)
@@ -778,7 +789,8 @@ struct RowRasterHostSimTests {
       "a second image under pressure displaced a live tile")
     budget.finishWorker(stamp: full, image: nil, currentNodeGeneration: 1)
     RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
-    paired.deferredAssetRepaints[60] = (2, row.generation, .raster)
+    guard let visible = paired.activeTiles[60]?.key else { return check(false, "missing tile") }
+    paired.deferredAssetRepaints[60] = (2, row.generation, .raster(visible))
     scroll.contentOffset.y = 400
     let waitingReads = scroll.imageReads
     paired.retryWaitingRasters(view: view, scene: scene)
@@ -789,7 +801,7 @@ struct RowRasterHostSimTests {
     paired.retryWaitingRasters(view: view, scene: scene)
     check(
       paired.currentScrollVelocity(2) >= 10_000 && scroll.imageReads == waitingReads
-        && paired.deferredAssetRepaints[60]?.wait == .raster,
+        && paired.deferredAssetRepaints[60]?.wait.rasterKey == visible,
       "an offscreen or fast-moving tile retried ahead of visible rows")
     RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
     check(
@@ -804,40 +816,31 @@ struct RowRasterHostSimTests {
       "an oversized row could enter the redraw queue")
     scroll.warmReplies.removeAll()
     view.views[56] = other
-    for besideDrag in [false, true] {
-      let stopping = deferRows([60])
-      scroll.warmRequests.removeAll()
-      RowRasterHost.setScrollerActive(view, scrollId: 2, active: true)
-      if besideDrag { RowRasterHost.setScrollerActive(view, scrollId: 56, active: true) }
-      let start = CACurrentMediaTime()
-      RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: start)
-      scroll.contentOffset.y = 590
-      RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: start + 0.01)
-      check(
-        stopping.currentScrollVelocity(2) >= 10_000 && stopping.deferredAssetRepaints[60] != nil
-          && scroll.warmRequests == [62], "expected only the local icon during a fast drag")
-      RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
-      check(
-        scroll.warmRequests == [62, 61] && stopping.deferredAssetRepaints.isEmpty
-          && stopping.shelf.isScrolling == besideDrag, "stopping left a visible photo deferred")
-      if besideDrag { RowRasterHost.setScrollerActive(view, scrollId: 56, active: false) }
-    }
-    for besideDrag in [false, true] {
-      let automatic = deferRows([60])
-      scroll.warmRequests.removeAll()
-      if besideDrag { RowRasterHost.setScrollerActive(view, scrollId: 56, active: true) }
-      let start = CACurrentMediaTime()
-      RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: start)
-      scroll.contentOffset.y = 590
-      RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: start + 0.01)
-      check(
-        automatic.shelf.isScrolling && automatic.deferredAssetRepaints[60] != nil,
-        "expected programmatic motion to defer the visible photo")
-      check(
-        waitUntil { scroll.warmRequests.contains(61) }
-          && automatic.shelf.isScrolling == besideDrag && automatic.deferredAssetRepaints.isEmpty,
-        "programmatic motion without an end callback left a visible photo deferred")
-      if besideDrag { RowRasterHost.setScrollerActive(view, scrollId: 56, active: false) }
+    for direct in [true, false] {
+      for besideDrag in [false, true] {
+        let stopping = deferRows([60])
+        scroll.warmRequests.removeAll()
+        if direct { RowRasterHost.setScrollerActive(view, scrollId: 2, active: true) }
+        if besideDrag { RowRasterHost.setScrollerActive(view, scrollId: 56, active: true) }
+        let start = CACurrentMediaTime()
+        RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: start)
+        scroll.contentOffset.y = 590
+        RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: start + 0.01)
+        check(
+          stopping.currentScrollVelocity(2) >= 10_000 && stopping.shelf.isScrolling
+            && stopping.deferredAssetRepaints[60] != nil && scroll.warmRequests == [62],
+          "expected only the local icon during fast motion")
+        if direct {
+          RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
+        } else {
+          check(
+            waitUntil { scroll.warmRequests.contains(61) }, "programmatic motion did not settle")
+        }
+        check(
+          scroll.warmRequests == [62, 61] && stopping.deferredAssetRepaints.isEmpty
+            && stopping.shelf.isScrolling == besideDrag, "stopping left a visible photo deferred")
+        if besideDrag { RowRasterHost.setScrollerActive(view, scrollId: 56, active: false) }
+      }
     }
     view.views[56] = nil
     scroll.cachedImages = [61: image, 62: image]

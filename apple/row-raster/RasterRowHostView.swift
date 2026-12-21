@@ -149,9 +149,9 @@ extension RowRasterHost {
         continue
       }
       if vel >= 10_000 { continue }
-      if entry.wait == .raster && !scroll.bounds.intersects(rowNode.frame) { continue }
-      if entry.wait == .remote && vel >= 1_500
-        && isFarOffscreen(rowFrame: rowNode.frame, scroll: scroll)
+      if case .raster = entry.wait, !scroll.bounds.intersects(rowNode.frame) { continue }
+      if case .remote = entry.wait, vel >= 1_500,
+        isFarOffscreen(rowFrame: rowNode.frame, scroll: scroll)
       {
         continue
       }
@@ -162,7 +162,11 @@ extension RowRasterHost {
     guard !ready.isEmpty else { return }
     let scale = currentScale(view)
     for item in ready {
-      if uncachedScrollRedraw && deferredAssetRepaints[item.rowId]?.wait == .raster { continue }
+      if let key = deferredAssetRepaints[item.rowId]?.wait.rasterKey,
+        uncachedScrollRedraw || shelf.isRendering(key)
+      {
+        continue
+      }
       repaintTileAfterWarm(
         rowId: item.rowId, nodeGeneration: item.nodeGeneration, view: view, scene: scene,
         scale: scale)
@@ -198,7 +202,7 @@ extension RowRasterHost {
         if !enqueueRaster(rowId: rowId, nodeGeneration: nodeGeneration, captured: fresh),
           let parent = UInt32(exactly: scene.parent(rowId))
         {
-          deferredAssetRepaints[rowId] = (parent, nodeGeneration, .raster)
+          deferredAssetRepaints[rowId] = (parent, nodeGeneration, .raster(fresh.snapshot.key))
         }
         return
       }
@@ -326,9 +330,10 @@ extension RowRasterHost {
   }
 
   func retryWaitingRasters(view: SessionView, scene: Snapshot) {
-    for (rowId, entry) in deferredAssetRepaints where entry.wait == .raster {
+    for (rowId, entry) in deferredAssetRepaints {
       if uncachedScrollRedraw { return }
-      guard let scroll = view.views[entry.scrollId] as? UIScrollView,
+      guard let key = entry.wait.rasterKey, !shelf.isRendering(key),
+        let scroll = view.views[entry.scrollId] as? UIScrollView,
         currentScrollVelocity(entry.scrollId) < 10_000, let row = scene.node(rowId),
         scroll.bounds.intersects(row.frame)
       else { continue }
