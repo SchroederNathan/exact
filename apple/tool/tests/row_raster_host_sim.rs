@@ -114,6 +114,10 @@ void test_scene_set_node(
     }
 }
 
+void test_scene_set_inert(uint32_t id, bool inert) {
+    if (id < MAX_NODES) g_scene.nodes[id].inert = inert;
+}
+
 void test_scene_set_side_flags(uint32_t id, bool has_href, bool has_gesture) {
     if (id >= MAX_NODES) return;
     g_scene.nodes[id].has_href = has_href;
@@ -351,6 +355,8 @@ func test_scene_set_node(
   _ x: Float, _ y: Float, _ w: Float, _ h: Float,
   _ parent: Int64, _ role: UInt32, _ text: UnsafePointer<CChar>?
 )
+@_silgen_name("test_scene_set_inert")
+func test_scene_set_inert(_ id: UInt32, _ inert: Bool)
 @_silgen_name("test_scene_set_side_flags")
 func test_scene_set_side_flags(_ id: UInt32, _ hasHref: Bool, _ hasGesture: Bool)
 @_silgen_name("test_scene_commit_revision")
@@ -451,6 +457,15 @@ struct RowRasterHostSimTests {
     check(apply([11]) == [10, 11], "a new link must restore the entire deferred native row")
     test_scene_set_side_flags(11, false, false)
 
+    let overlap = CGRect(x: 16, y: 20, width: 90, height: 24)
+    for id: UInt32 in [12, 13] {
+      setNode(id, kind: .pressable, flags: SceneFlag.pressable, frame: overlap, parent: 10)
+    }
+    setNode(14, kind: .pressable, flags: SceneFlag.pressable | SceneFlag.disabled,
+      frame: overlap.offsetBy(dx: 100, dy: 0), parent: 10)
+    setNode(15, kind: .pressable, flags: SceneFlag.pressable,
+      frame: overlap.offsetBy(dx: 200, dy: 0), parent: 10)
+    test_scene_set_inert(15, true)
     let third = deferRows([10, 20])
     scroll.contentOffset.y = 0
     RowRasterHost.materializeApproachingRows(view, scroll: scroll)
@@ -461,6 +476,17 @@ struct RowRasterHostSimTests {
       && (view.views[11] as? UILabel)?.text == "Next Row Title"
       && view.views[11]?.isDescendant(of: scroll) == true,
       "failed recapture must restore native text before the next publication")
+    let point = CGPoint(x: overlap.midX, y: overlap.midY)
+    let hierarchy = scroll.subviews.map(\.tag).filter { (11...15).contains($0) }
+    check(hierarchy == [11, 12, 13, 14, 15], "restoring a flat row reversed sibling order")
+    check(view.views[13] != nil && scroll.hitTest(point, with: nil) === view.views[13],
+      "restoring overlapping controls must keep the last sibling on top")
+    check((view.views[14] as? UIControl)?.isEnabled == false
+      && view.views[14]?.isUserInteractionEnabled == false,
+      "native row restoration enabled a disabled control")
+    check(view.views[15]?.isUserInteractionEnabled == false
+      && view.views[15]?.accessibilityElementsHidden == true,
+      "native row restoration exposed an inert control")
     test_scene_set_side_flags(11, false, false)
   }
 

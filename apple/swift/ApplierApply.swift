@@ -671,17 +671,7 @@ extension SessionView {
       #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
         if !enabled { cancelFieldChange(id) }
       #endif
-      #if HOVER
-        let interactive = enabled && acceptsPointerInput(view, n)
-      #else
-        let interactive = enabled && !isNonInteractiveTextView(view)
-      #endif
-      if view.isUserInteractionEnabled != interactive {
-        view.isUserInteractionEnabled = interactive
-      }
-      if let control = view as? UIControl, control.isEnabled != enabled {
-        control.isEnabled = enabled
-      }
+      applyInputGate(view, n, enabled: enabled)
       #if FIELD && !HOVER
         if view is UITextField {
           let fieldOn = enabled && n.flags & SceneFlag.editable != 0
@@ -906,6 +896,15 @@ extension SessionView {
     var count = 0
     _ = exact_snapshot_text(snapshot.raw, node.node, &count)
     return count > 0
+  }
+  func applyInputGate(_ view: UIView, _ node: ExactSceneNode, enabled: Bool) {
+    #if HOVER
+      let active = enabled && acceptsPointerInput(view, node)
+    #else
+      let active = enabled && !isNonInteractiveTextView(view)
+    #endif
+    if view.isUserInteractionEnabled != active { view.isUserInteractionEnabled = active }
+    if let input = view as? UIControl, input.isEnabled != enabled { input.isEnabled = enabled }
   }
   private func syncAccess(
     _ view: UIView, _ id: UInt32, _ n: ExactSceneNode, _ s: Snapshot, inert: Bool? = nil

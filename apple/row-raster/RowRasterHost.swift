@@ -1130,8 +1130,24 @@ final class RowRasterHost {
   // A scroll or trait callback can need native views without another scene revision.
   private func restoreNativeRow(_ rowId: UInt32, view: SessionView, scene: Snapshot) {
     let ids = retireTile(rowId).filter { scene.node($0) != nil }
-    for id in ids { view.update(id) }
-    for id in ids { view.mount(id) }
+    for id in ids {
+      view.update(id)
+      guard let object = view.views[id], let node = scene.node(id) else { continue }
+      let inert = scene.inert(id)
+      view.applyInputGate(object, node, enabled: !inert && node.flags & SceneFlag.disabled == 0)
+      #if ACCESSIBILITY_HIDDEN
+        object.accessibilityElementsHidden =
+          inert || view.accessPathHidden(id, in: scene, covered: nil)
+      #else
+        if inert { object.accessibilityElementsHidden = true }
+      #endif
+    }
+    var lastView: [ObjectIdentifier: UIView] = [:]
+    var lastLayer: [ObjectIdentifier: CALayer] = [:]
+    for id in ids {
+      view.mount(
+        id, ordering: true, tail: false, framing: true, lastView: &lastView, lastLayer: &lastLayer)
+    }
   }
 
   /// Keep recycled views hidden in the scroll view to avoid rebuilding its layer hierarchy.
