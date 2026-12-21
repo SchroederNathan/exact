@@ -328,20 +328,16 @@ pub(super) fn admit_product(
         }
     })?;
     // A partial set of paint sites would hide the other admission findings.
-    if uikit && admission.missing.len() == 1 {
-        if let Some(repair) = admission
+    if uikit
+        && admission.missing.len() == 1
+        && admission
             .missing
             .get("style-binding.computed")
-            .and_then(|&count| uikit_filter_repair(plan, count, &computed))
-        {
-            *sites = computed;
-            let filters = sites.len();
-            sites.extend(unlinked_uikit_paint(plan, &admission.missing));
-            if sites.len() > filters {
-                return Err(paint_refusal(plan, sites));
-            }
-            return Err(paint_message(StyleId::Filter.name(), &repair));
-        }
+            .is_some_and(|&count| uikit_filter_repair(plan, count, &computed).is_some())
+    {
+        *sites = computed;
+        sites.extend(unlinked_uikit_paint(plan, &admission.missing));
+        return Err(paint_refusal(plan, sites));
     }
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     Ok((admission, providers))
@@ -449,10 +445,7 @@ pub fn paint_refusal(p: &Plan, gaps: &[AdmissionSite]) -> String {
         Some(first) if fields.len() == 1 => uikit_paint_repair(&first),
         _ => "Choose supported literal values in every branch.",
     };
-    paint_message(&fields.into_iter().collect::<Vec<_>>().join(", "), repair)
-}
-
-fn paint_message(fields: &str, repair: &str) -> String {
+    let fields = fields.into_iter().collect::<Vec<_>>().join(", ");
     format!("The specialized iOS product has no paint reader for {fields}. {repair}")
 }
 

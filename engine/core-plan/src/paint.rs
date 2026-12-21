@@ -1004,7 +1004,7 @@ pub const fn fixed_with<const ROWS: u32>() -> PaintUnit {
 pub const fn bound_with<const ROWS: u32>() -> PaintUnit {
     PaintUnit {
         prepare: prepare::<true, false, ROWS>,
-        bind: Some(bind::<false, ROWS>),
+        bind: Some(bind::<ROWS, false, false>),
         ..FIXED
     }
 }
@@ -1012,7 +1012,7 @@ pub const fn bound_with<const ROWS: u32>() -> PaintUnit {
 pub const fn dynamic_bound_with<const ROWS: u32>() -> PaintUnit {
     PaintUnit {
         prepare: prepare::<true, true, ROWS>,
-        bind: Some(bind::<true, ROWS>),
+        bind: Some(bind::<ROWS, true, true>),
         ..FIXED
     }
 }
@@ -1020,15 +1020,8 @@ pub const fn dynamic_bound_with<const ROWS: u32>() -> PaintUnit {
 /// Product preflight uses the loader's colour and scalar readers, but a filter
 /// must have a finite paint table before the archive can select its presenter.
 pub const fn preflight_with<const ROWS: u32>() -> PaintUnit {
-    use crate::{vocab::StyleId, BindingKey};
     PaintUnit {
-        bind: Some(|p, b, parse| {
-            if b.is_style(StyleId::Filter) {
-                bind::<false, ROWS>(p, b, parse)
-            } else {
-                bind::<true, ROWS>(p, b, parse)
-            }
-        }),
+        bind: Some(bind::<ROWS, true, false>),
         ..dynamic_bound_with::<ROWS>()
     }
 }
@@ -1239,15 +1232,19 @@ impl crate::BoundStyle for DynamicChoice {
     }
 }
 
-fn bind<const DYNAMIC: bool, const ROWS: u32>(
+fn bind<const ROWS: u32, const DYNAMIC: bool, const OPEN_FILTERS: bool>(
     p: &Plan,
     b: &BindingsRow,
     parse: StyleLink,
 ) -> Option<Box<dyn crate::BoundStyle>> {
+    use crate::{vocab::StyleId, BindingKey};
     let mut keys = Keys::default();
     if let Some((range, _)) = keys.add::<ROWS>(p, b, parse, true, 0) {
         Some(Box::new((keys, range)))
-    } else if DYNAMIC && dynamic_paint::<ROWS>(p, b) {
+    } else if DYNAMIC
+        && (OPEN_FILTERS || !b.is_style(StyleId::Filter))
+        && dynamic_paint::<ROWS>(p, b)
+    {
         Some(Box::new(DynamicChoice(*b)))
     } else {
         None
