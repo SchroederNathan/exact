@@ -155,7 +155,7 @@ pub(super) fn input_type<const COMPONENTS: bool>(
         Opcode::LoadDerive => {
             let row = p.derives.get(id as usize)?;
             if row.unsettled {
-                // The mounted scope has already checked every caller's frame.
+                // The scope check covers the caller or the row's subject.
                 if mounted && COMPONENTS && row.owner.is_some() {
                     return Some(row.ty);
                 }
@@ -417,15 +417,20 @@ pub fn inputs_in_scope<const COMPONENTS: bool>(
     if scope.inputs.is_none() {
         scope.inputs = Some(scope.input_readiness::<COMPONENTS>());
     }
-    let inputs = scope.inputs.as_ref().unwrap();
-    !(COMPONENTS
-        && node
-            .arm
-            .is_some_and(|a| inputs.blocked_arms.get(a.0 as usize) == Some(&true)))
-        && scope.reads::<COMPONENTS>(node.arm, binding.expr, inputs) & UNAVAILABLE == 0
+    scope.available::<COMPONENTS>(node.arm, binding.expr)
 }
 
 impl DisplayScope<'_> {
+    pub(super) fn available<const COMPONENTS: bool>(
+        &self,
+        arm: Option<ArmsId>,
+        expr: exact_plan::Code,
+    ) -> bool {
+        let inputs = self.inputs.as_ref().unwrap();
+        !(COMPONENTS && arm.is_some_and(|a| inputs.blocked_arms.get(a.0 as usize) == Some(&true)))
+            && self.reads::<COMPONENTS>(arm, expr, inputs) & UNAVAILABLE == 0
+    }
+
     // A component prop has a placeholder body. Its type must hold in every
     // caller's frame, including callers that are not mounted at launch.
     pub(super) fn text_argument(

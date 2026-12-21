@@ -172,6 +172,44 @@ fn foreground_blur_checks_inputs_where_the_condition_runs() {
 }
 
 #[test]
+fn a_hidden_row_needs_its_list_in_scope_before_blur_can_read_an_item() {
+    let mut p = contract::compile_at_tier(
+        r#"component App:
+  state shown = false
+  state raw: string[] = ["Lake"]
+  derive labels = raw
+  view:
+    column:
+      Panel()
+      Panel()
+      if shown:
+        for name in labels key=name:
+          text name filter=(name.trim().isEmpty() ? "none" : "blur(2px)")
+component Panel:
+  state active = true
+  view:
+    text "Panel"
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    let mut links = DYNAMIC.in_column(StyleColumn::Ios);
+    links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
+    links.property_mask |= COMPONENTS;
+    assert!(links.admit(&p).unwrap().missing.is_empty());
+    assert_eq!(p.derives.len(), 1);
+    p.derives[0].owner = Some(p.component_defs[0].arm);
+    p.derives[0].unsettled = true;
+    let decoded = Plan::decode(&p.encode()).unwrap();
+    let missing = links.admit(&decoded).unwrap().missing;
+    assert_eq!(
+        missing.get("style-binding.computed"),
+        Some(&1),
+        "{missing:?}"
+    );
+}
+
+#[test]
 fn foreground_blur_checks_each_callers_text_argument() {
     let mut links = DYNAMIC.in_column(StyleColumn::Ios);
     links.property_mask |= COMPONENTS;

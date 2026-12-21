@@ -1,4 +1,4 @@
-use crate::display_scope::{input_type, DisplayScope};
+use crate::display_scope::{guard_source, input_type, DisplayScope};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
@@ -67,6 +67,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
     // Local initializers and unsettled derives run in the mounted frame.
     // Root derives run before late root slots are ready.
     let mounted = FILTER && (expected.is_none() || arm.is_some());
+    let scope = checked.scope;
     let check_body = result::<COMPONENTS, SELECT, FILTER>;
     let mut checked_input = |reader, op, id| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
@@ -84,7 +85,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 if !COMPONENTS || !mounted {
                     return None;
                 }
-                return checked.scope?.text_argument(id, |arm, expr| {
+                return scope?.text_argument(id, |arm, expr| {
                     let arg = BindingsRow { expr, ..*b };
                     check_body(plan, arm, &arg, None, checked, depth + 1, calls)
                         == Some(Kind::String)
@@ -154,6 +155,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 field_kind(row)?
             }
             Op::LoadItem | Op::LoadBound | Op::LoadIndex => {
+                let source = guard_source::<COMPONENTS>(plan, arm, arg, step.op)?;
+                if FILTER && !scope?.available::<COMPONENTS>(source.arm, source.subject) {
+                    return None;
+                }
                 let project = |item| {
                     let row = plan.type_(item);
                     if step.op == Op::LoadItem && row.kind == Kind::Record {
@@ -162,7 +167,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                         Some(row.kind)
                     }
                 };
-                frame_input::<COMPONENTS>(plan, arm, step.op, arg, &mut checked_input, project)?
+                frame_input(plan, source, step.op, &mut checked_input, project)?
             }
             Op::BindLocal if stack.pop()? == Kind::Bool => {
                 locals += 1;
@@ -255,25 +260,22 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
 // Admission also checks the subject body before trusting its declared type.
 #[cfg(not(exact_core_no_std))]
 pub(crate) fn frame_kind(p: &Plan, arm: Option<ArmsId>, op: Op, depth: u64) -> Option<Kind> {
-    frame_input::<true>(
+    frame_input(
         p,
-        arm,
+        guard_source::<true>(p, arm, depth, op)?,
         op,
-        depth,
         |owner, op, id| input_type::<true>(p, owner, op, id, false, false),
         |item| Some(p.type_(item).kind),
     )
 }
 
-fn frame_input<const COMPONENTS: bool>(
+fn frame_input(
     p: &Plan,
-    arm: Option<ArmsId>,
+    source: &exact_plan::RegionsRow,
     op: Op,
-    depth: u64,
     input: impl FnOnce(Option<ArmsId>, Op, u32) -> Option<TypesId>,
     project: impl FnOnce(TypesId) -> Option<Kind>,
 ) -> Option<Kind> {
-    let source = crate::display_scope::guard_source::<COMPONENTS>(p, arm, depth, op)?;
     if op == Op::LoadIndex {
         return Some(Kind::Number);
     }
