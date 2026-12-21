@@ -204,16 +204,10 @@ impl BalancedLines {
 impl Prepared {
     pub fn balanced(&self, shaper: &mut dyn Shaper, policy: BalancePolicy) -> Vec<Line> {
         let mut job = BalancedLines {
-            greedy_job: self.synchronous_job(),
+            greedy_job: LineJob::synchronous(),
             ..Default::default()
         };
-        let mut lines = Vec::new();
-        loop {
-            match job.next(self, shaper, policy, &mut Budget::new(u32::MAX)) {
-                Poll::Ready(Some(line)) => lines.push(line),
-                Poll::Ready(None) => return lines,
-                Poll::Pending => (),
-            }
-        }
+        core::iter::from_fn(|| finish_steps(|budget| job.next(self, shaper, policy, budget)))
+            .collect()
     }
 }

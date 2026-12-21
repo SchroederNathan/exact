@@ -8,6 +8,7 @@ use crate::{
     linebreak::{for_flow, BreakKind, BreakState},
     shaping::{self, CachedRun, Joining},
     whitespace,
+    work::finish_steps,
 };
 use core::{ops::Range, task::Poll};
 use exact_layout::*;
@@ -557,27 +558,14 @@ impl Prepared {
     pub fn job(&self) -> LineJob {
         LineJob::default()
     }
-    pub(crate) fn synchronous_job(&self) -> LineJob {
-        LineJob {
-            synchronous: true,
-            ..self.job()
-        }
-    }
     pub fn layout(
         &self,
         shaper: &mut dyn Shaper,
         exclusions: Option<&Exclusions<'_>>,
     ) -> Vec<Line> {
-        let mut job = self.synchronous_job();
-        let mut out = vec![];
-        loop {
-            match job.next(self, shaper, exclusions, &mut Budget::new(u32::MAX)) {
-                Poll::Ready(Some(line)) => out.push(line),
-                Poll::Ready(None) => break,
-                Poll::Pending => continue,
-            }
-        }
-        out
+        let mut job = LineJob::synchronous();
+        core::iter::from_fn(|| finish_steps(|budget| job.next(self, shaper, exclusions, budget)))
+            .collect()
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -1161,6 +1149,13 @@ impl Scan {
     }
 }
 impl LineJob {
+    pub(crate) fn synchronous() -> Self {
+        Self {
+            synchronous: true,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn reset_for_walk(&mut self, start: usize) {
         self.start = start;
         self.block = LayoutUnit::ZERO;

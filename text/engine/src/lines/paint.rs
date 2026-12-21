@@ -246,11 +246,7 @@ impl PreparedRef<'_> {
     ) -> (Line, f64) {
         let mut job = PaintJob::new(self, start, b, block, origin, available);
         job.synchronous = true;
-        loop {
-            if let Poll::Ready(line) = job.poll(self, shaper, &mut Budget::new(u32::MAX)) {
-                return line;
-            }
-        }
+        finish_steps(|budget| job.poll(self, shaper, budget))
     }
 }
 

@@ -113,19 +113,19 @@ fn scan_summary_from(p: PreparedRef<'_>, start: usize, break_hint: usize) -> Sca
         seen: [false; 2],
     };
     let (mut first, mut last, mut counts) = ([None; 2], [None; 2], [0; 2]);
-    let Poll::Ready(wrap_newline) = scan.collect(
-        p,
-        &mut Budget::new(u32::MAX),
-        #[cfg(test)]
-        &mut AtomicBreakWork::default(),
-        |k, i, b, used| {
-            first[k].get_or_insert(i);
-            last[k] = Some((i, used, b));
-            counts[k] += 1;
-        },
-    ) else {
-        unreachable!("unlimited line scan budget")
-    };
+    let wrap_newline = finish_steps(|budget| {
+        scan.collect(
+            p,
+            budget,
+            #[cfg(test)]
+            &mut AtomicBreakWork::default(),
+            |k, i, b, used| {
+                first[k].get_or_insert(i);
+                last[k] = Some((i, used, b));
+                counts[k] += 1;
+            },
+        )
+    });
     let choice = usize::from(last[0].is_none());
     let (last_idx, last_used, mut point) = last[choice].expect("at least one break candidate");
     let choice_count = counts[choice];
@@ -366,18 +366,10 @@ impl PreparedCore {
             }
         }
         if let Some(sh) = shaper.as_deref_mut() {
-            let job = fallback_job.get_or_insert_with(|| LineJob {
-                synchronous: true,
-                ..LineJob::default()
-            });
+            let job = fallback_job.get_or_insert_with(LineJob::synchronous);
             job.reset_for_walk(start);
-            let line = loop {
-                match job.next_ref(p, sh, None, &mut Budget::new(u32::MAX)) {
-                    Poll::Ready(Some(line)) => break line,
-                    Poll::Ready(None) => unreachable!("non-empty line"),
-                    Poll::Pending => continue,
-                }
-            };
+            let line =
+                finish_steps(|budget| job.next_ref(p, sh, None, budget)).expect("non-empty line");
             let range = line_to_range(&self.flow, &line);
             *cursor = range.next;
             return WalkOutcome::Exact(range);
