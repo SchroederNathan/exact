@@ -52,6 +52,7 @@ struct Slot {
     align: VerticalAlign,
     attachment: Attachment,
     measured: bool,
+    trimmed: bool,
     fits_line: bool,
 }
 pub(super) fn extents(m: FontMetrics, s: &TextStyle) -> Extent {
@@ -873,6 +874,15 @@ impl PaintJob {
                 self.x -= p.prefix[i] - p.prefix[cut] - edges;
             }
         }
+        if ew.1 < 0.
+            && i > self.first
+            && i < self.fit_end
+            && p.trims_between_edges(i, self.x - self.origin, self.available)
+        {
+            slot.glyphs = SlotGlyphs::Empty;
+            slot.trimmed = true;
+            slot.advance = 0.;
+        }
         slot.advance += ew.0 + ew.1;
         let advance = slot.advance;
         self.x += advance;
@@ -965,7 +975,6 @@ impl PaintJob {
             && self.spaces > 0
         {
             self.share = spare / self.spaces as f64;
-            self.used = self.available;
         }
         self.aligned = self.origin
             + match align {
@@ -1265,6 +1274,7 @@ impl PaintJob {
     fn justifiable_space(&self, p: PreparedRef<'_>, i: usize) -> bool {
         (self.first..self.fit_end).contains(&i)
             && i != self.skipped_space
+            && !self.slots[i - self.start].trimmed
             // A no-break space separates words too (CSS Text 3 §7.1).
             && matches!(p.flow.cells[i].ch(), ' ' | '\u{a0}')
     }
@@ -1288,7 +1298,14 @@ impl PaintJob {
         } else {
             (self.ascent + self.descent, self.ascent)
         };
-        let typed = line_width(self.used, self.available);
+        // Refit at the natural width, before justification adds space.
+        let painted = if self.share > 0. {
+            self.available
+        } else {
+            self.used
+        };
+        let typed = line_width(painted, self.available);
+        let wraps = matches!(self.b.kind, BreakKind::Soft | BreakKind::Emergency);
         let scrollable_width = self
             .justification_edges
             .map_or(typed, |[_, end]| unit(end - self.aligned, Rounding::Trunc));
@@ -1324,12 +1341,7 @@ impl PaintJob {
                 pieces: core::mem::take(&mut self.placed_pieces),
                 shape_failure: self.shape_failure,
             },
-            self.used
-                - p.overflow_edges(
-                    self.fit_end,
-                    self.end,
-                    matches!(self.b.kind, BreakKind::Soft | BreakKind::Emergency),
-                ),
+            self.used - p.overflow_edges(self.fit_end, self.end, wraps),
         )
     }
 }

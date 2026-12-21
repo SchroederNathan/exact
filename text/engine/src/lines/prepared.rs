@@ -328,6 +328,20 @@ impl PreparedRef<'_> {
             && self.hangs_at(first)
     }
 
+    // If the word fits but the closing edge overflows, the next
+    // collapsible space can disappear between the two margins.
+    pub(super) fn trims_between_edges(self, i: usize, before: f64, width: f64) -> bool {
+        let (open, close) = self.edge_width_at(i);
+        self.filter == BreakFilter::Layout
+            && self.collapsible_space(i)
+            && whitespace::wraps(whitespace::wrapping_mode(&self.styles[self.flow.style(i)]))
+            && self.follows_word(i)
+            && !fits(before, width)
+            && fits(before - self.edge_width_at(i - 1).1, width)
+            && !fits(before + open, width)
+            && fits(before + open + close, width)
+    }
+
     /// Only line fitting can let decoration overflow. Both intrinsic
     /// measurements count the full signed edge even at a soft break.
     pub(super) fn overflow_edges(&self, start: usize, end: usize, soft: bool) -> f64 {
@@ -338,9 +352,20 @@ impl PreparedRef<'_> {
         let cells = &self.flow.cells;
         let total = edges[end] - edges[start];
         let tail = end - usize::from(cells[end - 1].is_forced_break());
-        if self.hanging_end(start, tail)
-            || soft && self.hangs_at(start) && self.hanging_boundary(end)
-        {
+        let hanging = self.hanging_end(start, tail)
+            || soft && self.hangs_at(start) && self.hanging_boundary(end);
+        if soft && total < 0. && self.follows_word(start) {
+            // A negative margin can offset the previous closing edge.
+            // Hanging spaces still advance, collapsed spaces do not.
+            let close = self.edge_width_at(start - 1).1.max(0.);
+            if hanging && self.tabs().is_empty() {
+                return total - (self.prefix[end] - self.prefix[start]).clamp(-close, 0.);
+            }
+            if end == start + 1 && self.collapsible_space(start) {
+                return (total + close).min(0.);
+            }
+        }
+        if hanging {
             return total;
         }
         // A word must fit before a negative margin can pull it back

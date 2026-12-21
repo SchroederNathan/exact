@@ -303,6 +303,42 @@ fn the_first_overflowing_letter_keeps_its_trailing_space() {
 }
 
 #[test]
+fn a_collapsible_space_between_opposing_edges_can_disappear() {
+    for (margin, height) in [(-29, 30), (-30, 20), (-39, 20), (-40, 10)] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="width:40px;font:10px/1 Ahem"
+            data-expected-height="{height}">AA <span style="margin-right:30px">X</span><span
+            style="margin-right:{margin}px"> </span>Y</div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn fitting_an_opposing_margin_preserves_the_space_policy() {
+    for (style, height, x, y) in [
+        ("white-space:normal", 10, 30, 2),
+        ("white-space:nowrap", 10, 40, 2),
+        ("white-space:pre-wrap", 20, 0, 12),
+        ("overflow-wrap:anywhere", 10, 30, 2),
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;width:40px;font:10px/1 Ahem;{style}"
+            data-expected-height="{height}">AA <span style="margin-right:30px">X</span><span
+            style="margin-right:-40px"> </span><canvas style="width:10px;height:6px"
+            data-offset-x="{x}" data-offset-y="{y}"></canvas></div>"#
+        );
+        admit(&page, READY);
+    }
+    let justified = format!(
+        r#"{AHEM}<div id="t" style="width:40px;font:10px/1 Ahem;text-align:justify"
+        data-expected-height="20">AA <span style="margin-right:30px">X</span><span
+        style="margin-right:-40px">  </span>YY</div>"#
+    );
+    admit(&justified, READY);
+}
+
+#[test]
 fn an_overflowing_word_wraps_before_a_tab_or_hanging_run() {
     for (width, mode, text) in [
         (

@@ -766,6 +766,9 @@ fn classify_candidate(
     if !has_any && b.kind == BreakKind::Soft && p.joins_continuation(start, end) {
         return Poll::Ready(CandidateAction::Skip);
     }
+    if b.kind == BreakKind::Emergency && !fits_line && p.trims_between_edges(end, used, width) {
+        return Poll::Ready(CandidateAction::Skip);
+    }
     // A leading space must fit with its own closing edge. The next
     // empty box can overflow or pull that edge back with a negative margin.
     if b.kind == BreakKind::Emergency && p.empty_after_kept_space(end) {
@@ -1091,7 +1094,18 @@ impl Scan {
                 if edge.width < 0. && self.seen[0] {
                     let trimmed = p.trim_end_at(at);
                     let pen = |j: usize| m.x - m.origin + (p.prefix[j] - p.prefix[m.settled]);
-                    let opening = pen(trimmed) + p.edge_width_at(trimmed).0;
+                    let (open, close) = p.edge_width_at(trimmed);
+                    let opening = pen(trimmed) + open;
+                    if !edge.start
+                        && visible == at
+                        && at == trimmed + 1
+                        && trimmed > m.settled
+                        && p.trims_between_edges(trimmed, pen(trimmed), self.width)
+                    {
+                        m.x = m.origin + opening + close;
+                        m.settled = at;
+                        continue;
+                    }
                     // A space whose opening already overflows is tried
                     // with both edges. Otherwise it must fit before closing.
                     let i = if edge.start || !fits(opening, self.width) {
