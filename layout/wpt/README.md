@@ -560,7 +560,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   observer bindings intact. These include built-ins such as `Array` and
   `Reflect`, the harness callbacks and the observer's
   `add_completion_callback` registration. The optional
-  `setup({explicit_done:true})` must be inline after `testharness.js` and before checks.
+  `setup({explicit_done:true})` can appear once after `testharness.js`
+  and before checks. It can stand alone or precede the grid helpers
+  in the same script. Require a semicolon before the next statement.
   No line terminator may stand between an arrow function's parameters and its
   arrow. Exactly the last call in a static sequence completes the harness.
   Linked scripts, imports and handlers discovered outside these forms can

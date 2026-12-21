@@ -2,6 +2,48 @@ use super::*;
 use crate::seeds::HARNESS;
 
 #[test]
+fn a_named_grid_handler_can_declare_completion_before_its_helpers() {
+    let page = r#"<body onload="resizeGrid()">
+        <div id="board" style="display:grid"><div data-expected-width="40"></div></div>"#;
+    let script = r#"<script>
+        setup({explicit_done:true});
+        function resize(track) {
+            var board = document.getElementById("board");
+            board.style.gridTemplateColumns = track;
+            checkLayout('#board', false);
+        }
+        function resizeGrid() { resize("40px"); done(); }
+    </script>"#;
+    admit(page, script);
+    for edit in [
+        script.replace("true", "false"),
+        script.replace("true", "true,timeout_multiplier:2"),
+        script.replace("});\n        function", "})function"),
+        script.replace("done();", ""),
+        script.replace("setup(", "setup({explicit_done:true});setup("),
+    ] {
+        refuse(page, &edit, "script");
+    }
+    let setup = "<script>setup({explicit_done:true});</script>";
+    refuse(page, &format!("{setup}{script}"), "script order");
+}
+
+#[test]
+fn a_named_handler_cannot_hide_an_arbitrary_setup_argument() {
+    let page = r#"<body onload="setWidth()">
+        <div id="t" data-expected-width="40" data-expected-height="0"></div>"#;
+    let script = r#"<script>setup({explicit_done:true});
+        function setWidth() { t.style.width = "40px"; checkLayout('#t'); }
+    </script>"#;
+    admit(page, script);
+    refuse(
+        page,
+        &script.replace("{explicit_done:true}", "t.style.height='90px'"),
+        "script",
+    );
+}
+
+#[test]
 fn flexible_rows_follow_changes_in_height_definiteness() {
     let page = r#"<style>
         .grid { display:grid; grid:minmax(4px,1fr) minmax(4px,2fr) / 60px }
