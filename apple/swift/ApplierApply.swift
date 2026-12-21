@@ -287,12 +287,11 @@ extension SessionView {
             && (!navChanged || previous?.visit == entry.visit)
             && shouldAnimateTransition(true, in: page?.viewIfLoaded)
             && !snapshot.inert(entry.node) && self.modalEntryGroups().isEmpty
+            && coveredSearchRoots(self)?.contains(entry.node) != true
             && self.hostViewController()?.presentedViewController == nil
             && !barReaders.contains(where: { $0.1 === reader })
             && self.prepareBarReveal(entry.node, reader, writes, &positions)
-          withAnimationsEnabled(animate) {
-            nav.setNavigationBarHidden(false, animated: animate)
-          }
+          withAnimationsEnabled(animate) { nav.setNavigationBarHidden(false, animated: animate) }
         }
       }
     #endif
@@ -1419,6 +1418,7 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 }
 private func stripBacking(_: some UIView, _ frame: CGRect) -> CGRect { frame }
 private func syncRouteBarSettings(_: some UIView, _: Revision, _: Bool) {}
+private func coveredSearchRoots(_: UIView) -> Set<UInt32>? { nil }
 private func syncArrangements(_: some UIView, _: Revision) {}
 private func arrangedParent(_: some UIView, _: UInt32) -> UIView? { nil }
 private func applySystemBars(_: some UIView, _: Revision) {}

@@ -393,6 +393,7 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
 final class SessionView: UIView {
   #if VIEWPORT
     var scrollInsets = ViewportScrollInsets()
+    var searchCover: Set<UInt32>?
   #endif
   var onProjection: ((UIViewController) -> Void)?
   var onAppearance: (() -> Void)?
@@ -437,7 +438,10 @@ final class SessionView: UIView {
   func modalEntryGroups() -> [(group: UInt32, entries: [ExactSceneEntry])] {
     snapshot?.hasModal == true ? [(9, [])] : []
   }
-  func splitColumnNav(_ outlet: UInt32, _ column: UInt32) -> UINavigationController? { nil }
+  var detail: UINavigationController?
+  func splitColumnNav(_ outlet: UInt32, _ column: UInt32) -> UINavigationController? {
+    column == 1 ? detail : nil
+  }
   func entryContent(_ entry: ExactSceneEntry) -> CGRect { .zero }
   func finishPendingPops() {}
   func retireNavigationView(_ view: UIView) -> Bool { false }

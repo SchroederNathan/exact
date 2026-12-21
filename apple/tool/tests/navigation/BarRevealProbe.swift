@@ -15,6 +15,9 @@ struct ViewportScrollInsets {
 }
 
 func usesScrollPadding(_: SessionView) -> Bool { false }
+@MainActor func coveredSearchRoots(_ host: SessionView) -> Set<UInt32>? {
+  host.searchCover
+}
 
 extension SessionView {
   func applyViewportFit(cover: Bool, revision: Revision) {}
@@ -78,7 +81,7 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   let scene = Snapshot()
   host.snapshot = scene
   let home = ExactSceneEntry(visit: 1, node: 20, outlet: 1)
-  scene.entries = [home]
+  scene.entries = [home, .init(visit: 2, node: 30, outlet: 1, column: 1)]
   host.controllers[1] = page
   host.navigation[1] = nav
   host.views[11] = list
@@ -110,7 +113,7 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   publish(false)
   expect(true, "expected one reveal for a retained page")
   reset()
-  publish(false, entries: [.init(visit: 2, node: 30, outlet: 1, column: 1)])
+  publish(false, entries: [.init(visit: 4, node: 40, outlet: 1, column: 1)])
   expect(true, "another column blocked the page reveal")
   reset()
   UIView.performWithoutAnimation { publish(false) }
@@ -142,4 +145,18 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   publish(false)
   expect(false, "the page joined a pending transition")
   nav.transition = nil
+
+  host.navigation[1] = nil
+  host.detail = nav
+  scene.entries = [
+    .init(visit: 5, node: 50, outlet: 1), .init(visit: 1, node: 20, outlet: 1, column: 1),
+  ]
+  reset()
+  host.searchCover = [20]
+  publish(false)
+  expect(false, "the detail behind search results animated its bar")
+  reset()
+  host.searchCover = [50]
+  publish(false)
+  expect(true, "a different search cover blocked the detail")
 }

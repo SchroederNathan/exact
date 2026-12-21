@@ -128,6 +128,22 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
             "another column blocked the page reveal",
         ),
         (
+            "prior-column",
+            0,
+            3,
+            "prior?[entry.outlet]?.last { $0.column == entry.column }",
+            "prior?[entry.outlet]?.last",
+            "another column blocked the page reveal",
+        ),
+        (
+            "search-cover",
+            0,
+            3,
+            "&& coveredSearchRoots(self)?.contains(entry.node) != true",
+            "",
+            "the detail behind search results animated its bar",
+        ),
+        (
             "covered-bar",
             0,
             3,
