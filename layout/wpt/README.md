@@ -644,13 +644,23 @@ refuse lost matches by name, and the ordinary replay names new matches.
   content. Check only the target's border-box sizes. Both browser documents
   keep the text and run the original measurement and checker call.
 - **Fonts.** Only the pinned regular Ahem face supplies glyph advances.
-  Measuring text requires the Ahem sheet and a checker called after
-  `document.fonts.ready`, with one additional way to verify a static
-  single-axis subgrid. A page load handler can run before the font set
-  is ready. At the start of every checker call, require the sole
+  Measuring text requires the Ahem sheet. The page can wait for
+  `document.fonts.ready`. A static single-axis subgrid or a flex line
+  can also check geometry in a load handler. Since the font set may
+  still be loading, require the sole
   [font face](https://www.w3.org/TR/css-font-loading-3/#dom-fontface-status)
-  to be Ahem with status `loaded` in both the source and its reading.
-  Observe the face without requesting it or delaying the check.
+  to be Ahem with status `loaded` at the start of every checker call in
+  both documents. Observe the face without requesting it or delaying
+  the check.
+
+  Check the face at load for visible Ahem text in a flex container.
+  An empty flex box does not need to load the face. Require one call,
+  stable selectors and no existing harness log. Check in-flow flex
+  containers and their items. In a vertical column, the first baselines
+  of two horizontal items with 30 px and 20 px Ahem differ by 8 px.
+  The pinned browser rounds ascent and descent separately to the nearest
+  pixel, with ties down. At 12.5 px the ascent is 10 px and the descent
+  is 2 px. Glyph advances keep their fractional widths.
 
   Once ready, `ch` uses the pinned face’s zero advance
   (1 em) and `ex` its x-height (0.8 em). A font-size declaration reads its

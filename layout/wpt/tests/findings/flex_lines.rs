@@ -158,3 +158,89 @@ fn ahem_rounds_the_ascent_and_descent_before_aligning_flex_items() {
     assert!(matches!(changed.outcome,
         Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "12"));
 }
+
+#[test]
+fn flex_columns_align_orthogonal_text_at_the_first_baseline_on_load() {
+    let page = format!(
+        r#"{AHEM}<body onload="checkLayout('#t')">
+        <div id="t" style="display:flex;position:relative;writing-mode:vertical-rl;
+            flex-direction:column;align-items:baseline;height:150px">
+          <div style="writing-mode:horizontal-tb;font:30px/1 Ahem" data-offset-y="0">XX<br>X</div>
+          <div style="writing-mode:horizontal-tb;font:20px/1 Ahem" data-offset-y="8">X<br>XX</div>
+        </div>"#
+    );
+    let run = fixture(&page, "", HARNESS);
+    assert!(
+        matches!(run.outcome, Outcome::Matched) && run.check_ahem_at_load,
+        "{:?}",
+        run.outcome
+    );
+    let changed = fixture(&page.replace("30px", "40px"), "", HARNESS);
+    assert!(
+        matches!(changed.outcome, Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "16")
+    );
+    refuse(&page.replace(AHEM, ""), "", "font");
+}
+
+#[test]
+fn flex_load_checks_require_a_visited_container_and_the_pinned_face() {
+    let page = format!(
+        r#"{AHEM}<style>.box {{display:flex}}</style>
+           <body onload="checkLayout('#t')">
+           <div id="t" style="font:20px Ahem" data-expected-height="20">X</div>
+           <div class="box"></div>"#
+    );
+    refuse(&page, "", "font");
+    refuse(&page.replace(r#"class="box""#, ""), "", "font");
+    let used = page.replace(r#"id="t""#, r#"id="t" class="box""#);
+    admit(&used, "");
+    admit(&used.replace("display:flex", "display:inline-flex"), "");
+    refuse(&used.replace(AHEM, ""), "", "font");
+    refuse(&used.replace("<body ", r#"<body id="log" "#), "", "font");
+    let last = used.replace(r#"<div class="box"></div>"#, "");
+    refuse(&last.replace(".box {", ".box:last-child {"), "", "font");
+    let fixed = format!(
+        r#"{AHEM}<body onload="checkLayout('#t')">
+        <div id="t" style="display:flex;font:16px/1 Ahem">
+          <div><span style="position:fixed;top:50%" data-offset-y="300">X</span></div>
+          <div style="height:100px"></div>
+        </div>"#
+    );
+    refuse(&fixed, "", "font");
+    let outside = format!(
+        r#"{AHEM}<body onload="checkLayout('#t')"><div id="t">
+          <div style="display:flex;font:16px Ahem">XX</div>
+          <div style="font:20px/1 Ahem" data-expected-height="20">X</div>
+        </div>"#
+    );
+    refuse(&outside, "", "font");
+
+    let early = used.replace(r#"<body onload="checkLayout('#t')">"#, "<body>");
+    refuse(&early, CHECK, "font");
+    refuse(
+        &early,
+        "<script>t.style.height='20px';checkLayout('#t')</script>",
+        "font",
+    );
+}
+
+#[test]
+fn a_flex_box_without_visible_ahem_text_keeps_its_normal_font_policy() {
+    for content in [
+        "",
+        "<div></div>",
+        "<div style=\"display:none\">X</div>",
+        "<div style=\"display:none\"><span>X</span></div>",
+    ] {
+        let page = format!(
+            r#"{AHEM}<body onload="checkLayout('#t')">
+            <div id="t" style="display:flex;font:16px Ahem;height:20px" data-expected-height="20">{content}</div>"#
+        );
+        let run = fixture(&page, "", HARNESS);
+        assert!(
+            matches!(run.outcome, Outcome::Matched) && !run.check_ahem_at_load,
+            "{content} produced {:?}",
+            run.outcome
+        );
+    }
+}

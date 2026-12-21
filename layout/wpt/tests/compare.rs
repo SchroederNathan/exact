@@ -1,8 +1,9 @@
 mod margins;
 
 use crate::{
-    document::{js_space, Document, DomNode},
+    document::{js_space, AhemLoad, Document, DomNode},
     model::{display_name, Case, LaidOut},
+    model_names::flex,
     mutations::{ElementRef, ScriptAction},
 };
 use exact_layout::*;
@@ -508,6 +509,14 @@ impl Checks {
                     && !matches!(metric, Metric::Display | Metric::Client(_))
                 {
                     return Err("inline CSSOM geometry".into());
+                } else if doc.ahem == AhemLoad::FlexAtLoad
+                    && (!matches!(style.position, Position::Static | Position::Relative)
+                        || !(flex(style.display)
+                            || node
+                                .parent
+                                .is_some_and(|p| flex(tree.style(nodes[p]).display))))
+                {
+                    return Err("font".into());
                 }
                 if let Metric::Margin(side) = metric {
                     let margin = style.margin[side];

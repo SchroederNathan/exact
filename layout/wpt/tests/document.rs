@@ -294,7 +294,8 @@ pub const MAX_VISITS: usize = 1 << 16;
 pub enum AhemLoad {
     Unavailable,
     FontsReady,
-    CheckAtLoad,
+    SubgridAtLoad,
+    FlexAtLoad,
 }
 
 pub struct Document<'a> {
@@ -974,19 +975,6 @@ impl<'a> Document<'a> {
             inline_time = Some(when);
             calls = found;
         }
-        if font_sheet && inline_time.is_some_and(When::waits_for_fonts) {
-            result.ahem = AhemLoad::FontsReady;
-        } else if font_sheet
-            && inline_time == Some(When::Load)
-            && result.cascades().any(|rule| {
-                rule.is_ok_and(|c| {
-                    (c.get("grid-template-columns") == Some("subgrid"))
-                        != (c.get("grid-template-rows") == Some("subgrid"))
-                })
-            })
-        {
-            result.ahem = AhemLoad::CheckAtLoad;
-        }
         if scripts != HARNESS.len() {
             return Err("script harness order".into());
         }
@@ -1045,7 +1033,52 @@ impl<'a> Document<'a> {
                 );
             }
         }
+        if font_sheet && inline_time.is_some_and(When::waits_for_fonts) {
+            result.ahem = AhemLoad::FontsReady;
+        } else if font_sheet && inline_time == Some(When::Load) {
+            result.ahem = result.font_at_load()?;
+        }
         Ok(result)
+    }
+
+    // A later call can read a new harness log. The reading applies
+    // style rules only to elements present before the first call.
+    pub fn single_static_check(&self) -> bool {
+        self.calls == 1 && self.actions.is_empty()
+    }
+
+    fn font_at_load(&self) -> Result<AhemLoad, String> {
+        let mut text = false;
+        let mut scopes = Vec::with_capacity(self.elements.len());
+        for (node, cascade) in self.elements.iter().zip(self.cascades()) {
+            let rule = cascade?;
+            if (rule.get("grid-template-columns") == Some("subgrid"))
+                != (rule.get("grid-template-rows") == Some("subgrid"))
+            {
+                return Ok(AhemLoad::SubgridAtLoad);
+            }
+            // An unused font sheet need not load its face. Only request
+            // verification for visible text inside a flex container.
+            let (hidden, flex, ahem) = node.parent.map_or((false, false, false), |p| scopes[p]);
+            let hidden = hidden || metadata(&node.name) || rule.get("display") == Some("none");
+            let flex = flex || matches!(rule.get("display"), Some("flex" | "inline-flex"));
+            let ahem = rule
+                .get("font-family")
+                .map_or(ahem, crate::values::ahem_family);
+            scopes.push((hidden, flex, ahem));
+            text |= !hidden
+                && flex
+                && ahem
+                && node
+                    .children
+                    .iter()
+                    .any(|child| matches!(child, Child::Text(t) if !t.trim().is_empty()));
+        }
+        if text && self.single_static_check() && self.stable_when_logging() {
+            Ok(AhemLoad::FlexAtLoad)
+        } else {
+            Ok(AhemLoad::Unavailable)
+        }
     }
 
     fn push(&mut self, element: ElementRef<'_>, parent: Option<usize>) -> usize {
