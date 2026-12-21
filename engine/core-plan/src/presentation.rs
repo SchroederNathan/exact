@@ -4,7 +4,7 @@ pub use crate::paint::rotates;
 pub use crate::translate::UIKIT_GROUPED_ROW_INSET;
 
 pub mod literals;
-use crate::sites::{enclosing, handles, literal_prop, node_bindings, BindingKey};
+use crate::sites::{enclosing, literal_prop, node_bindings, BindingKey};
 use crate::{AdmissionHost, Declaration, StyleLink, BOUND_STYLE, GUARD_CALLS};
 use exact_motion::{Easing, Property, TimingFunction, Transition, TransitionProperty, Transitions};
 use exact_plan::{
@@ -546,9 +546,8 @@ fn drag(plan: &Plan, handle: NodesId, photo: bool) -> Option<(NodesId, u32)> {
         (PropId::HeightDragFor, EventKind::Heightrelease)
     };
     let name = literal_prop(plan, &node, prop)?;
-    if !handles(plan, &node, release)
-        || (photo && !handles(plan, &node, EventKind::Transformgeometry))
-    {
+    let hears = |kind| node.handlers.iter().any(|h| plan.handler(h).event == kind);
+    if !hears(release) || (photo && !hears(EventKind::Transformgeometry)) {
         return None;
     }
     let mut parent = handle;
@@ -593,26 +592,21 @@ pub fn invalid_handles(plan: &Plan) -> impl Iterator<Item = (u32, &'static str)>
         let prop = |id: PropId| node_bindings(plan, &node).any(|b| b.is_prop(id));
         let photo = prop(PropId::TransformDragFor);
         let sheet = prop(PropId::HeightDragFor);
-        let geometry = handles(plan, &node, EventKind::Transformgeometry);
-        if !photo && !sheet && !geometry {
-            return None;
-        }
+        let geometry = node
+            .handlers
+            .iter()
+            .any(|h| plan.handler(h).event == EventKind::Transformgeometry);
         let handle = NodesId(i as u32);
-        if photo == sheet || photo != geometry || drag(plan, handle, photo).is_none() {
-            return Some((
-                handle.0,
-                if photo || geometry {
-                    "transformDragFor"
-                } else {
-                    "heightDragFor"
-                },
-            ));
+        match (photo, sheet, geometry) {
+            (false, false, false) => None,
+            (false, true, false) => drag(plan, handle, false)
+                .is_none()
+                .then_some((handle.0, "heightDragFor")),
+            (true, false, true) if drag(plan, handle, true).is_some() => {
+                photo_rotation::<ROTATION_GUARDS>(plan, handle).map(|(node, _)| (node.0, "rotate"))
+            }
+            _ => Some((handle.0, "transformDragFor")),
         }
-        if photo {
-            return photo_rotation::<ROTATION_GUARDS>(plan, handle)
-                .map(|(node, _)| (node.0, "rotate"));
-        }
-        None
     })
 }
 
@@ -718,12 +712,17 @@ pub(crate) fn resolve_with(plan: &Plan, parse: Option<StyleLink>) -> Policies {
                 }
             }
         }
-        if handles(plan, &node, EventKind::Pan) {
+        let hears = |event| {
+            node.handlers
+                .iter()
+                .any(|id| plan.handler(id).event == event)
+        };
+        if hears(EventKind::Pan) {
             row.touch |= 4;
-            if handles(plan, &node, EventKind::Panrelease) {
+            if hears(EventKind::Panrelease) {
                 row.touch |= 8;
             }
-            if handles(plan, &node, EventKind::Pancancel) {
+            if hears(EventKind::Pancancel) {
                 row.touch |= 16;
             }
         }
@@ -758,10 +757,7 @@ pub fn scale_origin(plan: &Plan, node: &NodesRow, b: &BindingsRow) -> bool {
 }
 
 pub fn has_gesture(plan: &Plan, node: &NodesRow) -> bool {
-    matches!(
-        gesture_owner::<false>(plan, node),
-        Some(DatasetKey::Optional | DatasetKey::Present)
-    )
+    gesture_owner::<false>(plan, node).is_some_and(|key| key != DatasetKey::Absent)
 }
 
 /// An opaque dataset can still publish a gesture. Keep the bridge available
