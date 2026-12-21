@@ -165,7 +165,9 @@ fn a_second_flex_check_can_see_the_harness_log_grow() {
           <div>1</div>
         </div>"#
     );
-    admit(&appended.replace(twice, "checkLayout('#t')"), "");
+    let scoped = appended.replace("div {", "#t, #t > div {");
+    admit(&scoped.replace(twice, "checkLayout('#t')"), "");
+    refuse(&scoped, "", "font");
     refuse(&appended, "", "font");
 }
 
