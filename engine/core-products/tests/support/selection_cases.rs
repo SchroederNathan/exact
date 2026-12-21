@@ -40,6 +40,11 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
       if shown:
         for name in ["Lake", "Peak"] key=name:
           text name testId=name filter=(name == "Lake" ? effect : "none")
+        Panel(label="Fixed", query=" ")
+        Panel(label="Live", query=query)
+component Panel(label: string, query: string):
+  view:
+    text label testId=label filter=(query.trim().isEmpty() ? "none" : "blur(3px)")
 "#,
         "query.trim().isEmpty()",
         r#"query == " ""#,

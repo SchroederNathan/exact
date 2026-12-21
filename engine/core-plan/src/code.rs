@@ -822,8 +822,7 @@ pub(crate) use scalar::{boolean_choice, filter_choice};
 pub(crate) use scalar::{frame_kind, scalar_choice};
 
 mod scalar {
-    use super::BindingKey;
-    use crate::display_scope::input_type;
+    use crate::display_scope::{input_type, DisplayScope};
     use alloc::{
         collections::{BTreeMap, BTreeSet},
         vec::Vec,
@@ -833,21 +832,32 @@ mod scalar {
         TypesId,
     };
 
+    #[derive(Default)]
+    struct Checked<'a> {
+        seen: BTreeSet<(u32, usize)>,
+        scope: Option<&'a DisplayScope<'a>>,
+    }
+
     pub(crate) fn boolean_choice<const COMPONENTS: bool>(
         p: &Plan,
         arm: Option<ArmsId>,
         b: &BindingsRow,
     ) -> bool {
-        result::<COMPONENTS, 0>(p, arm, b, None, &mut BTreeSet::new(), 0, false) == Some(Kind::Bool)
+        result::<COMPONENTS, 0, false>(p, arm, b, None, &mut Checked::default(), 0, false)
+            == Some(Kind::Bool)
     }
 
     pub(crate) fn filter_choice<const COMPONENTS: bool>(
-        p: &Plan,
+        scope: &DisplayScope<'_>,
         arm: Option<ArmsId>,
         b: &BindingsRow,
     ) -> bool {
-        let check = result::<COMPONENTS, { crate::GUARD_CALLS }>;
-        check(p, arm, b, None, &mut BTreeSet::new(), 0, true) == Some(Kind::String)
+        let check = result::<COMPONENTS, { crate::GUARD_CALLS }, true>;
+        let mut checked = Checked {
+            scope: Some(scope),
+            ..Default::default()
+        };
+        check(scope.plan, arm, b, None, &mut checked, 0, true) == Some(Kind::String)
     }
 
     #[cfg(not(exact_core_no_std))]
@@ -858,19 +868,19 @@ mod scalar {
         calls: bool,
     ) -> bool {
         matches!(
-            result::<true, SELECT>(p, arm, b, None, &mut BTreeSet::new(), 0, calls),
+            result::<true, SELECT, false>(p, arm, b, None, &mut Checked::default(), 0, calls),
             Some(Kind::Number | Kind::String)
         )
     }
 
     // The domain walk bounds the returned values. Check the stack on every path
     // to a decision, including predicates and alternatives inside derives.
-    fn result<const COMPONENTS: bool, const SELECT: u32>(
+    fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
         plan: &Plan,
         arm: Option<ArmsId>,
         b: &BindingsRow,
         expected: Option<TypesId>,
-        seen: &mut BTreeSet<(u32, usize)>,
+        checked: &mut Checked<'_>,
         depth: usize,
         calls: bool,
     ) -> Option<Kind> {
@@ -878,20 +888,31 @@ mod scalar {
             return None;
         }
         let rotation = crate::paint::rotates(b);
-        let mounted = SELECT & crate::GUARD_CALLS != 0
-            && expected.is_none()
-            && b.is_style(crate::vocab::StyleId::Filter);
+        let mounted = FILTER && expected.is_none();
+        let check_body = result::<COMPONENTS, SELECT, FILTER>;
         let mut checked_input = |reader, op, id| {
+            if COMPONENTS && mounted && op == Op::LoadDerive {
+                let row = plan.derives.get(id as usize)?;
+                if row.unsettled {
+                    if !checked.seen.insert((id, depth)) {
+                        return Some(row.ty);
+                    }
+                    return checked.scope?.text_argument(id, |arm, expr| {
+                        let arg = BindingsRow { expr, ..*b };
+                        check_body(plan, arm, &arg, None, checked, depth + 1, calls)
+                            == Some(Kind::String)
+                    });
+                }
+            }
             let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
-            if op == Op::LoadDerive && seen.insert((id, depth)) {
+            if op == Op::LoadDerive && checked.seen.insert((id, depth)) {
                 let inner = BindingsRow {
                     expr: super::domain::alternative_body(plan, id)?,
                     ..*b
                 };
                 let owner = plan.derives[id as usize].owner;
                 let row = plan.type_(ty);
-                let check_body = result::<COMPONENTS, SELECT>;
-                let kind = check_body(plan, owner, &inner, Some(ty), seen, depth + 1, calls)?;
+                let kind = check_body(plan, owner, &inner, Some(ty), checked, depth + 1, calls)?;
                 if kind != row.kind {
                     return None;
                 }

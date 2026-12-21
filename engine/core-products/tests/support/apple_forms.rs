@@ -103,6 +103,7 @@ fn the_blur_guard_follows_keyed_labels_across_remounts() {
     const WITH: Links = include!(concat!(env!("OUT_DIR"), "/blur-query.with.rs"));
     const PLAIN: Links = include!(concat!(env!("OUT_DIR"), "/blur-query.without.rs"));
     let plan = Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/blur-query.plan"))).unwrap();
+    assert_eq!(plan.component_uses.len(), 2);
     assert_eq!(WITH.selection() ^ PLAIN.selection(), GUARD_CALLS);
     let uikit = Links {
         native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
@@ -133,7 +134,7 @@ fn the_blur_guard_follows_keyed_labels_across_remounts() {
         if valid {
             assert!(gaps.is_empty(), "{gaps:?}");
         } else {
-            assert_eq!(gaps.get("style-binding.computed"), Some(&1), "{gaps:?}");
+            assert_eq!(gaps.get("style-binding.computed"), Some(&2), "{gaps:?}");
         }
     }
     let missing = uikit
@@ -142,7 +143,7 @@ fn the_blur_guard_follows_keyed_labels_across_remounts() {
         .missing;
     assert_eq!(
         missing.get("style-binding.computed"),
-        Some(&1),
+        Some(&2),
         "{missing:?}"
     );
     #[cfg(exact_native)]
@@ -171,7 +172,12 @@ fn the_blur_guard_follows_keyed_labels_across_remounts() {
                 assert_eq!(engine.run(), Verdict::Accepted);
             }
             drain_scene(&mut engine, &mut scene);
-            for (name, expected) in [("Lake", radius), ("Peak", radius.map(|_| 0.))] {
+            for (name, expected) in [
+                ("Lake", radius),
+                ("Peak", radius.map(|_| 0.)),
+                ("Fixed", radius.map(|_| 0.)),
+                ("Live", radius.map(|r| if r == 0. { 3. } else { 0. })),
+            ] {
                 let q = Question::Find {
                     test_id: name.into(),
                 };

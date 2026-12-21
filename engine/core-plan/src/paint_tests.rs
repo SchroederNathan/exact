@@ -111,6 +111,46 @@ fn foreground_blur_checks_inputs_where_the_condition_runs() {
 }
 
 #[test]
+fn foreground_blur_checks_each_callers_text_argument() {
+    let mut links = DYNAMIC.in_column(StyleColumn::Ios);
+    links.property_mask |= COMPONENTS;
+    links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
+    let check = |p: &Plan| {
+        let decoded = Plan::decode(&p.encode()).unwrap();
+        links.admit(&decoded).unwrap().missing
+    };
+    let gap: Counts = [("style-binding.computed".into(), 1)].into();
+    for calls in [[r#"" ""#, "term"], ["term", r#"" ""#]] {
+        let p = plan(&format!(
+            r#"component App:
+  state term = "Lake"
+  state active = true
+  view:
+    column:
+      Panel(query={})
+      Panel(query={})
+      if active:
+        text "Peak"
+component Panel(query: string):
+  view:
+    text "Lake" filter=(query.trim().isEmpty() ? "none" : "blur(2px)")
+"#,
+            calls[0], calls[1]
+        ));
+        assert_eq!(p.component_uses.len(), 2);
+        assert_eq!(check(&p), Counts::new());
+        for caller in &p.component_uses {
+            let mut wrong = p.clone();
+            wrong.args[caller.args.start as usize].expr = p.slots[1].init;
+            assert_eq!(check(&wrong), gap);
+        }
+        let mut scoped = p;
+        scoped.slots[0].owner = Some(scoped.component_defs[0].arm);
+        assert_eq!(check(&scoped), gap);
+    }
+}
+
+#[test]
 fn preview_keeps_column_rotations_in_paint() {
     use native_tables::NativeTables;
     const PREVIEW: NativeTables = {

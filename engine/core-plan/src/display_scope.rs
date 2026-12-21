@@ -268,6 +268,7 @@ pub struct DisplayScope<'p> {
 pub(super) struct Inputs {
     ready: Vec<Readiness>,
     calls: Vec<BodyCalls>,
+    arguments: Vec<Argument>,
     blocked_arms: Vec<bool>,
     fills: FillCallers,
 }
@@ -384,7 +385,7 @@ pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool>(
     use crate::{vocab::StyleId, BindingKey};
     if binding.is_style(StyleId::Filter) {
         inputs_in_scope::<COMPONENTS>(scope, node, binding)
-            && crate::code::filter_choice::<COMPONENTS>(scope.plan, node.arm, binding)
+            && crate::code::filter_choice::<COMPONENTS>(scope, node.arm, binding)
     } else {
         DISPLAY && display_in_scope::<COMPONENTS>(scope, node, binding)
     }
@@ -422,6 +423,23 @@ pub fn inputs_in_scope<const COMPONENTS: bool>(
 }
 
 impl DisplayScope<'_> {
+    // A component prop has a placeholder body. Its type must hold in every
+    // caller's frame, including callers that are not mounted at launch.
+    pub(super) fn text_argument(
+        &self,
+        id: u32,
+        mut accepts: impl FnMut(Option<ArmsId>, exact_plan::Code) -> bool,
+    ) -> Option<TypesId> {
+        let ty = self.plan.derives.get(id as usize)?.ty;
+        let row = self.plan.type_(ty);
+        let args = prop_args(&self.inputs.as_ref()?.arguments, id as usize);
+        (row.kind == TypeKind::String
+            && row.fields.is_empty()
+            && !args.is_empty()
+            && args.iter().all(|arg| accepts(arg.arm, arg.expr)))
+        .then_some(ty)
+    }
+
     fn reads<const COMPONENTS: bool>(
         &self,
         arm: Option<ArmsId>,
@@ -515,18 +533,24 @@ impl DisplayScope<'_> {
     fn input_readiness<const COMPONENTS: bool>(&self) -> Inputs {
         let p = self.plan;
         let (mut calls, mut fills) = (Vec::new(), FillCallers::default());
-        let callers = (COMPONENTS && !p.component_defs.is_empty()).then(|| {
+        let mut arguments = Vec::new();
+        let ordered = if COMPONENTS && !p.component_defs.is_empty() {
             fills.regions = p.component_regions();
             calls.resize(p.arms.len(), BodyCalls::default());
-            caller_inputs(p, &mut calls, &mut fills)
-        });
-        let locals = (callers.is_none() && p.slots.iter().any(|s| s.owner.is_some()))
-            .then(|| input_order(p, &[]));
-        let ordered = callers.as_ref().map(|(_, ids)| ids).or(locals.as_ref());
+            let (args, order) = caller_inputs(p, &mut calls, &mut fills);
+            arguments = args;
+            Some(order)
+        } else {
+            p.slots
+                .iter()
+                .any(|s| s.owner.is_some())
+                .then(|| input_order(p, &[]))
+        };
         let slots = if ordered.is_some() { p.slots.len() } else { 0 };
         let mut inputs = Inputs {
             ready: vec![UNAVAILABLE; p.derives.len() + slots],
             calls,
+            arguments,
             blocked_arms: if COMPONENTS {
                 blocked_by_fill_cycle(p, &fills)
             } else {
@@ -535,7 +559,7 @@ impl DisplayScope<'_> {
             fills,
         };
         let mut blocked = vec![false; if slots == 0 { 0 } else { p.arms.len() }];
-        for &i in ordered.map_or(self.order, Vec::as_slice) {
+        for &i in ordered.as_deref().unwrap_or(self.order) {
             let Some(row) = p.derives.get(i) else {
                 if ordered.is_some() {
                     let slot = &p.slots[i - p.derives.len()];
@@ -555,10 +579,7 @@ impl DisplayScope<'_> {
                 }
                 continue;
             };
-            let arguments = callers
-                .as_ref()
-                .map_or(&[][..], |(args, _)| prop_args(args, i));
-            if let Some(mut input) = arguments
+            if let Some(mut input) = prop_args(&inputs.arguments, i)
                 .iter()
                 .map(|arg| self.reads::<COMPONENTS>(arg.arm, arg.expr, &inputs))
                 .reduce(|a, b| a | b)

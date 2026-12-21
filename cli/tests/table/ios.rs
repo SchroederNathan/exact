@@ -42,6 +42,27 @@ fn ios_locates_a_refused_filter_and_accepts_the_suggested_blur() {
 }
 
 #[test]
+fn ios_accepts_a_shared_filter_and_marks_a_bad_arm_once() {
+    let source = r#"component App:
+  state term = "Lake"
+  view:
+    column:
+      Panel(query=" ")
+      Panel(query=term)
+component Panel(query: string):
+  view:
+    text "Lake" filter=(query.trim().isEmpty() ? "none" : "blur(2px)")
+"#;
+    let check = |src: &str| run("exact check ios", &[("app.contract", src.as_bytes())]).0;
+    let bad = check(&source.replace("blur(2px)", "blur(65px)"));
+    assert_eq!(
+        finding_sites(&bad, "style-binding.computed"),
+        [("app.contract", 9)]
+    );
+    assert_eq!(check(source).exit_code, 0);
+}
+
+#[test]
 fn two_finger_world_refusal_points_to_the_undeclared_entry() {
     let manifest = br#"{
       "app": {"id":"org.exact.game","name":"Game"},
