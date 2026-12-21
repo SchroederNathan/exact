@@ -540,6 +540,7 @@ css/css-grid/subgrid/subgrid-baseline-016.html	pass	6	1
 css/css-grid/subgrid/subgrid-baseline-017.html	pass	8	1
 css/css-grid/subgrid/subgrid-baseline-018.html	pass	6	1
 css/css-position/position-absolute-margin-auto-001.html	pass	1	1
+css/css-position/position-absolute-with-negative-sized-imcb.html	pass	30	1
 css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html	pass	2	1
 css/css-sizing/aspect-ratio/aspect-ratio-minimum-size-single-axis-scroll-container.html	pass	4	1
 css/css-sizing/aspect-ratio/box-sizing-squashed.html	pass	16	1
