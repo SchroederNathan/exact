@@ -425,6 +425,15 @@ mod seeds {
                     "reading-differs",
                 )
             },
+            same("centered-caption-block", simple("", crate::findings::STRETCHED_CAPTION), "pass"),
+            Seed {
+                edit: Some(("justify-items:center;", "justify-items:start;")),
+                ..same(
+                    "shifted-caption-block",
+                    simple("", crate::findings::STRETCHED_CAPTION),
+                    "reading-differs",
+                )
+            },
             Seed {
                 edit: Some(("caption-side:bottom;", "caption-side:top;")),
                 ..same(

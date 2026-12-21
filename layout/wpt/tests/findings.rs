@@ -32,6 +32,18 @@ pub(crate) mod track_resizing;
 const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
 const READY: &str = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
 
+pub(crate) const STRETCHED_CAPTION: &str = r#"<style>table {border-spacing:0} td {padding:0}
+            caption {block-size:stretch}</style>
+        <div style="height:80px"><table id="t" data-expected-height="26">
+            <caption data-expected-width="65" data-expected-height="12">
+                <div style="width:55px;height:12px"></div>
+            </caption>
+            <tr data-expected-height="14">
+                <td><div style="width:25px;height:14px"></div></td>
+                <td><div style="width:40px;height:10px"></div></td>
+            </tr>
+        </table></div>"#;
+
 pub(crate) const TABLE_CAPTION: &str = r#"<style>
         #t {display:flex;position:relative;align-items:baseline}
         table {border-spacing:0}

@@ -488,6 +488,13 @@ refuse lost matches by name, and the ordinary replay names new matches.
   extends to the last row. Each row must start at least one cell and
   fill the remaining columns. The spanning content must fit the heights
   established by single-row cells plus the spacing between those rows.
+
+  A top caption with `height: stretch` can hold one empty block of fixed
+  pixel width and height. The table must have automatic height and zero
+  border spacing. The block must fit the columns' combined width. The
+  caption spans those columns and centers its block with
+  `justify-items: center` in layout and replay. A shifted block fails
+  replay even when every checked size stays the same.
   When only table widths are checked in horizontal flow, cells may
   contain fixed inline blocks if the unverified line strut cannot
   affect those widths. The reader refuses ratio tables as

@@ -1,6 +1,54 @@
 use super::{admit, fixture, refuse, Outcome, CHECK};
 
 #[test]
+fn a_stretched_caption_spans_the_table_and_keeps_its_block() {
+    let page = super::STRETCHED_CAPTION;
+    let run = fixture(page, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    let html = run.html.unwrap();
+    assert!(html.contains("display:table-caption;"));
+    assert!(html.contains("justify-items:center;"));
+    assert!(html.contains("height:stretch;"));
+    assert!(html.contains("width:55px;"));
+    let changed = page.replace("height:12px", "height:13px");
+    let run = fixture(&changed, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(diff) if
+        diff.attribute == "data-expected-height" && diff.got == "27"));
+}
+
+#[test]
+fn a_stretched_caption_cannot_change_the_column_widths() {
+    let page = r#"<style>table {border-spacing:0} td {padding:0} caption {height:stretch}</style>
+        <table id="t" data-expected-width="40">
+            <caption><div style="width:40px;height:10px"></div></caption>
+            <tr>
+                <td><div style="width:13px;height:12px"></div></td>
+                <td><div style="width:27px;height:14px"></div></td>
+            </tr>
+        </table>"#;
+    admit(page, CHECK);
+    refuse(
+        &page.replace("width:40px", "width:40.25px"),
+        CHECK,
+        "table caption",
+    );
+    refuse(
+        &page.replace("spacing:0", "spacing:2px"),
+        CHECK,
+        "table caption",
+    );
+    for other in [
+        page.replace("width:40px", "width:100%"),
+        page.replace("height:stretch", "height:stretch;margin-top:2px"),
+        page.replace("height:stretch", "height:stretch;caption-side:bottom"),
+        page.replace("spacing:0", "spacing:0;height:stretch"),
+        page.replace("</caption>", "<div></div></caption>"),
+    ] {
+        refuse(&other, CHECK, "stretched table parts");
+    }
+}
+
+#[test]
 fn stretched_cells_reserve_their_column_until_the_end_of_the_span() {
     let page = r#"<style>table {border-spacing:0} td {padding:0;height:stretch}</style>
         <table id="t" data-expected-width="65" data-expected-height="27">

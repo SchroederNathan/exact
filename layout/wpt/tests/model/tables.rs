@@ -2,6 +2,24 @@ use super::{css_whitespace, flex, grid, inline, parity, Build, Child, Document, 
 use exact_layout::*;
 use std::collections::BTreeMap;
 
+pub(super) fn emit_defaults(
+    name: &str,
+    rules: &BTreeMap<String, String>,
+    mut emit: impl FnMut(&str, &str),
+) {
+    if name == "td" {
+        for side in ["top", "right", "bottom", "left"] {
+            let key = format!("padding-{side}");
+            if !rules.contains_key(&key) {
+                emit(&key, "1px");
+            }
+        }
+    } else if name == "caption" && rules.get("height").is_some_and(|v| v == "stretch") {
+        // The browser's default caption alignment also centers a fixed-width block.
+        emit("justify-items", "center");
+    }
+}
+
 pub(super) fn validate_positioned(doc: &Document<'_>, styles: &[Resolved]) -> Result<(), String> {
     // Overflow alignment can move a positioned table past its insets.
     // Its border-box sizes are independent of that final translation.
@@ -173,7 +191,7 @@ enum CellLines {
 impl Build<'_, '_, '_> {
     pub(super) fn validate_stretched_parts(&self) -> Result<(), String> {
         let nodes = &self.doc.elements;
-        let part = |i: usize| matches!(nodes[i].name.as_str(), "tbody" | "tr" | "td");
+        let part = |i: usize| matches!(nodes[i].name.as_str(), "tbody" | "tr" | "td" | "caption");
         if !self.computed.iter().enumerate().any(|(i, computed)| {
             part(i)
                 && (computed.style.size[1].is_stretch() || nodes[i].attrs.contains_key("rowspan"))
@@ -210,6 +228,7 @@ impl Build<'_, '_, '_> {
                 }
                 "tr" | "tbody" => self.styles[i].unstyled || s.size[1].is_stretch(),
                 "td" => self.fixed_table_content(i).is_some(),
+                "caption" => s.size[1].is_stretch() && self.fixed_table_content(i).is_some(),
                 _ => false,
             };
             let rules = cascade?.physical(s.writing);
@@ -226,17 +245,20 @@ impl Build<'_, '_, '_> {
         Ok(())
     }
 
-    fn fixed_table_content(&self, part: usize) -> Option<[LengthValue; 2]> {
+    fn fixed_table_content(&self, part: usize) -> Option<[LayoutUnit; 2]> {
         let block = super::flow::only_child(self.doc, part)?;
         let node = &self.doc.elements[block];
-        let size = self.computed[block].style.size;
+        let [LengthValue::Px(w), LengthValue::Px(h)] = self.computed[block].style.size else {
+            return None;
+        };
         (node.name == "div"
             && node
                 .children
                 .iter()
                 .all(|c| matches!(c, Child::Text(t) if css_whitespace(t)))
-            && size.into_iter().all(LengthValue::is_nonneg_finite_px))
-        .then_some(size)
+            && w >= 0.
+            && h >= 0.)
+            .then(|| [parity::unit(w), parity::unit(h)])
     }
 
     pub(super) fn table(&mut self, index: usize, key: NodeKey) -> Result<(), String> {
@@ -413,25 +435,34 @@ impl Build<'_, '_, '_> {
         Ok(())
     }
 
-    fn caption(&mut self, table: NodeKey, id: usize, line: i32) -> Result<(), String> {
+    fn caption(&mut self, table: NodeKey, id: usize, line: i32) -> Result<LayoutUnit, String> {
         let mut style = self.computed[id].style.clone();
-        if style.size[0] != LengthValue::Auto
-            || !style.size[1].is_nonneg_finite_px()
-            || !style
-                .margin
-                .into_iter()
-                .all(LengthValue::is_nonneg_finite_px)
-            || self.doc.elements[id]
-                .children
-                .iter()
-                .any(|c| matches!(c, Child::Element(_)))
-        {
-            return Err("table caption".into());
-        }
-        self.node(id, Some(table), true)?;
+        let stretched = style.size[1].is_stretch();
+        let minimum = if stretched {
+            if self.styles[id].table.spacing != [0.; 2] {
+                return Err("table caption".into());
+            }
+            self.fixed_table_content(id).ok_or("table caption")?[0]
+        } else {
+            if style.size[0] != LengthValue::Auto
+                || !style.size[1].is_nonneg_finite_px()
+                || !style
+                    .margin
+                    .into_iter()
+                    .all(LengthValue::is_nonneg_finite_px)
+                || self.doc.elements[id]
+                    .children
+                    .iter()
+                    .any(|c| matches!(c, Child::Element(_)))
+            {
+                return Err("table caption".into());
+            }
+            LayoutUnit::ZERO
+        };
+        self.node(id, Some(table), !stretched)?;
         style.grid_item.placement = full_row(line, 1);
         self.tree.set_style(self.nodes[id], style);
-        Ok(())
+        Ok(minimum)
     }
 
     fn cell_style(&self, cell: usize, lines: CellLines) -> Result<BoxStyle, String> {
@@ -501,17 +532,19 @@ impl Build<'_, '_, '_> {
         // nodes remain available to selectors and the geometry checker.
         let mut groups = Vec::new();
         let mut bottom = Vec::new();
-        let mut columns = 0;
+        let mut caption_minimum = LayoutUnit::ZERO;
+        let mut columns = Vec::new();
         let mut line = 1;
         for part in self.parts(index, &["caption", "tbody"])? {
             if self.doc.elements[part].name == "tbody" {
                 groups.push(part);
-            } else if lines != CellLines::Atomic {
+            } else if lines != CellLines::Atomic && !self.computed[part].style.size[1].is_stretch()
+            {
                 return Err("table caption".into());
             } else if self.styles[part].table.bottom_caption {
                 bottom.push(part);
             } else {
-                self.caption(table, part, line)?;
+                caption_minimum = caption_minimum.max(self.caption(table, part, line)?);
                 line += 1;
             }
         }
@@ -521,7 +554,7 @@ impl Build<'_, '_, '_> {
                 return Err("table track limit".into());
             }
             self.row_box(table, group, line, rows.len())?;
-            let mut occupied_until = vec![0; columns];
+            let mut occupied_until = vec![0; columns.len()];
             let mut required = vec![LayoutSum::ZERO; rows.len()];
             let mut top = LayoutSum::ZERO;
             let spacing = parity::unit(self.styles[index].table.spacing[1]);
@@ -530,9 +563,9 @@ impl Build<'_, '_, '_> {
                 if cells.is_empty() {
                     return Err("table columns".into());
                 }
-                if columns == 0 {
-                    columns = cells.len();
-                    occupied_until.resize(columns, 0);
+                if columns.is_empty() {
+                    columns.resize(cells.len(), LayoutUnit::ZERO);
+                    occupied_until.resize(cells.len(), 0);
                 }
                 self.row_box(table, row, line, 1)?;
                 let mut bottom = top;
@@ -546,8 +579,9 @@ impl Build<'_, '_, '_> {
                     *until = r + span;
                     // Grid and table layout distribute a spanning cell's excess
                     // differently. Single-row cells must establish enough height.
-                    if let Some([_, LengthValue::Px(h)]) = self.fixed_table_content(cell) {
-                        let end = top.add_unit(parity::unit(h));
+                    if let Some([w, h]) = self.fixed_table_content(cell) {
+                        columns[column] = columns[column].max(w);
+                        let end = top.add_unit(h);
                         if span == 1 {
                             bottom = bottom.max(end);
                         } else {
@@ -573,14 +607,22 @@ impl Build<'_, '_, '_> {
                 line += 1;
             }
         }
-        if columns == 0 && (line > 1 || !bottom.is_empty()) {
+        if columns.is_empty() && (line > 1 || !bottom.is_empty()) {
             return Err("table caption".into());
         }
         for id in bottom {
             self.caption(table, id, line)?;
             line += 1;
         }
-        Ok(columns)
+        if caption_minimum
+            > columns
+                .iter()
+                .copied()
+                .fold(LayoutUnit::ZERO, LayoutUnit::add)
+        {
+            return Err("table caption".into());
+        }
+        Ok(columns.len())
     }
 }
 

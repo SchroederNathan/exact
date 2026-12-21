@@ -371,14 +371,7 @@ fn compute(
         if matches!(name, "table" | "button" | "select") && get("box-sizing").is_none() {
             emit("box-sizing", "border-box");
         }
-        if name == "td" {
-            for side in ["top", "right", "bottom", "left"] {
-                let key = format!("padding-{side}");
-                if !rules.contains_key(&key) {
-                    emit(&key, "1px");
-                }
-            }
-        }
+        tables::emit_defaults(name, &rules, &mut emit);
         if !native_font {
             emit("font-size", &size.to_string());
             emit("line-height", &font.line_height.css(font.size)?);
