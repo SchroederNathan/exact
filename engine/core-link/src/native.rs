@@ -1,5 +1,7 @@
 use super::{emit_for_with_sites, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
-use exact_plan::{BindingsId, EventKind::Scrolldragstart, Plan};
+use exact_core_plan::{AdmissionSite, BindingKey};
+use exact_kernel_style::StyleId;
+use exact_plan::{BindingsId, BindingsRow, EventKind::Scrolldragstart, Plan};
 use std::{collections::BTreeSet, fmt::Write};
 
 /// Emit product-scoped links for a target native archive whose `exact_native` /
@@ -79,7 +81,7 @@ pub fn emit_apple_with_sites(
     host: AdmissionHost,
     scene_admission: Option<bool>,
     development: bool,
-    paint_gaps: &mut Vec<exact_core_plan::AdmissionSite>,
+    paint_gaps: &mut Vec<AdmissionSite>,
 ) -> Result<(String, u32), String> {
     paint_gaps.clear();
     emit_for_with_sites(
@@ -334,13 +336,13 @@ pub(super) fn emit_for(
 
 pub(super) fn supports_open_paint(
     host: AdmissionHost,
-    id: exact_kernel_style::StyleId,
+    id: StyleId,
     field: Option<exact_core_plan::paint::PaintField>,
 ) -> bool {
     use exact_core_plan::paint::PaintField as F;
     field.is_some_and(F::supports_open_scalar)
         || host == AdmissionHost::AppKit
-            && (id == exact_kernel_style::StyleId::PlaceholderColor
+            && (id == StyleId::PlaceholderColor
                 || matches!(
                     field,
                     Some(F::Fill | F::Stroke | F::CaretColor | F::ColorScheme)
@@ -350,39 +352,32 @@ pub(super) fn supports_open_paint(
 pub const UIKIT_PAINT_REPAIR: &str = r#"Choose supported literal values in every branch. For example, use color-scheme=(scheme == "dark" ? "dark" : "light")."#;
 pub const UIKIT_FILTER_REPAIR: &str = r#"Choose none or a literal blur between 0px and 64px. Use a string in scope, as in filter=(query.trim().isEmpty() ? "none" : "blur(4px)")."#;
 
-fn paint_binding(
-    p: &Plan,
-    site: exact_core_plan::AdmissionSite,
-) -> Option<exact_plan::BindingsRow> {
-    use exact_core_plan::AdmissionSite::{Binding, NodeBinding};
+fn paint_binding(p: &Plan, site: AdmissionSite) -> Option<BindingsRow> {
+    use AdmissionSite::{Binding, NodeBinding};
     match site {
         Binding(id) | NodeBinding(_, id) => Some(p.binding(id)),
         _ => None,
     }
 }
 
-pub fn uikit_filter_site(p: &Plan, site: exact_core_plan::AdmissionSite) -> bool {
-    use exact_core_plan::BindingKey;
-    paint_binding(p, site).is_some_and(|b| b.is_style(exact_kernel_style::StyleId::Filter))
+pub fn uikit_filter_site(p: &Plan, site: AdmissionSite) -> bool {
+    paint_binding(p, site).is_some_and(|b| b.is_style(StyleId::Filter))
 }
 
-pub fn uikit_paint_repair(binding: &exact_plan::BindingsRow) -> &'static str {
-    use exact_core_plan::BindingKey;
-    if binding.is_style(exact_kernel_style::StyleId::Filter) {
+pub fn uikit_paint_repair(binding: &BindingsRow) -> &'static str {
+    if binding.is_style(StyleId::Filter) {
         UIKIT_FILTER_REPAIR
     } else {
         UIKIT_PAINT_REPAIR
     }
 }
 
-pub(super) fn paint_refusal(p: &Plan, gaps: &[exact_core_plan::AdmissionSite]) -> String {
+pub(super) fn paint_refusal(p: &Plan, gaps: &[AdmissionSite]) -> String {
     let mut bindings = gaps.iter().filter_map(|&site| paint_binding(p, site));
     let fields: BTreeSet<_> = bindings
         .clone()
-        .filter_map(|binding| {
-            exact_kernel_style::StyleId::from_bit(binding.id.into())
-                .map(|style| style.name().replace('_', "-"))
-        })
+        .filter_map(|binding| binding.style_id())
+        .map(|style| style.name().replace('_', "-"))
         .collect();
     let repair = match bindings.next() {
         Some(first) if fields.len() == 1 => uikit_paint_repair(&first),
@@ -398,7 +393,7 @@ pub struct AndroidPresenterRefusal {
     pub key: String,
     pub message: String,
     pub repair: String,
-    pub sites: BTreeSet<exact_core_plan::AdmissionSite>,
+    pub sites: BTreeSet<AdmissionSite>,
 }
 
 /// Check the commands at compile time and again with the linked Android presenters.
@@ -430,8 +425,7 @@ const REFRESH_REPAIR: &str =
 
 /// Android check and the APK linker must reject the same missing presenters.
 pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPresenterRefusal> {
-    use exact_core_plan::{binding_closed_values, presentation::transition_text, AdmissionSite};
-    use exact_kernel_style::StyleId;
+    use exact_core_plan::{binding_closed_values, presentation::transition_text};
     use exact_motion::{Property, Transitions};
     use std::collections::BTreeMap;
 
