@@ -288,6 +288,7 @@ pub(crate) struct BlockExtras {
     pub(crate) bubbles: VecDeque<Bubble>,
     pub(crate) float_bottom: U,
     pub(crate) float_top: Option<U>,
+    pub(crate) band_top: [Option<U>; 2],
     pub(crate) clear_bottom: [Option<U>; 2],
     pub(crate) alignment: content_alignment::Alignment,
     pub(crate) scroll_content: Option<ScrollContent>,
@@ -298,9 +299,12 @@ pub(crate) struct BlockExtras {
 impl BlockExtras {
     fn record_edges(&mut self, e: ExclusionRect, origin: U) {
         let top = e.rect.y - origin;
-        self.float_top = Some(self.float_top.unwrap_or(U::MIN).max(top));
-        let bottom = &mut self.clear_bottom[usize::from(e.side != FloatSide::Left)];
-        *bottom = Some(bottom.unwrap_or(U::MIN).max(e.rect.y + e.rect.height));
+        let side = usize::from(e.side != FloatSide::Left);
+        self.float_top = self.float_top.max(Some(top));
+        if e.rect.width > Z {
+            self.band_top[side] = self.band_top[side].max(Some(top));
+        }
+        self.clear_bottom[side] = self.clear_bottom[side].max(Some(e.rect.y + e.rect.height));
     }
     fn add_float(&mut self, e: ExclusionRect, origin: U) {
         self.record_edges(e, origin);

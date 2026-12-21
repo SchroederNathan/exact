@@ -39,6 +39,7 @@ pub(super) struct Child {
     scan: usize,
     l: U,
     r: U,
+    band_closed: bool,
     next: Option<U>,
     required: U,
     inline_fit: InlineFit,
@@ -365,6 +366,7 @@ impl Child {
             scan: 0,
             l: Z,
             r: Z,
+            band_closed: false,
             next: None,
             required,
             inline_fit,
@@ -430,7 +432,6 @@ impl Child {
         }
     }
     fn reset_band(&mut self, f: &MeasuredBlockFrame) {
-        self.scan = 0;
         self.l = f.metrics.start.x;
         self.r = self.l + f.metrics.inner(0).unwrap_or(U::MAX);
         self.next = None;
@@ -459,6 +460,12 @@ impl Child {
         let high = low + f.metrics.inner(0).unwrap_or(U::MAX);
         self.l = l.map_or(low, |v| low.max(v - origin.x));
         self.r = r.map_or(high, |v| high.min(v - origin.x));
+        // An overflowing float leaves a point at the inline start.
+        // Only a later edge on the opposite side closes that band.
+        let [left, right] = ex.band_top;
+        self.band_closed = !self.float
+            && self.r < self.l
+            && (self.l > low && right > Some(self.y) || self.r < high && left > Some(self.y));
         if l.is_some() || r.is_some() {
             self.next = bands.next_bottom(y).map(|end| end - origin.y + start);
         }
@@ -592,7 +599,7 @@ impl Child {
             let end = start + f.metrics.inner(0).unwrap_or(U::MAX);
             if child_inline > self.band_capacity(lm)
                 || !self.float
-                    && ((self.l > start && x < self.l)
+                    && ((self.l > start && x < self.l.min(self.r))
                         || (self.r < end || self.r < self.l)
                             && x + child_inline > self.r.max(self.l))
             {
@@ -882,15 +889,7 @@ impl Child {
                         required = required.max(available);
                     }
                 }
-                // A later float can close an inverted band. A gap of exactly
-                // zero still accepts a box whose fitted width is zero.
-                let closed = !self.float
-                    && self.r < self.l
-                    && f.extras
-                        .as_deref()
-                        .and_then(|e| e.float_top)
-                        .is_some_and(|top| top > self.y);
-                if closed || required > self.band_capacity(lm) {
+                if self.band_closed || required > self.band_capacity(lm) {
                     if let Some(next) = self.next {
                         self.y = next;
                         self.reset_band(f);

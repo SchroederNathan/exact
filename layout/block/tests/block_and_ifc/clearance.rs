@@ -1,6 +1,72 @@
 use super::*;
 
 #[test]
+fn a_zero_width_box_needs_one_inline_position_throughout_its_height() {
+    for (height, x, y) in [(30., 1, 0), (31., 50, 30)] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let mut parent = block();
+            parent.writing.direction = Direction::Rtl;
+            let root = tree.insert(None, parent.clone());
+            tree.insert(Some(root), float(49., 30., FloatSide::Right));
+            let mut later = float(10., 10., FloatSide::Left);
+            later.clear = ClearSide::Right;
+            tree.insert(Some(root), later);
+            let wrapper = tree.insert(Some(root), parent);
+            let mut item = sized(0., height);
+            item.display = Display::FlowRoot;
+            tree.insert(Some(wrapper), item);
+            let mut job = session(tree);
+            let id = run(&mut job, root, 50, budget).root;
+            let (_, wrapper) = child(&job, id, 2);
+            let offset = wrapper.children.get(0).unwrap().offset;
+            assert_eq!([offset.x, offset.y], [px(x), px(y)], "height {height}");
+        }
+    }
+}
+
+#[test]
+fn only_an_opposite_float_with_width_closes_an_inverted_band() {
+    use Direction::{Ltr, Rtl};
+    use FloatSide::{Left, Right};
+    for (direction, first, second, size, width, x, y) in [
+        (Ltr, Left, Left, [10., 10.], 0., 51, 0),
+        (Ltr, Right, Right, [10., 10.], 0., 0, 0),
+        (Rtl, Left, Left, [10., 10.], 0., 50, 0),
+        (Rtl, Right, Right, [10., 10.], 0., -1, 0),
+        (Ltr, Left, Right, [10., 0.], 0., 0, 30),
+        (Ltr, Right, Left, [10., 10.], 0., 10, 30),
+        (Ltr, Left, Right, [0., 10.], 0., 51, 0),
+        (Ltr, Left, Left, [10., 10.], 1., 10, 30),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let mut parent = block();
+            parent.writing.direction = direction;
+            let root = tree.insert(None, parent.clone());
+            tree.insert(Some(root), float(51., 30., first));
+            let mut later = float(size[0], size[1], second);
+            later.clear = ClearSide::Both;
+            tree.insert(Some(root), later);
+            let wrapper = tree.insert(Some(root), parent);
+            let mut item = sized(width, 10.);
+            item.display = Display::FlowRoot;
+            tree.insert(Some(wrapper), item);
+            let mut job = session(tree);
+            let id = run(&mut job, root, 50, budget).root;
+            let (_, wrapper) = child(&job, id, 2);
+            let offset = wrapper.children.get(0).unwrap().offset;
+            assert_eq!(
+                [offset.x, offset.y],
+                [px(x), px(y)],
+                "{direction:?} {first:?} {second:?}"
+            );
+            assert_eq!(wrapper.size.height, px(y + 10));
+        }
+    }
+}
+
+#[test]
 fn clearance_keeps_a_descendant_margin_only_after_the_parent_edge_is_separate() {
     for (preceding, y) in [(true, 83), (false, 30)] {
         let mut tree = SimpleTree::default();
