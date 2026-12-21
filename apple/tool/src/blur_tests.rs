@@ -18,6 +18,10 @@ fn a_query_can_blur_the_image_and_label_in_a_uikit_product() {
     let errors = check_ios_plan(&plan, app.path(), false, true).unwrap_err();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].key.as_deref(), Some("style-binding.computed"));
+    assert!(
+        errors[0].message.contains("paint reader for filter"),
+        "{errors:?}"
+    );
     assert_eq!(errors[0].nodes, [exact_plan::NodesId(1)]);
     assert!(errors[0].binding.is_some());
     assert!(errors[0].guidance.as_deref().unwrap().contains("blur("));

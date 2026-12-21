@@ -535,10 +535,12 @@ fn emit_for_with_sites(
         }
     })?;
     // A partial set of paint sites would hide the other admission findings.
-    if !sites.is_empty()
-        && (admission.missing.len() != 1
-            || admission.missing.get("style-binding.computed") != Some(&sites.len()))
-    {
+    if !sites.is_empty() {
+        if admission.missing.len() == 1
+            && admission.missing.get("style-binding.computed") == Some(&sites.len())
+        {
+            return Err(native::paint_refusal(p, sites));
+        }
         sites.clear();
     }
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;

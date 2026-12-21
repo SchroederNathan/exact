@@ -14,11 +14,19 @@ fn ios_locates_a_refused_filter_and_accepts_the_suggested_blur() {
     for refused in [
         source.to_owned(),
         source.replace(r#""blur(65px)""#, "query.trim()"),
+        source
+            .replace(
+                "  state query",
+                "  state names: string[] = []\n  state query",
+            )
+            .replace("query.trim().isEmpty()", "names.isEmpty()")
+            .replace("blur(65px)", "blur(2px)"),
     ] {
         let out = check(&refused);
         let error = finding(&out, key).unwrap();
         let range = error.range.as_ref().unwrap();
         assert_eq!(&refused[range.start..range.end], "filter");
+        assert!(error.message.contains("filter"), "{error:?}");
         assert!(
             error
                 .expected
