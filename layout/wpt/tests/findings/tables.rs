@@ -189,6 +189,29 @@ fn stretched_rows_require_independent_cell_contents_and_size_checks() {
 }
 
 #[test]
+fn a_vertical_table_cell_cannot_stretch_its_inline_axis() {
+    let row = r#"<style>
+        #t {display:grid;grid-auto-flow:column;position:relative;
+            align-items:baseline;writing-mode:vertical-rl}
+        #t > div, td {line-height:0;font-size:9px}
+        table {border-spacing:0} td {padding:4px;vertical-align:baseline}
+        span {display:inline-block;width:20px;height:10px}
+        </style><div id="t">
+        <div data-offset-x="4"><span></span></div>
+        <table data-offset-x="0"><tr><td><span></span></td></tr></table>
+        </div>"#;
+    admit(row, CHECK);
+    for axis in ["height", "inline-size"] {
+        let css = format!("<style>td {{{axis}:stretch}}</style>");
+        refuse(&format!("{css}{row}"), CHECK, "table part geometry");
+        let hidden = r#"<div style="display:none;writing-mode:vertical-lr">
+            <table><tr><td></td></tr></table></div>
+            <div id="t" style="height:10px" data-expected-height="10"></div>"#;
+        refuse(&format!("{css}{hidden}"), CHECK, "table part geometry");
+    }
+}
+
+#[test]
 fn vertical_table_baselines_bisect_odd_inline_blocks_from_the_left() {
     for mode in ["vertical-lr", "vertical-rl"] {
         for layout in ["flex", "grid"] {

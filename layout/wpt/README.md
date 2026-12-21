@@ -481,7 +481,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   grid sizes the rows from their contents. The table needs automatic
   width. Its height can be automatic, or stretched with one row group.
   Require zero borders and padding, one static check of table or part
-  sizes, and stable selectors when the harness appends its log.
+  sizes, and stable selectors when the harness appends its log. Refuse
+  stretch on vertical table parts, where `height` sizes the inline axis.
 
   Under the same conditions, a decimal `rowspan` from 0 to 65,534 can
   reserve a cell's column through later rows in the same group. Zero

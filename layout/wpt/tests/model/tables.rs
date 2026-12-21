@@ -200,7 +200,8 @@ impl Build<'_, '_, '_> {
         let part = |i: usize| matches!(nodes[i].name.as_str(), "tbody" | "tr" | "td" | "caption");
         if !self.computed.iter().enumerate().any(|(i, computed)| {
             part(i)
-                && (computed.style.size[1].is_stretch() || nodes[i].attrs.contains_key("rowspan"))
+                && (computed.style.size.into_iter().any(LengthValue::is_stretch)
+                    || nodes[i].attrs.contains_key("rowspan"))
         }) {
             return Ok(());
         }
