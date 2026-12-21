@@ -881,6 +881,15 @@ refuse lost matches by name, and the ordinary replay names new matches.
   lets an item with a zero basis keep a zero client height even when its
   content needs an 18 px line.
 
+  An inline flex column can contain a second flex column. Both use
+  automatic sizes and a single flex line. Each inner item holds one
+  ASCII letter or digit in regular 16 px serif. It cannot wrap, so its
+  advance can affect the width but the line height alone supplies its
+  block contribution. Check only border-box and client heights. With
+  1 px borders, a 6 px basis limited by an 18 px line and a 27 px basis
+  give the inner column a 49 px intrinsic minimum. A zero minimum lets
+  the column shrink to its zero basis.
+
   In an auto-sized inline flex row, a single vertical item can supply
   the row's width from its line height. Require automatic sizes, no size
   limits or borders, and mixed text orientation. The run must fit the

@@ -2,6 +2,38 @@ use super::*;
 use crate::seeds::HARNESS;
 
 #[test]
+fn a_zero_basis_column_keeps_its_intrinsic_minimum_inside_an_inline_column() {
+    let page = r#"<div id="log"></div>
+        <div id="t" style="display:inline-flex;flex-direction:column-reverse;border:1px solid"
+            data-expected-client-height="53">
+          <div style="display:flex;flex-direction:column;flex-basis:0px;min-height:min-content;
+              border:2px solid" data-expected-client-height="49">
+            <div style="flex:0 0 6px;border:1px solid" data-expected-height="20">3</div>
+            <div style="flex:1 1 27px;border:1px solid" data-expected-height="29">4</div>
+          </div>
+        </div><br>"#;
+    for minimum in ["auto", "min-content", "max-content"] {
+        admit(&page.replace("min-content", minimum), CHECK);
+    }
+    let zero = page.replace("min-height:min-content", "min-height:0");
+    assert!(matches!(fixture(&zero, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-client-height" && d.got == "4"));
+    for dependent in [
+        page.replace("column-reverse", "row"),
+        page.replace("column;", "column;flex-wrap:wrap;"),
+        page.replace(">3<", ">3 4<"),
+        page.replace("6px;", "6px;aspect-ratio:1;"),
+        page.replace("6px;", "6px;font-weight:bold;"),
+        page.replace("6px;", "6px;writing-mode:vertical-lr;"),
+        page.replace("6px;", "6px;padding-top:10%;"),
+        page.replace("client-height", "client-width"),
+        page.replace("expected-height", "offset-y"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+}
+
+#[test]
 fn a_percentage_minimum_lets_a_column_item_shrink_past_its_line() {
     let page = r#"<div id="log"></div>
         <div id="t" style="display:flex;flex-direction:column;max-height:0;

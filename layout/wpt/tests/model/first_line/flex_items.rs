@@ -18,13 +18,17 @@ fn plain(style: &BoxStyle) -> bool {
         && style.flex_item_keywords == FlexItemKeywords::default()
 }
 
+fn single_column(column: &BoxStyle) -> bool {
+    matches!(
+        column.flex_direction,
+        FlexDirection::Column | FlexDirection::ColumnReverse
+    ) && column.flex_wrap == FlexWrap::Nowrap
+}
+
 // A stretched item has the column's full content width even when its
 // main size shrinks. A block that requests alignment can shrink to fit.
 fn column_width(column: &BoxStyle, body: &BoxStyle) -> Option<LayoutUnit> {
-    if !matches!(
-        column.flex_direction,
-        FlexDirection::Column | FlexDirection::ColumnReverse
-    ) || column.flex_wrap != FlexWrap::Nowrap
+    if !single_column(column)
         || exact_layout_block::requests_alignment(column, body)
         || !column
             .overflow
@@ -105,6 +109,63 @@ fn paragraph(
     Some(())
 }
 
+// A single character cannot wrap, even when the outer column shrinks
+// to fit. With no ratio or percentage edges its advance cannot affect
+// the main size of either column.
+fn nested_column(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+    outer: usize,
+    result: &mut Formatted,
+    axes: &mut [Option<usize>],
+) -> Option<()> {
+    let inner = crate::model::flow::only_child(doc, outer)?;
+    let automatic = |i: usize| {
+        let s = &computed[i].style;
+        doc.elements[i].name == "div"
+            && styles[i].size_containment.is_none()
+            && plain(s)
+            && s.writing == Writing::default()
+            && s.size == [LengthValue::Auto; 2]
+            && s.max_size[1] == LengthValue::Auto
+            && s.min_size[1].is_non_basis()
+            && s.flex_basis.is_non_basis()
+            && s.overflow == [Overflow::Visible; 2]
+            && computed[i].text.white_space == WhiteSpace::Normal
+    };
+    if computed[inner].style.display != Display::Flex {
+        return None;
+    }
+    for i in [outer, inner] {
+        let column = &computed[i].style;
+        if !automatic(i)
+            || !single_column(column)
+            || !column.gap.iter().all(|gap| gap.is_non_basis())
+        {
+            return None;
+        }
+        axes[i] = Some(1);
+    }
+    for i in element_children(&doc.elements[inner])? {
+        let [Child::Text(text)] = doc.elements[i].children.as_slice() else {
+            return None;
+        };
+        if !automatic(i)
+            || computed[i].style.display != Display::Block
+            || !regular_serif(&styles[i])
+            || !matches!(text.as_bytes(), [ch] if ch.is_ascii_alphanumeric())
+        {
+            return None;
+        }
+        axes[i] = Some(1);
+        result
+            .lines
+            .insert(i, metrics(&styles[i], LineStyle::default()).ok()?);
+    }
+    Some(())
+}
+
 pub(super) fn prepare(
     doc: &Document<'_>,
     styles: &[Resolved],
@@ -121,6 +182,9 @@ pub(super) fn prepare(
         if is_log(node) || metadata(&node.name) {
             continue;
         }
+        if node.name == "br" && styles[i].unstyled && node.attrs.is_empty() {
+            continue;
+        }
         if node.name == "p" {
             paragraph(doc, styles, i, &mut result)?;
             continue;
@@ -132,6 +196,10 @@ pub(super) fn prepare(
             || computed[i].text.white_space != WhiteSpace::Normal
         {
             return None;
+        }
+        if parent.display == Display::InlineFlex && single_column(parent) {
+            nested_column(doc, styles, computed, i, &mut result, &mut axes)?;
+            continue;
         }
         let items = element_children(node)?;
         let (axis, available) = match parent.display {
