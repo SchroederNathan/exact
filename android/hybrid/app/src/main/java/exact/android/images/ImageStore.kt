@@ -83,6 +83,61 @@ internal fun preferredPngTarget(
     return w to h
 }
 
+internal fun canAverageCover(nw: Int, nh: Int, w: Int, h: Int, maxBytes: Int): Boolean {
+    // Four workers can each hold one source temporarily. Bound it to an eighth
+    // of the decoded cache budget and at most 2 MiB of RGBA.
+    return w in 64..256 && h in 64..256 && nw >= 2 * w && nh >= 2 * h &&
+        nw.toLong() * nh <= minOf(512 * 1024, maxBytes / 32)
+}
+
+internal fun averagePng(
+    nw: Int, nh: Int, w: Int, h: Int, read: (Int, IntArray) -> Unit,
+): IntArray {
+    val row = IntArray(nw)
+    val out = IntArray(w * h)
+    val sums = LongArray(4 * w)
+    val area = nw.toLong() * nh
+    var loaded = -1
+    for (y in 0 until h) {
+        sums.fill(0L)
+        // In a common integer grid each source texel spans w by h units,
+        // and each output pixel spans nw by nh. Edge texels can straddle both rows.
+        val top = y * nh
+        val bottom = top + nh
+        for (sy in top / h..(bottom - 1) / h) {
+            if (sy != loaded) {
+                read(sy, row)
+                loaded = sy
+            }
+            val dy = minOf(bottom, (sy + 1) * h) - maxOf(top, sy * h)
+            for (x in 0 until w) {
+                val left = x * nw
+                val right = left + nw
+                val i = x * 4
+                for (sx in left / w..(right - 1) / w) {
+                    val dx = minOf(right, (sx + 1) * w) - maxOf(left, sx * w)
+                    val pixel = row[sx]
+                    val weight = (pixel ushr 24).toLong() * dx * dy
+                    sums[i] += weight
+                    sums[i + 1] += ((pixel ushr 16) and 255) * weight
+                    sums[i + 2] += ((pixel ushr 8) and 255) * weight
+                    sums[i + 3] += (pixel and 255) * weight
+                }
+            }
+        }
+        // Bitmap.getPixels and createBitmap exchange unpremultiplied sRGB.
+        for (x in 0 until w) {
+            val i = x * 4
+            val mass = sums[i]
+            val alpha = ((mass + area / 2) / area).toInt()
+            if (alpha == 0) continue
+            fun channel(offset: Int) = ((sums[i + offset] + mass / 2) / mass).toInt()
+            out[y * w + x] = (alpha shl 24) or (channel(1) shl 16) or (channel(2) shl 8) or channel(3)
+        }
+    }
+    return out
+}
+
 /**
  * Prioritized, decoupled Android image pipeline with size-bucketed RAM LRU, `onTrimMemory`
  * eviction, scene-commit prefetch, per-URL cancellation, persistent `ImageDiskCache`, and
@@ -662,6 +717,7 @@ class ImageStore(
                 return null
             }
             var natural: Size? = null
+            var average: Pair<Int, Int>? = null
             val bitmap = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
                 natural = info.size
                 // Software allocator keeps GestureController software-canvas rendering safe (LLP 1240.003 D3).
@@ -681,7 +737,13 @@ class ImageStore(
                         } else null
                         val width = png?.first ?: tw
                         val height = png?.second ?: th
-                        if (width != nw || height != nh) decoder.setTargetSize(width, height)
+                        if (fit == FIT_COVER && info.mimeType == "image/png" && !info.isAnimated &&
+                            info.colorSpace?.isSrgb == true && canAverageCover(nw, nh, width, height, maxRamBytes)
+                        ) {
+                            average = width to height
+                        } else if (width != nw || height != nh) {
+                            decoder.setTargetSize(width, height)
+                        }
                         pixels = width.toLong() * height
                     }
                 }
@@ -691,7 +753,16 @@ class ImageStore(
                     decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
                 }
             }
-            Decoded(bitmap, natural ?: return null)
+            val size = natural ?: return null
+            val (w, h) = average ?: return Decoded(bitmap, size)
+            try {
+                val pixels = averagePng(bitmap.width, bitmap.height, w, h) { y, row ->
+                    bitmap.getPixels(row, 0, row.size, 0, y, row.size, 1)
+                }
+                Decoded(Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888), size)
+            } finally {
+                bitmap.recycle()
+            }
         } catch (_: Throwable) {
             null
         }

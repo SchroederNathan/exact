@@ -1,7 +1,38 @@
 package exact.android
 
 import android.graphics.RectF
+import exact.android.images.averagePng
+import exact.android.images.canAverageCover
 import exact.android.images.preferredPngTarget
+
+private fun testPngAverages() {
+    val limit = 12 * 1024 * 1024
+    requireHybridTrue(canAverageCover(402, 874, 118, 256, limit)) { "small PNG cover" }
+    requireHybridTrue(!canAverageCover(402, 874, 118, 256, 402 * 874 * 32 - 1)) { "decode worker budget" }
+    requireHybridTrue(!canAverageCover(1024, 1024, 128, 128, Int.MAX_VALUE)) { "large sources stay sampled" }
+    requireHybridTrue(!canAverageCover(320, 320, 224, 224, limit)) { "near-native scale" }
+    requireHybridTrue(!canAverageCover(128, 128, 32, 32, limit)) { "tiny icon" }
+    requireHybridTrue(!canAverageCover(Int.MAX_VALUE, Int.MAX_VALUE, 96, 96, limit)) { "oversized dimensions" }
+
+    val red = 0xffff0000.toInt()
+    val green = 0xff00ff00.toInt()
+    val blue = 0xff0000ff.toInt()
+    val row = intArrayOf(red, green, blue)
+    val expected = listOf(0xffaa5500.toInt(), 0xff0055aa.toInt())
+    val across = averagePng(3, 2, 2, 1) { _, pixels -> row.copyInto(pixels) }
+    val down = averagePng(2, 3, 1, 2) { y, pixels -> pixels.fill(row[y]) }
+    requireHybridEquals(expected, across.toList(), "horizontal pixel overlap")
+    requireHybridEquals(expected, down.toList(), "vertical pixel overlap")
+    val transparent = averagePng(2, 2, 1, 1) { y, pixels -> pixels.fill(if (y == 0) red else 0xff) }
+    requireHybridEquals(0x80ff0000.toInt(), transparent.single(), "transparent colors contribute no ink")
+    var reads = 0
+    val white = averagePng(402, 874, 118, 256) { y, pixels ->
+        requireHybridEquals(reads++, y, "read source rows once in order")
+        pixels.fill(-1)
+    }
+    requireHybridEquals(874, reads, "complete source")
+    requireHybridTrue(white.size == 118 * 256 && white.all { it == -1 }) { "opaque channel sums do not overflow" }
+}
 
 private fun testPngTargets() {
     val limit = 12 * 1024 * 1024
@@ -29,6 +60,7 @@ private fun testPngTargets() {
 
 private fun testNaturalImagePlacement() {
     testPngTargets()
+    testPngAverages()
     fun fitted(mode: Int, w: Float, h: Float): List<Float> {
         val rect = RectF(0f, 0f, 3f, 8f)
         fitBitmap(rect, mode, w, h)
