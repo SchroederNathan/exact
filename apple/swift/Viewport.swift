@@ -449,6 +449,26 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         return false
       }
 
+      // UIKit samples the adjusted top edge as it starts revealing the bar.
+      // Let a resting reader follow that edge before reconciling scene padding.
+      func prepareBarReveal(
+        _ route: UInt32, _ reader: UIScrollView?, _ writes: ScrollPositionWrites
+      ) -> Bool {
+        guard scrollInsets.cover, hasScrollInsetBar(route),
+          let scroll = reader, !scroll.isHidden, scroll.canRestoreReader,
+          !scroll.isZooming, scroll.refreshControl?.isRefreshing != true,
+          scroll.contentInsetAdjustmentBehavior == .never,
+          sameLayoutLength(scroll.contentOffset.y, -scroll.adjustedContentInset.top),
+          let id = UInt32(exactly: scroll.tag), views[id] === scroll,
+          scrollInsets.routes[id] == .some(route), scrollInsets.mounted[id] == nil,
+          scrollRoute(scroll.superview) == route,
+          scrollInsets.applied[id]?.policy?.mode == nil, scrollPolicyHook(self, id)?.mode == nil,
+          !writes.writes.contains(where: { $0.node == id && $0.axes & 2 != 0 })
+        else { return false }
+        _ = setScrollPolicy(scroll, id, route, nil)
+        return true
+      }
+
       // Until a sheet's inspector attaches, its wider layout may shorten the list.
       private func inspectorPosition(
         _ id: UInt32, _ scroll: UIScrollView, _ route: UInt32?,

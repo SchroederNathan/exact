@@ -231,6 +231,7 @@ extension SessionView {
     #endif
     let trackReadouts = chromeReadoutsEnabled(self)
     #if NAV_CHROME
+      var revealBar: ((UINavigationController, ExactSceneEntry) -> Void)?
       // Search can restore a page during layout. Its observers need the completed revision.
       let chromeCache = ChromeBarCache.attached(to: self)
       chromeCache?.restoredBars = []
@@ -271,6 +272,21 @@ extension SessionView {
           return row.node
         }
         + removedNodes(.chrome)
+      if prevAnim, !navChanged, !insetBarChanges.isEmpty {
+        revealBar = { nav, entry in
+          let page = self.controllers[entry.visit]
+          let reader = page?.contentScrollView(for: .top)
+          let animate =
+            insetBarChanges.contains(entry.node) && page === nav.topViewController
+            && page === nav.visibleViewController && nav.transitionCoordinator == nil
+            && shouldAnimateTransition(true, in: page?.viewIfLoaded)
+            && !barReaders.contains(where: { $0.1 === reader })
+            && self.prepareBarReveal(entry.node, reader, writes)
+          withAnimationsEnabled(animate) {
+            nav.setNavigationBarHidden(false, animated: animate)
+          }
+        }
+      }
     #endif
     #if STATUS_ANNOUNCEMENTS
       let postStatus = statusProjection(
@@ -707,7 +723,8 @@ extension SessionView {
       }
       applyNavigationChrome(
         changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes, gates: gates,
-        nodesRemoved: !removed.isEmpty, touched: touched, ancestors: ancestors)
+        nodesRemoved: !removed.isEmpty, touched: touched, ancestors: ancestors, revealBar: revealBar
+      )
       syncRouteBarSettings(self, revision, navChanged)
       #if SCROLL && VIEWPORT
         for (id, list, position) in barReaders where views[id] === list {

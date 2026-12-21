@@ -72,6 +72,12 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
 
         for (name, anchor, replacement, expected) in [
             (
+                "instant-reveal",
+                "revealBar(nav, entry)",
+                "nav.setNavigationBarHidden(false, animated: false)",
+                "missed a single page bar reveal",
+            ),
+            (
                 "late-menu",
                 "prepareNativeNavigationItems(self, route, page)",
                 "",

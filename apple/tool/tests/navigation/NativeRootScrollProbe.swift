@@ -280,7 +280,21 @@ struct NativeRootScrollProbeMain {
     routeVC.onSelection = { $0.band = 91 }
     host.views[50] = explicit
     snap.chromes[10]?.scroll = 50
-    host.applyNavigationChrome(changed: true, coverage: [])
+    nav.setNavigationBarHidden(true, animated: false)
+    modalNav.setNavigationBarHidden(true, animated: false)
+    var reveals = 0
+    func reveal(_ target: UINavigationController, _ entry: ExactSceneEntry) {
+      reveals += 1
+      check(target === nav && entry.node == 10, "a modal joined the page reveal")
+      check(target.isNavigationBarHidden, "bar was visible before preparing its reader")
+      check(
+        routeVC.contentScrollView(for: .top) === explicit && explicit.contentOffset.y == -91,
+        "bar reveal ran before scroll nomination")
+      target.setNavigationBarHidden(false, animated: false)
+    }
+    host.applyNavigationChrome(changed: true, coverage: [], revealBar: reveal)
+    host.applyNavigationChrome(changed: true, coverage: [], revealBar: reveal)
+    check(reveals == 1 && !nav.isNavigationBarHidden, "missed a single page bar reveal")
     check(
       routeVC.contentScrollView(for: .top) === explicit,
       "explicit navigationScroll must override nativeRootScrollView")

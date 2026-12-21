@@ -724,7 +724,7 @@ extension SessionView {
     guard let s = snapshot else { return }
     for modalGroup in modalEntryGroups() {
       guard let nav = modals.navigation[modalGroup.group] else { continue }
-      applyBar(nav, modalGroup.entries, s) {
+      applyBar(nav, modalGroup.entries, s, column: false) {
         deferPendingModalBarHidden(self, group: modalGroup.group, hidden: $0)
       }
     }
@@ -739,6 +739,7 @@ extension SessionView {
   }
   func applyBar(
     _ nav: UINavigationController, _ entries: [ExactSceneEntry], _ s: Snapshot,
+    revealBar: ((UINavigationController, ExactSceneEntry) -> Void)? = nil,
     column: Bool = false, deferHidden: (Bool) -> Bool = { _ in false }
   ) {
     // A pushed page can hide its bar without changing the result root's title style.
@@ -785,14 +786,19 @@ extension SessionView {
     }
     if pending { return }
     if !hidden && nav.isNavigationBarHidden {
-      nav.setNavigationBarHidden(false, animated: false)
+      if let revealBar, let entry = entries.last {
+        revealBar(nav, entry)
+      } else {
+        nav.setNavigationBarHidden(false, animated: false)
+      }
     }
     nav.view.layoutIfNeeded()
     if !hidden { restoreBarEdge(nav) }
   }
   func applyNavigationChrome(
     changed: Bool, coverage: Set<UInt32>, itemRoutes: Set<UInt32> = [], gates: Set<UInt32> = [],
-    nodesRemoved: Bool = false, touched: Set<UInt32> = [], ancestors: Set<UInt32> = []
+    nodesRemoved: Bool = false, touched: Set<UInt32> = [], ancestors: Set<UInt32> = [],
+    revealBar: ((UINavigationController, ExactSceneEntry) -> Void)? = nil
   ) {
     guard let s = snapshot else { return }
     // Reused buttons keep their identity. Refresh their faces before projecting the route.
@@ -817,7 +823,7 @@ extension SessionView {
           guard let nav = (col == 0 ? navigation[outlet] : splitColumnNav(outlet, col)) else {
             continue
           }
-          applyBar(nav, colGroup, s, column: true) {
+          applyBar(nav, colGroup, s, revealBar: revealBar, column: true) {
             deferPendingNavigationBarHidden(self, outlet: outlet, column: col, hidden: $0)
           }
         }
