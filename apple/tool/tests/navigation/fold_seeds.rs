@@ -410,8 +410,8 @@ pub fn compile_seeds(
         ),
         (
             "s1_fold_host_seed_visible_ancestor",
-            "cur = v.superview",
-            "cur = nil",
+            r"sequence(first: view as UIView, next: \.superview)",
+            "[view as UIView]",
             "hidden ancestor wrapper ran a fold spring",
             true,
         ),
