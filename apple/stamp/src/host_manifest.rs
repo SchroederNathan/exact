@@ -246,7 +246,11 @@ pub struct VerifiedHost {
 impl VerifiedHost {
     /// Planning checks the same resources without writing a bundle.
     pub fn stage_resources(&self, to: Option<&Path>) -> Result<(), StampError> {
-        crate::fs_confined::copy_dir_confined(&self.bundle_dir, to, Some(&self.executable_path))
+        crate::fs_confined::copy_dir_confined(&self.bundle_dir, to, Some(self))
+    }
+
+    pub(crate) fn device(&self) -> bool {
+        self.manifest.target == SdkTarget::Device.artifact_target()
     }
 }
 

@@ -11,7 +11,7 @@
 //!
 //! `--held` runs a script with no window and no clock, drawing offscreen, so an
 //! agent or a check gets the same frames from every run of one script.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 #[cfg(all(
     not(feature = "wgpu"),
@@ -701,15 +701,19 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
 /// `run` or a closure that calls `run_overlay`. Requires `save-on-signals`.
 /// A successful run exits with status 0. A setup or run failure exits with 1.
 ///
-/// On Unix this takes SIGTERM and SIGINT for the rest of the process.
-/// The first signal asks a live window or offscreen world with a store to
-/// close. The process ends by that signal after the save, or exits with 1
-/// if the save fails or takes more than 10 seconds. Only one world at a
-/// time can save this way. A second signal, or one without such a world,
-/// ends the process immediately. Simultaneous signals may count as one.
+/// On Unix this takes SIGTERM, SIGINT and SIGHUP, which a closing terminal
+/// sends, for the rest of the process. The first signal asks a live window
+/// or offscreen world with a store to close. The process ends by that
+/// signal after the save, or exits with 1 if the save fails or takes more
+/// than 10 seconds. Only one world at a time can save this way. Without
+/// such a world, any watched signal ends the process immediately. During
+/// the save, SIGTERM and SIGINT force an exit. Further hangups leave the
+/// save running. Simultaneous signals may count as one.
 ///
-/// Previously ignored signals now end the process. A handler installed
-/// outside `signal-hook` still runs. Other platforms just run the game.
+/// A SIGHUP that is ignored when this starts, as under `nohup`, stays
+/// ignored. An ignored SIGTERM or SIGINT now ends the process. A handler
+/// installed outside `signal-hook` still runs. Other platforms just run
+/// the game.
 #[cfg(any(test, feature = "save-on-signals"))]
 pub fn run_saving_on_signals<G: Game>(
     options: Options<G>,

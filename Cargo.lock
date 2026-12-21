@@ -1776,6 +1776,7 @@ dependencies = [
  "exact-scene-images",
  "exact-schema",
  "exact-session-host",
+ "exact-toolchain",
  "exact-toolchain-api",
  "exact-vector",
  "icu_casemap",

@@ -1,3 +1,4 @@
+use super::admission::{executable, universal};
 use super::*;
 
 #[test]
@@ -214,46 +215,6 @@ fn seeded_associated_domains_require_a_simulator_link_even_without_keychain() {
     }
 }
 
-// The stamper needs just the Mach-O load commands. Section names in ordinary
-// data are harmless, even when they spell both entitlement section names.
-pub(super) fn executable(sections: &[&str], signed: bool) -> Vec<u8> {
-    let count = sections.len() as u32;
-    let segment = 72 + 80 * count;
-    let size = segment + if signed { 16 } else { 0 };
-    let header = [
-        0xfeed_facf,
-        0x0100_000c,
-        0,
-        2,
-        1 + u32::from(signed),
-        size,
-        0,
-        0,
-    ];
-    let mut bytes: Vec<_> = header.into_iter().flat_map(u32::to_le_bytes).collect();
-    bytes.extend(0x19u32.to_le_bytes());
-    bytes.extend(segment.to_le_bytes());
-    bytes.extend(b"__TEXT");
-    bytes.resize(32 + 64, 0);
-    bytes.extend(count.to_le_bytes());
-    bytes.extend(0u32.to_le_bytes());
-    for name in sections {
-        let mut section = [0; 80];
-        section[..name.len()].copy_from_slice(name.as_bytes());
-        section[16..22].copy_from_slice(b"__TEXT");
-        bytes.extend(section);
-    }
-    if signed {
-        bytes.extend(
-            [0x1d, 16, 32 + size, 16]
-                .into_iter()
-                .flat_map(u32::to_le_bytes),
-        );
-    }
-    bytes.extend(b"__entitlements\0__ents_der\0");
-    bytes
-}
-
 fn with_template(sdk: SdkTarget, check: impl FnOnce(&StampRequest<'_>, HostPackManifest)) {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/hello");
     let pack = TempDir::new().unwrap();
@@ -292,7 +253,7 @@ fn replace_host(req: &StampRequest<'_>, m: &mut HostPackManifest, bytes: &[u8]) 
 #[test]
 fn seeded_device_template_cannot_carry_a_signature_without_a_resource_seal() {
     with_template(SdkTarget::Device, |req, mut m| {
-        replace_host(req, &mut m, &executable(&["__text"], true));
+        replace_host(req, &mut m, &executable(req.sdk, &["__text"], true));
         let err = stamp(req, |_| {}).unwrap_err();
         assert!(err.message.contains("unsigned"), "{err}");
         assert!(!req.out_dir.join("Hello.app").exists());
@@ -309,7 +270,7 @@ fn seeded_simulator_template_must_leave_both_entitlement_sections_to_the_app() {
             &["__entitlements"],
             &["__ents_der"],
         ] {
-            replace_host(req, &mut m, &executable(sections, false));
+            replace_host(req, &mut m, &executable(req.sdk, sections, false));
             let err = stamp(req, |_| {}).unwrap_err();
             assert!(
                 err.message.contains("without embedded entitlements"),
@@ -327,7 +288,7 @@ fn seeded_simulator_template_must_leave_both_entitlement_sections_to_the_app() {
         fs::create_dir_all(&dir).unwrap();
         fs::copy(plain.executable_path, dir.join("Hello")).unwrap();
         m.hosts.push(clean);
-        replace_host(req, &mut m, &executable(&["__ents_der"], false));
+        replace_host(req, &mut m, &executable(req.sdk, &["__ents_der"], false));
         let result = stamp(req, |_| {}).unwrap();
         assert_eq!(result.cohort.host_id, "plain");
         assert_eq!(result.classification.host.unwrap().host_id, "plain");
@@ -351,7 +312,7 @@ fn seeded_stamping_uses_the_executable_checked_before_compilation() {
             .join(&host.executable_name);
         let result = stamp(req, |event| {
             if event.step == "verify-host" && event.phase == StepPhase::Done {
-                fs::write(&path, executable(&["__entitlements"], false)).unwrap();
+                fs::write(&path, executable(req.sdk, &["__entitlements"], false)).unwrap();
             }
         })
         .unwrap();
@@ -366,7 +327,7 @@ fn seeded_stamping_uses_the_executable_checked_before_compilation() {
 #[test]
 fn seeded_malformed_load_commands_do_not_hide_a_device_signature() {
     with_template(SdkTarget::Device, |req, mut m| {
-        let mut bytes = executable(&["__text"], true);
+        let mut bytes = executable(req.sdk, &["__text"], true);
         bytes[16..20].copy_from_slice(&1u32.to_le_bytes());
         replace_host(req, &mut m, &bytes);
         assert_eq!(
@@ -382,45 +343,10 @@ fn seeded_malformed_load_commands_do_not_hide_a_device_signature() {
     });
 }
 
-fn universal(mut intel: Vec<u8>, arm: &[u8], wide: bool, little: bool) -> Vec<u8> {
-    const INTEL: u32 = 0x0100_0007;
-    intel[4..8].copy_from_slice(&INTEL.to_le_bytes());
-    let word = if little {
-        u32::to_le_bytes
-    } else {
-        u32::to_be_bytes
-    };
-    let field = if little {
-        u64::to_le_bytes
-    } else {
-        u64::to_be_bytes
-    };
-    let mut bytes = word(if wide { 0xcafe_babf } else { 0xcafe_babe }).to_vec();
-    bytes.extend(word(2));
-    for (cpu, offset, size) in [(INTEL, 128, intel.len()), (0x0100_000c, 512, arm.len())] {
-        bytes.extend(word(cpu));
-        bytes.extend(word(0));
-        if wide {
-            bytes.extend(field(offset));
-            bytes.extend(field(size as u64));
-            bytes.extend(field(0));
-        } else {
-            bytes.extend(word(offset as u32));
-            bytes.extend(word(size as u32));
-            bytes.extend(word(0));
-        }
-    }
-    bytes.resize(128, 0);
-    bytes.extend(intel);
-    bytes.resize(512, 0);
-    bytes.extend(arm);
-    bytes
-}
-
 #[test]
 fn seeded_universal_host_requires_a_clean_executable_in_every_slice() {
     with_template(SdkTarget::Simulator, |req, mut m| {
-        let arm = executable(&["__text"], false);
+        let arm = executable(req.sdk, &["__text"], false);
         for wide in [false, true] {
             for little in [false, true] {
                 let bytes = universal(arm.clone(), &arm, wide, little);
@@ -439,11 +365,16 @@ fn seeded_universal_host_requires_a_clean_executable_in_every_slice() {
             intel,
             no_arm,
             truncated,
-            universal(executable(&[], true), &arm, false, false),
-            universal(executable(&["__ents_der"], false), &arm, true, false),
+            universal(executable(req.sdk, &[], true), &arm, false, false),
+            universal(
+                executable(req.sdk, &["__ents_der"], false),
+                &arm,
+                true,
+                false,
+            ),
             universal(
                 arm.clone(),
-                &executable(&["__entitlements"], false),
+                &executable(req.sdk, &["__entitlements"], false),
                 false,
                 true,
             ),
@@ -457,24 +388,32 @@ fn seeded_universal_host_requires_a_clean_executable_in_every_slice() {
     });
 }
 
+// These rows cover each rule. The CLI suite checks every row.
+const ROWS: &[&str] = &[
+    "clean",
+    "granted",
+    "disguised",
+    "signed",
+    "empty",
+    "script",
+    "execute",
+    "symlink",
+    "resources",
+    "swift",
+    "fw_png",
+    "fw_empty",
+    "info_dir",
+    "main_entitlements",
+    "dotbundle",
+    "sidecar_mode",
+    "sidecar_signed",
+    "sibling",
+    "overlap",
+    "nohosts",
+    "emptyhosts",
+];
+
 #[test]
 fn seeded_template_refuses_unlisted_code_before_publication() {
-    for (name, bytes) in [
-        ("PlugIns/Widget.appex/Widget", executable(&[], true)),
-        (
-            "Frameworks/Kit.framework/Kit",
-            executable(&["__ents_der"], false),
-        ),
-        ("Data/icon.png", executable(&["__entitlements"], false)),
-        ("Data/Widget.ApPeX/Info.plist", b"metadata".to_vec()),
-    ] {
-        with_template(SdkTarget::Simulator, |req, m| {
-            let path = req.host_pack_dir.join(&m.hosts[0].bundle_dir).join(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, bytes).unwrap();
-            let err = stamp(req, |_| {}).unwrap_err();
-            assert!(err.message.contains("Remove"), "{name}: {err}");
-            assert!(!req.out_dir.join("Hello.app").exists());
-        });
-    }
+    assert_eq!(admission::check(|name| ROWS.contains(&name)), ROWS.len());
 }

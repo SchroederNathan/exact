@@ -32,6 +32,7 @@ private final class SearchEvents: NSObject, UISearchBarDelegate, UISearchControl
   var id: UInt32 = 0
   var generation: UInt32 = 0
 
+  var disabledObservation: NSKeyValueObservation?
   weak var editor: UISearchTextField?
   var nativeTraits: (keyboard: UIKeyboardType, correction: UITextAutocorrectionType)?
   var origin: SearchListOrigin?
@@ -70,7 +71,8 @@ private final class SearchEvents: NSObject, UISearchBarDelegate, UISearchControl
 
   static let key = unsafeBitCast(SearchEvents.self, to: UnsafeRawPointer.self)
 
-  func releaseClearDelegate() {
+  func unbindEditor() {
+    disabledObservation = nil
     if let editor, editor.delegate === clear { editor.delegate = clear.original }
     clear.pending = false
     clear.original = nil
@@ -78,7 +80,7 @@ private final class SearchEvents: NSObject, UISearchBarDelegate, UISearchControl
 
   func bind(_ next: UISearchTextField, _ host: SessionView, _ scene: Snapshot) {
     let delegate = next.delegate === clear ? clear.original : next.delegate
-    releaseClearDelegate()
+    unbindEditor()
     clear.original = delegate
     next.delegate = clear
     editor = next
@@ -327,6 +329,23 @@ func preserveSidebarEdit(_ primary: UINavigationController) {
   }
 }
 
+// A sidebar update can enable the editor again after a tap or sheet dismissal.
+@MainActor
+private func preserveDisabledSearch(_ view: UIView, _ disabled: Bool) {
+  guard let events = objc_getAssociatedObject(view, SearchEvents.key) as? SearchEvents,
+    let field = events.editor, field === view
+  else { return }
+  if !disabled {
+    events.disabledObservation = nil
+  } else if events.disabledObservation == nil {
+    events.disabledObservation = field.observe(\.isEnabled) { editor, _ in
+      MainActor.assumeIsolated {
+        if editor.isEnabled { editor.isEnabled = false }
+      }
+    }
+  }
+}
+
 @MainActor
 func applySearchGate(_ view: UIView, _ scene: Snapshot, _ node: ExactSceneNode) {
   let disabled = node.flags & SceneFlag.disabled != 0
@@ -334,6 +353,7 @@ func applySearchGate(_ view: UIView, _ scene: Snapshot, _ node: ExactSceneNode) 
     disabled
     ? exact_snapshot_native_chrome_control_exposed(scene.raw, node.node)
     : scene.acceptsTarget(node.node, generation: node.generation)
+  preserveDisabledSearch(view, disabled)
   (view as? UIControl)?.isEnabled = exposed && !disabled && node.flags & SceneFlag.editable != 0
   view.accessibilityElementsHidden = !exposed
 }
@@ -375,7 +395,7 @@ func prepareHeaderSearch(
         if changed { gates.insert(id) }
         continue
       }
-      old.events.releaseClearDelegate()
+      old.events.unbindEditor()
       old.events.host = nil
       old.isActive = false
       item.searchController = nil

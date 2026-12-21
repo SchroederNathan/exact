@@ -1,10 +1,12 @@
 //! Safe, confined filesystem helpers (`#![forbid(unsafe_code)]`, `O_NOFOLLOW` on Unix).
 
 use crate::StampError;
+pub use exact_toolchain_api::macho::reserved_ios_entry;
+use exact_toolchain_api::macho::{confined, executable_bit, ios_resource, ios_template_entry};
 use std::fmt::Display;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 fn io_err(op: &str, path: &Path, err: impl Display) -> StampError {
     StampError::new("stamp.io", format!("{op} `{}`: {err}", path.display()))
@@ -13,25 +15,20 @@ fn io_err(op: &str, path: &Path, err: impl Display) -> StampError {
 /// Checks every path prefix under `root` up to `rel` is free of symlinks.
 pub fn join_confined(root: &Path, rel: impl AsRef<Path>) -> Result<PathBuf, StampError> {
     let rel = rel.as_ref();
+    let names = confined(rel).ok_or_else(|| {
+        StampError::new(
+            "stamp.path-escape",
+            format!("unsafe relative component in `{}`", rel.display()),
+        )
+    })?;
     let mut cur = root.to_path_buf();
-    for comp in rel.components() {
-        match comp {
-            Component::Normal(part) => {
-                cur.push(part);
-                if cur.is_symlink() {
-                    return Err(StampError::new(
-                        "stamp.symlink-refused",
-                        format!("symlink refused at `{}`", cur.display()),
-                    ));
-                }
-            }
-            Component::CurDir => {}
-            _ => {
-                return Err(StampError::new(
-                    "stamp.path-escape",
-                    format!("unsafe relative component in `{}`", rel.display()),
-                ));
-            }
+    for name in &names {
+        cur.push(name);
+        if cur.is_symlink() {
+            return Err(StampError::new(
+                "stamp.symlink-refused",
+                format!("symlink refused at `{}`", cur.display()),
+            ));
         }
     }
     if cur == root {
@@ -99,22 +96,12 @@ pub fn write_file_mode(path: &Path, bytes: &[u8], executable: bool) -> Result<()
     Ok(())
 }
 
-/// A device link may list sibling frameworks. A reusable template lists no nested code.
-pub fn reserved_ios_entry(name: &std::ffi::OsStr) -> bool {
-    let name = name.to_string_lossy().to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        "_codesignature" | "coderesources" | "embedded.mobileprovision"
-    ) || [".app", ".appex", ".xpc", ".dylib", ".plugin", ".framework"]
-        .iter()
-        .any(|s| name.ends_with(s))
-}
-
-/// Leave the main executable to the caller, which holds the verified bytes.
+/// Refuses a template entry the catalogue refuses. Leaves the template's executable
+/// to the caller, which holds the verified bytes.
 pub(crate) fn copy_dir_confined(
     from: &Path,
     to: Option<&Path>,
-    executable: Option<&Path>,
+    template: Option<&crate::host_manifest::VerifiedHost>,
 ) -> Result<(), StampError> {
     if !metadata(from)?.is_dir() {
         return Err(StampError::new(
@@ -126,7 +113,6 @@ pub(crate) fn copy_dir_confined(
         fs::create_dir_all(dir).map_err(|e| io_err("mkdir", dir, e))?;
     }
     for entry in sorted_entries(from)? {
-        let name = entry.file_name();
         let src = entry.path();
         let refuse = || {
             StampError::new(
@@ -134,26 +120,23 @@ pub(crate) fn copy_dir_confined(
                 format!("Remove `{}` from the host template. Supply only the unsigned host executable and its resources.", src.display()),
             )
         };
-        if executable.is_some() && reserved_ios_entry(&name) {
-            return Err(refuse());
-        }
         let meta = metadata(&src)?;
-        if executable == Some(src.as_path()) {
-            continue;
+        if let Some(host) = template {
+            let inside = src.strip_prefix(&host.bundle_dir).unwrap_or(&src);
+            if !ios_template_entry(inside, meta.is_dir(), host.device()) {
+                return Err(refuse());
+            }
+            if src == host.executable_path {
+                continue;
+            }
         }
-        let dst = to.map(|dir| dir.join(&name));
+        let dst = to.map(|dir| dir.join(entry.file_name()));
         if meta.is_dir() {
-            copy_dir_confined(&src, dst.as_deref(), executable)?;
+            copy_dir_confined(&src, dst.as_deref(), template)?;
         } else if meta.is_file() {
             let bytes = read_no_follow(&src)?;
-            #[cfg(unix)]
-            let exec = {
-                use std::os::unix::fs::PermissionsExt;
-                meta.permissions().mode() & 0o111 != 0
-            };
-            #[cfg(not(unix))]
-            let exec = false;
-            if executable.is_some() && (exec || !exact_toolchain_api::macho::ios_resource(&bytes)) {
+            let exec = executable_bit(&meta);
+            if template.is_some() && !ios_resource(&bytes, exec) {
                 return Err(refuse());
             }
             if let Some(dst) = dst {

@@ -3,6 +3,8 @@ use std::fs;
 
 #[path = "../../src/folder_drop.rs"]
 mod folder_drop;
+#[path = "selection.rs"]
+mod selection;
 
 #[test]
 fn seeded_paired_arrows_need_one_root_and_the_same_focus() {

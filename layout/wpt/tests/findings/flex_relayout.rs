@@ -100,6 +100,47 @@ fn removing_tall_siblings_resizes_stretched_items_on_both_axes() {
 }
 
 #[test]
+fn a_later_style_write_skips_the_removed_flex_subtree() {
+    use crate::{
+        mutations::{flex::Edit, ScriptAction},
+        runner::evaluate_scripted,
+        seeds::fixture_files,
+        Document, Font,
+    };
+
+    // Only the runner sees the combined edits. The parser still requires
+    // a final leaf removal followed by a check.
+    let files = fixture_files();
+    let font = Font::read(None).unwrap();
+    for read in ["document.body.offsetTop;", ""] {
+        let source = format!(
+            r#"<!doctype html>{HARNESS}
+            <div class="checked" style="display:flex" data-expected-height="28">
+              <div id="item" data-expected-height="28"></div>
+              <div id="tall" style="height:108px">
+                <div class="checked" data-expected-height="99"></div>
+              </div>
+            </div>
+            <script>
+              {read}
+              document.getElementById('item').style.height = '28px';
+              checkLayout('.checked');
+            </script>"#
+        );
+        let html = scraper::Html::parse_document(&source);
+        let mut doc = Document::parse(&html, &source, "seed.html", &files).unwrap();
+        let tall = doc.unique_id("tall").unwrap();
+        doc.actions
+            .insert(0, ScriptAction::Flex(Edit::Remove(vec![tall])));
+        let (outcome, reading, ..) =
+            evaluate_scripted(&doc, "seed.html", &files, &font, |_| true).unwrap();
+        assert!(matches!(outcome, Outcome::Matched), "{read:?} {outcome:?}");
+        assert_eq!(reading.harness_tests, 1);
+        assert_eq!((reading.elements, reading.expectations), (2, 2));
+    }
+}
+
+#[test]
 fn removal_requires_an_unchecked_final_leaf_and_a_reverse_walk() {
     for page in [
         REMOVE.replace("i >= 0", "i > 0"),

@@ -63,11 +63,14 @@ pub(super) fn check_bindings<E: From<&'static str>>(
 impl super::Forest {
     pub(super) fn check_arm(&self, p: &Plan, arm: u32) -> Result<(), Trap> {
         if !self.checked(arm) {
-            self.validate_bodies(p, Group::Arm(arm)).map_err(|_| {
-                Trap::Constraint(
-                    "regions.arm-bindings. Rebuild the plan and its evaluator together.",
-                )
-                .at(exact_core_eval::ReadSite::Region(
+            self.validate_bodies(p, Group::Arm(arm)).map_err(|reason| {
+                let trap = match reason.as_str() {
+                    "regions.depth" => {
+                        Trap::Constraint("regions.depth. Reduce nesting to 128 levels.")
+                    }
+                    _ => Trap::ArmBindings(reason),
+                };
+                trap.at(exact_core_eval::ReadSite::Region(
                     p.arms[arm as usize].region.0,
                 ))
             })?;

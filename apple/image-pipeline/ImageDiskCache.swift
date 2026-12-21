@@ -31,39 +31,28 @@ final class ImageDiskCache: @unchecked Sendable {
     let staleRemainingMs: Int64
 
     init(
-      url: String,
-      etag: String?,
-      lastModified: String?,
-      storedAtWallMs: Int64,
-      maxAgeMs: Int64,
-      swrMs: Int64,
-      mustRevalidate: Bool,
-      noCache: Bool,
-      immutable: Bool,
-      byteLen: Int,
-      policyMaxAgeMs: Int64? = nil,
-      policySwrMs: Int64? = nil,
+      url: String, etag: String?, lastModified: String?, storedAtWallMs: Int64,
+      maxAgeMs: Int64, swrMs: Int64, mustRevalidate: Bool, noCache: Bool, immutable: Bool,
+      byteLen: Int, policyMaxAgeMs: Int64? = nil, policySwrMs: Int64? = nil,
       staleRemainingMs: Int64? = nil
     ) {
-      let clampedMaxAge = max(0, maxAgeMs)
-      let clampedSwr = max(0, swrMs)
       self.url = url
       self.etag = etag
       self.lastModified = lastModified
       self.storedAtWallMs = storedAtWallMs
-      self.maxAgeMs = clampedMaxAge
-      self.swrMs = clampedSwr
+      self.maxAgeMs = max(0, maxAgeMs)
+      self.swrMs = max(0, swrMs)
       self.mustRevalidate = mustRevalidate
       self.noCache = noCache
       self.immutable = immutable
       self.byteLen = byteLen
-      self.policyMaxAgeMs = max(0, policyMaxAgeMs ?? clampedMaxAge)
-      self.policySwrMs = max(0, policySwrMs ?? clampedSwr)
+      self.policyMaxAgeMs = max(0, policyMaxAgeMs ?? maxAgeMs)
+      self.policySwrMs = max(0, policySwrMs ?? swrMs)
       if let staleRemainingMs {
         self.staleRemainingMs = max(0, staleRemainingMs)
       } else {
         self.staleRemainingMs =
-          clampedSwr > 0 ? ImageDiskCache.saturatingAdd(clampedMaxAge, clampedSwr) : 0
+          self.swrMs > 0 ? ImageDiskCache.saturatingAdd(self.maxAgeMs, self.swrMs) : 0
       }
     }
   }
@@ -157,9 +146,7 @@ final class ImageDiskCache: @unchecked Sendable {
         }
         let entry = self.readEntry(url, deferTouch: true)
         completion(entry)
-        self.lock.lock()
-        self.activeLookups -= 1
-        self.lock.unlock()
+        self.lock.withLock { self.activeLookups -= 1 }
         self.drainLookups()
       }
     }
@@ -201,27 +188,15 @@ final class ImageDiskCache: @unchecked Sendable {
     if meta.immutable { return .fresh }
     let (rawDelta, overflow) = nowWallMs.subtractingReportingOverflow(meta.storedAtWallMs)
     // Clamp against backward wall-clock jumps so TTL never extends past maxAgeMs.
-    let delta: Int64
-    if overflow || rawDelta < 0 {
-      delta = Int64.max
-    } else {
-      delta = rawDelta
+    let delta = overflow || rawDelta < 0 ? Int64.max : rawDelta
+    if !meta.noCache {
+      if delta < meta.maxAgeMs { return .fresh }
+      if !meta.mustRevalidate {
+        if inSessionDelivered { return .fresh }
+        if delta < meta.staleRemainingMs { return .staleWhileRevalidate }
+      }
     }
-    if !meta.noCache && delta < meta.maxAgeMs {
-      return .fresh
-    }
-    if inSessionDelivered && !meta.mustRevalidate && !meta.noCache {
-      return .fresh
-    }
-    if !meta.mustRevalidate && !meta.noCache && meta.staleRemainingMs > 0
-      && delta < meta.staleRemainingMs
-    {
-      return .staleWhileRevalidate
-    }
-    if meta.etag != nil || meta.lastModified != nil {
-      return .revalidate
-    }
-    return .expired
+    return meta.etag != nil || meta.lastModified != nil ? .revalidate : .expired
   }
 
   func store(
@@ -667,6 +642,7 @@ final class ImageDiskCache: @unchecked Sendable {
     let flags = Array(lines[6].utf8)
     guard flags.allSatisfy({ $0 == 48 || $0 == 49 }) else { return nil }
     let body = raw.dropFirst(10 + length)
+    // Older entries omit the original policy and remaining stale window.
     let meta = EntryMeta(
       url: String(lines[0]), etag: lines[1].isEmpty ? nil : String(lines[1]),
       lastModified: lines[2].isEmpty ? nil : String(lines[2]),

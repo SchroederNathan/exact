@@ -19,6 +19,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
+#[path = "stamp_tests/admission.rs"]
+mod admission;
 #[path = "stamp_tests/delivery.rs"]
 mod delivery;
 #[path = "stamp_tests/fields.rs"]
@@ -59,7 +61,7 @@ fn build_host_pack(dir: &Path, sdk: SdkTarget, commit: &str, engine: &str) -> Ho
     let bundle_rel = format!("apple/{host_id}/Hello.app");
     let bundle_dir = dir.join(&bundle_rel);
     fs::create_dir_all(&bundle_dir).unwrap();
-    let exec_bytes = &signing::executable(&["__text"], false);
+    let exec_bytes = &admission::executable(sdk, &["__text"], false);
     let exec_path = bundle_dir.join("Hello");
     fs::write(&exec_path, exec_bytes).unwrap();
     #[cfg(unix)]

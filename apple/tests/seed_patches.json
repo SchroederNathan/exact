@@ -481,8 +481,8 @@
         "back-reads-last"
       ],
       "infrastructure": false,
-      "find": "          return bars + content()\n        }\n",
-      "replace": "          return seeded(\"back-reads-last\") ? content() + bars : bars + content()\n        }\n"
+      "find": "          return bars + page()\n        }\n",
+      "replace": "          return seeded(\"back-reads-last\") ? page() + bars : bars + page()\n        }\n"
     },
     {
       "file": "App.swift",

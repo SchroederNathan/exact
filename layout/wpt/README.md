@@ -957,6 +957,16 @@ refuse lost matches by name, and the ordinary replay names new matches.
   an author sheet supplies rules, require a single checker call. A later
   call can see a new log styled by rules absent from the reading.
 
+  Several fixed-size, relatively positioned blocks may follow a plain
+  text block on a static page. Require an unstyled root and body. Each
+  group starts with an empty float that fits within its width and height.
+  The remaining children are empty blocks or flow roots with fixed widths,
+  stretched heights and nonnegative top margins. Use whole pixels. The
+  float ends within its group, so the next group has the full width.
+  Check only the children's border-box sizes and offsets from their group.
+  A 70 px flow root fits beside a 30 px float in 100 px. At 71 px it
+  moves below the float and keeps the same stretched height.
+
   On a static page, text blocks can move a sibling flex container without
   changing its items' client sizes. Require every check to read a client
   size on a direct item of a block-level flex container directly under

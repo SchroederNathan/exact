@@ -96,19 +96,23 @@ impl $($generic)* ModelArrival<$mode> {
         let bs = p.encoding.block_size();
         let bpb = p.encoding.bytes_per_block();
         // Rows and levels until the step's bound is spent: a picture takes the
-        // steps its bytes need, not one for each row.
+        // steps its bytes need, not one for each row. Whole rows that fit go in
+        // one rectangle, so a level that fits is one write and not one a row.
+        let whole = !self.fault(ArrivalFault::RowAStep);
         while let Some((side, bytes)) = p.level(self.stage) {
             let blocks_per_row = side.div_ceil(bs);
             let bx = self.at as u32 % blocks_per_row;
             let by = self.at as u32 / blocks_per_row;
-            let count = (room / bpb).min(blocks_per_row - bx);
+            // From a row's start, the whole rows that fit; none from its middle.
+            let rows = (room / bpb / blocks_per_row).min(blocks_per_row - by);
+            let rows = rows * u32::from(bx == 0 && whole);
+            let count = (room / bpb).min(blocks_per_row - bx).max(rows * blocks_per_row);
             if count == 0 {
                 return Ok(false);
             }
-            let px_x = bx * bs;
-            let px_y = by * bs;
+            let (px_x, px_y) = (bx * bs, by * bs);
             let px_w = (side - px_x).min(count * bs);
-            let px_h = (side - px_y).min(bs);
+            let px_h = (side - px_y).min(rows.max(1) * bs);
             renderer.write_layer_mip(
                 POOLS[pool(&e)],
                 e.layer,
@@ -123,9 +127,7 @@ impl $($generic)* ModelArrival<$mode> {
                 self.stage += 1;
                 self.at = 0;
             }
-            if self.fault(ArrivalFault::RowAStep) {
-                room = 0;
-            }
+            room *= u32::from(whole);
         }
         Ok(true)
     }

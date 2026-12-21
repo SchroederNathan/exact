@@ -58,8 +58,11 @@ fn compile(source: &str) -> Plan {
     p
 }
 fn visible(s: &exact_core_plan::Session) -> Vec<String> {
+    child_text(s, 0)
+}
+fn child_text(s: &exact_core_plan::Session, parent: u32) -> Vec<String> {
     let scene = s.reader();
-    let order = scene.child_order(scene.node_at(0).unwrap().id);
+    let order = scene.child_order(scene.node_at(parent).unwrap().id);
     (0..order.len())
         .map(|i| {
             scene
@@ -109,6 +112,13 @@ fn a_malformed_shared_body_is_refused_at_boot() {
     assert!(start(&p).is_err());
 }
 
+fn without_label(body: &[u8]) -> Result<Vec<Step>, String> {
+    if body == [Opcode::LoadSlot as u8, 1, 0, 0, 0, Opcode::Return as u8] {
+        return Err("unlinked slot read".into());
+    }
+    lower(body)
+}
+
 #[test]
 fn a_missing_direct_load_refuses_the_reveal_and_preserves_the_previous_scene() {
     use exact_core_plan::{boot_selected, ActionError, StyleColumn};
@@ -128,12 +138,7 @@ fn a_missing_direct_load_refuses_the_reveal_and_preserves_the_previous_scene() {
 "#,
     );
     let mut links = exact_core_link::dynamic(StyleColumn::Web);
-    links.body.lower = |body| {
-        if body == [Opcode::LoadSlot as u8, 1, 0, 0, 0, Opcode::Return as u8] {
-            return Err("unlinked slot read".into());
-        }
-        lower(body)
-    };
+    links.body.lower = without_label;
     let mut session = boot_selected(&plan, 1, Default::default(), "/", 0., links).unwrap();
     for _ in 0..2 {
         let failure = session.action(ActionsId(0), &[]).unwrap_err();
@@ -145,6 +150,86 @@ fn a_missing_direct_load_refuses_the_reveal_and_preserves_the_previous_scene() {
         assert_eq!(session.slot(SlotsId(0)), Some(&Value::Bool(false)));
         assert_eq!(visible(&session), ["old"]);
     }
+}
+
+#[test]
+fn a_missing_slot_fill_body_refuses_entry_before_the_first_read() {
+    use exact_core_plan::{boot_selected, ActionError, StyleColumn};
+    use exact_plan::{SlotsId, Value};
+
+    let plan = contract::compile_at_tier(
+        r#"component App:
+  state show = false
+  state label = "new"
+  state status = "old"
+  action reveal:
+    show = true
+  action update:
+    status = "updated"
+  view:
+    column:
+      if show:
+        Panel():
+          Label(active=(!show))
+          Label(active=show)
+          text label
+      else:
+        Panel():
+          text status
+component Panel:
+  slot
+  view:
+    column:
+      children
+component Label(active: bool):
+  state ready = !active
+  view:
+    text (ready ? "ready" : "waiting")
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    let plan = Plan::decode(&plan.encode()).unwrap();
+    let fill = plan
+        .component_use_frames
+        .iter()
+        .find_map(|f| f.slot_arm)
+        .unwrap();
+    let mut control = start(&plan).unwrap();
+    control.action(ActionsId(0), &[]).unwrap();
+    assert_eq!(child_text(&control, 1), ["ready", "waiting", "new"]);
+
+    let mut links = exact_core_link::dynamic(StyleColumn::Web);
+    links.body.lower = |body| {
+        let mut steps = without_label(body)?;
+        // Only the fill's argument, initializer and text start with a read
+        // followed by more work. Validation may lower them but never run them.
+        if steps.len() > 2 && [Opcode::LoadSlot as u8, Opcode::LoadDerive as u8].contains(&body[0])
+        {
+            steps[0].run = |_, _| panic!("read before the whole fill was checked");
+        }
+        Ok(steps)
+    };
+    let mut session = boot_selected(&plan, 1, Default::default(), "/", 0., links).unwrap();
+    let epoch = session.reader().epoch();
+    for _ in 0..2 {
+        let failure = session.action(ActionsId(0), &[]).unwrap_err();
+        let ActionError::Trap(trap) = failure else {
+            panic!("{failure:?}")
+        };
+        assert_eq!(trap.constraint(), Some("regions.arm-bindings"));
+        let reason = trap.message(&plan);
+        assert!(reason.contains("unlinked slot read"), "{reason}");
+        assert!(
+            reason.contains(&format!("region {}", plan.arm(fill).region.0)),
+            "{reason}"
+        );
+        assert_eq!(session.slot(SlotsId(0)), Some(&Value::Bool(false)));
+        assert_eq!(session.reader().epoch(), epoch);
+        assert_eq!(child_text(&session, 1), ["old"]);
+    }
+    session.action(ActionsId(1), &[]).unwrap();
+    assert_eq!(child_text(&session, 1), ["updated"]);
 }
 
 /// Boot allocations and retained bytes per row, and forest allocations for the extra rows.

@@ -173,7 +173,16 @@ class Publication(Identity):
             refusal = build(*args)
             self.assertIn(field, refusal["findings"][0]["message"])
             self.assertTrue(files(signed) == prior)
-        (template / "image.png").write_bytes(b"#!/bin/sh")
+        script = template / "image.png"
+        script.write_bytes(b"#!/bin/sh")
+        message = build(*pair)["findings"][0]["message"]
+        self.assertIn("stamp.signed-template-refused", message)
+        self.assertIn(f"Remove `{script}`", message)
+        self.assertTrue(files(signed) == prior)
+        self.assertTrue(files(unsigned) == before)
+        assets = self.root / "assets"
+        assets.mkdir()
+        script.rename(assets / script.name)
         self.assertIn("bundle: supply only unsigned", build(*pair)["findings"][0]["message"])
         self.assertTrue(files(signed) == prior)
         self.assertTrue(files(unsigned) == before)

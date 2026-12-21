@@ -91,16 +91,7 @@ fn archive_executable(path: &Path, metadata: &fs::Metadata, target: &str) -> boo
         path.extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
     } else {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            metadata.permissions().mode() & 0o111 != 0
-        }
-        #[cfg(windows)]
-        {
-            let _ = metadata;
-            false
-        }
+        macho::executable_bit(metadata)
     }
 }
 

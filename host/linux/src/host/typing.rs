@@ -209,6 +209,85 @@ where
         Ok(Some((after, grid.is_none() && second.is_some())))
     }
 
+    #[cfg(feature = "reorder-steps")]
+    fn move_row(&self, down: bool) -> Option<(u32, u32, exact_motion::gesture::GestureCommitKind)> {
+        use exact_core_engine::ReorderPart as Part;
+        use exact_motion::gesture::{ReorderSlot, ReorderStepAction};
+
+        if self.stale() || self.pointer_pressed() || !self.companion.open_modals.is_empty() {
+            return None;
+        }
+        let control = self.focused_control()?;
+        let grip = self.live_focus()?;
+        if self.inert(grip) || self.editable(grip) || control.pointer_ignored {
+            return None;
+        }
+        let parts = self.reorders();
+        let (list, row) = parts.iter().find_map(|part| match part {
+            Part::Handle {
+                node,
+                list,
+                row,
+                disabled: false,
+                ..
+            } if *node == grip => Some((*list, *row)),
+            _ => None,
+        })?;
+        let (id, count) = parts.iter().find_map(|part| match part {
+            Part::List {
+                node,
+                id,
+                count,
+                group,
+                ..
+            } if *node == list && group.is_empty() => Some((id.clone(), *count)),
+            _ => None,
+        })?;
+        let scroll = self
+            .presented()?
+            .scrollers
+            .iter()
+            .find(|p| p.node == list)?;
+        let port = scroll.port;
+        if control
+            .rect
+            .intersect(control.clip)
+            .intersect(port)
+            .is_empty()
+        {
+            return None;
+        }
+        let mut slots = Vec::new();
+        for part in parts {
+            if let Part::Row {
+                list: owner,
+                node,
+                index,
+                key,
+            } = part
+            {
+                if owner == list {
+                    let layout = &self.snapshot.item(node)?.node;
+                    slots.push(ReorderSlot {
+                        row_node: node.into(),
+                        logical_index: index as usize,
+                        key,
+                        y: layout.y.into(),
+                        height: layout.height.into(),
+                    });
+                }
+            }
+        }
+        slots.sort_unstable_by_key(|slot| slot.logical_index);
+        let action = if down {
+            ReorderStepAction::MoveDown
+        } else {
+            ReorderStepAction::MoveUp
+        };
+        let kind = action.in_list(&id, count as usize, &slots, row.into())?;
+        Some((list, self.snapshot.item(list)?.node.generation, kind))
+    }
+
     /// A keyboard key (`KeyboardEvent.key`) and its modifiers act on the presented frame.
     /// An open menu takes Escape, Browser Back and Alt+Left before these steps.
     ///
@@ -217,7 +296,8 @@ where
     ///    only Escape or a chord with Control or Meta can trigger a button shortcut.
     /// 2. The page's `keydown` handlers hear it, and one that calls `preventDefault()`
     ///    keeps it.
-    /// 3. The key does what it does on the web. Tab moves the focus to the next stop and
+    /// 3. With reorder steps enabled, Ctrl+Up or Ctrl+Down moves a focused handle's row.
+    /// 4. The key does what it does on the web. Tab moves the focus to the next stop and
     ///    Shift+Tab to the one before. A key that types joins a focused field's text, and
     ///    Backspace takes its last character. Enter and Space press a focused control.
     ///    Escape dismisses an open dialog. The Back key, and Alt with the left arrow, go
@@ -236,6 +316,20 @@ where
         let modifier = matches!(name, "Shift" | "Control" | "Alt" | "Meta");
         if self.heard(name, held, repeat, typed)? || modifier {
             return Ok(self.after());
+        }
+        #[cfg(feature = "reorder-steps")]
+        if held.control
+            && !held.alt
+            && !held.shift
+            && !held.meta
+            && !repeat
+            && matches!(name, "ArrowUp" | "ArrowDown")
+        {
+            if let Some((list, generation, step)) = self.move_row(name == "ArrowDown") {
+                self.ring = true;
+                self.gesture(list, generation, step)?;
+                return Ok(self.after());
+            }
         }
         // A key shows where the focus is, wherever a pointer left it unshown.
         if !std::mem::replace(&mut self.ring, true) {

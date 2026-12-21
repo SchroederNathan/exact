@@ -210,10 +210,9 @@ final class ImageDecodeScheduler: @unchecked Sendable {
     work: @escaping () -> Void
   ) -> UUID {
     let id = UUID()
-    let b = priority.rawValue
-    lock.lock()
-    append(Job(id: id, isCancelled: isCancelled, run: work), to: b)
-    lock.unlock()
+    lock.withLock {
+      append(Job(id: id, isCancelled: isCancelled, run: work), to: priority.rawValue)
+    }
     drain()
     return id
   }
@@ -239,9 +238,7 @@ final class ImageDecodeScheduler: @unchecked Sendable {
   }
 
   func cancel(_ id: UUID) {
-    lock.lock()
-    let cancelled = remove(id)
-    lock.unlock()
+    let cancelled = lock.withLock { remove(id) }
     withExtendedLifetime(cancelled) {}
   }
 
@@ -251,40 +248,28 @@ final class ImageDecodeScheduler: @unchecked Sendable {
     lock.unlock()
   }
 
-  private func drain() {
-    while true {
-      lock.lock()
-      guard active < maxConcurrent else {
-        lock.unlock()
-        return
+  private func nextJob() -> Job? {
+    guard active < maxConcurrent else { return nil }
+    for b in buckets.indices.reversed() {
+      while let slot = buckets[b].popLast() {
+        guard let job = slot else { continue }
+        locations.removeValue(forKey: job.id)
+        if job.isCancelled() { continue }
+        active += 1
+        return job
       }
-      var nextJob: Job?
-      for b in buckets.indices.reversed() {
-        while let slot = buckets[b].popLast() {
-          guard let candidate = slot else { continue }
-          locations.removeValue(forKey: candidate.id)
-          if !candidate.isCancelled() {
-            nextJob = candidate
-            break
-          }
-        }
-        if nextJob != nil { break }
-      }
-      guard let job = nextJob else {
-        lock.unlock()
-        return
-      }
-      active += 1
-      lock.unlock()
+    }
+    return nil
+  }
 
+  private func drain() {
+    while let job = lock.withLock({ nextJob() }) {
       queue.async { [weak self] in
         if !job.isCancelled() {
           job.run()
         }
         guard let self else { return }
-        self.lock.lock()
-        self.active -= 1
-        self.lock.unlock()
+        self.lock.withLock { self.active -= 1 }
         self.drain()
       }
     }
@@ -327,13 +312,9 @@ struct ImageFailureBackoff {
       }
     }
     let nextAttempts = (entries[url]?.attempts ?? 0) + 1
-    let delay: Double
-    if statusCode == 404 || statusCode == 410 {
-      delay = 30.0
-    } else {
-      let shift = min(nextAttempts - 1, 4)
-      delay = min(30.0, Double(2 << shift))
-    }
+    let missing = statusCode == 404 || statusCode == 410
+    let shift = min(nextAttempts - 1, 4)
+    let delay = missing ? 30.0 : min(30.0, Double(2 << shift))
     entries[url] = Entry(attempts: nextAttempts, retryAfter: now + delay)
   }
 
@@ -380,69 +361,53 @@ func parseImageRetryAfterDelay(
 
 extension ImageLoader.Flight {
   func isCancelled() -> Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return cancelled
+    lock.withLock { cancelled }
   }
 
   func livePriority() -> ImagePriority? {
-    lock.lock()
-    defer { lock.unlock() }
-    return cancelled ? nil : trackedPriority
+    lock.withLock { cancelled ? nil : trackedPriority }
   }
 
   func currentRevalidating() -> ImageDiskCache.CachedEntry? {
-    lock.lock()
-    defer { lock.unlock() }
-    return revalidating
+    lock.withLock { revalidating }
   }
 
   func attachTaskIfLive(
     revalidating: ImageDiskCache.CachedEntry?,
     make: (ImagePriority) -> URLSessionDataTask
   ) -> URLSessionDataTask? {
-    lock.lock()
-    guard !cancelled else {
-      lock.unlock()
-      return nil
+    lock.withLock {
+      guard !cancelled else { return nil }
+      let task = make(trackedPriority)
+      self.task = task
+      self.revalidating = revalidating
+      return task
     }
-    let t = make(trackedPriority)
-    self.task = t
-    self.revalidating = revalidating
-    lock.unlock()
-    return t
   }
 
   func clearTask() {
-    lock.lock()
-    task = nil
-    lock.unlock()
+    lock.withLock { task = nil }
   }
 
   /// Preserves an in-flight download when it has already been dispatched so high-latency /
   /// lossy scroll-past does not cancel and re-download the same URL from scratch.
   /// Bounded by `maxDetached` to keep socket slots free for newly visible rows.
   func shouldPreserveInFlight(activeDetached: Int, maxDetached: Int = 12) -> Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    guard !cancelled, let t = task, t.state == .running else { return false }
-    guard activeDetached < maxDetached else { return false }
-    return true
+    lock.withLock {
+      !cancelled && task?.state == .running && activeDetached < maxDetached
+    }
   }
 
   func receivedByteCount() -> Int64 {
-    lock.lock()
-    defer { lock.unlock() }
-    return task?.countOfBytesReceived ?? 0
+    lock.withLock { task?.countOfBytesReceived ?? 0 }
   }
 
   func cancelAndTakeTask() -> URLSessionDataTask? {
-    lock.lock()
-    cancelled = true
-    let t = task
-    task = nil
-    lock.unlock()
-    return t
+    lock.withLock {
+      cancelled = true
+      defer { task = nil }
+      return task
+    }
   }
 }
 
@@ -699,8 +664,8 @@ extension ImageLoader {
           for: url, statusCode: response?.statusCode, now: ProcessInfo.processInfo.systemUptime)
       }
       self.flights.removeValue(forKey: url)
-      flight.demands.values.forEach {
-        $0.done(
+      for demand in flight.demands.values {
+        demand.done(
           .failure(
             error ?? flight.statusError ?? NSError(domain: "image has no bytes", code: 1)))
       }
@@ -739,40 +704,31 @@ extension ImageLoader {
             break
           }
         }
-        let task = self.session.dataTask(
-          with: ImageDiskCache.makeRequest(url, revalidating: revalidating))
-        task.priority = priority.taskPriority
-        self.delegate.register(task) { [weak self] data, response, error in
-          guard let self else { return }
-          defer { DispatchQueue.main.async { self.prefetching.remove(url) } }
-          guard error == nil, let http = response else { return }
-          if http.statusCode == 304, let rev = revalidating {
-            self.diskCache.refreshMetadata(url, existing: rev, response: http)
-            return
-          }
-          guard let data, !data.isEmpty, (200..<300).contains(http.statusCode) else { return }
-          self.scheduler.enqueue(priority: priority) {
-            if (try? Self.decode(data, pixels: CGSize(width: 64, height: 64), fit: 2, scale: 1))
-              != nil
-            {
-              self.diskCache.store(url, response: http, data: data)
-            }
-          }
+        self.refreshCache(url, existing: revalidating, priority: priority) { loader in
+          DispatchQueue.main.async { loader.prefetching.remove(url) }
         }
-        task.resume()
       }
     }
   }
 
   func revalidateBackground(_ url: URL, existing: ImageDiskCache.CachedEntry) {
+    refreshCache(url, existing: existing, priority: .prefetch)
+  }
+
+  private func refreshCache(
+    _ url: URL, existing: ImageDiskCache.CachedEntry?, priority: ImagePriority,
+    finish: ((ImageLoader) -> Void)? = nil
+  ) {
     let task = session.dataTask(with: ImageDiskCache.makeRequest(url, revalidating: existing))
-    task.priority = ImagePriority.prefetch.taskPriority
+    task.priority = priority.taskPriority
     delegate.register(task) { [weak self] data, response, error in
-      guard let self, error == nil, let http = response else { return }
-      if http.statusCode == 304 {
+      guard let self else { return }
+      defer { finish?(self) }
+      guard error == nil, let http = response else { return }
+      if http.statusCode == 304, let existing {
         self.diskCache.refreshMetadata(url, existing: existing, response: http)
       } else if (200..<300).contains(http.statusCode), let data, !data.isEmpty {
-        self.scheduler.enqueue(priority: .prefetch) {
+        self.scheduler.enqueue(priority: priority) {
           if (try? Self.decode(data, pixels: CGSize(width: 64, height: 64), fit: 2, scale: 1))
             != nil
           {
