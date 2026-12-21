@@ -550,6 +550,33 @@ struct RowRasterHostSimTests {
     check(changing.activeTiles[60]?.key.envEpoch == changing.shelf.envEpoch
       && changing.activeTiles[20] == nil,
       "the trait callback missed a newly visible row")
+
+    // No worker completion can run between the new child and the link.
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: true)
+    setNode(62, gen: 2, kind: .text, frame: overlap, parent: 60, role: .text, text: "Added")
+    let added = apply([62])
+    test_scene_set_side_flags(61, true, false)
+    let restored = apply([61])
+    check(added.union(restored) == [60, 61, 62] && changing.activeTiles[60] == nil,
+      "a child added during scrolling disappeared on native fallback")
+    test_scene_set_side_flags(61, false, false)
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
+
+    scroll.bounds.size.height = 180
+    let shared = deferRows([60])
+    scroll.contentOffset.y = 590
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: true)
+    setNode(61, kind: .text, frame: overlap, parent: 60, role: .text, text: "Changed")
+    guard let node = scene.node(60), let next = shared.captureRowIfEligible(
+      rowId: 60, rowNode: node, view: view, snapshot: scene, scale: shared.currentScale(view)),
+      case .admitted(let stamp) = shared.shelf.reserve(
+        node: 20, nodeGeneration: 1, key: next.snapshot.key)
+    else { return check(false, "a sibling must reserve the updated tile first") }
+    check(shared.activeTiles[60] != nil && apply([61]) == [60, 61, 62]
+      && shared.activeTiles[60] == nil, "an unowned redraw left the old text on screen")
+    shared.shelf.finishWorker(stamp: stamp, image: nil, currentNodeGeneration: 1)
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
   }
 
   @MainActor
