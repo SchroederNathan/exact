@@ -231,6 +231,43 @@ fn clearing_a_zero_height_float_still_separates_the_leading_margin() {
 }
 
 #[test]
+fn a_flow_root_can_clear_an_inherited_float_at_the_collapsed_origin() {
+    for (margin, width, right_height, parent_y, child_y) in [
+        (10., 90., None, 20, 10),
+        (-12., 90., None, -2, 32),
+        (10., 90., Some(10.), 20, 10),
+        (10., 90., Some(20.), 10, 20),
+        (10., 70., Some(20.), 20, 10),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            tree.insert(Some(root), float(30., 30., FloatSide::Left));
+            tree.insert(Some(root), sized(100., 10.));
+            let parent = tree.insert(Some(root), block());
+            if let Some(height) = right_height {
+                tree.insert(Some(parent), float(30., height, FloatSide::Right));
+            }
+            let mut item = sized(width, 10.);
+            item.display = Display::FlowRoot;
+            item.clear = ClearSide::Left;
+            item.margin[0] = LengthValue::Px(margin);
+            tree.insert(Some(parent), item);
+            let mut job = session(tree);
+            let id = run(&mut job, root, 100, budget).root;
+            let (offset, parent) = child(&job, id, 2);
+            assert_eq!(offset.y, px(parent_y), "margin {margin} width {width}");
+            assert_eq!(parent.size.height, px(child_y + 10));
+            let child = parent
+                .children
+                .get(usize::from(right_height.is_some()))
+                .unwrap();
+            assert_eq!(child.offset.y, px(child_y));
+        }
+    }
+}
+
+#[test]
 fn a_lost_margin_cannot_pull_a_fitting_flow_root_back_into_the_float() {
     for budget in [1, u32::MAX] {
         let mut tree = SimpleTree::default();

@@ -29,8 +29,9 @@ pub(super) struct Child {
     bfc: bool,
     float: bool,
     clearance: Option<U>,
-    /// Clearance separates the margins of a self-collapsing box.
-    clears: bool,
+    /// Clearance separates an empty block's margins or a float from
+    /// the adjoining margin that would otherwise move it.
+    separates: bool,
     margin_probes: usize,
     base: U,
     y: U,
@@ -356,7 +357,7 @@ impl Child {
             bfc,
             float,
             clearance: None,
-            clears: false,
+            separates: false,
             margin_probes: 0,
             base,
             y,
@@ -605,10 +606,13 @@ impl Child {
         let lead = bfc_block_offset
             .filter(|_| !self.bfc)
             .unwrap_or_else(|| sum(self.strut));
-        // A leading margin starts outside the parent. Moving below a float
-        // ends that collapse without adding the margin again (CSS 2 §9.5.2).
-        let adjoins =
-            f.adjoins && self.clearance.is_none() && (self.y == self.base || f.hypothetical());
+        // An independent box can clear an inherited float at the collapsed
+        // origin. Dropping to a later band for width ends that collapse.
+        let adjoins = f.adjoins
+            && match self.clearance {
+                Some(edge) => self.bfc && !self.separates && self.y == edge,
+                None => self.y == self.base || f.hypothetical(),
+            };
         let mut offset = if self.bfc || f.adjoins {
             self.y
         } else if let Some(at) = placed {
@@ -708,7 +712,7 @@ impl Child {
                 let last = super::alignment_baseline(style.display, baselines);
                 f.baseline(baselines.first, last, visual.y);
             }
-            if self_collapsing && !self.clears {
+            if self_collapsing && !self.separates {
                 f.pending = margin(join(self.strut, end_margin_strut), lm.block_end);
                 if adjoins {
                     f.leading = f.pending;
@@ -804,8 +808,12 @@ impl Child {
                         .map(|b| b - origin.y);
                     // Test the hypothetical top before an empty child's
                     // bottom margin can carry it past the float.
-                    self.clears = bottom.is_some()
-                        && (!f.adjoins || f.hypothetical() || self.clearance.is_some());
+                    self.separates = if self.bfc {
+                        local
+                    } else {
+                        bottom.is_some()
+                            && (!f.adjoins || f.hypothetical() || self.clearance.is_some())
+                    };
                     if let Some(clear) = self.clearance {
                         self.y = clear;
                     }
