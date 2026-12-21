@@ -42,7 +42,9 @@ final class RowRasterHost {
   var activeTiles: [UInt32: ActiveTile] = [:]
   private var accessElements: [UInt32: (generation: UInt32, element: UIAccessibilityElement)] = [:]
   private var pendingOffscreenRows: [UInt32: PendingRow] = [:]
-  var deferredAssetRepaints: [UInt32: (scrollId: UInt32, nodeGeneration: UInt32)] = [:]
+  enum AssetWait { case remote, viewport, raster }
+  var deferredAssetRepaints: [UInt32: (scrollId: UInt32, nodeGeneration: UInt32, wait: AssetWait)] =
+    [:]
   private var inFlightTokens: [UInt32: RasterCancelToken] = [:]
   private var uncachedScrollRedraw = false
   var warmingAssets: [UInt32: [UInt32: WarmTicket]] = [:]
@@ -1370,6 +1372,11 @@ final class RowRasterHost {
         if current { self.inFlightTokens.removeValue(forKey: rowId) }
         let scene = self.owner?.snapshot
         let node = scene?.node(rowId)
+        defer {
+          if let owner = self.owner, let scene {
+            self.retryWaitingRasters(view: owner, scene: scene)
+          }
+        }
         if let stamp {
           let stored = self.shelf.finishWorker(
             stamp: stamp, image: current && !fastOffscreen ? image : nil,
@@ -1406,9 +1413,6 @@ final class RowRasterHost {
           rowId: rowId, nodeGeneration: nodeGeneration, snapshotKey: renderSnap.key,
           image: image, scale: renderScale, captured: result, view: owner, scene: scene,
           warmAssets: !fastOffscreen)
-        if let stamp, !fastOffscreen {
-          self.retryDeferredMatchingKey(stamp.key, view: owner, scene: scene)
-        }
       }
     }
     return true

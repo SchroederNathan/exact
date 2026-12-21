@@ -45,6 +45,7 @@ final class TestScroll: CompletionScroll {
   var cachedImages: [UInt32: CGImage] = [:]
   var warmRequests: [UInt32] = []
   var warmReplies: [UInt32: (CGImage?) -> Void] = [:]
+  var imageReads = 0
   var source = "image"
   override var animatingOffset: Bool { requestedAnimation }
   var simulatedTrack = false
@@ -132,6 +133,7 @@ func rowRasterPendingAsset(
   _ rect: CGRect, _ scale: CGFloat
 ) -> RowRasterPendingAsset? {
   guard id == 61 || id == 62, let scroll = view.views[2] as? TestScroll else { return nil }
+  scroll.imageReads += 1
   return RowRasterPendingAsset(nodeId: id, nodeGeneration: generation, kind: id == 61 ? 0 : 1,
     name: "\(scroll.source)-\(id)", pixels: rect.size, fit: 3, scale: scale, style: 0)
 }
@@ -271,7 +273,7 @@ struct RowRasterHostSimTests {
       let image = RowRasterPainter.render(fresh.snapshot)
     else { return check(false, "expected a cacheable replacement tile") }
     growing.shelf.storeRendered(key: fresh.snapshot.key, image: image)
-    growing.deferredAssetRepaints[60] = (2, row.generation)
+    growing.deferredAssetRepaints[60] = (2, row.generation, .viewport)
     RowRasterHost.finishApply(view, snapshot: scene)
     check(growing.activeTiles[60]?.key != fresh.snapshot.key && growing.deferredAssetRepaints[60] != nil,
       "an offscreen tile repainted outside the lookahead window")
@@ -433,7 +435,7 @@ struct RowRasterHostSimTests {
       let readyKey = updateText("Photo ready"),
       case .refusedPinnedBudget = shelf.reserve(node: 60, nodeGeneration: 1, key: readyKey)
     else { return check(false, "expected the active tile to pin the remaining space") }
-    active.deferredAssetRepaints[60] = (2, 1)
+    active.deferredAssetRepaints[60] = (2, 1, .raster)
     active.flushDeferredAssetRepaints(view: view, scroll: scroll)
     check(waitUntil { active.activeTiles[60]?.key == readyKey },
       "a pinned shelf dropped the active image repaint")
@@ -520,7 +522,9 @@ struct RowRasterHostSimTests {
       sample(396, 0.016)
       check(images.activeTiles[60] != nil && images.deferredAssetRepaints[60] != nil,
         "the approaching image did not defer")
+      let reads = scroll.imageReads
       sample(414, 0.022)
+      check(scroll.imageReads == reads, "lookahead recaptured a row still waiting for visibility")
       check(!scroll.warmRequests.contains(61) && images.deferredAssetRepaints[60] != nil,
         "lookahead dropped the deferred remote request")
       sample(465, 0.039)
