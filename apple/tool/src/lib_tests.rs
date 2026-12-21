@@ -14,6 +14,7 @@ fn plain_label_styles_agree_in_per_app_and_stamped_hosts() {
             ("view", accepts_passive_view),
             ("view tabindex=0", false),
             (r#"button "Save" appearance="none""#, style == exclusion),
+            (r#"link "Read" href="/""#, style == exclusion),
         ] {
             let source = format!("component App:\n  view:\n    {element} {style}\n");
             let plan = contract::compile(&source).unwrap();

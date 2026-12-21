@@ -79,11 +79,15 @@ fn explicit_boundaries_keep_their_value_and_only_owners_raise_a_box() {
 #[test]
 fn selection_exclusions_survive_changes_to_interactive_ancestors() {
     use crate::failure_tests::Op;
+    use exact_engine_api::{Engine, Event, Verdict};
     use exact_scene::flag::{AUTHOREDINERT, DISABLED, PRESSABLE};
     use exact_scene::TextSelection;
 
     let plan = contract::compile(
-        r#"component App:
+        r#"routes nav:
+  home "/"
+  read "/read"
+component App:
   state active = true
   action toggle:
     active = !active
@@ -140,6 +144,10 @@ fn selection_exclusions_survive_changes_to_interactive_ancestors() {
             );
         }
     }
+    let node = host.node("jump");
+    assert_eq!(host.engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(host.engine.run(), Verdict::Accepted);
+    assert_eq!(host.engine.url(), "/read");
 }
 
 #[test]

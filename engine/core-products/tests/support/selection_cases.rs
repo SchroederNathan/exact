@@ -12,7 +12,7 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
     active = !active
   view:
     column:
-      button "Toggle" press=toggle testId="apply"
+      button "Toggle" press=toggle user-select="none" testId="apply"
       column user-select="text" testId="owner":
         text "Body"
         for name in ["Caption", "Credit"] key=name:
