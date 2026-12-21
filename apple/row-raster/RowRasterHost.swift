@@ -106,6 +106,7 @@ final class RowRasterHost {
       guard let self else { return }
       self.shelf.handleMemoryWarning()
       self.renderCache.clear()
+      self.reportedNaturalSizes.removeAll()
       if let owner = self.owner { trimImageDecodedCache(owner, to: 0) }
     }
   }
@@ -561,12 +562,23 @@ final class RowRasterHost {
     removed: [UInt32]
   ) -> (skipped: Set<UInt32>, restored: [UInt32]) {
     let envChanged = syncTraitEnvironment(view)
+    let scale = currentScale(view)
     var skipped = Set<UInt32>()
     var restored: [UInt32] = []
 
     // A moved subtree can leave its scroll view without a presentation change.
     let displaced = Set(removed).union(moved)
     for id in moved { inFlightTokens.removeValue(forKey: id)?.cancel() }
+    // Whole revisions omit removals. A replacement can also miss the cache or go native.
+    if !reportedNaturalSizes.isEmpty {
+      let changed = snapshot.header.whole != 0 ? Set(reportedNaturalSizes.keys) : touched
+      for id in changed where reportedNaturalSizes[id] != nil {
+        let asset = snapshot.node(id).flatMap {
+          rowRasterPendingAsset(view, snapshot, id, $0.generation, $0.frame, scale)
+        }
+        if reportedNaturalSizes[id] != asset { reportedNaturalSizes[id] = nil }
+      }
+    }
     if !accessElements.isEmpty && snapshot.header.whole != 0 {
       accessElements = accessElements.filter {
         snapshot.node($0.key)?.generation == $0.value.generation
@@ -636,7 +648,6 @@ final class RowRasterHost {
     }
     guard !candidateRows.isEmpty else { return (skipped, restored) }
 
-    let scale = currentScale(view)
     // A discontinuous jump can expose several uncached rows in one publication.
     var jumpVisibleBatch: [(rowId: UInt32, nodeGen: UInt32, captured: CapturedRow)] = []
     for rowId in candidateRows {

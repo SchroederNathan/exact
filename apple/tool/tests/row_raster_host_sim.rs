@@ -495,12 +495,14 @@ struct RowRasterHostSimTests {
     RowRasterHost.materializeApproachingRows(view, scroll: scroll)
     check(waitUntil { photos.shelf.inFlightCount == 0 } && photos.activeTiles[60]?.decodedImages[61] != nil,
       "expected the original photo")
+    check(photos.reportedNaturalSizes[61]?.name == "image-61", "expected the cached photo's size")
     RowRasterHost.setScrollerActive(view, scrollId: 2, active: true)
     scroll.source = "replacement"
     scroll.cachedImages[61] = nil
     setNode(55, kind: .text, frame: overlap, parent: 60, role: .text, text: "Replacement")
     check(apply([55, 61]).isEmpty && photos.shelf.inFlightCount == 1,
       "expected a pending tile with the replacement text")
+    check(photos.reportedNaturalSizes[61] == nil, "an uncached replacement retained the previous source")
     // A second row finishes decoding the image before this worker posts its result.
     scroll.cachedImages[61] = image
     let replacement = photos.captureRowIfEligible(
@@ -594,6 +596,14 @@ struct RowRasterHostSimTests {
       if besideDrag { RowRasterHost.setScrollerActive(view, scrollId: 56, active: false) }
     }
     view.views[56] = nil
+    scroll.cachedImages = [61: image, 62: image]
+    let resync = deferRows([60])
+    check(resync.reportedNaturalSizes.count == 2, "expected two reported sizes before resync")
+    test_scene_remove_leaf(61)
+    test_scene_commit_revision(6, 1, nil, 0)
+    _ = apply([])
+    check(resync.reportedNaturalSizes[61] == nil && resync.reportedNaturalSizes[62]?.name == "replacement-62",
+      "a whole replacement must keep only live image sources")
   }
 
   @MainActor
