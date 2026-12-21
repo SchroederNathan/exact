@@ -149,6 +149,30 @@ fn ios_preflight_reports_open_and_invalid_filters_together() {
 }
 
 #[test]
+fn a_filter_refusal_preserves_other_missing_paint_readers() {
+    let p = contract::compile(
+        r#"component App:
+  state query = "none"
+  state x = 1
+  view:
+    column:
+      text "Lake" filter=(query.trim())
+      text "Peak" color-scheme=(query.trim()) opacity=(x / 2)
+      text "Sky" color-scheme=(query == "day" ? "light" : "dark")
+"#,
+    )
+    .unwrap();
+    let mut sites = Vec::new();
+    let err = exact_core_link::admit_ios_with_sites(&p, false, false, &mut sites).unwrap_err();
+    assert!(
+        err.contains("paint reader for color-scheme, filter."),
+        "{err}"
+    );
+    assert_eq!(sites.len(), 2, "{sites:?}");
+    assert!(exact_core_link::uikit_filter_repair(&p, 2, &sites).is_none());
+}
+
+#[test]
 fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
     let source = r#"component App:
   state query = " "

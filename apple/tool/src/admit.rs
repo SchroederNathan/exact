@@ -95,6 +95,42 @@ fn paint_sites(
         .collect()
 }
 
+fn collect_paint_refusals(
+    plan: &Plan,
+    gaps: &[exact_core_plan::AdmissionSite],
+    message: &str,
+    refusals: &mut Vec<IosAdmissionRefusal>,
+) -> bool {
+    let before = refusals.len();
+    for (node, id) in paint_sites(plan, gaps) {
+        refusals.push(IosAdmissionRefusal {
+            range: None,
+            key: Some("style-binding.computed".into()),
+            message: message.into(),
+            guidance: Some(link::uikit_paint_repair(&plan.binding(id)).into()),
+            nodes: vec![node],
+            binding: Some(id),
+        });
+    }
+    refusals.len() > before
+}
+
+/// Keep unrelated paint repairs separate from a complete group of filter sites.
+pub fn collect_filter_repairs(
+    plan: &Plan,
+    missing: &BTreeMap<String, usize>,
+    sites: &BTreeMap<String, BTreeSet<exact_core_plan::AdmissionSite>>,
+    refusals: &mut Vec<IosAdmissionRefusal>,
+) -> Option<String> {
+    let key = "style-binding.computed";
+    let repair = link::uikit_filter_repair(plan, *missing.get(key)?, sites.get(key)?)?;
+    let other: Vec<_> = link::unlinked_uikit_paint(plan, missing).collect();
+    if !other.is_empty() {
+        collect_paint_refusals(plan, &other, &link::paint_refusal(plan, &other), refusals);
+    }
+    Some(repair)
+}
+
 pub(crate) fn paint_failure(
     plan: &Plan,
     map: &contract::SourceMap,
@@ -476,21 +512,9 @@ pub fn check_ios_plan(
         false,
         &mut paint_gaps,
     ) {
-        if !paint_gaps.is_empty() {
-            let before = refusals.len();
-            for (node, id) in paint_sites(plan, &paint_gaps) {
-                refusals.push(IosAdmissionRefusal {
-                    range: None,
-                    key: Some("style-binding.computed".into()),
-                    message: err.clone(),
-                    guidance: Some(link::uikit_paint_repair(&plan.binding(id)).into()),
-                    nodes: vec![node],
-                    binding: Some(id),
-                });
-            }
-            if refusals.len() > before {
-                return Err(refusals);
-            }
+        if !paint_gaps.is_empty() && collect_paint_refusals(plan, &paint_gaps, &err, &mut refusals)
+        {
+            return Err(refusals);
         }
         let raw = err.to_string();
         let (key, guidance) = format_refusal_guidance(&raw);

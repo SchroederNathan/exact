@@ -69,6 +69,61 @@ fn ios_locates_a_refused_filter_and_accepts_the_suggested_blur() {
 }
 
 #[test]
+fn ios_reports_the_open_scheme_and_filter_with_their_own_repairs() {
+    let source = r#"component App:
+  state query = "none"
+  state x = 1
+  view:
+    column:
+      if false:
+        text "Lake" color-scheme=(query.trim()) opacity=(x / 2)
+        text "Peak" filter=(query.trim())
+"#;
+    let out = run("exact check ios", &[("app.contract", source.as_bytes())]).0;
+    let mut repairs: Vec<_> = out
+        .findings
+        .iter()
+        .filter(|f| f.actual.as_deref() == Some("style-binding.computed"))
+        .map(|f| {
+            let r = f.range.as_ref().unwrap();
+            (&source[r.start..r.end], f.expected.as_deref().unwrap())
+        })
+        .collect();
+    repairs.sort_unstable();
+    assert_eq!(repairs.len(), 2, "{:?}", out.findings);
+    for ((key, hint), (style, example)) in repairs
+        .into_iter()
+        .zip([("color-scheme", "color-scheme="), ("filter", "blur(4px)")])
+    {
+        assert_eq!(key, style);
+        assert!(hint.contains(example), "{hint}");
+    }
+    assert!(finding(&out, "regions.style-binding.computed").is_none());
+}
+
+#[test]
+fn ios_does_not_suggest_literal_values_for_an_unsupported_style() {
+    let source = r##"component App:
+  state tint = "#112233"
+  state query = "none"
+  view:
+    column:
+      input type="text" aria-label="Filter" caret-color=(tint.trim())
+      text "Lake" filter=(query.trim())
+"##;
+    let out = run("exact check ios", &[("app.contract", source.as_bytes())]).0;
+    assert_eq!(out.findings.len(), 2, "{:?}", out.findings);
+    assert_eq!(
+        finding_sites(&out, "style.caret_color"),
+        [("app.contract", 6)]
+    );
+    assert_eq!(
+        finding_sites(&out, "style-binding.computed"),
+        [("app.contract", 7)]
+    );
+}
+
+#[test]
 fn ios_accepts_a_shared_filter_and_marks_a_bad_arm_once() {
     let source = r#"component App:
   state term = "Lake"

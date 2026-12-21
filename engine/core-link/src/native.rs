@@ -335,6 +335,11 @@ pub(super) fn admit_product(
             .and_then(|&count| uikit_filter_repair(plan, count, &computed))
         {
             *sites = computed;
+            let filters = sites.len();
+            sites.extend(unlinked_uikit_paint(plan, &admission.missing));
+            if sites.len() > filters {
+                return Err(paint_refusal(plan, sites));
+            }
             return Err(paint_message(StyleId::Filter.name(), &repair));
         }
     }
@@ -403,6 +408,29 @@ pub fn uikit_filter_repair<'a>(
     .then(|| UIKIT_FILTER_REPAIR.into())
 }
 
+/// A filter refusal can stop emission before it reports other open paints.
+/// Literal choices cannot repair a style the host refuses outright.
+pub fn unlinked_uikit_paint<'a>(
+    p: &'a Plan,
+    missing: &'a exact_core_plan::Counts,
+) -> impl Iterator<Item = AdmissionSite> + 'a {
+    let forms = exact_core_plan::guarded_forms::<{ super::STYLE_CHOICES }>;
+    p.bindings.iter().enumerate().filter_map(move |(index, b)| {
+        let id = b.style_id()?;
+        let field = exact_core_plan::paint::field(id.name());
+        if id == StyleId::Filter
+            || (field.is_none() && id != StyleId::PlaceholderColor)
+            || supports_open_paint(AdmissionHost::UIKit, id, field)
+            || super::literal_value(p, &b).is_some()
+            || missing.contains_key(&format!("style.{}", id.name()))
+            || forms(p, &b, super::style::ios_literal).is_some()
+        {
+            return None;
+        }
+        Some(AdmissionSite::Binding(BindingsId(index as u32)))
+    })
+}
+
 pub fn uikit_paint_repair(binding: &BindingsRow) -> &'static str {
     match binding.style_id() {
         Some(StyleId::Filter) => UIKIT_FILTER_REPAIR,
@@ -410,7 +438,7 @@ pub fn uikit_paint_repair(binding: &BindingsRow) -> &'static str {
     }
 }
 
-pub(super) fn paint_refusal(p: &Plan, gaps: &[AdmissionSite]) -> String {
+pub fn paint_refusal(p: &Plan, gaps: &[AdmissionSite]) -> String {
     let mut bindings = gaps.iter().filter_map(|&site| paint_binding(p, site));
     let fields: BTreeSet<_> = bindings
         .clone()
