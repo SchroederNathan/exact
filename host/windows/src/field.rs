@@ -108,7 +108,7 @@ pub(crate) enum Event {
 
 pub(crate) struct Entry {
     face: Face,
-    accepted: u64,
+    pub(super) accepted: u64,
 }
 
 impl Entry {

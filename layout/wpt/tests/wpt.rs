@@ -93,7 +93,10 @@ fn evaluate(
             return Ok::<_, String>((outcome, reading));
         }
         let case = model::convert(&doc, path, files, font)?;
-        check_ahem_at_load = doc.ahem == document::AhemLoad::CheckAtLoad;
+        check_ahem_at_load = matches!(
+            doc.ahem,
+            document::AhemLoad::SubgridAtLoad | document::AhemLoad::FlexAtLoad
+        );
         let checks = Checks::new(&doc, &case)?;
         area = Some(case.area);
         html_reading = Some(reading::html(&doc, &case.reading));

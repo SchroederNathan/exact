@@ -882,24 +882,19 @@ final class SessionView: SessionViewBase {
         guard let op = parts.first, !op.isEmpty else { continue }
         let value = parts.count == 3 ? parts[2] : nil
         func targetId() -> UInt32? { parts.count >= 2 ? nodeByTestId(parts[1]) : nil }
-        func timed(_ body: () -> Void) {
+        func timed(_ body: () -> Bool) -> Bool {
           let start = CFAbsoluteTimeGetCurrent()
-          body()
+          guard body() else { return false }
           timingsMs.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+          return true
         }
         func performAction() -> Bool {
           if op == "shortcut" { return parts.count >= 2 && dispatchAppShortcutSpec(self, parts[1]) }
           guard let id = targetId() else { return false }
           switch op {
-          case "press":
-            let start = CFAbsoluteTimeGetCurrent()
-            guard performAccessiblePress(id) else { return false }
-            timingsMs.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
-          case "submit": timed { deliverAppFieldSubmit(self, id) }
-          case "type":
-            let start = CFAbsoluteTimeGetCurrent()
-            guard postScriptText(id, value ?? "") else { return false }
-            timingsMs.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+          case "press": return timed { performAccessiblePress(id) }
+          case "submit": return timed { deliverAppFieldSubmit(self, id) }
+          case "type": return timed { postScriptText(id, value ?? "") }
           case "focus": return focusMacNodeById(id, notifyEngine: true)
           case "blur":
             _ = window?.makeFirstResponder(self)
@@ -912,9 +907,7 @@ final class SessionView: SessionViewBase {
           case "toggle": return views[id].map(scriptMacToggleControl) == true
           case "scroll":
             guard let value, let offset = Double(value), offset.isFinite else { return false }
-            let start = CFAbsoluteTimeGetCurrent()
-            guard scriptAppScroll(self, id, offset) else { return false }
-            timingsMs.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+            return timed { scriptAppScroll(self, id, offset) }
           case "scroll-settle": return scriptAppScrollSettle(self, id)
           case "contextmenu":
             guard let view = views[id] else { return false }
@@ -978,10 +971,7 @@ final class SessionView: SessionViewBase {
           // Count and time only accepted presses. One entry marks an incomplete burst.
           var accepted = 0
           for _ in 0..<count {
-            guard let id = targetId() else { continue }
-            let start = CFAbsoluteTimeGetCurrent()
-            guard performAccessiblePress(id) else { continue }
-            timingsMs.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+            guard let id = targetId(), timed({ performAccessiblePress(id) }) else { continue }
             accepted += 1
           }
           stepsRun += accepted
@@ -1012,7 +1002,10 @@ final class SessionView: SessionViewBase {
               charactersIgnoringModifiers: parts[1], isARepeat: false,
               keyCode: value.flatMap(UInt16.init) ?? 0)
           else { continue }
-          timed { _ = dispatchMacKeyEvent(event) }
+          _ = timed {
+            _ = dispatchMacKeyEvent(event)
+            return true
+          }
         case "tab": window?.selectNextKeyView(nil)
         default:
           guard performAction() else {

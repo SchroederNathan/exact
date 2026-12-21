@@ -1,5 +1,6 @@
 use super::*;
 use exact_engine_api::ScrollPosition;
+use unicode_segmentation::GraphemeCursor;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(super) enum Hit {
@@ -676,7 +677,8 @@ impl Model {
                 return;
             }
             0xff51 | 0xff53 | 0xff08 | 0xffff => {
-                (e.anchor, e.cursor) = key_range(&e.value, e.anchor, e.cursor, k.symbol, k.shift);
+                (e.anchor, e.cursor) =
+                    key_range(&e.value, e.anchor, e.cursor, k.symbol, k.shift, k.control);
                 if matches!(k.symbol, 0xff51 | 0xff53) || e.anchor == e.cursor {
                     return;
                 }
@@ -704,12 +706,65 @@ impl Model {
     }
 }
 
+// A word step first crosses separators, then one run of letters and
+// numbers. Inspect only the clusters between the caret and the stop.
+fn advance(value: &str, point: &mut GraphemeCursor, left: bool, word: bool) -> usize {
+    let mut in_word = false;
+    loop {
+        let edge = point.cur_cursor();
+        let step = if left {
+            point.prev_boundary(value, 0)
+        } else {
+            point.next_boundary(value, 0)
+        };
+        let Some(i) = step.expect("whole text") else {
+            break edge;
+        };
+        if !word {
+            break i;
+        }
+        let cluster = &value[i.min(edge)..i.max(edge)];
+        if cluster.chars().any(char::is_alphanumeric) {
+            in_word = true;
+        } else if in_word {
+            break edge;
+        }
+    }
+}
+
+pub(super) fn word_starts(value: &str, mut chars: usize) -> Vec<u8> {
+    let mut starts = Vec::new();
+    // The reader narrows both start and query offsets to a byte.
+    if chars <= u8::MAX as usize {
+        let mut end = value.len();
+        while end != 0 {
+            let mut point = GraphemeCursor::new(end, value.len(), true);
+            let start = advance(value, &mut point, true, true);
+            if start == 0 {
+                break;
+            }
+            chars -= value[start..end].chars().count();
+            starts.push(chars as u8);
+            end = start;
+        }
+        starts.reverse();
+    }
+    starts
+}
+
 // An input method or an assistive client can place the caret inside a
 // cluster. Honor explicit selections but never split a cluster to erase it.
-fn key_range(value: &str, anchor: usize, cursor: usize, key: u32, shift: bool) -> (usize, usize) {
-    use unicode_segmentation::GraphemeCursor;
+fn key_range(
+    value: &str,
+    anchor: usize,
+    cursor: usize,
+    key: u32,
+    shift: bool,
+    control: bool,
+) -> (usize, usize) {
     let delete = matches!(key, 0xff08 | 0xffff);
-    let left = matches!(key, 0xff51 | 0xff08);
+    let rtl = control && !delete && pango::find_base_dir(value) == pango::Direction::Rtl;
+    let left = matches!(key, 0xff51 | 0xff08) ^ rtl;
     if anchor != cursor {
         if delete {
             return (anchor, cursor);
@@ -723,23 +778,22 @@ fn key_range(value: &str, anchor: usize, cursor: usize, key: u32, shift: bool) -
             return (edge, edge);
         }
     }
-    let point = || GraphemeCursor::new(cursor, value.len(), true);
-    let previous = || {
-        point()
+    let mut point = GraphemeCursor::new(cursor, value.len(), true);
+    if (delete || control) && !point.is_boundary(value, 0).expect("whole text") {
+        let before = point
             .prev_boundary(value, 0)
             .expect("whole text")
-            .unwrap_or(0)
-    };
-    let next = || {
-        point()
+            .unwrap_or(0);
+        let after = point
             .next_boundary(value, 0)
             .expect("whole text")
-            .unwrap_or(value.len())
-    };
-    if delete && !point().is_boundary(value, 0).expect("whole text") {
-        return (previous(), next());
+            .unwrap_or(value.len());
+        if delete {
+            return (before, after);
+        }
+        point.set_cursor(if left { after } else { before });
     }
-    let to = if left { previous() } else { next() };
+    let to = advance(value, &mut point, left, control);
     if delete {
         (cursor.min(to), cursor.max(to))
     } else {

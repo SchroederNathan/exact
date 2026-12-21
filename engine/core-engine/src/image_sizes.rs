@@ -247,6 +247,12 @@ where
 
     /// Freeze image-only edits so the companion can publish a change such as a tint.
     pub fn take_image_revision(&mut self) -> Result<Option<Revision>, String> {
+        self.take_image_update().map(|(revision, _)| revision)
+    }
+
+    /// Return whether an image or vector was edited, even if only another node
+    /// changed in the core tables. The image publisher needs both facts from one take.
+    pub fn take_image_update(&mut self) -> Result<(Option<Revision>, bool), String> {
         let mut changed = false;
         let next = self.take_revision_observing_edits(|e| {
             let core = e.session.as_ref().expect("open session").core();
@@ -255,9 +261,18 @@ where
                 .any(|slot| e.view.sites.site(core, slot).filter(image_site).is_some());
         })?;
         if changed && next.is_none() {
-            return self.metadata_revision().map(Some);
+            return Ok((Some(self.metadata_revision()?), true));
         }
-        Ok(next)
+        Ok((next, changed))
+    }
+
+    /// Position in the same preorder borrowed by the full image conversion.
+    #[cfg(not(target_os = "android"))]
+    pub fn companion_item(&self, node: u32) -> Option<(usize, &exact_scene::Item)> {
+        let frame = self.current_image_projection()?;
+        let index = frame.rows.index(self.view.numbers.id(node)?)?;
+        let item = frame.tables.items.get(index)?;
+        (item.node.node == node).then_some((index, item))
     }
 
     /// Non-mutating scene tables projection of the live session.

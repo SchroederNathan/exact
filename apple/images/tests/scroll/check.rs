@@ -230,6 +230,7 @@ fn safe_area_changes_reuse_the_core_projection_for_images() {
         engine.open("/").unwrap();
         let mut images = ImageScene::new(SESSION).unwrap();
         let sites = |engine: &CoreEngine| engine.table_work().unwrap().sites_projected;
+        let mut previous = Vec::new();
         for top in [0., 62., 24., 0.] {
             let mut sample = engine.viewport_sample();
             sample.safe_area.top = top;
@@ -282,6 +283,13 @@ fn safe_area_changes_reuse_the_core_projection_for_images() {
                 ),
                 Verdict::Accepted
             );
+            let text = images.retained_text();
+            assert_eq!(text.len(), rows);
+            if !previous.is_empty() {
+                let copied = text.iter().zip(previous).filter(|(a, b)| **a != *b).count();
+                assert_eq!(copied, 0, "{rows} rows at inset {top}");
+            }
+            previous = text;
             let prior = sites(&engine);
             assert_eq!(engine.resize_with_sample(sample), Verdict::Idle);
             assert!(images.take(&mut engine).unwrap().is_none());
@@ -376,23 +384,72 @@ fn scroll_completion_follows_the_acknowledged_frame_until_replacement() {
 }
 
 #[test]
-fn a_tint_edit_alone_publishes_one_acknowledged_image_frame() {
+fn moving_insets_recheck_accessibility_when_the_host_changes_mode() {
+    let source = r#"component App:
+  view:
+    column:
+      image "symbol:star" width=16 height=16
+      column height=150 box-sizing="border-box" padding-top="env(safe-area-inset-top)":
+        button "Selected" role="checkbox" aria-checked=true
+"#;
+    let mut engine = engine_for(&contract::compile(source).unwrap().encode()).unwrap();
+    engine.open("/").unwrap();
+    let mut images = ImageScene::new(SESSION).unwrap();
+    for (top, accessible) in [(0., false), (62., true), (24., false)] {
+        let mut sample = engine.viewport_sample();
+        sample.safe_area.top = top;
+        engine.resize_with_sample(sample);
+        let h = images
+            .take_with_access(&mut engine, accessible)
+            .unwrap()
+            .unwrap()
+            .header;
+        let shown = images.producer.snapshot().tables();
+        assert_eq!(
+            shown.sides.roles.values().any(|(role, _)| role.state != 0),
+            accessible
+        );
+        assert_eq!(
+            images.acknowledge(
+                &mut engine,
+                Acknowledgement::new(h.session, h.revision, h.generation)
+            ),
+            Verdict::Accepted
+        );
+    }
+}
+
+#[test]
+fn a_tint_edit_alone_or_with_a_moving_inset_reaches_one_image_frame() {
     let src = r#"component App:
   state red = false
   action toggle:
     red = !red
   view:
     column:
-      button "Swap" press=toggle testId="swap"
-      image "assets/photo.png" testId="photo" -exact-tint-color=(red ? "red" : "blue")
+      image "assets/photo.png" testId="photo" width=16 height=16 -exact-tint-color=(red ? "red" : "blue")
+      column height=150 box-sizing="border-box" padding-top="env(safe-area-inset-top)":
+        button "Swap" press=toggle testId="swap"
 "#;
     let mut host = Host::open(&contract::compile(src).unwrap().encode());
     let photo = host.target("photo").node;
-    for expected in [0xff0000ff, 0x0000ffff] {
+    for (top, expected) in [
+        (0., 0xff0000ff),
+        (0., 0x0000ffff),
+        (62., 0xff0000ff),
+        (24., 0x0000ffff),
+    ] {
         let swap = host.target("swap");
         assert!(host.press(swap) && unsafe { exact_images_run(host.0) });
+        if top != 0. {
+            let engine = &mut host.session().base.engine().unwrap().engine;
+            let mut sample = engine.viewport_sample();
+            sample.safe_area.top = top;
+            assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
+        }
         host.publish();
         let shown = host.session().images.producer.snapshot();
+        assert_eq!(shown.item(swap.node).unwrap().node.y, top);
         let (style, _) = shown.row::<scene::ImageStyle>(photo).unwrap();
         assert_eq!((style.light, style.dark), (expected, expected));
         assert!(unsafe { exact_images_take(host.0) }.is_null());

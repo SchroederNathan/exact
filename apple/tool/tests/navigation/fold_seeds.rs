@@ -12,7 +12,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 70] {
+) -> [(PathBuf, &'static str, bool); 71] {
     [
         ("split_bar_origin", "frameY = y.frameY", "frameY = x.frameY", "moving below the bar lost the reader"),
         ("wrong_bar_move", "abs(released - moved) < scroll.halfPixel", "true", "a partial bar move changed the reader"),
@@ -278,8 +278,8 @@ pub fn viewport_seeds(
         ),
         (
             "fitting_inspector",
-            "let clamped = prior.atBottom",
-            "let clamped = prior.bottom",
+            "clamped || atExpected",
+            "!(prior.top && prior.atBottom) && (clamped || atExpected)",
             "a fitting inspector lost the reader",
         ),
         (
@@ -331,6 +331,12 @@ pub fn viewport_seeds(
             "native clearance 34.0 left",
         ),
         (
+            "early_clearance",
+            "let atExpected = abs(distance",
+            "let atExpected = !resized && abs(distance",
+            "clearance before resize expected 69.0, got 0.0",
+        ),
+        (
             "interior_inspector",
             "target.bottom = !resized && held.followsEnd",
             "target.bottom = !resized",
@@ -357,7 +363,7 @@ pub fn viewport_seeds(
         (
             "pixel_interior",
             "abs(distance - reader.expected) < tolerance",
-            "abs(distance - reader.expected) <= 0.5",
+            "abs(distance - reader.expected) <= (resized ? tolerance : 0.5)",
             "lost a one-pixel move to 6.",
         ),
         (

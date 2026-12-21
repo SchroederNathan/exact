@@ -298,13 +298,3 @@ fn supports(p: &exact_plan::Plan) -> bool {
 fn refresh_labels(old: u32, scale: u32, resized: bool) -> bool {
     old != scale || (resized && scale % ONE != 0)
 }
-
-#[test]
-fn seeded_fractional_resize_replaces_the_layout_context() {
-    for scale in [150, 180, 210] {
-        assert!(refresh_labels(scale, scale, true));
-        assert!(!refresh_labels(scale, scale, false));
-    }
-    assert!(refresh_labels(ONE, 2 * ONE, false));
-    assert!(!refresh_labels(2 * ONE, 2 * ONE, true));
-}

@@ -770,6 +770,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         (plan.data_actor.is_some(), "exact_data_actor"),
         (plan.tier2, TIER2_TEXT),
         (plan.switch_control, "exact_switch_control"),
+        (plan.select_control, "exact_select_control"),
         (plan.grouped_rows, "exact_grouped_rows"),
         (plan.root_settings, "exact_root_settings"),
         (plan.wall_clock, "exact_wall_clock"),
@@ -781,7 +782,6 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
             (plan.delivery_check, "exact_delivery_check"),
             (!plan.timer_delays, "exact_literal_timers"),
             (plan.button_metrics, "exact_button_metrics"),
-            (plan.select_control, "exact_select_control"),
             (plan.key_routes, "exact_key_routes"),
             (plan.bar_menus, "exact_bar_menus"),
             (plan.arrangement, "exact_arrangement"),
@@ -832,7 +832,7 @@ fn dynamic_recipe(
         (ios, "exact_file_input"),
         (ios, "exact_switch_control"),
         (ios, "exact_grouped_rows"),
-        (ios, "exact_select_control"),
+        (true, "exact_select_control"),
     ]));
     catalogue_flags(&mut flags, catalogue, catalogue.ends_with("-images"));
     if flags.contains(&"exact_native") {

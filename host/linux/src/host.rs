@@ -239,6 +239,8 @@ pub struct Host<
     loopback: Option<Box<crate::Loopback>>,
     /// What reaches the session from other threads, until a pass delivers it.
     mailbox: Arc<Mailbox>,
+    #[cfg(feature = "paired-arrows")]
+    defer_replies: bool,
     /// The calls asked and not yet answered, by the number each answer carries.
     asked: HashMap<u64, Capability>,
     calls_asked: u64,
@@ -553,7 +555,7 @@ where
                 self.ask(call, press && turn == 0);
             }
             // What a function answered at once is here already; the rest arrives later.
-            let mail = self.mailbox.take();
+            let mail = self.take_mail();
             self.deliveries += mail.len() as u64;
             let quiet =
                 calls.is_empty() && work.is_empty() && commands.is_empty() && mail.is_empty();
@@ -570,14 +572,7 @@ where
                             self.engine.deliver(&capability, Reply::Called(reply));
                         }
                     }
-                    Mail::Fetched(capability, reply) => {
-                        #[cfg(feature = "loopback")]
-                        if let Some(local) = &mut self.loopback {
-                            local.finished(&capability);
-                        }
-                        self.http.finished(&capability);
-                        self.engine.deliver(&capability, reply);
-                    }
+                    Mail::Fetched(capability, reply) => self.deliver_fetch(capability, reply),
                     Mail::Typed(field, text) => {
                         self.typing = None;
                         if let Some(text) = text {
@@ -598,6 +593,10 @@ where
                         .then(|| self.engine.http_owner(&item.capability))
                         .flatten();
                     local.submit(&item, answer, owner);
+                    #[cfg(feature = "post-attention")]
+                    local.submitted(&item, |name| {
+                        self.engine.slot_by_name(name) == Some(&Value::Bool(true))
+                    });
                     continue;
                 }
                 self.http.submit(&item, answer);

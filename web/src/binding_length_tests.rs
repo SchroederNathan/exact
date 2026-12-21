@@ -42,6 +42,47 @@ if (!bar.getAttribute('style').includes('width:77%;')) throw Error('lost the per
 }
 
 #[test]
+fn a_live_record_cannot_supply_an_unbounded_string_as_a_width() {
+    let app = r#"type Item = { percent: number, size: string, label: string? }
+type Reply = { item: Item, rows: Item[] }
+source load() -> Reply:
+  url "https://example.com/items"
+component App:
+  resource reply = load() as shape Reply
+  derive item = reply.item
+  state opened = false
+  action show:
+    opened = true
+  view:
+    column:
+      button("Open", press=show)
+      if opened:
+"#;
+    for view in [
+        "column(width=reply.item.size)",
+        "column(width=item.size)",
+        r#"column(width=(item.label ?? "0%"))"#,
+        "for row in reply.rows key=row.size:\n          column(width=row.size)",
+        r#"svg:
+          defs:
+            pattern id="tile" width=item.size height=10 patternUnits="userSpaceOnUse":
+              rect width=5 height=5"#,
+    ] {
+        let source = format!("{app}        {view}\n");
+        let (_temp, request) = fixture(&source);
+        let range = refused(&request, "needs finite constant alternatives")
+            .range
+            .unwrap();
+        assert_eq!(&source[range.start..range.end], "width", "{view}");
+    }
+
+    let (_temp, request) = fixture(&format!(
+        "{app}        column(width=`${{item.percent}}%`, height=item.percent)\n"
+    ));
+    crate::prepare(&request).unwrap();
+}
+
+#[test]
 fn a_windowed_row_reaches_live_length_selection() {
     for virtualized in [false, true] {
         let compiled = contract::compile(&format!(

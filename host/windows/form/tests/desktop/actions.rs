@@ -156,6 +156,58 @@ pub(super) unsafe fn check_save(
         )
     };
     let store = note.store();
+    #[cfg(feature = "format-bar")]
+    {
+        store.select_span(1..3)?;
+        let button = |label| FindWindowExW(Some(window.hwnd), None, w!("Button"), label).unwrap();
+        let bold = button(w!("Bold"));
+        let italic = button(w!("Italic"));
+        let code = button(w!("Code"));
+        for (target, expected) in [(bold, "A**BC**"), (italic, "A*BC*"), (code, "A`BC`")] {
+            assert!(IsWindowVisible(target).as_bool());
+            reflow::press_key(window, note, VK_TAB, false, false, 1)?;
+            assert_eq!(GetFocus(), bold);
+            let _ = SetFocus(Some(target));
+            SendMessageW(target, BM_CLICK, None, None);
+            assert_eq!(GetFocus(), note.hwnd);
+            assert_eq!(store.value()?, expected);
+            assert_eq!(store.selected_text()?, "BC");
+            reflow::press_key(window, note, VK_Z, true, false, 1)?;
+            assert_eq!(store.value()?, "ABC");
+            assert_eq!(store.selection(), 1..3);
+            for saved in [expected, "ABC"] {
+                let Some(Event::Edit(edit)) = input.next() else {
+                    panic!("missing toolbar edit or undo")
+                };
+                form.edit(edit).unwrap();
+                saves.write(form, false);
+                assert_eq!(fs::read_to_string(path).unwrap(), saved);
+            }
+        }
+        window.tab(Some(note.hwnd), false)?;
+        store.select_span(0..1)?;
+        SendMessageW(bold, BM_CLICK, None, None);
+        assert_eq!(store.value()?, "ABC", "format applied to a new selection");
+        assert!(input.next().is_none());
+        assert_eq!(GetFocus(), note.hwnd);
+        let view = Viewport::read(window.hwnd)?;
+        let area = note.area.get();
+        let small = RECT {
+            right: area.left + 1,
+            ..area
+        };
+        let large = Viewport {
+            text_scale: 2.,
+            ..view
+        };
+        window.tab(Some(note.hwnd), false)?;
+        assert_eq!(window.fit_toolbar(large, small)?, small);
+        assert_eq!(GetFocus(), note.hwnd);
+        assert!(!IsWindowVisible(bold).as_bool());
+        let restored = window.fit_toolbar(view, area)?;
+        assert!(restored.top > area.top);
+        assert!(IsWindowVisible(bold).as_bool());
+    }
     store.select_span(0..1)?;
     prepare()?;
     let bold = command(format, "\tCtrl+B");

@@ -199,10 +199,7 @@ pub(super) fn resource_value(plan: &Plan, id: u32) -> Entry {
     let js = format!("resources[{id}].value");
     let kind = plan.type_(plan.resources[id as usize].ty).kind;
     match form(kind) {
-        Form::Scalar(_) => Entry {
-            unbounded_text: kind == exact_plan::TypeKind::String,
-            ..entry(js, true)
-        },
+        Form::Scalar(_) => entry(js, true),
         _ => unprojected_payload(js),
     }
 }

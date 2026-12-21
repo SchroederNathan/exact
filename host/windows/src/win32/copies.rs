@@ -52,6 +52,11 @@ impl Pending {
     }
 
     #[cfg(feature = "text-export")]
+    pub(crate) fn saving(&self) -> bool {
+        self.busy || self.save.is_some()
+    }
+
+    #[cfg(feature = "text-export")]
     pub fn offer(
         &mut self,
         press: Option<u64>,
@@ -61,8 +66,7 @@ impl Pending {
     ) -> bool {
         if press != Some(self.interval)
             || self.closed
-            || self.busy
-            || self.save.is_some()
+            || self.saving()
             || text.len() > 64 * 1024
             || text.contains('\0')
         {

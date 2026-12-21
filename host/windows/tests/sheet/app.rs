@@ -39,6 +39,63 @@ fn settle(display: &mut Display<Table>, rx: &mpsc::Receiver<()>) {
 }
 
 #[test]
+fn seeded_close_keeps_newer_drafts_and_leaves_save_available() {
+    let show = |frame, _| Ok(frame);
+    assert!(!open("2").dispatch(Input::Close, show).unwrap());
+    let (mut app, wake) = open_with_wake("2\t=A1*3");
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "5").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), show).unwrap();
+    for _ in 0..2 {
+        assert!(app.dispatch(Input::Close, show).unwrap());
+        assert_eq!(app.host.focus(), Some(app.host.find("keep").unwrap()));
+    }
+    let stale = pointer(&app, "discard").map(|input| app.targets().capture(input));
+    let edit = draft.replace(0..1, "7").unwrap().unwrap();
+    assert!(app.deliver(app.targets().edit(edit), show).unwrap());
+    for message in stale {
+        assert!(app.deliver(message, show).unwrap());
+    }
+    assert!(app.host.find("discard").is_none());
+    assert_eq!(app.host.field_text(face.field.node), "7");
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    let key = |name| Input::Stroke(name, Held::default(), false);
+    assert!(app.dispatch(key("Escape"), show).unwrap());
+    assert!(app.host.find("discard").is_none());
+    click(&mut app, "apply");
+    settle(&mut app, &wake);
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    click(&mut app, "keep");
+    assert_eq!(export(&mut app), "7\t=A1*3");
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    assert!(app.dispatch(key("Tab"), show).unwrap());
+    assert_eq!(app.host.focus(), app.host.find("discard"));
+    assert!(app
+        .dispatch(Input::Stroke("Enter", Held::default(), true), show)
+        .unwrap());
+    assert!(!app.dispatch(key("Enter"), show).unwrap());
+}
+
+#[test]
+fn seeded_close_discard_requires_a_current_confirmation() {
+    let (mut app, wake) = open_with_wake("2");
+    click(&mut app, "clear-cells");
+    settle(&mut app, &wake);
+    let show = |frame, _| Ok(frame);
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    click(&mut app, "undo");
+    settle(&mut app, &wake);
+    assert!(app.host.find("discard").is_none());
+    click(&mut app, "redo");
+    settle(&mut app, &wake);
+    assert!(app.dispatch(Input::Close, show).unwrap());
+    let [down, up] = pointer(&app, "discard");
+    assert!(app.dispatch(down, show).unwrap());
+    assert!(!app.dispatch(up, show).unwrap());
+}
+
+#[test]
 fn seeded_retry_recalculates_the_edit_and_preserves_the_draft() {
     let app = retry::run(
         Source {
@@ -744,6 +801,48 @@ fn seeded_sheet_rejects_large_or_malformed_files() {
 }
 
 #[test]
+fn seeded_control_arrows_follow_data_and_extend_across_empty_cells() {
+    let first = "0\tlabel\t=1/0\t\t\t\t\t7\t8\t9";
+    let mut app = open(&format!("{first}\n1\n2\n{}\n3\n4\n", "\n".repeat(250)));
+    let jump = |app: &mut Display<Table>, key, shift| {
+        let held = Held {
+            control: true,
+            shift,
+            ..Default::default()
+        };
+        app.dispatch(Input::Stroke(key, held, false), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(app.host.unanswered(), 0);
+    };
+    for (arrow, target) in [
+        ("ArrowRight", "C1"),
+        ("ArrowRight", "H1"),
+        ("ArrowRight", "J1"),
+        ("ArrowRight", "J1"),
+        ("ArrowLeft", "H1"),
+        ("ArrowLeft", "C1"),
+        ("ArrowLeft", "A1"),
+        ("ArrowDown", "A3"),
+        ("ArrowDown", "A255"),
+        ("ArrowDown", "A256"),
+        ("ArrowUp", "A255"),
+        ("ArrowUp", "A3"),
+    ] {
+        jump(&mut app, arrow, false);
+        assert_eq!(app.host.text("address").as_deref(), Some(target));
+        assert!(app.host.find(target).is_some(), "{target}");
+    }
+    jump(&mut app, "ArrowUp", true);
+    jump(&mut app, "ArrowRight", true);
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:C3"));
+    click(&mut app, "D1");
+    jump(&mut app, "ArrowRight", false);
+    assert_eq!(app.host.text("address").as_deref(), Some("H1"));
+    jump(&mut app, "ArrowDown", false);
+    assert_eq!(app.host.text("address").as_deref(), Some("H256"));
+}
+
+#[test]
 fn seeded_arrow_keys_keep_the_active_row_visible() {
     let mut display = open(&"Tea\t3\t2\n".repeat(512));
     let count = display.host.presented().unwrap().controls.len();
@@ -774,7 +873,7 @@ fn seeded_arrow_keys_keep_the_active_row_visible() {
     }
 }
 
-fn click(display: &mut Display<Table>, id: &str) {
+fn pointer(display: &Display<Table>, id: &str) -> [Input; 2] {
     let cell = display.host.find(id).unwrap();
     let clicked = display
         .host
@@ -786,7 +885,11 @@ fn click(display: &mut Display<Table>, id: &str) {
         .unwrap()
         .rect;
     let (x, y) = (clicked.x + 8, clicked.y + 8);
-    for event in [Input::Down(x, y), Input::Up(x, y)] {
+    [Input::Down(x, y), Input::Up(x, y)]
+}
+
+fn click(display: &mut Display<Table>, id: &str) {
+    for event in pointer(display, id) {
         display.dispatch(event, |frame, _| Ok(frame)).unwrap();
     }
 }

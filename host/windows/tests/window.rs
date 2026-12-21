@@ -1,5 +1,8 @@
 use exact_windows::{Display, Frame, Held, Input::*};
 
+#[path = "window/close.rs"]
+mod close;
+
 fn boot() -> Display {
     let plan = contract::compile(include_str!("tally.contract")).unwrap();
     Display::boot(

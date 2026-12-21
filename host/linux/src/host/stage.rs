@@ -20,6 +20,26 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    pub(super) fn take_mail(&self) -> Vec<Mail> {
+        #[cfg(feature = "paired-arrows")]
+        if self.defer_replies {
+            return Vec::new();
+        }
+        self.mailbox.take()
+    }
+
+    pub fn request_close(&mut self) -> Result<bool, String> {
+        self.prevented = false;
+        if self.engine.dispatch_before_unload()? {
+            self.settle()?;
+        }
+        Ok(self.closed || !self.prevented)
+    }
+
+    pub fn take_close(&mut self) -> bool {
+        std::mem::take(&mut self.closed)
+    }
+
     /// Refill a locally drawn list before resolving the press. Only the
     /// final state is frozen. The list program excludes scroll handlers.
     #[cfg(feature = "desktop")]
@@ -340,6 +360,65 @@ where
     /// focus is shown where a key put it; where a pointer put it, only a field shows it.
     pub fn stage(&self) -> Painted {
         self.stage_with(|_, _, _| false)
+    }
+
+    pub(super) fn deliver_fetch(&mut self, capability: Capability, reply: Reply) {
+        #[cfg(feature = "loopback")]
+        if let Some(local) = &mut self.loopback {
+            local.finished(&capability);
+        }
+        self.http.finished(&capability);
+        #[cfg(feature = "post-attention")]
+        let success = matches!(
+            reply,
+            Reply::Response {
+                status: 200..=299,
+                ..
+            }
+        );
+        let _result = self.engine.deliver(&capability, reply);
+        #[cfg(feature = "post-attention")]
+        if let Some(a) = self.loopback.as_mut().and_then(|l| l.attention.as_mut()) {
+            if a.ticket == Some(capability.ticket()) {
+                a.ticket = None;
+                a.ready = success
+                    && _result == Verdict::Accepted
+                    && self.engine.derive_by_name(a.success) == Some(&Value::Bool(true));
+            }
+        }
+    }
+
+    /// Check per-request consent at submission and the app's success
+    /// condition when that same POST delivers its terminal response.
+    #[cfg(feature = "post-attention")]
+    pub fn post_attention(
+        &mut self,
+        gate: &'static str,
+        success: &'static str,
+    ) -> Result<(), String> {
+        let local = self
+            .loopback
+            .as_mut()
+            .ok_or("post attention requires loopback")?;
+        let off = Some(&Value::Bool(false));
+        if self.engine.slot_by_name(gate) != off || self.engine.derive_by_name(success) != off {
+            return Err("post attention needs a boolean state and derive that start false".into());
+        }
+        local.attention = Some(crate::reads::PostAttention {
+            gate,
+            success,
+            ticket: None,
+            ready: false,
+        });
+        Ok(())
+    }
+
+    #[cfg(feature = "post-attention")]
+    pub fn take_post_attention(&mut self) -> bool {
+        self.loopback
+            .as_mut()
+            .and_then(|l| l.attention.as_mut())
+            .is_some_and(|a| std::mem::take(&mut a.ready))
     }
 
     pub fn root_string(&self, name: &str) -> Option<&str> {

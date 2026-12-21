@@ -47,15 +47,22 @@ route transitions in a hostless session (`exact open /`, `exact press new-messag
 What to know:
 
 - **Names.** Empty, `_self`, `_parent` and `_top`, in any case, navigate in
-  place. `_blank` opens a new window each press, with no name. A literal name
+  place. `_blank` requests a new unnamed window on each press. A literal name
   that starts with `_` and is no keyword, or is `window-<n>` (the agent's label
   for a window with no name), is refused; a bound one that starts with `_` acts
   as `_blank`.
-- **Which window.** `exactPage().name` is `main` in the app's first window on
-  every host, the `target` in a window a link opened, and empty in a `_blank`
-  one. Each window runs the root's tasks. A saved value that changes an
-  enabled task's key restarts that task in each window that takes the value.
-  Gate work the app does once with `task sync when page.name == "main"`.
+- **iPad.** The link above runs `follow` and opens New Message in the
+  current window. To request a second scene, replace the link with a button
+  whose action calls `openWindow("/compose")`. A standalone iOS app built
+  with `core` can open a second scene rooted at `/compose`. An app stamped
+  on a prebuilt host (`exact build ios --host-pack`) keeps one scene and
+  opens `/compose` in the current window.
+- **Which window.** On the Mac, `exactPage().name` is `main` in the first
+  window, the `target` in a named window and empty in a `_blank` window.
+  On iPad it is empty in every scene. Each window runs the root's tasks.
+  If a saved value changes an enabled task's key, the task restarts in
+  each window that takes the value. To limit a task to the Mac's first
+  window, use `task sync when page.name == "main"`.
 - **One store.** Store writes reach readers in the other windows. On a Mac,
   saving a root `persist` state wakes the other windows. Each reads the latest
   saved value before its next action. If two windows append to the draft in

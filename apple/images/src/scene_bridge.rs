@@ -31,6 +31,7 @@ pub struct CoreImageScene {
     pub producer: ImageProducer,
     inner_flight: Option<Acknowledgement>,
     inner_shown: Option<(u64, u64)>,
+    accessible: bool,
     applied_sizes: BTreeMap<u32, (f32, f32)>,
 }
 
@@ -40,6 +41,7 @@ impl CoreImageScene {
             producer: ImageProducer::new(session)?,
             inner_flight: None,
             inner_shown: None,
+            accessible: false,
             applied_sizes: BTreeMap::new(),
         })
     }
@@ -116,7 +118,8 @@ impl CoreImageScene {
         if self.producer.taken {
             return Ok(None);
         }
-        let inner = engine.take_image_revision()?.map(|rev| {
+        let (delta, image_edits) = engine.take_image_update()?;
+        let inner = delta.as_ref().map(|rev| {
             let h = rev.header;
             Acknowledgement::new(h.session, h.revision, h.generation)
         });
@@ -128,15 +131,26 @@ impl CoreImageScene {
         } else if self.producer.snapshot().header.revision != 0 {
             return Ok(None);
         }
-        let Some((core_tables, (images, vectors), list_parents)) =
-            engine.project_companion_snapshot()?
-        else {
-            return Ok(None);
+        let direct = match delta {
+            Some(delta) if !image_edits && self.accessible == accessible => {
+                self.publish_nodes(engine, &delta)?
+            }
+            _ => None,
         };
-        let tables = exact_core_scene::project_image_tables!(core_tables, scene, borrow);
-        let tables = with_image_rows(tables, images, &vectors, accessible);
+        let (next, list_parents) = if let Some(revision) = direct {
+            (Some(revision), Vec::new())
+        } else {
+            let Some((core_tables, (images, vectors), list_parents)) =
+                engine.project_companion_snapshot()?
+            else {
+                return Ok(None);
+            };
+            let tables = exact_core_scene::project_image_tables!(core_tables, scene, borrow);
+            let tables = with_image_rows(tables, images, &vectors, accessible);
+            (self.producer.inner.walked(tables)?, list_parents)
+        };
         #[allow(unused_mut)]
-        let mut rev = match self.producer.inner.walked(tables)? {
+        let mut rev = match next {
             Some(rev) => rev,
             #[cfg(exact_native)]
             None if engine.has_in_flight_commands() => self.producer.inner.effect_revision()?,
@@ -160,7 +174,66 @@ impl CoreImageScene {
         let _ = (paired, list_parents);
         self.inner_flight = inner;
         self.producer.taken = true;
+        self.accessible = accessible;
         Ok(Some(rev))
+    }
+
+    /// A node-only edit can reuse every side row. Verify the core and image bases
+    /// still agree on placement before publishing against the image revision.
+    fn publish_nodes(
+        &mut self,
+        engine: &CoreEngine,
+        delta: &exact_core_scene::Revision,
+    ) -> Result<Option<scene::Revision>, String> {
+        use exact_core_scene::{Header, Table};
+        let producer = &mut self.producer.inner;
+        let Some(held) = producer.acknowledged_tables() else {
+            return Ok(None);
+        };
+        if delta.header.whole != 0
+            || delta.header.tables != Header::table_bit(Table::Node as u32)
+            || !delta.removals.is_empty()
+            || self.inner_shown != Some((producer.snapshot().header.revision, delta.header.base))
+            || delta.children.get(..delta.header.roots as usize) != Some(held.roots.as_slice())
+        {
+            return Ok(None);
+        }
+        let mut edits = Vec::with_capacity(delta.nodes.len());
+        for row in &delta.nodes {
+            let Some((index, core)) = engine.companion_item(row.node) else {
+                return Ok(None);
+            };
+            let Some(old) = held.items.get(index) else {
+                return Ok(None);
+            };
+            if old.node.key() != row.key()
+                || core.node.key() != row.key()
+                || old.children != core.children
+            {
+                return Ok(None);
+            }
+            let item = exact_core_scene::project_image_tables!(@item core.clone(), scene);
+            if old.node.kind != item.node.kind {
+                return Ok(None);
+            }
+            if old.node != item.node {
+                edits.push((index, item));
+            }
+        }
+        let roots = held.roots.clone();
+        let rows: Vec<_> = edits.iter().map(|(_, item)| item).collect();
+        producer.publish_delta_in_place(
+            &roots,
+            &rows,
+            &scene::Sides::default(),
+            Vec::new(),
+            |_, _| {},
+            |tables| {
+                for (index, item) in &edits {
+                    tables.items[*index].node = item.node;
+                }
+            },
+        )
     }
 
     fn check_flight(&self, a: Acknowledgement) -> Result<(), Verdict> {

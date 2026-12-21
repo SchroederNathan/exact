@@ -499,7 +499,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         let distance = prior.offset.y + prior.leading.y
         let saved: ViewportScrollInsets.InspectorReader? = held.flatMap { reader in
           guard reader.id == id, reader.visit == entry.visit else { return nil }
-          let atExpected = !resized && abs(distance - reader.expected) < tolerance
+          let atExpected = abs(distance - reader.expected) < tolerance
           let clamped = prior.atBottom && distance <= reader.expected + tolerance
           return clamped || atExpected ? reader : nil
         }

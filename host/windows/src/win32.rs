@@ -18,6 +18,10 @@ use windows_sys::{
     },
 };
 
+#[cfg(feature = "post-attention")]
+pub(crate) mod attention;
+#[cfg(feature = "before-unload")]
+mod closing;
 mod keys;
 #[cfg(feature = "shortcut-menu")]
 mod menu;
@@ -31,6 +35,8 @@ mod theme;
 
 const STOPPED: u32 = WM_APP + 1;
 const CAPTION: u32 = WM_APP + 4;
+#[cfg(feature = "post-attention")]
+const ATTENTION: u32 = WM_APP + 10;
 #[cfg(feature = "copy-text")]
 const WRITE: u32 = WM_APP + 2;
 #[cfg(feature = "copy-text")]
@@ -191,6 +197,8 @@ unsafe fn client_size(hwnd: HWND) -> Result<(u32, u32), String> {
 }
 
 struct Port {
+    #[cfg(feature = "before-unload")]
+    guard: Option<closing::Guard>,
     #[cfg(feature = "folder-drop")]
     folders: Option<incoming::Folders>,
     #[cfg(feature = "player")]
@@ -268,6 +276,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
                 )
             }),
         caption: app.program.caption.then(Default::default),
+        #[cfg(feature = "post-attention")]
+        attention: C::POST_ATTENTION.is_some().then(Default::default),
         ..Default::default()
     };
     #[cfg(feature = "player")]
@@ -281,7 +291,11 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         matches!(&event.field, Some(crate::field::Event::Edit(edit))
             if !edit.composing && edit.inserted.len() <= 4)
     });
+    #[cfg(feature = "before-unload")]
+    let (guard, decisions) = closing::pair(app.program.guarded);
     let port = Box::new(Port {
+        #[cfg(feature = "before-unload")]
+        guard,
         #[cfg(feature = "folder-drop")]
         folders: C::OPEN_FOLDER.map(incoming::Folders::new),
         #[cfg(feature = "player")]
@@ -316,7 +330,17 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         .stack_size(8 << 20)
         .spawn(move || {
             let result = std::panic::catch_unwind(move || {
-                engine(handle, app, size, dpi, targets, rx, sender)
+                engine(
+                    handle,
+                    app,
+                    size,
+                    dpi,
+                    targets,
+                    rx,
+                    sender,
+                    #[cfg(feature = "before-unload")]
+                    decisions,
+                )
             });
             PostMessageW(handle as HWND, STOPPED, 0, 0);
             result.map_err(|_| "engine panicked".to_string())?
@@ -373,6 +397,41 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     let sender = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Port;
     if sender.is_null() {
         return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+    #[cfg(feature = "post-attention")]
+    if hwnd == (*sender).hwnd
+        && matches!(
+            message,
+            ATTENTION | WM_SIZE | WM_CLOSE | WM_ENDSESSION | WM_NCDESTROY
+        )
+    {
+        if let Some(slot) = (*sender).targets.attention.clone() {
+            let start = message == ATTENTION;
+            let act = if start {
+                let skip = IsIconic(hwnd) == 0 || GetForegroundWindow() == hwnd;
+                slot.lock().unwrap().take(skip)
+            } else {
+                slot.lock()
+                    .unwrap()
+                    .resize(message == WM_SIZE && wparam == SIZE_MINIMIZED as usize)
+            };
+            if act {
+                FlashWindowEx(&FLASHWINFO {
+                    cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+                    hwnd,
+                    dwFlags: if start { FLASHW_TRAY } else { FLASHW_STOP },
+                    uCount: 1,
+                    dwTimeout: 0,
+                });
+            }
+        }
+        if message == ATTENTION {
+            return 0;
+        }
+    }
+    #[cfg(feature = "before-unload")]
+    if hwnd == (*sender).hwnd && closing::handle(&*sender, message) {
+        return 0;
     }
     #[cfg(feature = "folder-drop")]
     if message == WM_DROPFILES {
@@ -470,6 +529,8 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     match message {
         WM_CLOSE => post(Input::Close),
         WM_QUERYENDSESSION => return 1,
+        #[cfg(feature = "before-unload")]
+        WM_ENDSESSION if wparam != 0 && (*sender).guard.is_some() => PostQuitMessage(0),
         WM_ENDSESSION if wparam != 0 => post(Input::Close),
         STOPPED => PostQuitMessage(0),
         WM_NCDESTROY => {
@@ -593,6 +654,7 @@ fn engine<C: crate::Sources>(
     targets: Targets,
     rx: Receiver<Message>,
     sender: Option<std::sync::Weak<Sender<Message>>>,
+    #[cfg(feature = "before-unload")] decisions: Option<closing::Decisions>,
 ) -> Result<(), String> {
     #[cfg(feature = "player")]
     let audio = app.calls.media();
@@ -709,6 +771,8 @@ fn engine<C: crate::Sources>(
         let mut input = targets.capture(Input::Tick);
         let mut pending = None;
         let mut minimized = false;
+        #[cfg(feature = "post-attention")]
+        let mut minimized_at = 0;
         let mut caption = String::new();
         loop {
             #[cfg(feature = "text-export")]
@@ -719,6 +783,10 @@ fn engine<C: crate::Sources>(
             display
                 .host
                 .set_dark(targets.dark.load(std::sync::atomic::Ordering::Acquire));
+            #[cfg(feature = "post-attention")]
+            if matches!(input.input, Input::Size(..) | Input::Resize(..)) {
+                minimized_at = input.minimized_at;
+            }
             match input.input {
                 Input::Size(w, h) | Input::Resize((w, h), _) => minimized = w == 0 || h == 0,
                 _ => (),
@@ -730,6 +798,8 @@ fn engine<C: crate::Sources>(
             press.set(input.press);
             #[cfg(feature = "shortcut-menu")]
             let request = shortcut::receive(&mut display, &mut input)?;
+            #[cfg(feature = "before-unload")]
+            let requested = matches!(input.input, Input::Close);
             let running = if cfg!(feature = "quads") {
                 let animation = app.animation.as_mut().map(|a| (a, start.elapsed()));
                 display.composed_text(input, animation, &show)?
@@ -741,7 +811,26 @@ fn engine<C: crate::Sources>(
             #[cfg(feature = "copy-text")]
             press.set(None);
             if !running {
+                #[cfg(feature = "before-unload")]
+                if let Some(decisions) = &decisions {
+                    if !closing::commit(handle, decisions, &display)? {
+                        display.host.take_close();
+                        input = targets.capture(Input::Tick);
+                        continue;
+                    }
+                }
                 break;
+            }
+            #[cfg(feature = "post-attention")]
+            if let Some(slot) = &targets.attention {
+                if display.host.take_post_attention()
+                    && minimized
+                    && slot.lock().unwrap().request(minimized_at)
+                {
+                    if unsafe { PostMessageW(handle as HWND, ATTENTION, 0, 0) } == 0 {
+                        slot.lock().unwrap().take(true);
+                    }
+                }
             }
             if let Some(slot) = &targets.caption {
                 let title = display
@@ -761,6 +850,10 @@ fn engine<C: crate::Sources>(
             #[cfg(feature = "fields")]
             if C::SINGLE_INPUT && !minimized {
                 entry::publish(handle, &mut display)?;
+            }
+            #[cfg(feature = "before-unload")]
+            if requested {
+                closing::notify(handle)?;
             }
             #[cfg(feature = "shortcut-menu")]
             if let Some(at) = request {

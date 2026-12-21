@@ -18,6 +18,7 @@ impl Sources for Session {
     const NAMES: &'static [&'static str] = &["transcript"];
     const SINGLE_INPUT: bool = true;
     const TEXT_EXPORT: bool = true;
+    const POST_ATTENTION: Option<(&'static str, &'static str)> = Some(("flash", "complete"));
 
     fn local_get(&self) -> Option<&LocalGet> {
         self.form.local_get()

@@ -46,3 +46,15 @@ fn companion_moves_text_and_preserves_every_shared_side() {
     }
     assert_eq!(shown.sides.texts[&1].1.as_ptr(), text, "copied text");
 }
+
+impl CoreImageScene {
+    pub(crate) fn retained_text(&self) -> Vec<*const u8> {
+        let tables = self.producer.inner.acknowledged_tables().unwrap();
+        tables
+            .sides
+            .texts
+            .values()
+            .map(|(_, text)| text.as_ptr())
+            .collect()
+    }
+}

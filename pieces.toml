@@ -3707,6 +3707,7 @@ interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
   [24, "Move the document caret to headings from Search and the keyboard (LLP 1197 D2)."],
+  [160, "Offer native formatting buttons for Markdown documents and preserve the live edit target across focus changes (LLP 1197 D2)."],
   [35, "Route supplied Windows plans to the checked display or native form before opening a window (LLP 1197 D1 and D2)."],
   [81, "Submit single-line input in edit order and reject writes to any live field (LLP 1197 D2)."],
   [287, "Route native button presses through the form edit queue and preserve reading order across fields and buttons (LLP 1197 D2)."],
@@ -3840,6 +3841,10 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [183, "Keep a Windows display open for an app veto or a newer native draft during close (LLP 1197 D1)."],
+  [15, "Pair short button labels with the field menu commands for Bold, Italic and Code (LLP 1197 D2)."],
+  [46, "Dispatch a queued arrow pair on the same root before the next Files preview (LLP 1197 D1)."],
+  [112, "Keep one local reply alert within a single minimized interval for Local Chat (LLP 1197 D1)."],
   [16, "Reverse directory names on the worker before paging for Files (LLP 1197 D1)."],
   [1, "Forward Delete to the existing display shortcut dispatcher (LLP 1197 D1)."],
   [293, "Read large local media through cancellable streams with independent cursors (LLP 1197 D1)."],
@@ -3934,6 +3939,8 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [7, "Settle a beforeunload veto and explicit close on the shared display for Windows (LLP 1197 D1)."],
+  [44, "Check consent and terminal success on the same local POST before signaling the window (LLP 1197 D1)."],
   [86, "Follow the measured end of a growing passage until the reader scrolls away (LLP 1172.002.001 D4)."],
   [300, "Bound loopback POST replies by record and settle a stopped reader on the owning display (LLP 1016.000 D5)."],
   [28, "Refuse a streamed reply before buffering a single JSON exchange over loopback (LLP 1197 D1)."],

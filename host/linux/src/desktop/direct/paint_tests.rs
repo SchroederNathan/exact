@@ -110,3 +110,78 @@ fn seeded_single_run_preserves_caption_pixels_and_declines_clipping() {
         assert!(drawn.data().unwrap()[..] == expected.data().unwrap()[..]);
     }
 }
+
+#[test]
+fn seeded_strip_preserves_overlap_and_rejects_large_shifts() {
+    for height in 1..=23i32 {
+        let width = 7;
+        let mut source = Vec::new();
+        for i in 0..height * width * 4 {
+            source.push((i % 251) as u8);
+        }
+        for delta in -height - 2..=height + 2 {
+            let mut data = source.clone();
+            assert!(shift(&mut data, width as u32, height as u32, delta, || false).is_none());
+            assert_eq!(data, source);
+            let strip = shift(&mut data, width as u32, height as u32, delta, || true);
+            if delta == 0 || delta.abs() * 2 >= height {
+                assert_eq!(data, source);
+                assert!(strip.is_none());
+                continue;
+            }
+            let (start, end) = strip.unwrap();
+            for row in 0..height {
+                let old = row + delta;
+                assert_eq!((start..end).contains(&row), (0..height).contains(&old));
+                if (0..height).contains(&old) {
+                    let line = |i: i32| (i * width * 4) as usize..((i + 1) * width * 4) as usize;
+                    assert_eq!(data[line(row)], source[line(old)]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn seeded_strip_rejects_overhanging_or_stale_ink() {
+    let image = cairo::ImageSurface::create(cairo::Format::Rgb24, 800, 96).unwrap();
+    let ctx = Canvas::new(&image).unwrap();
+    let run = text::Run::opening(16, 0xacead1ff);
+    let label = layout(&ctx);
+    label.set_attributes(Some(&run.attributes()));
+    let mut latin = Latin::new(&label, run).unwrap();
+    assert!(latin.draw(&ctx, Rect::new(0, 0, 399, 48), true, "Test gj"));
+    let mut slot = Slot {
+        run,
+        serial: label.context().serial(),
+        layout: label,
+        latin: Some(latin),
+        bounded: None,
+    };
+    assert!(slot.fits(48));
+    slot.bounded = None;
+    assert!(!slot.fits(4));
+    slot.bounded = Some(false);
+    assert!(!slot.fits(48));
+    slot.bounded = None;
+    assert!(slot.fits(48));
+    slot.layout.context().changed();
+    assert!(!slot.fits(48));
+}
+
+#[test]
+fn seeded_strip_repaints_both_partial_rows() {
+    // Moving the bottom of a large glyph on screen must also redraw its top.
+    let top = Rect::new(0, -23, 800, 48);
+    let whole = Rect::new(0, 481, 800, 48);
+    let edge = Rect::new(0, 505, 800, 48);
+    assert!(!retained(None, whole));
+    let forward = Some((0, 529));
+    assert!(!retained(forward, top));
+    assert!(retained(forward, whole));
+    assert!(!retained(forward, edge));
+    let back = Some((71, 600));
+    assert!(!retained(back, Rect::new(0, 48, 800, 48)));
+    assert!(retained(back, Rect::new(0, 71, 800, 48)));
+    assert!(!retained(back, Rect::new(0, 576, 800, 48)));
+}

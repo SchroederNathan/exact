@@ -2,7 +2,7 @@
 //! checker calls flush pending edits through transactional revalidation.
 
 use crate::{
-    ahem::Font,
+    ahem::{FaceSizes, Font},
     compare::{Checks, Reading},
     document::Document,
     input::Files,
@@ -11,7 +11,10 @@ use crate::{
     Outcome,
 };
 use exact_layout::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 /// Execute a scripted WPT document (with `doc.actions` non-empty) using real
 /// `LayoutJob` incremental transactions and return the combined `Outcome`,
@@ -27,8 +30,9 @@ pub fn evaluate_scripted(
     let mut attr_overrides: BTreeMap<usize, BTreeMap<String, String>> = BTreeMap::new();
 
     // Build initial model and start a persistent `LayoutSession`.
+    let mut faces = FaceSizes::default();
     let mut initial_case =
-        model::convert_with_overrides(doc, path, files, font, &inline_overrides)?;
+        model::convert_with_overrides(doc, path, files, font, &inline_overrides, &mut faces)?;
     let area = initial_case.area;
     let initial_reading = std::mem::take(&mut initial_case.reading);
     let html_reading = crate::reading::html(doc, &initial_reading);
@@ -67,7 +71,9 @@ pub fn evaluate_scripted(
     let resolve_target =
         |target: &ElementRef| target.resolve(doc).ok_or_else(|| "script".to_owned());
     let mut dirty = false;
+    let mut changed_field = None;
     let mut removed: &[usize] = &[];
+    let mut temporary = None;
     let mut total = Reading {
         harness_tests: doc.harness_tests,
         calls: doc.calls,
@@ -80,6 +86,7 @@ pub fn evaluate_scripted(
         path: &str,
         files: &Files,
         font: &Font<'_>,
+        faces: &mut FaceSizes,
         nodes: &[NodeKey],
         laid: &mut LaidOut,
         prev_styles: &mut [BoxStyle],
@@ -88,7 +95,7 @@ pub fn evaluate_scripted(
         initial_reading: &crate::reading::Styles,
         overrides: &BTreeMap<usize, BTreeMap<String, String>>,
     ) -> Result<(), String> {
-        let updated = model::convert_with_overrides(doc, path, files, font, overrides)?;
+        let updated = model::convert_with_overrides(doc, path, files, font, overrides, faces)?;
         let resize_only = overrides
             .values()
             .all(|props| props.keys().all(|p| p == "font-size"));
@@ -229,12 +236,30 @@ pub fn evaluate_scripted(
                     | ScriptAction::CheckTargets { .. }
             )
         {
-            if removed.is_empty() {
+            if let Some(index) = changed_field.take() {
+                // Fixed field sizing depends on the column count even after a
+                // value edit. Revalidate the measured leaf at the next read.
+                let metrics = model::field_metrics(&doc.elements[index])?;
+                laid.job.begin_txn();
+                laid.job.txn_set_leaf(nodes[index], Some(Rc::new(metrics)));
+            } else if let Some((grid, size)) = temporary.take() {
+                laid.job.begin_txn();
+                let child = laid.job.txn_insert(
+                    Some(grid),
+                    BoxStyle {
+                        size,
+                        ..Default::default()
+                    },
+                );
+                laid.job.txn_remove_begin(child);
+                while !laid.job.txn_remove_step() {}
+            } else if removed.is_empty() {
                 apply_styles(
                     doc,
                     path,
                     files,
                     font,
+                    &mut faces,
                     &nodes,
                     &mut laid,
                     &mut prev_styles,
@@ -263,6 +288,24 @@ pub fn evaluate_scripted(
             }
         }
         let indices = match action {
+            ScriptAction::SetInputValue(index) => {
+                changed_field = Some(*index);
+                dirty = true;
+                continue;
+            }
+            ScriptAction::TemporaryGridItem { grid, size } => {
+                let key = nodes[*grid];
+                let tree = laid.job.tree();
+                if hidden[*grid]
+                    || !crate::model_names::grid(tree.style(key).display)
+                    || !tree.children(key).is_empty()
+                {
+                    return Err("script".into());
+                }
+                temporary = Some((key, size.map(LengthValue::Px)));
+                dirty = true;
+                continue;
+            }
             ScriptAction::Flex(Edit::AutoHeight { blocks, .. }) => {
                 for &block in blocks {
                     inline_overrides
@@ -366,6 +409,43 @@ pub fn evaluate_scripted(
                 for target in targets {
                     let size = f64::from(*base) + if target.add_gap { gap } else { 0. };
                     let attr = ["data-expected-width", "data-expected-height"][target.axis];
+                    attr_overrides
+                        .entry(target.index)
+                        .or_default()
+                        .insert(attr.into(), size.to_string());
+                }
+                continue;
+            }
+            ScriptAction::SelectMeasurements { probe, targets } => {
+                let multiple = doc.elements[*probe].attrs.contains_key("multiple");
+                let measure = |laid: &LaidOut| {
+                    crate::compare::client_size(doc, &nodes, &hidden, laid, *probe)
+                };
+                // Saved values precede every row edit. A direct clientHeight
+                // read flushes the new native size before the next iteration.
+                let saved = measure(&laid)?;
+                for target in targets {
+                    let size = if let Some(rows) = target.rows {
+                        let natural = model::select_size(multiple, rows)?;
+                        laid.job.begin_txn();
+                        laid.job.txn_set_leaf(
+                            nodes[*probe],
+                            Some(Rc::new(LeafMetrics::fixed(natural))),
+                        );
+                        if let Err(reason) = publish(&mut laid, nodes[0])? {
+                            return Ok((
+                                Outcome::Refused(format!("{reason:?}")),
+                                Reading::default(),
+                                area,
+                                html_reading,
+                            ));
+                        }
+                        measure(&laid)?[1]
+                    } else {
+                        saved[target.axis]
+                    };
+                    let attr =
+                        ["data-expected-client-width", "data-expected-client-height"][target.axis];
                     attr_overrides
                         .entry(target.index)
                         .or_default()

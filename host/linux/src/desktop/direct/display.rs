@@ -1,5 +1,4 @@
 use super::{Model, ONE};
-use std::os::fd::{AsFd, OwnedFd};
 use std::time::{Duration, Instant};
 use wayland_client::globals::{registry_queue_init, GlobalList, GlobalListContents};
 use wayland_client::protocol::{
@@ -19,8 +18,9 @@ use wayland_protocols::wp::{
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
-/// The pointer's first button (`BTN_LEFT` in `linux/input-event-codes.h`).
-const BUTTON: u32 = 0x110;
+#[path = "../../wayland/wire.rs"]
+mod wire;
+use wire::dispatch;
 
 // Wait for the worker or one frame callback, whichever comes first.
 // Only combine focus with activation when the entire click arrived together.
@@ -30,21 +30,6 @@ fn defer_focus(click: bool, waiting: usize, immediate: bool, reply: bool) -> boo
 
 fn ready(waiting: usize, wheel: bool, feedback: bool, reply: bool) -> bool {
     waiting == 0 || waiting == 1 && (wheel || feedback && reply)
-}
-
-#[test]
-fn seeded_click_combines_focus_and_reply_without_stalling() {
-    assert!(defer_focus(true, 0, false, false));
-    assert!(!defer_focus(false, 0, false, false));
-    assert!(!defer_focus(true, 1, false, false));
-    assert!(!defer_focus(true, 0, true, false));
-    assert!(!defer_focus(true, 0, false, true));
-    assert!(ready(1, false, true, true));
-    assert!(!ready(1, false, false, true));
-    assert!(!ready(1, false, true, false));
-    assert!(ready(1, true, false, false));
-    assert!(ready(0, false, true, false));
-    assert!(!ready(2, true, true, true));
 }
 
 /// What the seat reported, in the order it did, until the loop gives it to the session.
@@ -70,6 +55,7 @@ pub(super) enum Input {
 /// A third slot lets one input frame follow a pending commit without reusing busy storage.
 struct Buffers {
     pages: memmap2::MmapMut,
+    last: Option<(usize, i32)>,
     size: (u32, u32),
     each: [(wl_buffer::WlBuffer, bool); 3],
 }
@@ -191,7 +177,6 @@ pub(super) fn run(
         repeat: None,
         closed: false,
     };
-    let lost = |e: &dyn std::fmt::Display| format!("the Wayland display was lost: {e}");
 
     loop {
         host.receive()?;
@@ -214,9 +199,7 @@ pub(super) fn run(
         if let Some(m) = &mut method {
             m.sync(host.editor.as_mut());
         }
-        use std::io::Read;
-        queue.flush().map_err(|e| lost(&e))?;
-        let woken = &host.woken;
+        queue.flush().map_err(wire::lost)?;
         let deadline = state
             .held
             .map(|(_, at)| at)
@@ -230,36 +213,7 @@ pub(super) fn run(
                 tv_nsec: left.subsec_nanos() as _,
             }
         });
-        if let Some(reading) = queue.prepare_read() {
-            let (display, mail) = {
-                let fd = reading.connection_fd();
-                let readable = rustix::event::PollFlags::IN;
-                let mut ready = [
-                    rustix::event::PollFd::new(&fd, readable),
-                    rustix::event::PollFd::new(&woken, readable),
-                ];
-                match rustix::event::poll(&mut ready, wait.as_ref()) {
-                    Ok(_) => (
-                        !ready[0].revents().is_empty(),
-                        !ready[1].revents().is_empty(),
-                    ),
-                    Err(rustix::io::Errno::INTR) => (false, false),
-                    Err(e) => return Err(lost(&e)),
-                }
-            };
-            match display {
-                true => drop(reading.read().map_err(|e| lost(&e))?),
-                false => drop(reading),
-            }
-            let mut wakes = [0; 64];
-            while mail
-                && (&*woken)
-                    .read(&mut wakes)
-                    .is_ok_and(|read| read == wakes.len())
-            {}
-        }
-        queue.dispatch_pending(&mut state).map_err(|e| lost(&e))?;
-
+        state.wait(&mut queue, &host.woken, wait)?;
         if state.closed {
             return Ok(());
         }
@@ -362,35 +316,33 @@ pub(super) fn run(
         }
     }
 }
+impl Input {
+    const KEYBOARD_LEFT: Self = Self::WindowFocus(false);
+}
+
 impl Surface {
+    fn motion(&mut self, x: f32, y: f32) {
+        self.pointer = (x, y);
+        self.input.push(Input::PointerMove(x, y));
+    }
+
     /// Paint the session into a buffer the compositor is not reading and commit it. With
     /// all slots held, the frame waits for one to come back.
     fn show(&mut self, host: &mut Model, handle: &QueueHandle<Self>) -> Result<(), String> {
         let size = host.physical()?;
         let bytes = (size.0 * size.1 * 4) as usize;
         if self.buffers.as_ref().map(|b| b.size) != Some(size) {
-            let fd: OwnedFd =
-                rustix::fs::memfd_create("exact-frame", rustix::fs::MemfdFlags::CLOEXEC)
-                    .map_err(|e| format!("no memory for the frame: {e}"))?;
-            let file = std::fs::File::from(fd);
-            file.set_len(3 * bytes as u64)
-                .map_err(|e| format!("no memory for the frame: {e}"))?;
-            let pool = self
-                .shm
-                .create_pool(file.as_fd(), 3 * bytes as i32, handle, ());
-            let (width, height) = (size.0 as i32, size.1 as i32);
-            let buffer = |index: usize| {
-                let offset = (index * bytes) as i32;
-                let format = wl_shm::Format::Xrgb8888;
-                pool.create_buffer(offset, width, height, width * 4, format, handle, index)
-            };
-            let each = [(buffer(0), false), (buffer(1), false), (buffer(2), false)];
-            pool.destroy();
+            let (file, each) = self.pool(size, handle)?;
             // SAFETY: this pool owns a fresh file of fixed length. Write only
             // released buffers. Replacing the pool also replaces the mapping.
             let pages = unsafe { memmap2::MmapMut::map_mut(&file) }
                 .map_err(|e| format!("could not map the window buffers: {e}"))?;
-            if let Some(old) = self.buffers.replace(Buffers { pages, size, each }) {
+            if let Some(old) = self.buffers.replace(Buffers {
+                pages,
+                size,
+                each,
+                last: None,
+            }) {
                 for (buffer, _) in old.each {
                     buffer.destroy();
                 }
@@ -401,7 +353,11 @@ impl Surface {
             return Ok(());
         };
         let page = &mut buffers.pages[free * bytes..(free + 1) * bytes];
-        host.write(page)?;
+        // The layout slots describe only the last committed buffer.
+        let prior = buffers.last.and_then(|(index, top)| {
+            (free == index && host.passive_scroll && host.ack.is_none()).then_some(top)
+        });
+        buffers.last = host.write(page, prior)?.map(|top| (free, top));
         buffers.each[free].1 = true;
         if let Some(view) = &self.viewport {
             view.set_destination(host.viewport.0 as i32, host.viewport.1 as i32);
@@ -423,26 +379,6 @@ impl Surface {
     }
 }
 
-// Wayland associates each event type with its protocol module. Keep the
-// callback signature here so handlers name only the inputs they consume.
-macro_rules! dispatch {
-    ($module:ident::$proxy:ident, $data:ty,
-        |$state:tt, $object:tt, $event:tt, $queue:tt| $body:block) => {
-        impl Dispatch<$module::$proxy, $data> for Surface {
-            fn event(
-                $state: &mut Self,
-                $object: &$module::$proxy,
-                $event: $module::Event,
-                _: &$data,
-                _: &Connection,
-                $queue: &QueueHandle<Self>,
-            ) $body
-        }
-    };
-}
-
-dispatch!(wl_registry::WlRegistry, GlobalListContents, |_, _, _, _| {});
-
 delegate_noop!(Surface: ignore zwp_text_input_manager_v3::ZwpTextInputManagerV3);
 dispatch!(
     zwp_text_input_v3::ZwpTextInputV3,
@@ -451,10 +387,6 @@ dispatch!(
         state.input.push(Input::Compose(Box::new(event)));
     }
 );
-delegate_noop!(Surface: ignore wl_compositor::WlCompositor);
-delegate_noop!(Surface: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
-delegate_noop!(Surface: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
-
 dispatch!(wl_surface::WlSurface, (), |state, _, event, _| {
     if let wl_surface::Event::PreferredBufferScale { factor } = event {
         if state.viewport.is_none() {
@@ -476,27 +408,9 @@ dispatch!(
         }
     }
 );
-delegate_noop!(Surface: ignore wl_shm::WlShm);
-delegate_noop!(Surface: ignore wl_shm_pool::WlShmPool);
-
-dispatch!(wl_buffer::WlBuffer, usize, |state, buffer, event, _| {
-    // The compositor has finished with this buffer: it may be drawn into again.
-    if let (wl_buffer::Event::Release, Some(buffers)) = (event, state.buffers.as_mut()) {
-        for (held, busy) in &mut buffers.each {
-            *busy &= held != buffer;
-        }
-    }
-});
-
 dispatch!(wl_callback::WlCallback, (), |state, _, event, _| {
     if let wl_callback::Event::Done { .. } = event {
         state.waiting -= 1;
-    }
-});
-
-dispatch!(xdg_wm_base::XdgWmBase, (), |_, base, event, _| {
-    if let xdg_wm_base::Event::Ping { serial } = event {
-        base.pong(serial);
     }
 });
 
@@ -519,59 +433,6 @@ dispatch!(xdg_toplevel::XdgToplevel, (), |state, _, event, _| {
         }
         xdg_toplevel::Event::Close => state.closed = true,
         _ => {}
-    }
-});
-
-dispatch!(wl_seat::WlSeat, (), |state, seat, event, handle| {
-    let wl_seat::Event::Capabilities {
-        capabilities: WEnum::Value(has),
-    } = event
-    else {
-        return;
-    };
-    // A seat's devices come and go, and say so each time: one object is held for
-    // each device while the seat has it, so no key or press is heard twice.
-    match (
-        has.contains(wl_seat::Capability::Keyboard),
-        state.keyboard.take(),
-    ) {
-        (true, held) => {
-            state.keyboard = held.or_else(|| Some(seat.get_keyboard(handle, ())));
-        }
-        (false, Some(gone)) => {
-            gone.release();
-            state.held = None;
-            state.input.push(Input::WindowFocus(false));
-        }
-        (false, None) => {}
-    }
-    match (
-        has.contains(wl_seat::Capability::Pointer),
-        state.mouse.take(),
-    ) {
-        (true, None) => {
-            let pointer = seat.get_pointer(handle, ());
-            let shapes = state.shapes.as_ref();
-            state.cursor = shapes.map(|shapes| shapes.get_pointer(&pointer, handle, ()));
-            state.mouse = Some(pointer);
-        }
-        (true, held) => state.mouse = held,
-        (false, Some(gone)) => {
-            if let Some(cursor) = state.cursor.take() {
-                cursor.destroy();
-            }
-            gone.release();
-            state.input.push(Input::PointerLeave);
-        }
-        (false, None) => {}
-    }
-    match (has.contains(wl_seat::Capability::Touch), state.touch.take()) {
-        (true, held) => state.touch = held.or_else(|| Some(seat.get_touch(handle, ()))),
-        (false, Some(gone)) => {
-            gone.release();
-            state.input.push(Input::TouchCancel);
-        }
-        (false, None) => {}
     }
 });
 
@@ -627,64 +488,12 @@ dispatch!(wl_keyboard::WlKeyboard, (), |state, _, event, _| {
         wl_keyboard::Event::Enter { .. } => state.input.push(Input::WindowFocus(true)),
         wl_keyboard::Event::Leave { .. } => {
             state.held = None;
-            state.input.push(Input::WindowFocus(false));
+            state.input.push(Input::KEYBOARD_LEFT);
         }
         _ => {}
     }
 });
 
-dispatch!(wl_pointer::WlPointer, (), |state, _, event, _| {
-    let (x, y) = state.pointer;
-    match event {
-        wl_pointer::Event::Enter {
-            serial,
-            surface_x,
-            surface_y,
-            ..
-        } => {
-            state.pointer = (surface_x as f32, surface_y as f32);
-            // The pointer has no image over a surface until the surface gives it one.
-            if let Some(cursor) = &state.cursor {
-                cursor.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
-            }
-        }
-        wl_pointer::Event::Leave { .. } => {
-            state.input.push(Input::PointerLeave);
-        }
-        wl_pointer::Event::Motion {
-            surface_x,
-            surface_y,
-            ..
-        } => {
-            state.pointer = (surface_x as f32, surface_y as f32);
-            state
-                .input
-                .push(Input::PointerMove(surface_x as f32, surface_y as f32));
-        }
-        wl_pointer::Event::Button {
-            button: BUTTON,
-            state: WEnum::Value(pressed),
-            ..
-        } => state.input.push(match pressed {
-            wl_pointer::ButtonState::Pressed => Input::PointerDown(x, y),
-            _ => Input::PointerUp(x, y),
-        }),
-        // The wheel's turn is a length on the surface, down when positive.
-        wl_pointer::Event::Axis {
-            axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
-            value,
-            ..
-        } => state.input.push(Input::Wheel(x, y, value as f32)),
-        _ => {}
-    }
-});
-
-dispatch!(wl_touch::WlTouch, (), |state, _, event, _| {
-    state.input.push(match event {
-        wl_touch::Event::Down { id, x, y, .. } => Input::TouchDown(id, x as f32, y as f32),
-        wl_touch::Event::Motion { id, x, y, .. } => Input::TouchMove(id, x as f32, y as f32),
-        wl_touch::Event::Up { id, .. } => Input::TouchUp(id),
-        wl_touch::Event::Cancel => Input::TouchCancel,
-        _ => return,
-    });
-});
+#[cfg(test)]
+#[path = "display_tests.rs"]
+mod tests;

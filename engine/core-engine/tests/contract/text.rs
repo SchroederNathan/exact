@@ -915,7 +915,7 @@ fn date_input_keeps_accepted_verdict_when_change_is_refused_or_skipped() {
 
 #[cfg(exact_select_control)]
 #[test]
-fn native_popup_follows_the_host_font_within_authored_heights() {
+fn native_popup_respects_authored_heights_when_rem_changes() {
     let plan = contract::compile(
         r#"component App:
   view:
@@ -940,7 +940,15 @@ fn native_popup_follows_the_host_font_within_authored_heights() {
         }
         super::present(&mut engine, &mut scene);
         let controls = &scene.item(scene.tables().roots[0]).unwrap().children;
-        assert_eq!(scene.item(controls[0]).unwrap().node.height, font.max(44.));
+        let title_size = if cfg!(exact_host_appkit) {
+            VIEWPORT.font
+        } else {
+            font
+        };
+        assert_eq!(
+            scene.item(controls[0]).unwrap().node.height,
+            title_size.max(44.)
+        );
         assert_eq!(scene.item(controls[1]).unwrap().node.height, 40.);
     }
 }

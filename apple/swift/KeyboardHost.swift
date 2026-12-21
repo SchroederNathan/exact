@@ -40,7 +40,9 @@ final class KeyboardHost: NSObject {
     else { return }
     let guide = root.keyboardLayoutGuide.layoutFrame
     guard !guide.isEmpty, guide.minY < root.safeAreaLayoutGuide.layoutFrame.maxY else {
+      let previous = undockedFrame
       undockedFrame = nil
+      if let previous, previous != reported, let controller { keyboardGuideMoved(controller) }
       return
     }
     // Suggestions can stretch the guide to full width. Keep the last floating position.
@@ -140,26 +142,28 @@ final class KeyboardHost: NSObject {
         let scale = max(1, scroll.traitCollection.displayScale)
         var best: CGFloat = .infinity
         var target = scroll.contentOffset
-        func tryMove(_ distance: CGFloat, horizontal: Bool) {
-          let step = (distance * scale).rounded(.awayFromZero) / scale
-          guard abs(step) < best else { return }
-          let dx = horizontal ? step : 0
-          let dy = horizontal ? 0 : step
+        func step(_ distance: CGFloat) -> CGFloat {
+          (distance * scale).rounded(.awayFromZero) / scale
+        }
+        func tryMove(_ x: CGFloat, _ y: CGFloat) {
+          let dx = step(x)
+          let dy = step(y)
+          let cost = dx * dx + dy * dy
+          guard cost < best, exposed.contains(cursor.offsetBy(dx: -dx, dy: -dy)) else { return }
           let next = visible.offsetBy(dx: dx, dy: dy)
-          guard exposed.contains(cursor.offsetBy(dx: -dx, dy: -dy)) else { return }
-          if horizontal {
-            guard next.minX >= 0, next.maxX <= scroll.contentSize.width else { return }
-          } else {
-            guard next.minY >= 0, next.maxY <= scroll.contentSize.height else { return }
-          }
-          best = abs(step)
+          guard dx == 0 || (next.minX >= 0 && next.maxX <= scroll.contentSize.width),
+            dy == 0 || (next.minY >= 0 && next.maxY <= scroll.contentSize.height)
+          else { return }
+          best = cost
           target = CGPoint(x: scroll.contentOffset.x + dx, y: scroll.contentOffset.y + dy)
         }
-        // The keyboard edge itself can be behind an enclosing clip.
-        tryMove(cursor.maxY - min(keys.minY, exposed.maxY), horizontal: false)
-        tryMove(cursor.minY - max(keys.maxY, exposed.minY), horizontal: false)
-        tryMove(cursor.maxX - min(keys.minX, exposed.maxX), horizontal: true)
-        tryMove(cursor.minX - max(keys.maxX, exposed.minX), horizontal: true)
+        // For each exit, move just far enough on the other axis to enter the clip.
+        let enterX = max(cursor.maxX - exposed.maxX, min(0, cursor.minX - exposed.minX))
+        let enterY = max(cursor.maxY - exposed.maxY, min(0, cursor.minY - exposed.minY))
+        tryMove(enterX, cursor.maxY - min(keys.minY, exposed.maxY))
+        tryMove(enterX, cursor.minY - max(keys.maxY, exposed.minY))
+        tryMove(cursor.maxX - min(keys.minX, exposed.maxX), enterY)
+        tryMove(cursor.minX - max(keys.maxX, exposed.minX), enterY)
         if best.isFinite { choice = (scroll, target) }
       }
       if let (port, offset) = choice { port.setContentOffset(offset, animated: false) }
@@ -236,7 +240,7 @@ final class KeyboardHost: NSObject {
     let rect: CGRect
     if notification.name == UIResponder.keyboardWillHideNotification {
       // A pinch can report a hide at the floating destination. Confirm it with the guide.
-      if let end, end == observedFrame, let root, let window = root.window {
+      if let end, end == observedFrame || end == undockedFrame, let root, let window = root.window {
         let live = root.keyboardLayoutGuide.layoutFrame
         if !live.isEmpty, live.width < root.bounds.width, live.intersects(root.bounds),
           root.convert(live, to: window.screen.coordinateSpace) == end

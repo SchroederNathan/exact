@@ -366,7 +366,9 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
 
     let mut calls = Vec::new();
     if shown && !selected.worker_engine {
-        let submit = selected.field && selected.archive_plan.piece == "inputs";
+        // The inputs piece keeps the site for a plan update that adds a handler.
+        let submit =
+            selected.field_submit || (selected.field && selected.archive_plan.piece == "inputs");
         for (enabled, name) in [
             (selected.field, "field_policy"),
             (submit, "field_submit"),
@@ -669,7 +671,7 @@ fn emit_field_and_tier2_links(selected: &SelectedPlan, swift: &mut String) {
   let editor = (view as? SceneTextAreaScroll)?.documentView ?? view
   return (editor as? MacDraftEditor)?.nodeId
 }"#], "nil";
-        "deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32)" => "host.deliverFieldSubmit(nodeId: id)";
+        "deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) -> Bool" => "host.deliverFieldSubmit(nodeId: id)", "false";
     }
     let recipient = |source| optional(selected.recipient_fields, source);
     swift_sources!(swift; selected.field => [

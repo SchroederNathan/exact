@@ -88,6 +88,25 @@ fn type_only_import_shares_the_contract_without_pulling_in_a_provider() {
         .unwrap_err()
         .contains("web"));
 }
+
+#[test]
+fn swift_escapes_operation_keywords_without_renaming_exports() {
+    let source = "module:
+  async import(label: string) -> string
+  present precedencegroup() -> unit
+  async importFile() -> string
+";
+    let (module, _) = parse::read(source, "local/meter").unwrap();
+    let schema = &module.schema;
+    let swift = codegen::generate_swift6(schema, "core", "ExactModules").unwrap();
+    assert_eq!(schema.operations[0].name, "import");
+    assert!(swift
+        .content
+        .contains("func `import`(context: CallContext, args: LocalMeter_ImportArgs)"));
+    assert!(swift.content.contains("func `precedencegroup`("));
+    assert!(swift.content.contains("func importFile("));
+}
+
 #[test]
 fn seeded_ambiguous_identity_invalid_member_and_cycles_fail_at_the_source() {
     let app = App::new();
