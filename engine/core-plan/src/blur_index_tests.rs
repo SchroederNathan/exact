@@ -17,8 +17,13 @@ fn an_index_guard_can_count_computed_lists() {
         "data.map(name => [name]).flat()",
         r#"data == ["Lake"] ? data : ["Rock"]"#,
         "match maybe { case some(rows) => rows, case none => data }",
+        "match first(data) { case some(name) => [name], case none => data }",
+        "match data.at(0) { case some(name) => [name], case none => [] }",
         "[query.trim()]",
         r#"query.trim().split(" ")"#,
+        r#"query.replaceAll(" ", "-").split("-")"#,
+        r#"(42).toFixed(2).split(".")"#,
+        "match parseNumber(query) { case some(n) => range(n), case none => [1] }",
         r#"[Entry(name="Lake")]"#,
     ] {
         let p = plan(&format!(
@@ -77,8 +82,23 @@ fn an_index_source_checks_the_inputs_to_list_calls() {
         ("2", r#""no""#, "range(source)"),
         (r#""A,B""#, "1", r#"source.split(",")"#),
         ("[2]", r#"["no"]"#, "range(sum(source))"),
+        (
+            "2",
+            "false",
+            "match [1].at(source) { case some(x) => [x], case none => [] }",
+        ),
         (r#"[["A"]]"#, r#"["A"]"#, "source.flat()"),
         ("[2]", r#"["no"]"#, "source.concat([1])"),
+        (
+            "[2]",
+            "4",
+            "match first(source) { case some(x) => [x], case none => [] }",
+        ),
+        (
+            "[2]",
+            "4",
+            "match source.at(0) { case some(x) => [x], case none => [] }",
+        ),
     ] {
         let mut p = plan(&format!(
             r#"component App:
@@ -94,8 +114,11 @@ fn an_index_source_checks_the_inputs_to_list_calls() {
         ));
         check_filter_mount(&p, true);
         let body = p.derives[0].body;
-        assert_eq!(p.code(body)[..2], [Opcode::LoadSlot as u8, 0]);
-        p.code.to_mut()[body.offset as usize + 1] = 1;
+        let load = exact_plan::bytecode::instructions_of(p.code_at(body))
+            .map(Result::unwrap)
+            .find(|s| s.op == Opcode::LoadSlot && s.args[0] == 0)
+            .unwrap();
+        p.code.to_mut()[body.offset as usize + load.pc + 1] = 1;
         check_filter_mount(&p, false);
     }
 }

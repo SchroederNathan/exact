@@ -57,6 +57,9 @@ fn producer_call(p: &Plan, stack: &mut Vec<Operand>, call: Stdlib) -> Option<Ope
     let (kind, detail) = stack.pop()?;
     let mut take = |kind| stack.pop().filter(|v| v.0 == kind).map(|v| v.1);
     let result = match (call, kind, detail) {
+        (First, List, _) => return Some((Optional, detail)),
+        (At, Number, _) => return Some((Optional, take(List)?)),
+        (ParseNumber, String, _) => return Some((Optional, Scalar(Number))),
         (Range, Number, _) => return Some((List, Scalar(Number))),
         (Split, String, _) if take(String).is_some() => return Some((List, Scalar(String))),
         (Slice, Number, _) if take(Number).is_some() => {
@@ -74,20 +77,22 @@ fn producer_call(p: &Plan, stack: &mut Vec<Operand>, call: Stdlib) -> Option<Ope
         (Sum, List, Plain | Empty | Scalar(Number)) => Number,
         (Length, List | String, _) => Number,
         (IsEmpty, List | String, _) => Bool,
-        (Trim | ToLowerCase | ToUpperCase | EscapeHtml, String, _) => String,
+        (
+            Trim | ToLowerCase | ToUpperCase | EscapeHtml | EncodeURIComponent | EncodeRouteSegment,
+            String,
+            _,
+        ) => String,
+        (ToFixed | FormatDecimal, Number, _) if take(Number).is_some() => String,
+        (ReplaceAll, String, _) if take(String).is_some() && take(String).is_some() => String,
         (ToString, Bool | Number | String, _) => String,
         (Min | Max, Number, _) if take(Number).is_some() => Number,
         (Round | Ceil | Floor | Sin | Cos, Number, _) => Number,
         (StartsWith | EndsWith, String, _) if take(String).is_some() => Bool,
-        (IndexOf | Includes, _, _)
-            if matches!((stack.pop()?.0, kind), (List, _) | (String, String)) =>
-        {
-            if call == Includes {
-                Bool
-            } else {
-                Number
-            }
-        }
+        (IndexOf | Includes, _, _) => match (stack.pop()?.0, kind) {
+            (List, _) | (String, String) if call == Includes => Bool,
+            (List, _) | (String, String) => Number,
+            _ => return None,
+        },
         _ => return None,
     };
     Some((result, Plain))
@@ -316,12 +321,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 locals.pop()?;
                 continue;
             }
-            Op::Unwrap if producer => {
-                let (Optional, Typed(ty)) = stack.pop()? else {
-                    return None;
-                };
-                operand_kind(ty)?
-            }
+            Op::Unwrap if producer => match stack.pop()? {
+                (Optional, Typed(ty)) => operand_kind(ty)?,
+                (Optional, Scalar(kind)) => kind,
+                _ => return None,
+            },
             Op::Pop if producer => {
                 stack.pop()?;
                 continue;
