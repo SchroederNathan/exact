@@ -364,6 +364,15 @@ mod domain {
         b.is_style(crate::vocab::StyleId::Display)
     }
 
+    // Region arms use a separate table of baked alternatives.
+    fn regional(p: &Plan, mut matches: impl FnMut(BindingsRow) -> bool) -> bool {
+        !p.regions.is_empty()
+            && p.nodes
+                .iter()
+                .filter(|n| n.arm.is_some())
+                .any(|n| node_bindings(p, &n).any(&mut matches))
+    }
+
     // The some arm discards the bound payload. The none arm pops the option
     // that JumpIfNone inspected. Both leave just their literal at Return.
     fn optional_display(p: &Plan, b: &BindingsRow, steps: &[Step], ret: u64) -> Option<[Value; 2]> {
@@ -386,15 +395,7 @@ mod domain {
             || row.late
             || ty.kind != exact_plan::TypeKind::Option
             || ty.elem.is_none()
-        {
-            return None;
-        }
-        // Region arms use a separate table of baked alternatives.
-        if !p.regions.is_empty()
-            && p.nodes
-                .iter()
-                .filter(|n| n.arm.is_some())
-                .any(|n| n.bindings.iter().any(|id| p.binding(id) == *b))
+            || regional(p, |row| row == *b)
         {
             return None;
         }
@@ -637,10 +638,7 @@ mod domain {
         mut add: impl FnMut(Value) -> Option<()>,
     ) -> Option<()> {
         let expr = value_expr(p, b)?;
-        let slot = match nested_slot {
-            Some(id) => Some(id),
-            None => direct(&p.code_at(expr), Opcode::LoadSlot).map(SlotsId),
-        };
+        let slot = nested_slot.or_else(|| direct(&p.code_at(expr), Opcode::LoadSlot).map(SlotsId));
         let Some(slot) = slot else {
             let (steps, ret) = decode(&p.code_at(expr))?;
             if const { SELECT & crate::OPTIONAL_DISPLAY != 0 } && expr == b.expr && display(b) {
@@ -674,7 +672,7 @@ mod domain {
         {
             return None;
         }
-        let initial = Scan::scalar(&p.code_at(p.slot(slot).init))?;
+        let initial = Scan::scalar(&p.code_at(row.init))?;
         add(match initial {
             crate::code::Value::Number(n) => Value::Number(n),
             crate::code::Value::Str(s) => Value::str(p.str(s)),
@@ -743,13 +741,9 @@ mod domain {
         if external_slot(p, slot) || p.type_(p.slot(slot).ty).kind != exact_plan::TypeKind::String {
             return None;
         }
-        // Region arms use a separate table of baked style alternatives.
-        if !p.regions.is_empty()
-            && p.nodes.iter().filter(|n| n.arm.is_some()).any(|n| {
-                node_bindings(p, &n)
-                    .any(|b| display(&b) && direct(&p.code_at(b.expr), LoadSlot) == Some(slot.0))
-            })
-        {
+        if regional(p, |b| {
+            display(&b) && direct(&p.code_at(b.expr), LoadSlot) == Some(slot.0)
+        }) {
             return None;
         }
         let (steps, _) = decode(code)?;
