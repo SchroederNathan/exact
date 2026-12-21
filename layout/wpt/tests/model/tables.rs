@@ -35,6 +35,7 @@ pub(super) struct TableStyle {
     pub(super) baseline: bool,
     pub(super) minimum: bool,
     bottom_caption: bool,
+    allows_stretched_parts: bool,
 }
 
 impl TableStyle {
@@ -117,6 +118,7 @@ pub(super) fn resolve(
         baseline,
         minimum,
         bottom_caption,
+        allows_stretched_parts: rules.keys().all(|key| stretch_property(name, key)),
     })
 }
 
@@ -226,8 +228,8 @@ impl Build<'_, '_, '_> {
         {
             return Err("table part geometry".into());
         }
-        for (i, cascade) in self.doc.cascades().enumerate() {
-            let name = nodes[i].name.as_str();
+        for (i, node) in nodes.iter().enumerate() {
+            let name = node.name.as_str();
             if super::metadata(name) {
                 continue;
             }
@@ -250,13 +252,12 @@ impl Build<'_, '_, '_> {
                 "caption" => s.size[1].is_stretch() && self.fixed_table_content(i).is_some(),
                 _ => false,
             };
-            let rules = cascade?.physical(s.writing);
             if !simple
+                || !self.styles[i].table.allows_stretched_parts
                 || s.writing != Writing::default()
                 || self.before_boxes[i].is_some()
                 || s.border != LayoutSides::default()
                 || s.padding.iter().any(|v| !v.is_zero_px())
-                || !rules.keys().all(|key| stretch_property(name, key))
             {
                 return Err("stretched table parts".into());
             }
