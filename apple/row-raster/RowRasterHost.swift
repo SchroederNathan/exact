@@ -207,15 +207,6 @@ final class RowRasterHost {
     currentScrollVelocity(scrollId) >= 20_000
   }
 
-  private func rasterScaleForRow(
-    scrollId: Int64, baseScale: CGFloat
-  ) -> (scale: CGFloat, isDraft: Bool) {
-    if scrollId >= 0 && baseScale > 1.0 && isExtremeScrollVelocity(UInt32(scrollId)) {
-      return (1.0, true)
-    }
-    return (baseScale, false)
-  }
-
   private func draftKey(for snap: RowRasterSnapshot) -> RowRasterKey {
     RowRasterKey(
       contentDigest: snap.key.contentDigest,
@@ -1249,8 +1240,12 @@ final class RowRasterHost {
   @discardableResult
   func enqueueRaster(rowId: UInt32, nodeGeneration: UInt32, captured: CapturedRow) -> Bool {
     let scrollParent = owner?.snapshot?.parent(rowId) ?? -1
-    let (renderScale, fastOffscreen) = rasterScaleForRow(
-      scrollId: scrollParent, baseScale: captured.snapshot.scale)
+    // Draft workers can only hand their result to an offscreen row. A live tile
+    // keeps its previous image until the replacement passes the full key check.
+    let fastOffscreen =
+      activeTiles[rowId] == nil && scrollParent >= 0 && captured.snapshot.scale > 1
+      && isExtremeScrollVelocity(UInt32(scrollParent))
+    let renderScale = fastOffscreen ? 1 : captured.snapshot.scale
     let renderSnap: RowRasterSnapshot
     if fastOffscreen {
       let lowKey = draftKey(for: captured.snapshot)
@@ -1280,9 +1275,7 @@ final class RowRasterHost {
     let expectedKey = captured.snapshot.key
     let expectedEpoch = shelf.envEpoch
     if case .refusedPinnedBudget = admission {
-      // Never strand an offscreen row in `pendingOffscreenRows` with no worker running
-      // (which would otherwise force a 20 ms synchronous main-thread render on entry):
-      // render it off-main without charging the full resident shelf.
+      // The uncached image can replace its live tile or fill the original deferred row.
       inFlightTokens[rowId]?.cancel()
       let token = RasterCancelToken()
       inFlightTokens[rowId] = token
@@ -1295,14 +1288,26 @@ final class RowRasterHost {
             self.shelf.envEpoch == expectedEpoch
           else { return }
           self.inFlightTokens.removeValue(forKey: rowId)
-          guard let pending = self.pendingOffscreenRows[rowId],
-            pending.nodeGeneration == nodeGeneration,
-            pending.captured?.snapshot.key == expectedKey,
-            let image, scene.node(rowId)?.generation == nodeGeneration
+          guard let image, let node = scene.node(rowId), node.generation == nodeGeneration
           else { return }
+          let current: CapturedRow
+          if let pending = self.pendingOffscreenRows[rowId] {
+            guard pending.nodeGeneration == nodeGeneration,
+              pending.captured?.snapshot.key == expectedKey
+            else { return }
+            current = captured
+          } else {
+            guard self.activeTiles[rowId]?.nodeGeneration == nodeGeneration,
+              let fresh = self.captureRowIfEligible(
+                rowId: rowId, rowNode: node, view: owner, snapshot: scene,
+                scale: self.currentScale(owner)),
+              fresh.snapshot.key == expectedKey
+            else { return }
+            current = fresh
+          }
           self.installCapturedTile(
             rowId: rowId, nodeGeneration: nodeGeneration, snapshotKey: renderSnap.key,
-            image: image, scale: renderScale, captured: captured, view: owner, scene: scene,
+            image: image, scale: renderScale, captured: current, view: owner, scene: scene,
             warmAssets: !fastOffscreen)
         }
       }

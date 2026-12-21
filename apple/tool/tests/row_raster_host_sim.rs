@@ -674,6 +674,51 @@ struct RowRasterHostSimTests {
     view.views[56] = nil
 
     test_scene_move(60, 2)
+    let active = deferRows([60])
+    let shelf = active.shelf
+    scroll.contentOffset.y = 590
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    func waitUntil(_ ready: () -> Bool) -> Bool {
+      let deadline = Date().addingTimeInterval(2)
+      while !ready() && Date() < deadline {
+        _ = RunLoop.main.run(mode: .default, before: deadline)
+      }
+      return ready()
+    }
+    func updateText(_ text: String) -> RowRasterKey? {
+      setNode(61, kind: .text, frame: overlap, parent: 60, role: .text, text: text)
+      return active.captureRowIfEligible(
+        rowId: 60, rowNode: scene.node(60)!, view: view, snapshot: scene,
+        scale: active.currentScale(view))?.snapshot.key
+    }
+    check(waitUntil { shelf.inFlightCount == 0 } && active.activeTiles[60] != nil,
+      "expected a completed tile before the in-place updates")
+    let now = CACurrentMediaTime()
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: now)
+    scroll.contentOffset.y += 60
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: now + 0.001)
+    let fastKey = updateText("New while scrolling")
+    check(active.currentScrollVelocity(2) >= 20_000 && active.currentScale(view) > 1
+      && fastKey != nil && apply([61]).isEmpty, "expected a high-speed Retina redraw")
+    check(waitUntil { shelf.inFlightCount == 0 } && active.activeTiles[60]?.key == fastKey,
+      "a fast active redraw kept stale text")
+
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: now + 0.3)
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
+    shelf.trimRestingTo(targetBytes: 0)
+    // Occupy the remaining budget with a reservation, without allocating a large image.
+    let pressure = RowRasterKey(contentDigest: 42, envEpoch: shelf.envEpoch, widthPx: 4,
+      heightPx: Int32((shelf.maxBytes - shelf.totalChargedBytes) / 16))
+    guard case .admitted(let charge) = shelf.reserve(node: 20, nodeGeneration: 1, key: pressure),
+      let readyKey = updateText("Photo ready"),
+      case .refusedPinnedBudget = shelf.reserve(node: 60, nodeGeneration: 1, key: readyKey)
+    else { return check(false, "expected the active tile to pin the remaining space") }
+    active.deferredAssetRepaints[60] = (2, 1)
+    active.flushDeferredAssetRepaints(view: view, scroll: scroll)
+    check(waitUntil { active.activeTiles[60]?.key == readyKey },
+      "a pinned shelf dropped the active image repaint")
+    shelf.finishWorker(stamp: charge, image: nil, currentNodeGeneration: 1)
+
     setNode(61, kind: .nativeview, frame: overlap, parent: 60)
     setNode(55, kind: .text, frame: overlap, parent: 60, role: .text, text: "Photo")
     for mixed in [false, true] {
