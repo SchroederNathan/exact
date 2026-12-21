@@ -243,20 +243,29 @@ fn settlement_order<const DATA: bool, const SELECT: u32>(
     let mut dependencies = |i, body| {
         let mut reads_producer = false;
         Scan::default().walk(&p.code_at(body), |s| {
-            use Opcode::*;
-            let id = s.args[0] as usize;
             let source = match s.op {
-                LoadDerive => id,
-                LoadResource | CurrentResource | FailedResource | FailureResource
-                    if DATA && !deferred(id) =>
+                Opcode::LoadDerive => s.args[0] as usize,
+                Opcode::LoadResource
+                | Opcode::CurrentResource
+                | Opcode::FailedResource
+                | Opcode::FailureResource
+                    if DATA && deferred(s.args[0] as usize) =>
                 {
-                    n + id
+                    return
                 }
-                PendingResource | HasMoreResource | CappedResource | PendingMoreResource
-                | FailedMoreResource | FailureMoreResource
+                Opcode::LoadResource
+                | Opcode::PendingResource
+                | Opcode::FailedResource
+                | Opcode::FailureResource
+                | Opcode::CurrentResource
+                | Opcode::HasMoreResource
+                | Opcode::CappedResource
+                | Opcode::PendingMoreResource
+                | Opcode::FailedMoreResource
+                | Opcode::FailureMoreResource
                     if DATA =>
                 {
-                    n + id
+                    n + s.args[0] as usize
                 }
                 _ => return,
             };
@@ -553,30 +562,65 @@ mod domain {
         // must finish at the final decision before either literal arm can be read.
         if guard.is_empty()
             || !guard.iter().all(|&(at, op, arg)| {
-                use Opcode::*;
-                let terminal_jump =
-                    || p.surface == "terminal" && (arg <= *decision || arg == *other);
-                match op {
-                    Jump | JumpIfFalse | JumpIfNone | Filter => {
-                        at < arg
-                            && arg <= *decision
-                            && (arg == *decision
-                                || guard.binary_search_by_key(&arg, |s| s.0).is_ok())
-                            || terminal_jump()
-                    }
-                    Map => terminal_jump(),
-                    Call if const { SELECT & crate::GUARD_CALLS != 0 } => {
-                        super::guard_call(row, arg).is_some()
-                    }
-                    LoadSlot | LoadDerive | LoadItem | LoadIndex | LoadBound | LoadParam
-                    | Field | LoadResource | PendingResource | FailedResource | CurrentResource
-                    | HasMoreResource | CappedResource | PendingMoreResource
-                    | FailedMoreResource | FailureMoreResource | PendingMutation
-                    | FailedMutation | Str | Number | Bool | Some | None | List | Record
-                    | Concat | Add | Sub | Mul | Div | Rem | Neg | Eq | Ne | Lt | Le | Gt | Ge
-                    | Not | LoadLocal | BindLocal | DropLocal | Unwrap | Pop => true,
-                    _ => false,
-                }
+                let jump = matches!(
+                    op,
+                    Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Filter
+                );
+                matches!(
+                    op,
+                    Opcode::LoadSlot
+                        | Opcode::LoadDerive
+                        | Opcode::LoadResource
+                        | Opcode::PendingResource
+                        | Opcode::FailedResource
+                        | Opcode::CurrentResource
+                        | Opcode::HasMoreResource
+                        | Opcode::CappedResource
+                        | Opcode::PendingMoreResource
+                        | Opcode::FailedMoreResource
+                        | Opcode::FailureMoreResource
+                        | Opcode::PendingMutation
+                        | Opcode::FailedMutation
+                        | Opcode::LoadItem
+                        | Opcode::LoadIndex
+                        | Opcode::LoadBound
+                        | Opcode::LoadParam
+                        | Opcode::Field
+                        | Opcode::Str
+                        | Opcode::Number
+                        | Opcode::Bool
+                        | Opcode::Some
+                        | Opcode::None
+                        | Opcode::Add
+                        | Opcode::Sub
+                        | Opcode::Mul
+                        | Opcode::Div
+                        | Opcode::Rem
+                        | Opcode::Neg
+                        | Opcode::Eq
+                        | Opcode::Ne
+                        | Opcode::Lt
+                        | Opcode::Le
+                        | Opcode::Gt
+                        | Opcode::Ge
+                        | Opcode::Not
+                        | Opcode::LoadLocal
+                        | Opcode::BindLocal
+                        | Opcode::DropLocal
+                        | Opcode::Unwrap
+                        | Opcode::Pop
+                        | Opcode::Concat
+                        | Opcode::List
+                        | Opcode::Record
+                ) || (jump
+                    && at < arg
+                    && arg <= *decision
+                    && (arg == *decision || guard.binary_search_by_key(&arg, |s| s.0).is_ok()))
+                    || (p.surface == "terminal"
+                        && (jump || op == Opcode::Map)
+                        && (arg <= *decision || arg == *other))
+                    || (const { SELECT & crate::GUARD_CALLS != 0 }
+                        && super::guard_call(row, op, arg).is_some())
             })
         {
             return None;
@@ -1035,8 +1079,8 @@ pub const VIEWPORT_GUARD: u32 = 1;
 
 /// Return the call only when the binding's style admits it in the guards table.
 #[inline(never)]
-fn guard_call(b: &BindingsRow, function: u64) -> Option<Stdlib> {
-    if b.kind != exact_plan::BindingKind::Style {
+fn guard_call(b: &BindingsRow, op: Opcode, function: u64) -> Option<Stdlib> {
+    if op != Opcode::Call || b.kind != exact_plan::BindingKind::Style {
         return None;
     }
     let call = Stdlib::from_wire(function as u8)?;
