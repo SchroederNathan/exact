@@ -1,6 +1,38 @@
 use super::{finding, finding_sites, run};
 
 #[test]
+fn ios_locates_a_refused_filter_in_an_account_collection() {
+    let manifest = include_bytes!("../../../contract/tests/fixtures/account/app.json");
+    let source = include_str!("../../../contract/tests/fixtures/account/app.contract")
+        .replace(
+            "component Notebook:",
+            "component Notebook:\n  state query = \" \"",
+        )
+        .replace(
+            "text profile.subject",
+            "text profile.subject filter=(query.trim())",
+        );
+    let files = [
+        ("app.contract", source.as_bytes()),
+        ("app.json", manifest.as_slice()),
+    ];
+    let (out, _) = run("exact check ios", &files);
+    let error = finding(&out, "style-binding.computed").expect("filter refusal");
+    let range = error.range.as_ref().unwrap();
+    assert_eq!(&source[range.start..range.end], "filter");
+    assert!(error.expected.as_deref().unwrap().contains("blur(4px)"));
+    let fixed = source.replace(
+        "query.trim()",
+        r#"query.trim().isEmpty() ? "none" : "blur(4px)""#,
+    );
+    let (out, _) = run(
+        "exact check ios",
+        &[("app.contract", fixed.as_bytes()), ("app.json", manifest)],
+    );
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+}
+
+#[test]
 fn ios_locates_a_refused_filter_and_accepts_the_suggested_blur() {
     let source = r#"component App:
   state query = " "

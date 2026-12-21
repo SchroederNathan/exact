@@ -404,15 +404,9 @@ fn build_at(
         )
         .map_err(|message| Failure::finding(message.to_string(), &fix))?;
         if resident.is_none() {
-            let mut gaps = Vec::new();
-            if let Err(reason) =
-                origin::admit_engine_with_sites(&compiled.0, origin.as_ref(), &mut gaps)
-            {
-                let failure = crate::admit::paint_failure(&compiled.0, &compiled.1, &gaps, &reason);
-                return Err(failure.unwrap_or_else(|| {
-                    Failure::finding(format!("iOS core engine cannot admit plan: {reason}"), &fix)
-                }));
-            }
+            origin::admit_mapped(&compiled, origin.as_ref(), |reason| {
+                Failure::finding(format!("iOS core engine cannot admit plan: {reason}"), &fix)
+            })?;
         }
         let vector_data = (!has_canvas
             && (resident.is_some() || exact_apple_stamp::vectors::needed(&compiled.0)))

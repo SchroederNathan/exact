@@ -138,6 +138,18 @@ pub fn fixed_answers(app: &Path, plan: Plan) -> std::result::Result<Plan, String
     })
 }
 
+pub(super) fn admit_mapped(
+    (plan, map): &(Plan, SourceMap),
+    origin: Option<&Origin>,
+    fallback: impl FnOnce(String) -> Failure,
+) -> Result<()> {
+    let mut gaps = Vec::new();
+    admit_engine_with_sites(plan, origin, &mut gaps).map_err(|reason| {
+        crate::admit::paint_failure(plan, map, &gaps, &reason).unwrap_or_else(|| fallback(reason))
+    })
+}
+
+#[cfg(test)]
 pub(super) fn admit_engine(
     plan: &Plan,
     origin: Option<&Origin>,
@@ -145,7 +157,7 @@ pub(super) fn admit_engine(
     admit_engine_with_sites(plan, origin, &mut Vec::new())
 }
 
-pub(super) fn admit_engine_with_sites(
+fn admit_engine_with_sites(
     plan: &Plan,
     origin: Option<&Origin>,
     sites: &mut Vec<exact_core_plan::AdmissionSite>,
@@ -164,7 +176,9 @@ pub fn admit_ios_collection(
     let app = compiled.directory.clone();
     let (mapped, origin) =
         select_collection(source, Target::Standalone(&app, false), compiled, false)?;
-    admit_engine(&mapped.0, Some(&origin)).map_err(|why| refusal(source, origin.range, why))?;
+    admit_mapped(&mapped, Some(&origin), |why| {
+        refusal(source, origin.range.clone(), why)
+    })?;
     Ok(mapped)
 }
 
