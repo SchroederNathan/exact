@@ -481,6 +481,7 @@ fn tag(element: ElementRef<'_>, markers: &mut BTreeSet<String>) -> Result<(), St
             ("input", "size")
             | ("select", "multiple" | "size")
             | ("textarea", "cols")
+            | ("td", "rowspan")
             | ("img", "src" | "width" | "height" | "alt")
             | ("canvas" | "div", "width" | "height")
             | ("a", "href")

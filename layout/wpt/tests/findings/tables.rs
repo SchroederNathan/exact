@@ -1,6 +1,93 @@
 use super::{admit, fixture, refuse, Outcome, CHECK};
 
 #[test]
+fn stretched_cells_reserve_their_column_until_the_end_of_the_span() {
+    let page = r#"<style>table {border-spacing:0} td {padding:0;height:stretch}</style>
+        <table id="t" data-expected-width="65" data-expected-height="27">
+            <tbody data-expected-height="24">
+                <tr data-expected-height="10">
+                    <td><div style="width:10px;height:10px"></div></td>
+                    <td rowspan="2" data-expected-width="20" data-expected-height="24">
+                        <div style="width:20px;height:15px"></div>
+                    </td>
+                    <td><div style="width:30px;height:4px"></div></td>
+                </tr>
+                <tr data-expected-height="14">
+                    <td><div style="width:12px;height:14px"></div></td>
+                    <td data-expected-width="33"><div style="width:33px;height:9px"></div></td>
+                </tr>
+            </tbody>
+            <tbody><tr>
+                <td><div style="width:4px;height:3px"></div></td>
+                <td data-expected-width="20"><div style="width:7px;height:2px"></div></td>
+                <td><div style="width:1px;height:1px"></div></td>
+            </tr></tbody>
+        </table>"#;
+    for span in ["0", "2", "65534"] {
+        let attr = format!(r#"rowspan="{span}""#);
+        let case = page.replace(r#"rowspan="2""#, &attr);
+        let run = fixture(&case, CHECK, crate::seeds::HARNESS);
+        assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+        let html = run.html.unwrap();
+        assert!(html.contains(&attr) && html.contains("height:stretch;"));
+    }
+    let changed = page.replace("width:33px", "width:34px");
+    let run = fixture(&changed, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(diff) if
+        diff.attribute == "data-expected-width" && diff.got == "66"));
+    for span in ["", "+2", " 2", "2.0", "-1", "65535"] {
+        let changed = page.replace(r#"rowspan="2""#, &format!(r#"rowspan="{span}""#));
+        refuse(&changed, CHECK, "attribute td.rowspan");
+    }
+    refuse(&page.replace(r#"rowspan="2""#, ""), CHECK, "table columns");
+    refuse(
+        &page.replace(
+            r#"<tr data-expected-height="14">"#,
+            r#"<tr><td><div style="width:1px;height:1px"></div></td>"#,
+        ),
+        CHECK,
+        "table columns",
+    );
+}
+
+#[test]
+fn a_spanning_cell_must_fit_the_rows_and_the_spacing_between_them() {
+    let page = r#"<style>table {border-spacing:1px 3px} td {padding:0}</style>
+        <table id="t" data-expected-height="33">
+            <tr><td><div style="width:10px;height:10px"></div></td>
+                <td rowspan="2" data-expected-height="27" style="height:stretch">
+                    <div style="width:2px;height:27px"></div>
+                </td>
+            </tr>
+            <tr><td><div style="width:11px;height:14px"></div></td></tr>
+        </table>"#;
+    admit(page, CHECK);
+    let tall = page.replace("height:27px", "height:27.25px");
+    refuse(&tall, CHECK, "table span height");
+    refuse(
+        &tall.replace("height:stretch", ""),
+        CHECK,
+        "table span height",
+    );
+    refuse(
+        &page.replace("height:14px", "height:50%"),
+        CHECK,
+        "stretched table parts",
+    );
+}
+
+#[test]
+fn stretched_rows_cannot_share_excess_table_height_across_groups() {
+    let page = r#"<style>table {border-spacing:0;height:stretch}
+            tr {height:stretch} td {padding:0} td div {width:10px;height:0}</style>
+        <div style="height:45px"><table id="t" data-expected-height="45">
+            <tbody data-expected-height="23"><tr><td><div></div></td></tr></tbody>
+            <tbody><tr><td><div></div></td></tr><tr><td><div></div></td></tr></tbody>
+        </table></div>"#;
+    refuse(page, CHECK, "stretched table parts");
+}
+
+#[test]
 fn stretched_table_parts_follow_the_rows_sized_by_the_cells() {
     for part in ["tbody", "tr", "td", "tbody, tr, td"] {
         let page = format!(

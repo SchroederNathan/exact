@@ -478,10 +478,16 @@ refuse lost matches by name, and the ordinary replay names new matches.
   consumes room inside the content box. Rows and groups span their cells.
   In horizontal tables, a row group, row or cell can use `height: stretch`
   when each cell holds one empty block with fixed pixel dimensions. The
-  grid sizes the rows from their contents. The table can have automatic
-  or stretched height and automatic width. Require zero borders and
-  padding, one static check of table or part sizes, and stable selectors
-  when the harness appends its log.
+  grid sizes the rows from their contents. The table needs automatic
+  width. Its height can be automatic, or stretched with one row group.
+  Require zero borders and padding, one static check of table or part
+  sizes, and stable selectors when the harness appends its log.
+
+  Under the same conditions, a decimal `rowspan` from 0 to 65,534 can
+  reserve a cell's column through later rows in the same group. Zero
+  extends to the last row. Each row must start at least one cell and
+  fill the remaining columns. The spanning content must fit the heights
+  established by single-row cells plus the spacing between those rows.
   When only table widths are checked in horizontal flow, cells may
   contain fixed inline blocks if the unverified line strut cannot
   affect those widths. The reader refuses ratio tables as

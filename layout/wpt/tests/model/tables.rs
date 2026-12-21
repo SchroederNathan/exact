@@ -174,12 +174,10 @@ impl Build<'_, '_, '_> {
     pub(super) fn validate_stretched_parts(&self) -> Result<(), String> {
         let nodes = &self.doc.elements;
         let part = |i: usize| matches!(nodes[i].name.as_str(), "tbody" | "tr" | "td");
-        if !self
-            .computed
-            .iter()
-            .enumerate()
-            .any(|(i, computed)| part(i) && computed.style.size[1].is_stretch())
-        {
+        if !self.computed.iter().enumerate().any(|(i, computed)| {
+            part(i)
+                && (computed.style.size[1].is_stretch() || nodes[i].attrs.contains_key("rowspan"))
+        }) {
             return Ok(());
         }
         let sizes = |i| part(i) || nodes[i].name == "table";
@@ -203,8 +201,12 @@ impl Build<'_, '_, '_> {
                     .into_iter()
                     .all(|v| v == LengthValue::Auto || v.is_nonneg_finite_px()),
                 "table" => {
+                    // The browser distributes extra height among groups before rows.
                     s.size[0] == LengthValue::Auto
-                        && (s.size[1] == LengthValue::Auto || s.size[1].is_stretch())
+                        && (s.size[1] == LengthValue::Auto
+                            || (s.size[1].is_stretch()
+                                && super::flow::only_child(self.doc, i)
+                                    .is_some_and(|child| nodes[child].name == "tbody")))
                 }
                 "tr" | "tbody" => self.styles[i].unstyled || s.size[1].is_stretch(),
                 "td" => self.fixed_table_content(i).is_some(),
@@ -473,6 +475,22 @@ impl Build<'_, '_, '_> {
         Ok(style)
     }
 
+    fn row_span(&self, cell: usize, remaining: usize) -> Result<usize, String> {
+        let Some(value) = self.doc.elements[cell].attrs.get("rowspan") else {
+            return Ok(1);
+        };
+        let n = value.parse::<u16>().map_err(|_| "attribute td.rowspan")?;
+        if n == u16::MAX || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("attribute td.rowspan".into());
+        }
+        // HTML §4.9.12.1 ends even a downward-growing cell at its row group.
+        Ok(if n == 0 {
+            remaining
+        } else {
+            remaining.min(usize::from(n))
+        })
+    }
+
     fn native_rows(
         &mut self,
         index: usize,
@@ -503,22 +521,55 @@ impl Build<'_, '_, '_> {
                 return Err("table track limit".into());
             }
             self.row_box(table, group, line, rows.len())?;
-            for row in rows {
+            let mut occupied_until = vec![0; columns];
+            let mut required = vec![LayoutSum::ZERO; rows.len()];
+            let mut top = LayoutSum::ZERO;
+            let spacing = parity::unit(self.styles[index].table.spacing[1]);
+            for (r, &row) in rows.iter().enumerate() {
                 let cells = self.parts(row, &["td"])?;
-                if cells.is_empty() || (columns != 0 && cells.len() != columns) {
+                if cells.is_empty() {
                     return Err("table columns".into());
                 }
-                columns = cells.len();
+                if columns == 0 {
+                    columns = cells.len();
+                    occupied_until.resize(columns, 0);
+                }
                 self.row_box(table, row, line, 1)?;
-                for (column, cell) in cells.into_iter().enumerate() {
+                let mut bottom = top;
+                let mut free = occupied_until
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(_, until)| **until <= r);
+                for cell in cells {
+                    let (column, until) = free.next().ok_or("table columns")?;
+                    let span = self.row_span(cell, rows.len() - r)?;
+                    *until = r + span;
+                    // Grid and table layout distribute a spanning cell's excess
+                    // differently. Single-row cells must establish enough height.
+                    if let Some([_, LengthValue::Px(h)]) = self.fixed_table_content(cell) {
+                        let end = top.add_unit(parity::unit(h));
+                        if span == 1 {
+                            bottom = bottom.max(end);
+                        } else {
+                            let need = &mut required[*until - 1];
+                            *need = (*need).max(end);
+                        }
+                    }
                     let mut style = self.cell_style(cell, lines)?;
                     self.node(cell, Some(table), false)?;
                     style.grid_item.placement = [
                         [GridLine::Line(column as i32 + 1), GridLine::Span(1)],
-                        [GridLine::Line(line), GridLine::Span(1)],
+                        [GridLine::Line(line), GridLine::Span(span as u32)],
                     ];
                     self.tree.set_style(self.nodes[cell], style);
                 }
+                if free.next().is_some() {
+                    return Err("table columns".into());
+                }
+                if bottom < required[r] {
+                    return Err("table span height".into());
+                }
+                top = bottom.add_unit(spacing);
                 line += 1;
             }
         }
