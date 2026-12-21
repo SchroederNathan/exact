@@ -126,7 +126,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
     let mut falls_through = true;
     let mut direct = None;
     let mut callback_end = 0;
-    let mut ops = exact_plan::bytecode::instructions_of(plan.code_at(b.expr));
+    let mut ops = exact_plan::bytecode::instructions_of(plan.code_at(b.expr)).peekable();
     while let Some(step) = ops.next() {
         let step = step.ok()?;
         if step.pc < callback_end {
@@ -140,41 +140,40 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
             return None;
         }
         let arg = step.args[0];
-        // Only a direct read or its immediate field retains the declared enum.
-        // A call such as trim can produce a string outside that set.
         let direct_input = direct.take();
-        let mut operand_kind = |ty| {
-            direct = (step.pc == 0).then_some(ty);
-            let kind = plan.type_(ty).kind;
-            (positions && kind == Kind::List
-                || !matches!(kind, Kind::List | Kind::Option)
-                || Some(ty) == expected)
-                .then_some(kind)
-        };
-        // A jump into Field could supply a different record on the stack.
-        let mut field_type = |row: &exact_plan::TypesRow| {
-            let field = ops.next()?.ok()?;
-            if field.op != Op::Field
-                || joins.contains_key(&field.pc)
-                || field.args[0] >= u64::from(row.fields.len)
+        let mut operand_kind = |mut ty| {
+            let mut row = plan.type_(ty);
+            while row.kind == Kind::Record
+                && (FILTER || matches!(step.op, Op::LoadItem | Op::LoadResource))
+                && ops.peek()?.as_ref().ok()?.op == Op::Field
             {
-                return None;
+                // A jump into a projection could supply a different record.
+                let field = ops.next()?.ok()?;
+                if joins.contains_key(&field.pc) || field.args[0] >= u64::from(row.fields.len) {
+                    return None;
+                }
+                let id = exact_plan::FieldsId(row.fields.start + field.args[0] as u32);
+                ty = plan.field(id).ty;
+                row = plan.type_(ty);
+                if !FILTER {
+                    break;
+                }
             }
-            let id = exact_plan::FieldsId(row.fields.start + field.args[0] as u32);
-            Some(plan.field(id).ty)
+            direct = (step.pc == 0).then_some(ty);
+            match row.kind {
+                Kind::List | Kind::Record if positions => {}
+                Kind::List if FILTER && expected.is_some_and(|to| list_fits(plan, ty, to)) => {}
+                Kind::Record | Kind::List | Kind::Option if Some(ty) != expected => return None,
+                _ => {}
+            }
+            Some(row.kind)
         };
         let kind = match step.op {
             Op::Bool => Kind::Bool,
             Op::Str => Kind::String,
             Op::Number if f64::from_bits(arg).is_finite() => Kind::Number,
             Op::LoadSlot | Op::LoadDerive => {
-                let ty = checked_input(checked, arm, step.op, arg as u32)?;
-                let row = plan.type_(ty);
-                if positions && row.kind == Kind::Record {
-                    operand_kind(field_type(row)?)?
-                } else {
-                    operand_kind(ty)?
-                }
+                operand_kind(checked_input(checked, arm, step.op, arg as u32)?)?
             }
             Op::LoadResource if positions => operand_kind(plan.resources.get(arg as usize)?.ty)?,
             Op::LoadResource if SELECT & super::VIEWPORT_GUARD != 0 && rotation => {
@@ -183,7 +182,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 if plan.str(resource.source) != "exactViewport" || row.kind != Kind::Record {
                     return None;
                 }
-                operand_kind(field_type(row)?)?
+                operand_kind(resource.ty)?
             }
             Op::LoadItem | Op::LoadBound | Op::LoadIndex => {
                 let source = guard_source::<COMPONENTS>(plan, arm, arg, step.op)?;
@@ -204,20 +203,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                         calls,
                     )?;
                 }
-                let project = |item| {
-                    let row = plan.type_(item);
-                    if step.op == Op::LoadItem && row.kind == Kind::Record {
-                        operand_kind(field_type(row)?)
-                    } else {
-                        operand_kind(item)
-                    }
-                };
                 frame_input(
                     plan,
                     source,
                     step.op,
                     |arm, op, id| checked_input(checked, arm, op, id),
-                    project,
+                    operand_kind,
                 )?
             }
             Op::BindLocal if stack.pop()? == Kind::Bool => {
@@ -362,12 +353,21 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
         match kind {
             Kind::Bool | Kind::Number | Kind::String => {}
             Kind::List | Kind::Record if positions => {}
+            Kind::Record if FILTER && stack.is_empty() && expected.is_some() => {}
             Kind::List | Kind::Option if stack.is_empty() && expected.is_some() => {}
             _ => return None,
         }
         stack.push(kind);
     }
     None
+}
+
+fn list_fits(p: &Plan, source: TypesId, target: TypesId) -> bool {
+    let to = p.type_(target);
+    to.kind == Kind::List
+        && p.type_(source).elem == to.elem
+        && p.list_maximum(target)
+            .is_none_or(|limit| p.list_maximum(source).is_some_and(|max| max <= limit))
 }
 
 fn enum_fits(p: &Plan, source: TypesId, target: TypesId) -> bool {

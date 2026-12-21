@@ -579,16 +579,27 @@ fn an_index_guard_requires_a_list_field_in_the_hidden_caller() {
 }
 
 fn check_blur_projection(ty: &str, other: &str, names: &str, counts: &str, body: &str) {
-    let mut p = contract::compile_at_tier(
+    let p = contract::compile_at_tier(
         &format!(
             r#"type Group = {{ names: {ty}, counts: {other} }}
+type Form = {{ group: Group }}
 component App:
   state show = false
+  state form: Form = Form(group=Group(names={names}, counts={counts}))
+  state selected: Group? = some(Group(names={names}, counts={counts}))
   state groups: Group[] = [Group(names={names}, counts={counts})]
+  derive alias = form
   view:
     column:
       Panel(value={names})
       if show:
+        Panel(value=form.group.names)
+        Panel(value=alias.group.names)
+        match selected:
+          some(data):
+            Panel(value=data.names)
+          none:
+            text "Clear"
         for group, i in groups key=i:
           Panel(value=group.names)
 component Panel(value: {ty}):
@@ -600,17 +611,48 @@ component Panel(value: {ty}):
         contract::ComponentTier::Frames,
     )
     .unwrap();
-    assert_eq!(p.component_uses.len(), 2);
+    assert_eq!(p.component_uses.len(), 5);
     check_filter_mount(&p, true);
-    let caller = p.component_uses.iter().find(|c| c.arm.is_some()).unwrap();
-    let expr = p.args[caller.args.start as usize].expr;
-    let field = exact_plan::bytecode::instructions_of(p.code_at(expr))
-        .map(Result::unwrap)
-        .find(|i| i.op == Opcode::Field)
+    for caller in p.component_uses.iter().filter(|c| c.arm.is_some()) {
+        let expr = p.args[caller.args.start as usize].expr;
+        let field = exact_plan::bytecode::instructions_of(p.code_at(expr))
+            .map(Result::unwrap)
+            .filter(|i| i.op == Opcode::Field)
+            .last()
+            .unwrap();
+        assert!(field.args[0] <= 1);
+        let mut wrong = p.clone();
+        wrong.code.to_mut()[expr.offset as usize + field.pc + 1] ^= 1;
+        check_filter_mount(&wrong, false);
+    }
+}
+
+#[test]
+fn a_blur_list_prop_can_widen_the_length_bound() {
+    for ty in ["string[]", "string[8]"] {
+        let mut p = contract::compile_at_tier(
+            &format!(
+                r#"component App:
+  state short: string[4] = ["Lake"]
+  state long: string[9] = ["Rock"]
+  view:
+    column:
+      Panel(value=["Peak"])
+      Panel(value=short)
+component Panel(value: {ty}):
+  view:
+    column:
+      for name in value key=name:
+        text "Lake" filter=(name.trim().isEmpty() ? "none" : "blur(2px)")
+"#
+            ),
+            contract::ComponentTier::Frames,
+        )
         .unwrap();
-    assert!(field.args[0] <= 1);
-    p.code.to_mut()[expr.offset as usize + field.pc + 1] ^= 1;
-    check_filter_mount(&p, false);
+        check_filter_mount(&p, true);
+        p.slots[0].ty = p.slots[1].ty;
+        check_filter_mount(&p, ty == "string[]");
+    }
 }
 
 #[test]
