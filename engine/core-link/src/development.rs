@@ -32,6 +32,14 @@ pub(super) const fn dynamic_theme(
 /// Use the same links for preview admission and session startup (LLP 1258.003).
 pub fn development(plan: &Plan, column: StyleColumn, accounts: bool) -> Links {
     let mut base = dynamic(column);
+    if column == StyleColumn::Ios {
+        // Preview evaluates full expressions. Only the product needs a closed text condition.
+        const IOS: exact_core_plan::StyleUnit = exact_core_plan::StyleUnit {
+            display_scope: Some(exact_core_plan::inputs_in_scope::<true>),
+            ..*dynamic(StyleColumn::Ios).styles.unwrap()
+        };
+        base.styles = Some(&IOS);
+    }
     if accounts {
         base.data = Some(&ACCOUNT_SOURCES);
     }

@@ -347,16 +347,24 @@ pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool>(
     }
 }
 
-/// A binding reads in its node's frame. A derive reads in its own frame, even
-/// when the node that uses it is deeper in the tree.
+/// A display-only product has no filter condition reader.
 pub fn display_in_scope<const COMPONENTS: bool>(
     scope: &mut DisplayScope<'_>,
     node: &exact_plan::NodesRow,
     binding: &BindingsRow,
 ) -> bool {
-    if binding.id != crate::vocab::StyleId::Display as u16
-        || !COMPONENTS && !scope.plan.component_defs.is_empty()
-    {
+    binding.id == crate::vocab::StyleId::Display as u16
+        && inputs_in_scope::<COMPONENTS>(scope, node, binding)
+}
+
+/// A binding reads in its node's frame. A derive reads in its own frame, even
+/// when the node that uses it is deeper in the tree.
+pub fn inputs_in_scope<const COMPONENTS: bool>(
+    scope: &mut DisplayScope<'_>,
+    node: &exact_plan::NodesRow,
+    binding: &BindingsRow,
+) -> bool {
+    if !COMPONENTS && !scope.plan.component_defs.is_empty() {
         return false;
     }
     if scope.inputs.is_none() {

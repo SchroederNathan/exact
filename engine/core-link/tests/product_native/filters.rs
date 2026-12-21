@@ -91,6 +91,33 @@ fn blur_guards_choose_only_supported_filter_literals() {
 }
 
 #[test]
+fn preview_can_evaluate_blur_conditions_outside_the_text_reader() {
+    use exact_core_plan::{native_tables::NativeTables, StyleColumn};
+
+    for guard in [
+        "names.isEmpty()",
+        r#"["Lake"].isEmpty()"#,
+        "query.trim().isEmpty() && 1 + 2 == 3",
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state names: string[] = []
+  state query = " "
+  view:
+    text "Lake" filter=({guard} ? "none" : "blur(2px)")
+"#
+        ))
+        .unwrap();
+        let mut preview = exact_core_link::development(&plan, StyleColumn::Ios, false);
+        preview.native = Some(&NativeTables::UIKIT_TEST);
+        let gaps = preview.admit(&plan).unwrap().missing;
+        assert!(gaps.is_empty(), "{guard}: {gaps:?}");
+        let product = exact_core_link::emit_uikit(&plan, false, false, true, false);
+        assert!(product.is_err(), "{guard}");
+    }
+}
+
+#[test]
 fn foreground_blur_preserves_passive_label_styles() {
     let emit = |styles: &str| {
         let source = format!(
