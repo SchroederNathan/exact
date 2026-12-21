@@ -175,6 +175,7 @@ css/css-flexbox/columns-height-set-via-top-bottom.html	pass	2	1
 css/css-flexbox/flex-aspect-ratio-img-column-011.html	pass	10	1
 css/css-flexbox/flex-base-size-ignores-min-max-width-001.html	pass	4	1
 css/css-flexbox/flex-base-size-ignores-min-max-width-002.html	pass	4	1
+css/css-flexbox/flex-base-size-ignores-min-max-width-003.html	pass	4	1
 css/css-flexbox/flex-basis-009.html	pass	1	1
 css/css-flexbox/flex-basis-014.html	pass	9	1
 css/css-flexbox/flex-basis-min-content-dynamic-001.html	pass	1	1
@@ -249,6 +250,7 @@ css/css-flexbox/percentage-size-quirks.html	pass	8	1
 css/css-flexbox/percentage-size.html	pass	8	1
 css/css-flexbox/quirks-auto-block-size-with-percentage-item.html	pass	1	1
 css/css-flexbox/relayout-align-items.html	pass	2	1
+css/css-flexbox/relayout-input.html	pass	2	1
 css/css-flexbox/stretch-after-sibling-size-change.html	pass	1	1
 css/css-flexbox/stretched-child-shrink-on-relayout.html	pass	6	1
 css/css-flexbox/svg-root-as-flex-item-006.html	pass	1	1
