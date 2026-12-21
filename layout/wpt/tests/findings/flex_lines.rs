@@ -1,6 +1,124 @@
 use super::*;
 use crate::seeds::HARNESS;
 
+pub(crate) const COLUMNS: &str = r#"for (let direction of ["column", "column-reverse"]) {
+    for (let minimum of ["min-content", "max-content"]) {
+        const stack = document.createElement("div");
+        stack.className = "stack";
+        stack.style.display = "inline-flex";
+        stack.style.flexDirection = direction;
+        stack.dataset.expectedClientHeight = "46";
+
+        const group = document.createElement("div");
+        group.style.display = "flex";
+        group.style.flexDirection = "column";
+        group.style.flexBasis = "0px";
+        group.style.minHeight = minimum;
+        group.style.border = "1px solid";
+        group.dataset.expectedClientHeight = "44";
+
+        const first = document.createElement("div");
+        first.style.flex = "0 0 20px";
+        first.style.border = "1px solid";
+        first.dataset.expectedHeight = "22";
+        const last = first.cloneNode();
+        first.textContent = "A";
+        last.textContent = "B";
+        group.appendChild(first);
+        group.appendChild(last);
+        stack.appendChild(group);
+        document.body.appendChild(stack);
+    }
+    document.body.appendChild(document.createElement("br"));
+}
+checkLayout(".stack");"#;
+
+#[test]
+fn every_column_created_before_the_check_contributes_its_own_boxes() {
+    let run = |code: &str| {
+        fixture(
+            r#"<div id="log"></div>"#,
+            &format!("<script>{code}</script>"),
+            HARNESS,
+        )
+    };
+    let result = run(COLUMNS);
+    assert!(
+        matches!(result.outcome, Outcome::Matched),
+        "{:?}",
+        result.outcome
+    );
+    assert_eq!((result.reading.harness_tests, result.reading.calls), (4, 1));
+    assert_eq!(
+        (result.reading.elements, result.reading.expectations),
+        (16, 16)
+    );
+    let html = result.html.unwrap();
+    assert!(html.contains(COLUMNS));
+    assert!(!html.contains(r#"<div class="stack""#));
+    assert_eq!(
+        html.matches("flex-direction:column-reverse!important")
+            .count(),
+        2
+    );
+    let wrong = COLUMNS.replace("expectedHeight = \"22\"", "expectedHeight = \"23\"");
+    assert!(matches!(run(&wrong).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "22"));
+}
+
+#[test]
+fn constructed_columns_require_a_complete_template_and_one_final_check() {
+    let page = r#"<div id="log"></div>"#;
+    let script = |source: &str| format!("<script>{source}</script>");
+    for change in [
+        COLUMNS.replace("let minimum", "let direction"),
+        COLUMNS.replace("let direction", "let document"),
+        COLUMNS.replace("= minimum;", "= unknown;"),
+        COLUMNS.replace("= direction;", "= direction + '';"),
+        COLUMNS.replace("column-reverse", "row"),
+        COLUMNS.replace("first.cloneNode()", "first.cloneNode(true)"),
+        COLUMNS.replace("last.textContent = \"B\";", ""),
+        COLUMNS.replace("first.style.border", "first.style.flexBasis"),
+        COLUMNS.replace("first.style.border", "first.style.color"),
+        COLUMNS.replace("expectedHeight", "expectedWidth"),
+        COLUMNS.replace("1px solid", "1px solid;padding:1px"),
+        COLUMNS.replace("appendChild(last)", "appendChild(first)"),
+        COLUMNS.replace("stack.appendChild(group)", "group.appendChild(stack)"),
+        COLUMNS.replace(
+            "stack.appendChild(group)",
+            "first.offsetHeight; stack.appendChild(group)",
+        ),
+        COLUMNS.replace("createElement(\"br\")", "createElement(\"hr\")"),
+        COLUMNS.replace(".stack", ".other"),
+        format!("{COLUMNS} checkLayout('.stack');"),
+    ] {
+        refuse(page, &script(&change), "script");
+    }
+    for other in [
+        r#"<div class="stack"></div>"#,
+        r#"<div id="log">Text</div>"#,
+        "<body>Label",
+        "<style>.stack {height:0}</style>",
+    ] {
+        refuse(other, &script(COLUMNS), "script");
+    }
+    refuse(page, &format!("{}<div></div>", script(COLUMNS)), "script");
+}
+
+#[test]
+fn bound_the_product_before_expanding_column_lists() {
+    let cases = |n| {
+        let list = vec!["'auto'"; n].join(",");
+        let code = COLUMNS.replace(r#""min-content", "max-content""#, &list);
+        format!("<script>{code}</script>")
+    };
+    refuse("", &cases(1), "script");
+    let run = fixture("<body>", &cases(128), HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!(run.reading.harness_tests, 256);
+    refuse("<body>", &cases(129), "script");
+}
+
 #[test]
 fn a_zero_basis_column_keeps_its_intrinsic_minimum_inside_an_inline_column() {
     let page = r#"<div id="log"></div>

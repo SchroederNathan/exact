@@ -37,10 +37,11 @@ replay serves the browser only the verified bytes, on loopback, and answers 404
 for any other path. It loads each admitted document at 800 by 600 CSS px and
 checks the window, root client and scroll dimensions at every checker call.
 It then loads the converter's reading of the document. This keeps the same
-elements, attributes, text and scripts. Each `style` attribute holds the
-computed style the converter handed to the engine. The reading drops author
-sheets. It generates rules for supported pseudo-elements and for the grid
-width change described below. For every node each checker call visits,
+elements, attributes, text and scripts. The reading drops author sheets.
+Elements in the markup carry the converter's computed styles inline.
+Generated rules apply those styles to supported pseudo-elements and to
+flex columns the script creates. A rule also replays the grid width change
+described below. For every node each checker call visits,
 the browser must compute the same boxes, client and scroll sizes,
 display, padding and margins in both documents, and must use every declaration
 of the reading. The expected widths and heights of both the border box and
@@ -889,6 +890,23 @@ refuse lost matches by name, and the ordinary replay names new matches.
   1 px borders, a 6 px basis limited by an 18 px line and a 27 px basis
   give the inner column a 49 px intrinsic minimum. A zero minimum lets
   the column shrink to its zero basis.
+
+  A final body script may construct these columns from nested `for…of`
+  loops over literal strings. Each combination fills one template of
+  locally declared `div` elements. A shallow clone copies the inline
+  style and height expectations, leaving out text and descendants.
+  An append consumes the detached child. A loop can append a `br`
+  after each group. Allow up to eight lists, 256 combinations and 16
+  elements per template. Require an unstyled document with at most an
+  empty harness log before the script and one final class check.
+
+  The converter expands only the solver input. In the browser the
+  original script creates every column in both documents. The reading
+  selects each new element by child position, resets the script's inline
+  declarations and applies the converter's styles with `!important`.
+  This lets the replay detect a missing or incorrect declaration.
+  [DOM §4.4](https://dom.spec.whatwg.org/#dom-node-clonenode) ·
+  [CSS Cascade 5 §7.3](https://www.w3.org/TR/css-cascade-5/#defaulting-keywords)
 
   In an auto-sized inline flex row, a single vertical item can supply
   the row's width from its line height. Require automatic sizes, no size

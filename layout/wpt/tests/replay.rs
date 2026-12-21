@@ -193,6 +193,12 @@ mod seeds {
         let scripted = |body: &str| format!("<!doctype html>{HARNESS}{body}");
         let field = scripted(crate::findings::flex_text_fields::CHANGE);
         let auto_height = scripted(crate::findings::flex_relayout::AUTO);
+        let columns = page(
+            "",
+            "",
+            r#"<div id="log"></div>"#,
+            &crate::findings::flex_lines::COLUMNS.replace(r#", "column-reverse""#, ""),
+        );
         let empty_grid = scripted(crate::findings::grid_position::EMPTY);
         let lists = scripted(crate::findings::containment::LISTS);
         let graphic = simple(
@@ -262,6 +268,14 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            same("constructed-columns", columns.clone(), "pass"),
+            Seed {
+                name: "constructed-column-minimum",
+                original: columns.clone(),
+                believed: columns,
+                edit: Some(("min-height:min-content!important;", "min-height:0px!important;")),
+                status: "reading-differs",
+            },
             same("flex-padding-before-load", scripted(crate::findings::flex_relayout::PADDING), "pass"),
             same("input-value", field.clone(), "pass"),
             Seed {
