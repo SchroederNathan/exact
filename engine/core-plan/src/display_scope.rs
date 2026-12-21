@@ -156,7 +156,7 @@ pub(super) fn input_type<const COMPONENTS: bool>(
             let row = p.derives.get(id as usize)?;
             if row.unsettled {
                 // The scope check covers the caller or the row's subject.
-                if mounted && COMPONENTS && row.owner.is_some() {
+                if mounted && row.owner.is_some() {
                     return Some(row.ty);
                 }
                 // Inlining can leave a Boolean argument in the caller's row.

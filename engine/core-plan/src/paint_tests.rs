@@ -80,6 +80,34 @@ fn foreground_blur_checks_both_choices_with_the_selected_guard_reader() {
 }
 
 #[test]
+fn generated_product_rechecks_an_arm_owned_view_let() {
+    let plan = plan(
+        r#"component App:
+  state show = true
+  state query = " "
+  view:
+    column:
+      if show:
+        let cleaned = query.trim()
+        text "Lake" filter=(cleaned.isEmpty() ? "none" : "blur(2px)")
+"#,
+    );
+    let generated = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+    assert!(generated.contains("style_in_scope::<false, false>"));
+    let mut links = DYNAMIC.in_column(StyleColumn::Ios);
+    links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
+    links.styles = Some(
+        &const {
+            StyleUnit {
+                display_scope: Some(style_in_scope::<false, false>),
+                ..*DYNAMIC.styles.unwrap()
+            }
+        },
+    );
+    assert!(links.admit(&plan).unwrap().missing.is_empty());
+}
+
+#[test]
 fn open_opacity_does_not_let_a_product_read_an_open_filter() {
     let source = r#"component App:
   state query = "Lake"
@@ -207,6 +235,27 @@ component Panel:
         Some(&1),
         "{missing:?}"
     );
+}
+
+#[test]
+fn foreground_blur_keeps_an_outer_item_scope_through_a_nested_if() {
+    let p = contract::compile(
+        r#"component App:
+  state shown = true
+  state raw: string[] = ["Lake"]
+  view:
+    column:
+      for name in raw key=name:
+        let cleaned = name.trim()
+        if shown:
+          text name filter=(cleaned.isEmpty() ? "none" : "blur(2px)")
+"#,
+    )
+    .unwrap();
+    let mut links = DYNAMIC.in_column(StyleColumn::Ios);
+    links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
+    let missing = links.admit(&p).unwrap().missing;
+    assert!(missing.is_empty(), "{missing:?}");
 }
 
 #[test]
