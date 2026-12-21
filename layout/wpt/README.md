@@ -673,6 +673,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   unsupported. Browser replay still compares the inline’s bounding
   rectangle in both documents.
 
+  For flex measurements at load, text labels and relative inline offsets,
+  require each visible non-replaced inline to share its parent’s
+  `white-space`. Switching between preserved and collapsed spaces within
+  a run can change the line break or count a hanging tab twice.
+
   Once ready, `ch` uses the pinned face’s zero advance
   (1 em) and `ex` its x-height (0.8 em). A font-size declaration reads its
   parent’s metrics. A non-replaced in-flow inline box requires Ahem even when empty.

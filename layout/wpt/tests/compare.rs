@@ -430,14 +430,42 @@ fn relative_inline_top(
 impl Checks {
     pub fn new(doc: &Document<'_>, case: &Case) -> Result<Self, String> {
         let empty = std::collections::BTreeMap::new();
-        Self::from_visits_with_overrides(
+        let checks = Self::from_visits_with_overrides(
             doc,
             case.tree(),
             &case.nodes,
             &case.hidden,
             &doc.checked,
             &empty,
-        )
+        )?;
+        checks.check_inline_white_space(doc, case)?;
+        Ok(checks)
+    }
+
+    fn check_inline_white_space(&self, doc: &Document<'_>, case: &Case) -> Result<(), String> {
+        let tree = case.tree();
+        let inline = |i: usize| {
+            let style = tree.style(case.nodes[i]);
+            !case.hidden[i] && style.display == Display::Inline && !style.leaf_sizing.is_replaced()
+        };
+        let flex_text = doc.ahem == AhemLoad::FlexAtLoad
+            || doc.elements.iter().any(|node| node.name == "label")
+            || self.by_element.iter().any(|(i, checks)| {
+                inline(*i) && checks.iter().any(|c| c.metric == Metric::Offset(1))
+            });
+        // Changing white-space within a run can make a trial break
+        // consume a hanging tab again at the next forced break.
+        let space = |i: usize| tree.text_style(case.nodes[i]).white_space;
+        if flex_text
+            && doc
+                .elements
+                .iter()
+                .enumerate()
+                .any(|(i, node)| inline(i) && node.parent.is_some_and(|p| space(p) != space(i)))
+        {
+            return Err("inline white space".into());
+        }
+        Ok(())
     }
 
     pub fn from_visits_with_overrides(

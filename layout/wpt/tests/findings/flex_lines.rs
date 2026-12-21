@@ -343,3 +343,34 @@ fn inline_labels_do_not_add_form_controls_or_script_targets() {
         "inline label",
     );
 }
+
+#[test]
+fn flex_lines_at_load_require_uniform_white_space_within_each_run() {
+    let item = format!(
+        r#"{AHEM}<body onload="checkLayout('#t')">
+        <div style="display:flex"><div id="t" style="width:500px;font:10px/1 Ahem;
+          white-space:pre-wrap;overflow-wrap:anywhere" data-expected-height="20">A&#9;<span
+          style="white-space:normal"> </span><span> </span><span style="padding-right:5px"></span>&#10;B</div></div>"#
+    );
+    refuse(&item, "", "inline white space");
+    admit(
+        &item.replace("white-space:normal", "white-space:pre-wrap"),
+        "",
+    );
+}
+
+#[test]
+fn inline_offsets_and_labels_cannot_change_the_break_policy() {
+    let page = format!(
+        r#"{AHEM}<div id="t" style="display:flex;font:10px/1 Ahem;position:relative">
+        <div style="width:50px">AA BB<span style="position:relative;white-space:nowrap"
+        data-offset-y="10"> CCC</span></div></div>"#
+    );
+    refuse(&page, READY, "inline white space");
+    let label = page
+        .replace("span", "label")
+        .replace(r#"data-offset-y="10""#, "")
+        .replace(r#"id="t""#, r#"id="t" data-expected-height="20""#);
+    refuse(&label, READY, "inline white space");
+    admit(&label.replace("label", "span"), READY);
+}
