@@ -607,6 +607,7 @@ css/css-sizing/stretch/stretch-max-block-size-001.html	pass	45	2
 css/css-sizing/stretch/stretch-max-inline-size-001.html	pass	45	2
 css/css-sizing/stretch/stretch-min-block-size-001.html	pass	46	2
 css/css-sizing/stretch/stretch-min-inline-size-001.html	pass	46	2
+css/css-sizing/stretch/stretch-table-001.html	pass	7	1
 css/css-sizing/svg-intrinsic-size-001.html	pass	5	1
 css/css-sizing/svg-intrinsic-size-002.html	pass	5	1
 css/css-sizing/svg-intrinsic-size-003.html	pass	5	1
