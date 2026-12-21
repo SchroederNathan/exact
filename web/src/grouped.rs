@@ -939,10 +939,11 @@ fn runs(
             } else {
                 0
             };
-            let aria_hidden = props::binding(plan, site, PropId::AccessibilityElementsHidden)
-                .and_then(|b| crate::expr::constant(plan, b.expr, &Default::default()))
-                == Some(Value::Bool(true));
-            if can_show && marked(plan, &row) && !bottom(plan, &row) && !aria_hidden {
+            if can_show
+                && marked(plan, &row)
+                && !bottom(plan, &row)
+                && props::hidden(plan, site) != Some(true)
+            {
                 state |= 1;
             }
         } else {

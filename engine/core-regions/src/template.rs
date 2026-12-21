@@ -61,6 +61,16 @@ pub struct Keyed {
     pub own: bool,
 }
 
+/// The inputs shared by each link that renders one keyed row.
+pub struct Occurrence<'a> {
+    pub plan: &'a Plan,
+    pub at: (u32, &'a str, &'a Context<Value>),
+    pub previous: &'a Instances<Value>,
+    pub writes: &'a LocalWrites<Value>,
+    pub keyed: &'a Keyed,
+    pub index: usize,
+}
+
 /// What an earlier render kept of a keyed region's occurrences, by index.
 pub trait Kept {
     /// The identity kept at `index`, when it was given the same `key`.
@@ -244,6 +254,17 @@ pub struct SoleSite {
 }
 
 impl SoleSite {
+    pub fn root(region: u32) -> Self {
+        Self {
+            region,
+            path: "/0".into(),
+            node: String::new(),
+            frames: Vec::new(),
+            context: Context::default(),
+            call: None,
+        }
+    }
+
     pub fn literal_argument(&self, p: &Plan, derive: u32) -> bool {
         let Some(id) = self.call else { return false };
         let caller = p.component_use(id);
@@ -286,24 +307,6 @@ pub trait Sole {
         None
     }
     fn selects_panels(&self) -> bool;
-    fn placed(&mut self, key: &str, id: exact_core::SlotId) -> bool;
-    fn replaced(&mut self, ids: &[exact_core::SlotId]);
-    fn retiring(&mut self, ids: &[exact_core::SlotId]);
-    /// The nodes of occurrences about to render again: their kept regions' charges are
-    /// spent before any of them renders.
-    fn released(&mut self, _: &[exact_core::SlotId]) {}
-    /// Whether kept regions wait to be visited in document order.
-    fn schedules(&self) -> bool {
-        false
-    }
-    fn before_kept(
-        &mut self,
-        plan: &Plan,
-        node: exact_core::SlotId,
-        scope: &mut dyn Scope,
-        turn: &exact_core::Turn<'_>,
-    ) -> Result<(), Trap>;
-
     fn render(
         &mut self,
         forest: &Forest,
@@ -788,37 +791,16 @@ impl Forest {
             .map_err(|e| e.at(ReadSite::Region(region)))
     }
 
-    /// One occurrence of the keyed region `region` at `index`, the region's site at `path`
-    /// in the enclosing `context`: its nodes at the region's parent, the cells it read and
-    /// the bytes it charged. Its live frames and handler sites go into `live`; a keyed
-    /// region can render through `hook` when it can replay its enclosing scope.
-    #[allow(clippy::too_many_arguments)]
+    /// Render a row at its enclosing site and record its frames and handlers in `live`.
+    /// A nested region can render through `hook` when it can replay its enclosing scope.
     pub fn occurrence(
         &self,
-        region: u32,
-        path: &str,
-        context: &Context<Value>,
-        p: &Plan,
+        row: &Occurrence<'_>,
         scope: &mut dyn Scope,
-        previous: &Instances<Value>,
-        writes: &LocalWrites<Value>,
         live: &mut Instances<Value>,
-        keyed: &Keyed,
-        index: usize,
         hook: &mut Hook<'_>,
     ) -> Result<Rendered, Trap> {
-        gated::occurrence(
-            self,
-            (region, path),
-            context,
-            p,
-            scope,
-            (previous, writes),
-            live,
-            (keyed, index),
-            &mut gated::Ungated,
-            hook,
-        )
+        gated::occurrence(self, row, scope, live, &mut gated::Ungated, hook)
     }
 }
 

@@ -231,6 +231,34 @@ fn kotlin_plan_requires_a_complete_compiler_and_jdk() {
 #[test]
 #[ignore = "requires Windows Android SDK, JDK, Kotlin, pinned Rust target and offline Cargo dependencies"]
 fn windows_builds_hello_without_a_pack() {
+    build_source_fixture(false);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires Windows Android SDK, JDK, Kotlin, pinned Rust target and offline Cargo dependencies"]
+fn windows_builds_card_without_a_pack() {
+    build_source_fixture(true);
+}
+
+fn write_card(root: &std::path::Path) {
+    let card = r##"component Hello:
+  view:
+    column display="flex" padding=8:
+      text "Card" color="#123456"
+      image "assets/sample.png" width=96 height=48
+"##;
+    std::fs::create_dir_all(root.join("assets")).unwrap();
+    std::fs::write(
+        root.join("assets/sample.png"),
+        include_bytes!("../../../apps/apple-images/assets/sample.png"),
+    )
+    .unwrap();
+    std::fs::write(root.join("app.contract"), card).unwrap();
+}
+
+#[cfg(windows)]
+fn build_source_fixture(images: bool) {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     std::fs::write(
@@ -240,7 +268,11 @@ fn windows_builds_hello_without_a_pack() {
     .unwrap();
     let source = app.join("app.contract");
     let hello = include_str!("../../../apps/hello/app.contract");
-    std::fs::write(&source, hello.replace("Hello world", "Native Windows")).unwrap();
+    if images {
+        write_card(app);
+    } else {
+        std::fs::write(&source, hello.replace("Hello world", "Native Windows")).unwrap();
+    }
     let build = || {
         let output = Command::new(env!("CARGO_BIN_EXE_exact"))
             .current_dir(app)
@@ -258,10 +290,16 @@ fn windows_builds_hello_without_a_pack() {
         result["artifacts"][0]["revision"],
         exact_toolchain::digest(&apk)
     );
-    assert!(apk.windows(14).any(|bytes| bytes == b"Native Windows"));
+    let contains = |key: &[u8]| apk.windows(key.len()).any(|bytes| bytes == key);
+    assert!(contains(if images { b"Card" } else { b"Native Windows" }));
+    assert_eq!(contains(b"assets/app_assets/sample.png"), images);
+    assert_eq!(contains(b"Lexact/android/images/ImageDiskCache;"), images);
     std::fs::write(
         source,
-        hello.replace("    text ", "    column:\n      text "),
+        hello.replace(
+            "    text ",
+            "    column background-color=\"Canvas\":\n      text ",
+        ),
     )
     .unwrap();
     let refused = build();
@@ -274,7 +312,12 @@ fn windows_builds_hello_without_a_pack() {
         std::fs::read_dir(app.join("test output")).unwrap().count(),
         1
     );
-    if let Some(output) = std::env::var_os("EXACT_ANDROID_TEST_APK") {
+    let export = if images {
+        "EXACT_ANDROID_CARD_APK"
+    } else {
+        "EXACT_ANDROID_TEST_APK"
+    };
+    if let Some(output) = std::env::var_os(export) {
         use std::io::Write;
         std::fs::File::create_new(output)
             .unwrap()
@@ -350,21 +393,31 @@ pub(super) fn check_source_build(
         command.extend_from_slice(args);
         assert_eq!(run(&command).1["result"]["state"], "blocked");
     }
-    std::fs::write(
-        &source,
-        hello.replace("    text ", "    column:\n      text "),
-    )
-    .unwrap();
-    assert_eq!(
-        run(&["build", "android", "--plan"]).1["result"]["state"],
-        "blocked"
-    );
-    let refused = run(&["build", "android", "--out", "new output"]).1;
-    assert!(
-        refused.to_string().contains("build.android-refused"),
-        "{refused}"
-    );
-    assert!(!root.join("new output").exists());
+    write_card(root);
+    let plan = run(&["build", "android", "--plan"]).1;
+    assert_eq!(plan["result"]["state"], "prepared", "{plan}");
+    std::fs::write(root.join("assets/sample.png"), []).unwrap();
+    for invalid in [
+        std::fs::read_to_string(&source).unwrap(),
+        hello.replace(
+            "    text ",
+            "    text:\n      text \"Nested \"\n      text ",
+        ),
+        hello.replace(
+            "    text ",
+            "    column background-color=\"Canvas\":\n      text ",
+        ),
+    ] {
+        std::fs::write(&source, invalid).unwrap();
+        let plan = run(&["build", "android", "--plan"]).1;
+        assert_eq!(plan["result"]["state"], "blocked", "{plan}");
+        let refused = run(&["build", "android", "--out", "new output"]).1;
+        assert!(
+            refused.to_string().contains("build.android-refused"),
+            "{refused}"
+        );
+        assert!(!root.join("new output").exists());
+    }
     std::fs::write(&source, hello).unwrap();
     std::fs::remove_file(clang).unwrap();
     let missing = run(&["setup", "--check"]).1;

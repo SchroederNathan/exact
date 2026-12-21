@@ -62,9 +62,7 @@ pub(super) fn select(
 ) -> crate::Result<bool> {
     let uses_motion = exact_core_link::plan_uses_press_feedback(plan)
         || exact_core_link::plan_uses_animations(plan);
-    if canvas && uses_motion {
-        return Err("UIKit motion is unavailable for Canvas plans".into());
-    }
+    reject_if!(canvas && uses_motion => "UIKit motion is unavailable for Canvas plans");
     let motion = !canvas && (resident || dynamic_core || uses_motion);
     if motion {
         sources.group(

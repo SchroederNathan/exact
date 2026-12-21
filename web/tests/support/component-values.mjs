@@ -49,6 +49,38 @@ component Bar:
   });
 }
 
+export async function imageAlternatives(publish, visit) {
+  const html = publish('image-alternatives', `component App:
+  state label = "Sunrise"
+  action change:
+    label = (label == "" ? "Sunset" : "")
+  view:
+    main:
+      image "/sky.svg" alt=label
+      image "symbol:star" alt=label
+      image (label == "" ? "symbol:add" : "symbol:star") alt=label
+      button "Change" press=change
+`, false);
+  await visit(html, async (page, url) => {
+    await page.goto(url.href);
+    const change = page.getByRole('button', {name: 'Change'});
+    const images = page.getByRole('img');
+    expect(await page.getByRole('img', {name: 'Sunrise'}).count()).toBe(3);
+    await change.click();
+    expect(await images.count()).toBe(0);
+    expect(await page.locator('img').getAttribute('alt')).toBe('');
+    expect(await page.locator('svg[aria-hidden=true]').count()).toBe(2);
+    await change.click();
+    expect(await page.getByRole('img', {name: 'Sunset'}).count()).toBe(3);
+    expect(await page.locator('img').getAttribute('alt')).toBe('Sunset');
+  }, path => {
+    if (path === '/sky.svg') {
+      return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"/>',
+        {headers: {'content-type': 'image/svg+xml'}});
+    }
+  });
+}
+
 export function symbolTests(publish, visit) {
   test('symbols follow the current widget role', () => symbolRoles(publish, visit));
 
@@ -56,8 +88,8 @@ export function symbolTests(publish, visit) {
     const html = publish('symbol-focus', `component App:
   view:
     row role="button" tabindex=0 aria-label="Add":
-      image "symbol:add" tabindex=0
-      image "symbol:more" tabindex=-1
+      image "symbol:add" alt="Add" tabindex=0
+      image "symbol:more" alt="More" tabindex=-1
 `, false);
     await visit(html, async (page, url) => {
       await page.goto(url.href);
@@ -80,8 +112,8 @@ export function symbolTests(publish, visit) {
       row role="${tag === 'link' ? 'group' : 'button'}" aria-label="Wrapper":
         ${control} aria-label="Inner":
           image "symbol:add"
-        image "symbol:more"
-      image "symbol:add"
+        image "symbol:more" alt="More"
+      image "symbol:add" alt="Add"
 `, false);
     await visit(html, async (page, url) => {
       await page.goto(url.href);
@@ -106,7 +138,7 @@ async function symbolRoles(publish, visit) {
         text "Changed"
       for item in ["One", "Two"] key=item:
         row role=(on ? "button" : "group") aria-label=item:
-          image "symbol:add"
+          image "symbol:add" alt=(on ? "" : item)
       row role=(on ? "link" : "button") aria-label="Add" tabindex=0:
         image "symbol:add"
 `, false);
@@ -122,6 +154,9 @@ async function symbolRoles(publish, visit) {
     await toggle.click();
     expect(await hidden()).toEqual([false, false, true]);
     expect(await page.getByRole('img').count()).toBe(2);
+    for (const name of ['One', 'Two']) {
+      expect(await page.getByRole('img', {name}).count()).toBe(1);
+    }
   });
 }
 
@@ -142,17 +177,17 @@ component App:
   view:
     column width=viewport.width:
       image (n == 25 ? "symbol:icon.mark" : "symbol:icon.moon") width=24 height=24 color=tint alt="Mark"
-      image choose(n) width=100 height=30 color=tint testId="bar"
+      image choose(n) alt="Sky" width=100 height=30 color=tint testId="bar"
       image (n == 25 ? "/preview.png" : "symbol:icon." + name) alt="Preview" testId="preview"
-      image ("symbol:" + (n == 25 ? "close" : "xmark")) testId="alias"
+      image ("symbol:" + (n == 25 ? "close" : "xmark")) alt="Close" testId="alias"
       button "Unknown icon" press=reject
       input aria-label="Tint" value=tint input=edit
       text \`\${n}\` translate=(n == 25 ? "-50%" : "2px -50%") testId="label"
       button press=grow:
         text "Grow"
-        image (n == 25 ? "/preview.png" : choose(n))
+        image (n == 25 ? "/preview.png" : choose(n)) alt=""
       row role=(n == 25 ? "group" : "button") aria-label="Change":
-        image choose(n)
+        image choose(n) alt=(n == 25 ? "Sunrise" : "")
       if n == 75:
         button aria-label="Add" press=grow:
           image "symbol:add"
@@ -170,6 +205,7 @@ icons
   expect(result.exitCode, result.stdout.toString()).toBe(0);
   await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
     await page.goto(url.href);
+    expect(await page.getByRole('img', {name:'Sunrise'}).count()).toBe(1);
     const mark = page.getByRole('img', {name:'Mark'});
     const {data, width} = decodePng(await mark.screenshot());
     const pixel = (x, y) => {

@@ -19,6 +19,7 @@ pub fn name(message: u32, key: u16, held: Held) -> Option<&'static str> {
         VK_DOWN => "ArrowDown",
         VK_TAB => "Tab",
         VK_RETURN => "Enter",
+        VK_DELETE => "Delete",
         VK_ESCAPE => "Escape",
         VK_SPACE => " ",
         VK_HOME => "Home",

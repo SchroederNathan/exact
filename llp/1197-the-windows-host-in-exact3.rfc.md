@@ -102,6 +102,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   metadata for up to 128 entries. Keep a selection on the
   current page by entry key. Clear it when the listing changes.
   Filter that page in Contract without another directory read.
+  Show the current name order in the folder bar. Reverse the sorted
+  names before paging, including the candidate names for text search.
+  Changing order returns to the first page with the current filter
+  and search. New folders inherit the current order.
   Paging and refresh keep the submitted term and page filter.
   Opening a folder, Home, Up and **End search** start a read without
   either filter. Keep the text in the editor and label the list as
@@ -109,7 +113,7 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   still pending. Enter can submit the retained text for the new folder.
   **Back** requests the previous page and submitted name search using
   the current listing's parent key. Keep at most 32 parent visits in
-  Contract. Store only page numbers, name searches and page filters.
+  Contract. Store only page numbers, name orders, searches and filters.
   Apply the previous page filter only if it still matches the draft.
   Up discards one visit. Home clears the history. [Return through two
   folders](../host/windows/tests/files/folder.rs) and clamp the page
@@ -571,14 +575,29 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     direction. Keep the range selected after applying the draft.
     Separate columns with tabs and rows with LF.
     Ignore one final LF. Show the destination of a rectangular paste
-    before applying it. Reject uneven rows and extensions beyond the
-    table. Apply the whole rectangle on one explicit command. Preserve
+    before applying it. Reject uneven rows. Keep **Apply** inside
+    the table. Apply the whole rectangle on one explicit command. Preserve
     formulas as entered and clear cells with empty values. Treat one
     paste as one edit for undo and redo. Ignore a paste that matches
     the entire destination. Keep up to 128 edits
     of at most 256 UTF-16 units each in window state. Undo and redo
     move through the applied prefix. After undo, a new edit replaces
     the remaining history. The input owns its editing keys while focused.
+  - For a rectangular paste starting at one cell and crossing a table
+    edge, offer **Expand and apply** beside the destination. Check
+    both axes and the padded cell count in Contract and TypeScript.
+    Add only the rows and columns needed. Key earlier fills by a
+    fixed stride so widening cannot move them. Recalculate with the
+    new bounds. [Undo the paste and growth together](../host/windows/tests/sheet/app.rs),
+    returning to the starting cell even if the selection has moved.
+  - Forward Delete to the display as a key. Keep native editing in
+    the input. **Clear** or Delete in Sheet clears the applied sources
+    in the whole selection as one edit. Leave the draft and selection
+    intact. Skip empty rectangles. Use the existing byte counts to
+    detect a selection containing only separators. In TypeScript
+    remove earlier fills from the cleared cells. [Check](../host/windows/tests/sheet/app.rs)
+    recalculation, undo and redo after clearing a column and undo
+    after clearing a filled grid larger than the export limit.
   - **Fill down** or Ctrl+D in the grid copies the applied sources
     of the top row through a selection of at least two rows.
     **Fill right** or Ctrl+R copies the left column through at least
@@ -4002,6 +4021,14 @@ dismissal against the picker window itself.
     replace a task marker. Keep the selection and restore the full
     source, including check marks, on undo. Reuse the field's
     captured edit target. [Check each menu command and its undo](../host/windows/form/tests/desktop/actions.rs).
+  - In Markdown documents, add next and previous heading to Search.
+    Ctrl+Page Down and Ctrl+Page Up move from the active caret, skip
+    its line and wrap once. Ignore key repeats. Use the [shared heading
+    marker](../markdown/src/block.rs) for levels 1 through 6 outside
+    quotes, fenced code and tables. [Check the live index after edits](../host/windows/editor/tests/markdown.rs).
+    Reveal the heading with the caret after the marker. Keep the
+    document and undo history intact. With no other heading, keep
+    the selection and signal the miss as for Find.
   - On the first plain Enter at the end of a Markdown list item,
     apply the shared newline command to the current line alone.
     Continue bullets, unchecked tasks and numbering. Leave subsequent

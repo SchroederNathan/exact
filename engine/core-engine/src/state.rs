@@ -777,32 +777,7 @@ where
     Self: DataPath,
 {
     fn open_kept(&mut self, url: &str, kept: &[u8]) -> Result<String, Refusal> {
-        if self.session.is_some() {
-            return Err(Refusal {
-                reason: Reason::Table,
-                detail: "session is already open".into(),
-                fix: "call open",
-            });
-        }
-        if !DATA || kept.is_empty() || !exact_core_plan::kept::has_kept_declared(&self.plan) {
-            return self.open_with_seed(url, None);
-        }
-        let Some(decoded) = exact_core_plan::kept::KeptImage::decode(&self.plan, kept) else {
-            return self.open_with_seed(url, None);
-        };
-        match self.open_with_seed(url, Some(&decoded)) {
-            Ok(canonical) => {
-                // Keep previously stored entries in memory so subsequent take_kept() preserves
-                // other kept resources when a single resource updates, without marking dirty now.
-                self.kept = Some(Box::new(KeptStore {
-                    image: decoded,
-                    dirty: false,
-                    conditional: alloc::collections::BTreeMap::new(),
-                }));
-                Ok(canonical)
-            }
-            Err(_) => self.open_with_seed(url, None),
-        }
+        self.open_kept_scoped(url, kept, None)
     }
 
     fn take_kept(&mut self) -> Option<Vec<u8>> {

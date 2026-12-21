@@ -211,6 +211,86 @@ impl Host {
 }
 
 #[test]
+fn safe_area_changes_reuse_the_core_projection_for_images() {
+    for rows in [8, 512] {
+        let source = format!(
+            r#"component App:
+  view:
+    column width="100%" height="100%" box-sizing="border-box" padding-top="env(safe-area-inset-top)":
+      scroll height=100 testId="port" flex-shrink=0:
+        image "symbol:star" width=16 height=16
+        for i in range({rows}) key=i:
+          text `Row ${{i}}` height=44 flex-shrink=0
+"#
+        );
+        let plan = contract::compile(&source).unwrap().encode();
+        let mut control = engine_for(&plan).unwrap();
+        let mut engine = engine_for(&plan).unwrap();
+        control.open("/").unwrap();
+        engine.open("/").unwrap();
+        let mut images = ImageScene::new(SESSION).unwrap();
+        let sites = |engine: &CoreEngine| engine.table_work().unwrap().sites_projected;
+        for top in [0., 62., 24., 0.] {
+            let mut sample = engine.viewport_sample();
+            sample.safe_area.top = top;
+            let before = (sites(&control), sites(&engine));
+            let changed = engine.resize_with_sample(sample);
+            assert_eq!(control.resize_with_sample(sample), changed);
+            if changed == Verdict::Accepted {
+                assert!(engine.project_companion_snapshot().unwrap().is_none());
+            }
+            let core = control.take_image_revision().unwrap().unwrap().header;
+            let image = images
+                .take_with_access(&mut engine, true)
+                .unwrap()
+                .unwrap()
+                .header;
+            let work = (sites(&control) - before.0, sites(&engine) - before.1);
+            assert_eq!(work.1, work.0, "{rows} rows at inset {top}");
+            if cfg!(debug_assertions) && changed == Verdict::Accepted && before.0 != 0 {
+                assert!(work.0 <= 2, "{rows} rows at inset {top}");
+            }
+            eprintln!(
+                "{rows} rows, top {top}: {} core sites, {} with images",
+                work.0, work.1
+            );
+            let held = images.producer.snapshot().tables();
+            let port = held
+                .items
+                .iter()
+                .find(|i| i.node.flags & scene::flag::SCROLLS != 0)
+                .unwrap();
+            assert_eq!((port.node.y, port.node.height), (top, 100.));
+            assert_eq!(held.sides.images.len(), 1);
+            let prior = sites(&engine);
+            assert_eq!(held, images.project_live(&engine).unwrap().unwrap());
+            if cfg!(debug_assertions) {
+                assert!(sites(&engine) >= prior + rows as u64);
+            }
+            assert_eq!(
+                control.acknowledge(Acknowledgement::new(
+                    core.session,
+                    core.revision,
+                    core.generation
+                )),
+                Verdict::Accepted
+            );
+            assert_eq!(
+                images.acknowledge(
+                    &mut engine,
+                    Acknowledgement::new(image.session, image.revision, image.generation)
+                ),
+                Verdict::Accepted
+            );
+            let prior = sites(&engine);
+            assert_eq!(engine.resize_with_sample(sample), Verdict::Idle);
+            assert!(images.take(&mut engine).unwrap().is_none());
+            assert_eq!(sites(&engine), prior);
+        }
+    }
+}
+
+#[test]
 fn image_scroll_reuses_the_presented_rows_for_offset_only_reports() {
     for rows in [8, 512] {
         let source = format!(

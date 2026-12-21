@@ -1,8 +1,8 @@
 //! Ordinary and panel renders share the same forest walk. Only the panel
 //! link supplies a gate that can defer children until selection (LLP 1190 C4).
 use super::{
-    address, address_tag, only_site, push_decimal, single_node, Enclosing, Forest, Hook, Keyed,
-    Link, Rendered, ScopePath, Sole,
+    address, address_tag, only_site, push_decimal, single_node, Enclosing, Forest, Hook, Link,
+    Occurrence, Rendered, ScopePath, Sole, SoleSite,
 };
 use crate::{Item, Run};
 use alloc::borrow::Cow;
@@ -30,6 +30,19 @@ pub trait Gate {
     /// Panel renders account for each field separately.
     fn reuse_fields(&self) -> bool {
         false
+    }
+
+    /// A panel gate can collect the nested sites separately from the row's own sites.
+    fn nested<T>(
+        &mut self,
+        keep: &mut dyn Sole,
+        site: SoleSite,
+        render: impl FnOnce(&mut dyn Sole, SoleSite) -> Result<T, Trap>,
+    ) -> Result<T, Trap>
+    where
+        Self: Sized,
+    {
+        render(keep, site)
     }
 
     /// How the node declared `id` stands at `path`.
@@ -116,19 +129,22 @@ pub fn render<G: Gate>(
 
 /// One occurrence of the keyed region `region`, as [`Forest::occurrence`] renders it,
 /// through `gate`. A nested row renders with the panel or component it belongs to.
-#[allow(clippy::too_many_arguments)]
 pub fn occurrence<G: Gate>(
     forest: &Forest,
-    (region, path): (u32, &str),
-    context: &Context<Value>,
-    p: &Plan,
+    row: &Occurrence<'_>,
     scope: &mut dyn Scope,
-    (previous, writes): (&Instances<Value>, &LocalWrites<Value>),
     live: &mut Instances<Value>,
-    (keyed, index): (&Keyed, usize),
     gate: &mut G,
     hook: &mut Hook<'_>,
 ) -> Result<Rendered, Trap> {
+    let Occurrence {
+        plan: p,
+        at: (region, path, context),
+        previous,
+        writes,
+        keyed,
+        index,
+    } = *row;
     let row_region = hook
         .as_deref_mut()
         .and_then(|h| h.row_style(region))
@@ -376,8 +392,9 @@ impl<G: Gate> Walk<'_, G> {
             _ if stand == Stand::Held => {}
             Some((region, keep)) if keep.keeps(p, region, needs_parent) => {
                 let site = slots.site(region, node.row.key.clone(), context);
-                let (children, bytes) =
-                    keep.render(forest, site, p, scope, self.writes, self.live)?;
+                let (children, bytes) = self.gate.nested(keep, site, |keep, site| {
+                    keep.render(forest, site, p, scope, self.writes, self.live)
+                })?;
                 run.budget
                     .charge_pc(bytes, 0)
                     .map_err(|e| e.at(ReadSite::Region(region)))?;

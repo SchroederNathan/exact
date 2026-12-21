@@ -122,12 +122,8 @@ pub(super) fn copy_dir(from: &Path, to: &Path, skip_exact: bool) -> Result<()> {
                 .components()
                 .next()
                 .is_some_and(|component| component.as_os_str() == ".exact");
-        if !under_exact {
-            return Err(
-                "cannot copy a directory into itself; choose an output directory outside the source"
-                    .into(),
-            );
-        }
+        reject_if!(!under_exact =>
+            "cannot copy a directory into itself; choose an output directory outside the source");
     }
     copy_entries(from, to, skip_exact)
 }

@@ -30,6 +30,7 @@ type Visit = {
   page: number,
   term: string,
   filter: string,
+  descending: bool,
 }
 
 fn entryAt(entries: Entry[], index: number) -> Entry:
@@ -56,10 +57,11 @@ component Files:
   state filtering = false
   state search = ""
   state inText = false
+  state descending = false
   state picked = ""
   state reading = ""
   state photoPage = 0
-  resource listing = folder(folderId, page, search, inText, revision) as shape Directory else empty()
+  resource listing = folder(folderId, page, search, inText, descending, revision) as shape Directory else empty()
   derive needle = filtering ? query.toLowerCase() : ""
   derive entries = needle == "" || query == listing.term ? listing.entries : listing.entries.filter(item => item.name.toLowerCase().includes(needle))
   derive cursor = entries.map(item => item.id).indexOf(picked)
@@ -90,6 +92,9 @@ component Files:
     page = number
     picked = ""
     revision = revision + 1
+  action reverseOrder:
+    descending = !descending
+    browse(folderId, 0, listing.term)
   action openFolder(id: string):
     if id == "":
       parents = []
@@ -97,14 +102,15 @@ component Files:
     inText = false
     browse(id, 0, "")
   action descend(id: string):
-    let visit = Visit(page=listing.page, term=listing.term, filter=filtering ? query : "")
+    let visit = Visit(page=listing.page, term=listing.term, filter=filtering ? query : "", descending=descending)
     parents = [visit].concat(parents.slice(0, 31))
     openFolder(id)
   action ascend(restore: bool):
-    let previous = match parents.at(0) { case some(visit) => visit, case none => Visit(page=0, term="", filter="") }
+    let previous = match parents.at(0) { case some(visit) => visit, case none => Visit(page=0, term="", filter="", descending=descending) }
     parents = parents.slice(1)
     if restore:
       filtering = query != "" && query == previous.filter
+      descending = previous.descending
       inText = false
       browse(listing.up, previous.page, previous.term)
     else:
@@ -205,6 +211,8 @@ component Files:
         else:
           row height=(canSearch || canFind || inText ? 30 : 24) align-items="center" gap=8 flex-shrink=0:
             text (showing && listing.term != "" ? `${listing.location}   ·   ${listing.term}` : listing.location) font-size=16 font-weight=600 color="light-dark(#147563, #79d7c0)" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="location"
+            if !showing:
+              button (descending ? "Z–A" : "A–Z") press=reverseOrder aria-label=(descending ? "Name, descending. Sort ascending" : "Name, ascending. Sort descending") width=46 height=24 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" testId="order"
             if canSearch:
               button (inText ? "Search names" : "Search folder") press=searchFolder width=120 height=30 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=6 font-size=14 font-weight=600 color="light-dark(#ffffff, #12312b)" background-color="light-dark(#146657, #8cdeca)" testId="search-folder"
             if canFind || inText:

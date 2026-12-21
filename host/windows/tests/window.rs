@@ -1448,6 +1448,17 @@ mod keys;
 
 #[cfg(windows)]
 #[test]
+fn seeded_delete_reaches_the_display_as_a_keyboard_event() {
+    use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+    assert_eq!(
+        keys::name(WM_KEYDOWN, VK_DELETE, Held::default()),
+        Some("Delete")
+    );
+    assert_eq!(keys::name(WM_SYSKEYDOWN, VK_DELETE, Held::default()), None);
+}
+
+#[cfg(windows)]
+#[test]
 fn seeded_control_shortcuts_forward_every_letter_on_the_display() {
     use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
     let ctrl = Held {

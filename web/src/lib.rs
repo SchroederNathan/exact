@@ -1119,6 +1119,7 @@ fn prepare_inner(
     if style_candidate && snapshot.is_none() && !base_live && !census.live_style {
         admission::admit_static(&plan, map, &app, census)?;
     }
+    admission::images(&plan, map, &app, census);
     if census.refusals.is_empty() {
         census.finish(&plan, base_live || census.live_style)?;
     }

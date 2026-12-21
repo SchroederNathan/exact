@@ -181,6 +181,8 @@ pub struct AdmitCounts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltBundle {
     grants: GrantedCapabilities,
+    // A retained import can have no grants. Its carrier will refuse to load it.
+    fetch: Option<Vec<String>>,
     pub bundle_mjs: BundleSource,
     pub manifest: BundleManifest,
     pub manifest_json: String,
@@ -349,19 +351,28 @@ fn build_staged(
 ) -> Result<BuiltBundle, BuildError> {
     let stage = snapshot.path().canonicalize()?;
     let entry = snapshot::input(&stage, req.entry_file)?;
-    let source = fs::read_to_string(&entry)?;
-    let (mut source, grants) = exact_js_admit::entry_source(&entry, &source, req.grants)
+    let original = fs::read_to_string(&entry)?;
+    let (mut source, grants) = exact_js_admit::entry_source(&entry, &original, req.grants)
         .map_err(|message| BuildError::new("contract-ts-grants", message))?;
     if local::enabled(&stage) {
         source.push_str(local::REEXPORT);
     }
     fs::write(&entry, &source)?;
-    let types = public_env.declarations(&snapshot.work.env_reads, req.contract_dts)?;
-    fs::write(stage.join("app.contract.d.ts"), types.as_bytes())?;
     let skip = req.mode
         == (BuildMode::Development {
             skip_typecheck: true,
         });
+    let mut types = public_env.declarations(&snapshot.work.env_reads, req.contract_dts)?;
+    if snapshot.work.http && !skip {
+        fs::write(
+            stage.join("exact-http.d.ts"),
+            include_str!("exact-http.d.ts"),
+        )?;
+        types
+            .to_mut()
+            .insert_str(0, "/// <reference path=\"./exact-http.d.ts\" />\n");
+    }
+    fs::write(stage.join("app.contract.d.ts"), types.as_bytes())?;
     let checker = (!skip)
         .then(|| {
             check::types(
@@ -375,7 +386,13 @@ fn build_staged(
             )
         })
         .transpose()?;
-    bundle(tools, &snapshot, req, public_env, grants, checker, output)
+    let mut built = bundle(tools, &snapshot, req, public_env, grants, checker, output)?;
+    if let Some(lines) = &mut built.fetch {
+        *lines = exact_js_admit::check_app_grants(&original)
+            .map_err(|e| BuildError::new("contract-ts-grants", e.message))?
+            .map_or_else(Vec::new, |export| export.fetch);
+    }
+    Ok(built)
 }
 
 pub fn build_with_default_tools(req: &BuildRequest<'_>) -> Result<BuiltBundle, BuildError> {
@@ -388,12 +405,15 @@ pub fn compile_to_ibc(built: &BuiltBundle) -> Result<Vec<u8>, BuildError> {
         return Err(err.clone());
     }
     let compiled = if let Some(export) = built.bundle_mjs.export() {
-        let input = exact_js_ibex_compile::BundleInput::admit(
+        let mut input = exact_js_ibex_compile::BundleInput::admit(
             &built.bundle_mjs,
             export.range.clone(),
             &export.bindings,
         )
         .map_err(|e| BuildError::new("contract-ts-bytecode", e.to_string()))?;
+        if built.fetch.is_some() {
+            input = input.with_http();
+        }
         exact_js_ibex_compile::compile_bundle(
             BUNDLE_FILENAME,
             &input,
@@ -406,6 +426,7 @@ pub fn compile_to_ibc(built: &BuiltBundle) -> Result<Vec<u8>, BuildError> {
         .map(|module| {
             module
                 .with_grants(exact_js_prelude::stateless_grants(built.grants))
+                .with_fetch_grants(built.fetch.as_deref().unwrap_or_default())
                 .bytes
         })
         .map_err(|e| BuildError::new("contract-ts-bytecode", e.to_string()))
@@ -485,6 +506,9 @@ fn checked_metafile(stage: &Path) -> Result<Metafile, BuildError> {
     Ok(meta)
 }
 
+/// The virtual capability whose import stays in the bundle for ibex to bind.
+pub const HTTP_CAPABILITY: &str = "exact:http";
+
 fn run_bundler(
     tools: &Tools,
     stage: &Path,
@@ -509,6 +533,9 @@ fn run_bundler(
                 "--sources-content=false",
                 "--metafile=meta.json",
                 "--tsconfig-raw={}",
+                // The one virtual capability app code may import; ibex binds it
+                // under the app's net.fetch grants (LLP 1209.001 D1).
+                "--external:exact:http",
             ])
             .args(define_args(req.mode, public_env))
             .arg(format!("--target={TARGET_ECMASCRIPT_EDITION}"))
@@ -528,7 +555,11 @@ fn run_bundler(
     }
     let out: Output = serde_json::from_value(meta.outputs.remove(BUNDLE_FILENAME).unwrap())
         .map_err(|e| bundle_error(format!("invalid bundle metadata: {e}")))?;
-    if !out.imports.is_empty() {
+    if out
+        .imports
+        .iter()
+        .any(|import| import.path != HTTP_CAPABILITY)
+    {
         let paths: Vec<_> = out
             .imports
             .iter()
@@ -639,6 +670,7 @@ fn bundle(
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| bundle_error(e.to_string()))?;
     Ok(BuiltBundle {
         grants,
+        fetch: (!out.imports.is_empty()).then(Vec::new),
         bundle_mjs,
         manifest,
         manifest_json: format!("{json}\n"),

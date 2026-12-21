@@ -84,7 +84,10 @@ fn compile_mapped_app(
     match result
         .map_err(|errors| BuildError::Admission(contract::format_compile_errors(&errors)))?
     {
-        contract::PortCompiled::Ordinary(plan, map) => Ok((plan, map, None, None)),
+        contract::PortCompiled::Ordinary(mut plan, map) => {
+            crate::admit::select_scroll_views(&mut plan, &map);
+            Ok((plan, map, None, None))
+        }
         contract::PortCompiled::Collection(coll) => {
             let account = crate::admit::collection_product(&coll);
             let plan = coll.plan.into_plan();

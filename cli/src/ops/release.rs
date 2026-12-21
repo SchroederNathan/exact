@@ -2,7 +2,7 @@
 //! (`LLP 1209.002` D1–D3, `LLP 1209.004` D1–D2, `LLP 1209.008` D1/D4).
 
 #[cfg(windows)]
-mod android;
+use exact_android_tool::windows_host as android;
 mod expressions;
 #[path = "sets.rs"]
 mod sets;
@@ -150,7 +150,7 @@ fn plan_host(
         if let Some(dir) = stage {
             exact_android_tool::check_stage(dir).map_err(unavailable)?;
         } else if cfg!(windows) && !from_source {
-            return Err(unavailable("Use exact build android --host-pack STAGE with trusted staged inputs or build Hello from a Windows source checkout.".into()));
+            return Err(unavailable("Use exact build android --host-pack STAGE with trusted staged inputs or build a static app from a Windows source checkout.".into()));
         }
     }
     Ok(mode)

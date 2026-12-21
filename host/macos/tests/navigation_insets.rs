@@ -263,6 +263,29 @@ component App
 }
 
 #[test]
+fn macos_routes_link_no_loaded_route_table_readers() {
+    // Only the UIKit route table calls these, and a fixed product leaves out the inset reader.
+    let cfg = MacosAppConfig::defaults_for("apple-navigation");
+    for release in [false, true] {
+        let mode = if release { "release" } else { "debug" };
+        let selected = select_for_plan(&NAVIGATION, &cfg, release);
+        assert!(selected.router && selected.native_hints, "{mode}");
+        let (header, swift) = emit_links(&selected);
+        assert!(
+            swift.contains("let exact_session_navigation_clearance = "),
+            "{mode}"
+        );
+        for name in ["inset_readers", "sheet_preferences", "route_stops"] {
+            assert!(!header.contains(&format!("_{name}(")), "{name} {mode}");
+            assert!(
+                !swift.contains(&format!("exact_session_{name}")),
+                "{name} {mode}"
+            );
+        }
+    }
+}
+
+#[test]
 fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
     let cfg = MacosAppConfig::defaults_for("apple-navigation");
     let selected = select_for_plan(&NAVIGATION, &cfg, true);

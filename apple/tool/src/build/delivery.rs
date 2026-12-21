@@ -235,9 +235,8 @@ pub(super) fn stage_bundle_assets(
         if let Some(bytes) = bytes {
             fs::write(&path, bytes).map_err(|e| e.to_string())?;
         } else if let Err(error) = fs::remove_file(&path) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!("could not remove stale {name} ({error})").into());
-            }
+            reject_if!(error.kind() != std::io::ErrorKind::NotFound =>
+                "could not remove stale {name} ({error})");
         }
     }
     Ok(())

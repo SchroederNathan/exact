@@ -86,7 +86,8 @@ impl CoreImageScene {
             return Ok(None);
         };
         let (images, vectors) = engine.image_and_vector_rows()?;
-        Ok(Some(convert_tables(core_tables, images, &vectors, true)))
+        let tables = exact_core_scene::project_image_tables!(core_tables, scene);
+        Ok(Some(with_image_rows(tables, images, &vectors, true)))
     }
 
     pub fn take_with_access(
@@ -127,12 +128,13 @@ impl CoreImageScene {
         } else if self.producer.snapshot().header.revision != 0 {
             return Ok(None);
         }
-        let Some((core_tables, images, vectors, list_parents)) =
+        let Some((core_tables, (images, vectors), list_parents)) =
             engine.project_companion_snapshot()?
         else {
             return Ok(None);
         };
-        let tables = convert_tables(core_tables, images, &vectors, accessible);
+        let tables = exact_core_scene::project_image_tables!(core_tables, scene, borrow);
+        let tables = with_image_rows(tables, images, &vectors, accessible);
         #[allow(unused_mut)]
         let mut rev = match self.producer.inner.walked(tables)? {
             Some(rev) => rev,
@@ -422,13 +424,12 @@ impl exact_apple_session::LifecyclePublisher<CoreEngine> for CoreImageScene {
     }
 }
 
-fn convert_tables(
-    core: exact_core_scene::Tables,
+fn with_image_rows(
+    mut tables: scene::Tables,
     images: Vec<exact_apple_session::ImageNodeRow>,
     vectors: &[exact_apple_session::VectorNodeRow],
     accessible: bool,
 ) -> scene::Tables {
-    let mut tables = exact_core_scene::project_image_tables!(core, scene);
     let sides = &mut tables.sides;
     if !accessible {
         for (authored, _) in sides.roles.values_mut() {

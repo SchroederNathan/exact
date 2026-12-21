@@ -423,13 +423,13 @@ fn grouped_list_browser_products() {
     list listStyle="inset-grouped" testId="grouped":
       section:
         button press=record testId="symbol-action":
-          image "symbol:add"
+          image "symbol:add" alt=""
           text "First" testId="symbol-title"
         button press=record gap=20 testId="spaced-action":
-          image "symbol:add"
+          image "symbol:add" alt=""
           text "Spaced" testId="spaced-title"
         row testId="sized":
-          image "symbol:add" width=12 height=12
+          image "symbol:add" alt="" width=12 height=12
           text "Sized"
         row testId="last":
           text "Last"
@@ -451,7 +451,7 @@ fn grouped_list_browser_products() {
       list listStyle="inset-grouped":
         section:
           row gap=(wide ? 20 : 8) testId="bound-action":
-            image "symbol:add"
+            image "symbol:add" alt=""
             text "Bound title" testId="bound-title"
           row:
             text "Last"
@@ -471,7 +471,7 @@ fn grouped_list_browser_products() {
     list listStyle="inset-grouped" -exact-mode="density=roomy":
       section:
         row gap="space":
-          image "symbol:add"
+          image "symbol:add" alt=""
           text "Themed title"
         row:
           text "Last"
@@ -482,7 +482,7 @@ fn grouped_list_browser_products() {
         emit(format!("review-paint-{development}"), REVIEW_PAINT.into());
         emit(
             format!("replaced-{development}"),
-            REVIEW_PAINT.replace("        section:\n", "        section:\n          image \"/line-fixture.svg\" width=200 height=52 testId=\"replaced\"\n"),
+            REVIEW_PAINT.replace("        section:\n", "        section:\n          image \"/line-fixture.svg\" alt=\"\" width=200 height=52 testId=\"replaced\"\n"),
         );
         for state in ["live", "shown", "hidden"] {
             emit(
@@ -747,7 +747,7 @@ fn conditional(state: &str) -> String {
         section:
           button press=record testId="conditional":
             if shown:
-              image "symbol:add" testId="conditional-symbol"
+              image "symbol:add" alt="" testId="conditional-symbol"
             text "Title" testId="conditional-title"
           row testId="last":
             text "Last"

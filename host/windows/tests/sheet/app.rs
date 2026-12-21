@@ -293,6 +293,45 @@ fn seeded_fill_down_uses_applied_sources_and_freezes_dependent_fills() {
 }
 
 #[test]
+fn seeded_delete_clears_the_selected_range_once_and_keeps_the_draft() {
+    let original = "6\t=A1*2\t=SUM(A1:B2)\n4\t3\t=COUNT(A1:B2)";
+    let (mut app, rx) = open_with_wake(original);
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "next").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    click(&mut app, "column-A");
+    let delete = |app: &mut Display<Table>, shift, repeat| {
+        let held = Held {
+            shift,
+            ..Held::default()
+        };
+        app.dispatch(Input::Stroke("Delete", held, repeat), |f, _| Ok(f))
+            .unwrap();
+        settle(app, &rx);
+    };
+    delete(&mut app, true, false);
+    delete(&mut app, false, true);
+    assert_eq!(app.host.title(), Some("Sheet"));
+    delete(&mut app, false, false);
+    assert_eq!(app.host.text("value-C1").as_deref(), Some("3"));
+    assert_eq!(app.host.text("value-C2").as_deref(), Some("2"));
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:A2"));
+    assert_eq!(app.host.field_text(face.field.node), "next");
+    delete(&mut app, false, false);
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.title(), Some("Sheet"));
+    assert_eq!(export(&mut app), original);
+    click(&mut app, "redo");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), "\t=A1*2\t=SUM(A1:B2)\n\t3\t=COUNT(A1:B2)");
+    click(&mut app, "B1");
+    delete(&mut app, false, false);
+    assert_eq!(app.host.text("value-C2").as_deref(), Some("1"));
+}
+
+#[test]
 fn seeded_full_grid_fill_keeps_cells_intact_past_the_export_limit() {
     let field = "茶".repeat(256);
     let data = format!("{}\n{}", [field.as_str(); 6].join("\t"), "1\n".repeat(511));
@@ -304,6 +343,13 @@ fn seeded_full_grid_fill_keeps_cells_intact_past_the_export_limit() {
     app.dispatch(Input::Stroke("End", shift, false), |f, _| Ok(f))
         .unwrap();
     click(&mut app, "fill-down");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-F512").as_deref(), Some(field.as_str()));
+    assert!(app.host.find("copy-limit").is_some());
+    click(&mut app, "clear-cells");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), ["\t\t\t\t\t"; 512].join("\n"));
+    click(&mut app, "undo");
     settle(&mut app, &rx);
     assert_eq!(app.host.text("value-F512").as_deref(), Some(field.as_str()));
     assert!(app.host.find("copy-limit").is_some());
@@ -821,6 +867,7 @@ fn seeded_enter_after_moving_keeps_the_new_cell() {
     for stop in [
         "selection",
         "edit-cell",
+        "clear-cells",
         "export",
         "copy",
         "toggle",
@@ -1213,6 +1260,64 @@ fn seeded_paste_keeps_a_rectangle_together_through_undo_and_redo() {
         copies.try_recv().unwrap(),
         "Tea\t=3+4\t2\t=B1*C1\nFruit\t5\t\t=B2*C2\nTotal\t\t\t=SUM(D1:D2)"
     );
+}
+
+#[test]
+fn seeded_expand_paste_replays_fills_and_reverses_the_size_change() {
+    let (mut app, rx) = open_with_wake("=B1*2\t2\t=D3+1\n\t3");
+    click(&mut app, "column-A");
+    click(&mut app, "fill-down");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-C1").as_deref(), Some("#REF!"));
+    let original = export(&mut app);
+    click(&mut app, "C2");
+    let (face, frame) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+    let text = "4\t8\n6\t9\n";
+    let edit = draft.replace(0..0, text).unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    click(&mut app, "apply");
+    assert_eq!(app.host.unanswered(), 0, "Apply extended the grid");
+    assert_eq!(app.host.text("destination").as_deref(), Some("C2:D3"));
+    click(&mut app, "expand");
+    settle(&mut app, &rx);
+    let expanded = "=B1*2\t2\t=D3+1\t\n=B2*2\t3\t4\t8\n\t\t6\t9";
+    assert_eq!(export(&mut app), expanded);
+    assert_eq!(app.host.text("value-A2").as_deref(), Some("6"));
+    assert_eq!(app.host.text("value-C1").as_deref(), Some("10"));
+    click(&mut app, "D3");
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("address").as_deref(), Some("C2"));
+    assert!(app.host.find("D3").is_none());
+    assert_eq!(app.host.field_text(face.field.node), text);
+    assert_eq!(export(&mut app), original);
+    assert_eq!(app.host.text("value-C1").as_deref(), Some("#REF!"));
+    click(&mut app, "redo");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), expanded);
+    assert_eq!(open(expanded).host.text("value-C1").as_deref(), Some("10"));
+}
+
+#[test]
+fn seeded_expand_paste_respects_the_full_table_limits() {
+    for (source, paste) in [
+        ("1\n".repeat(512), "1\n2"),
+        ("1\t".repeat(25), "1\t2"),
+        ("1\t2\t3\t4\t5\t6\n".repeat(440), "1\t2"),
+        ("1".to_string(), "1\n2\t3"),
+    ] {
+        let mut app = open(&source);
+        app.dispatch(Input::Stroke("End", Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+        let (face, frame) = app.input_face().unwrap();
+        let mut draft = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+        let edit = draft.replace(0..0, paste).unwrap().unwrap();
+        app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+        assert!(app.host.find("paste-error").is_some());
+        assert!(app.host.find("expand").is_none());
+        assert_eq!(app.host.title(), Some("Sheet"));
+    }
 }
 
 #[test]

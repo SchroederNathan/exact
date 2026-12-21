@@ -985,6 +985,12 @@ fn emit_checked(
         (NodeType::Control, _) => Some("button"),
         _ => None,
     };
+    let inline_symbol = node.node_type == NodeType::Image && tag == "svg";
+    let decorative =
+        inline_symbol && props::artwork::symbol_control(plan, site).initial(runner, node);
+    if node.node_type == NodeType::Image {
+        census.record_image(site.0 as usize, decorative);
+    }
     let mut symbol = None;
     let mut region_link = None;
     let mut img_src_at = None;
@@ -999,10 +1005,10 @@ fn emit_checked(
         };
         let result = (|| -> Result<(), Box<Diagnostic>> {
             match id {
-                PropId::ImageSource if node.node_type == NodeType::Image && tag == "svg" => {
+                PropId::ImageSource if inline_symbol => {
                     let art =
                         props::symbol(plan, value.as_str().unwrap_or_default()).map_err(needs)?;
-                    attrs.push_str(&art.attributes(plan, site.0 as usize, runner, node));
+                    attrs.push_str(&art.attributes(plan, site.0 as usize, decorative, node));
                     symbol = Some(art);
                 }
                 PropId::Min if stepped_range => {}
@@ -1217,7 +1223,7 @@ fn emit_checked(
         && page.active.node(
             plan,
             site,
-            tag == "a",
+            tag,
             node.props.str(PropId::Text) == Some(""),
             crate::active::form(plan),
             census,

@@ -241,7 +241,7 @@ impl Window {
             for call in calls {
                 let stats = call.source == "writingStats";
                 let reply = if stats {
-                    self.ibex.answer(&call)
+                    self.ibex.answer(&call, call.capability.info().kind())
                 } else {
                     self.store.call(&call.source, &call.args)
                 };

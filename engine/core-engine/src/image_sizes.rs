@@ -34,6 +34,10 @@ pub struct VectorNodeRow {
     pub metrics: [u32; 3],
 }
 
+type ImageRows = (Vec<ImageNodeRow>, Vec<VectorNodeRow>);
+#[cfg(not(target_os = "android"))]
+type CompanionFrame<'a> = (&'a exact_scene::Tables, ImageRows, Vec<u32>);
+
 fn image_site((k, s): &(exact_scene::Kind, exact_core_plan::Site)) -> bool {
     s.node_type == NodeType::Image as u8
         || matches!(k, exact_scene::Kind::Svg | exact_scene::Kind::SvgPart)
@@ -265,48 +269,39 @@ where
         Ok(Some(projection.tables))
     }
 
-    /// Single-walk companion snapshot returning projected scene tables, image/vector rows, and
-    /// active virtualized list container node IDs using one consistent `NodeNumbers` map
-    /// (`LLP 1251.000`).
+    /// Read the installed frame and its node numbers together after a take (LLP 1251.000).
     #[cfg(not(target_os = "android"))]
-    #[allow(clippy::type_complexity)]
-    pub fn project_companion_snapshot(
-        &self,
-    ) -> Result<
-        Option<(
-            exact_scene::Tables,
-            Vec<ImageNodeRow>,
-            Vec<VectorNodeRow>,
-            Vec<u32>,
-        )>,
-        String,
-    > {
-        let Some(session) = self.session.as_ref() else {
+    pub fn project_companion_snapshot(&self) -> Result<Option<CompanionFrame<'_>>, String> {
+        let (Some(session), Some(frame)) = (&self.session, self.current_image_projection()) else {
             return Ok(None);
         };
-        let style_reader = session.style_reader();
-        let (projection, numbers) = self.view.project::<EDITS>(&style_reader)?;
-        let (images, vectors) = self.collect_image_and_vector_rows(&style_reader, &numbers)?;
-        let list_parents = self.virtualized_list_node_ids_with(&numbers);
-        Ok(Some((projection.tables, images, vectors, list_parents)))
+        let numbers = &self.view.numbers;
+        let rows = self.collect_image_and_vector_rows(&session.style_reader(), numbers)?;
+        let list_parents = self.virtualized_list_node_ids_with(numbers);
+        Ok(Some((&frame.tables, rows, list_parents)))
     }
 
     /// The frame still describes the rows while only the native offset has moved.
-    pub fn current_image_frame(&self) -> Option<exact_scene::Header> {
+    fn current_image_projection(&self) -> Option<&publication::Projection> {
+        let frame = self.view.last.as_ref()?;
         let status = &self.view.status;
         let clean = !status.dirty() && !status.recovering();
-        (self.view.last.is_some() && (clean || status.offset_only(self.session.as_ref()?.core())))
-            .then(|| self.view.scene.snapshot().header)
+        (clean || status.offset_only(self.session.as_ref()?.core())).then_some(frame)
+    }
+
+    pub fn current_image_frame(&self) -> Option<exact_scene::Header> {
+        self.current_image_projection()?;
+        Some(self.view.scene.snapshot().header)
     }
 
     /// Snapshot all currently mounted `Image` and `Svg`/`SvgPart` side rows for hosts that
     /// project companion image/vector tables.
-    pub fn image_and_vector_rows(&self) -> Result<(Vec<ImageNodeRow>, Vec<VectorNodeRow>), String> {
+    pub fn image_and_vector_rows(&self) -> Result<ImageRows, String> {
         let Some(session) = self.session.as_ref() else {
             return Ok((Vec::new(), Vec::new()));
         };
         let style_reader = session.style_reader();
-        if self.current_image_frame().is_some() {
+        if self.current_image_projection().is_some() {
             return self.collect_image_and_vector_rows(&style_reader, &self.view.numbers);
         }
         let (_, numbers) = self.view.project::<EDITS>(&style_reader)?;
@@ -333,7 +328,7 @@ where
         &self,
         styles: &exact_core_plan::paint::Reader<'_>,
         numbers: &exact_core::scene_names::NodeNumbers,
-    ) -> Result<(Vec<ImageNodeRow>, Vec<VectorNodeRow>), String> {
+    ) -> Result<ImageRows, String> {
         use exact_core_plan::paint::Tint;
         use exact_plan::EventKind::{Error, Load};
 

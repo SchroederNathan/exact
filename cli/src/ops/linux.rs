@@ -123,6 +123,10 @@ pub(super) fn collection(
     api::account::prepare(root, bytes, config, dev, module)
 }
 
+pub(super) fn select_scroll_views(map: &contract::SourceMap, plan: &mut exact_plan::Plan) {
+    map.select_scroll_views(plan, |p| check(map, p).err());
+}
+
 pub(super) fn check(
     map: &contract::SourceMap,
     plan: &exact_plan::Plan,
@@ -235,7 +239,8 @@ fn compile(
         .compile_path_ported_for_target(&root.join("app.contract"), "linux")
         .map_err(|errors| contract::format_compile_errors(&errors))?;
     match compiled {
-        contract::PortCompiled::Ordinary(plan, map) => {
+        contract::PortCompiled::Ordinary(mut plan, map) => {
+            select_scroll_views(&map, &mut plan);
             if let Some(setting) = updates::setting(root)? {
                 if release.is_none() {
                     return Err("Use exact build linux --release for an update-enabled app. Use a test channel for rehearsal.".into());
