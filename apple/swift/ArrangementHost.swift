@@ -43,77 +43,6 @@ func syncArrangements(_ host: SessionView, _ revision: Revision) {
   }
 }
 
-@MainActor
-private final class MeasuredPane: UIViewController {
-  weak var host: SessionView?
-  let node: UInt32
-  let generation: UInt32
-  private var pending = false
-
-  init(_ host: SessionView, _ id: UInt32, _ generation: UInt32) {
-    self.host = host
-    self.node = id
-    self.generation = generation
-    super.init(nibName: nil, bundle: nil)
-  }
-
-  required init?(coder: NSCoder) { nil }
-
-  override func loadView() {
-    view = UIView()
-    view.clipsToBounds = true
-    view.backgroundColor = .systemBackground
-  }
-
-  override func viewDidLayoutSubviews() {
-    super.viewDidLayoutSubviews()
-    report()
-  }
-
-  override func viewSafeAreaInsetsDidChange() {
-    super.viewSafeAreaInsetsDidChange()
-    report()
-  }
-
-  override func viewLayoutMarginsDidChange() {
-    super.viewLayoutMarginsDidChange()
-    report()
-  }
-
-  override func viewDidAppear(_ animated: Bool) {
-    super.viewDidAppear(animated)
-    report()
-  }
-
-  // UIKit can change bounds and insets in the same layout pass.
-  func report() {
-    guard !pending, viewIfLoaded?.window != nil else { return }
-    pending = true
-    DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      self.pending = false
-      guard let host = self.host, let session = host.session,
-        self.view.window != nil, host.snapshot?.node(self.node)?.generation == self.generation,
-        arrangedParent(host, self.node) === self.view
-      else { return }
-      host.reportContentOwner(
-        self.view, rect: self.view.safeAreaLayoutGuide.layoutFrame,
-        node: self.node, generation: self.generation, session: session)
-    }
-  }
-
-  func releaseOwner() {
-    let id = ExactContentOwnerId(node: node, generation: generation)
-    DispatchQueue.main.async { [weak host] in
-      guard let host, let session = host.session,
-        host.snapshot?.node(id.node)?.generation == id.generation,
-        arrangedParent(host, id.node) == nil
-      else { return }
-      if exact_session_update_owner(session, id, nil) > 0 { host.take() }
-    }
-  }
-}
-
 @available(iOS 27.1, *)
 @MainActor
 private final class Arrangements {
@@ -208,9 +137,11 @@ private final class Arrangements {
       let binding: ExactSceneNativeViewData? = scene.row(id, .nativeviewdata)
       let settings = changed.contains(id) ? readSettings(scene, id) : pair?.bar.settings
       let children = scene.children(id)
+      let ancestors = sequence(first: id) { UInt32(exactly: scene.parent($0)) }
       guard binding != nil, let settings, children.count == 2,
         children.allSatisfy({ host.views[$0] is UIScrollView }),
-        let (owner, ownerNode) = owner(host, scene, id),
+        let entry = ancestors.lazy.compactMap({ host.entryByNode[$0] }).first,
+        let owner = host.controllers[entry.visit],
         let (target, frame) = host.views[id].map({ ($0, $0.bounds) }) ?? host.placement(id)
       else {
         if let pair { state.remove(host, id, pair) }
@@ -225,7 +156,7 @@ private final class Arrangements {
       }
       if state.pairs[id] == nil {
         let panes = children.compactMap { child in
-          scene.node(child).map { MeasuredPane(host, child, $0.generation) }
+          scene.node(child).map { MeasuredPane(host, arrangedParent, root: $0) }
         }
         guard panes.count == 2 else { continue }
         let pair = Pair(panes)
@@ -260,25 +191,12 @@ private final class Arrangements {
         settings, to: owner,
         primary: host.views[children[0]] as? UIScrollView,
         secondary: host.views[children[1]] as? UIScrollView)
-      pair.ownerNode = ownerNode
-      syncBlankLargeTitle(host, owner, ownerNode)
+      pair.ownerNode = entry.node
+      syncBlankLargeTitle(host, owner, entry.node)
     }
     if state.pairs.isEmpty {
       objc_setAssociatedObject(host, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
-  }
-
-  private static func owner(_ host: SessionView, _ scene: Snapshot, _ id: UInt32)
-    -> (UIViewController, UInt32)?
-  {
-    var at = Int64(id)
-    while at >= 0 {
-      if let entry = host.entryByNode[UInt32(at)] {
-        return host.controllers[entry.visit].map { ($0, entry.node) }
-      }
-      at = scene.parent(at)
-    }
-    return nil
   }
 
   private static func readSettings(_ scene: Snapshot, _ id: UInt32) -> ArrangementSettings? {

@@ -984,6 +984,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
 fn detail_search_keeps_a_push_visible_across_result_replacement() {
     let root = repo_root();
     let source = root.join("apple/swift/SearchResults.swift");
+    let pane = root.join("apple/swift/MeasuredPane.swift");
     let probe = root.join("apple/tool/tests/navigation/DetailSearch.swift");
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("detail_search");
@@ -1018,7 +1019,7 @@ extension SessionView {{
     );
     let seed = tmp.path().join("SearchResults.swift");
     fs::write(&seed, &text).unwrap();
-    compile_swift(&[&seed, &header, &probe], &[], &bin);
+    compile_swift(&[&pane, &seed, &header, &probe], &[], &bin);
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
         return;
@@ -1038,7 +1039,7 @@ extension SessionView {{
         assert_eq!(defaults.matches(from).count(), 1);
         fs::write(&changed, defaults.replace(from, "true")).unwrap();
         let mutant = tmp.path().join("forced_defaults");
-        compile_swift(&[&seed, &changed, &probe], &[], &mutant);
+        compile_swift(&[&pane, &seed, &changed, &probe], &[], &mutant);
         let result = run_on_sim(&sim, &mutant);
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(
@@ -1101,7 +1102,7 @@ extension SessionView {{
         assert_eq!(text.matches(from).count(), 1, "{from}");
         fs::write(&seed, text.replace(from, to)).unwrap();
         let mutant = tmp.path().join("mutant");
-        compile_swift(&[&seed, &header, &probe], &[], &mutant);
+        compile_swift(&[&pane, &seed, &header, &probe], &[], &mutant);
         let result = run_on_sim(&sim, &mutant);
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(

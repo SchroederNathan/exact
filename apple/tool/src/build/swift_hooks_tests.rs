@@ -1066,10 +1066,9 @@ component App:
         hooks.select_editors(crate::selection::header_search(&plan), true, &mut sources);
         let mut links = String::new();
         hooks.emit(&mut links);
-        assert_eq!(
-            sources.iter().any(|p| p.ends_with("SearchResults.swift")),
-            selected
-        );
+        let results = sources.iter().any(|p| p.ends_with("SearchResults.swift"));
+        assert_eq!(results, selected);
+        assert_eq!(links.contains("class MeasuredPane:"), selected);
         assert_eq!(links.contains("func resultParent("), !selected);
         assert!(links.contains("func usesOwnerKeyboard("));
     }

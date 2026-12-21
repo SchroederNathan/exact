@@ -481,6 +481,7 @@ fn mounted_owner_refresh_includes_each_native_pane() {
         .emit(&mut out);
         let body = |name: &str| out.split_once(name).unwrap().1.split_once("\n}").unwrap().0;
         let keyboard = body("func refreshOwnerKeyboards(");
+        assert_eq!(out.contains("class MeasuredPane:"), scroll);
         assert!(keyboard.contains("refreshMountedOwners(view)"));
         let refresh = body("func refreshMountedOwners(");
         assert!(refresh.contains("reportSearchOwners(view)"));
