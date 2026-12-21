@@ -642,6 +642,21 @@ struct RowRasterHostSimTests {
         && stopping.shelf.isScrolling == besideDrag, "stopping left a visible photo deferred")
       if besideDrag { RowRasterHost.setScrollerActive(view, scrollId: 56, active: false) }
     }
+    for besideDrag in [false, true] {
+      let automatic = deferRows([60])
+      scroll.warmRequests.removeAll()
+      if besideDrag { RowRasterHost.setScrollerActive(view, scrollId: 56, active: true) }
+      let start = CACurrentMediaTime()
+      RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: start)
+      scroll.contentOffset.y = 590
+      RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: start + 0.01)
+      check(automatic.shelf.isScrolling && automatic.deferredAssetRepaints[60] != nil,
+        "expected programmatic motion to defer the visible photo")
+      check(waitUntil { scroll.warmRequests.contains(61) }
+        && automatic.shelf.isScrolling == besideDrag && automatic.deferredAssetRepaints.isEmpty,
+        "programmatic motion without an end callback left a visible photo deferred")
+      if besideDrag { RowRasterHost.setScrollerActive(view, scrollId: 56, active: false) }
+    }
     view.views[56] = nil
     scroll.cachedImages = [61: image, 62: image]
     let resync = deferRows([60])

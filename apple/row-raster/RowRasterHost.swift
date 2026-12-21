@@ -51,6 +51,7 @@ final class RowRasterHost {
   var warmDecodedImages: [UInt32: [UInt32: RowRasterDecodedAsset]] = [:]
   var reportedNaturalSizes: [UInt32: RowRasterPendingAsset] = [:]
   private var activeScrollers: Set<UInt32> = []
+  private var programmaticEnds: [UInt32: DispatchWorkItem] = [:]
   private var lastScrollSample: [UInt32: (y: CGFloat, t: CFTimeInterval, vel: CGFloat)] = [:]
   private var viewPool: [RasterRowHostView] = []
   private var scrollerViewPool: [UInt32: [RasterRowHostView]] = [:]
@@ -143,13 +144,14 @@ final class RowRasterHost {
 
   static func setScrollerActive(_ view: SessionView, scrollId: UInt32, active: Bool) {
     guard let host = attached(to: view) else { return }
+    host.programmaticEnds.removeValue(forKey: scrollId)?.cancel()
     if active {
       host.activeScrollers.insert(scrollId)
     } else {
       host.activeScrollers.remove(scrollId)
       host.lastScrollSample.removeValue(forKey: scrollId)
     }
-    let anyActive = !host.activeScrollers.isEmpty
+    let anyActive = !host.activeScrollers.isEmpty || !host.programmaticEnds.isEmpty
     host.shelf.isScrolling = anyActive
     if !anyActive {
       host.shelf.trimRestingTo(targetBytes: host.shelf.maxBytes / 4)
@@ -162,6 +164,20 @@ final class RowRasterHost {
     }
   }
 
+  // Stepped contentOffset writes have no UIKit end callback. Keep one idle check per scroller.
+  private func settleProgrammaticScroll(_ id: UInt32) {
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, let view = self.owner else { return }
+      if self.currentScrollVelocity(id) > 100 {
+        self.settleProgrammaticScroll(id)
+      } else {
+        Self.setScrollerActive(view, scrollId: id, active: false)
+      }
+    }
+    programmaticEnds[id] = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+  }
+
   /// Use scroll velocity to materialize deferred rows as they approach the viewport.
   static func materializeApproachingRows(
     _ view: SessionView, scroll: UIScrollView, at now: CFTimeInterval = CACurrentMediaTime()
@@ -169,27 +185,18 @@ final class RowRasterHost {
     guard let host = attached(to: view) else { return }
     let sid = UInt32(clamping: scroll.tag)
     let y = scroll.contentOffset.y
+    var velocity: CGFloat = 0
     if let prev = host.lastScrollSample[sid] {
       let dt = now - prev.t
-      if dt > 0.0005 && dt < 0.25 {
-        let dy = abs(y - prev.y)
-        let instVel = dy / CGFloat(dt)
-        let smoothVel =
-          dy < max(400, scroll.bounds.height * 2.5)
-          ? (prev.vel * 0.5 + instVel * 0.5)
-          : 0
-        host.lastScrollSample[sid] = (y, now, smoothVel)
-      } else {
-        host.lastScrollSample[sid] = (y, now, 0)
+      let dy = abs(y - prev.y)
+      if dt > 0.0005 && dt < 0.25 && dy < max(400, scroll.bounds.height * 2.5) {
+        velocity = (prev.vel + dy / CGFloat(dt)) * 0.5
       }
-    } else {
-      host.lastScrollSample[sid] = (y, now, 0)
     }
-    // Keep shelf aware of programmatic scrolling too (`isDragging`/`isDecelerating` are false
-    // for CADisplayLink drivers, so mark scrolling true while velocity > 0).
-    let moving = (host.lastScrollSample[sid]?.vel ?? 0) > 100
-    if moving && !host.shelf.isScrolling {
+    host.lastScrollSample[sid] = (y, now, velocity)
+    if velocity > 100 && !host.activeScrollers.contains(sid) && host.programmaticEnds[sid] == nil {
       host.shelf.isScrolling = true
+      host.settleProgrammaticScroll(sid)
     }
     if !host.deferredAssetRepaints.isEmpty {
       host.flushDeferredAssetRepaints(view: view, scroll: scroll)
@@ -365,6 +372,8 @@ final class RowRasterHost {
     }
     warmingAssets.removeAll()
     activeScrollers.removeAll()
+    for work in programmaticEnds.values { work.cancel() }
+    programmaticEnds.removeAll()
     lastScrollSample.removeAll()
     for views in scrollerViewPool.values {
       for v in views {
