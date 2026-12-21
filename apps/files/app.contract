@@ -103,6 +103,7 @@ component Files:
   derive pictures = entries.filter(item => item.file && isPicture(item.name.toLowerCase()))
   derive position = pictures.map(item => item.id).indexOf(picked)
   derive showing = photoPage > 0
+  derive viewing = expanded && reading != "" && picture
   derive readingText = expanded && reading != "" && !picture
   derive canSearch = !showing && query != "" && (inText || query != listing.term)
   derive canFind = !showing && query.trim() != "" && (!inText || query != listing.term)
@@ -240,10 +241,11 @@ component Files:
     if multiple && namesFit:
       copyText(copiedNames)
   action pickPhoto(index: number, previewing: bool):
-    rangeFrom = ""
     let id = entryAt(pictures, index).id
+    if !viewing:
+      photoPage = floor(index / 4) + 1
+    rangeFrom = ""
     reading = previewing ? id : ""
-    photoPage = floor(index / 4) + 1
     returning = false
     choice = id
   action showPhotos(index: number):
@@ -263,8 +265,15 @@ component Files:
       expanded = false
       reading = reading == "" ? picked : ""
   action toggleReader:
-    if readingText:
+    if viewing && showing:
+      photoPage = floor(position / 4) + 1
+      expanded = false
+      focus("preview")
+    elif readingText || viewing:
       revealSelection()
+    elif picture && reading != "" && !pending(photo) && !failed(photo):
+      expanded = true
+      focus("collapse")
     elif reading != "" && !picture && !pending(content) && !failed(content):
       expanded = true
       focus("reader")
@@ -298,7 +307,7 @@ component Files:
       clearRange()
       preventDefault()
     elif key == "Escape" && (reading != "" || showing):
-      if readingText:
+      if readingText || viewing:
         toggleReader()
       elif reading != "":
         reading = ""
@@ -306,6 +315,10 @@ component Files:
       else:
         showList()
       preventDefault()
+    elif viewing:
+      if key == "Home" || key == "End":
+        pickPhoto(key == "Home" ? 0 : pictures.length - 1, true)
+        preventDefault()
     else:
       if showing:
         let next = key == "PageDown" ? start + 4 : start - 4
@@ -382,6 +395,24 @@ component Files:
             button "Show on page" press=locate(sourceAt(names, nameCursor)) testId="show-name" height=32 width=128 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#146657, #8cdac6)" color="light-dark(#ffffff, #112b24)"
       elif pending(listing):
         text (inText ? "Searching text on this page…" : "Opening folder…") color="light-dark(#34515d, #c1d2dd)" font-size=16
+      elif viewing:
+        column width="100%" flex=1 min-height=0 padding=12 gap=8 box-sizing="border-box" border-radius=8 background-color="#11212a":
+          row height=24 flex-shrink=0 align-items="center" gap=14:
+            text selected.name flex=1 min-width=0 color="#f0f6f8" font-size=16 font-weight=600 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="detail"
+            if !pending(photo) && !failed(photo):
+              text `${photo.width} × ${photo.height}` color="#cedee6" font-size=14 testId="dimensions"
+          if pending(photo):
+            text "Opening image…" color="#cedee6"
+          elif failed(photo):
+            text "Cannot show this image. Choose a still PNG, JPEG or WebP up to 8 MiB and 4 megapixels." color="#ffb7a0" testId="preview-error"
+          else:
+            image photo.source width="100%" flex=1 min-height=0 object-fit="contain" aria-label=selected.name testId="photo"
+        row height=34 flex-shrink=0 gap=8 align-items="center":
+          button (showing ? "Back to photos" : "Back to list") press=toggleReader aria-keyshortcuts="Control+Enter" testId="collapse" width=124 height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)"
+          text `${position + 1} of ${pictures.length}` testId="picture-index" flex=1 text-align="center" font-size=15 font-weight=600 color="light-dark(#173643, #e7f0f4)"
+          button "Previous" press=pickPhoto(position - 1, true) disabled=(position == 0) aria-label="Previous picture" aria-keyshortcuts="ArrowLeft" testId="previous-photo" width=88 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color=(position == 0 ? "light-dark(#627775, #86aaa7)" : "light-dark(#1a594f, #97e4d9)")
+          button "Next" press=pickPhoto(position + 1, true) disabled=(position + 1 == pictures.length) aria-label="Next picture" aria-keyshortcuts="ArrowRight" testId="next-photo" width=72 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color=(position + 1 == pictures.length ? "light-dark(#627775, #86aaa7)" : "light-dark(#1a594f, #97e4d9)")
+          button "Copy name" press=copyName aria-keyshortcuts="Control+C" width=100 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 background-color="light-dark(#146657, #8cdeca)" color="light-dark(#ffffff, #173643)" font-size=14 font-weight=600 testId="copy"
       else:
         if failed(listing):
           text "Cannot open this folder" color="light-dark(#88391c, #ffb7a0)" font-size=18 font-weight=600
@@ -451,10 +482,11 @@ component Files:
           elif cursor >= 0:
             if reading == selected.id && picture:
               column min-height=184 width="100%" flex=(showing ? 2 : 0) padding=10 gap=6 box-sizing="border-box" border-radius=6 background-color="light-dark(#ffffff, #202b34)":
-                row height=20 align-items="center" justify-content="space-between":
-                  text "Image preview" font-weight=600 font-size=14 color="light-dark(#147563, #79d7c0)"
+                row height=28 align-items="center" gap=12 flex-shrink=0:
+                  text "Image preview" flex=1 font-weight=600 font-size=14 color="light-dark(#147563, #79d7c0)"
                   if !pending(photo) && !failed(photo):
                     text `${photo.width} × ${photo.height}` font-size=14 color="light-dark(#526374, #c1d2dd)" testId="dimensions"
+                    button "Expand" press=toggleReader aria-keyshortcuts="Control+Enter" testId="expand" width=108 height=28 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)"
                 if pending(photo):
                   text "Opening image…" color="light-dark(#49616b, #adc7d3)"
                 else:

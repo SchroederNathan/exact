@@ -1226,6 +1226,21 @@ extension SessionView {{
             "nav.setNavigationBarHidden(false, animated: false)",
             "dismissal changed the covered page",
         ),
+        (
+            " && !modals.resizingSheet",
+            "",
+            "bar geometry blocked a resizing sheet",
+        ),
+        (
+            "!keys.isEmpty && !modals.resizingSheet",
+            "false",
+            "ordinary layout ignored moving bar geometry",
+        ),
+        (
+            "if p.opacity != l.opacity ||",
+            "if (!modals.resizingSheet && p.opacity != l.opacity) ||",
+            "sheet resize released an outgoing item",
+        ),
         (attached, "true", "detached bar held publication"),
         (
             attached,

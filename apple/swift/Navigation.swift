@@ -1233,10 +1233,11 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         if p.opacity != l.opacity || !CATransform3DEqualToTransform(p.transform, l.transform) {
           return true
         }
-        // A display change can leave the previous frame in the presentation layer.
-        // Without an animation or a transition, waiting for it stalls the new page.
+        // UIKit can animate a presenting bar’s frame during a display change.
+        // Its geometry must not hold the front sheet at the previous inset.
         if (p.position != l.position || p.bounds != l.bounds)
-          && (!ignoringPushes || !keys.isEmpty || nav.transitionCoordinator != nil)
+          && (!ignoringPushes || nav.transitionCoordinator != nil
+            || (!keys.isEmpty && !modals.resizingSheet))
         {
           return true
         }

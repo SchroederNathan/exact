@@ -49,20 +49,40 @@ pub(super) fn input(schema: &ModuleSchema, fields: &[FieldDecl]) -> String {
     }
 }
 
+// Check the original Int64. The plan represents both int and number as binary64.
+// Named records check their own fields in encode(to:).
+fn integer_predicate(ty: &TypeRef, optional: bool) -> Option<String> {
+    let inner = match ty {
+        TypeRef::Option { inner } => inner.as_ref(),
+        _ if optional => ty,
+        TypeRef::Int { .. } => return Some("$0.magnitude <= 9_007_199_254_740_991".into()),
+        TypeRef::List { item, .. } => {
+            return integer_predicate(item, false).map(|p| format!("$0.allSatisfy({{ {p} }})"))
+        }
+        _ => return None,
+    };
+    integer_predicate(inner, false).map(|p| format!("$0.map({{ {p} }}) ?? true"))
+}
+
 pub(super) fn encode(schema: &ModuleSchema, ty: &TypeRef) -> String {
-    let json = "JSONEncoder().encode(result)";
+    let value = match integer_predicate(ty, false) {
+        Some(predicate) => format!("_ExactUnsafeInteger.checked(result) {{ {predicate} }}"),
+        None => "result".into(),
+    };
+    let json = format!("JSONEncoder().encode({value})");
     match layout(schema, ty, 0) {
         Some(layout) => format!("ExactByteLayout{layout}.transcode({json}, toProvider: false)"),
-        None => json.to_string(),
+        None => json,
     }
 }
 
 fn codable_record(name: &str, fields: &[FieldDecl], out: &mut String) {
     let name = codegen::swift_type_name(name);
-    if !fields
-        .iter()
-        .any(|f| f.optional || matches!(f.ty, TypeRef::Option { .. }))
-    {
+    if !fields.iter().any(|f| {
+        f.optional
+            || matches!(f.ty, TypeRef::Option { .. })
+            || integer_predicate(&f.ty, false).is_some()
+    }) {
         writeln!(out, "extension {name}: Codable {{}}").unwrap();
         return;
     }
@@ -76,7 +96,13 @@ fn codable_record(name: &str, fields: &[FieldDecl], out: &mut String) {
     );
     for field in fields {
         let key = codegen::swift_member(&field.name);
-        writeln!(out, "    try fields.encode(self.{key}, forKey: .{key})").unwrap();
+        let value = match integer_predicate(&field.ty, field.optional) {
+            Some(predicate) => format!(
+                "_ExactUnsafeInteger.checked(self.{key}, at: encoder.codingPath + [CodingKeys.{key}]) {{ {predicate} }}"
+            ),
+            None => format!("self.{key}"),
+        };
+        writeln!(out, "    try fields.encode({value}, forKey: .{key})").unwrap();
     }
     out.push_str("  }\n}\n");
 }

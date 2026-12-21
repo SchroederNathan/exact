@@ -348,14 +348,7 @@ pub(super) fn regions(
                     let empty = (!census.literal_regions).then(|| "[]".to_owned());
                     return (empty, scope.clone());
                 }
-                let inner = match region.kind {
-                    RegionKind::Each => scope.with(Some(v.clone()), index.clone(), false),
-                    RegionKind::Match if n == 0 => {
-                        scope.with(Some(v.clone()), None, subject.ends_with(".failure"))
-                    }
-                    _ => scope.with(None, None, false),
-                };
-                (None, inner.in_region(id as u32))
+                (None, scope.clone().in_arm(plan, a))
             };
             let (body, inner) = arms.push_mut(arm());
             if !skipped {

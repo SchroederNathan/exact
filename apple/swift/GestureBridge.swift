@@ -606,6 +606,7 @@ final class GestureSessionHost {
     }
     let box = UIView(frame: CGRect(origin: .zero, size: size))
     box.isUserInteractionEnabled = false
+    box.layer.backgroundColor = liftBackground(originRow, in: sv)
     box.layer.contents = img.cgImage
     box.layer.contentsScale = img.scale
     (box.layer.zPosition, box.layer.shadowColor, box.layer.shadowOffset) = (
@@ -613,6 +614,27 @@ final class GestureSessionHost {
     )
     sv.addSubview(box)
     overlayContainer = box
+  }
+
+  private func liftBackground(_ row: UInt32, in sv: SessionView) -> CGColor {
+    func opaqueFill(_ layer: CALayer?) -> CGColor? {
+      guard let layer, !layer.isHidden, layer.opacity == 1,
+        let fill = layer.backgroundColor, fill.alpha == 1
+      else { return nil }
+      return fill
+    }
+
+    // A list can paint its background on a separate layer outside the view hierarchy.
+    var node = row
+    while let snapshot = sv.snapshot, let parent = UInt32(exactly: snapshot.parent(node)) {
+      if let fill = opaqueFill(sv.views[parent]?.layer) ?? opaqueFill(sv.reorderPaintLayer(parent))
+      {
+        return fill
+      }
+      node = parent
+    }
+    return opaqueFill(sv.layer)
+      ?? UIColor.systemBackground.resolvedColor(with: sv.traitCollection).cgColor
   }
 
   private func clearOverlay(in sv: SessionView) {

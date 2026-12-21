@@ -48,6 +48,84 @@ fn key(app: &mut Display<DirectoryCalls>, name: &'static str, held: Held) {
 }
 
 #[test]
+fn seeded_expanded_photo_keeps_the_snapshot_and_returns_to_the_right_view() {
+    let names = [
+        "1.png", "2.png", "3.png", "4.png", "5.png", "5.txt", "6.png",
+    ]
+    .map(String::from);
+    let (root, mut app, copy, wait) = listing(&names);
+    let file = root.path().join("1.png");
+    fs::write(&file, sample(160, 240)).unwrap();
+    fs::write(root.path().join("4.png"), sample(416, 128)).unwrap();
+    fs::write(root.path().join("6.png"), sample(145, 277)).unwrap();
+    let plain = Held::default();
+    let ctrl = Held {
+        control: true,
+        ..plain
+    };
+    key(&mut app, "Home", plain);
+    press(&mut app, "preview");
+    settle(&mut app, &wait);
+    assert_eq!(app.host.text("dimensions").as_deref(), Some("160 × 240"));
+    fs::write(file, sample(1, 1)).unwrap();
+    key(&mut app, "Enter", ctrl);
+    assert_eq!(app.host.text("picture-index").as_deref(), Some("1 of 6"));
+    assert!(app.host.find("entry-0").is_none());
+    let height = |app: &Display<DirectoryCalls>| {
+        let photo = app.host.find("photo").unwrap();
+        app.host.snapshot().item(photo).unwrap().node.height
+    };
+    let small = height(&app);
+    assert!(small >= 260., "photo only has {small} pixels");
+    let show = |frame, _| Ok(frame);
+    app.dispatch(Input::Resize((980, 700), 96), show).unwrap();
+    assert!(height(&app) > small);
+    key(&mut app, "ArrowLeft", plain);
+    key(&mut app, "Escape", plain);
+    assert_eq!(app.host.unanswered(), 0);
+    assert_eq!(app.host.text("dimensions").as_deref(), Some("160 × 240"));
+    assert!(app.host.find("entry-0").is_some());
+    assert_eq!(app.host.focus(), app.host.find("preview"));
+    key(&mut app, "Escape", plain);
+    assert!(app.host.find("photo").is_none());
+
+    app.dispatch(Input::Resize((640, 480), 96), show).unwrap();
+    press(&mut app, "photos");
+    settle(&mut app, &wait);
+    press(&mut app, "tile-3");
+    press(&mut app, "preview");
+    settle(&mut app, &wait);
+    press(&mut app, "expand");
+    assert!(app.host.find("tile-3").is_none());
+    press(&mut app, "next-photo");
+    settle(&mut app, &wait);
+    assert!(app.host.find("preview-error").is_some());
+    assert!(app.host.find("photo").is_none());
+    key(&mut app, "ArrowRight", plain);
+    settle(&mut app, &wait);
+    assert_eq!(app.host.text("dimensions").as_deref(), Some("145 × 277"));
+    key(&mut app, "ArrowRight", plain);
+    key(&mut app, "c", ctrl);
+    assert_eq!(copy.try_recv().unwrap(), "6.png");
+    key(&mut app, "Enter", ctrl);
+    settle(&mut app, &wait);
+    assert_eq!(app.host.text("range").as_deref(), Some("Photos 5–6 of 6"));
+    assert_eq!(app.host.text("label-1").as_deref(), Some("6.png"));
+    assert_eq!(app.host.text("dimensions").as_deref(), Some("145 × 277"));
+
+    press(&mut app, "expand");
+    key(&mut app, "Home", plain);
+    key(&mut app, "ArrowRight", plain);
+    key(&mut app, "Escape", plain);
+    key(&mut app, "Escape", plain);
+    settle(&mut app, &wait);
+    assert!(app.host.text("detail").unwrap().starts_with("2.png"));
+    assert!(app.host.find("photo").is_none());
+    assert!(app.host.find("preview-error").is_none());
+    assert!(app.host.find("tile-0").is_some());
+}
+
+#[test]
 fn seeded_range_copy_refuses_an_oversize_selection_without_truncating() {
     let names: Vec<_> = (0..PAGE)
         .map(|i| format!("{i:03}-{}", "x".repeat(166)))

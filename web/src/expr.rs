@@ -172,6 +172,7 @@ pub(crate) type RangeReads = std::rc::Rc<std::cell::RefCell<std::collections::BT
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     pub turns: bool,
+    proof_derives: Option<analysis::ProofDerives>,
     pub(crate) pending_derives: Option<crate::derive::Pending>,
     pub(crate) gesture: bool,
     pub(crate) ordered: bool,

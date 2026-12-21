@@ -52,9 +52,11 @@ final class ProbeSnapshot {
 // The fold probe uses page views without presenting a navigation controller.
 struct ProbeSheets {
   var resizingSheet = false
+  var boundsUpdatePending = false
+  var order: [UInt32] = []
   func group(of nav: UINavigationController) -> UInt32? { nil }
   let dismissalOwners: [UInt32: (UInt64, UInt32, UInt32)] = [:]
-  let navigation: [UInt32: UINavigationController] = [:]
+  var navigation: [UInt32: UINavigationController] = [:]
 }
 
 @MainActor func settleWindowPlacement(_ host: SessionView, from previous: CGSize) {

@@ -323,6 +323,10 @@ pub(super) fn inline_derive(
     traps: &mut bool,
 ) -> Checked<Entry> {
     let d = &plan.derives[id as usize];
+    let option = plan.type_(d.ty).kind == exact_plan::TypeKind::Option;
+    if let Some(cache) = &scope.proof_derives {
+        return super::analysis::proof_read(plan, scope, cache, id, option);
+    }
     let owner = scope.owner(plan, d.owner)?;
     let mut value = super::lower_checked(plan, d.body, &owner, errors, traps, None)?;
     if scope.string_choices && value.condition_key.is_none() {
@@ -339,7 +343,7 @@ pub(super) fn inline_derive(
             value.js
         );
     }
-    value.option = plan.type_(d.ty).kind == exact_plan::TypeKind::Option;
+    value.option = option;
     Ok(value)
 }
 

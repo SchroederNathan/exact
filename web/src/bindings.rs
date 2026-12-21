@@ -94,7 +94,7 @@ pub(crate) fn dead_length_arms<'a>(plan: &'a Plan<'_>) -> &'a BTreeSet<ArmsId> {
             .any(|b| live_length(plan, &b) || length(&b) && fixed_value(plan, b.expr).is_some())
         {
             let constants = Plan::new(plan);
-            let scope = Scope::default();
+            let scope = Scope::guards();
             for region in &plan.regions {
                 let selected = match (
                     region.kind,

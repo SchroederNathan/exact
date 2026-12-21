@@ -908,7 +908,23 @@ pub(crate) fn direct(plan: &exact_plan::Plan, site: usize, id: PropId) -> Option
 
 pub(crate) fn literal(plan: &Plan, site: usize, id: PropId) -> Option<String> {
     let code = binding(plan, site, id)?.expr;
-    serde_json::from_str(&lower(plan, code, &Scope::default()).ok()?).ok()
+    if let Some(text) = crate::plan::literal_string(plan, code) {
+        return Some(text.to_owned());
+    }
+    // Calls on literal arguments fold to literals too. A cached or instrumented
+    // derive stays a runtime read in the emitted property.
+    let inline = !plan.facts.derive_cache.get() && !plan.facts.development;
+    for op in crate::active::walk(plan, vec![code]) {
+        use exact_plan::Opcode::*;
+        match op.op {
+            Str | Number | Bool | Call | Return | BindLocal | LoadLocal | DropLocal => {}
+            LoadDerive if inline && plan.derives[op.args[0] as usize].owner.is_none() => {}
+            _ => return Option::None,
+        }
+    }
+    crate::bindings::constant_value(plan, code)?
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// Maps internal `link window=` target sentinels lowered onto `PropId::Target`

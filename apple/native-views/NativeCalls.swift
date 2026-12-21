@@ -87,8 +87,10 @@ extension SessionView {
         success = true
       } catch {
         success = false
-        // Only the category may leave the provider. Associated values can contain app data.
+        // Only the adapter can supply a public message. Provider errors carry a category at most.
         switch error {
+        case let refusal as _ExactUnsafeInteger:
+          result = Data("unsafeInteger\0\(refusal.message)".utf8)
         case ModuleCallError.busy: result = Data("busy".utf8)
         case ModuleCallError.invalidArgument: result = Data("invalidArgument".utf8)
         default: result = Data()

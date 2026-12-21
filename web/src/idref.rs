@@ -124,11 +124,16 @@ fn existing_target(
     name: &str,
 ) -> Result<usize, String> {
     let ids = declarations(plan);
-    let mut candidates = ids.constants.get(name).cloned().unwrap_or_default();
-    candidates.extend(&ids.dynamic);
-    candidates.sort_unstable();
-    candidates.dedup();
-    candidates.retain(|&i| possible_id(plan, i, name));
+    // Candidate names depend on the declarations. Visibility depends on the caller.
+    let mut cache = ids.candidates.borrow_mut();
+    let candidates = cache.entry(name.to_owned()).or_insert_with(|| {
+        let mut sites = ids.constants.get(name).cloned().unwrap_or_default();
+        sites.extend(&ids.dynamic);
+        sites.sort_unstable();
+        sites.dedup();
+        sites.retain(|&site| possible_id(plan, site, name));
+        sites
+    });
     let context = from.map(|i| arms(plan, i)).unwrap_or_default();
     let visible: Vec<_> = candidates
         .iter()
@@ -186,6 +191,7 @@ impl IdText {
 
 #[derive(Default)]
 pub(crate) struct Declarations {
+    candidates: std::cell::RefCell<BTreeMap<String, Vec<usize>>>,
     dynamic: Vec<usize>,
     constants: BTreeMap<String, Vec<usize>>,
     open: Vec<(usize, IdText)>,

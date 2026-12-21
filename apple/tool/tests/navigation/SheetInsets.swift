@@ -9,6 +9,12 @@ class SceneContentBase: UIView {
   }
 }
 
+private final class SheetPage: UIViewController {
+  override var presentingViewController: UIViewController? {
+    navigationController?.presentingViewController
+  }
+}
+
 private final class SheetPresenter: UIViewController {
   var presented: UIViewController?
   override var presentedViewController: UIViewController? { presented }
@@ -30,7 +36,7 @@ extension FoldHostProbeMain {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
     let host = SessionView(frame: window.bounds)
     window.addSubview(host)
-    let controller = UIViewController()
+    let controller = SheetPage()
     let page = SceneContent(frame: .zero)
     page.tag = 7
     controller.view = page
@@ -155,6 +161,56 @@ extension FoldHostProbeMain {
     page.layoutIfNeeded()
     check(probe_owner_calls() == settled + 1, "sheet resize lost after acknowledgement")
     probe_contain()
+
+    // A viewport sample can intervene between two layouts of the same sheet.
+    host.modals.navigation[1] = nav
+    host.modals.order = [1]
+    probe_set_sample_result(1)
+    let parent = FakeFoldHostView(frame: host.bounds)
+    presenter.view = parent
+    host.addSubview(parent)
+    func publish(_ edge: CGFloat? = nil, resize: Bool = true) -> Bool {
+      let prior = probe_owner_calls()
+      if resize { host.frame.size.width += 1 } else { host.font = 0 }
+      if let edge { parent.overrideSafeAreaInsets.right = edge }
+      let takes = host.takes
+      var immediate = false
+      host.nextTake = {
+        if let edge {
+          check(probe_owner_calls() == prior + 1, "viewport missed the front sheet sample")
+          let band = probe_band(2)
+          check(
+            band.relation == 1 && band.insets.right == Float(edge),
+            "viewport kept the old presenter")
+        } else {
+          check(probe_owner_calls() == prior, "viewport sampled an inactive or unchanged sheet")
+        }
+        immediate = flushOwnerLayout(host, Revision())
+      }
+      host.scheduleViewportUpdate()
+      host.publishPendingViewport()
+      check(host.takes == takes + 1, "viewport and sheet did not publish together")
+      return immediate
+    }
+    check(!publish(76), "unrelated viewport forced a sheet acknowledgement")
+    check(!publish(resize: false), "fixed viewport forced a sheet acknowledgement")
+    host.modals.boundsUpdatePending = true
+    check(publish(84), "viewport blocked the next sheet layout")
+    host.entryByNode[7]?.modal_group = 2
+    check(!publish(), "retired page forced a viewport acknowledgement")
+    host.entryByNode[7]?.modal_group = 1
+    presenter.presented = nil
+    check(!publish(), "detached sheet forced a viewport acknowledgement")
+    presenter.presented = nav
+    let beforeLayout = probe_owner_calls()
+    page.extraRight = 4
+    page.safeAreaInsetsDidChange()
+    sampleSheetPresenter(host)
+    check(probe_owner_calls() == beforeLayout, "viewport advanced a pending sheet inset")
+    page.setNeedsLayout()
+    page.layoutIfNeeded()
+    check(probe_owner_calls() == beforeLayout + 1, "viewport swallowed the next sheet layout")
+    host.modals.navigation.removeAll()
     page.host = nil
   }
 }

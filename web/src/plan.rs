@@ -79,6 +79,25 @@ pub(crate) fn direct(plan: &RawPlan, code: Code) -> Option<Instruction> {
     (ops.next()?.ok()?.op == Opcode::Return && ops.next().is_none()).then_some(op)
 }
 
+/// Follow direct aliases until the first expression that does work.
+pub(crate) fn direct_source(
+    plan: &RawPlan,
+    mut code: Code,
+    mut scope: Option<ArmsId>,
+) -> Option<Instruction> {
+    for _ in 0..=plan.derives.len() {
+        let op = direct(plan, code)?;
+        if op.op != Opcode::LoadDerive {
+            return Some(op);
+        }
+        let derive = plan.derives.get(op.args[0] as usize)?;
+        plan.frame_cut(scope, derive.owner)?;
+        scope = derive.owner;
+        code = derive.body;
+    }
+    None
+}
+
 /// Match two instructions followed by Return, with no trailing bytecode.
 pub(crate) fn pair(plan: &RawPlan, code: Code) -> Option<[Instruction; 2]> {
     let mut ops = exact_plan::bytecode::instructions(plan.code(code));

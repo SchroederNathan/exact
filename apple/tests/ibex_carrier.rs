@@ -636,7 +636,7 @@ mod native {
 
 #[cfg(feature = "app-modules")]
 #[test]
-fn swift_refusals_expose_only_public_codes_to_contract() {
+fn swift_refusals_expose_only_public_codes_and_adapter_messages_to_contract() {
     use exact_apple_session::app_modules::exact_app_modules_reply;
     use exact_engine_api::Acknowledgement;
     use exact_plan::{builder::PlanBuilder, SourcesId};
@@ -645,7 +645,7 @@ fn swift_refusals_expose_only_public_codes_to_contract() {
 component App:
   resource item = read() as shape string else empty()
   view:
-    text (match failure(item) { case some(f) => f.code, case none => "pending" })
+    text (match failure(item) { case some(f) => `${f.code}|${f.message}`, case none => "pending" })
 "#;
     let mut plan = PlanBuilder::from_plan(contract::compile(source).unwrap());
     plan.module(
@@ -659,12 +659,16 @@ component App:
         "",
     );
     let plan = plan.finish().unwrap().encode();
-    for (body, expected) in [
-        ("busy", "busy"),
-        ("invalidArgument", "invalidArgument"),
-        ("busy: private", "error"),
-        ("", "error"),
+    let generic = "native provider declined the request";
+    for (body, code, message) in [
+        ("busy", "busy", generic),
+        ("invalidArgument", "invalidArgument", generic),
+        ("busy: private", "error", generic),
+        ("unsafeInteger", "error", generic),
+        ("unsafeInteger\0Field rows[].id", "error", "Field rows[].id"),
+        ("", "error", generic),
     ] {
+        let expected = format!("{code}|{message}");
         let mut session = worker_session(&plan);
         let mut scene = exact_scene::Snapshot::default();
         let revision = session.take().unwrap();
@@ -690,7 +694,7 @@ component App:
         scene.apply(&session.take().unwrap()).unwrap();
         let texts = &scene.tables().sides.texts;
         assert!(
-            texts.values().any(|(_, s)| s == expected),
+            texts.values().any(|(_, s)| *s == expected),
             "{body}: {texts:?}"
         );
     }

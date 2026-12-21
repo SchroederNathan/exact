@@ -10,7 +10,7 @@ private final class OwnerReport {
   var lastLayout: (CGSize, UIEdgeInsets)?
   var pending: (node: UInt32, generation: UInt32, visit: UInt64, route: UInt32)?
 
-  func deliver(_ content: SceneContent) {
+  func deliver(_ content: SceneContent, withViewport: Bool = false) {
     guard let mount = pending else { return }
     // Applying a new scene can itself cause the next layout.
     pending = nil
@@ -24,7 +24,7 @@ private final class OwnerReport {
     if current.modal_group != 0 { lastLayout = (content.bounds.size, content.safeAreaInsets) }
     host.reportContentOwner(
       content, rect: host.entryContent(current), node: mount.node, generation: mount.generation,
-      session: session)
+      session: session, withViewport: withViewport)
     // A bottom inset can change without moving the route or resizing its content.
     refreshFitOwner(host, mount.node)
   }
@@ -51,6 +51,29 @@ private final class OwnerReport {
   host.modals.resizingSheet && UIView.inheritedAnimationDuration > 0
 }
 
+@MainActor private func settledSheet(_ nav: UINavigationController) -> Bool {
+  nav.presentedViewController == nil && !nav.isBeingPresented && !nav.isBeingDismissed
+    && nav.transitionCoordinator == nil && nav.topViewController?.inPresentedSheet == true
+}
+
+@MainActor private func frontSheet(_ host: SessionView) -> SceneContent? {
+  guard let group = host.modals.order.last,
+    let nav = host.modals.navigation[group], let page = nav.topViewController,
+    let content = page.viewIfLoaded as? SceneContent, content.host === host, content.window != nil,
+    let node = UInt32(exactly: content.tag), let entry = host.entryByNode[node],
+    entry.modal_group == group, host.controllers[entry.visit] === page,
+    acceptsOwner(host, entry.route)
+  else { return nil }
+  return settledSheet(nav) ? content : nil
+}
+
+// The presenter can settle after its sheet’s local layout. Read its current
+// insets into the window revision before publishing either measurement.
+@MainActor func sampleSheetPresenter(_ host: SessionView) {
+  guard readsNativeHierarchy(host), let content = frontSheet(host) else { return }
+  host.scheduleOwnerReport(content, withViewport: true)
+}
+
 @MainActor func flushWindowOwner(_ host: SessionView) {
   guard resizingWindowOwner(host), host.navigation.count == 1,
     let nav = host.navigation.values.first, nav.viewIfLoaded?.superview === host,
@@ -67,7 +90,9 @@ private final class OwnerReport {
     else { continue }
     OwnerReport.forContent(content).deliver(content)
   }
+  // Window and presenter revisions can intervene between two layouts of the front sheet.
   return host.pendingPushOwner != nil || host.modals.resizingSheet
+    || (host.modals.boundsUpdatePending && frontSheet(host) != nil)
 }
 
 @MainActor func refreshPresentedRoute(_ host: SessionView, _ nav: UINavigationController) {
@@ -79,24 +104,29 @@ private final class OwnerReport {
 
 extension SessionView {
   // Coalesce layout and safe-area callbacks for the same mount during apply.
-  func scheduleOwnerReport(_ content: SceneContent, layout: Bool = false) {
+  func scheduleOwnerReport(
+    _ content: SceneContent, layout: Bool = false, withViewport: Bool = false
+  ) {
     guard content.host === self, let node = UInt32(exactly: content.tag),
       let entry = entryByNode[node],
       acceptsOwner(self, entry.route), let generation = snapshot?.node(node)?.generation
     else { return }
     let report = OwnerReport.forContent(content)
+    // Only page layout can advance the sheet’s own bounds or insets.
+    if withViewport {
+      guard let last = report.lastLayout, last == (content.bounds.size, content.safeAreaInsets)
+      else { return }
+    }
     let idle = report.pending == nil
     report.host = self
     report.pending = (node, generation, entry.visit, entry.route)
+    if withViewport { return report.deliver(content, withViewport: true) }
     // UIKit can change a sheet’s insets before or after its bounds.
-    // Only page layout can advance a resize in the current transaction.
     if layout, entry.modal_group != 0, let old = report.lastLayout,
       old != (content.bounds.size, content.safeAreaInsets),
       acknowledgement == nil, !installing, !modals.resizingSheet,
-      let page = content.next as? UIViewController, page.inPresentedSheet,
-      let nav = page.navigationController, nav.topViewController === page,
-      nav.presentedViewController == nil, !nav.isBeingPresented, !nav.isBeingDismissed,
-      nav.transitionCoordinator == nil
+      let page = content.next as? UIViewController, let nav = page.navigationController,
+      nav.topViewController === page, settledSheet(nav)
     {
       modals.resizingSheet = true
       defer { modals.resizingSheet = false }
@@ -121,7 +151,7 @@ extension SessionView {
 
   func reportContentOwner(
     _ content: UIView, rect: CGRect, node: UInt32, generation: UInt32,
-    session: UnsafeMutableRawPointer
+    session: UnsafeMutableRawPointer, withViewport: Bool = false
   ) {
     let bounds = content.bounds
     guard bounds.width > 0, bounds.height > 0, rect.width > 0, rect.height > 0 else { return }
@@ -140,6 +170,8 @@ extension SessionView {
         cover: cover && !controller.inPresentedSheet)
     else { return }
     guard result >= 0 else { return refuse(sessionError()) }
+    // The viewport publisher samples view geometry and takes the combined update.
+    if withViewport { return }
     let measured = sampleViewGeometry(self)
     if result > 0, acknowledgement != nil, isPushing(controller) {
       pendingPushOwner = controller
@@ -152,3 +184,4 @@ extension SessionView {
 
 @inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func refreshFitOwner(_: some UIView, _: UInt32) {}
+@inline(__always) private func readsNativeHierarchy(_: some UIView) -> Bool { false }

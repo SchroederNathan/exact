@@ -311,6 +311,45 @@ or does not await it.
 
 To share state across calls on iOS, see [Keep a client for one iOS session](https://exact.expo.dev/docs/learn/typescript#keep-a-client-for-one-ios-session).
 
+### Keep 64-bit IDs and revisions exact
+
+An `int` in `module.contract` is an `Int64` in Swift and a `number` in
+Contract and TypeScript. The safe range is **−9007199254740991 through
+9007199254740991**, inclusive. On iOS and macOS, an operation rejects
+the whole result if any `int` falls outside that range, even inside a
+record or list. In `app.ts`, the promise rejects before the caller sees
+a rounded value.
+
+If a SQLite row ID or revision counter can use all 64 bits, declare it
+as a `string` in `modules/ledger/module.contract`.
+
+```text
+type Row = { id: string, revision: string }
+module:
+  async latest() -> Row
+```
+
+Convert each integer directly to decimal in the Swift provider.
+
+```swift
+func latest(context: CallContext, args: LocalLedger_LatestArgs) async throws -> Row {
+  let row = try await store.latest()
+  return Row(id: String(row.id), revision: String(row.revision))
+}
+```
+
+Keep both strings in `app.ts`. Converting them to numbers would make
+`"9007199254740992"` and `"9007199254740993"` compare equal.
+
+```ts
+import { latest } from "local/ledger"
+
+export async function rowKey(): Promise<string> {
+  const row = await latest()
+  return row.id + "/" + row.revision
+}
+```
+
 ## Cancel a thumbnail read when its key changes
 
 On iOS and macOS, key the row by photo ID and the read by size and URL.
@@ -1000,8 +1039,8 @@ For example, the builder writes `Probe.entitlements.plist` beside
 `Probe.app`. It prints the plist path (`result.entitlements_path` with
 `--json`).
 
-Exact reports
-[`build.entitlements-conflict`](../diag/REFERENCE.md#build.entitlements-conflict)
+Exact reports `build.entitlements-conflict`
+(`exact explain build.entitlements-conflict` prints its full text)
 if it cannot verify an existing plist or if a directory, symlink or other
 non-regular entry blocks the digest path (`work/Probe.entitlements.sha`
 in this example). Rebuild with a fresh `--out` directory. To reuse the

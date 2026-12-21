@@ -21,6 +21,33 @@ fn declare(source: &str, field: &str) -> String {
 }
 
 #[test]
+fn matching_a_failure_alias_refuses_the_host_message_in_both_modes() {
+    let (_temp, mut request) = crate::regressions_tests::fixture(
+        r#"source read() -> string:
+  url "https://example.org/data"
+component App:
+  resource result = read() as shape string else empty()
+  derive err = failure(result)
+  view:
+    column:
+      match err:
+        some(f):
+          text f.message
+        none:
+          text "OK"
+"#,
+    );
+    for development in [false, true] {
+        request.development = development;
+        let message = "resource failure message is host-specific";
+        let error = crate::regressions_tests::refused(&request, message);
+        assert_eq!(error.message, message);
+        let range = error.range.unwrap();
+        assert_eq!((range.line, range.column), (10, 11));
+    }
+}
+
+#[test]
 fn refusal_fields_do_not_select_startup_or_symbol_helpers() {
     let source = catalogue();
     for field in ["error", MARKER, ICON] {
@@ -126,6 +153,54 @@ fn refusal_fields_in_published_sites() {
         .status()
         .unwrap();
     assert!(status.success());
+}
+
+#[test]
+fn string_calls_on_state_props_or_rows_cannot_prove_a_constant_target() {
+    for source in [
+        r#"component App:
+  state part = "de,tails"
+  action change:
+    part = "other"
+  view:
+    column:
+      button "Details" aria-controls="details" press=change
+      text "Info" id=(part.split(",").join(""))
+"#,
+        r#"component App:
+  view:
+    column:
+      Target(part="de,tails")
+      Target(part="other")
+component Target(part: string):
+  view:
+    column:
+      button "Details" aria-controls="details"
+      text "Info" id=(part.split(",").join(""))
+"#,
+        r#"component App:
+  view:
+    column:
+      for part, i in ["de,tails", "other"] key=i:
+        column:
+          button "Details" aria-controls="details"
+          text "Info" id=(part.split(",").join(""))
+"#,
+    ] {
+        let (_temp, mut request) = crate::regressions_tests::fixture(source);
+        for development in [false, true] {
+            request.development = development;
+            let result = crate::build_unmeasured(&request);
+            assert_eq!(result.exit_code, 1, "{source}");
+            assert!(
+                result.findings.iter().any(|d| d.id == "web.static-required"
+                    && d.message.contains(r#"id reference "details""#)
+                    && d.message.contains("matches target sites []")),
+                "{source}\n{:?}",
+                result.findings
+            );
+        }
+    }
 }
 
 /// A combobox names its conditional listbox and computes its active option. Both refusals name

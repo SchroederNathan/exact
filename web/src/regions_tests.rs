@@ -173,6 +173,7 @@ fn typed_navigate_handlers_publish_the_selected_route() {
                     crate::ColdEntries::CompareDeferred,
                     crate::drawing::Transport::Worker,
                     Some(&checked),
+                    None,
                     &mut std::path::Path::canonicalize,
                 )
                 .unwrap_or_else(|findings| panic!("{shape}: {findings:?}"));

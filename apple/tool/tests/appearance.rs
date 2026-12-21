@@ -1031,7 +1031,10 @@ final class SessionView: UIView {
         checkTranslation(check)
         checkParagraph(s, check)
         checkGradient(s, check)
-        if fault == "baseline" { checkVoice(s, check) }
+        if fault == "baseline" {
+            GestureInput().checkLift(check)
+            checkVoice(s, check)
+        }
         checkScalePivot(s, check)
         checkScrollHits(window, s, check)
 

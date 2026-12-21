@@ -417,6 +417,8 @@ let package = Package(name:"TwoReader", products:[.library(name:"TwoReader",targ
             dir.join("module.contract"),
             format!(
                 "{READING_TYPES}type Task = {{ title: string }}
+type Row = {{ id: int, exactCheckedIntegers: boolean }}
+type exactCheckedIntegers = {{ encoder: int, fields: int, checked: int }}
 module:
   requires media.camera
   requires auth.redirect
@@ -424,6 +426,8 @@ module:
   async echo(value: bytes) -> bytes
   async reading(self: number?) -> default
   async report(input: Report) -> Report
+  async latest() -> Row
+  async exactCheckedIntegers(exactCheckedIntegers: exactCheckedIntegers) -> int
   value self: string
   stream init: Task latest-value
   view tap-view:
@@ -500,6 +504,11 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
       let record = try JSONSerialization.jsonObject(with: expected) as! NSDictionary
       precondition(actual == record)
     }
+    let row = try await LocalOneInvoke(module, "latest", context, Data("{}".utf8))
+    try checkRecord(row, Data(#"{"id":1,"exactCheckedIntegers":true}"#.utf8))
+    let args = Data(#"{"exactCheckedIntegers":{"encoder":1,"fields":2,"checked":3}}"#.utf8)
+    let count = try await LocalOneInvoke(module, "exactCheckedIntegers", context, args)
+    precondition(count == Data("6".utf8))
     let reads = (module as! OneModule).pending
     var heldReads = reads.stream.makeAsyncIterator()
     let stale = Swift.Task { @MainActor in

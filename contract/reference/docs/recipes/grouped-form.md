@@ -44,7 +44,8 @@ component Profile
             section
               row
                 text "Quantity"
-                input type="number" value=qty input=editQty min=1 max=99 step=1 aria-label="Quantity" testId="qty"
+                input type="number" value=qty input=editQty min=1 max=99 step=1
+                  inputmode="numeric" aria-label="Quantity" testId="qty"
               row
                 text "Reminders"
                 input type="checkbox" switch checked=reminders change=setReminders aria-label="Reminders" testId="reminders"
@@ -66,8 +67,9 @@ test "Save waits for a name, saying why; Enter saves"
 
 - Leave a field in a grouped row unsaid: each platform draws its own, as it does a switch, a
   date picker and a menu (`select` of `option "Metric" value="metric"`).
-- A quantity from 1 to 99 is `input type="number" min=1 max=99 step=1`: the platform draws its
-  stepper, which adds `step`; the field stays editable and its `value` is text (`parseNumber` it).
+- On iOS and macOS, Quantity is an editable field without a stepper. To enforce
+  the range, parse the text with `parseNumber` and check for a whole number from
+  1 to 99. For plus and minus buttons, see `contract vocab stepper`.
 - A `text` and a control in a row are a title and its accessory; any other is a flex row.
   Save is disabled until valid, the reason in the section's `footer`; red under a field is a
   refusal the data sent back ([after a write](after-a-write.md)), kept until a Save succeeds.

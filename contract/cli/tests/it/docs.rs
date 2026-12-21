@@ -180,6 +180,52 @@ fn testing_guide_covers_hostless_steps_and_each_example_parses() {
 }
 
 #[test]
+fn number_field_guides_explain_when_to_supply_stepper_buttons() {
+    use crate::exact_runner::from_plan_viewport;
+    use crate::vocab::{stdout, vocab};
+    use exact_engine_api::{Engine, DEFAULT_VIEWPORT};
+    use exact_plan::{EventKind, Value};
+
+    let output = stdout(&vocab(&[
+        "--json",
+        "stepper",
+        "number-field",
+        "grouped-form",
+    ]));
+    let entries: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let stepper = &entries[0]["concept"];
+    let answer = stepper["answer"].as_str().unwrap();
+    for guide in [
+        answer,
+        entries[1]["recipe"]["text"].as_str().unwrap(),
+        entries[2]["recipe"]["text"].as_str().unwrap(),
+    ] {
+        assert!(
+            guide.contains("iOS and macOS") && guide.contains("without a stepper"),
+            "{guide}"
+        );
+        assert!(!guide.contains("native.stepper"), "{guide}");
+    }
+    assert!(
+        answer.contains("spin buttons") && answer.contains("appearance=\"textfield\""),
+        "{answer}"
+    );
+
+    let plan = contract::compile(stepper["contract"][0].as_str().unwrap()).unwrap();
+    let mut app = from_plan_viewport(plan, 1, DEFAULT_VIEWPORT).unwrap();
+    app.open("/").unwrap();
+    for (button, expected) in [("more", "15"), ("less", "10")] {
+        app.dispatch_test_id_event(button, EventKind::Press, None)
+            .unwrap();
+        assert_eq!(
+            app.style_snapshot().unwrap().slot("qty"),
+            Some(&Value::str(expected))
+        );
+        assert!(app.take_host_commands().is_empty());
+    }
+}
+
+#[test]
 fn keyboard_recipes_keep_typing_or_dismiss_on_submit() {
     use crate::exact_runner::from_plan_viewport;
     use exact_core_engine::{CoreEngine, HostCommand};

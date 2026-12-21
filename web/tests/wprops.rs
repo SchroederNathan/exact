@@ -197,10 +197,26 @@ fn wprops_feature_costs_hold_their_ratchets() {
 
 #[test]
 fn wprops_static_repeated_references_are_scoped() {
-    let source="component StaticRefs\n  view\n    column\n      for value in [1,2] key=value\n        column\n          button aria-controls=\"details\"\n            text \"Details\"\n          text `${value}` id=\"details\"\n";
-    let (temp, result) = build(source);
-    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-    let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+    let source = r#"component StaticRefs:
+  view:
+    column:
+      for value in [1,2] key=value:
+        column:
+          button aria-controls="details":
+            text "Details"
+          text `${value}` id="details"
+"#;
+    let render = |source: &str| {
+        let (temp, result) = build(source);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        std::fs::read_to_string(temp.path().join("site/index.html")).unwrap()
+    };
+    let html = render(source);
+    let folded = source.replace(
+        r#"id="details""#,
+        r#"id=(" DETAILS ".trim().toLowerCase())"#,
+    );
+    assert_eq!(render(&folded), html);
     assert!(!html.contains("<script"));
     let ids: Vec<_> = html
         .split(" id=\"")

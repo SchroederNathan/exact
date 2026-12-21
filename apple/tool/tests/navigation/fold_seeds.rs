@@ -13,8 +13,14 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 86] {
+) -> [(PathBuf, &'static str, bool); 87] {
     [
+        (
+            "fixed_sheet_presenter",
+            "if previous != size { sampleSheetPresenter(self) }",
+            "sampleSheetPresenter(self)",
+            "viewport sampled an inactive or unchanged sheet",
+        ),
         ("split_bar_origin", "frameY = y.frameY", "frameY = x.frameY", "moving below the bar lost the reader"),
         ("wrong_bar_move", "abs(released - moved) < scroll.halfPixel", "true", "a partial bar move changed the reader"),
         ("lost_bar_offset", "shift.y = released", "shift.y = 0", "moving below the bar lost the reader"),
@@ -736,19 +742,19 @@ pub fn compile_seeds(
         ),
         (
             "late_sheet_width",
-            "nav.transitionCoordinator == nil",
-            "nav.transitionCoordinator == nil, (nav.presentationController as? UISheetPresentationController)?.detents.count != 1",
+            "nav.topViewController === page, settledSheet(nav)",
+            "nav.topViewController === page, settledSheet(nav), (nav.presentationController as? UISheetPresentationController)?.detents.count != 1",
             "single-stop sheet width waited for the next turn",
         ),
         (
             "late_sheet_height",
-            "nav.transitionCoordinator == nil",
-            "nav.transitionCoordinator == nil, old.0.width != content.bounds.width || (nav.presentationController as? UISheetPresentationController)?.detents.count != 1",
+            "nav.topViewController === page, settledSheet(nav)",
+            "nav.topViewController === page, settledSheet(nav), old.0.width != content.bounds.width || (nav.presentationController as? UISheetPresentationController)?.detents.count != 1",
             "single-stop sheet height waited for the next turn",
         ),
         (
             "late_sheet_resize",
-            "nav.transitionCoordinator == nil",
+            "nav.topViewController === page, settledSheet(nav)",
             "false",
             "sheet resize waited for the next turn",
         ),
@@ -781,6 +787,48 @@ pub fn compile_seeds(
             " || host.modals.resizingSheet",
             "",
             "sheet acknowledgement waited for the run loop",
+        ),
+        (
+            "deferred_sheet_viewport",
+            " || (host.modals.boundsUpdatePending && frontSheet(host) != nil)",
+            "",
+            "viewport blocked the next sheet layout",
+        ),
+        (
+            "idle_sheet_viewport",
+            "host.modals.boundsUpdatePending &&",
+            "true &&",
+            "unrelated viewport forced a sheet acknowledgement",
+        ),
+        (
+            "retired_sheet_viewport",
+            "entry.modal_group == group,",
+            "",
+            "viewport sampled an inactive or unchanged sheet",
+        ),
+        (
+            "detached_sheet_viewport",
+            "return settledSheet(nav) ? content : nil",
+            "return content",
+            "viewport sampled an inactive or unchanged sheet",
+        ),
+        (
+            "premature_sheet_presenter",
+            "last == (content.bounds.size, content.safeAreaInsets)",
+            "last.0 == content.bounds.size",
+            "viewport advanced a pending sheet inset",
+        ),
+        (
+            "late_sheet_presenter",
+            "host.scheduleOwnerReport(content, withViewport: true)",
+            "host.scheduleOwnerReport(content)",
+            "viewport missed the front sheet sample",
+        ),
+        (
+            "repeat_sheet_publication",
+            "if withViewport { return }",
+            "",
+            "viewport and sheet did not publish together",
         ),
         (
             "window_depth",

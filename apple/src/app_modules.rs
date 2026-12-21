@@ -93,10 +93,17 @@ pub(crate) fn decode_value(
         })
 }
 
-/// A failed Swift reply carries only a public category. Ignore every other payload.
+/// Only the integer check carries a public message. Provider errors carry at most a category.
 pub fn provider_reply(success: bool, body: &[u8]) -> Result<&[u8], CallFailure> {
     if success {
         return Ok(body);
+    }
+    if let Some(message) = body
+        .strip_prefix(b"unsafeInteger\0")
+        .and_then(|text| std::str::from_utf8(text).ok())
+        .filter(|text| !text.is_empty())
+    {
+        return Err(CallFailure::new(CallFailureKind::Unavailable, message));
     }
     let (kind, code) = match body {
         b"busy" => (CallFailureKind::Unavailable, Some("busy")),

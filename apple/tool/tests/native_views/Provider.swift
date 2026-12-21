@@ -38,6 +38,15 @@ public final class NAMEModule: ExactModule {
   func report(context: CallContext, args: LocalNAME_ReportArgs) async throws -> Report {
     args.input
   }
+  func latest(context: CallContext, args: LocalNAME_LatestArgs) async throws -> Row {
+    Row(id: 1, exactCheckedIntegers: true)
+  }
+  func exactCheckedIntegers(
+    context: CallContext, args: LocalNAME_ExactCheckedIntegersArgs
+  ) async throws -> Int64 {
+    let input = args.exactCheckedIntegers
+    return input.encoder + input.fields + input.checked
+  }
   func echo(context: CallContext, args: LocalNAME_EchoArgs) async throws -> [UInt8] { args.value }
   func read(context: CallContext, args: LocalNAME_ReadArgs) async throws -> String {
     precondition(args.default != "retired", "retired operation invoked")
