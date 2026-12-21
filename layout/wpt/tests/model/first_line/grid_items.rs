@@ -70,7 +70,6 @@ pub(super) fn prepare(
     let item = |i: usize| nodes[i].parent == Some(grid);
     if doc.quirks
         || doc.calls != 1
-        || !styles[body].unstyled
         || nodes[parent].parent != Some(body)
         || flow::only_child(doc, parent) != Some(grid)
         || !crate::compare::only_box_sizes(doc, |i, _| i == grid || item(i))

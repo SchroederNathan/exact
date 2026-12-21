@@ -395,6 +395,8 @@ fn a_floated_grid_counts_percentage_columns_against_its_minimum() {
         .replace(r#"width="75""#, r#"width="150""#);
     admit(&two, CHECK);
     for dependent in [
+        page.replace(r#"<div id="log"></div>"#, "")
+            .replace("<div>Two", r#"<div id="log">Two"#),
         page.replace("WWWW", "WWWWW"),
         page.replace("Cell 1", "Cell &#x2603;"),
         page.replace("min-width:50%", "min-width:25%"),

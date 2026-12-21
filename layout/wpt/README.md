@@ -336,7 +336,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   16 px serif face, allow 16 px per ASCII capital, `m` or `w`, 12 px per
   other ASCII lowercase letter or digit and 8 px per space. Refuse a
   label whose bound exceeds one column. Only the line height enters
-  layout. Both browser documents keep the text.
+  layout. Both browser documents keep the text. The harness writes to
+  `#log` before measuring, so any existing log must be an empty, unstyled
+  `div` directly under the body.
 - **Subgrids.** In a horizontal inline grid with automatic sizes and zero
   gaps, one subgrid and any peer words can span all the automatic columns.
   Only the subgrid’s descendants use the interior lines. Keep the

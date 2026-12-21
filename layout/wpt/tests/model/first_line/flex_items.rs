@@ -1,6 +1,6 @@
 //! A flex item's main size can come from its line's block size (CSS Flexbox §9.2).
 use super::{
-    css_whitespace, empty_log, flex, metadata, metrics, parity, regular_serif, run_length, Child,
+    css_whitespace, flex, is_log, metadata, metrics, parity, regular_serif, run_length, Child,
     Document, DomNode, Formatted, LineHeight, LineStyle, Resolved, VIEWPORT,
 };
 use exact_layout::*;
@@ -111,16 +111,7 @@ pub(super) fn prepare(
     computed: &[parity::Computed],
     body: usize,
 ) -> Option<Formatted> {
-    if !styles[body].unstyled || !styles.iter().any(|s| flex(s.display)) {
-        return None;
-    }
-    let is_log = |n: &DomNode| n.attrs.get("id").is_some_and(|id| id == "log");
-    if doc
-        .elements
-        .iter()
-        .enumerate()
-        .any(|(i, n)| is_log(n) && !empty_log(n, &styles[i], body))
-    {
+    if !styles.iter().any(|s| flex(s.display)) {
         return None;
     }
     let mut result = Formatted::default();
