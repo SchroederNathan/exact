@@ -3,7 +3,9 @@ use super::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 
+#[derive(Default)]
 enum Stage {
+    #[default]
     Clear,
     Intrinsic,
     Band,
@@ -11,7 +13,9 @@ enum Stage {
     Receive,
     Export,
 }
+#[derive(Default)]
 enum InlineFit {
+    #[default]
     Child,
     /// A definite block size asks for the automatic content minimum only.
     Measure(Option<U>),
@@ -20,6 +24,7 @@ enum InlineFit {
     FitContent(U),
     Stretch,
 }
+#[derive(Default)]
 pub(super) struct Child {
     node: NodeKey,
     stage: Stage,
@@ -355,32 +360,19 @@ impl Child {
             };
         let mut child = Self {
             node,
-            stage: Stage::Clear,
             space,
             m,
             strut,
             bfc,
             float,
-            clearance: None,
-            separates: false,
-            margin_probes: 0,
-            previous_origin: None,
-            inherited_bottom: None,
             base,
             y,
-            x: Z,
-            scan: 0,
-            l: Z,
-            r: Z,
-            band_closed: false,
-            next: None,
             required,
             inline_fit,
             inline_limits,
             probe_height,
-            export_origin: LayoutPoint::default(),
-            exports: vec![],
             justify,
+            ..Self::default()
         };
         if matches!(child.inline_fit, InlineFit::MeasureAlignment) && !has_children(ctx, node) {
             child.align_ratio(ctx, None)?;
@@ -1043,22 +1035,9 @@ mod work_seed {
 
     fn leaf() -> LeafMetrics {
         let px = |v: i32| U::from_raw(v * 64);
-        LeafMetrics {
-            size: [px(80), px(10)],
-            has_natural_size: true,
-            contributions: [
-                MinMaxSizes {
-                    min_content: px(20),
-                    max_content: px(80),
-                },
-                MinMaxSizes {
-                    min_content: px(10),
-                    max_content: px(10),
-                },
-            ],
-            ratio: None,
-            baseline: None,
-        }
+        let mut leaf = LeafMetrics::fixed([px(80), px(10)]);
+        leaf.contributions[0].min_content = px(20);
+        leaf
     }
 
     /// Exclusion probes of `n` stacked floats followed by `n` measured blocks
