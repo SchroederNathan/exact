@@ -7,7 +7,7 @@
 use super::{capture_thunk, entry, known, lower_checked, Checked, Entry, Scope};
 use crate::plan::Plan;
 use exact_plan::bytecode::{instructions, Instruction};
-use exact_plan::{Code, Opcode, TypeKind, TypesId, Value};
+use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId, Value};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 
@@ -86,6 +86,9 @@ impl Entry {
                 Some(StyleType::Number)
             }
             O::Str | O::Concat => Some(StyleType::Text),
+            O::Call if id == Stdlib::Stack as usize || id == Stdlib::Top as usize => {
+                plan.route_entry_type().map(StyleType::Record)
+            }
             _ => return,
         };
     }

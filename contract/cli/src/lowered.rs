@@ -371,8 +371,18 @@ fn compile_loaded_lowered_with_holes(
         }]
     };
     if sources.manifest.is_none() {
-        let (manifest, bytes) = Manifest::read_with_source(app_root)
-            .map_err(|message| invalid_manifest(message, path))?;
+        let (manifest, file, errors, bytes) = Manifest::inspect(app_root);
+        if !errors.is_empty() {
+            let mut failures = invalid_manifest(Manifest::error_message(&errors), path);
+            if errors
+                .iter()
+                .any(|e| e.pointer == Manifest::ANDROID_MINIMUM)
+            {
+                failures[0].span = Manifest::android_minimum_span(&bytes).unwrap_or_default();
+                failures[0].file = Some(file.into_boxed_path());
+            }
+            return Err(failures);
+        }
         sources.manifest = Some(manifest);
         sources.manifest_bytes = bytes;
     }

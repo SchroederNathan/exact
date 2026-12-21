@@ -1238,21 +1238,20 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
 
     // 6. AccountOriginHost & Hooks: main queue observers and no baseAddress! force-unwrap.
     let apple_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let acct_host =
-        fs::read_to_string(apple_dir.join("account-origin/swift/AccountOriginHost.swift")).unwrap();
-    let acct_hooks =
-        fs::read_to_string(apple_dir.join("account-origin/swift/Hooks.swift")).unwrap();
+    let read = |path: &str| fs::read_to_string(apple_dir.join(path)).unwrap();
+    let acct_host = read("account-origin/swift/AccountOriginHost.swift");
+    let acct_hooks = read("account-origin/swift/Hooks.swift");
     assert!(!acct_host.contains("queue: nil"));
     assert!(!acct_hooks.contains("baseAddress!"));
 
     // 7. WorldAudio: no DispatchQueue.main.async in RT callback; lock-serialized configure & release.
-    let audio = fs::read_to_string(apple_dir.join("world/swift/WorldAudio.swift")).unwrap();
+    let audio = read("world/swift/WorldAudio.swift");
     assert!(!audio.contains("DispatchQueue.main.async"));
     assert!(audio.contains("final class AudioMismatchSignal"));
     assert!(audio.contains("func configureAndReplaceEngine("));
 
     // 8. DeliveryHost: locked FileHandle close & close() cancellation propagation.
-    let delivery = fs::read_to_string(apple_dir.join("delivery/swift/DeliveryHost.swift")).unwrap();
+    let delivery = read("delivery/swift/DeliveryHost.swift");
     assert!(delivery.contains("final class DeliveryCancelGate"));
     assert!(delivery.contains("private func closeSinkLocked()"));
     assert!(delivery.contains("cancelGate.cancelAll()"));
@@ -1260,8 +1259,8 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     // 9. Recycle & Vectors: GlyphTextView resets wireString, SceneVectorView interactive scrubbing,
     // no wire.hashValue cache key, RowRecycle resets UILabel/maskedCorners/ScopedPaintLayer/slop.
     let glyph = include_str!("../swift/GlyphTextView.swift");
-    let vec_host = fs::read_to_string(apple_dir.join("vectors/Host.swift")).unwrap();
-    let vec_view = fs::read_to_string(apple_dir.join("vectors/swift/VectorView.swift")).unwrap();
+    let vec_host = read("vectors/Host.swift");
+    let vec_view = read("vectors/swift/VectorView.swift");
     let recycle = include_str!("../swift/RowRecycle.swift");
     let scopes = include_str!("../swift/ColourScopes.swift");
     assert!(glyph.contains("wireString = \"\""));
@@ -1308,23 +1307,24 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(!carrier.contains("exact_carrier_response(UInt16(response.statusCode))"));
     assert!(!dialogs.contains("UIAlertAction.Style(rawValue: Int(part.style))!"));
     assert!(dialogs.contains("UIAlertAction.Style(rawValue: Int(part.style)) ?? .default"));
-    let waiting = part(dialogs, "private func dismiss(", "let visibleView =");
-    assert!(waiting.contains("|| dismissing != nil"));
-    assert!(waiting.contains("dismissing?.transitionCoordinator"));
-    // LLP 1172.007. UIKit must settle before another dismissal starts.
-    const RETRY: &str = "return waitAndRetry(coordinator)";
+    let dismiss = part(dialogs, "private func dismiss(", "let visibleView =");
+    let (_, body) = dismiss
+        .split_once("|| dismissing != nil")
+        .expect("LLP 1172.007 E6 requires waiting for UIKit to finish dismissal");
+    assert!(body.contains("dismissing?.transitionCoordinator"));
     let defers = |s: &str| {
-        let mut lines = s.trim_end().lines().rev().map(str::trim);
-        lines.next() == Some("}") && lines.next() == Some(RETRY)
+        let code = s.lines().map(|line| line.split("//").next().unwrap());
+        let mut words = code.flat_map(str::split_whitespace);
+        words.any(|word| word == "return")
+            && words.collect::<String>().replace(",)", ")") == "waitAndRetry(coordinator)}"
     };
-    assert!(defers(waiting));
-    for seed in [
-        "waitAndRetry(coordinator)",
-        "// return waitAndRetry(coordinator)",
-        "waitAndRetry(coordinator)  // return waitAndRetry(coordinator)",
-    ] {
-        assert!(!defers(&waiting.replace(RETRY, seed)));
-    }
+    assert!(defers(body));
+    assert!(defers("return waitAndRetry(\n  coordinator,\n)\n\n}"));
+    assert!(!defers("waitAndRetry(coordinator)\n}"));
+    assert!(!defers("// return waitAndRetry(coordinator)\n}"));
+    assert!(!defers(
+        "waitAndRetry(coordinator)  // return waitAndRetry(coordinator)\n}"
+    ));
     assert!(applier.contains(
         "alongsideTransition: nil, completion: { _ in DispatchQueue.main.async { retry() } }"
     ));

@@ -22,6 +22,25 @@ use support::{
 const MAX_SIMPLE_COLS: usize = 32;
 const MAX_SIMPLE_ITEMS: usize = 4096;
 
+// Sparse placement advances in row order. Dense placement starts at the
+// origin but can backfill earlier holes after placing the last baseline item.
+fn record_baselines(
+    lines: &mut Baselines,
+    index: usize,
+    last: usize,
+    origin: i64,
+    height: LayoutUnit,
+    child: Baselines,
+) {
+    let line = |end| unit(origin + i64::from(child.for_alignment(end).unwrap_or(height).raw()));
+    if index == 0 {
+        lines.first = Some(line(false));
+    }
+    if index == last {
+        lines.last = Some(line(true));
+    }
+}
+
 impl BoxGeometry {
     fn simple_gaps(&self, style: &BoxStyle, calc: &CalcTable) -> Option<[LayoutUnit; 2]> {
         if self.basis[1].is_none() && style.gap[1].reads_basis(calc) {
@@ -90,6 +109,7 @@ impl ItemSolvers {
             || style.order != 0
             || style.writing != Writing::default()
             || style.block.is_some()
+            || style.grid_container.projected_subgrid
             || style.uses_intrinsic_keyword(0)
             || style.has_intrinsic_bounds(1)
             || info.has_text
@@ -526,8 +546,7 @@ fn try_answer_cold_grid_inner(
     let mut placed = ChildList::with_hint(items.len());
     let mut overflow = border_box(total_size);
     let mut scroll_content = s.is_scroll_container().then(ScrollContent::default);
-    let mut first_bl: Option<((usize, usize), LayoutUnit)> = None;
-    let mut last_bl: Option<((usize, usize), LayoutUnit)> = None;
+    let mut baselines = Baselines::default();
     let mut proved = true;
 
     for (idx, it) in items.iter_mut().enumerate() {
@@ -638,16 +657,7 @@ fn try_answer_cold_grid_inner(
             ctx.arena.release(cid);
             return None;
         };
-        let first_key = (row_i, c0);
-        let last_key = (row_i + 1, c0);
-        let own_bl =
-            |child: Option<LayoutUnit>| unit(oy + i64::from(child.unwrap_or(f_size.height).raw()));
-        if first_bl.is_none_or(|(k, _)| first_key < k) {
-            first_bl = Some((first_key, own_bl(f_bls.first)));
-        }
-        if last_bl.is_none_or(|(k, _)| last_key >= k) {
-            last_bl = Some((last_key, own_bl(f_bls.last.or(f_bls.first))));
-        }
+        record_baselines(&mut baselines, idx, item_len - 1, oy, f_size.height, f_bls);
         proved &= f_proof != HeightProof::Unproved;
 
         if let Some(scroll) = &mut scroll_content {
@@ -728,10 +738,7 @@ fn try_answer_cold_grid_inner(
         key: ctx.key.unwrap_or_default(),
         size: total_size,
         children: placed,
-        baselines: Baselines {
-            first: first_bl.map(|(_, v)| v),
-            last: last_bl.map(|(_, v)| v),
-        },
+        baselines,
         padding: geom.padding,
         border: s.border,
         overflow: final_overflow,

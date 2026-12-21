@@ -1,6 +1,6 @@
 //! Select and build the plain Android host for a Windows development APK.
 use crate::build::{cargo, io};
-use crate::hybrid_verify::HYBRID_MIN_SDK;
+use crate::hybrid_verify::HYBRID_ACTIVITY;
 use crate::sdk::{self, run, Sdk, RUST_TARGET};
 use crate::Result;
 use exact_core_link as link;
@@ -16,15 +16,135 @@ const BASE: [&str; 3] = [
     "--cfg=exact_no_scene_colours",
 ];
 
-fn linker(sdk: &Sdk) -> Result<PathBuf> {
-    let clang = sdk
-        .clang
-        .with_file_name(format!("{RUST_TARGET}{HYBRID_MIN_SDK}-clang"));
-    sdk::executable(clang, "install the Android NDK")
+pub(crate) fn check_host_api<'a>(
+    entries: impl Iterator<Item = Result<crate::verify::Entry<'a>>>,
+    min_sdk: u32,
+    from_jars: bool,
+) -> Result<()> {
+    use crate::hybrid_verify::{dex_entry_index, order_dex, HYBRID_LIB};
+    let mut library = None;
+    let mut dex = Vec::new();
+    for item in entries {
+        let item = item?;
+        if item.name == HYBRID_LIB {
+            if library.replace(item.data).is_some() {
+                return Err(format!("Duplicate {HYBRID_LIB}. Restage the Android host."));
+            }
+        } else if let Some(index) = dex_entry_index(item.name) {
+            dex.push((index, item.data));
+        }
+    }
+    let lib = library.ok_or("Missing Android library. Restage the host pack.")?;
+    check_native_api(lib, crate::verify::elf(lib)?, min_sdk)?;
+    order_dex(&mut dex)?;
+    let mut classes = std::collections::HashSet::new();
+    for &(_, bytes) in &dex {
+        crate::game::collect_dex_classes(bytes, &mut classes)?;
+    }
+    check_host_dex(&classes, &dex, min_sdk, from_jars)
 }
 
-pub(crate) fn check_source(root: &Path, sdk: &Sdk) -> Result<()> {
-    linker(sdk)?;
+pub(crate) fn check_host_dex(
+    dex_classes: &std::collections::HashSet<String>,
+    dex: &[(usize, &[u8])],
+    min_sdk: u32,
+    from_jars: bool,
+) -> Result<()> {
+    // D8 can produce a valid DEX from one populated JAR and one empty JAR.
+    if from_jars {
+        for class in [
+            "exact.android.ExactApplication",
+            HYBRID_ACTIVITY,
+            "exact.android.Native",
+            "kotlin.jvm.internal.Intrinsics",
+        ] {
+            if !dex_classes.contains(class) {
+                return Err(format!("Restage the host pack. DEX lacks {class}."));
+            }
+        }
+    }
+    // DEX 039 alone does not distinguish API 29 from higher minimums.
+    for &(index, bytes) in dex {
+        let mut markers = dex_markers(bytes, from_jars).peekable();
+        if index != 1 && markers.peek().is_none() {
+            continue;
+        }
+        if !markers.eq([u64::from(min_sdk)]) {
+            return Err(format!("Restage the Android host for API {min_sdk}. The D8 or R8 marker in DEX {index} must match the app minimum."));
+        }
+    }
+    Ok(())
+}
+
+// collect_dex_classes already checked the bounds of the string ID table.
+fn dex_markers(dex: &[u8], from_jars: bool) -> impl Iterator<Item = u64> + '_ {
+    use crate::verify::word;
+    let start = word(dex, 0x3c) as usize;
+    (0..word(dex, 0x38) as usize).filter_map(move |i| {
+        let data = dex.get(word(dex, start + i * 4) as usize..)?;
+        let size = data.iter().take(5).position(|b| b & 128 == 0)? + 1;
+        let string = &data[size..];
+        let json = string.strip_prefix(b"~~D8").or_else(|| {
+            if from_jars {
+                None
+            } else {
+                string.strip_prefix(b"~~R8")
+            }
+        })?;
+        let end = json.iter().position(|&b| b == 0)?;
+        let marker: serde_json::Value = serde_json::from_slice(&json[..end]).ok()?;
+        marker["min-api"].as_u64()
+    })
+}
+
+pub(crate) fn check_native_api(bytes: &[u8], headers: &[u8], min_sdk: u32) -> Result<()> {
+    use crate::verify::{wide, word};
+    let mut api = None;
+    for header in headers.chunks_exact(56).filter(|h| word(h, 0) == 4) {
+        let start = wide(header, 8);
+        let end = start.saturating_add(wide(header, 32));
+        let mut notes = bytes
+            .get(start as usize..end as usize)
+            .ok_or("Invalid ELF notes. Restage the Android host.")?;
+        while !notes.is_empty() {
+            let invalid = "Invalid ELF note. Restage the Android host.";
+            let head = notes.split_off(..12).ok_or(invalid)?;
+            let name = word(head, 0) as usize;
+            let len = word(head, 4) as usize;
+            let owner = notes.split_off(..name.next_multiple_of(4)).ok_or(invalid)?;
+            let data = notes.split_off(..len.next_multiple_of(4)).ok_or(invalid)?;
+            if &owner[..name] == b"Android\0" && word(head, 8) == 1 {
+                if len < 4 || api.replace(word(data, 0)).is_some() {
+                    return Err(invalid.into());
+                }
+            }
+        }
+    }
+    if api != Some(min_sdk) {
+        return Err(format!("Restage the Android host for API {min_sdk}. The ELF Android API note must match the app minimum."));
+    }
+    Ok(())
+}
+
+fn linker(sdk: &Sdk, min_sdk: u32) -> Result<PathBuf> {
+    let clang = sdk
+        .clang
+        .with_file_name(format!("{RUST_TARGET}{min_sdk}-clang"));
+    sdk::executable(
+        clang,
+        "install the Android NDK or choose a supported host.android.minSdkVersion",
+    )
+}
+
+pub(crate) fn check_source(root: &Path, sdk: &Sdk, app: Option<&Path>) -> Result<()> {
+    let config = app
+        .map(crate::hybrid_verify::app_config)
+        .transpose()?
+        .unwrap_or_default();
+    if config.pointer("/worlds/world").is_some() {
+        return Err("Windows Android builds do not support embedded worlds.".into());
+    }
+    linker(sdk, crate::minimum_sdk(&config, false)?)?;
     crate::kotlin_lib(&root.join(KOTLIN)).map(drop)
 }
 
@@ -34,8 +154,9 @@ pub(crate) fn compile_rust(
     dir: &Path,
     input: &Path,
     images: bool,
+    min_sdk: u32,
 ) -> Result<()> {
-    let clang = linker(sdk)?;
+    let clang = linker(sdk, min_sdk)?;
     let step = "prepare Android source inputs";
     let links = dir.join("core-links.rs");
     let map = dir.join("jni.map");

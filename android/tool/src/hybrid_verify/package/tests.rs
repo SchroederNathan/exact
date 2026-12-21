@@ -1,5 +1,6 @@
 use super::*;
 use crate::windows_host as android;
+use std::cell::RefCell;
 use std::process::Command;
 
 fn prepare_stage(sdk: &Sdk, stage: &Path) {
@@ -60,20 +61,23 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
         fs::write(stage.join(name), [42; 4096]).unwrap();
     }
     let dir = tempfile::tempdir_in(&stage).unwrap();
-    fs::write(
-        stage.join("app.json"),
-        r#"{"app":{"id":"com.exact.test","name":"Test"}}"#,
-    )
-    .unwrap();
+    let config =
+        r#"{"app":{"id":"com.exact.test","name":"Test"},"host":{"android":{"minSdkVersion":30}}}"#;
+    fs::write(stage.join("app.json"), config).unwrap();
     check_resource_plan(Some(&stage), &Plan::decode(bytes).unwrap()).unwrap();
     let jar = std::mem::replace(&mut sdk.jar, stage.join("missing.jar"));
-    let error = link(&sdk, &stage, dir.path()).unwrap_err();
+    let expected = resolve_expectations(&HybridVerifyOptions {
+        app_dir: Some(stage.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let error = link(&sdk, &stage, dir.path(), &expected).unwrap_err();
     assert!(
         error.starts_with("link Android resources failed"),
         "{error}"
     );
     sdk.jar = jar;
-    link(&sdk, &stage, dir.path()).unwrap();
+    link(&sdk, &stage, dir.path(), &expected).unwrap();
     let resources = stage.join("resources");
     let images = ["icons", "_shared", "CVS"].map(|dir| format!("assets/app_assets/{dir}/card.png"));
     for image in &images {
@@ -82,8 +86,25 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
         fs::write(path, b"replacement").unwrap();
     }
     fs::write(resources.join(HYBRID_PLAN), bytes).unwrap();
-    assert!(!assemble(&sdk, Some(&stage), dir.path(), Some(&resources), None).unwrap());
+    assert!(!assemble(
+        &sdk,
+        Some(&stage),
+        dir.path(),
+        Some(&resources),
+        None,
+        expected.min_sdk
+    )
+    .unwrap());
     let apk = dir.path().join("aligned.apk");
+    let badge = run(
+        sdk.command(&sdk.aapt2).args(["dump", "badging"]).arg(&apk),
+        "inspect SDK levels",
+    )
+    .unwrap();
+    assert!(
+        badge.contains("minSdkVersion:'30'") && badge.contains("targetSdkVersion:'36'"),
+        "{badge}"
+    );
     let list = Command::new(&sdk.zip)
         .args(["list", "-v"])
         .arg(&apk)
@@ -119,6 +140,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
     let error = package_hybrid_to(Some(&stage), &stage, &signed, None, None).unwrap_err();
     assert!(error.contains("app.json"), "{error}");
     assert_eq!(fs::read(&signed).unwrap(), b"last good build");
+    fs::write(stage.join("app.json"), config).unwrap();
     // Updating an archive can retain old code, even if the staged files have changed.
     for entry in ["classes.dex", "classes3.dex", lib] {
         let path = stage.join(entry);
@@ -212,10 +234,10 @@ fn source_build_packages_card_from_checkout() {
 #[cfg(unix)]
 fn build_source_fixture(body: &str, export: &str) {
     let (sdk, root) = crate::hybrid_sdk(true).unwrap();
-    crate::windows_host::check_source(&root.unwrap(), &sdk).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     write_app(app, body);
+    crate::windows_host::check_source(&root.unwrap(), &sdk, Some(app)).unwrap();
     fs::create_dir(app.join("assets")).unwrap();
     fs::write(
         app.join("assets/sample.png"),
@@ -379,7 +401,7 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
     }
     let assemble_stage = |dir: &Path| {
         fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk")).unwrap();
-        assemble(&sdk, Some(&stage), &tool_path(dir)?, None, None)
+        assemble(&sdk, Some(&stage), &tool_path(dir)?, None, None, 30)
     };
     let scratch = tempfile::tempdir_in(&home).unwrap();
     assert!(assemble_stage(scratch.path()).unwrap());
@@ -393,7 +415,7 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
             serde_json::from_slice::<serde_json::Value>(&s[start + 4..]).ok()
         })
         .expect("D8 compiler marker");
-    assert_eq!(marker["min-api"], 29);
+    assert_eq!(marker["min-api"], 30);
     for name in [b"LActivity;".as_slice(), b"LRuntime;"] {
         assert!(bytes.windows(name.len()).any(|w| w == name));
     }
@@ -497,7 +519,7 @@ fn windows_compiles_selected_kotlin_in_private_storage() {
     let scratch = tempfile::tempdir().unwrap();
     let compile = |dir: &Path| {
         fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk")).unwrap();
-        assemble(&sdk, Some(&stage), &tool_path(dir)?, None, None)
+        assemble(&sdk, Some(&stage), &tool_path(dir)?, None, None, 30)
     };
     assert!(compile(scratch.path()).unwrap());
     let dex = scratch.path().join("payload");
@@ -661,4 +683,62 @@ fn seeded_source_and_relink_require_exact_nonempty_paths_at_staging() {
             assert!(reason.contains(&format!("assets/icons/{name}")), "{reason}");
         }
     }
+}
+
+thread_local! {
+    static SIGNING: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn development_key(sdk: &Sdk, key: &Path, days: &str) -> Result<()> {
+    SIGNING.with_borrow_mut(|calls| calls.push("keytool"));
+    crate::build::development_key(sdk, key, days)
+}
+
+pub(super) fn sign_aligned(sdk: &Sdk, dir: &Path, key: &Path) -> Result<PathBuf> {
+    SIGNING.with_borrow_mut(|calls| calls.push("apksigner"));
+    crate::build::sign_aligned(sdk, dir, key)
+}
+
+#[test]
+#[ignore = "requires the SDK, JDK and Hello packs at API 29 and 30"]
+fn relinking_hello_requires_restage_when_the_minimum_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("Hello app");
+    fs::create_dir(&app).unwrap();
+    write_app(&app, r#"text "Hello world""#);
+    let config = app.join("app.json");
+    let default: serde_json::Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    let output = app.join("signed.apk");
+    let mut stale_calls = Vec::new();
+    SIGNING.take();
+    for (api, name) in [
+        (29, "EXACT_ANDROID_HELLO_STAGE"),
+        (30, "EXACT_ANDROID_HELLO_STAGE_30"),
+    ] {
+        let pack = PathBuf::from(std::env::var_os(name).expect(name));
+        crate::check_stage(&pack).unwrap();
+        let build = |selected: u32| {
+            let mut manifest = default.clone();
+            if selected != 29 {
+                manifest["host"]["android"]["minSdkVersion"] = selected.into();
+            }
+            fs::write(&config, manifest.to_string()).unwrap();
+            let plan = android::compile(&app, Some(&pack), true).unwrap();
+            let dir = tempfile::tempdir_in(&app).unwrap();
+            let assets = android::stage(&app, dir.path(), &plan).unwrap();
+            package_hybrid_to(Some(&pack), &app, &output, Some(&plan), Some(&assets))
+        };
+        build(api).unwrap();
+        assert_eq!(SIGNING.take(), ["keytool", "apksigner"]);
+        let original = fs::read(&output).unwrap();
+        let changed = if api == 29 { 30 } else { 29 };
+        let error = build(changed).unwrap_err();
+        stale_calls.extend(SIGNING.take().into_iter().map(|tool| (api, changed, tool)));
+        assert!(
+            error.contains("Restage") && error.contains(&format!("API {changed}")),
+            "{error}"
+        );
+        assert_eq!(fs::read(&output).unwrap(), original);
+    }
+    assert!(stale_calls.is_empty(), "{stale_calls:?}");
 }

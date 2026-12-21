@@ -267,23 +267,26 @@ def android_input(root, world):
 def android_manifest(xml, meta):
     manifest = XML.fromstring(xml)
     app = manifest.find("application")
-    sdk = manifest.find("uses-sdk")
+    minimum = 33 if meta.get("world") else meta.get("minSdkVersion", 29)
+    sdks = manifest.findall("uses-sdk")
+    check(len(sdks) == 1 and sdks[0].get(ANDROID + "minSdkVersion") == str(minimum)
+          and sdks[0].get(ANDROID + "targetSdkVersion") == "36",
+          f"Rebuild the Play base module with minimum API {minimum} and target API 36.")
     check(manifest.get("package") == meta["id"] and
           manifest.get(ANDROID + "versionCode") == meta["build"] and
           manifest.get(ANDROID + "versionName") == meta["version"] and
           app is not None and app.get(ANDROID + "label") == meta["name"] and
           all(app.get(ANDROID + k, "false") == "false"
               for k in ("debuggable", "testOnly", "usesCleartextTraffic")) and
-          int(sdk.get(ANDROID + "targetSdkVersion")) >= 36 and
           (meta["rehearsal"] or app.get(ANDROID + "icon")),
           "unexpected release manifest")
     if meta.get("world"):
-        check(sdk.get(ANDROID + "minSdkVersion") == "33" and any(
+        check(any(
             feature.get(ANDROID + "name") == "android.hardware.vulkan.version"
             and feature.get(ANDROID + "required") == "true"
             and int(feature.get(ANDROID + "version", "0"), 0) == 0x401000
             for feature in manifest.findall("uses-feature")),
-            "expected Android API 33 and Vulkan 1.1 for the world renderer")
+            "Require Vulkan 1.1 for the world renderer.")
 
 
 def android_product(root, meta):
@@ -720,6 +723,15 @@ def approve(app, root, approval, platform, version, build):
           and re.fullmatch(r"[0-9a-f]{64}", meta["plan"]), "invalid worker metadata")
     check(meta["rehearsal"] or not meta["id"].startswith("com.example."),
           "example IDs require a rehearsal")
+    if platform == "android":
+        android = config.get("host", {}).get("android", {})
+        if "minSdkVersion" in android:
+            minimum = android["minSdkVersion"]
+            check(type(minimum) is int and 29 <= minimum <= 36,
+                  "Set host.android.minSdkVersion to an integer from 29 to 36.")
+            check(not world or minimum == 33,
+                  "Set host.android.minSdkVersion to 33 for an embedded world.")
+            meta["minSdkVersion"] = minimum
     if platform == "ios":
         extra = {name for name in meta["files"] if not name.startswith("App.xcarchive/")}
         if meta["product"] == "ios":

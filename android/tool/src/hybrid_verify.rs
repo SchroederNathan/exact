@@ -27,7 +27,7 @@ use std::fs;
 use std::io::{Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 
-const HYBRID_LIB: &str = "lib/arm64-v8a/libexact_android.so";
+pub(crate) const HYBRID_LIB: &str = "lib/arm64-v8a/libexact_android.so";
 const SURFACE_LIB: &str = "lib/arm64-v8a/libexact_surface.so";
 const HYBRID_PLAN: &str = "assets/app.plan";
 const INVENTORY: &str = "assets/ExactResources.json";
@@ -70,9 +70,7 @@ const NATIVE_VIEW_CONTAINER_CLASS: &str = "exact.android.ExactNativeContainer";
 const NATIVE_VIEW_ENTRY_CLASS: &str = "exact.android.app.GeneratedExactModuleEntry";
 const NATIVE_VIEW_CAPABILITY_SYMBOL: &str =
     "Java_exact_android_ExactNativeViewHost_nativeCapability";
-const HYBRID_ACTIVITY: &str = "exact.android.ExactActivity";
-pub(crate) const HYBRID_MIN_SDK: u32 = 29;
-const WORLD_MIN_SDK: u32 = 33;
+pub(crate) const HYBRID_ACTIVITY: &str = "exact.android.ExactActivity";
 
 // In-tree worlds whose symbols reveal a second world in the surface library.
 const BUILT_IN_WORLDS: [&str; 5] = [
@@ -91,6 +89,8 @@ pub struct HybridVerifyOptions {
     pub expected_plan: Option<Vec<u8>>,
     #[cfg(any(windows, test))]
     pub from_host_jars: bool,
+    #[cfg(any(windows, test))]
+    pub precompiled_host: bool,
     pub app_dir: Option<PathBuf>,
     pub package_override: Option<String>,
     pub world_override: Option<Option<String>>,
@@ -105,6 +105,7 @@ pub struct HybridVerifyOptions {
 impl HybridVerifyOptions {
     pub(crate) fn for_host_pack(plan: Option<&exact_plan::Plan>) -> Self {
         Self {
+            precompiled_host: true,
             expected_plan: plan.map(exact_plan::Plan::encode),
             expect_dynamic_colours: plan.is_some_and(exact_core_link::plan_uses_colour_roles),
             expect_native_views: Some(false),
@@ -236,42 +237,68 @@ fn valid_package(id: &str) -> bool {
         })
 }
 
+pub(crate) fn app_config(app: &Path) -> Result<serde_json::Value> {
+    if !app.is_dir() {
+        bail!(
+            "--app-dir {} does not exist or is not a directory",
+            app.display()
+        );
+    }
+    let path = app.join("app.json");
+    if matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(serde_json::Value::Null);
+    }
+    if !path.is_file() {
+        bail!("read {}: expected a regular file", path.display());
+    }
+    crate::world_table::read_app_json(&path)
+}
+
+pub fn minimum_sdk(config: &serde_json::Value, world: bool) -> Result<u32> {
+    let maximum = || {
+        let ndk = exact_toolchain_api::android_sdk::hybrid_ndk()?;
+        let bytes = fs::read(ndk.join("meta/platforms.json")).ok()?;
+        let levels: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        u32::try_from(levels["max"].as_u64()?).ok()
+    };
+    let limit = config
+        .pointer(contract::Manifest::ANDROID_MINIMUM)
+        .and_then(|_| maximum());
+    contract::Manifest::android_minimum(config, world, limit)
+}
+
+pub(crate) fn hybrid_manifest(min_sdk: u32) -> String {
+    include_str!("../../hybrid/app/src/main/AndroidManifest.xml").replace(
+        r#"android:minSdkVersion="29""#,
+        &format!(r#"android:minSdkVersion="{min_sdk}""#),
+    )
+}
+
 /// Derive expected package ID and expected world non-circularly from `<app-dir>/app.json`,
 /// applying explicit `--package` override to package only without altering world detection.
 /// Uses the canonical fail-closed single-`"world"` parser (`LLP 1225.001` D2).
 pub(crate) fn resolve_expectations(options: &HybridVerifyOptions) -> Result<HybridExpectation> {
-    let mut package = "org.exact.app".to_owned();
-    let mut app_world = None;
-    if let Some(app_dir) = &options.app_dir {
-        if !app_dir.is_dir() {
-            bail!(
-                "--app-dir {} does not exist or is not a directory",
-                app_dir.display()
-            );
-        }
-        let app_json = app_dir.join("app.json");
-        if !matches!(app_json.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-        {
-            if !app_json.is_file() {
-                bail!("read {}: expected a regular file", app_json.display());
-            }
-            let value = crate::world_table::read_app_json(&app_json)?;
-            let android = &value["host"]["android"];
-            if android.get("id").is_some() {
-                return Err("use host.android.applicationId instead of host.android.id".into());
-            }
-            if let Some(id) = android.get("applicationId") {
-                package = id
-                    .as_str()
-                    .filter(|s| valid_package(s))
-                    .ok_or("invalid host.android.applicationId")?
-                    .to_owned();
-            } else if let Some(id) = value["app"]["id"].as_str().or(value["id"].as_str()) {
-                package = normalize_package(id)?;
-            }
-            app_world = parse_worlds_value(&value)?;
-        }
+    let value = options
+        .app_dir
+        .as_deref()
+        .map(app_config)
+        .transpose()?
+        .unwrap_or_default();
+    let android = &value["host"]["android"];
+    if android.get("id").is_some() {
+        return Err("use host.android.applicationId instead of host.android.id".into());
     }
+    let mut package = if let Some(id) = android.get("applicationId") {
+        id.as_str()
+            .filter(|s| valid_package(s))
+            .ok_or("invalid host.android.applicationId")?
+            .to_owned()
+    } else if let Some(id) = value["app"]["id"].as_str().or(value["id"].as_str()) {
+        normalize_package(id)?
+    } else {
+        "org.exact.app".to_owned()
+    };
+    let app_world = parse_worlds_value(&value)?;
     if let Some(raw) = &options.package_override {
         package = normalize_package(raw)?;
     }
@@ -291,15 +318,10 @@ pub(crate) fn resolve_expectations(options: &HybridVerifyOptions) -> Result<Hybr
     }
     .map(|spec| resolve_world(&crate::workspace()?, options.app_dir.as_deref(), spec))
     .transpose()?;
-    let min_sdk = if world.is_some() {
-        WORLD_MIN_SDK
-    } else {
-        HYBRID_MIN_SDK
-    };
     Ok(HybridExpectation {
         package,
+        min_sdk: minimum_sdk(&value, world.is_some())?,
         world,
-        min_sdk,
         allow_cleartext: options.allow_cleartext,
     })
 }
@@ -449,7 +471,7 @@ pub(crate) fn check_cleartext(tree: &str, allow_cleartext: bool) -> Result<()> {
     Ok(())
 }
 
-fn dex_entry_index(name: &str) -> Option<usize> {
+pub(crate) fn dex_entry_index(name: &str) -> Option<usize> {
     if name == "classes.dex" {
         return Some(1);
     }
@@ -579,7 +601,7 @@ fn check_media(item: &verify::Entry, video: &mut u64, font: &mut u64) -> Result<
     Ok(())
 }
 
-fn order_dex<T>(dex: &mut [(usize, T)]) -> Result<()> {
+pub(crate) fn order_dex<T>(dex: &mut [(usize, T)]) -> Result<()> {
     dex.sort_by_key(|item| item.0);
     if dex.is_empty() || dex.iter().enumerate().any(|(i, item)| item.0 != i + 1) {
         return Err(
@@ -763,7 +785,11 @@ pub(crate) fn verify_hybrid_with(
             }
             HYBRID_LIB | SURFACE_LIB => {
                 item.require_stored("zip -0")?;
-                elf(item.data)?;
+                let _headers = elf(item.data)?;
+                #[cfg(any(windows, test))]
+                if options.precompiled_host && item.name == HYBRID_LIB {
+                    crate::windows_host::check_native_api(item.data, _headers, expected.min_sdk)?;
+                }
                 if item.name == SURFACE_LIB {
                     no_wgsl_payload(item.data)?;
                     sizes.surface_library = len;
@@ -830,28 +856,14 @@ pub(crate) fn verify_hybrid_with(
         game::collect_dex_classes(dex, &mut dex_classes)?;
     }
 
-    // D8 can produce a valid DEX from one populated JAR and one empty JAR.
     #[cfg(any(windows, test))]
-    if options.from_host_jars {
-        for class in [
-            "exact.android.ExactApplication",
-            HYBRID_ACTIVITY,
-            "exact.android.Native",
-            "kotlin.jvm.internal.Intrinsics",
-        ] {
-            if !dex_classes.contains(class) {
-                bail!("Restage the host pack. DEX lacks {class}.");
-            }
-        }
-        // DEX 039 alone does not distinguish API 29 from higher minimums.
-        let markers = dex_entries[0].1.split(|&b| b == 0).filter_map(|s| {
-            let start = s.windows(5).position(|w| w == b"~~D8{")?;
-            let marker: serde_json::Value = serde_json::from_slice(&s[start + 4..]).ok()?;
-            marker["min-api"].as_u64()
-        });
-        if !markers.eq([u64::from(HYBRID_MIN_SDK)]) {
-            bail!("Expected D8 minimum API {HYBRID_MIN_SDK}. Check the Android build tools.");
-        }
+    if options.precompiled_host || options.from_host_jars {
+        crate::windows_host::check_host_dex(
+            &dex_classes,
+            &dex_entries,
+            expected.min_sdk,
+            options.from_host_jars,
+        )?;
     }
 
     native_views::check_release_class(&dex_classes, modules, resource_inventory)?;

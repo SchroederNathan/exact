@@ -137,6 +137,8 @@ pub(super) unsafe fn check_save(
     let search = GetSubMenu(menu, 2);
     assert!(!search.is_invalid(), "missing Search menu");
     assert_eq!(command(search, "\tCtrl+F"), u32::from(VK_F.0));
+    #[cfg(feature = "note-search")]
+    assert_ne!(command(search, "\tCtrl+Shift+F"), u32::from(VK_F.0));
     assert_eq!(command(search, "\tCtrl+H"), u32::from(VK_H.0));
     check_replace(window, note)?;
     for value in ["A🐝bC", "ABC"] {

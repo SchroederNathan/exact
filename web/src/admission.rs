@@ -507,7 +507,11 @@ pub(crate) fn admit_static(
     app: &Path,
     census: &mut crate::census::Census,
 ) -> Result<(), Box<Diagnostic>> {
+    let routed = plan.router.map(|_| plan.unselected());
     for (site, node) in plan.view_nodes() {
+        if let Some(probe) = &routed {
+            crate::bindings::styles::static_route_lengths(probe, &node, census);
+        }
         let active = !node.handlers.is_empty()
             || crate::plan::bindings(plan, &node).any(|b| {
                 !crate::projection::props::inert_binding(&b)

@@ -61,9 +61,10 @@ pub(super) fn stage(app: &Path, stage: &Path, id: &str, runtime: bool) -> Result
             let body = codec.reply(&op.result, format!("$invoke('{id}#{name}',{options})"));
             writeln!(
                 text,
-                "export function {name}({args}): Promise<{reply}> {{ return {body}; }}"
+                "function _{name}({args}): Promise<{reply}> {{ return {body}; }}"
             )
             .unwrap();
+            writeln!(text, "export {{ _{name} as {name} }};").unwrap();
         }
         codec.emit(&schema, &mut text);
     }

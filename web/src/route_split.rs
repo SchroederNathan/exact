@@ -407,23 +407,43 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
     style
 }
 
-pub(crate) fn selected_stack<'a>(plan: &Plan, runner: &'a DevStyleSnapshot) -> Option<&'a Items> {
+pub(crate) struct SelectedTab<'a> {
+    pub router: &'a Value,
+    pub name: &'a Value,
+    pub index: usize,
+    pub stack: &'a Items,
+}
+
+pub(crate) fn selected_tab<'a>(
+    plan: &Plan,
+    runner: &'a DevStyleSnapshot,
+) -> Option<SelectedTab<'a>> {
     let slot = plan.slot(plan.router?);
-    let Value::Record(router) = runner.slot(plan.str(slot.name))? else {
+    let router = runner.slot(plan.str(slot.name))?;
+    let Value::Record(fields) = router else {
         return None;
     };
-    let [tab, Value::List(tabs), ..] = &router[..] else {
+    let [tab, Value::List(tabs), ..] = &fields[..] else {
         return None;
     };
-    tabs.iter().find_map(|value| {
+    tabs.iter().enumerate().find_map(|(index, value)| {
         let Value::Record(row) = value else {
             return None;
         };
         let [name, Value::List(stack)] = &row[..] else {
             return None;
         };
-        (name == tab).then_some(stack)
+        (name == tab).then_some(SelectedTab {
+            router,
+            name,
+            index,
+            stack,
+        })
     })
+}
+
+pub(crate) fn selected_stack<'a>(plan: &Plan, runner: &'a DevStyleSnapshot) -> Option<&'a Items> {
+    Some(selected_tab(plan, runner)?.stack)
 }
 
 fn visit_key(value: &Value) -> Option<String> {

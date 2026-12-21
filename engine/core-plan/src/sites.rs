@@ -207,6 +207,8 @@ pub struct Site {
     pub selection_change: bool,
 }
 impl Site {
+    pub const SELECTION: bool = cfg!(any(not(exact_core_product), exact_selection_events));
+
     /// The complete handler must be just `nav = back(nav)`. Arguments, forwarded
     /// action placeholders and even one extra write can change the outcome.
     pub fn plain_back(&self, p: &Plan) -> bool {
@@ -316,7 +318,7 @@ pub(super) fn press_handler(p: &Plan, node: &exact_plan::NodesRow) -> bool {
     handles(p, node, EventKind::Press)
 }
 
-fn handles(p: &Plan, node: &exact_plan::NodesRow, event: EventKind) -> bool {
+pub fn handles(p: &Plan, node: &NodesRow, event: EventKind) -> bool {
     node.handlers.iter().any(|id| p.handler(id).event == event)
 }
 
@@ -571,7 +573,7 @@ pub(super) fn editor_sizing(
     node: &exact_plan::NodesRow,
     binding: &exact_plan::BindingsRow,
 ) -> bool {
-    if !crate::native_tables::is_textarea(plan, node) {
+    if !crate::native_tables::editor(plan, node, false) {
         return false;
     }
     let value = binding.direct_text(plan);

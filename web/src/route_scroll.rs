@@ -1,5 +1,6 @@
 use crate::control_emission::{choose, pick};
 use crate::events::Template;
+use crate::routes::back_or_select;
 use crate::{expr::Scope, mode::dom_parent, plan::Plan};
 use exact_plan::bytecode::{instructions, Instruction};
 use exact_plan::{Code, NodesId, Opcode, RegionKind, RegionsId, Stdlib};
@@ -431,15 +432,6 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
     Ok(select_template(&source, "scroll-index", indexed))
 }
 
-pub(crate) fn back_or_select(plan: &Plan) -> bool {
-    let calls = [Stdlib::Back, Stdlib::Select, Stdlib::Reset].map(|op| op as u64);
-    plan.actions.iter().any(|action| {
-        instructions(plan.code(action.body))
-            .flatten()
-            .any(|i| i.op == Opcode::Call && calls.contains(&i.args[0]))
-    })
-}
-
 pub(crate) fn client(plan: &Plan) -> bool {
     plan.routes.iter().any(|r| r.tab)
         || (plan.resources.is_empty() && back_or_select(plan))
@@ -453,7 +445,7 @@ pub(crate) fn client(plan: &Plan) -> bool {
 
 pub(crate) fn scalar_session(plan: &Plan) -> bool {
     plan.router.is_some()
-        && !crate::routes::expanded(plan)
+        && !crate::routes::retained(plan)
         && plan.mutations.is_empty()
         && !crate::admission::clock::enabled(plan)
         && ((!plan.handlers.is_empty() && !crate::resource::slots(plan).is_empty())

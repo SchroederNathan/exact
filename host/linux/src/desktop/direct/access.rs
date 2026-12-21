@@ -213,6 +213,9 @@ impl Bridge {
                 current.insert(hit, id);
                 nodes.push((id, node));
             };
+            if let Some((hit, rect)) = model.back_button() {
+                add(hit, named(Role::Button, "Back"), rect);
+            }
             for p in &model.placed {
                 if p.clip.w <= 0 || p.clip.h <= 0 {
                     continue;
