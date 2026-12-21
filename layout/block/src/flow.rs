@@ -970,7 +970,11 @@ impl Child {
                         self.space.leading_margin_only = true;
                         let sides = f.extras().adjoining_floats;
                         if !f.adjoins {
-                            self.space.margin_origin = origin.y + self.base;
+                            let mut start = origin.y + self.base;
+                            if self.clearance.is_some() {
+                                start = start + (sum(self.strut) - lm.block_start).min(Z);
+                            }
+                            self.space.margin_origin = start;
                         } else if self.clearance.is_none() {
                             self.space.margin_origin = f.space.margin_origin;
                             self.space.adjoining_floats = sides;

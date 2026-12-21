@@ -234,6 +234,37 @@ fn a_cleared_empty_block_collapses_each_signed_margin_once() {
 }
 
 #[test]
+fn a_negative_preceding_margin_moves_the_origin_of_nested_clearance() {
+    for budget in [1, u32::MAX] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        let mut prior = sized(100., 38.);
+        prior.margin[2] = LengthValue::Px(-10.);
+        tree.insert(Some(root), prior);
+        tree.insert(Some(root), float(20., 40., FloatSide::Left));
+        let mut outer = block();
+        outer.clear = ClearSide::Both;
+        outer.margin[0] = LengthValue::Px(35.);
+        outer.margin[2] = LengthValue::Px(5.);
+        let outer = tree.insert(Some(root), outer);
+        let wrapper = tree.insert(Some(outer), block());
+        let mut inner = sized(100., 0.);
+        inner.clear = ClearSide::Both;
+        inner.margin[0] = LengthValue::Px(10.);
+        inner.margin[2] = LengthValue::Px(20.);
+        tree.insert(Some(wrapper), inner);
+        tree.insert(Some(root), sized(100., 10.));
+        let mut job = session(tree);
+        let root = run(&mut job, root, 100, budget).root;
+        let (offset, outer) = child(&job, root, 2);
+        assert_eq!(offset.y, px(68));
+        assert_eq!(outer.size.height, px(10));
+        assert_eq!(child(&job, root, 3).0.y, px(83));
+        assert_eq!(job.arena().get(root).size.height, px(93));
+    }
+}
+
+#[test]
 fn a_second_cleared_empty_block_starts_its_own_margin_chain() {
     for (before, top, end, middle) in [(40., -20., 40., false), (23., 0., 38., true)] {
         for budget in [1, u32::MAX] {
