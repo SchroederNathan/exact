@@ -73,6 +73,7 @@ fields = [
 ]
 field-markdown = ["fields", "exact-windows-editor/markdown"]
 player = [
+    "slider",
     "dep:windows-core",
     "dep:exact-fs",
     "windows-sys/Win32_Storage_FileSystem",
@@ -111,6 +112,7 @@ text-export = [
     "windows/Win32_UI_WindowsAndMessaging",
 ]
 range-text = ["fields", "display/range-text"]
+slider = ["display/slider"]
 before-unload = ["exact-core-plan/before-unload"]
 sheet = ["range-text", "script-file", "list-seek", "text-export", "before-unload"]
 list-seek = ["display/list-seek"]

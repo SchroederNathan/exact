@@ -714,6 +714,13 @@ On Apple, `media.microphone` needs a nonblank purpose in
 `apple.permissions.NSMicrophoneUsageDescription`, and `photos.library`
 needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
 
+For Sign in with Apple on iOS, declare `requires signin.apple` in the
+provider's `module.contract` and add `"signin.apple"` to `grants` in
+`app.json`. When the app links that provider, Exact requests the
+[Sign in with Apple entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.applesignin)
+with the value `["Default"]`. Enable the capability for the app ID and
+use a provisioning profile that includes it when signing for a device.
+
 For these local iOS providers, use the bare grant in both `module.contract`
 and `app.json`. Put the purpose text in `apple.permissions`.
 

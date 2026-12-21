@@ -83,6 +83,7 @@ final class Snapshot {
   func children(_ id: UInt32) -> [UInt32] { [] }
 }
 final class SessionView: UIView {
+  func inspectorScrolled(_ scroll: UIScrollView, from oldY: CGFloat) {}
   var viewportCover = false
   var bar = ExactSceneChrome()
   func chrome(_ route: UInt32) -> ExactSceneChrome? { route == 7 ? bar : nil }

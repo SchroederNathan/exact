@@ -682,11 +682,7 @@ pub(super) fn form_control_row(
             else {
                 return None;
             };
-            let span = (max - min).max(0.0);
-            if span > 0.0 {
-                authored_state.0 |= exact_scene::state::VALUED;
-                authored_state.1 = (((value - min) / span).clamp(0.0, 1.0) * 1e6 + 0.5) as u32;
-            }
+            range_position(value, min, max, authored_state);
             Some(FormControl::new(
                 node,
                 1 << 2,
@@ -697,6 +693,15 @@ pub(super) fn form_control_row(
             ))
         }
         _ => None,
+    }
+}
+
+#[cfg(any(exact_native, feature = "painted-range"))]
+pub(super) fn range_position(value: f64, min: f64, max: f64, state: &mut (u32, u32)) {
+    let span = max - min;
+    if span > 0.0 {
+        state.0 |= exact_scene::state::VALUED;
+        state.1 = (((value - min) / span).clamp(0.0, 1.0) * 1e6 + 0.5) as u32;
     }
 }
 

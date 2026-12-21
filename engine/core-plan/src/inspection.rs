@@ -26,7 +26,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let host = target.presenter();
     let preview = links.preview(host);
     let controls = || SELECT & links.property_mask & CONTROLS != 0;
-    let styled = SELECT & STYLED != 0;
+    let styled = SELECT & STYLE_MASK != 0;
     let (styles, clips) = (links.styles.filter(|_| styled), links.clips);
     let uikit = native_tables::uikit_scene(host, links.style_column);
     let apple = uikit || host == AppKit;
@@ -34,7 +34,10 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let commands = SELECT & HOST_COMMANDS != 0;
     let one_way_url = commands && url_opener(host, apple, preview);
     let mut a = Admission::default();
-    if links.property_mask & TEXT_ROOT != 0 && !plain_text_root(p) {
+    if links.property_mask & TEXT_ROOT != 0
+        && (!const { links::positions(SELECT) } || styles.is_none())
+        && !plain_text_root(p)
+    {
         a.count_str("layout.text-root", 1, false);
     }
     let sources = DATA.then(|| Sources::new(p));
@@ -106,7 +109,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     }
     // A large pool can contain few live bodies. Cap temporary decompression at
     // the maximum size of the dispatch cache (16 pages). Flat pools are borrowed.
-    let pool = (const { SELECT & (STYLED | STATEFUL) != 0 }
+    let pool = (const { SELECT & (STYLE_MASK | STATEFUL) != 0 }
         && (!p.is_code_paged() || p.code_len() <= 256 * 1024))
         .then(|| p.code_bytes());
     let code_at = |c: Code| match &pool {
@@ -434,7 +437,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         let rule = *rule;
         if styled
             && b.is_style(StyleId::SafeArea)
-            && code::binding_values::<SELECT>(p, &b, true, false, |value| {
+            && code::binding_values::<SELECT>(p, &b, None, true, false, |value| {
                 exact_schema::safe_area::Ignore::from_plan(value.as_str()?).map(|_| ())
             })
             .is_none()
@@ -650,7 +653,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         && words
                         && links.selected_columns::<SELECT>().is_some()
                         && theme::dynamic_text_input_type(p, &b);
-                    if !c.computed && style == Some(P::OVERFLOW_X) {
+                    if const { links::positions(SELECT) } && style == Some(P::POSITION) && !closed {
+                        // Defer this finding until the box pass can name its node.
+                    } else if !c.computed && style == Some(P::OVERFLOW_X) {
                         let gap = binding_gap(false, closed);
                         c.refused_axis = Some(gap);
                         refused_axes.insert(id, gap);
@@ -839,6 +844,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let cache_boxes = styled && p.nodes.len() >= 128;
     let mut box_cache = selected::BoxCache::new();
     let mut sig = Vec::new();
+    let mut choices = const { links::positions(SELECT) }.then(Vec::new);
     let mut display_checked = KeyTable::<bool>::new();
     for (i, n) in p.nodes.iter().enumerate() {
         let node_id = NodesId(i as u32);
@@ -1058,6 +1064,24 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 sig.push((page * PAGE + usize::from(row)) as u32);
             }
             let style = rules.by_index(checked.rule_idx).1.and_then(Lower::style);
+            if const { links::positions(SELECT) }
+                && style == Some(P::POSITION)
+                && checked.literal.is_none()
+            {
+                if let Some(known) =
+                    style_selection::Positions::of::<SELECT>(p, &p.binding(id), styles)
+                {
+                    let choices = choices.as_mut().unwrap();
+                    choices.resize(i + 1, None);
+                    choices[i] = Some(known);
+                } else {
+                    site(
+                        AdmissionSite::NodeBinding(node_id, id),
+                        "style-binding.computed",
+                    );
+                    refused_layout += 1;
+                }
+            }
             display_count = display_count.saturating_add(u8::from(style == Some(P::DISPLAY)));
             grid_count = grid_count.saturating_add(u8::from(style == Some(P::GRID_COLUMNS)));
         }
@@ -1315,7 +1339,13 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     }
     let node = |i: usize| p.node(NodesId(i as u32));
     let layout_parent = |i| parent(&node(i)).map(|n| n.0 as usize);
+    let choices = if const { links::positions(SELECT) } {
+        choices.as_deref().unwrap()
+    } else {
+        &[]
+    };
     let zero_minima = style_selection::positioned_gaps::<SELECT>(
+        choices,
         p,
         links,
         &boxes,
@@ -1333,9 +1363,14 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             a.count_str("layout.button-text-direction", 1, true)
         });
     }
-    style_selection::solver_gaps(p, styles, &boxes, layout_parent, |key| {
-        a.count_str(key, 1, true)
-    });
+    style_selection::solver_gaps(
+        |i| choices.get(i).copied().flatten().map(|c| c.mask),
+        p,
+        styles,
+        &boxes,
+        layout_parent,
+        |key| a.count_str(key, 1, true),
+    );
     tree_gaps(
         &boxes,
         |i| node(i).parent.map(|n| n.0 as usize),

@@ -1,10 +1,59 @@
-private final class ResizingStrip: ViewportScroll {
+extension SessionView {
+  func clip(_ id: UInt32, _ view: UIView) {}
+}
+private func notifyScrollRebalanceImages(_ host: SessionView) {}
+
+private final class ResizingStrip: MountedScroll {
   enum Motion: CaseIterable { case idle, returnedToStart, moved, tracking, dragging, decelerating }
   var requestedX: [CGFloat] = []
   var originWrites: Int { requestedX.count }
   override var contentOffset: CGPoint {
     willSet { requestedX.append(newValue.x) }
   }
+
+  func checkReturnToClamp(_ pixel: CGFloat, resize: (CGFloat, CGFloat, CGFloat) -> Void) {
+    func roundTrip(_ action: () -> Void) -> CGFloat {
+      resize(374, 565, 673)
+      contentOffset.y = 69
+      resize(280, 564, 597)
+      action()
+      motion = .idle
+      resize(374, 565, 673)
+      return contentOffset.y
+    }
+    let sideways = roundTrip {
+      motion = .dragging
+      contentOffset.x = pixel
+      contentOffset.x = 0
+    }
+    FoldHostProbeMain.check(sideways == 69, "horizontal motion replaced the saved row")
+    let bounce = roundTrip {
+      motion = .dragging
+      contentOffset.y += pixel
+      contentOffset.y = 33
+    }
+    FoldHostProbeMain.check(bounce == 69, "edge bounce replaced the saved row")
+    let other = roundTrip {
+      let detached = ResizingStrip(frame: frame)
+      detached.tag = tag
+      detached.host = host
+      detached.contentSize = contentSize
+      detached.motion = .dragging
+      detached.contentOffset.y = 14
+    }
+    FoldHostProbeMain.check(other == 69, "a detached list replaced the saved row")
+    for state in [Motion.idle, .tracking, .dragging, .decelerating] {
+      let actual = roundTrip {
+        motion = state
+        contentOffset.y -= pixel
+        contentOffset.y = 33
+      }
+      let expected: CGFloat = state == .dragging || state == .decelerating ? 33 : 69
+      FoldHostProbeMain.check(
+        actual == expected, "returned to clamp during \(state), got \(actual)")
+    }
+  }
+
   var motion = Motion.idle
   override var isTracking: Bool { motion == .tracking || super.isTracking }
   override var isDragging: Bool { motion == .dragging || super.isDragging }

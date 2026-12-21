@@ -417,7 +417,7 @@ fn entries(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
-fn strings(value: &Value) -> impl Iterator<Item = &str> {
+pub(crate) fn strings(value: &Value) -> impl Iterator<Item = &str> {
     entries(value).iter().filter_map(Value::as_str)
 }
 
@@ -700,6 +700,8 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     format!("{PLIST_HEADER}<dict>\n{}</dict></plist>\n", w.0)
 }
 
+pub const APPLE_SIGN_IN: &str = "signin.apple";
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Entitlements {
@@ -708,12 +710,12 @@ pub struct Entitlements {
     team: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     get_task_allow: bool,
-    #[serde(
-        default,
-        rename = "com.apple.developer.associated-domains",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(rename = "com.apple.developer.associated-domains")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     associated_domains: Vec<String>,
+    #[serde(rename = "com.apple.developer.applesignin")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    apple_sign_in: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     aps_environment: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -744,6 +746,7 @@ impl Entitlements {
             application_identifier,
             team: "$(TeamIdentifier)".into(),
             get_task_allow: device && development,
+            apple_sign_in: Vec::new(),
             aps_environment: None,
             associated_domains: strings(&manifest.json["host"]["ios"]["associatedDomains"])
                 .map(str::to_owned)
@@ -752,14 +755,16 @@ impl Entitlements {
     }
 
     pub fn enable_push(&mut self, development: bool) {
-        self.aps_environment = Some(
-            if development {
-                "development"
-            } else {
-                "production"
-            }
-            .into(),
-        );
+        let environment = if development {
+            "development"
+        } else {
+            "production"
+        };
+        self.aps_environment = Some(environment.into());
+    }
+
+    pub fn enable_apple_sign_in(&mut self) {
+        self.apple_sign_in = vec!["Default".into()];
     }
 
     // The device profile supplies the two identity entitlements. Simulator
@@ -780,6 +785,7 @@ impl Entitlements {
         if let Some(environment) = &self.aps_environment {
             w.str_entry("aps-environment", environment);
         }
+        w.str_array("com.apple.developer.applesignin", &self.apple_sign_in);
         w.str_array("keychain-access-groups", &self.keychain_access_groups);
         format!("{PLIST_HEADER}\n<dict>\n{}</dict>\n</plist>\n", w.0)
     }

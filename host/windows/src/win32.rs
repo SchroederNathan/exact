@@ -196,7 +196,12 @@ unsafe fn client_size(hwnd: HWND) -> Result<(u32, u32), String> {
     Ok((rect.right as u32, rect.bottom as u32))
 }
 
+#[cfg(feature = "slider")]
+pub(super) type Drag = std::sync::Arc<std::sync::Mutex<Option<i32>>>;
+
 struct Port {
+    #[cfg(feature = "slider")]
+    drag: std::cell::RefCell<Drag>,
     #[cfg(feature = "before-unload")]
     guard: Option<closing::Guard>,
     #[cfg(feature = "folder-drop")]
@@ -294,6 +299,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     #[cfg(feature = "before-unload")]
     let (guard, decisions) = closing::pair(app.program.guarded);
     let port = Box::new(Port {
+        #[cfg(feature = "slider")]
+        drag: Default::default(),
         #[cfg(feature = "before-unload")]
         guard,
         #[cfg(feature = "folder-drop")]
@@ -571,8 +578,23 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             }
         }
         WM_LBUTTONDOWN => {
+            #[cfg(feature = "slider")]
+            (*sender).drag.take();
             post(Input::Down(x, y));
             SetCapture(hwnd);
+        }
+        #[cfg(feature = "slider")]
+        WM_MOUSEMOVE if GetCapture() == hwnd => {
+            // One replaceable sample per capture. A release carries its own final position.
+            let drag = (*sender).drag.borrow().clone();
+            let mut sample = drag.lock().unwrap();
+            if sample.replace(x).is_none() {
+                let mut event = targets.capture(Input::Drag(x));
+                event.drag = Some(drag.clone());
+                if tx.try_send(event).is_err() {
+                    *sample = None;
+                }
+            }
         }
         WM_LBUTTONUP => {
             post(Input::Up(x, y));
@@ -775,6 +797,12 @@ fn engine<C: crate::Sources>(
         let mut minimized_at = 0;
         let mut caption = String::new();
         loop {
+            #[cfg(feature = "slider")]
+            if let Some(drag) = input.drag.take() {
+                if let Some(x) = drag.lock().unwrap().take() {
+                    input.input = Input::Drag(x);
+                }
+            }
             #[cfg(feature = "text-export")]
             if let Some(job) = input.save.take() {
                 job.write(handle, &targets)?;

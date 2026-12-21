@@ -571,11 +571,13 @@ On the iOS 27.2 Duo simulator, open `card-1016`, tap Info and leave Map selected
 | Distance in points | First sheet | After scrolling | Open inspector | Second sheet |
 |---|---:|---:|---:|---:|
 | Reference at `7fdeb616b` | −50.7 | 60.7 | 46.7 | −50.7 |
-| Port at `dd90767a4b` | −50.0 | 58.3 | 80.3 | 58.3 |
+| Port at `dd90767a4b` and `8d93c1b072` | −50.0 | 58.3 | 80.3 | 58.3 |
 
 The reference returned to the start. The port kept the reader at the end in both presentations. To distinguish restoration from following the end, repeat with a 69 point scroll. The inspector could show 33 points of travel. Folding restored all 69. Repeat once more and scroll back 26 points in the inspector. Both the sheet and inspector then showed 7 points of travel. A new choice supersedes the saved distance (LLP 1263.001 D1).
 
 On a 3× Duo simulator running iOS 27.2, start 69 points down the sheet and open a column with 49⅔ points of travel. Fold without scrolling and the sheet returns to 69. Repeat and scroll back one physical pixel in the column. The map starts six points below the list’s top in both the column and the returning sheet. Relative to the resting position of 55⅓ points, that retains 49⅓ points of scroll. Treating half a point as rounding restored 69 and put the map 13⅔ points above the top.
+
+Repeat the one-pixel drag, then scroll back to the column’s end before folding. The map now starts 5⅔ points below the list’s top. At `3a786032cb`, folding restored the earlier 69 points. At `8d93c1b072`, folding kept the chosen 49⅔ points. Leaving the column untouched still restored 69. Both runs end at the same position in the column. To distinguish them, observe the movement while the reader scrolls (LLP 1245.000 S3).
 
 The picker in the port measured 44 points high in both presentations, compared with 34.3 in the reference. Tap 21 points above and below the center of each segment before folding, in the sheet and after reopening. Each tap switched the visible list. These checks cover settled positions and touch targets on the simulator. They do not measure the transition on hardware.
 

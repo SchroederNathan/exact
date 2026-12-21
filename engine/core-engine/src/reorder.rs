@@ -1,7 +1,8 @@
-//! Shared `ReorderDrop` validation and dispatch in `CoreEngine` (`LLP 1215.004` D3, P13).
+//! List item identity for reordering and sheet invokers (LLP 1215.004 D3, LLP 1172.002 E4).
 
 use super::*;
 use exact_core::scene_delta::{columns::Value as ColValue, ReaderProjection, StringProperty};
+use exact_core::{keyed::Scalar, SlotId};
 use exact_core_plan::vocab::{NodeType, PropId};
 use exact_plan::Value;
 
@@ -143,6 +144,55 @@ where
             }
         }
         (count == 1).then_some(found?)
+    }
+
+    pub(super) fn is_list(&self, session: &Session<DATA, SELECT>, slot: SlotId) -> bool {
+        self.view
+            .sites
+            .site(session.core(), slot)
+            .is_some_and(|(_, site)| site.node_type == NodeType::List as u8)
+    }
+
+    pub fn list_anchor(&self, target: Target) -> Option<ListAnchor> {
+        let (s, mut slot) = self.shown_node(target.node, target.generation)?;
+        let mut path = Vec::new();
+        loop {
+            let row = s.reader().get(slot)?;
+            path.push(s.core().repeated_row(slot)?.key(0)?.clone());
+            let list = row.layout?.parent?;
+            if self.is_list(s, list) {
+                let item = carried_str(&row.properties, PropId::ListItemKey);
+                return Some(ListAnchor { list, path, item });
+            }
+            slot = list;
+        }
+    }
+
+    /// Answer with the current mount, or the list and a top to reveal if
+    /// the indexed row lies outside its window. Missing controls expire.
+    pub fn resolve_list_anchor(&self, anchor: &ListAnchor) -> Option<(Target, Option<f64>)> {
+        let s = self.session.as_ref()?;
+        let mut slot = anchor.list;
+        let mut reveal = None;
+        for key in anchor.path.iter().rev() {
+            let rows = s.core().collection(slot)?;
+            let matches = |&id: &SlotId| rows.row(id).and_then(|r| r.key(0)) == Some(key);
+            if let Some(child) = rows.iter().find(matches) {
+                slot = child;
+            } else if slot == anchor.list {
+                reveal = Some(s.list_item_top(slot, anchor.item.as_ref()?)?);
+                break;
+            } else {
+                return None;
+            }
+        }
+        let node = self.view.numbers.held(slot)?;
+        if !slot_live(&s.reader(), slot) || self.covers(slot, node) {
+            return None;
+        }
+        let revision = self.view.scene.snapshot().header.revision;
+        let mount = Target::new(revision, node, self.slot_generation(slot)?);
+        Some((mount, reveal))
     }
 }
 
@@ -405,6 +455,14 @@ pub(super) fn collect_reorder(
             id,
         });
     }
+}
+
+/// The list owns the item key. Each descendant's collection key includes
+/// its declaration path and any nested occurrences (LLP 1172.002 E4).
+pub struct ListAnchor {
+    list: SlotId,
+    path: Vec<Scalar>,
+    item: Option<String>,
 }
 
 #[cfg(all(test, exact_native))]

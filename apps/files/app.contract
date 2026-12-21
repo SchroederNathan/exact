@@ -60,6 +60,7 @@ component Files:
   state descending = false
   state picked = ""
   state reading = ""
+  state expanded = false
   state photoPage = 0
   resource listing = folder(folderId, page, search, inText, descending, revision) as shape Directory else empty()
   derive needle = filtering ? query.toLowerCase() : ""
@@ -70,6 +71,7 @@ component Files:
   derive pictures = entries.filter(item => item.file && isPicture(item.name.toLowerCase()))
   derive position = pictures.map(item => item.id).indexOf(picked)
   derive showing = photoPage > 0
+  derive readingText = expanded && reading != "" && !picture
   derive canSearch = !showing && query != "" && (inText || query != listing.term)
   derive canFind = !showing && query.trim() != "" && (!inText || query != listing.term)
   derive hits = listing.entries.length
@@ -147,13 +149,26 @@ component Files:
     picked = id
   action showPhotos(index: number):
     pickPhoto(index, false)
+  action revealSelection:
+    expanded = false
+    scrollIntoView("entries", picked, block="nearest")
+    focus("preview")
   action showList:
     reading = ""
     photoPage = 0
-    scrollIntoView("entries", picked, block="nearest")
-    focus("preview")
+    revealSelection()
   action preview:
-    reading = reading == "" ? picked : ""
+    if readingText:
+      showList()
+    else:
+      expanded = false
+      reading = reading == "" ? picked : ""
+  action toggleReader:
+    if readingText:
+      revealSelection()
+    elif reading != "" && !picture && !pending(content) && !failed(content):
+      expanded = true
+      focus("reader")
   action openOrClear:
     if selected.folder:
       descend(selected.id)
@@ -170,7 +185,9 @@ component Files:
       focus("filter")
       preventDefault()
     if key == "Escape" && (reading != "" || showing):
-      if reading != "":
+      if readingText:
+        toggleReader()
+      elif reading != "":
         reading = ""
         focus("preview")
       else:
@@ -194,7 +211,7 @@ component Files:
             focus("preview")
             preventDefault()
       else:
-        if entries.length > 0 && (key == "Home" || key == "End" || key == "ArrowUp" || key == "ArrowDown"):
+        if !readingText && entries.length > 0 && (key == "Home" || key == "End" || key == "ArrowUp" || key == "ArrowDown"):
           preventDefault()
           select(entryAt(entries, moveTo(key, cursor, entries.length)))
   view:
@@ -250,7 +267,7 @@ component Files:
                         column height=3 flex-shrink=0 background-color=(picked == item.id ? "light-dark(#147563, #79d7c0)" : "light-dark(#ffffff, #202b34)")
           if !showing && entries.length == 0:
             text (inText ? listing.total == 0 ? "No .md or .txt names in this folder." : hits > 0 ? "No results match the name filter." : listing.more ? "No hits on this page. Try Next." : "No hits on this page." : listing.total == 0 ? (listing.term == "" ? "This folder is empty." : "No names match this search. Change the filter or end the search.") : "No matches on this page. Change the filter or search the folder.") font-size=16 color="light-dark(#526374, #c1d2dd)" flex=1 testId="empty-filter"
-          if !showing && entries.length > 0:
+          if !showing && !readingText && entries.length > 0:
             for term in [needle] key=term:
               list id="entries" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=42 background-color="light-dark(#ffffff, #202b34)" testId="entries":
                 for item in entries key=item.id:
@@ -284,15 +301,18 @@ component Files:
                   else:
                     image photo.source width="100%" flex=1 min-height=0 object-fit="contain" aria-label=selected.name testId="photo"
             if reading == selected.id && !picture:
-              column height=128 width="100%" flex-shrink=0 gap=8 padding=12 box-sizing="border-box" border-radius=6 background-color="light-dark(#ffffff, #202b34)":
-                text (inText ? "Current file · Text preview" : "Text preview") font-weight=600 font-size=14 color="light-dark(#147563, #79d7c0)"
+              column min-height=128 flex=(readingText ? 1 : 0) width="100%" gap=8 padding=12 box-sizing="border-box" border-radius=6 background-color="light-dark(#ffffff, #202b34)":
+                row height=28 align-items="center" gap=8 flex-shrink=0:
+                  text (readingText ? selected.name : inText ? "Current file · Text preview" : "Text preview") flex=1 font-weight=600 font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" color="light-dark(#147563, #79d7c0)"
+                  if !pending(content) && !failed(content):
+                    button (readingText ? "Back to list" : "Expand") press=toggleReader aria-keyshortcuts="Control+Enter" testId="expand" width=108 height=28 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)"
                 if pending(content):
                   text "Reading…" color="light-dark(#49616b, #adc7d3)"
                 else:
                   if failed(content):
                     text "Cannot preview this file. Choose readable UTF-8 text up to 12 KiB." color="light-dark(#88391c, #ffb7a0)" testId="preview-error"
                   else:
-                    scroll flex=1 min-height=0 width="100%":
+                    scroll flex=1 min-height=0 width="100%" padding=(readingText ? 6 : 0) box-sizing="border-box" tabindex=(readingText ? 0 : -1) aria-label=`Text preview of ${selected.name}` testId="reader":
                       text (content == "" ? "This file is empty." : content) font-size=15 white-space="pre-wrap" color="light-dark(#19313e, #e5f4fc)" testId="content"
             row height=32 flex-shrink=0 align-items="center" gap=8:
               text (selected.folder ? `${selected.name}    /    Enter to open` : selected.file ? `${selected.name}    /    ${selected.size} ${selected.size == 1 ? "byte" : "bytes"}` : "This item is unavailable.") color="light-dark(#1a594f, #97e4d9)" flex=1 min-width=0 font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="detail"

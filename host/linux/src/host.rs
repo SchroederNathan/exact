@@ -301,6 +301,8 @@ pub struct Host<
     slop: f32,
     /// The control the pointer's button went down on.
     pressed: Option<u32>,
+    #[cfg(feature = "slider")]
+    slider: Option<pointer::Slider>,
     /// The finger on the display.
     contact: Option<pointer::Contact>,
 }

@@ -609,7 +609,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                     .and_then(|cid| self.site(core, cid))
                     .is_some_and(|(_, s)| s.node_type == NodeType::Image as u8)
             });
-            let text_face_styled = (SELECT & exact_core_plan::STYLED != 0)
+            let text_face_styled = (SELECT & exact_core_plan::STYLE_MASK != 0)
                 && core.computed_style(row.id).is_some_and(|s| {
                     use exact_core::style_ir::StylePropId as P;
                     s.written(P::TEXT_ALIGN)

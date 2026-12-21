@@ -119,6 +119,7 @@ const SECOND: i64 = 10_000_000;
 struct Seeks {
     targets: VecDeque<i64>,
     started: Option<Instant>,
+    landed: bool,
     epoch: u64,
 }
 
@@ -250,6 +251,7 @@ impl State {
             return false;
         }
         self.latest.position = ticks.max(0) / SECOND;
+        self.seeks.landed = true;
         true
     }
 
@@ -283,7 +285,11 @@ impl State {
                 self.sent.duration as f64 / SECOND as f64,
             ));
         }
-        if self.sent.position != self.latest.position {
+        if self.seeks.started.is_some() || !self.seeks.targets.is_empty() {
+            return None;
+        }
+        // A paused seek can finish on the same second without another position sample.
+        if std::mem::take(&mut self.seeks.landed) || self.sent.position != self.latest.position {
             self.sent.position = self.latest.position;
             return Some(AudioEvent::TimeUpdate(self.sent.position as f64));
         }

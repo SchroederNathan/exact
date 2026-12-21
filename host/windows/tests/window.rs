@@ -2,6 +2,8 @@ use exact_windows::{Display, Frame, Held, Input::*};
 
 #[path = "window/close.rs"]
 mod close;
+#[path = "window/slider.rs"]
+mod slider;
 
 fn boot() -> Display {
     let plan = contract::compile(include_str!("tally.contract")).unwrap();

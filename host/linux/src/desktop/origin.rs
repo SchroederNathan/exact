@@ -370,6 +370,8 @@ impl Display {
                 menus: None,
                 scroll: &self.scroll,
                 typed: &self.typed,
+                #[cfg(feature = "slider")]
+                slider: None,
                 pictures: &self.pictures,
                 focus: None,
                 caret: None,

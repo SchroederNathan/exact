@@ -146,6 +146,17 @@ fn seeded_seeks_rebase_the_clock_only_after_landing_on_the_current_load() {
         Some(AudioEvent::TimeUpdate(19.))
     ));
     assert!(state.track.as_ref().unwrap().paused);
+    // A short seek can land on the same whole second. The control still needs the result.
+    state.sample(load, Position(20 * second));
+    state.seek(&track, 19.);
+    assert!(state.take_event(true).is_none());
+    assert_eq!(state.begin_seek(load), Some(19 * second));
+    assert!(state.landed(load, 19 * second));
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::TimeUpdate(19.))
+    ));
+    assert!(state.take_event(true).is_none());
     state.seek(&track, 70.);
     assert_eq!(state.begin_seek(load), Some(60 * second));
     state.seek(&track, -1.);

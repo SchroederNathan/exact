@@ -81,10 +81,52 @@ fn seeded_video_frames_belong_to_the_active_clip() {
         .unwrap();
     assert!(track(&app).paused);
     assert!(painted(&app));
+    let slider = app.host.find("timeline").unwrap();
+    let rect = app
+        .host
+        .presented()
+        .unwrap()
+        .controls
+        .iter()
+        .find(|c| c.node == slider)
+        .unwrap()
+        .rect;
+    let (x, y) = (rect.x + rect.w / 2, rect.y + rect.h / 2);
+    let stroke = |app: &mut Display<Playlist>, key| {
+        app.dispatch(Input::Stroke(key, Held::default(), false), show)
+            .unwrap();
+    };
+    seeks.borrow_mut().clear();
+    for event in [Input::Down(x, y), Input::Drag(x + 100), Input::Drag(x)] {
+        app.dispatch(event, show).unwrap();
+    }
+    assert!(seeks.borrow().is_empty());
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    let paused = track(&app);
+    assert!(paused.paused);
+    assert_eq!(*seeks.borrow(), [(clip.node, 32.)]);
+    for _ in 0..20 {
+        stroke(&mut app, "ArrowRight");
+    }
+    assert_eq!(seeks.borrow().len(), 1);
+    app.host
+        .audio_event(&paused, AudioEvent::TimeUpdate(31.))
+        .unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    assert_eq!(*seeks.borrow(), [(clip.node, 32.), (clip.node, 52.)]);
+    app.host
+        .audio_event(&paused, AudioEvent::TimeUpdate(51.))
+        .unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    assert_eq!(app.host.text("time").as_deref(), Some("0:51 / 1:03"));
+    assert_eq!(seeks.borrow().len(), 2);
     app.dispatch(Input::Stroke(" ", Held::default(), false), show)
         .unwrap();
+    app.dispatch(Input::Down(x, y), show).unwrap();
     app.host.audio_event(&clip, AudioEvent::Ended).unwrap();
     app.dispatch(Input::Tick, show).unwrap();
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    assert_eq!(seeks.borrow().len(), 2);
     assert!(!painted(&app));
     assert_eq!(app.host.title(), Some("Outro — Player"));
     assert!(app.host.find("back10").is_none());

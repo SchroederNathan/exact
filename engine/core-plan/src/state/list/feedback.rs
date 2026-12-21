@@ -1028,6 +1028,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.journal.extend(journal);
         Ok(feedback)
     }
+
+    pub fn list_item_top(&self, id: SlotId, ident: &str) -> Option<f64> {
+        let index = self.list(id)?.index.borrow();
+        Some(index.prefix(index.position(ident)?)? + index.leading())
+    }
 }
 
 enum FeedbackChange {

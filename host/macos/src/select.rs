@@ -139,6 +139,7 @@ selection_flags! {
         wall_clock: true,
         bundle_version: false,
         button_metrics: false,
+        sheet_return: false,
         root_settings: false,
         shared_settings: false,
         timer_delays: true,

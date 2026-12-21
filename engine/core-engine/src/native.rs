@@ -1268,7 +1268,7 @@ pub(super) fn present<const SELECT: u32>(
     {
         record_gesture(sides, node, row, style, paint, presentation);
     }
-    if SELECT & exact_core_plan::STYLED != 0 && kind.flags() & exact_scene::flag::SCROLLS != 0 {
+    if SELECT & exact_core_plan::STYLE_MASK != 0 && kind.flags() & exact_scene::flag::SCROLLS != 0 {
         if let Some(edge) = crate::carried::scroll_edge_row(node, paint) {
             side(sides, edge);
         }

@@ -12,7 +12,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 71] {
+) -> [(PathBuf, &'static str, bool); 76] {
     [
         ("split_bar_origin", "frameY = y.frameY", "frameY = x.frameY", "moving below the bar lost the reader"),
         ("wrong_bar_move", "abs(released - moved) < scroll.halfPixel", "true", "a partial bar move changed the reader"),
@@ -311,6 +311,36 @@ pub fn viewport_seeds(
             "guard positions[id] == nil else { return }",
             "",
             "an append during resize restored the previous reader",
+        ),
+        (
+            "return_drag",
+            "scroll.isDragging || scroll.isDecelerating, views[reader.id]",
+            "scroll.isDecelerating, views[reader.id]",
+            "returned to clamp during dragging",
+        ),
+        (
+            "return_glide",
+            "scroll.isDragging || scroll.isDecelerating, views[reader.id]",
+            "scroll.isDragging, views[reader.id]",
+            "returned to clamp during decelerating",
+        ),
+        (
+            "return_bounce",
+            "if clamped(oldY) != clamped(scroll.bounds.origin.y)",
+            "if oldY != scroll.bounds.origin.y",
+            "edge bounce replaced the saved row",
+        ),
+        (
+            "return_tracking",
+            "scroll.isDragging || scroll.isDecelerating, views[reader.id]",
+            "scroll.isTracking || scroll.isDragging || scroll.isDecelerating, views[reader.id]",
+            "returned to clamp during tracking",
+        ),
+        (
+            "return_detached",
+            "views[reader.id] === scroll",
+            "true",
+            "a detached list replaced the saved row",
         ),
         (
             "handoff_inspector",

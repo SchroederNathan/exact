@@ -5,12 +5,11 @@ use std::fs;
 use std::path::Path;
 
 fn requirements(packages: &super::native_views::local::Packages, account: bool) -> Entitlements {
-    Entitlements::new(
+    packages.ios_entitlements(
         &Default::default(),
         "dev.exact.vault",
         SdkTarget::Simulator,
         true,
-        packages.views || packages.calls,
         account,
     )
 }
@@ -233,12 +232,12 @@ fn call_only_swift_module_embeds_and_cleans_simulator_keychain_entitlements() {
     fs::write(module_dir.join("ios/Vault.swift"), "").unwrap();
     fs::write(
         module_dir.join("module.contract"),
-        "module:\n  async probe() -> string\n",
+        "module:\n  requires signin.apple\n  async probe() -> string\n",
     )
     .unwrap();
     fs::write(
         root.join("app.json"),
-        r#"{"name":"Vault","app":{"name":"Vault","id":"dev.exact.vault"},"packages":["local/vault"]}"#,
+        r#"{"name":"Vault","app":{"name":"Vault","id":"dev.exact.vault"},"packages":["local/vault"],"grants":["signin.apple"]}"#,
     )
     .unwrap();
     let entry = root.join("app.contract");
@@ -272,6 +271,14 @@ component App:
         requirements(&packed, false),
         requirements(&own.packages, false)
     );
+    let entitlements = requirements(&own.packages, false);
+    assert_eq!(
+        serde_json::to_value(&entitlements).unwrap()["com.apple.developer.applesignin"],
+        serde_json::json!(["Default"])
+    );
+    assert!(entitlements
+        .plist(true)
+        .contains("com.apple.developer.applesignin"));
 
     if !Path::new("/usr/bin/derq").exists() {
         eprintln!("skipped: /usr/bin/derq not present on this host");

@@ -5,8 +5,8 @@ use crate::fs_confined::sorted_entries;
 use crate::host_manifest::{sha256_hex, HostPackManifest, HostPartPin, HostTemplate};
 use crate::manifest_impact::{self, ManifestImpact};
 use crate::plist::{
-    derive_plan_grants, options_from_manifest, render_privacy_manifest, BundleOverrides,
-    Entitlements, PlistOptions,
+    derive_plan_grants, options_from_manifest, render_privacy_manifest, strings, BundleOverrides,
+    Entitlements, PlistOptions, APPLE_SIGN_IN,
 };
 use crate::{Flavor, SdkTarget, StampError};
 use contract::PortCompiled;
@@ -16,6 +16,7 @@ use exact_core_plan::{
 use exact_module_schema::closure::{
     check_ota_containment, ArtifactKind, ArtifactSurfaceSet, SurfaceEntry,
 };
+use exact_module_schema::{local, GrantSpec};
 use exact_plan::{BindingKind, BindingsRow, NodesId, NodesRow, Plan};
 use exact_schema::StyleId;
 use exact_toolchain_api::{plan_ios_build_mode, HostBuildMode, HostEnvironment, Target};
@@ -293,7 +294,7 @@ pub(crate) fn classify_and_compile(
         req.development_host.map(|dev| dev.manifest.sdk.clone()),
     )?;
     let local = packages.values().any(|id| id.starts_with("local/"));
-    let entitlements = Entitlements::new(
+    let mut entitlements = Entitlements::new(
         &manifest,
         &plist.bundle_id,
         req.sdk,
@@ -301,6 +302,19 @@ pub(crate) fn classify_and_compile(
         local || exact_core_link::plan_uses_native_views(&plan),
         account,
     );
+    if local && strings(&manifest.json["grants"]).any(|g| g == APPLE_SIGN_IN) {
+        let grant = GrantSpec::Capability {
+            name: APPLE_SIGN_IN.into(),
+        };
+        for id in packages.values().filter(|id| local::slug(id).is_ok()) {
+            let schema = local::interface(req.app_dir, id)
+                .map_err(|e| StampError::new("stamp.compile-failed", e))?;
+            if schema.slices.iter().any(|s| s.grants.contains(&grant)) {
+                entitlements.enable_apple_sign_in();
+                break;
+            }
+        }
+    }
     let stampable = flavor == Flavor::Development && reasons.is_empty();
     let build_mode = plan_ios_build_mode(
         req.host_target,
@@ -340,24 +354,16 @@ pub fn unused_local_packages(
     manifest: &contract::Manifest,
     selected: &BTreeMap<&str, &str>,
 ) -> bool {
-    use exact_module_schema::local;
     if !selected.is_empty() {
         return false;
     }
-    let ids: Vec<_> = match &manifest.json["packages"] {
-        serde_json::Value::Array(list) => {
-            let Some(ids) = list
-                .iter()
-                .map(serde_json::Value::as_str)
-                .collect::<Option<Vec<_>>>()
-            else {
-                return false;
-            };
-            ids
-        }
-        serde_json::Value::Object(map) => map.keys().map(String::as_str).collect(),
-        _ => return false,
+    use serde_json::Value;
+    let ids: Option<Vec<_>> = match &manifest.json["packages"] {
+        Value::Array(list) => list.iter().map(Value::as_str).collect(),
+        Value::Object(map) => Some(map.keys().map(String::as_str).collect()),
+        _ => None,
     };
+    let Some(ids) = ids else { return false };
     let mut declared = BTreeSet::new();
     for id in ids {
         let Ok(name) = local::slug(id) else {
@@ -903,27 +909,31 @@ fn classify_plan(
     } else {
         exact_core_link::dynamic(column)
     };
+    // Only UIKit style values apply to the resident simulator's own engine.
+    let relevant = |key: &str| core || key.starts_with("value.style.");
+    let mut style_sites = BTreeSet::new();
     let admission = links
-        .admit_on(AdmissionHost::UIKit, plan, |_, _| {})
-        .and_then(|mut report| {
-            // The resident simulator has its own engine surface but projects the
-            // same UIKit style values as the device host.
-            if !core {
-                report
-                    .missing
-                    .retain(|key, _| key.starts_with("value.style."));
+        .admit_on(AdmissionHost::UIKit, plan, |site, key| {
+            if relevant(key) && contract::percentages::applies(key) {
+                style_sites.insert(site);
             }
+        })
+        .and_then(|mut report| {
+            report.missing.retain(|key, _| relevant(key));
             exact_core_plan::require_supported::<
                 { exact_core_link::dynamic(exact_core_plan::StyleColumn::Web).selection() },
             >(&report)
         });
-    if let Err(err) = admission {
+    if let Err(mut err) = admission {
+        let repair = contract::percentages::repair(plan, map, &style_sites);
+        let path = repair.and_then(|r| r.append_to(&mut err));
+        let file = path.as_deref().unwrap_or("app.contract");
         let kind = if core {
             "core_engine_unsupported"
         } else {
             "uikit_style_unsupported"
         };
-        contract_reason(reasons, kind, err);
+        push(reasons, kind, err, Some(file), None);
     }
     Ok(())
 }

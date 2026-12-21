@@ -822,7 +822,7 @@ fn dialog_alert_skips_popover_and_action_sheet_uses_safe_anchor_with_w1_seed() {
         (
             "show-size",
             dialogs_src.replacen(
-                "    if dialogKind == 3, let s = host?.snapshot {\n      updatePreferredSize(controller, id, in: s)\n    }\n",
+                "    if dialog?.kind == 3, let s = host.snapshot {\n      updatePreferredSize(controller, id, in: s)\n    }\n",
                 "",
                 1,
             ),

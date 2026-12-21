@@ -9,6 +9,7 @@ fn seeded_module_link_publishes_signing_inputs_with_the_binary_and_ipa() {
     write_hello_app(
         app.path(),
         serde_json::json!({"app":{"id":"com.example.scan","name":"Scan"},"packages":["local/barcode"],
+            "grants":["signin.apple"],
             "host":{"ios":{"associatedDomains":["applinks:example.org"]}},
             "protocol_handlers":[{"protocol":"scan","url":"/open?source=%s"}]}),
     );
@@ -17,7 +18,7 @@ fn seeded_module_link_publishes_signing_inputs_with_the_binary_and_ipa() {
     fs::write(module.join("ios/Barcode.swift"), "// provider").unwrap();
     fs::write(
         module.join("module.contract"),
-        "module:\n  async read() -> string\n",
+        "module:\n  requires signin.apple\n  async read() -> string\n",
     )
     .unwrap();
     fs::write(
@@ -88,6 +89,12 @@ component App:
     let group = "$(AppIdentifierPrefix)org.example.override";
     let xml = fs::read_to_string(result.entitlements_path).unwrap();
     assert!(
+        xml.contains(
+            "<key>com.apple.developer.applesignin</key><array><string>Default</string></array>"
+        ),
+        "{xml}"
+    );
+    assert!(
         xml.contains("keychain-access-groups") && xml.contains(group),
         "{xml}"
     );
@@ -100,6 +107,7 @@ component App:
             "entitlements": {
                 "get-task-allow": true,
                 "com.apple.developer.associated-domains": ["applinks:example.org"],
+                "com.apple.developer.applesignin": ["Default"],
                 "application-identifier": group,
                 "com.apple.developer.team-identifier": "$(TeamIdentifier)",
                 "keychain-access-groups": [group]
@@ -116,7 +124,13 @@ component App:
     );
     let path = result.product.ipa.unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"receipt");
-    run().unwrap();
+    fs::write(
+        module.join("module.contract"),
+        "module:\n  async read() -> string\n",
+    )
+    .unwrap();
+    let plain = run().unwrap();
+    assert!(!plain.classification.entitlements.contains("applesignin"));
     fs::create_dir(app.path().join("worlds")).unwrap();
     assert!(run().is_err());
     assert_eq!(fs::read(&path).unwrap(), b"receipt");

@@ -121,11 +121,11 @@ fn binding_in<const SELECT: u32>(
                 _ => None,
             }
         }
-        (Lower::PlaceholderColour, Value::Str(s)) if SELECT & crate::STYLED != 0 => {
+        (Lower::PlaceholderColour, Value::Str(s)) if SELECT & crate::STYLE_MASK != 0 => {
             let decl = styles?(plan, binding, &exact_plan::Value::str(plan.str(s)))?;
             matches!(decl, crate::Declaration::PlaceholderColour(_)).then_some(Binding::NoLayout)
         }
-        (Lower::Paint(_), _) if SELECT & crate::STYLED != 0 => {
+        (Lower::Paint(_), _) if SELECT & crate::STYLE_MASK != 0 => {
             let value = crate::literal_value(plan, binding)?;
             let value = resolve_theme_literal(plan, links.theme, value);
             let decl = links
@@ -168,7 +168,7 @@ fn binding_in<const SELECT: u32>(
         {
             None
         }
-        (Lower::Style(id), v) if SELECT & crate::STYLED != 0 => {
+        (Lower::Style(id), v) if SELECT & crate::STYLE_MASK != 0 => {
             // A line-height token can name a number. The linked parser needs its type.
             let theme = links.theme.filter(|_| id != StylePropId::LINE_HEIGHT);
             let value = match v {

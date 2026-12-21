@@ -229,7 +229,13 @@ mod desktop {
             };
             self.change_control(target, &choice.value, true)
         }
+    }
 
+    impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+        CoreEngine<DATA, EDITS, ROUTES, SELECT>
+    where
+        Self: DataPath,
+    {
         pub(super) fn change_control(
             &mut self,
             target: Target,
@@ -324,10 +330,7 @@ where
             _ => None,
         }
     }
-}
 
-#[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
-impl CoreEngine {
     pub fn edit_control(&mut self, node: u32, edit: ControlEdit) -> Result<bool, String> {
         let Some(target) = self.form_target(node) else {
             return Ok(false);

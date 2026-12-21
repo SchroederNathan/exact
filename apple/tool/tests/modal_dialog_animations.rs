@@ -27,6 +27,8 @@
 
 #[path = "navigation/applier_helpers.rs"]
 mod applier_helpers;
+#[path = "alerts/sheet_return.rs"]
+mod sheet_return;
 
 use std::fs;
 use std::path::{Path, PathBuf};

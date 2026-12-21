@@ -58,6 +58,30 @@ textarea uses the desktop Field and FieldText colours. Changing the
 scheme keeps the native editor and its draft. Contrast themes need
 separate testing.
 
+## Adjust a value on a slider
+
+Enable `slider` on `exact-windows`. Give a horizontal range input a
+label, a numeric value, bounds, a step and room for the thumb.
+
+```text
+component Level:
+  state level = 4
+  action setLevel(v: number):
+    level = v
+  view:
+    column padding=12:
+      input type="range" value=level min=0 max=10 step=2 change=setLevel aria-label="Level" width="100%" height=28
+      text `Level ${level}`
+```
+
+Dragging previews the position locally. Release to commit. Escape
+cancels the drag. A committed adjustment dispatches `input` and then
+`change` with the value rounded to the step. Update the bound value
+in your handler. Use `change` alone for work such as a media seek.
+The focused slider takes the arrows, Page Up, Page Down, Home and
+End before other unmodified shortcuts. Each key press makes one
+adjustment. This preview has no UI Automation range provider.
+
 ## Answer a Contract resource in a packaged app
 
 Embed the trusted plan in the product. Give each window an implementation
@@ -135,8 +159,12 @@ Keep the list within 64 KiB. Player accepts LF or CRLF and an optional
 UTF-8 byte order mark. A missing or extra track prevents playback.
 
 Press Space to play or pause. Ctrl+Left and Ctrl+Right move through the
-queue. Once the duration appears, press Left or Right to move ten
-seconds back or forward. The buttons work while paused too. Player
+queue. Once the duration appears, click the timeline or drag its thumb.
+Release to seek. Escape cancels a drag. With the timeline focused, use
+the arrows for one second at a time. Page Up goes forward about a tenth
+of the track. Page Down goes back. Home and End go to the ends.
+Outside the timeline, Left and Right skip ten seconds.
+The timeline and buttons work while paused too. Player
 aims for the start or the last full second near the ends. The decoder
 can land nearby. Select a track title to play it. Playback continues
 while minimized and stops at the end of the queue by default.
@@ -194,7 +222,10 @@ With `Sources::MEDIA_TIME` and `Sources::MEDIA_SEEK`, name an audio or
 video element with an `id` and call `fastSeek` from an action. Pass
 the absolute position in seconds. Leave the control unavailable until
 a positive duration arrives. A seek never starts playback. The position
-reported by `timeupdate` can move backward after a seek.
+reported by `timeupdate` can move backward after a seek. After the last
+pending seek lands, expect a position even if the displayed second
+did not change. Player keeps just the latest timeline adjustment while
+waiting for this event.
 
 ```text
   action back:
@@ -588,7 +619,7 @@ disabled. Check the destination at the bottom, then choose **Expand
 and apply**. Sheet adds only the rows and columns needed for the
 paste. Ctrl+Z in the grid restores the previous size and cells in
 one step. The table must still fit in 512 rows, 26 columns and
-3,072 cells including blanks.
+6,144 cells including blanks.
 
 Sheet keeps up to 128 changes in this window. Ctrl+Z and Ctrl+Y undo
 and redo a change in the grid. Inside the input, they edit the
@@ -656,11 +687,12 @@ with the decoded cells. CSV quotes do not disable formulas. Sheet
 keeps their source even if the calculation fails. Check the sources
 in Show formulas before using the copy in another spreadsheet.
 
-The preview opens up to 64 KiB, 512 rows,
-26 columns and 3,072 cells. Count missing cells in short rows too.
-For example, a table spanning A through Z can have up to 118 rows.
-Omit null characters. The original file stays
-unchanged. Sheet recalculates after each applied change.
+The preview opens up to 64 KiB, 512 rows, 26 columns and 6,144 cells.
+Count every row at the width of the widest row. A table can span
+12 columns at 512 rows or all 26 columns at 236 rows. Press End to
+reach the last cell even when its column starts outside the view.
+Omit null characters. The original file stays unchanged.
+Sheet recalculates after each applied change.
 
 For a packaged app that needs to copy text, enable `copy-text` and
 embed [app.json](../../apps/sheet/app.json) in `Sources::MANIFEST`.
@@ -775,6 +807,16 @@ Select the file with the arrows and press Enter. Press Enter again
 or Escape to close the preview. Choose **Clear** to deselect the file.
 Changing the selection or filter closes it too. A preview shows the
 file as it was when you opened it. Close and reopen it to read changes.
+
+In a text preview, choose **Expand** or press Ctrl+Enter. Page Down,
+Page Up, Home, End and the vertical arrows now scroll the text.
+Press Escape or Ctrl+Enter to bring the selected row back into view
+and keep the preview open. Press Escape again to close it. **Hide**
+closes either view in one step.
+
+When building a reading view, leave padding inside a focusable
+scroll area. Windows draws the focus outline inside its edges.
+Files reserves six pixels on each side of the expanded text.
 
 Choose **Photos** to see up to four pictures from the filtered page.
 Start at a selected picture or the first match. Left and Right move

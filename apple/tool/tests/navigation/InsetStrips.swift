@@ -727,6 +727,8 @@ extension FoldHostProbeMain {
     host.snapshot?.header.revision = 9
     let pane = addPane(host, 73)
     let list = ResizingStrip(frame: pane.bounds)
+    list.tag = 11
+    list.host = host
     pane.addSubview(list)
     host.views[11] = list
     host.locateScrollInset(11, under: pane)
@@ -831,6 +833,10 @@ extension FoldHostProbeMain {
     list.contentOffset.y = 73
     resize(374, 565, 713)
     check(list.contentOffset.y == 73, "an append kept the old inspector clamp")
+
+    list.checkReturnToClamp(pixel) { width, height, extent in
+      resize(width, height, extent)
+    }
 
     // The inspector can get taller without reflowing a single row.
     resize(280, 489, 597)

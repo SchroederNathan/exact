@@ -68,7 +68,7 @@ pub(super) fn publish<const SELECT: u32>(
         _ => None,
     };
     let value = symbol.as_deref().map(Operand::Text).or(value);
-    if SELECT & crate::STYLED != 0 {
+    if SELECT & crate::STYLE_MASK != 0 {
         field.publish(turn, names, id, value, ROLES)
     } else {
         field.publish_selected::<false>(turn, names, id, value, ROLES)

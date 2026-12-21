@@ -596,6 +596,10 @@ impl Program {
                 }
                 #[cfg(not(feature = "follow-end"))]
                 Some(ScrollView) => (),
+                #[cfg(not(feature = "slider"))]
+                Some(Control) if exact_core_plan::range_input(&plan, &node) => {
+                    return Err("Enable the slider feature for input type=range on Windows".into());
+                }
                 Some(View | Text | List | Pressable | Control) => (),
                 Some(Image) if pictures => (),
                 Some(Head) => {
@@ -705,6 +709,8 @@ pub enum Input {
     /// A physical extent and DPI for a window with a persistent viewport.
     Resize((u32, u32), u32),
     Down(i32, i32),
+    #[cfg(feature = "slider")]
+    Drag(i32),
     Up(i32, i32),
     /// Secondary press at a client point, or on the focused control.
     Context(Option<(i32, i32)>),
@@ -742,6 +748,8 @@ pub struct Targets {
 
 pub struct Message {
     input: Input,
+    #[cfg(all(windows, feature = "slider"))]
+    drag: Option<win32::Drag>,
     #[cfg(all(windows, feature = "post-attention"))]
     minimized_at: u64,
     #[cfg(all(windows, feature = "player"))]
@@ -762,6 +770,8 @@ impl Targets {
     pub fn capture(&self, input: Input) -> Message {
         Message {
             input,
+            #[cfg(all(windows, feature = "slider"))]
+            drag: None,
             #[cfg(all(windows, feature = "post-attention"))]
             minimized_at: if matches!(input, Input::Size(0, 0)) {
                 self.attention
@@ -812,6 +822,8 @@ impl Viewport {
         }
         let current = self.targets.version.load(Ordering::Acquire);
         Some(match message.input {
+            #[cfg(feature = "slider")]
+            Input::Drag(_) if message.version != current => Input::Cancel,
             Input::Wheel(..) if message.version >= self.wheel_since => message.input,
             Input::Down(..)
             | Input::Up(..)
@@ -1191,6 +1203,10 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
         }
     }
     let expose = matches!(input, Input::Expose);
+    #[cfg(feature = "slider")]
+    if matches!(input, Input::Size(..) | Input::Resize(..)) {
+        host.pointer_leave();
+    }
     match input {
         Input::Size(w, h) | Input::Resize((w, h), _) if w == 0 || h == 0 => (),
         Input::Size(w, h) | Input::Resize((w, h), _) => {
@@ -1216,6 +1232,8 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
             let (x, y) = position(host, view.as_deref(), px, py);
             host.pointer_down(x, y)?;
         }
+        #[cfg(feature = "slider")]
+        Input::Drag(px) => host.drag_slider(position(host, view.as_deref(), px, 0).0),
         Input::Up(px, py) => {
             let (x, y) = position(host, view.as_deref(), px, py);
             host.pointer_up(x, y)?;

@@ -570,6 +570,8 @@ where
             focus,
             caret,
             typed: &self.typed,
+            #[cfg(feature = "slider")]
+            slider: self.slider_position(),
             pictures: &self.given,
             size: self.size,
         }
