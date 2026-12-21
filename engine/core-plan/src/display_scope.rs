@@ -1,38 +1,39 @@
 //! Inputs available to style choices at mount and during row replay.
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec,
-    vec::Vec,
-};
-use exact_core::demand::bindings::DependencyOrder;
+use alloc::{collections::BTreeSet, vec, vec::Vec};
+use exact_core::{demand::bindings::DependencyOrder, vm::KeyTable};
 use exact_core_regions::template::component_scopes;
 use exact_plan::{ArmsId, BindingsRow, Opcode, Plan, RegionKind, SlotsId, TypeKind, TypesId};
 
+fn group<T>(lists: &mut KeyTable<Vec<T>>, key: u32) -> &mut Vec<T> {
+    let (index, _) = lists.get_or_insert_with(key.into(), Vec::new);
+    lists.by_index_mut(index)
+}
+
 #[derive(Default)]
 struct FillCallers {
-    lists: BTreeMap<ArmsId, Vec<Option<ArmsId>>>,
+    lists: KeyTable<Vec<Option<ArmsId>>>,
     bodies: Vec<bool>,
     regions: Vec<bool>,
 }
 
 impl FillCallers {
     fn caller(&self, id: ArmsId) -> Option<(bool, Option<ArmsId>, &[Option<ArmsId>])> {
-        let (&first, others) = self.lists.get(&id)?.split_first()?;
+        let (&first, others) = self.lists.get(id.0.into())?.split_first()?;
         Some((self.bodies[id.0 as usize], first, others))
     }
 
     fn add(&mut self, p: &Plan, fill: ArmsId, caller: Option<ArmsId>) {
-        if self.lists.is_empty() {
+        if self.lists.values().is_empty() {
             self.bodies = p.component_bodies();
         }
-        self.lists.entry(fill).or_default().push(caller);
+        group(&mut self.lists, fill.0).push(caller);
     }
 }
 
 // A shared fill can re-enter itself even when its guard reads only root state.
 // Resolve the caller paths once, including branches nested under each fill.
 fn blocked_by_fill_cycle(p: &Plan, fills: &FillCallers) -> Vec<bool> {
-    if fills.lists.is_empty() {
+    if fills.lists.values().is_empty() {
         return Vec::new();
     }
     let mut paths = DependencyOrder::new(p.arms.len());
@@ -41,9 +42,9 @@ fn blocked_by_fill_cycle(p: &Plan, fills: &FillCallers) -> Vec<bool> {
             paths.reads(i, parent.0 as usize);
         }
     }
-    for (fill, callers) in &fills.lists {
+    for (fill, callers) in fills.lists.iter() {
         for caller in callers.iter().flatten() {
-            paths.reads(fill.0 as usize, caller.0 as usize);
+            paths.reads(fill as usize, caller.0 as usize);
         }
     }
     let mut blocked = vec![true; p.arms.len()];
@@ -235,7 +236,7 @@ pub struct DisplayScope<'p> {
 pub(super) struct Inputs {
     ready: Vec<Readiness>,
     calls: Vec<BodyCalls>,
-    arguments: BTreeMap<usize, Vec<Argument>>,
+    arguments: KeyTable<Vec<Argument>>,
     blocked_arms: Vec<bool>,
     fills: FillCallers,
 }
@@ -261,7 +262,7 @@ fn caller_inputs(p: &Plan, inputs: &mut Inputs) {
     inputs.calls.resize(p.arms.len(), BodyCalls::default());
     for def in &p.component_defs {
         for prop in def.props.iter() {
-            inputs.arguments.entry(prop.0 as usize).or_default();
+            group(&mut inputs.arguments, prop.0);
         }
     }
     for (caller, scope) in p.component_uses.iter().zip(component_scopes(p)) {
@@ -273,7 +274,7 @@ fn caller_inputs(p: &Plan, inputs: &mut Inputs) {
         body.count += 1;
         body.unframed |= !scope.captured;
         for (prop, arg) in def.props.iter().zip(caller.args.iter()) {
-            let args = inputs.arguments.entry(prop.0 as usize).or_default();
+            let args = group(&mut inputs.arguments, prop.0);
             args.push((caller.arm, p.arg(arg).expr));
         }
     }
@@ -294,7 +295,7 @@ fn input_order(p: &Plan, inputs: &Inputs) -> Vec<usize> {
         });
     };
     for (i, row) in p.derives.iter().enumerate() {
-        if let Some(args) = inputs.arguments.get(&i) {
+        if let Some(args) = inputs.arguments.get(i as u128) {
             for &(_, expr) in args {
                 rank(&mut order, i, expr);
             }
@@ -378,7 +379,7 @@ impl DisplayScope<'_> {
         id: u32,
         mut check: impl FnMut(Option<ArmsId>, exact_plan::Code) -> Option<()>,
     ) -> Option<()> {
-        let args = self.inputs.as_ref()?.arguments.get(&(id as usize))?;
+        let args = self.inputs.as_ref()?.arguments.get(id.into())?;
         args.iter().try_for_each(|&(arm, expr)| check(arm, expr))
     }
 
@@ -493,7 +494,10 @@ impl DisplayScope<'_> {
                 }
                 continue;
             };
-            if let Some(args) = components.then(|| inputs.arguments.get(&i)).flatten() {
+            if let Some(args) = components
+                .then(|| inputs.arguments.get(i as u128))
+                .flatten()
+            {
                 // A shared body needs an argument from every caller.
                 let Some(owner) = row.owner else { continue };
                 if args.is_empty() || args.len() != inputs.calls[owner.0 as usize].count {
