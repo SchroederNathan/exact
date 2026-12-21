@@ -94,6 +94,8 @@ impl MeasuredBlockFrame {
         let collapsing = !self.separate && !self.has_content && self.metrics.empty();
         let end = if collapsing {
             join(self.leading, self.pending)
+        } else if self.margin_probe() {
+            self.leading
         } else if !self.separate
             && !self.cleared_end_margin
             && self.metrics.can_collapse_end()

@@ -234,6 +234,49 @@ fn a_cleared_empty_block_collapses_each_signed_margin_once() {
 }
 
 #[test]
+fn a_clearing_block_includes_both_margin_extremes_before_content() {
+    for (before, wrapper, inner, float_height, y) in [
+        (-20., None, 40., 10., 30),
+        (20., None, 40., 30., 30),
+        (60., None, 80., 60., 70),
+        (-20., None, 40., 45., 45),
+        (-20., Some(-50.), 80., 10., 50),
+        (60., Some(-50.), 80., 60., 60),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            tree.insert(Some(root), float(20., float_height, FloatSide::Left));
+            let mut prior = sized(100., 20.);
+            prior.margin[2] = LengthValue::Px(before);
+            tree.insert(Some(root), prior);
+            let mut clear = block();
+            clear.clear = ClearSide::Left;
+            clear.margin[0] = LengthValue::Px(-30.);
+            clear.margin[2] = LengthValue::Px(5.);
+            let clear = tree.insert(Some(root), clear);
+            let parent = wrapper.map_or(clear, |top| {
+                let mut wrapper = block();
+                wrapper.margin[0] = LengthValue::Px(top);
+                tree.insert(Some(clear), wrapper)
+            });
+            let mut leaf = sized(100., 10.);
+            leaf.margin[0] = LengthValue::Px(inner);
+            tree.insert(Some(parent), leaf);
+            tree.insert(Some(root), sized(100., 10.));
+            let mut job = session(tree);
+            let root = run(&mut job, root, 100, budget).root;
+            let (offset, clear) = child(&job, root, 2);
+            assert_eq!(offset.y, px(y));
+            assert_eq!(clear.children.get(0).unwrap().offset.y, px(0));
+            assert_eq!(clear.size.height, px(10));
+            assert_eq!(child(&job, root, 3).0.y, px(y + 15));
+            assert_eq!(job.arena().get(root).size.height, px(y + 25));
+        }
+    }
+}
+
+#[test]
 fn nested_clearance_keeps_the_floor_when_the_side_changes() {
     for (left, clear, y, height, next) in [
         (Some(10.), ClearSide::Left, 0, 20, 90),

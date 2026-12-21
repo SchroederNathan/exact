@@ -679,12 +679,11 @@ impl Child {
         } else if let Some(at) = placed {
             at.y - origin.y
         } else if let Some(edge) = self.clearance {
-            // The hypothetical top includes the preceding margin. An empty
-            // block can carry both signs through it, even when they sum to zero.
-            let top = if self_collapsing {
+            // Both signs can reach the first content, even when they sum to zero.
+            let top = if self_collapsing || probing {
                 join(f.pending, end_margin_strut)
             } else {
-                margin(f.pending, lead)
+                self.strut
             };
             edge.max(self.base + sum(top))
         } else {
@@ -697,6 +696,13 @@ impl Child {
         }
         if adjoins && placed.is_none() {
             f.resolved_leading = lead;
+            if f.margin_probe() && !self_collapsing {
+                f.leading = if probing {
+                    end_margin_strut
+                } else {
+                    self.strut
+                };
+            }
         }
         if probing && !f.margin_probe() {
             let mut y = origin.y + offset;
