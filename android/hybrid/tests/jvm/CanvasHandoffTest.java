@@ -1123,7 +1123,7 @@ final class CanvasHandoffTest {
         expect(list.getScrollY() == 63f && ValueAnimator.count() == 0, "stale animation delivered a frame");
     }
 
-    private void nestedReports() {
+    private void prepareNestedReports() {
         addRevealTarget();
         var outer = scene.getNodes().get(1);
         outer.setKind(KIND_SCROLL);
@@ -1132,6 +1132,30 @@ final class CanvasHandoffTest {
         outer.setQuietLo(0);
         outer.setQuietHi(700);
         list.setY(480);
+    }
+
+    private void quietReveals(boolean outstanding) {
+        prepareNestedReports();
+        if (outstanding) list.setQuietHi(30);
+        reveal(16);
+        if (outstanding) ValueAnimator.tick(0, .25f);
+        ValueAnimator.tick(0, .5f);
+        ValueAnimator.tick(1, .5f);
+        canvas.onSceneUpdated();
+        if (outstanding) canvas.onScrollReportComplete(3, false, 0, 300);
+        expect(reports.equals(outstanding ? List.of(60f) : List.of()),
+                "moving reveal woke a quiet owner " + outstanding + " " + reports);
+        ValueAnimator.tick(0, 1f);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        expect(listeners.equals(outstanding ? List.of(3, 3) : List.of(3)), "inner reply woke outer");
+        ValueAnimator.tick(1f);
+        canvas.onScrollReportComplete(1, false, 0, 700);
+        expect(reports.equals(outstanding ? List.of(60f, 240f, 480f) : List.of(240f, 480f)),
+                "missing nested reveal settlement " + reports);
+    }
+
+    private void nestedReports() {
+        prepareNestedReports();
         list.setQuietHi(90);
         reveal(16);
         ValueAnimator.tick(0, .5f);
@@ -1368,6 +1392,8 @@ final class CanvasHandoffTest {
     // This entry point also runs in a host with just the RVL1 presenter.
     public static void main(String[] args) {
         CanvasContactTest.element();
+        new CanvasHandoffTest().quietReveals(false);
+        new CanvasHandoffTest().quietReveals(true);
         new CanvasHandoffTest().nestedReports();
     }
 

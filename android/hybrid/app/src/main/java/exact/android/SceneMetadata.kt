@@ -486,12 +486,18 @@ internal fun SceneState.takePendingScroll(pending: MutableMap<Int, ScrollOwner>,
     val entries = pending.entries.iterator()
     while (entries.hasNext()) {
         val (id, report) = entries.next()
+        val node = nodes[id]
+        if (node == null || !report.matches(node) || isUnboundedQuiet(node.quietLo, node.quietHi) ||
+            !canReplayScroll(node, root, report.throughFade || id == captured)
+        ) {
+            entries.remove()
+            continue
+        }
+        if (CANVAS_REVEALS && !report.settled && revealing(id) &&
+            node.reportOffset in node.quietLo..node.quietHi
+        ) continue
         entries.remove()
-        val node = nodes[id] ?: continue
-        if (report.matches(node) &&
-            !isUnboundedQuiet(node.quietLo, node.quietHi) &&
-            canReplayScroll(node, root, report.throughFade || id == captured)
-        ) return node
+        return node
     }
     return null
 }

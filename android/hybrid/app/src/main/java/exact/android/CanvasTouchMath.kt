@@ -619,7 +619,11 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
             pendingScrolls = LinkedHashMap()
         }
         val pending = pendingScrolls
-        if (pending != null) {
+        // An element reveal has its own animator and can overlap a fling or another reveal.
+        if (defer && CANVAS_REVEALS && scene.revealing(node.id)) {
+            if (deferred?.id == node.id) deferred = null
+            checkNotNull(pending)[node.id] = owner
+        } else if (pending != null) {
             deferred = pending.nextDeferred(deferred, owner, defer)
         } else if (defer || deferred?.id == node.id) {
             deferred = if (defer) owner else null

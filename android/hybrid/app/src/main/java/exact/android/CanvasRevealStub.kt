@@ -10,6 +10,7 @@ typealias CanvasRevealState = PlacementOwner
 
 internal fun SceneState.readReveals(buf: ByteBuffer) {}
 internal fun SceneState.applyReveals(view: ExactCanvasView?) {}
+internal fun SceneState.revealing(id: Int) = false
 internal fun SceneState.cancelReveals(view: ExactCanvasView) {}
 internal fun SceneState.retireRevealAxes(owner: Int, x: Boolean, y: Boolean) {}
 internal fun SceneState.retireReveals(ids: Set<Int>) {}

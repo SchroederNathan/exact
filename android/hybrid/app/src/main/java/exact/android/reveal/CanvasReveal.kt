@@ -41,6 +41,8 @@ open class CanvasRevealState : PlacementOwner() {
         stop()
     }
 
+    internal fun revealing(id: Int) = id in running
+
     internal fun cancelReveals(view: ExactCanvasView) {
         if (surface === view) stop()
     }
@@ -106,11 +108,11 @@ open class CanvasRevealState : PlacementOwner() {
         running[id] = motion
         animation.addListener(object : AnimatorListenerAdapter() {
             override fun onAnimationEnd(animation: Animator) {
+                val observed = if (node.reportsScrollX) motion.moveX else motion.moveY
+                if (observed && scene.nodes[id] === node && node.generation == generation) view.finishReveal(node)
                 running.remove(id)
                 if (running.isEmpty()) surface = null
                 if (LIST_PLACEMENT) scene.placements.rest(scene, id, motion)
-                val observed = if (node.reportsScrollX) motion.moveX else motion.moveY
-                if (observed && scene.nodes[id] === node && node.generation == generation) view.finishReveal(node)
             }
         })
         animation.addUpdateListener {

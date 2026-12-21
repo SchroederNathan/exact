@@ -119,7 +119,7 @@ final class CanvasContactTest {
         check(send(end, 260) && reports.size() == 1, "write reported twice");
     }
 
-    private void revealSibling(boolean writeFirst) {
+    private SceneNode addSibling() {
         var sibling = new SceneNode(6);
         sibling.setKind(KIND_SCROLL);
         sibling.setFlags(FLAG_SCROLLS);
@@ -130,6 +130,11 @@ final class CanvasContactTest {
         sibling.setQuietHi(300);
         scene.getNodes().put(6, sibling);
         scene.setRoots(new int[]{1, 6});
+        return sibling;
+    }
+
+    private void revealSibling(boolean writeFirst) {
+        var sibling = addSibling();
         if (writeFirst) {
             var request = SceneMetadataKt.readScrollRequest(scene, sibling, 8, ByteBuffer.allocate(4).putFloat(120).flip());
             check(SceneMetadataKt.applyScrollBounds(sibling, null, request, false), "missing authored offset");
@@ -604,7 +609,28 @@ final class CanvasContactTest {
         CanvasHandoffTest.contact().fieldDetach();
     }
 
+    private void revealBesideFling() {
+        VelocityTracker.yForTest.put(0, -400f);
+        check(send(ACTION_DOWN, 316) && send(ACTION_MOVE, 260) && send(ACTION_UP, 260), "missing fling");
+        halfway.run();
+        float held = list.getScrollY();
+        check(held > 40 && canvas.frameForTest != null, "fling did not advance");
+        var sibling = addSibling();
+        revealElement(row(sibling));
+        android.animation.ValueAnimator.tick(.5f);
+        canvas.onSceneUpdated();
+        check(canvas.frameForTest != null && sibling.getScrollY() == 120 && reports.isEmpty(),
+                "moving reveal woke a quiet owner during fling " + reports);
+        android.animation.ValueAnimator.tick(1f);
+        canvas.onScrollReportComplete(6, false, 0, 300);
+        check(reports.equals(List.of(240f)), "reveal reply woke the fling " + reports);
+        check(send(ACTION_DOWN, 316) && send(ACTION_UP, 316), "missed the fling");
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        check(reports.equals(List.of(240f, held)), "reveal lost the fling settlement " + reports);
+    }
+
     static void full() {
+        CanvasHandoffTest.contact().revealBesideFling();
         CanvasHandoffTest.contact().revealAfterWrite();
         for (int end : new int[]{ACTION_UP, ACTION_CANCEL}) {
             CanvasHandoffTest.contact().dragAfterReveal(true, end);
