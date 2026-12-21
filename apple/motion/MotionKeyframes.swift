@@ -332,19 +332,22 @@ extension MotionHost: AppleKeyframeTracks {
             forKey: "exact.press.backgroundColor")?.fillMode
             == .backwards,
         let scene = session.snapshot, let node = scene.node(id),
-        node.flags & SceneFlag.disabled == 0
+        node.flags & SceneFlag.disabled == 0, scene.inert(id)
       else { return false }
+      // Scene inertness includes both route coverage and native cover rows.
+      // Only keep the release if no ancestor explicitly disabled the subtree.
       var ancestor = Int64(id)
       while ancestor >= 0 {
         let current = UInt32(ancestor)
         guard let row = scene.node(current), row.flags & SceneFlag.authoredInert == 0 else {
           return false
         }
-        if (scene.row(current, .covered) as ExactSceneCovered?)?.whole == 1 { return true }
         ancestor = scene.parent(current)
       }
+      return true
+    #else
+      return false
     #endif
-    return false
   }
 
   // Siblings added after touch-up share the control's animation clock.

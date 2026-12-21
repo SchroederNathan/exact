@@ -499,6 +499,7 @@ pub(crate) fn run_ios_simulator_motion_host_probe() {
     bad_trailing.push(0x99);
     let round3_checks = round3::swift_checks();
     let exit_checks = include_str!("ExitSnapshots.swift");
+    let motion_snapshot = include_str!("MotionSnapshot.swift");
 
     let harness = format!(
         r#"import Foundation
@@ -610,56 +611,7 @@ func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
   return String(decoding: UnsafeBufferPointer(start: ptr, count: count), as: UTF8.self)
 }}
 
-@MainActor
-final class Snapshot {{
-  var nodes: [UInt32: ExactSceneNode] = [:]
-  var covered: [UInt32: ExactSceneCovered] = [:]
-  var parents: [UInt32: Int64] = [:]
-  var paints: [UInt32: ExactScenePaint] = [:]
-  var effects: [UInt32: ExactSceneEffect] = [:]
-  var transforms: [UInt32: ExactSceneTransform] = [:]
-  var gestures: [UInt32: ExactSceneGesture] = [:]
-  var pressFeedback: [UInt32: ExactScenePressFeedback] = [:]
-  var keyframeAnims: [UInt32: ExactSceneKeyframeAnim] = [:]
-  var keyframeWires: [UInt32: [UInt8]] = [:]
-
-  var raw: UnsafeRawPointer {{
-    UnsafeRawPointer(Unmanaged.passUnretained(self).toOpaque())
-  }}
-
-  func node(_ id: UInt32) -> ExactSceneNode? {{ nodes[id] }}
-  func parent(_ id: UInt32) -> Int64 {{ parents[id] ?? -1 }}
-
-  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {{
-    switch table {{
-    case .covered: return covered[id] as? T
-    case .paint: return paints[id] as? T
-    case .effect: return effects[id] as? T
-    case .transform: return transforms[id] as? T
-    case .gesture: return gestures[id] as? T
-    case .pressfeedback: return pressFeedback[id] as? T
-    case .keyframeanim: return keyframeAnims[id] as? T
-    }}
-  }}
-}}
-
-@MainActor
-func exact_snapshot_side_text(
-  _ raw: UnsafeRawPointer?, _ table: UInt32, _ node: UInt64, _ count: UnsafeMutablePointer<Int>?
-) -> UnsafePointer<UInt8>? {{
-  guard let raw, table == SceneTable.keyframeanim.rawValue else {{
-    count?.pointee = 0
-    return nil
-  }}
-  let snap = Unmanaged<Snapshot>.fromOpaque(raw).takeUnretainedValue()
-  guard let bytes = snap.keyframeWires[UInt32(node)], !bytes.isEmpty else {{
-    count?.pointee = 0
-    return nil
-  }}
-  count?.pointee = bytes.count
-  return bytes.withUnsafeBufferPointer {{ $0.baseAddress }}
-}}
-
+{motion_snapshot}
 // A detached page can queue property animations outside the layer's live
 // animation dictionary. Only the last submission for each key will replay.
 final class DeferredLayer: CALayer {{

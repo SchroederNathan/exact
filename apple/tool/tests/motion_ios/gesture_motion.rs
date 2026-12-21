@@ -106,7 +106,8 @@ pub(super) fn checks() -> String {
   let pageId: UInt32 = 720
   snap.nodes[pageId] = ExactSceneNode(node: pageId, generation: 1, width: 390, height: 844)
   let oldParent = snap.parents.updateValue(Int64(pageId), forKey: btnId)
-  snap.covered[pageId] = ExactSceneCovered(whole: 1)
+  // Ordinary route content has no native chrome cover row.
+  snap.coveredEntries.insert(pageId)
   control.isEnabled = false
   control.isUserInteractionEnabled = false
   session.syncMotionApply([btnId])
@@ -120,7 +121,23 @@ pub(super) fn checks() -> String {
   checkPressCurve(false)
   check(paintLayer.animation(forKey: pressFillKey) == nil, "disabled outgoing control kept a release")
   snap.nodes[btnId]?.flags = 0
-  snap.covered[pageId] = nil
+  snap.coveredEntries.remove(pageId)
+  // Native chrome supplies a separate cover row. Authored inertness above it still wins.
+  control.isEnabled = true
+  control.isUserInteractionEnabled = true
+  session.syncMotionApply([btnId])
+  triggerEvent(control, .touchDown)
+  triggerEvent(control, .touchUpInside)
+  snap.covered[btnId] = ExactSceneCovered(whole: 1)
+  control.isEnabled = false
+  control.isUserInteractionEnabled = false
+  session.syncMotionApply([btnId])
+  checkPressCurve(true)
+  snap.nodes[pageId]?.flags = SceneFlag.authoredInert
+  session.syncMotionApply([btnId])
+  checkPressCurve(false)
+  check(paintLayer.animation(forKey: pressFillKey) == nil, "inert ancestor kept a covered release")
+  snap.covered[btnId] = nil
   snap.parents[btnId] = oldParent
   snap.nodes[pageId] = nil
   control.isEnabled = true
