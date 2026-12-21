@@ -1314,21 +1314,13 @@ impl LineJob {
         budget: &mut Budget,
     ) -> Poll<Option<Line>> {
         let render = self.render.as_mut().unwrap();
-        loop {
+        let (index, line, wrap_newline) = loop {
             let index = match render.attempt {
                 Attempt::Last => render.choices.len() - 1,
                 Attempt::Probe { low, high } => low + (high - low) / 2,
                 Attempt::Best(index) => {
-                    // Carry the winning `Attempt::Probe` line directly into emission
-                    // without re-painting or double-shaping (LLP 1186.004 S2).
-                    if let Some((cached_idx, line)) = render.best_line.take() {
-                        if cached_idx == index {
-                            let finished = self.render.take().unwrap();
-                            self.break_cursor = finished.choices[index] + 1;
-                            self.regular_buf = finished.choices;
-                            self.emergency_buf = finished.earlier;
-                            return Poll::Ready(Some(line));
-                        }
+                    if let Some(line) = render.best_line.take() {
+                        break (index, line, false);
                     }
                     index
                 }
@@ -1364,7 +1356,7 @@ impl LineJob {
                 }
                 Attempt::Probe { low, high } => {
                     render.attempt = if fits {
-                        render.best_line = Some((index, line));
+                        render.best_line = Some(line);
                         Attempt::refit(index, high)
                     } else {
                         Attempt::refit(low, index)
@@ -1375,17 +1367,16 @@ impl LineJob {
                     render.best_line = None;
                     render.attempt = Attempt::refit(0, render.choices.len());
                 }
-                _ => {
-                    let finished = self.render.take().unwrap();
-                    if !finished.wrap_newline {
-                        self.break_cursor = finished.choices[index] + 1;
-                    }
-                    self.regular_buf = finished.choices;
-                    self.emergency_buf = finished.earlier;
-                    return Poll::Ready(Some(line));
-                }
+                _ => break (index, line, render.wrap_newline),
             }
+        };
+        let finished = self.render.take().unwrap();
+        if !wrap_newline {
+            self.break_cursor = finished.choices[index] + 1;
         }
+        self.regular_buf = finished.choices;
+        self.emergency_buf = finished.earlier;
+        Poll::Ready(Some(line))
     }
 }
 
@@ -1415,9 +1406,8 @@ struct Render {
     earlier: Vec<usize>,
     attempt: Attempt,
     paint: Option<paint::PaintJob>,
-    /// Cached winning line from `Attempt::Probe` so `Attempt::Best` emits
-    /// without re-shaping.
-    best_line: Option<(usize, Line)>,
+    /// A fitting probe supplies both the search's lower bound and its painted line.
+    best_line: Option<Line>,
 }
 
 #[cfg(test)]
