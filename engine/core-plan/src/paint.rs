@@ -1017,6 +1017,22 @@ pub const fn dynamic_bound_with<const ROWS: u32>() -> PaintUnit {
     }
 }
 
+/// Product preflight uses the loader's colour and scalar readers, but a filter
+/// must have a finite paint table before the archive can select its presenter.
+pub const fn preflight_with<const ROWS: u32>() -> PaintUnit {
+    use crate::{vocab::StyleId, BindingKey};
+    PaintUnit {
+        bind: Some(|p, b, parse| {
+            if b.is_style(StyleId::Filter) {
+                bind::<false, ROWS>(p, b, parse)
+            } else {
+                bind::<true, ROWS>(p, b, parse)
+            }
+        }),
+        ..dynamic_bound_with::<ROWS>()
+    }
+}
+
 fn corner_index(ordinal: u16) -> Option<usize> {
     use crate::vocab::StyleId as S;
     [

@@ -2,29 +2,39 @@ use super::*;
 
 #[test]
 fn a_standalone_build_points_to_the_rejected_filter_before_prebuild() {
-    let source = r#"component App:
+    for choice in [
+        r#"(names.isEmpty() ? "none" : "blur(2px)")"#,
+        r#"(query.trim().isEmpty() ? "none" : query.trim())"#,
+        r#"(query.includes("a") ? "none" : "blur(2px)")"#,
+    ] {
+        let source = format!(
+            r#"component App:
   state names: string[] = []
+  state query = "Lake"
   view:
-    text "Lake" filter=(names.isEmpty() ? "none" : "blur(2px)")
-"#;
-    let (app, _) = compile_ios_plan(source);
-    let options = build::Options {
-        simulator: true,
-        development: false,
-        reference: false,
-    };
-    let path = app.path().join("app.contract");
-    let error = build::build_preparing(options, &path, |_| panic!("reached prebuild")).unwrap_err();
-    let crate::Failure::Admission(findings) = error else {
-        panic!("{error:?}");
-    };
-    assert_eq!(findings.len(), 1);
-    let finding = &findings[0];
-    let range = finding.range.as_ref().unwrap();
-    assert_eq!(&source[range.start..range.end], "filter");
-    assert_eq!(finding.actual.as_deref(), Some("style-binding.computed"));
-    assert_eq!(finding.expected.as_deref(), Some(link::UIKIT_FILTER_REPAIR));
-    assert!(finding.message.contains("paint reader for filter"));
+    text "Lake" filter={choice}
+"#
+        );
+        let (app, _) = compile_ios_plan(&source);
+        let options = build::Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        };
+        let path = app.path().join("app.contract");
+        let error =
+            build::build_preparing(options, &path, |_| panic!("reached prebuild")).unwrap_err();
+        let crate::Failure::Admission(findings) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(findings.len(), 1);
+        let finding = &findings[0];
+        let range = finding.range.as_ref().unwrap();
+        assert_eq!(&source[range.start..range.end], "filter");
+        assert_eq!(finding.actual.as_deref(), Some("style-binding.computed"));
+        assert_eq!(finding.expected.as_deref(), Some(link::UIKIT_FILTER_REPAIR));
+        assert!(finding.message.contains("paint reader for filter"));
+    }
 }
 
 #[test]

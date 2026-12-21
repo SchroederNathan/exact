@@ -71,6 +71,16 @@ fn blur_guards_choose_only_supported_filter_literals() {
         assert_eq!(links.matches("PaintOp::foreground_blur(").count(), 2);
     }
     for refused in [
+        r#"component App:
+  state query = "none"
+  action edit(next: string):
+    query = next
+  view:
+    column:
+      input type="text" aria-label="Filter" value=query input=edit
+      text "Lake" filter=query
+"#
+        .to_owned(),
         source.replace(r#""blur(64px)""#, "query.trim()"),
         source.replace("query.trim().isEmpty()", r#"query.includes("a")"#),
         source.replace("blur(64px)", "blur(65px)"),
@@ -79,7 +89,12 @@ fn blur_guards_choose_only_supported_filter_literals() {
             .replace("query.trim().isEmpty()", "1 + 1 == 2")
             .replace("blur(64px)", "none"),
     ] {
-        assert!(emit(&refused).is_err(), "{refused}");
+        let p = contract::compile(&refused).unwrap();
+        assert!(exact_core_link::admit_ios(&p, false).is_err(), "{refused}");
+        assert!(
+            exact_core_link::emit_uikit(&p, false, false, true, false).is_err(),
+            "{refused}"
+        );
     }
     for value in ["none", "blur(0px)", "blur(64px)"] {
         let same = source.replace("blur(64px)", value).replace("none", value);
@@ -102,6 +117,35 @@ fn blur_guards_choose_only_supported_filter_literals() {
             r#"query == "" ? effect : "none""#,
         );
     assert!(emit(&derived).unwrap().contains("style_in_scope"));
+}
+
+#[test]
+fn ios_preflight_reports_open_and_invalid_filters_together() {
+    let p = contract::compile(
+        r#"component App:
+  state query = "Lake"
+  state x = 1
+  view:
+    column:
+      text "Peak" filter=(query.trim().isEmpty() ? "none" : "blur(65px)")
+      text "Lake" filter=(query.trim().isEmpty() ? "none" : query.trim()) opacity=(x / 2)
+"#,
+    )
+    .unwrap();
+    for account in [false, true] {
+        let mut sites = Vec::new();
+        let err =
+            exact_core_link::admit_ios_with_sites(&p, false, account, &mut sites).unwrap_err();
+        assert!(err.contains("paint reader for filter"), "{err}");
+        assert_eq!(sites.len(), 2, "{sites:?}");
+        assert_ne!(sites[0], sites[1]);
+        assert_eq!(
+            exact_core_link::uikit_filter_repair(&p, 2, &sites).as_deref(),
+            Some(exact_core_link::UIKIT_FILTER_REPAIR)
+        );
+        assert!(exact_core_link::uikit_filter_repair(&p, 2, &sites[..1]).is_none());
+        assert!(exact_core_link::uikit_filter_repair(&p, 0, &sites[..0]).is_none());
+    }
 }
 
 #[test]

@@ -203,10 +203,25 @@ pub const DYNAMIC: Links = Links {
 
 // A dynamic session can evaluate the full condition. Product admission must
 // also prove that the selected filter reader can evaluate it.
-const PRODUCT_STYLES: StyleUnit = StyleUnit {
-    display_scope: Some(exact_core_plan::style_in_scope::<true, true>),
-    ..DYNAMIC_STYLES
-};
+const fn product_styles<const ROWS: u32>(base: StyleUnit) -> StyleUnit {
+    StyleUnit {
+        paint: Some(&const { loader_paint(paint::preflight_with::<ROWS>()) }),
+        display_scope: Some(exact_core_plan::style_in_scope::<true, true>),
+        ..base
+    }
+}
+
+const PRODUCT_STYLES: StyleUnit = product_styles::<BOUND_ROWS>(DYNAMIC_STYLES);
+
+/// Check the archive's filter choices with the editor's image and colour readers.
+pub const fn ios_target() -> Links {
+    const BASE: Links = dynamic_images(StyleColumn::Ios);
+    const STYLES: StyleUnit = product_styles::<IMAGE_ROWS>(*BASE.styles.unwrap());
+    Links {
+        styles: Some(&STYLES),
+        ..BASE
+    }
+}
 
 /// Dynamic links rejecting platform colour roles for literal-colour product admission
 /// (`LLP 1252` D2.2).
@@ -237,14 +252,13 @@ fn delivered(p: &Plan) -> impl Iterator<Item = (u32, u32)> {
 
 /// The paint unit of a session that can load any plan: its walk passes by every row of
 /// the admission table with no unit.
-const BOUND_PAINT: paint::PaintUnit = loader_paint::<BOUND_ROWS>();
+const BOUND_PAINT: paint::PaintUnit = loader_paint(paint::dynamic_bound_with::<BOUND_ROWS>());
 const BOUND_ROWS: u32 =
     exact_core_plan::UNREAD_ROWS | exact_core_plan::GUARD_CALLS | exact_core_plan::ROOT_FONT;
 const IMAGE_ROWS: u32 = BOUND_ROWS | exact_core_plan::IMAGES;
 
-const fn loader_paint<const ROWS: u32>() -> paint::PaintUnit {
-    paint::dynamic_bound_with::<ROWS>()
-        .rotation_checks::<{ exact_core_plan::presentation::ROTATION_GUARDS }, true>()
+const fn loader_paint(unit: paint::PaintUnit) -> paint::PaintUnit {
+    unit.rotation_checks::<{ exact_core_plan::presentation::ROTATION_GUARDS }, true>()
         .with_scale_origin()
 }
 
@@ -294,7 +308,7 @@ const fn dynamic_for<const ROWS: u32>(column: StyleColumn) -> Links {
         StyleUnit {
             parse: parse_in::<COLUMN>,
             line_height: Some(exact_core_plan::LineHeights::with_theme(parse_in::<COLUMN>)),
-            paint: Some(&const { loader_paint::<ROWS>() }),
+            paint: Some(&const { loader_paint(paint::dynamic_bound_with::<ROWS>()) }),
             ..DYNAMIC_STYLES
         }
     }
