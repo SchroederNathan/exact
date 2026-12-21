@@ -160,6 +160,49 @@ fn clearance_distinguishes_a_negative_margin_on_the_block_from_one_inside_it() {
 }
 
 #[test]
+fn a_local_float_anchors_the_collapsed_margin_before_the_clearing_child() {
+    for (before, parent_top, first, second, origin, y, next) in [
+        (7., -7., 0., 0., 12, 20, 24),
+        (7., 0., -7., 0., 12, 20, 24),
+        (0., 0., 7., -7., 12, 20, 24),
+        (0., 0., 7., 0., 19, 0, 0),
+        (0., 0., 0., 7., 19, 0, 0),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            tree.insert(Some(root), float(31., 32., FloatSide::Left));
+            let mut prior = sized(100., 12.);
+            prior.margin[2] = LengthValue::Px(before);
+            tree.insert(Some(root), prior);
+            let mut wrapper = block();
+            wrapper.margin[0] = LengthValue::Px(parent_top);
+            let parent = tree.insert(Some(root), wrapper);
+            let spacer = |top| {
+                let mut empty = block();
+                empty.margin[0] = LengthValue::Px(top);
+                empty
+            };
+            tree.insert(Some(parent), spacer(first));
+            tree.insert(Some(parent), float(24., 11., FloatSide::Right));
+            tree.insert(Some(parent), spacer(second));
+            let mut item = spacer(1.);
+            item.clear = ClearSide::Left;
+            item.margin[2] = LengthValue::Px(5.);
+            tree.insert(Some(parent), item);
+            tree.insert(Some(parent), sized(100., 4.));
+            let mut job = session(tree);
+            let root = run(&mut job, root, 100, budget).root;
+            let (offset, parent) = child(&job, root, 2);
+            assert_eq!(offset.y, px(origin));
+            assert_eq!(parent.children.get(3).unwrap().offset.y, px(y));
+            assert_eq!(parent.children.get(4).unwrap().offset.y, px(next));
+            assert_eq!(parent.size.height, px(next + 4));
+        }
+    }
+}
+
+#[test]
 fn a_local_float_preserves_the_origin_of_an_incoming_margin() {
     for (local, margin, start, end, origin, top, height) in [
         (None, 8., -20., 0., 40, -10, 0),

@@ -795,9 +795,8 @@ impl Child {
                         }
                     }
                     let mut top = origin.y + self.y;
-                    let anchored = f.adjoins
-                        && ex.adjoining_floats != [false; 2]
-                        && f.space.margin_strut != MarginStrut::default();
+                    let anchored =
+                        f.adjoins && ex.adjoining_floats != [false; 2] && sum(f.leading) != Z;
                     if let Some(test) = f.space.clearance_test.filter(|_| f.adjoins && !self.bfc) {
                         // A local float can anchor the incoming start margin.
                         // The end margin joins only after the clearance test.
