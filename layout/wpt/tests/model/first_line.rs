@@ -4,10 +4,11 @@ use super::{
     LineHeight, Resolved, Writing, DEFAULT_SERIF, VIEWPORT,
 };
 use crate::{css::Subject, document::DomNode, reading::LineStyle};
-use exact_layout::{LayoutUnit, LeafMetrics, LengthValue};
+use exact_layout::{CalcTable, LayoutUnit, LeafMetrics, LengthValue};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod flex_items;
+mod grid_items;
 
 #[derive(Default)]
 pub(super) struct Formatted {
@@ -141,6 +142,7 @@ pub(super) fn prepare(
     styles: &[Resolved],
     computed: &[parity::Computed],
     generated: bool,
+    calc: &CalcTable,
 ) -> Result<Formatted, String> {
     let pseudo = doc.rules.iter().any(|r| r.styles_first_line());
     if generated
@@ -163,7 +165,9 @@ pub(super) fn prepare(
         .position(|n| n.name == "body")
         .ok_or(CONTEXT)?;
     if !pseudo {
-        return Ok(flex_items::prepare(doc, styles, computed, body).unwrap_or_default());
+        return Ok(flex_items::prepare(doc, styles, computed, body)
+            .or_else(|| grid_items::prepare(doc, styles, computed, body, calc))
+            .unwrap_or_default());
     }
     let rules = line_rules(doc, body)?;
     if rules.is_empty() {
