@@ -1354,40 +1354,26 @@ impl LineJob {
             {
                 self.paint_steps += paint.steps - before;
             }
-            let Poll::Ready((line, used)) = result else {
-                return Poll::Pending;
-            };
+            let (line, used) = core::task::ready!(result);
             self.paint_scratch = paint.take_scratch();
             render.paint = None;
             let fits = fits(used, render.width);
             match render.attempt {
                 Attempt::Last if !fits && render.choices.len() > 1 => {
-                    // `choices.len() - 1` was just proven not to fit; exclude it
-                    // from the binary-search range so it is never shaped twice.
-                    render.attempt = if render.choices.len() == 2 {
-                        Attempt::Best(0)
-                    } else {
-                        Attempt::Probe {
-                            low: 0,
-                            high: render.choices.len() - 1,
-                        }
-                    };
+                    render.attempt = Attempt::refit(0, index);
                 }
                 Attempt::Probe { low, high } => {
-                    if fits {
+                    render.attempt = if fits {
                         render.best_line = Some((index, line));
-                    }
-                    let (low, high) = if fits { (index, high) } else { (low, index) };
-                    render.attempt = if low + 1 < high {
-                        Attempt::Probe { low, high }
+                        Attempt::refit(index, high)
                     } else {
-                        Attempt::Best(low)
+                        Attempt::refit(low, index)
                     };
                 }
                 _ if !fits && !render.earlier.is_empty() => {
                     render.choices = core::mem::take(&mut render.earlier);
                     render.best_line = None;
-                    render.attempt = render.refit();
+                    render.attempt = Attempt::refit(0, render.choices.len());
                 }
                 _ => {
                     let finished = self.render.take().unwrap();
@@ -1409,6 +1395,17 @@ enum Attempt {
     Best(usize),
 }
 
+impl Attempt {
+    // The high bound excludes an ending that already overflowed during shaping.
+    fn refit(low: usize, high: usize) -> Self {
+        if low + 1 < high {
+            Self::Probe { low, high }
+        } else {
+            Self::Best(low)
+        }
+    }
+}
+
 struct Render {
     wrap_newline: bool,
     tab_offset: f64,
@@ -1421,19 +1418,6 @@ struct Render {
     /// Cached winning line from `Attempt::Probe` so `Attempt::Best` emits
     /// without re-shaping.
     best_line: Option<(usize, Line)>,
-}
-
-impl Render {
-    fn refit(&self) -> Attempt {
-        if self.choices.len() == 1 {
-            Attempt::Best(0)
-        } else {
-            Attempt::Probe {
-                low: 0,
-                high: self.choices.len(),
-            }
-        }
-    }
 }
 
 #[cfg(test)]
