@@ -67,6 +67,49 @@ component App:
 }
 
 #[test]
+fn an_index_guard_counts_routes_from_the_declared_router() {
+    for subject in [
+        "stack(nav)",
+        r#"params(nav, "id")"#,
+        r#"stack(push(nav, "/notes/4")).map(entry => entry.name)"#,
+        "range(depth(nav))",
+        r#"[fragment(top(nav)), searchParam(top(nav), "q"), top(nav).params.id]"#,
+    ] {
+        let mut p = plan(&format!(
+            r#"routes nav:
+  notes "/":
+    note "/notes/:id"
+  notfound
+
+type Row = {{ name: string }}
+component App:
+  state wrong = Row(name="Lake")
+  state query = ""
+  derive names = {subject}
+  view:
+    column:
+      for name, i in names key=i:
+        text "Lake" filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")
+"#
+        ));
+        check_filter_mount(&p, true);
+        let body = p.derives[0].body;
+        let load = exact_plan::bytecode::instructions_of(p.code_at(body))
+            .map(Result::unwrap)
+            .find(|step| step.op == Opcode::LoadSlot)
+            .unwrap();
+        assert_eq!(load.args[0], u64::from(p.router.unwrap().0));
+        let wrong = p
+            .slots
+            .iter()
+            .position(|s| p.str(s.name) == "wrong")
+            .unwrap();
+        p.code.to_mut()[body.offset as usize + load.pc + 1] = wrong as u8;
+        check_filter_mount(&p, false);
+    }
+}
+
+#[test]
 fn an_index_source_can_only_compare_compatible_lists_for_equality() {
     let mut p = plan(
         r#"component App:

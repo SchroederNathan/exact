@@ -99,7 +99,28 @@ fn producer_call(
     }
     let (kind, detail) = stack.pop()?;
     let mut take = |kind| stack.pop().filter(|v| v.0 == kind).map(|v| v.1);
+    let router = || p.router.map(|id| Typed(p.slot(id).ty));
+    let entry = || {
+        let element = |ty, name| {
+            let index = p.field_index(ty, name)?;
+            let field = p.type_(ty).fields.iter().nth(index)?;
+            p.type_(p.field(field).ty).elem
+        };
+        let tab = element(p.slot(p.router?).ty, "tabs")?;
+        Some(Typed(element(tab, "stack")?))
+    };
     let result = match (call, kind, detail) {
+        (Stack | Top, Record, _) if detail == router()? => {
+            return Some((if call == Stack { List } else { Record }, entry()?));
+        }
+        (Depth, Record, _) if detail == router()? => Number,
+        (Back, Record, _) if detail == router()? => return Some((Record, detail)),
+        (Params, String, _) if take(Record)? == router()? => return Some((List, Scalar(String))),
+        (Push | Go | Replace | Reset | Open | Select, String, _) if take(Record)? == router()? => {
+            return Some((Record, router()?));
+        }
+        (Fragment, Record, _) if detail == entry()? => String,
+        (SearchParam, String, _) if take(Record)? == entry()? => String,
         (First, List, _) => return Some((Optional, detail)),
         (At, Number, _) => return Some((Optional, take(List)?)),
         (ParseNumber, String, _) => return Some((Optional, Scalar(Number))),
