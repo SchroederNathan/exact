@@ -243,29 +243,20 @@ fn settlement_order<const DATA: bool, const SELECT: u32>(
     let mut dependencies = |i, body| {
         let mut reads_producer = false;
         Scan::default().walk(&p.code_at(body), |s| {
+            use Opcode::*;
+            let id = s.args[0] as usize;
             let source = match s.op {
-                Opcode::LoadDerive => s.args[0] as usize,
-                Opcode::LoadResource
-                | Opcode::CurrentResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                    if DATA && deferred(s.args[0] as usize) =>
+                LoadDerive => id,
+                LoadResource | CurrentResource | FailedResource | FailureResource
+                    if DATA && !deferred(id) =>
                 {
-                    return
+                    n + id
                 }
-                Opcode::LoadResource
-                | Opcode::PendingResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource
+                PendingResource | HasMoreResource | CappedResource | PendingMoreResource
+                | FailedMoreResource | FailureMoreResource
                     if DATA =>
                 {
-                    n + s.args[0] as usize
+                    n + id
                 }
                 _ => return,
             };
