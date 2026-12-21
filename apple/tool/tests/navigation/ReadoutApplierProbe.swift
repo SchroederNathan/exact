@@ -173,6 +173,10 @@ struct ExactScenePaint {
   var bottom_left_y: Float = 0
 }
 struct ExactSceneText { var node: UInt32 }
+struct ExactSceneNativeViewData {
+  var node: UInt32
+  var payload: String
+}
 
 typealias Revision = SceneRevision
 final class SceneRevision {
@@ -184,6 +188,7 @@ final class SceneRevision {
   var presented: [UInt32] = []
   var removals: [ExactSceneRemoval] = []
   var chrome: [ExactSceneChrome] = []
+  var native_views: [ExactSceneNativeViewData] = []
   var scroll_positions: [ExactSceneScrollPosition] = []
   var chrome_items: [ExactSceneChromeItem] = []
   var covered: [ExactSceneCovered] = []
@@ -242,6 +247,7 @@ final class Snapshot {
   var parents: [UInt32: Int64] = [:]
   var entries: [ExactSceneEntry] = []
   var chromes: [UInt32: ExactSceneChrome] = [:]
+  var bindings: [UInt32: ExactSceneNativeViewData] = [:]
   var positions: [UInt32: ExactSceneScrollPosition] = [:]
   var chromeItems: [UInt32: ExactSceneChromeItem] = [:]
   var covered: [UInt32: ExactSceneCovered] = [:]
@@ -288,6 +294,7 @@ final class Snapshot {
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
     case .chrome: return chromes[id] as? T
+    case .nativeviewdata: return bindings[id] as? T
     case .scrollposition: return positions[id] as? T
     case .chromeitem: return chromeItems[id] as? T
     case .covered: return covered[id] as? T
@@ -302,6 +309,7 @@ final class Snapshot {
       kids.removeAll()
       parents.removeAll()
       chromes.removeAll()
+      bindings.removeAll()
       positions.removeAll()
       chromeItems.removeAll()
       covered.removeAll()
@@ -319,6 +327,7 @@ final class Snapshot {
       case SceneTable.entry.rawValue:
         entries.removeAll { $0.visit == r.key }
       case SceneTable.chrome.rawValue: chromes.removeValue(forKey: id)
+      case SceneTable.nativeviewdata.rawValue: bindings.removeValue(forKey: id)
       case SceneTable.scrollposition.rawValue: positions.removeValue(forKey: id)
       case SceneTable.chromeitem.rawValue: chromeItems.removeValue(forKey: id)
       case SceneTable.covered.rawValue: covered.removeValue(forKey: id)
@@ -338,6 +347,11 @@ final class Snapshot {
     }
     for r in rev.children.prefix(Int(rev.header.roots)) { parents[r] = -1 }
     for c in rev.chrome { chromes[c.node] = c }
+    for row in rev.native_views {
+      bindings[row.node] = row
+      store.texts[(UInt64(SceneTable.nativeviewdata.rawValue) << 32) | UInt64(row.node)] =
+        row.payload
+    }
     for row in rev.scroll_positions { positions[row.node] = row }
     for item in rev.chrome_items { chromeItems[item.node] = item }
     for cov in rev.covered { covered[cov.node] = cov }
@@ -408,8 +422,6 @@ final class SessionView: UIView {
     var searchCover: Set<UInt32>?
     var viewportCover = true
     var dialogQueued = false
-    weak var arrangedPage: UIViewController?
-    var selectPane: (() -> Void)?
   #endif
   var onProjection: ((UIViewController) -> Void)?
   var onAppearance: (() -> Void)?

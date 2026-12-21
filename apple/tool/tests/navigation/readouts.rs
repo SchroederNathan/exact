@@ -26,7 +26,7 @@ fn compile_sim_swift(sdk: &str, files: &[&Path], defines: &[&str], out: &Path) -
     run_swift(&args, out.parent().unwrap_or_else(|| Path::new("."))).map(|_| ())
 }
 
-fn reveal_sources(tmp: &Path) -> Result<[PathBuf; 3]> {
+fn reveal_sources(tmp: &Path) -> Result<[PathBuf; 7]> {
     let applier = include_str!("../../../swift/Applier.swift");
     let nav = include_str!("../../../swift/Navigation.swift");
     let helpers = super::applier_helpers::extract_applier_animation_helpers(applier);
@@ -40,10 +40,15 @@ fn reveal_sources(tmp: &Path) -> Result<[PathBuf; 3]> {
     )
     .map_err(|e| e.to_string())?;
     let probes = root().join("apple/tool/tests/navigation");
+    let swift = root().join("apple/swift");
     Ok([
         path,
         probes.join("BackTransition.swift"),
         probes.join("BarRevealProbe.swift"),
+        swift.join("MeasuredPane.swift"),
+        swift.join("ArrangementBar.swift"),
+        swift.join("ArrangementHost.swift"),
+        swift.join("RouteBar.swift"),
     ])
 }
 
@@ -173,6 +178,30 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
             "&& (page?.navigationItem.searchController == nil || self.chrome(entry.node)?.large != 1)",
             "",
             "a large search title joined the bar reveal",
+        ),
+        (
+            "route-settings",
+            0,
+            3,
+            "syncRouteBarSettings(self, revision, navChanged)",
+            "",
+            "the page revealed before its bar settings applied",
+        ),
+        (
+            "arrangement-change",
+            0,
+            3,
+            "&& !changesPaneLayout(self, revision, entry.node)",
+            "",
+            "a new arrangement animated the old reader",
+        ),
+        (
+            "arrangement-sibling",
+            0,
+            3,
+            "!changesPaneLayout(self, revision, entry.node)",
+            "revision.native_views.isEmpty",
+            "a sibling arrangement blocked the page reveal",
         ),
         (
             "arranged-bar",
@@ -352,6 +381,7 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
 
     let mut sim = Simulator::fresh_named("readout-applier")?;
     let spawn = |p: &Path| simctl(&["spawn", &sim.id, p.to_str().unwrap()]);
+    let mut availability = String::new();
     for (label, binary) in [
         ("base", &bin),
         ("hidden", &bin_hidden),
@@ -363,8 +393,20 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
             stdout.contains("READOUT_APPLIER_PASSED"),
             "readout applier probe ({label}) failed:\n{stdout}"
         );
+        if label == "bar reveal" {
+            availability = stdout;
+        }
     }
     for (name, mutant, failure) in mutants {
+        if (name == "route-settings" && availability.contains("ROUTE_BAR_REQUIRES_IOS_27"))
+            || (matches!(
+                name,
+                "arranged-bar" | "arrangement-change" | "arrangement-sibling"
+            ) && availability.contains("BAR_REVEAL_REQUIRES_IOS_27_1"))
+        {
+            eprintln!("{name} requires a newer UIKit runtime");
+            continue;
+        }
         let err = spawn(&mutant)
             .expect_err(&format!("seed {name} must fail"))
             .to_string();

@@ -19,14 +19,20 @@ func usesScrollPadding(_: SessionView) -> Bool { false }
   host.searchCover
 }
 @MainActor func hasActiveDialog(_ host: SessionView) -> Bool { host.dialogQueued }
-@MainActor func arrangementOwnsBar(_ host: SessionView, _ page: UIViewController) -> Bool {
-  host.arrangedPage === page
+struct ExactContentOwnerId {
+  let node, generation: UInt32
 }
-@MainActor func syncArrangements(_ host: SessionView, _ revision: Revision) {
-  host.selectPane?()
+func exact_session_update_owner(
+  _: UnsafeMutableRawPointer, _: ExactContentOwnerId, _: UnsafeRawPointer?
+) -> Int32 {
+  0
 }
 
 extension SessionView {
+  func take() {}
+  func reportContentOwner(
+    _: UIView, rect: CGRect, node: UInt32, generation: UInt32, session: UnsafeMutableRawPointer
+  ) {}
   func acceptScrollPosition(_ scroll: UIScrollView, id: UInt32, axes: UInt32) {}
   func applyViewportFit(cover: Bool, revision: Revision) {}
   func preGrowScrollExtents(
@@ -59,8 +65,12 @@ private final class RevealNavigation: UINavigationController {
   var transition: BackTransition?
   override var transitionCoordinator: UIViewControllerTransitionCoordinator? { transition }
   var reveals: [Bool] = []
+  var onReveal: (() -> Void)?
   override func setNavigationBarHidden(_ hidden: Bool, animated: Bool) {
-    if !hidden { reveals.append(animated && UIView.areAnimationsEnabled) }
+    if !hidden {
+      onReveal?()
+      reveals.append(animated && UIView.areAnimationsEnabled)
+    }
     super.setNavigationBarHidden(hidden, animated: false)
   }
 }
@@ -97,13 +107,15 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   var revision: UInt64 = 1
   func publish(
     _ hidden: Bool, entries: [ExactSceneEntry] = [], covered: Bool = false, large: Bool = false,
-    scroll: UInt32 = 11, writes: [ExactSceneScrollPosition] = []
+    scroll: UInt32 = 11, writes: [ExactSceneScrollPosition] = [],
+    bindings: [ExactSceneNativeViewData] = []
   ) {
     let update = SceneRevision()
     update.header = .init(revision: revision, whole: 0, roots: 0)
     revision += 1
     update.chrome = [.init(node: 20, bar: hidden ? 2 : 1, large: large ? 1 : 0, scroll: scroll)]
     update.scroll_positions = writes
+    update.native_views = bindings
     update.entries = entries
     update.nextCoveredRoutes = covered ? [20] : []
     _ = try! host.apply(update)
@@ -161,37 +173,94 @@ func checkBarPublication(_ check: (Bool, String) -> Void) {
   check(!refresh.isRefreshing, "refresh must finish during publication")
   expect(false, "a finishing refresh joined the bar reveal")
   host.onProjection = nil
-  reset()
-  let secondary = UIScrollView(frame: page.view.bounds)
-  secondary.contentSize.height = 1800
-  secondary.contentInsetAdjustmentBehavior = .never
-  page.view.addSubview(secondary)
-  host.views[12] = secondary
-  host.scrollInsets.routes[12] = 20
-  host.arrangedPage = page
-  page.setContentScrollView(list, for: .top)
-  refresh.beginRefreshing()
-  check(refresh.isRefreshing, "primary pane did not start refreshing")
-  host.onProjection = { _ in
-    refresh.endRefreshing()
-    list.contentOffset.y = -list.adjustedContentInset.top
+  if #available(iOS 27.0, *) {
+    reset()
+    var applied = false
+    nav.onReveal = {
+      applied = page.navigationItem.navigationBarMinimization.minimizationBehavior == .never
+    }
+    publish(
+      false,
+      bindings: [.init(node: 20, payload: "navigation-bar\0" + #"{"bar-minimization":"never"}"#)])
+    check(applied, "the page revealed before its bar settings applied")
+    nav.onReveal = nil
+  } else {
+    print("ROUTE_BAR_REQUIRES_IOS_27")
   }
-  var retainedPrimary = false
-  host.selectPane = {
-    retainedPrimary = page.contentScrollView(for: .top) === list
-    page.setContentScrollView(secondary, for: .top)
+  if #available(iOS 27.1, *) {
+    reset()
+    let pair = UIView(frame: page.view.bounds)
+    page.view.addSubview(pair)
+    host.views[15] = pair
+    let secondary = UIScrollView(frame: page.view.bounds)
+    secondary.contentSize.height = 1800
+    secondary.contentInsetAdjustmentBehavior = .never
+    host.views[12] = secondary
+    host.scrollInsets.routes[12] = 20
+    scene.parents[15] = 20
+    scene.kids[15] = [11, 12]
+    for id: UInt32 in [11, 12] {
+      scene.nodes[id] = .init(node: id, width: 195, height: 844)
+      scene.parents[id] = 15
+    }
+    func panes(_ data: String, at node: UInt32 = 15) -> ExactSceneNativeViewData {
+      .init(node: node, payload: "arranged-panes\0" + data)
+    }
+    let split = #"{"pane-layout":"horizontal"}"#
+    publish(false, bindings: [panes(split)])
+    expect(false, "a new arrangement animated the old reader")
+    check(
+      arrangedParent(host, 11) === list.superview && list.superview != nil, "primary pane mount")
+    check(
+      arrangedParent(host, 12) === secondary.superview && secondary.superview != nil,
+      "secondary pane mount")
+    reset()
+    scene.parents[16] = 40
+    scene.parents[17] = 20
+    publish(false, bindings: [panes(split, at: 16), .init(node: 17, payload: "other\0{}")])
+    expect(true, "a sibling arrangement blocked the page reveal")
+    reset()
+    publish(false, bindings: [panes(#"{"pane-layout":"overlay"}"#)])
+    expect(false, "the bar animated during a pane overlay change")
+    let primary = panes(
+      #"{"pane-layout":"horizontal","title-display":"inline","content-scroll":"primary"}"#)
+    publish(true, scroll: 0, bindings: [primary])
+    check(
+      arrangementOwnsBar(host, page) && page.contentScrollView(for: .top) === list,
+      "pane nomination")
+    reset()
+    publish(false, scroll: 0)
+    expect(false, "an arranged bar animated the outgoing reader")
+    reset()
+    refresh.beginRefreshing()
+    check(refresh.isRefreshing, "primary pane did not start refreshing")
+    host.onProjection = { _ in
+      refresh.endRefreshing()
+      list.contentOffset.y = -list.adjustedContentInset.top
+    }
+    var retainedPrimary = false
+    nav.onReveal = { retainedPrimary = page.contentScrollView(for: .top) === list }
+    let next = panes(
+      #"{"pane-layout":"horizontal","title-display":"inline","content-scroll":"secondary"}"#)
+    publish(
+      false, scroll: 0, writes: [.init(node: 12, axes: 2, left: 0, top: 160)], bindings: [next])
+    expect(false, "a pane switch animated the outgoing reader")
+    check(retainedPrimary, "chrome took the pane's reader")
+    check(
+      !refresh.isRefreshing && page.contentScrollView(for: .top) === secondary, "pane selection")
+    check(secondary.contentOffset.y == 160, "the incoming pane lost its vertical write")
+    nav.onReveal = nil
+    host.onProjection = nil
+    closeArrangements(host)
+    host.views[15] = nil
+    host.views[12] = nil
+    host.scrollInsets.routes[12] = nil
+    pair.removeFromSuperview()
+    page.view.addSubview(list)
+    list.frame = page.view.bounds
+  } else {
+    print("BAR_REVEAL_REQUIRES_IOS_27_1")
   }
-  publish(false, scroll: 0, writes: [.init(node: 12, axes: 2, left: 0, top: 160)])
-  expect(false, "an arranged bar animated the outgoing reader")
-  check(retainedPrimary, "chrome took the pane's reader")
-  check(!refresh.isRefreshing && page.contentScrollView(for: .top) === secondary, "pane selection")
-  check(secondary.contentOffset.y == 160, "the incoming pane lost its vertical write")
-  host.onProjection = nil
-  host.selectPane = nil
-  host.arrangedPage = nil
-  host.views[12] = nil
-  host.scrollInsets.routes[12] = nil
-  secondary.removeFromSuperview()
   list.refreshControl = nil
   reset()
   publish(false, large: true)

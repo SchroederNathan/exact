@@ -470,10 +470,10 @@ extension ChromeBarItemsMain {
       }
       let arr = ArrangementBar()
       let largeSettings = try! JSONDecoder().decode(
-        ArrangementSettings.self,
+        NavigationBarSettings.self,
         from: Data("{\"pane-layout\":\"horizontal\",\"title-display\":\"large\"}".utf8))
       let inlineSettings = try! JSONDecoder().decode(
-        ArrangementSettings.self,
+        NavigationBarSettings.self,
         from: Data("{\"pane-layout\":\"horizontal\",\"title-display\":\"inline\"}".utf8))
       snap.chromes[20]?.large = 0
       snap.store.texts[key] = "\u{00A0}"

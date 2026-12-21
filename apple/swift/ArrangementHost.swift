@@ -37,6 +37,15 @@ func arrangementOwnsBar(_ host: SessionView, _ controller: UIViewController) -> 
 }
 
 @MainActor
+func changesPaneLayout(_ host: SessionView, _ revision: Revision, _ route: UInt32) -> Bool {
+  guard #available(iOS 27.1, *), let scene = host.snapshot else { return false }
+  return revision.native_views.contains {
+    Arrangements.entry(host, scene, $0.node)?.node == route
+      && Arrangements.readSettings(scene, $0.node)?.layout != nil
+  }
+}
+
+@MainActor
 func syncArrangements(_ host: SessionView, _ revision: Revision) {
   if #available(iOS 27.1, *), let scene = host.snapshot {
     Arrangements.sync(host, scene, revision)
@@ -137,10 +146,9 @@ private final class Arrangements {
       let binding: ExactSceneNativeViewData? = scene.row(id, .nativeviewdata)
       let settings = changed.contains(id) ? readSettings(scene, id) : pair?.bar.settings
       let children = scene.children(id)
-      let ancestors = sequence(first: id) { UInt32(exactly: scene.parent($0)) }
-      guard binding != nil, let settings, children.count == 2,
+      guard binding != nil, let settings, let layout = settings.layout, children.count == 2,
         children.allSatisfy({ host.views[$0] is UIScrollView }),
-        let entry = ancestors.lazy.compactMap({ host.entryByNode[$0] }).first,
+        let entry = entry(host, scene, id),
         let owner = host.controllers[entry.visit],
         let (target, frame) = host.views[id].map({ ($0, $0.bounds) }) ?? host.placement(id)
       else {
@@ -172,10 +180,10 @@ private final class Arrangements {
       let initial = pair.bar.settings == nil
       if controller.view.superview !== target { target.addSubview(controller.view) }
       if controller.view.frame != frame { controller.view.frame = frame }
-      if settings.layout != pair.bar.settings?.layout {
+      if layout != pair.bar.settings?.layout {
         let animated =
           !initial && controller.view.window != nil && !UIAccessibility.isReduceMotionEnabled
-        switch settings.layout {
+        switch layout {
         case "horizontal":
           controller.updateArrangement(.split.axes(.horizontal), animated: animated)
         case "vertical": controller.updateArrangement(.split.axes(.vertical), animated: animated)
@@ -199,14 +207,19 @@ private final class Arrangements {
     }
   }
 
-  private static func readSettings(_ scene: Snapshot, _ id: UInt32) -> ArrangementSettings? {
+  static func entry(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> ExactSceneEntry? {
+    sequence(first: id) { UInt32(exactly: scene.parent($0)) }
+      .lazy.compactMap { host.entryByNode[$0] }.first
+  }
+
+  static func readSettings(_ scene: Snapshot, _ id: UInt32) -> NavigationBarSettings? {
     let payload = stringBytes {
       exact_snapshot_side_text(scene.raw, SceneTable.nativeviewdata.rawValue, UInt64(id), $0)
     }
     let prefix = "arranged-panes\0"
     guard payload.hasPrefix(prefix) else { return nil }
     let data = Data(payload.dropFirst(prefix.count).utf8)
-    return try? JSONDecoder().decode(ArrangementSettings.self, from: data)
+    return try? JSONDecoder().decode(NavigationBarSettings.self, from: data)
   }
 
   private func remove(_ host: SessionView, _ id: UInt32, _ pair: Pair) {

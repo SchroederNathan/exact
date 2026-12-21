@@ -292,6 +292,7 @@ extension SessionView {
             && coveredSearchRoots(self)?.contains(entry.node) != true
             && self.hostViewController()?.presentedViewController == nil
             && !hasActiveDialog(self)
+            && !changesPaneLayout(self, revision, entry.node)
             && !barReaders.contains(where: { $0.1 === reader })
             && self.prepareBarReveal(entry.node, reader, writes, &positions)
           withAnimationsEnabled(animate) { nav.setNavigationBarHidden(false, animated: animate) }
@@ -727,11 +728,11 @@ extension SessionView {
           }
         }
       }
+      syncRouteBarSettings(self, revision, navChanged)
       applyNavigationChrome(
         changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes, gates: gates,
         nodesRemoved: !removed.isEmpty, touched: touched, ancestors: ancestors, revealBar: revealBar
       )
-      syncRouteBarSettings(self, revision, navChanged)
       #if SCROLL && VIEWPORT
         for (id, list, position) in barReaders where !position.top && views[id] === list {
           restoreBarReader(list, position)
@@ -1422,6 +1423,7 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 }
 private func stripBacking(_: some UIView, _ frame: CGRect) -> CGRect { frame }
 private func syncRouteBarSettings(_: some UIView, _: Revision, _: Bool) {}
+private func changesPaneLayout(_: some UIView, _: Revision, _: UInt32) -> Bool { false }
 private func coveredSearchRoots(_: UIView) -> Set<UInt32>? { nil }
 private func syncArrangements(_: some UIView, _: Revision) {}
 private func arrangedParent(_: some UIView, _: UInt32) -> UIView? { nil }

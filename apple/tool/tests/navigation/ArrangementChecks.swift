@@ -18,7 +18,7 @@ struct ArrangementChecks {
     item.largeTitleDisplayMode = .never
     let initial = item.navigationBarMinimization
     func change(_ title: String, _ minimize: String, _ area: String, _ scroll: String) {
-      let settings = ArrangementSettings(
+      let settings = NavigationBarSettings(
         layout: "split", title: title, minimization: minimize, adjustment: area, scroll: scroll)
       bar.apply(settings, to: page, primary: primary, secondary: secondary)
     }

@@ -1,30 +1,14 @@
 import UIKit
 
-struct ArrangementSettings: Decodable {
-  let layout: String
-  let title: String?
-  let minimization: String?
-  let adjustment: String?
-  let scroll: String?
-
-  enum CodingKeys: String, CodingKey {
-    case layout = "pane-layout"
-    case title = "title-display"
-    case minimization = "bar-minimization"
-    case adjustment = "safe-area-adjustment"
-    case scroll = "content-scroll"
-  }
-}
-
 @available(iOS 27.1, *)
 @MainActor
 final class ArrangementBar {
-  private(set) var settings: ArrangementSettings?
+  private(set) var settings: NavigationBarSettings?
   private weak var selected: UIScrollView?
   private var original: (UINavigationItem.LargeTitleDisplayMode, UIBarMinimization)?
 
   func apply(
-    _ next: ArrangementSettings, to owner: UIViewController,
+    _ next: NavigationBarSettings, to owner: UIViewController,
     primary: UIScrollView?, secondary: UIScrollView?
   ) {
     defer { settings = next }
@@ -41,8 +25,7 @@ final class ArrangementBar {
       }
     }
     if next.minimization != settings?.minimization || next.adjustment != settings?.adjustment {
-      NavigationBarSettings(minimization: next.minimization, adjustment: next.adjustment)
-        .apply(to: item)
+      next.apply(to: item)
     }
     let scroll: UIScrollView?
     switch next.scroll {
@@ -68,12 +51,14 @@ final class ArrangementBar {
 }
 
 struct NavigationBarSettings: Decodable {
-  let minimization: String?
-  let adjustment: String?
+  let layout, title, minimization, adjustment, scroll: String?
 
   enum CodingKeys: String, CodingKey {
+    case layout = "pane-layout"
+    case title = "title-display"
     case minimization = "bar-minimization"
     case adjustment = "safe-area-adjustment"
+    case scroll = "content-scroll"
   }
 
   @available(iOS 27.0, *)
