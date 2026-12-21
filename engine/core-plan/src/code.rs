@@ -879,7 +879,7 @@ mod scalar {
                     return None;
                 }
                 if row.kind == Kind::String && !row.fields.is_empty() {
-                    super::binding_closed_values(plan, &inner, |v| {
+                    super::binding_closed_values_with::<SELECT>(plan, &inner, true, |v| {
                         v.conforms(plan, ty).then_some(())
                     })?;
                 }

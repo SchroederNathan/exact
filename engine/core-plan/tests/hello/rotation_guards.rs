@@ -88,6 +88,28 @@ fn rotation_checks_the_guard_inside_a_derived_angle() {
 }
 
 #[test]
+fn rotation_checks_each_member_of_a_guarded_enum() {
+    let plan = compile(
+        r#"fn pose(blank: bool) -> enum<"none", "90deg"> = blank ? "none" : "90deg"
+
+component App:
+  state query = " "
+  derive angle = pose(query.trim().isEmpty())
+  view:
+    text "Next" rotate=angle
+"#,
+    );
+    let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan.clone());
+    let none = builder.string_enum(&["none".into()]);
+    let mut incomplete = builder.finish().unwrap();
+    incomplete.derives[0].ty = none;
+    for host in [UIKit, AppKit, AndroidCanvas] {
+        check(&plan, host, true);
+        check(&incomplete, host, false);
+    }
+}
+
+#[test]
 fn rotation_needs_its_selected_guard_reader() {
     use exact_core_plan::{native_tables::NativeTables, Links};
     const MASKED: Links = Links {
