@@ -98,14 +98,18 @@ impl crate::paint::PaintUnit {
     }
 }
 
-/// A Boolean derive can call a string function even when the angle
-/// expression only loads the derive. Check the inputs in their mounted scope.
-pub fn uses_rotation_calls(p: &Plan) -> bool {
+/// After admission, select the checker for the inputs each host inspects.
+/// AppKit can take a settled Boolean directly. The other presenters also
+/// check its body at the mount, including any calls inside it.
+pub fn uses_rotation_calls(p: &Plan, host: AdmissionHost) -> bool {
     p.nodes.iter().any(|node| {
         node_bindings(p, &node).any(|b| {
             b.is_style(StyleId::Rotate)
-                && !crate::code::scalar_choice::<0>(p, node.arm, &b)
-                && crate::code::scalar_choice::<GUARD_CALLS>(p, node.arm, &b)
+                && if host == AdmissionHost::AppKit {
+                    crate::computed::needs_guard_calls(p, &b)
+                } else {
+                    !crate::code::scalar_choice::<0>(p, node.arm, &b, false)
+                }
         })
     })
 }
@@ -149,22 +153,16 @@ fn rotation_on_node_with<const SELECT: u32>(
     };
     let fields = |style| node_bindings(p, node).filter(move |b| b.is_style(style));
     let mut axes = fields(StyleId::RotateAxis);
-    // AppKit already admits broader predicates on its closed angles. Apply
-    // the mounted input check there only when the choice needs a guard call.
-    let appkit = host == AdmissionHost::AppKit;
     let mut computed = false;
     fields(StyleId::Rotate).enumerate().all(|(index, angle)| {
-        let choice = SELECT & BOUND_STYLE != 0 && crate::literal_value(p, &angle).is_none();
-        let needs_calls = SELECT & GUARD_CALLS != 0
-            && choice
-            && (appkit || !calls)
-            && crate::computed::needs_guard_calls(p, &angle);
-        computed |= if appkit { needs_calls } else { choice };
+        computed |= SELECT & BOUND_STYLE != 0
+            && crate::literal_value(p, &angle).is_none()
+            && (host != AdmissionHost::AppKit
+                || SELECT & GUARD_CALLS != 0 && crate::computed::needs_guard_calls(p, &angle));
         axes.next()
             .is_some_and(|axis| p.code_at(axis.expr) == p.code_at(angle.expr))
-            && (calls || !needs_calls)
             && (!computed
-                || (index == 0 && crate::code::scalar_choice::<SELECT>(p, node.arm, &angle)))
+                || (index == 0 && crate::code::scalar_choice::<SELECT>(p, node.arm, &angle, calls)))
             && (!planar || rotation_choices::<SELECT>(p, &angle, true).is_some())
     }) && axes.next().is_none()
 }

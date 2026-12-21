@@ -623,7 +623,7 @@ fn emit_for_with_sites(
         Some(with) => format!("Some(exact_core_plan::{with}::<{rows}>(){descriptions})"),
     };
     let mut edges = BTreeSet::new();
-    let styles = style_entries(
+    let (styles, rotation_calls) = style_entries(
         p,
         &used_overflows,
         &mut edges,
@@ -635,7 +635,7 @@ fn emit_for_with_sites(
         host,
         paint_gaps,
     )
-    .unwrap_or_else(|| "None".into());
+    .unwrap_or_else(|| ("None".into(), false));
     if host == AdmissionHost::UIKit && !paint_gaps.is_empty() {
         return Err(native::paint_refusal(p, paint_gaps));
     }
@@ -769,6 +769,7 @@ fn emit_for_with_sites(
             property_mask |= bit;
         }
     };
+    select(plan::GUARD_CALLS, rotation_calls);
     select(plan::PROPERTY_WORDS, property_words);
     select(plan::LISTS, has("node.List"));
     select(plan::CENTERED_CAPTION, has("layout.button-text-direction"));
@@ -834,6 +835,7 @@ pub fn linked_styles(p: &Plan) -> Option<String> {
         AdmissionHost::CURRENT,
         &mut Vec::new(),
     )
+    .map(|(styles, _)| styles)
 }
 
 fn style_entries(
@@ -847,7 +849,7 @@ fn style_entries(
     base_links: Links,
     host: AdmissionHost,
     paint_gaps: &mut Vec<exact_plan::BindingsId>,
-) -> Option<String> {
+) -> Option<(String, bool)> {
     use exact_kernel_style::StyleId;
     use paint::PaintField as F;
     let styles = base_links.styles?;
@@ -1268,9 +1270,10 @@ fn style_entries(
     });
     if scalar {
         let typo = typography_fn.map_or_else(String::new, |f| format!("typography: Some({f}), "));
-        return Some(format!(
+        let entry = format!(
             "Some(&exact_core_plan::StyleUnit {{ borders: {borders}, {named}{typo}..exact_core_plan::SCALAR_STYLES }})"
-        ));
+        );
+        return Some((entry, false));
     }
     let components = !p.component_defs.is_empty();
     let display_scope = if bound_display {
@@ -1381,6 +1384,8 @@ fn style_entries(
     if guarded && bound_paint {
         selection |= exact_core_plan::GUARD_CALLS;
     }
+    let rotation_calls =
+        rotation == Some(true) && exact_core_plan::presentation::uses_rotation_calls(p, host);
     let paint = if paints {
         let mut unit = match (open_paint, bound_paint, selection) {
             (true, ..) => format!("dynamic_bound_with::<{selection}>()"),
@@ -1390,7 +1395,7 @@ fn style_entries(
             (_, false, _) => format!("fixed_with::<{selection}>()"),
         };
         if let Some(choices) = rotation {
-            if choices && exact_core_plan::presentation::uses_rotation_calls(p) {
+            if rotation_calls {
                 write!(unit, ".with_guarded_rotation::<{photo}>()").unwrap();
             } else {
                 write!(unit, ".with_rotation::<{choices}, {photo}>()").unwrap();
@@ -1460,5 +1465,5 @@ fn style_entries(
     if !math_roots.is_empty() {
         out.push('}');
     }
-    Some(out)
+    Some((out, rotation_calls))
 }

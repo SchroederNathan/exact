@@ -835,7 +835,7 @@ mod scalar {
         arm: Option<ArmsId>,
         b: &BindingsRow,
     ) -> bool {
-        result::<COMPONENTS, 0>(p, arm, b, None, &mut BTreeSet::new(), 0) == Some(Kind::Bool)
+        result::<COMPONENTS, 0>(p, arm, b, None, &mut BTreeSet::new(), 0, false) == Some(Kind::Bool)
     }
 
     #[cfg(not(exact_core_no_std))]
@@ -843,9 +843,10 @@ mod scalar {
         p: &Plan,
         arm: Option<ArmsId>,
         b: &BindingsRow,
+        calls: bool,
     ) -> bool {
         matches!(
-            result::<true, SELECT>(p, arm, b, None, &mut BTreeSet::new(), 0),
+            result::<true, SELECT>(p, arm, b, None, &mut BTreeSet::new(), 0, calls),
             Some(Kind::Number | Kind::String)
         )
     }
@@ -859,6 +860,7 @@ mod scalar {
         expected: Option<TypesId>,
         seen: &mut BTreeSet<(u32, usize)>,
         depth: usize,
+        calls: bool,
     ) -> Option<Kind> {
         if depth == super::MAX_CHOICE_DEPTH {
             return None;
@@ -873,8 +875,15 @@ mod scalar {
                 };
                 let owner = plan.derives[id as usize].owner;
                 let row = plan.type_(ty);
-                if result::<COMPONENTS, SELECT>(plan, owner, &inner, Some(ty), seen, depth + 1)?
-                    != row.kind
+                if result::<COMPONENTS, SELECT>(
+                    plan,
+                    owner,
+                    &inner,
+                    Some(ty),
+                    seen,
+                    depth + 1,
+                    calls,
+                )? != row.kind
                 {
                     return None;
                 }
@@ -965,7 +974,12 @@ mod scalar {
                     stack.clear();
                     row.kind
                 }
-                Op::Call if SELECT & crate::GUARD_CALLS != 0 && stack.pop()? == Kind::String => {
+                Op::Call
+                    if SELECT & crate::GUARD_CALLS != 0
+                        && calls
+                        && super::guard_call(b, step.op, arg)
+                        && stack.pop()? == Kind::String =>
+                {
                     match exact_plan::Stdlib::from_wire(arg as u8)? {
                         exact_plan::Stdlib::Trim => Kind::String,
                         exact_plan::Stdlib::IsEmpty => Kind::Bool,

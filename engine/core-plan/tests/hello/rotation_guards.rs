@@ -65,6 +65,11 @@ fn rotation_links_text_checks_only_for_its_own_inputs() {
                 uses_calls,
                 "{input} {other}"
             );
+            let mac = exact_core_link::emit_appkit(&plan, false, false, true, false).unwrap();
+            assert!(
+                mac.contains("with_rotation::<true, false>()"),
+                "{input} {other}"
+            );
         }
     }
 }
@@ -118,12 +123,17 @@ fn rotation_needs_its_selected_guard_reader() {
         ..exact_core_link::DYNAMIC
     };
     let (body, _) = ARROW.split_once("rotate=").unwrap();
+    let derived = ARROW.replace("query.trim().isEmpty()", "blank").replace(
+        "  view:",
+        "  derive blank = query.trim().isEmpty()\n  view:",
+    );
     for (source, refused) in [
         (
             ARROW.replace("query.trim().isEmpty()", r#"query == """#),
             false,
         ),
         (ARROW.to_owned(), true),
+        (derived, true),
         (ARROW.replace("90deg", "y 90deg"), true),
         (format!("{body}rotate=query\n"), true),
     ] {
