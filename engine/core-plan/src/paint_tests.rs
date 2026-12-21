@@ -492,19 +492,29 @@ fn blur_checks_the_option_prop_before_reading_its_payload() {
 }
 
 #[test]
-fn an_index_guard_can_count_a_filtered_list() {
-    let p = plan(
-        r#"component App:
+fn an_index_guard_can_count_computed_lists() {
+    for subject in [
+        r#"data.filter(name => name != "")"#,
+        "data.slice(0, data.length)",
+        "range(data.length + 1)",
+        "[query.trim()]",
+        r#"query.trim().split(" ")"#,
+        r#"[Entry(name="Lake")]"#,
+    ] {
+        let p = plan(&format!(
+            r#"type Entry = {{ name: string }}
+component App:
   state data: string[] = ["Lake", "Rock"]
   state query = " "
-  derive names = data.filter(name => name != "")
+  derive names = {subject}
   view:
     column:
       for name, i in names key=i:
-        text name filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")
-"#,
-    );
-    check_filter_mount(&p, true);
+        text "Lake" filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")
+"#
+        ));
+        check_filter_mount(&p, true);
+    }
 }
 
 #[test]

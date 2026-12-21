@@ -229,6 +229,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 locals = locals.checked_sub(1)?;
                 continue;
             }
+            Op::Record if positions => {
+                let fields = plan.type_(TypesId(arg as u32)).fields;
+                stack.truncate(stack.len().checked_sub(fields.len as usize)?);
+                Kind::Record
+            }
             Op::List if positions => {
                 stack.truncate(stack.len().checked_sub(arg as usize)?);
                 Kind::List
@@ -242,18 +247,34 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 let call = Stdlib::from_wire(arg as u8)?;
                 let start = stack.len().checked_sub(call.arity())?;
                 let output = match (call, &stack[start..]) {
-                    (Stdlib::Range, [Kind::Number])
-                    | (Stdlib::Split, [Kind::String, Kind::String])
-                    | (Stdlib::Slice, [Kind::List, Kind::Number, Kind::Number])
-                    | (Stdlib::Flat, [Kind::List])
+                    (
+                        Stdlib::Slice,
+                        [kind @ (Kind::List | Kind::String), Kind::Number, Kind::Number],
+                    ) => *kind,
+                    (Stdlib::Flat, [Kind::List])
                     | (Stdlib::Concat, [Kind::List, Kind::List])
-                    | (Stdlib::SortBy, [Kind::List, Kind::List, Kind::Bool])
-                    | (Stdlib::Stack, [_]) => Kind::List,
-                    (Stdlib::Length, [Kind::String | Kind::List]) => Kind::Number,
-                    _ => return None,
+                    | (Stdlib::SortBy, [Kind::List, Kind::List, Kind::Bool]) => Kind::List,
+                    _ => match call.returns() {
+                        "number" => Kind::Number,
+                        "string" => Kind::String,
+                        "bool" => Kind::Bool,
+                        ty if ty.starts_with("list<") => Kind::List,
+                        _ => return None,
+                    },
                 };
                 stack.truncate(start);
                 output
+            }
+            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem | Op::Concat if positions => {
+                let expected = if step.op == Op::Concat {
+                    Kind::String
+                } else {
+                    Kind::Number
+                };
+                if stack.pop()? != expected || stack.pop()? != expected {
+                    return None;
+                }
+                expected
             }
             Op::List | Op::Some | Op::None => {
                 let ty = expected?;
@@ -340,7 +361,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
         // A list producer can transform a list before supplying an index.
         match kind {
             Kind::Bool | Kind::Number | Kind::String => {}
-            Kind::List if positions => {}
+            Kind::List | Kind::Record if positions => {}
             Kind::List | Kind::Option if stack.is_empty() && expected.is_some() => {}
             _ => return None,
         }
