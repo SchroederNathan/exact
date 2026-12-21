@@ -243,6 +243,125 @@ fn a_kept_space_must_fit_before_the_inline_end_margin() {
 }
 
 #[test]
+fn css_dimensions_place_an_inline_image_without_a_source() {
+    let page = format!(
+        r#"{AHEM}<style>img {{height:0.6em}}</style>
+        <div id="t" style="width:4ch;font:10px/1 Ahem" data-expected-height="10"><img
+        style="width:5ch"><img style="width:1ch;margin-left:-2ch"></div>"#
+    );
+    let run = fixture(&page, READY, HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    let reading = run.html.unwrap();
+    let images: Vec<_> = reading.split("<img ").skip(1).collect();
+    assert_eq!(images.len(), 2);
+    for image in images {
+        let attrs = image.split_once('>').unwrap().0;
+        assert!(!attrs.contains("src=") && !attrs.contains("alt="));
+    }
+    let short = page.replace("-2ch", "-19px");
+    assert!(matches!(
+        fixture(&short, READY, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "20"
+    ));
+    let text = page.replace(
+        r#"<img style="width:1ch;margin-left:-2ch">"#,
+        r#"<span style="margin-left:-4ch">XXX</span>"#,
+    );
+    admit(&text, READY);
+    for changed in [
+        page.replace("<img", "<img alt=''"),
+        page.replace("<img", "<img width='50'"),
+        page.replace("<img", "<img height='6'"),
+        page.replace("width:5ch", "width:50%"),
+        page.replace("height:0.6em", "height:auto"),
+        page.replace("width:5ch", "width:5ch;max-width:min-content"),
+        page.replace("width:5ch", "width:5ch;aspect-ratio:auto"),
+        page.replace("width:5ch", "width:5ch;position:absolute"),
+        page.replace("width:5ch", "width:5ch;float:left"),
+        page.replace("width:4ch", "width:auto"),
+        page.replace("width:4ch", "width:4ch;display:grid"),
+        page.replace("width:4ch", "width:4ch;display:flex"),
+    ] {
+        refuse(&changed, READY, "img src");
+    }
+}
+
+#[test]
+fn inline_images_need_an_unambiguous_separator_and_line_strut() {
+    let line = format!(
+        r#"{AHEM}<style>img {{height:6px}}</style>
+        <div id="t" style="width:40px;font:10px/1 Ahem" data-expected-height="20"><img
+        style="width:20px"> <img style="width:20px"><img style="width:10px;margin-left:-20px"></div>"#
+    );
+    admit(&line, READY);
+    let gap = line.replace(r#"20px"> <img style="width:20px">"#, r#"39px"> "#);
+    let text = format!(
+        r#"{AHEM}<div id="t" style="width:40px;font:10px/1 Ahem" data-expected-height="10"><img
+        style="width:50px;height:6px"><span style="margin-left:-50px">XXX</span></div>"#
+    );
+    for changed in [
+        gap.clone(),
+        gap.replace("39px", "50px"),
+        text.replace("><span", "> <span"),
+        text.replace("XXX", " XXX"),
+        text.replace("XXX", "<span>XXX</span>"),
+        text.replace("10px/1", "13px/1"),
+        text.replace("margin-left", "writing-mode:vertical-rl;margin-left"),
+        text.replace("width:40px", "width:40px;white-space:pre-wrap"),
+        format!(r#"<style>span::before {{content:"";display:block;height:10px}}</style>{text}"#),
+    ] {
+        refuse(&changed, READY, "inline image context");
+    }
+}
+
+#[test]
+fn image_wraps_require_known_glyph_advances_and_breaks() {
+    let pair = format!(
+        r#"{AHEM}<div id="t" style="position:relative;width:40px;font:10px/1 Ahem"
+        data-expected-height="20"><img style="width:50px;height:6px">ABC<img
+        style="width:10px;height:6px;margin-left:-20px" data-offset-x="10"></div>"#
+    );
+    admit(&pair, READY);
+    refuse(&pair.replace("ABC", "..."), READY, "inline image context");
+    let line = format!(
+        r#"{AHEM}<div id="t" style="width:40px;font:10px/1 Ahem" data-expected-height="10"><img
+        style="width:50px;height:6px"><span style="margin-left:-40px">X Y</span></div>"#
+    );
+    admit(&line, READY);
+    for changed in [
+        line.replace("X Y", "X\u{c}Y"),
+        line.replace("10px/1", "10005px/0"),
+        line.replace("50px", "200ch;font-size:13.126px"),
+        line.replace("50px", "0.02em;font-size:15000px"),
+    ] {
+        refuse(&changed, READY, "inline image context");
+    }
+}
+
+#[test]
+fn a_second_inline_edge_can_move_the_image_after_a_long_word() {
+    for (width, run, last) in [
+        (
+            30,
+            r#"<span style="margin-right:-75px">XXX</span>"#,
+            "width:20px;margin-right:-5px",
+        ),
+        (
+            41,
+            r#"<span>XXX</span><span style="margin-left:-50px">XX</span>"#,
+            "width:10px;margin-left:5px",
+        ),
+    ] {
+        let page = format!(
+            r#"{AHEM}<style>img {{height:6px}}</style>
+            <div id="t" style="width:15px;font:10px/1 Ahem" data-expected-height="30"><img
+            style="width:{width}px">{run}<img style="{last}"></div>"#
+        );
+        refuse(&page, READY, "inline image context");
+    }
+}
+
+#[test]
 fn definite_css_sizes_an_empty_image_against_the_content_box() {
     let page = r#"<div style="width:210px;height:80px;min-height:18px;padding:15px;border:5px solid">
         <img id="t" src="" style="width:40%;height:75%" data-expected-width="84" data-expected-height="60">

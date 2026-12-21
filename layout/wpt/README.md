@@ -142,6 +142,24 @@ refuse lost matches by name, and the ordinary replay names new matches.
   for the image's size before the parent establishes a percentage basis.
   The measurement fails if the solver asks for either natural dimension.
 
+  An inline `img` can also omit `src` when it has no alternate text,
+  dimension attributes or authored ratio. Keep the attribute absent in
+  the reading. Require static in-flow images whose sizes and any limits
+  resolve to pixels. Their horizontal block or flow root must have a
+  known pixel width and may have automatic height. On a 40 px line, a
+  50 px image and a 10 px image with a −20 px start margin fit together.
+  At −19 px the second image wraps.
+  [CSS 2 §10.3.2](https://www.w3.org/TR/CSS22/visudet.html#inline-replaced-width)
+
+  Check these lines in standards mode without scripted edits. Use
+  normal wrapping and spacing, uniform Ahem at a multiple of 5 px up to
+  10,000 px and whole-pixel line heights. Allow ASCII letters, digits
+  and collapsible spaces, tabs and line breaks. A text inline must
+  immediately follow an image and contain one run without leading or
+  trailing whitespace. Exclude generated boxes, decorated end edges
+  and a space before an image with a negative horizontal margin. Each
+  can change the first available break.
+
   A `video` without a source, poster, controls, dimension attributes or
   child elements uses a 300 × 150 px fallback. Only CSS can supply a ratio,
   so a 72 px height limit alone leaves the width at 300 px.

@@ -1254,6 +1254,7 @@ impl Build<'_, '_, '_> {
                 Child::Text(_) => (),
             }
         }
+        self.check_image_line(index, &children)?;
         if node.name == "fieldset" {
             self.fieldset(index, &mut children, key)?;
         }

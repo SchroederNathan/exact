@@ -9,11 +9,11 @@ use std::rc::Rc;
 enum Dimensions {
     Natural([f32; 2]),
     DefaultObject,
-    CssOnly,
+    CssOnly { missing_src: bool },
 }
 
-/// An empty source cannot answer an intrinsic size query. The solver
-/// must resolve both dimensions before asking for a measurement.
+/// Without a source or dimension hints, the image has no natural
+/// size. The solver must supply both dimensions for measurement.
 struct EmptyImage;
 
 impl MeasureLeaf for EmptyImage {
@@ -27,10 +27,35 @@ impl MeasureLeaf for EmptyImage {
     }
 }
 
-fn definite_image<'a>(style: &BoxStyle, mut ancestors: impl Iterator<Item = &'a BoxStyle>) -> bool {
+fn definite_image<'a>(
+    style: &BoxStyle,
+    mut ancestors: impl Iterator<Item = &'a BoxStyle>,
+    missing_src: bool,
+) -> bool {
     let Some(parent) = ancestors.next() else {
         return false;
     };
+    let definite = |v: LengthValue| v.is_nonneg_finite_px() || !missing_src && v.is_percentage();
+    if !matches!(parent.display, Display::Block | Display::FlowRoot)
+        || parent.writing != Writing::default()
+        || !parent.size[0].is_nonneg_finite_px()
+        || style.writing != parent.writing
+        || style.position != Position::Static
+        || style.float != FloatSide::None
+        || style.aspect_ratio.is_some()
+        || !style.size.into_iter().all(definite)
+        || !style
+            .min_size
+            .into_iter()
+            .chain(style.max_size)
+            .all(|v| v == LengthValue::Auto || definite(v))
+    {
+        return false;
+    }
+    if missing_src {
+        return style.display == Display::Inline
+            && (parent.size[1] == LengthValue::Auto || parent.size[1].is_nonneg_finite_px());
+    }
     // Intrinsic bounds and flex sizing can measure the image before
     // its containing block has a content box on the requested axis.
     let main_sides = ancestors
@@ -44,34 +69,16 @@ fn definite_image<'a>(style: &BoxStyle, mut ancestors: impl Iterator<Item = &'a 
             );
             s.writing.axis_sides(usize::from(column))
         });
-    if (0..2).any(|axis| {
-        style.size[axis].is_percentage()
-            && (parent.has_intrinsic_bounds(axis)
-                || Some(parent.writing.axis_sides(axis)) == main_sides)
-    }) {
-        return false;
-    }
-    let definite = |v: LengthValue| v.is_nonneg_finite_px() || v.is_percentage();
-    matches!(parent.display, Display::Block | Display::FlowRoot)
-        && parent.writing == Writing::default()
-        && parent
-            .size
-            .into_iter()
-            .all(LengthValue::is_nonneg_finite_px)
+    parent.size[1].is_nonneg_finite_px()
         && matches!(
             style.display,
             Display::Inline | Display::Block | Display::InlineBlock
         )
-        && style.writing == parent.writing
-        && style.position == Position::Static
-        && style.float == FloatSide::None
-        && style.aspect_ratio.is_none()
-        && style.size.into_iter().all(definite)
-        && style
-            .min_size
-            .into_iter()
-            .chain(style.max_size)
-            .all(|v| v == LengthValue::Auto || definite(v))
+        && (0..2).all(|axis| {
+            !style.size[axis].is_percentage()
+                || !parent.has_intrinsic_bounds(axis)
+                    && Some(parent.writing.axis_sides(axis)) != main_sides
+        })
 }
 
 /// Intrinsic geometry of a replaced element.
@@ -87,6 +94,10 @@ pub struct ReplacedInfo {
 }
 
 impl ReplacedInfo {
+    pub fn css_sized_without_src(&self) -> bool {
+        matches!(self.dimensions, Dimensions::CssOnly { missing_src: true })
+    }
+
     pub fn measurement<'a>(
         &self,
         style: &mut BoxStyle,
@@ -96,8 +107,10 @@ impl ReplacedInfo {
         let mut size = match self.dimensions {
             Dimensions::Natural(size) => size,
             Dimensions::DefaultObject => [300., 150.],
-            Dimensions::CssOnly => {
-                if !definite_image(style, ancestors) {
+            Dimensions::CssOnly { missing_src } => {
+                if missing_src && authored_aspect_ratio.is_some()
+                    || !definite_image(style, ancestors, missing_src)
+                {
                     return Err("img src".into());
                 }
                 style.leaf_sizing = LeafSizing::Replaced {
@@ -430,12 +443,12 @@ pub fn resolve_replaced(
                 )
             } else if let (Some((w, false)), Some((h, false))) = (attr_w, attr_h) {
                 (Dimensions::Natural([w, h]), presentational_ratio)
-            } else if attrs.get("src").is_some_and(String::is_empty)
-                && !["alt", "width", "height"]
-                    .iter()
-                    .any(|&key| attrs.contains_key(key))
+            } else if !["alt", "width", "height"]
+                .iter()
+                .any(|&key| attrs.contains_key(key))
             {
-                (Dimensions::CssOnly, None)
+                let missing_src = !attrs.contains_key("src");
+                (Dimensions::CssOnly { missing_src }, None)
             } else {
                 return Err("img src".into());
             };
