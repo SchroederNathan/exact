@@ -911,9 +911,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   original script creates every column in both documents. The reading
   selects each new element by child position, resets the script's inline
   declarations and applies the converter's styles with `!important`.
-  The replay checks the number of parsed rules and parses each generated
-  declaration in isolation. Otherwise the reset can hide an invalid
-  declaration by giving its property the value `revert`.
+  The replay captures the reading's stylesheets at `DOMContentLoaded`,
+  before the harness appends its results stylesheet. It checks the number
+  of parsed rules and parses each generated declaration in isolation.
+  Otherwise the reset can hide an invalid declaration by giving its
+  property the value `revert`.
   [DOM §4.4](https://dom.spec.whatwg.org/#dom-node-clonenode) ·
   [CSS Cascade 5 §7.3](https://www.w3.org/TR/css-cascade-5/#defaulting-keywords)
 

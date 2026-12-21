@@ -271,6 +271,17 @@ mod seeds {
             same("constructed-columns", columns.clone(), "pass"),
             Seed {
                 edit: Some((
+                    "</head>",
+                    r#"<script>window.addEventListener("load", () => {
+                        const output = document.createElement("style");
+                        output.textContent = "html{}\n";
+                        document.head.appendChild(output);
+                    });</script></head>"#,
+                )),
+                ..same("harness-output-styles", columns.clone(), "pass")
+            },
+            Seed {
+                edit: Some((
                     "min-height:min-content!important;",
                     "min-height:min-content!important;width:bogus!important;",
                 )),
