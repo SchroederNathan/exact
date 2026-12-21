@@ -383,13 +383,11 @@ impl DisplayScope<'_> {
         let mut ready = 0u8;
         let code = p.code_at(expr);
         let mut check_flow = false;
-        crate::code::Scan::default().walk(&code, |step| {
-            if ready & UNAVAILABLE != 0 {
-                return;
-            }
+        for step in crate::code::Scan::instructions(&code) {
+            use Opcode as Op;
             let index = step.args[0] as usize;
             let owner = match step.op {
-                Opcode::LoadSlot => {
+                Op::LoadSlot => {
                     let slot = &p.slots[index];
                     if slot.owner.is_some() {
                         ready |= inputs.ready[p.derives.len() + index];
@@ -397,62 +395,53 @@ impl DisplayScope<'_> {
                     ready |= u8::from(slot.late) * LATE;
                     slot.owner
                 }
-                Opcode::LoadDerive => {
+                Op::LoadDerive => {
                     ready |= inputs.ready[index];
                     p.derives[index].owner
                 }
-                Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => {
+                Op::LoadItem | Op::LoadIndex | Op::LoadBound => {
                     if guard_payload::<COMPONENTS, true>(p, Some(inputs), arm, index, step.op)
                         .is_none()
                     {
-                        ready |= UNAVAILABLE;
+                        return UNAVAILABLE;
                     }
-                    return;
+                    continue;
                 }
-                Opcode::LoadLocal
-                | Opcode::BindLocal
-                | Opcode::DropLocal
-                | Opcode::Map
-                | Opcode::Filter => {
-                    check_flow = true;
-                    return;
-                }
-                Opcode::Jump | Opcode::JumpIfNone | Opcode::JumpIfFalse => {
+                Op::Jump | Op::JumpIfNone | Op::JumpIfFalse => {
                     check_flow |= index == code.len();
-                    return;
+                    continue;
                 }
-                Opcode::LoadParam => {
-                    ready |= UNAVAILABLE;
-                    return;
+                Op::LoadLocal | Op::BindLocal | Op::DropLocal | Op::Map | Op::Filter => {
+                    check_flow = true;
+                    continue;
                 }
-                _ => return,
+                Op::LoadParam => return UNAVAILABLE,
+                _ => continue,
             };
             if ready & UNAVAILABLE != 0 {
-                return;
+                return UNAVAILABLE;
             }
-            if let Some(owner) = owner {
-                let visible = if COMPONENTS {
-                    let derive = (step.op == Opcode::LoadDerive).then(|| inputs.ready[index]);
-                    (derive.is_some() || !inputs.unframed(owner))
-                        && guard_frames::<true, true>(
-                            p,
-                            Some(&inputs.fills),
-                            arm,
-                            |id, _| id == owner,
-                            |_, across_fill| {
-                                !across_fill || !derive.is_some_and(|d| d & CALLER_ONLY != 0)
-                            },
-                        )
-                } else {
-                    p.frame_cut(arm, Some(owner)).is_some()
-                };
-                if !visible {
-                    ready |= UNAVAILABLE;
-                }
+            let Some(owner) = owner else { continue };
+            let visible = if COMPONENTS {
+                let derive = (step.op == Op::LoadDerive).then(|| inputs.ready[index]);
+                let can_cross = derive.is_none_or(|d| d & CALLER_ONLY == 0);
+                (derive.is_some() || !inputs.unframed(owner))
+                    && guard_frames::<true, true>(
+                        p,
+                        Some(&inputs.fills),
+                        arm,
+                        |id, _| id == owner,
+                        |_, across| !across || can_cross,
+                    )
+            } else {
+                p.frame_cut(arm, Some(owner)).is_some()
+            };
+            if !visible {
+                return UNAVAILABLE;
             }
-        });
-        if ready & UNAVAILABLE == 0 && check_flow && !crate::code::valid_guard_flow(&code) {
-            ready |= UNAVAILABLE;
+        }
+        if check_flow && !crate::code::valid_guard_flow(&code) {
+            return UNAVAILABLE;
         }
         ready
     }
