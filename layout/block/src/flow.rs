@@ -33,6 +33,8 @@ pub(super) struct Child {
     /// the adjoining margin that would otherwise move it.
     separates: bool,
     margin_probes: usize,
+    previous_origin: Option<U>,
+    inherited_bottom: Option<U>,
     base: U,
     y: U,
     x: U,
@@ -263,6 +265,9 @@ impl Child {
             || !f.applies(BlockRule::AlignedBlockMargins)
                 && aligned(s, ctx.tree.text_style(node), justify);
         space.new_formatting_context = bfc;
+        if !bfc {
+            space.clearance_floor = f.space.clearance_floor;
+        }
         let shrink = float || justify.is_some();
         let band = bfc && !float && !f.rects().is_empty() && s.uses_stretch(0);
         let automatic = !orthogonal && s.size[0] == LengthValue::Auto;
@@ -359,6 +364,8 @@ impl Child {
             clearance: None,
             separates: false,
             margin_probes: 0,
+            previous_origin: None,
+            inherited_bottom: None,
             base,
             y,
             x: Z,
@@ -545,6 +552,38 @@ impl Child {
             self.l + start
         }
     }
+    // A child's start margin can include descendants. Test it before
+    // adding the child's end margin or the next sibling's start margin.
+    fn resolve_clearance(&mut self, f: &mut MeasuredBlockFrame, lead: U, empty: bool) -> bool {
+        if !f.adjoins || self.bfc || self.clearance.is_some() {
+            return false;
+        }
+        let start = f.space.margin_origin;
+        let y = f.origin().y;
+        if let Some(bottom) = self.inherited_bottom.take() {
+            let anchored = !f.margin_probe()
+                && sum(f.leading) != Z
+                && f.extras().adjoining_floats != [false; 2];
+            let top = if empty || !self.space.leading_margin_only {
+                start + lead
+            } else {
+                y.min(start + lead.max(sum(self.strut)))
+            };
+            if top < bottom && (!anchored || y < bottom) {
+                self.y = bottom - y;
+                self.clearance = Some(self.y);
+                self.separates = !anchored;
+                return !f.margin_probe();
+            }
+        }
+        if let Some(floor) = f.space.clearance_floor {
+            if !empty && start + lead < floor && start + sum(f.leading) >= floor {
+                self.y = floor - y;
+                self.clearance = Some(self.y);
+            }
+        }
+        false
+    }
     fn answer(&mut self, f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>) -> FrameStep {
         let FrameAnswer::Layout(id) = ctx.child.unwrap().expect("completed block child answer")
         else {
@@ -599,21 +638,25 @@ impl Child {
             }
         }
         let origin = f.origin();
-        let placed = self
-            .space
-            .bfc_offset
-            .filter(|_| !self.space.leading_margin_only);
+        let probing = self.space.leading_margin_only;
+        let placed = self.space.bfc_offset.filter(|_| !probing);
         let lead = bfc_block_offset
             .filter(|_| !self.bfc)
             .unwrap_or_else(|| sum(self.strut));
+        if self.resolve_clearance(f, lead, self_collapsing) {
+            self.stage = Stage::Band;
+            return FrameStep::Continue;
+        }
         // An independent box can clear an inherited float at the collapsed
         // origin. Dropping to a later band for width ends that collapse.
         let adjoins = f.adjoins
+            && !self.float
             && match self.clearance {
                 Some(edge) => self.bfc && !self.separates && self.y == edge,
                 None => self.y == self.base || f.hypothetical(),
             };
-        let mut offset = if f.adjoins && self_collapsing && !self.separates {
+        let through = f.adjoins && self_collapsing && !self.separates;
+        let mut offset = if through {
             self.base
         } else if self.bfc || f.adjoins {
             self.y
@@ -622,26 +665,24 @@ impl Child {
         } else {
             (self.base + lead).max(self.clearance.unwrap_or(U::MIN))
         };
-        if !self.bfc {
+        if !self.bfc && !through {
             if let (Some(floor), Some(at)) = (f.space.clearance_floor, f.space.bfc_offset) {
                 offset = offset.max(floor - at.y);
             }
         }
-        if self.space.leading_margin_only && !f.margin_probe() {
+        if adjoins && placed.is_none() {
+            f.resolved_leading = lead;
+        }
+        if probing && !f.margin_probe() {
             let mut y = origin.y + offset;
             if let Some(at) = self.space.bfc_offset {
-                if adjoins {
-                    f.resolved_leading = lead;
-                }
                 // Losing a margin can expose another float. If the box now
                 // fits above a float, restoring that margin would undo the fit.
-                if self.space.clearance_test == Some(y) && y != origin.y + self.y {
+                if self.previous_origin == Some(y) {
                     y = at.y;
                 }
-                if y != at.y {
-                    self.space.clearance_test = Some(at.y);
-                }
                 self.space.leading_margin_only = y < at.y && self.margin_probes < f.rects().len();
+                self.previous_origin = Some(at.y);
                 self.margin_probes += 1;
             }
             self.space.bfc_offset = Some(point(origin.x + self.x, y));
@@ -721,9 +762,6 @@ impl Child {
                     f.resolved_leading = sum(f.leading);
                 }
             } else {
-                if adjoins && placed.is_none() {
-                    f.resolved_leading = lead;
-                }
                 f.has_content = true;
                 f.adjoins = false;
                 // A self-collapsing box with clearance has its border edge at
@@ -779,7 +817,6 @@ impl Child {
                     self.x = self.l + lm.inline_low;
                     if !self.bfc {
                         self.space.exclusions = f.exclusion_id(ctx);
-                        self.space.clearance_floor = f.space.clearance_floor;
                         self.space.margin_strut = self.strut;
                     }
                     self.stage = Stage::Receive;
@@ -794,33 +831,19 @@ impl Child {
                             local |= f.adjoins && ex.adjoining_floats[i];
                         }
                     }
-                    let mut top = origin.y + self.y;
-                    let anchored =
-                        f.adjoins && ex.adjoining_floats != [false; 2] && sum(f.leading) != Z;
-                    if let Some(test) = f.space.clearance_test.filter(|_| f.adjoins && !self.bfc) {
-                        // A local float can anchor the incoming start margin.
-                        // The end margin joins only after the clearance test.
-                        if test > top {
-                            top = test.min(top - lm.block_end.min(Z));
-                        } else if !anchored {
-                            top = test.max(top + lm.block_start.min(Z));
+                    if let Some(bottom) = bottom {
+                        if !self.bfc {
+                            self.space.clearance_floor =
+                                self.space.clearance_floor.max(Some(bottom));
                         }
-                    }
-                    // A float tied to the same margin would move with it,
-                    // even if the float has zero height.
-                    self.clearance = bottom
-                        .filter(|&b| local || !f.hypothetical() && b > top)
-                        .map(|b| b - origin.y);
-                    // Test the hypothetical top before an empty child's
-                    // bottom margin can carry it past the float.
-                    self.separates = if self.bfc || anchored && !f.margin_probe() {
-                        local
-                    } else {
-                        bottom.is_some()
-                            && (!f.adjoins || f.hypothetical() || self.clearance.is_some())
-                    };
-                    if let Some(clear) = self.clearance {
-                        self.y = clear;
+                        // Even a zero-height float moves with its adjoining margin.
+                        self.separates = local || !self.bfc && !f.adjoins;
+                        if !self.bfc && f.adjoins && !local && !f.hypothetical() {
+                            self.inherited_bottom = Some(bottom);
+                        } else if local || !f.hypothetical() && bottom > origin.y + self.y {
+                            self.y = bottom - origin.y;
+                            self.clearance = Some(self.y);
+                        }
                     }
                 }
                 if self.float {
@@ -935,21 +958,17 @@ impl Child {
                         self.space.leading_margin_only = true;
                         if f.adjoins && self.clearance.is_none() {
                             self.space.adjoining_floats = f.extras().adjoining_floats;
+                            self.space.margin_origin = f.space.margin_origin;
+                        } else {
+                            self.space.adjoining_floats = [false; 2];
+                            self.space.margin_origin = origin.y + self.base;
                         }
                         if !f.hypothetical() && (self.clearance.is_some() || f.adjoins) {
                             self.space.bfc_offset =
                                 Some(point(origin.x + self.x, origin.y + self.y));
-                            if self.clearance.is_none() {
-                                self.space.clearance_test = f.space.clearance_test;
-                            }
                         }
                     }
-                    self.space.clearance_floor = if let Some(clearance) = self.clearance {
-                        Some((origin.y + clearance).max(f.space.clearance_floor.unwrap_or(U::MIN)))
-                    } else {
-                        f.space.clearance_floor
-                    };
-                    self.space.margin_strut = if self.clearance.is_some() {
+                    self.space.margin_strut = if self.clearance.is_some() && !f.cleared_end_margin {
                         margin(MarginStrut::default(), lm.block_start)
                     } else {
                         self.strut
