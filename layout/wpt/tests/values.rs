@@ -1043,8 +1043,8 @@ impl Units {
         Ok(match unit {
             "em" => self.em.ok_or("font")?,
             "rem" => self.rem,
-            "ch" if self.ahem => self.em.ok_or("font")?,
-            "ex" if self.ahem => self.em.ok_or("font")? * 0.8,
+            "ch" if self.ahem => crate::ahem::face_size(self.em.ok_or("font")?),
+            "ex" if self.ahem => crate::ahem::face_size(self.em.ok_or("font")?) * 0.8,
             "ch" | "ex" => return Err("font".into()),
             _ => viewport_unit_px(unit).ok_or_else(|| format!("unit {unit}"))?,
         })

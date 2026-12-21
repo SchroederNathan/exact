@@ -657,13 +657,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Check the face at load for visible Ahem text in a flex container.
   Empty boxes and fallback text inside replaced elements do not require
   a face load. Require one call, stable selectors and no existing harness
-  log. Check in-flow flex
-  containers and their items. In a vertical column, the first baselines
-  of two horizontal items with 30 px and 20 px Ahem differ by 8 px.
-  The pinned browser truncates the face size to hundredths of a pixel,
-  then rounds ascent and descent separately to the nearest pixel, with
-  ties down. Ahem at 13.126 px has a 10 px ascent. At 13.13 px the ascent
-  is 11 px. Glyph advances keep their fractional widths.
+  log. Check in-flow flex containers and their items. In a vertical
+  column, the first baselines of two horizontal items with 30 px and
+  20 px Ahem differ by 8 px.
+  The pinned browser truncates the face size to hundredths of a pixel
+  for glyph advances and line metrics. It rounds ascent and descent
+  separately to the nearest pixel, with ties down. Ahem at 13.126 px
+  has a 13.12 px advance and a 10 px ascent. At 13.13 px the ascent
+  is 11 px.
 
   A horizontal block flex item can contain relatively positioned inline
   text, including a text-only `label` without a form association.
@@ -680,9 +681,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   `white-space`. Switching between preserved and collapsed spaces within
   a run can change the line break or count a hanging tab twice.
 
-  Once ready, `ch` uses the pinned face’s zero advance
-  (1 em) and `ex` its x-height (0.8 em). A font-size declaration reads its
-  parent’s metrics. A non-replaced in-flow inline box requires Ahem even when empty.
+  Once ready, `ch` uses the pinned face’s zero advance and `ex` its
+  x-height. At a CSS font size of 7.009 px, `100ch` is 700 px and
+  `100ex` is 560 px. The CSS font size still determines `em` lengths
+  and unitless line heights. A font-size declaration reads its parent’s
+  metrics. A non-replaced in-flow inline box requires Ahem even when empty.
   [CSS Values 4 §6.1.1](https://www.w3.org/TR/css-values-4/#font-relative-lengths) ·
   [CSS Font Loading 3 §3.4](https://www.w3.org/TR/css-font-loading-3/#font-face-set-ready)
 

@@ -5,6 +5,12 @@ use ttf_parser::Face;
 pub const AHEM_FACE: FontId = FontId::custom_stack(0, false);
 pub const DEFAULT_SERIF: FontId = FontId::generic(1, false);
 
+// Chrome truncates the face size to hundredths of a pixel. The CSS
+// font size still supplies em lengths and unitless line heights.
+pub fn face_size(css_px: f32) -> f32 {
+    (css_px * 100.).trunc() / 100.
+}
+
 pub fn line_metrics(font: FontId) -> FontMetrics {
     // The font key includes size. For regular 16 px serif, the pinned
     // browser's measureText("x") gives the face metrics. Subtracting
@@ -98,7 +104,11 @@ impl Ahem {
 
 impl Shaper for Ahem {
     fn shape(&mut self, request: &ShapeRequest<'_>) -> ShapedRun {
-        let size = request.font.size();
+        let size = if request.font.0 == AHEM_FACE.0 {
+            face_size(request.font.size())
+        } else {
+            request.font.size()
+        };
         let mut glyphs: Vec<_> = request.paragraph[request.target.clone()]
             .char_indices()
             .map(|(offset, ch)| {
@@ -135,9 +145,8 @@ impl Shaper for Ahem {
         if font.0 != AHEM_FACE.0 {
             return line_metrics(font);
         }
-        // Chrome truncates the face size to hundredths of a pixel.
         // Ascent and descent round separately, with ties down, before leading.
-        let size = (font.size() * 100.).trunc() / 100.;
+        let size = face_size(font.size());
         let mut metrics = line_metrics(font.at_size(size));
         metrics.ascent = (metrics.ascent - 0.5).ceil();
         metrics.descent = (metrics.descent - 0.5).ceil();

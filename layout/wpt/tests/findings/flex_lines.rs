@@ -178,6 +178,23 @@ fn ahem_uses_the_face_size_in_hundredths_for_both_baseline_edges() {
 }
 
 #[test]
+fn ahem_glyphs_and_font_relative_widths_use_the_same_face_size() {
+    let page = format!(
+        r#"{AHEM}<div id="t" style="display:flex;flex-direction:column;align-items:start;font:7.009px/1 Ahem">
+          <div data-expected-width="700">{}</div>
+          <div style="width:100ch" data-expected-width="700"></div>
+          <div style="width:100ex" data-expected-width="560"></div>
+          <div style="width:100em" data-expected-width="701"></div>
+        </div>"#,
+        "X".repeat(100)
+    );
+    admit(&page, READY);
+    let wider = fixture(&page.replace("7.009px", "7.01px"), READY, HARNESS);
+    assert!(matches!(wider.outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "701"));
+}
+
+#[test]
 fn flex_columns_align_orthogonal_text_at_the_first_baseline_on_load() {
     let page = format!(
         r#"{AHEM}<body onload="checkLayout('#t')">
