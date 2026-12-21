@@ -662,7 +662,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   [strut](https://www.w3.org/TR/css-inline-3/#inline-height). For regular
   16 px serif, the replay uses the pinned browser’s 14 px ascent, 3 px descent
   and 1 px line gap. The normal line is 18 px tall. A 1 px image with zero
-  margins starts 13 px from the top. These metrics do not supply text widths.
+  margins starts 13 px from the top. A separate measurement supplies the
+  space advance for the atomic inlines below.
 
   A [first line](https://www.w3.org/TR/css-pseudo-4/#first-line-pseudo)
   can set a text block's line height. A taller
@@ -922,6 +923,21 @@ refuse lost matches by name, and the ordinary replay names new matches.
   containers with fixed widths and heights. In that case every check must
   measure the border-box size of a container or its direct child. This
   excludes the block's own height, which depends on wrapping.
+
+  In a horizontal block with regular 16 px serif and normal line height,
+  the pinned browser measures a space at 4 px when the checker runs.
+  Keep collapsible whitespace between baseline-aligned replaced inlines
+  and inline-blocks in the line breaker. Require normal whitespace,
+  nonnegative pixel margins on the boxes, no generated content in the
+  row and no script edits. An inline-block can be empty or contain one
+  empty block or inline-block. A container with a child must have visible
+  overflow and the same line metrics as the row.
+
+  A 100 px canvas, a space and a 50 px inline-block fit a 154 px line.
+  At 153 px the inline-block wraps. Its baseline comes from the last
+  line if it has one, or the bottom margin edge otherwise.
+  [CSS Text 3 §4.1](https://www.w3.org/TR/css-text-3/#white-space-processing) ·
+  [CSS 2 §10.8.1](https://www.w3.org/TR/CSS22/visudet.html#leading)
 
   In a block with a fixed pixel width, an inline-block can shrink to the
   minimum contribution of a single replaced child. A cyclic percentage

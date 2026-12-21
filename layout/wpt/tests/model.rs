@@ -1273,7 +1273,9 @@ impl Build<'_, '_, '_> {
                 .any(|child| matches!(child, Child::Text(t) if !css_whitespace(t)))
             && self.independent_replaced_sizes(index);
         let atomic_gaps = local_scroll || (!maintained_space && self.atomic_gaps(index, &children));
-        let zero_spaces = self.zero_grid_spaces(index, &children);
+        let measured_spaces = !verified_font
+            && !atomic_gaps
+            && (self.zero_grid_spaces(index, &children) || self.serif_spaces(index, &children));
         let body = node.name == "body" && !maintained_space;
         let local_geometry =
             body && self.styles[0].unstyled && style.unstyled && self.local_geometry_only(index);
@@ -1333,7 +1335,7 @@ impl Build<'_, '_, '_> {
                     if !verified_font && self.precedes_floats(index) {
                         continue;
                     }
-                    if !verified_font && !zero_spaces {
+                    if !verified_font && !measured_spaces {
                         if self.add_fixed_lines(index, key, text)? {
                             continue;
                         }
