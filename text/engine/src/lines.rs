@@ -925,6 +925,24 @@ impl Measure {
         Some(hang.before)
     }
 
+    fn advance_tabs(&mut self, p: PreparedRef<'_>, end: usize, budget: &mut Budget) -> Option<()> {
+        let tabs = p.tabs();
+        while let Some(&(i, stop)) = tabs.get(self.next_tab) {
+            if i >= end {
+                break;
+            }
+            if !budget.charge(1) {
+                return None;
+            }
+            let ew = p.edge_width_at(i);
+            self.x += p.prefix[i] - p.prefix[self.settled] + ew.0;
+            self.x += stop.advance(self.x) + ew.1;
+            self.settled = i + 1;
+            self.next_tab += 1;
+        }
+        Some(())
+    }
+
     #[inline]
     pub(super) fn through(
         &mut self,
@@ -959,20 +977,7 @@ impl Measure {
         if !soft && !p.preserved_newline(end) || end + 1 == cells.len() && cells[end].is_place() {
             fit_end = p.before_ending_places(self.start, fit_end);
         }
-        let tabs = p.tabs();
-        while let Some(&(i, stop)) = tabs.get(self.next_tab) {
-            if i >= fit_end {
-                break;
-            }
-            if !budget.charge(1) {
-                return None;
-            }
-            let ew = p.edge_width_at(i);
-            self.x += p.prefix[i] - p.prefix[self.settled] + ew.0;
-            self.x += stop.advance(self.x) + ew.1;
-            self.settled = i + 1;
-            self.next_tab += 1;
-        }
+        self.advance_tabs(p, fit_end, budget)?;
         // A float-band probe needs only the width before the hanging spaces.
         if let Some(width) = line_width {
             if end > 0 && cells[end - 1].is_forced_break() && p.hanging_end(fit_end, end - 1) {
@@ -1076,9 +1081,6 @@ impl Scan {
                 }
                 self.measuring = Some(end);
             }
-            let Some(used) = self.measure.through(p, end, soft, Some(self.width), budget) else {
-                return Poll::Pending;
-            };
             // Text must fit before a negative edge pulls the pen back.
             // A space trimmed at this break counts again at the next one.
             let m = &mut self.measure;
@@ -1087,12 +1089,15 @@ impl Scan {
                 {
                     break;
                 }
-                if !budget.charge(1) {
+                // A later tab or hanging run would replace the pen position
+                // that determines whether the word fits at this edge.
+                let at = p.flow.index(edge.byte);
+                let visible = at.min(p.trim_end_at(end));
+                if m.advance_tabs(p, visible, budget).is_none() || !budget.charge(1) {
                     return Poll::Pending;
                 }
                 m.next_edge += 1;
                 if edge.width < 0. && self.seen[0] {
-                    let at = p.flow.index(edge.byte);
                     let trimmed = p.trim_end_at(at);
                     let pen = |j: usize| m.x - m.origin + (p.prefix[j] - p.prefix[m.settled]);
                     let opening = pen(trimmed) + p.edge_width_at(trimmed).0;
@@ -1101,7 +1106,7 @@ impl Scan {
                     let i = if edge.start || !fits(opening, self.width) {
                         trimmed
                     } else {
-                        at.min(p.trim_end_at(end))
+                        visible
                     };
                     let cells = &p.flow.cells;
                     if i > m.settled && cells[i - 1].is_text() && cells[at - 1].is_text() {
@@ -1114,6 +1119,9 @@ impl Scan {
                     }
                 }
             }
+            let Some(used) = m.through(p, end, soft, Some(self.width), budget) else {
+                return Poll::Pending;
+            };
             let mut fits_line = fits(used, self.width);
             if fits_line && soft && !self.measure.plain {
                 let width = self.width + FIT_ALLOWANCE;

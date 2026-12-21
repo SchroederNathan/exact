@@ -274,6 +274,33 @@ fn a_separate_space_can_fit_with_its_own_margins() {
 }
 
 #[test]
+fn an_overflowing_word_wraps_before_a_tab_or_hanging_run() {
+    for (width, mode, text) in [
+        (
+            100,
+            "break-spaces",
+            r#"XXXXX <span style="margin-right:-100px">XXXXXX</span>&#9;X"#,
+        ),
+        (
+            40,
+            "pre-wrap",
+            r#"XX <span style="margin-right:-50px">XXX</span> <span></span>&#10;"#,
+        ),
+        (
+            90,
+            "pre-wrap",
+            r#"X&#9;<span style="margin-right:-30px">XX</span> <span></span>&#10;"#,
+        ),
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="width:{width}px;font:10px/1 Ahem;white-space:{mode}"
+            data-expected-height="20">{text}</div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn a_kept_space_must_fit_before_the_inline_end_margin() {
     let page = format!(
         r#"{AHEM}<style>canvas {{height:6px}}</style>
