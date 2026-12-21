@@ -8,7 +8,7 @@ pub(super) use control_hooks::{link_markdown, markdown_source};
 #[path = "row_raster.rs"]
 mod row_raster;
 pub(super) use row_raster::{attach_optional_bridges, worker_engine_enabled};
-pub use row_raster::{emit_row_raster_list_links, WORKER_ENGINE_C_HEADER};
+pub use row_raster::{emit_list_links, emit_row_raster_list_links, WORKER_ENGINE_C_HEADER};
 #[path = "window_hooks.rs"]
 pub(super) mod window_hooks;
 pub(super) use window_hooks::{attach_development_sources, attach_navigation_hosts, owner_policy};

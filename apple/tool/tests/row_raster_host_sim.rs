@@ -13,7 +13,7 @@
 //!    mutates (`1238.000/presentation-epoch-and-stale-restore`).
 //! 4. Clean teardown via `SessionView.dispose()`.
 
-use exact_apple_tool::{build::emit_row_raster_list_links, root, Result};
+use exact_apple_tool::{build::emit_list_links, root, Result};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -56,6 +56,8 @@ final class TestScroll: CompletionScroll {
 
 @_silgen_name("test_scene_reset")
 func test_scene_reset()
+@_silgen_name("test_scene_stack")
+func test_scene_stack(_ array: UInt32, _ table: UInt32, _ node: UInt32, _ rank: Int64)
 @_silgen_name("test_scene_set_node")
 func test_scene_set_node(
   _ id: UInt32, _ gen: UInt32, _ kind: UInt32, _ flags: UInt32,
@@ -606,7 +608,7 @@ struct RowRasterHostSimTests {
     //   Row 50: disqualified by SceneTable.gesture on child (51)
     setNode(1, kind: .box, frame: CGRect(x: 0, y: 0, width: 390, height: 844), parent: -1)
     setNode(
-      2, kind: .box, flags: SceneFlag.scrolls | SceneFlag.scrollChanges | SceneFlag.scrollCompletion,
+      2, kind: .scroll, flags: SceneFlag.scrolls | SceneFlag.scrollChanges | SceneFlag.scrollCompletion,
       frame: CGRect(x: 0, y: 0, width: 390, height: 844), parent: 1
     )
 
@@ -698,6 +700,30 @@ struct RowRasterHostSimTests {
     check(pressableTile!.isUserInteractionEnabled, "pressable card tile must accept taps on committed hit rects")
     check(pressableTile!.point(inside: CGPoint(x: 20, y: 20), with: nil), "pressable tile must hit inside card bounds")
 
+    #if APPEARANCE
+    guard let list = view.views[2] as? SceneScroll, let native = view.views[30],
+      let tile = staticTile, tile.superview === list, native.superview === list else {
+      return check(false, "expected native and tiled siblings under the styled list")
+    }
+    let edge = CALayer()
+    list.layer.insertSublayer(edge, at: 0)
+    list.lowerBarContent()
+    let content = (list.layer.sublayers ?? []).filter { [tile.layer, native.layer, edge].contains($0) }
+    check(content == [tile.layer, native.layer, edge], "restoring the scroll edge reordered the mixed rows")
+    edge.removeFromSuperlayer()
+    if #available(iOS 26.0, *) {
+      for (index, rank) in [Int64(1), 0].enumerated() {
+        test_scene_stack(SceneArray.stacking.rawValue, SceneTable.paintorder.rawValue, 10, rank)
+        test_scene_commit_revision(UInt64(index + 2), 0, nil, 0)
+        view.take()
+        check(RowRasterHost.attached(to: view)?.activeTiles[10]?.view === tile,
+          "a rank-only update retired the tile")
+        check(list.topPaintRank == CGFloat(rank) && tile.layer.zPosition == 0
+          && native.layer.zPosition == -CGFloat(rank), "the tile rank escaped the scroll edge")
+        waitForTiles(UInt64(index + 2))
+      }
+    }
+    #else
     func tileStops() -> [UIAccessibilityElement] {
       (view.accessibilityElements ?? []).compactMap { $0 as? UIAccessibilityElement }
         .filter { $0.isAccessibilityElement }
@@ -1066,6 +1092,7 @@ struct RowRasterHostSimTests {
     (view.views[3], view.views[4]) = originals
     checkDeferredRows(view, scroll)
     view.views[2] = saved
+    #endif
 
     // 5. Dispose tears down RowRasterHost cleanly.
     view.dispose()
@@ -1161,7 +1188,7 @@ fn acquire_simulator() -> Option<SimulatorLease> {
     })
 }
 
-fn build_simulator_binary(dir: &Path) -> Result<PathBuf> {
+fn build_simulator_binary(dir: &Path, appearance: bool) -> Result<PathBuf> {
     let scene_swift = dir.join("Scene.swift");
     let links_swift = dir.join("Links.swift");
     let bridge_h = dir.join("Bridge.h");
@@ -1169,11 +1196,15 @@ fn build_simulator_binary(dir: &Path) -> Result<PathBuf> {
     let stub_c = dir.join("Stub.c");
     let stub_o = dir.join("Stub.o");
     let harness_swift = dir.join("Harness.swift");
-    let bin = dir.join("row_raster_host_sim");
+    let bin = dir.join(if appearance {
+        "styled_rows"
+    } else {
+        "flat_rows"
+    });
 
     fs::write(&scene_swift, exact_scene::SWIFT).map_err(|e| e.to_string())?;
     fs::write(dir.join("Scene.h"), exact_scene::C_HEADER).map_err(|e| e.to_string())?;
-    fs::write(&links_swift, emit_row_raster_list_links(true)).map_err(|e| e.to_string())?;
+    fs::write(&links_swift, emit_list_links(true, appearance)).map_err(|e| e.to_string())?;
     fs::write(&bridge_h, "#include \"Session.h\"\n#include \"Clock.h\"\n")
         .map_err(|e| e.to_string())?;
     let app_src =
@@ -1221,7 +1252,7 @@ fn build_simulator_binary(dir: &Path) -> Result<PathBuf> {
         return Err(format!("clang failed:\n{}", String::from_utf8_lossy(&cc.stderr)).into());
     }
 
-    let sources = [
+    let mut sources = vec![
         scene_swift,
         links_swift,
         app_swift_copy,
@@ -1239,25 +1270,30 @@ fn build_simulator_binary(dir: &Path) -> Result<PathBuf> {
         harness_swift,
     ];
 
-    let swiftc = Command::new("xcrun")
-        .args([
-            "--sdk",
-            "iphonesimulator",
-            "swiftc",
-            "-O",
-            "-parse-as-library",
-            "-swift-version",
-            "5",
-            "-sdk",
-            &sdk,
-            "-target",
-            arch,
-            "-D",
-            "REPORTS",
-            "-D",
-            "SCROLL",
-            "-I",
-        ])
+    let mut swiftc = Command::new("xcrun");
+    swiftc.args([
+        "--sdk",
+        "iphonesimulator",
+        "swiftc",
+        "-O",
+        "-parse-as-library",
+        "-swift-version",
+        "5",
+        "-sdk",
+        &sdk,
+        "-target",
+        arch,
+        "-D",
+        "REPORTS",
+        "-D",
+        "SCROLL",
+    ]);
+    if appearance {
+        sources.push(root().join("apple/swift/Style.swift"));
+        swiftc.args(["-D", "APPEARANCE"]);
+    }
+    let swiftc = swiftc
+        .arg("-I")
         .arg(root().join("apple/include"))
         .arg("-I")
         .arg(dir)
@@ -1283,7 +1319,8 @@ fn build_simulator_binary(dir: &Path) -> Result<PathBuf> {
 #[test]
 fn row_raster_host_eligibility_swap_a11y_and_stale_restore_hold_on_simulator() -> Result<()> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let bin = build_simulator_binary(tmp.path())?;
+    let flat = build_simulator_binary(tmp.path(), false)?;
+    let styled = build_simulator_binary(tmp.path(), true)?;
 
     let Some(sim) = acquire_simulator() else {
         eprintln!(
@@ -1291,19 +1328,21 @@ fn row_raster_host_eligibility_swap_a11y_and_stale_restore_hold_on_simulator() -
         );
         return Ok(());
     };
-    let run = Command::new("xcrun")
-        .args(["simctl", "spawn", &sim.udid, bin.to_str().unwrap()])
-        .output()
-        .map_err(|e| e.to_string())?;
-    let stdout = String::from_utf8_lossy(&run.stdout);
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(
-        run.status.success(),
-        "row_raster_host_sim failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    assert!(
-        stdout.contains("ROW_RASTER_HOST_SIM_TESTS_PASSED"),
-        "missing pass sentinel:\n{stdout}"
-    );
+    for bin in [flat, styled] {
+        let run = Command::new("xcrun")
+            .args(["simctl", "spawn", &sim.udid, bin.to_str().unwrap()])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            run.status.success(),
+            "row_raster_host_sim failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stdout.contains("ROW_RASTER_HOST_SIM_TESTS_PASSED"),
+            "missing pass sentinel:\n{stdout}"
+        );
+    }
     Ok(())
 }

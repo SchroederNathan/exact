@@ -37,7 +37,7 @@ final class SceneScroll: SceneScrollBase {
     while let id = pending.popLast() {
       content.formUnion(outerShadowLayers(host, id))
       if let backing = host.layers[id] { content.insert(backing) }
-      if let view = host.views[id] {
+      if let view = host.views[id] ?? rowRasterView(host, id) {
         content.insert(view.layer)
       } else {
         pending += snapshot.children(id)
@@ -845,6 +845,7 @@ private func wantsContinuousClip(_: some UIView, _: UInt32) -> Bool { false }
 private func presentsTransforms(_: some UIView) -> Bool { false }
 private func boxShadowFaceHook(_: some UIView, _: UInt32) {}
 private func outerShadowLayers(_: some UIView, _: UInt32) -> [CALayer] { [] }
+private func rowRasterView(_: some UIView, _: UInt32) -> UIView? { nil }
 private func refreshBoxShadowAppearanceHook(_: some UIView) {}
 private func refreshMotionAppearanceHook(_: some UIView) {}
 private func notifyScrollRebalanceImages(_: some UIView) {}

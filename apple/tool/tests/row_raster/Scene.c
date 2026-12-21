@@ -25,6 +25,9 @@ typedef struct {
     size_t order_count;
     ExactSceneNode touched_nodes[MAX_NODES];
     size_t touched_count;
+    ExactScenePaintOrder stacking;
+    uint32_t stacking_array;
+    uint32_t stacking_table;
     uint32_t press_calls;
     uint32_t last_pressed_node;
     uint64_t change_revision;
@@ -153,6 +156,13 @@ void test_scene_commit_revision(uint64_t revision, uint32_t whole, const uint32_
 
 uint32_t test_scene_ack_calls(void) { return g_scene.ack_calls; }
 uint64_t test_scene_last_ack_revision(void) { return g_scene.last_ack_revision; }
+
+void test_scene_stack(uint32_t array, uint32_t table, uint32_t node, int64_t rank) {
+    g_scene.stacking_array = array;
+    g_scene.stacking_table = table;
+    g_scene.stacking = (ExactScenePaintOrder){ .node = node, .rank = rank };
+    g_scene.header.tables = 1ULL << table;
+}
 uint32_t test_scene_press_calls(void) { return g_scene.press_calls; }
 uint32_t test_scene_last_pressed_node(void) { return g_scene.last_pressed_node; }
 
@@ -177,6 +187,10 @@ const void *exact_revision_rows(const void *r, uint32_t array, size_t *count) {
     if (array == 0) {
         *count = g_scene.touched_count;
         return g_scene.touched_nodes;
+    }
+    if (g_scene.stacking.node && array == g_scene.stacking_array) {
+        *count = 1;
+        return &g_scene.stacking;
     }
     *count = 0;
     return NULL;
@@ -314,6 +328,7 @@ const uint32_t *exact_snapshot_children(const void *s, uint32_t id, size_t *n) {
 const void *exact_snapshot_row(const void *s, uint32_t table, uint64_t key) {
     (void)s;
     if (key >= MAX_NODES || !g_scene.nodes[key].present) return NULL;
+    if (key == g_scene.stacking.node && table == g_scene.stacking_table) return &g_scene.stacking;
     // SceneTable.href == 23, SceneTable.gesture == 24 in scene/tables/scene.json.
     if (g_scene.nodes[key].has_href && (table == 17 || table == 23)) return &g_scene.dummy_side_row;
     if (g_scene.nodes[key].has_gesture && (table == 24 || table == 33)) return &g_scene.dummy_side_row;
@@ -323,6 +338,7 @@ uint64_t exact_snapshot_node_table_mask(const void *s, uint32_t node) {
     (void)s;
     if (node >= MAX_NODES || !g_scene.nodes[node].present) return 0;
     uint64_t mask = 0;
+    if (node == g_scene.stacking.node) mask |= 1ULL << g_scene.stacking_table;
     if (g_scene.nodes[node].has_href) mask |= (1ULL << 23);
     if (g_scene.nodes[node].has_gesture) mask |= (1ULL << 24);
     return mask;

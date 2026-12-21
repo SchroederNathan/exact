@@ -325,7 +325,7 @@ final class RowRasterHost {
       gates.subtract(skipped)
       geometry.removeAll { skipped.contains($0) }
       replaced.removeAll { skipped.contains($0) }
-      reordered.removeAll { skipped.contains($0) }
+      // Keep reordered IDs so the scroll recomputes paint ranks for native and tiled siblings.
       moved.removeAll { skipped.contains($0) }
     }
   }
