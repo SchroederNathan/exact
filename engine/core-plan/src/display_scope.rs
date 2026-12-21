@@ -451,6 +451,45 @@ impl DisplayScope<'_> {
         args.iter().try_for_each(|arg| check(arg.arm, arg.expr))
     }
 
+    // An index needs a list, but it never reads an item. Follow direct aliases
+    // and callers without restricting computed lists to scalar guard operations.
+    pub(super) fn index_subject(&self, subject: exact_plan::Code) -> Option<()> {
+        let p = self.plan;
+        let mut pending = vec![subject];
+        let mut seen = BTreeSet::new();
+        while let Some(expr) = pending.pop() {
+            let code = p.code_at(expr);
+            if let Some(id) = crate::direct(&code, Opcode::LoadSlot) {
+                let slot = p.slot(SlotsId(id));
+                if p.type_(slot.ty).kind != TypeKind::List {
+                    return None;
+                }
+                if slot.owner.is_some() && seen.insert((true, id)) {
+                    pending.push(slot.init);
+                }
+            } else if let Some(id) = crate::direct(&code, Opcode::LoadDerive) {
+                let row = &p.derives[id as usize];
+                if p.type_(row.ty).kind != TypeKind::List {
+                    return None;
+                }
+                if !seen.insert((false, id)) {
+                    continue;
+                }
+                if row.unsettled && p.component_prop(id).is_some() {
+                    self.check_arguments(id, |_, arg| {
+                        pending.push(arg);
+                        Some(())
+                    })?;
+                } else {
+                    pending.push(row.body);
+                }
+            } else if crate::code::Scan::scalar(&code).is_some() {
+                return None;
+            }
+        }
+        Some(())
+    }
+
     fn reads<const COMPONENTS: bool>(
         &self,
         arm: Option<ArmsId>,

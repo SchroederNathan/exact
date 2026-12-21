@@ -68,6 +68,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
     let expected = expected.map(|(ty, _)| ty);
     let scope = checked.scope;
     let check_body = result::<COMPONENTS, SELECT, FILTER>;
+    let operand_kind = |ty| {
+        let kind = plan.type_(ty).kind;
+        (!matches!(kind, Kind::List | Kind::Option) || Some(ty) == expected).then_some(kind)
+    };
     let mut checked_input = |reader, op, id| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
         let slot = op == Op::LoadSlot;
@@ -139,19 +143,14 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 return None;
             }
             let id = exact_plan::FieldsId(row.fields.start + field.args[0] as u32);
-            Some(plan.type_(plan.field(id).ty).kind)
+            operand_kind(plan.field(id).ty)
         };
         let kind = match step.op {
             Op::Bool => Kind::Bool,
             Op::Str => Kind::String,
             Op::Number if f64::from_bits(arg).is_finite() => Kind::Number,
             Op::LoadSlot | Op::LoadDerive => {
-                let ty = checked_input(arm, step.op, arg as u32)?;
-                let row = plan.type_(ty);
-                if matches!(row.kind, Kind::List | Kind::Option) && Some(ty) != expected {
-                    return None;
-                }
-                row.kind
+                operand_kind(checked_input(arm, step.op, arg as u32)?)?
             }
             Op::LoadResource if SELECT & super::VIEWPORT_GUARD != 0 && rotation => {
                 let resource = plan.resources.get(arg as usize)?;
@@ -166,12 +165,15 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                 if FILTER && !scope?.available::<COMPONENTS>(source.arm, source.subject) {
                     return None;
                 }
+                if FILTER && step.op == Op::LoadIndex {
+                    scope?.index_subject(source.subject)?;
+                }
                 let project = |item| {
                     let row = plan.type_(item);
                     if step.op == Op::LoadItem && row.kind == Kind::Record {
                         field_kind(row)
                     } else {
-                        Some(row.kind)
+                        operand_kind(item)
                     }
                 };
                 frame_input(plan, source, step.op, &mut checked_input, project)?

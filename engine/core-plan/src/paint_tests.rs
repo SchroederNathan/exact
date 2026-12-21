@@ -434,6 +434,97 @@ fn blur_checks_the_option_prop_before_reading_its_payload() {
 }
 
 #[test]
+fn an_index_guard_can_count_a_filtered_list() {
+    let p = plan(
+        r#"component App:
+  state data: string[] = ["Lake", "Rock"]
+  state query = " "
+  derive names = data.filter(name => name != "")
+  view:
+    column:
+      for name, i in names key=i:
+        text name filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")
+"#,
+    );
+    check_filter_mount(&p, true);
+}
+
+#[test]
+fn an_index_guard_checks_the_list_it_counts() {
+    for argument in [r#"[" "]"#, r#"sample.filter(name => name != "")"#] {
+        check_blur_prop(
+            "string[]",
+            [r#"["Lake"]"#, argument, "false"],
+            r#"column:
+      for name, i in value key=i:
+        text name filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")"#,
+        );
+    }
+}
+
+fn check_blur_projection(ty: &str, other: &str, names: &str, counts: &str, body: &str) {
+    let mut p = contract::compile_at_tier(
+        &format!(
+            r#"type Group = {{ names: {ty}, counts: {other} }}
+component App:
+  state show = false
+  state groups: Group[] = [Group(names={names}, counts={counts})]
+  view:
+    column:
+      Panel(value={names})
+      if show:
+        for group, i in groups key=i:
+          Panel(value=group.names)
+component Panel(value: {ty}):
+  view:
+    column:
+      {body}
+"#
+        ),
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    assert_eq!(p.component_uses.len(), 2);
+    check_filter_mount(&p, true);
+    let caller = p.component_uses.iter().find(|c| c.arm.is_some()).unwrap();
+    let expr = p.args[caller.args.start as usize].expr;
+    let field = exact_plan::bytecode::instructions_of(p.code_at(expr))
+        .map(Result::unwrap)
+        .find(|i| i.op == Opcode::Field)
+        .unwrap();
+    assert!(field.args[0] <= 1);
+    p.code.to_mut()[expr.offset as usize + field.pc + 1] ^= 1;
+    check_filter_mount(&p, false);
+}
+
+#[test]
+fn a_blur_guard_checks_the_item_type_of_a_projected_list() {
+    check_blur_projection(
+        "string[]",
+        "number[]",
+        r#"["Lake"]"#,
+        "[2]",
+        r#"for name in value key=name:
+        text "Lake" filter=(name.trim().isEmpty() ? "none" : "blur(2px)")"#,
+    );
+}
+
+#[test]
+fn a_blur_guard_checks_the_payload_type_of_a_projected_option() {
+    check_blur_projection(
+        "string?",
+        "number?",
+        r#"some("Lake")"#,
+        "some(2)",
+        r#"match value:
+        some(name):
+          text "Lake" filter=(name.trim().isEmpty() ? "none" : "blur(2px)")
+        none:
+          text "Lake""#,
+    );
+}
+
+#[test]
 fn preview_keeps_column_rotations_in_paint() {
     use native_tables::NativeTables;
     const PREVIEW: NativeTables = {
