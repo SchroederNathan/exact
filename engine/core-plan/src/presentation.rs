@@ -4,7 +4,7 @@ pub use crate::paint::rotates;
 pub use crate::translate::UIKIT_GROUPED_ROW_INSET;
 
 pub mod literals;
-use crate::sites::{enclosing, literal_prop, node_bindings, BindingKey};
+use crate::sites::{enclosing, handles, literal_prop, node_bindings, BindingKey};
 use crate::{AdmissionHost, Declaration, StyleLink, BOUND_STYLE, GUARD_CALLS};
 use exact_motion::{Easing, Property, TimingFunction, Transition, TransitionProperty, Transitions};
 use exact_plan::{
@@ -167,29 +167,28 @@ fn rotation_on_node_with<const SELECT: u32>(
     }) && axes.next().is_none()
 }
 
+const HIT_SLOP: [StyleId; 4] = [
+    StyleId::HitSlopTop,
+    StyleId::HitSlopRight,
+    StyleId::HitSlopBottom,
+    StyleId::HitSlopLeft,
+];
+
 /// These declarations need a plan-wide presentation policy. Each mounted
 /// row supplies its rotation directly from paint.
 pub fn resolves_policy(b: &BindingsRow) -> bool {
-    match b.kind {
-        BindingKind::Prop => matches!(
-            PropId::from_wire(b.id),
-            Some(PropId::HeightDragFor | PropId::TransformDragFor)
-        ),
-        BindingKind::Style => matches!(
-            StyleId::from_bit(b.id.into()),
-            Some(
-                StyleId::CornerShape
-                    | StyleId::TouchAction
-                    | StyleId::HitSlopTop
-                    | StyleId::HitSlopRight
-                    | StyleId::HitSlopBottom
-                    | StyleId::HitSlopLeft
-                    | StyleId::Transition
-                    | StyleId::LayoutTransition
-                    | StyleId::TransformOrigin
-            )
-        ),
-    }
+    let Some(id) = b.style_id() else {
+        return b.is_prop(PropId::HeightDragFor) || b.is_prop(PropId::TransformDragFor);
+    };
+    HIT_SLOP.contains(&id)
+        || matches!(
+            id,
+            StyleId::CornerShape
+                | StyleId::TouchAction
+                | StyleId::Transition
+                | StyleId::LayoutTransition
+                | StyleId::TransformOrigin
+        )
 }
 
 // Dynamic paint resolves token names before parsing. In a decoded plan, a
@@ -346,15 +345,7 @@ impl Presentation {
 
     fn style(&mut self, plan: &Plan, b: &BindingsRow, parse: Option<StyleLink>) -> Option<()> {
         let id = StyleId::from_bit(b.id.into())?;
-        if let Some(edge) = [
-            StyleId::HitSlopTop,
-            StyleId::HitSlopRight,
-            StyleId::HitSlopBottom,
-            StyleId::HitSlopLeft,
-        ]
-        .iter()
-        .position(|side| *side == id)
-        {
+        if let Some(edge) = HIT_SLOP.iter().position(|side| *side == id) {
             let value = crate::literal_value(plan, b)?;
             let length = match value {
                 Value::Number(n) => n as f32,
@@ -369,8 +360,7 @@ impl Presentation {
         if id == StyleId::Transition {
             return self.css(plan, b, parse?, true);
         }
-        let literal =
-            crate::direct(&plan.code_at(b.expr), Opcode::Str).map(|id| plan.str(StrId(id)));
+        let literal = b.direct_text(plan);
         if id == StyleId::LayoutTransition {
             if let Some(text) = literal {
                 return self.layout_transition(text);
@@ -550,18 +540,15 @@ pub(crate) fn transition_supported(
 
 fn drag(plan: &Plan, handle: NodesId, photo: bool) -> Option<(NodesId, u32)> {
     let node = plan.node(handle);
-    let prop = if photo {
-        PropId::TransformDragFor
+    let (prop, release) = if photo {
+        (PropId::TransformDragFor, EventKind::Transformrelease)
     } else {
-        PropId::HeightDragFor
+        (PropId::HeightDragFor, EventKind::Heightrelease)
     };
     let name = literal_prop(plan, &node, prop)?;
-    let hears = |kind| node.handlers.iter().any(|h| plan.handler(h).event == kind);
-    if !(if photo {
-        hears(EventKind::Transformrelease) && hears(EventKind::Transformgeometry)
-    } else {
-        hears(EventKind::Heightrelease)
-    }) {
+    if !handles(plan, &node, release)
+        || (photo && !handles(plan, &node, EventKind::Transformgeometry))
+    {
         return None;
     }
     let mut parent = handle;
@@ -606,10 +593,7 @@ pub fn invalid_handles(plan: &Plan) -> impl Iterator<Item = (u32, &'static str)>
         let prop = |id: PropId| node_bindings(plan, &node).any(|b| b.is_prop(id));
         let photo = prop(PropId::TransformDragFor);
         let sheet = prop(PropId::HeightDragFor);
-        let geometry = node
-            .handlers
-            .iter()
-            .any(|h| plan.handler(h).event == EventKind::Transformgeometry);
+        let geometry = handles(plan, &node, EventKind::Transformgeometry);
         if !photo && !sheet && !geometry {
             return None;
         }
@@ -734,17 +718,12 @@ pub(crate) fn resolve_with(plan: &Plan, parse: Option<StyleLink>) -> Policies {
                 }
             }
         }
-        let hears = |event| {
-            node.handlers
-                .iter()
-                .any(|id| plan.handler(id).event == event)
-        };
-        if hears(EventKind::Pan) {
+        if handles(plan, &node, EventKind::Pan) {
             row.touch |= 4;
-            if hears(EventKind::Panrelease) {
+            if handles(plan, &node, EventKind::Panrelease) {
                 row.touch |= 8;
             }
-            if hears(EventKind::Pancancel) {
+            if handles(plan, &node, EventKind::Pancancel) {
                 row.touch |= 16;
             }
         }
@@ -771,19 +750,10 @@ pub fn scale_origin(plan: &Plan, node: &NodesRow, b: &BindingsRow) -> bool {
     b.is_style(StyleId::TransformOrigin)
         && crate::direct(&plan.code_at(b.expr), Opcode::Str).is_some()
         && !may_have_gesture(plan, node)
-        && !node_bindings(plan, node).any(|binding| {
-            binding.kind == BindingKind::Style
-                && matches!(
-                    StyleId::from_bit(binding.id.into()),
-                    Some(
-                        StyleId::Translate
-                            | StyleId::TranslatePercent
-                            | StyleId::TranslateZ
-                            | StyleId::Rotate
-                            | StyleId::RotateAxis
-                            | StyleId::LayoutTransition
-                    )
-                )
+        && !node_bindings(plan, node).any(|b| {
+            rotates(&b)
+                || b.is_style(StyleId::LayoutTransition)
+                || (b.kind == BindingKind::Style && crate::paint::translate_kind(b.id).is_some())
         })
 }
 
