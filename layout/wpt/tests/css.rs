@@ -534,26 +534,60 @@ impl Cascade {
         Ok(matched.then_some(cascade))
     }
 
-    pub fn inline_overrides(
-        &self,
+    pub fn physical_with_overrides(
+        self,
+        writing: exact_layout::Writing,
         overrides: Option<&BTreeMap<String, String>>,
-    ) -> Result<Vec<(String, String)>, String> {
-        let mut edits = Vec::new();
-        for (prop, value) in overrides.into_iter().flatten() {
+    ) -> Result<BTreeMap<String, String>, String> {
+        let Some(overrides) = overrides else {
+            return Ok(self.physical(writing));
+        };
+        let mut winners = self.physical_winners(writing);
+        let mut rules = BTreeMap::new();
+        for (prop, value) in overrides {
             // An empty CSSOM assignment removes the inline declaration. With no
             // original declaration the fresh cascade already has the right value.
             if matches!(prop.as_str(), "grid-template-areas" | "grid-auto-flow")
                 && value.is_empty()
-                && self.get(prop).is_none()
+                && !winners.contains_key(prop)
             {
                 continue;
             }
-            if prop == "box-sizing" && self.winners.get(prop).is_some_and(|(p, _)| p.important) {
+            if prop == "box-sizing" && winners.get(prop).is_some_and(|(p, _)| p.important) {
                 return Err("script".into());
             }
-            edits.extend(values::expand(prop, value)?);
+            for (name, new) in values::expand(prop, value)? {
+                // The reading freezes inherited writing modes and logical
+                // edges as physical declarations on each element.
+                let remaps = match name.as_str() {
+                    "writing-mode" => values::writing_mode(&new) != Some(writing.mode),
+                    "direction" => {
+                        (new == "rtl") != (writing.direction == exact_layout::Direction::Rtl)
+                    }
+                    _ => false,
+                };
+                if remaps {
+                    return Err("script writing mode".into());
+                }
+                let name = values::physical(&name, writing).unwrap_or(name);
+                let old = winners.remove(&name);
+                // The browser reading drops the winning declaration's priority.
+                if old.as_ref().is_some_and(|(priority, _)| priority.important) {
+                    return Err("script priority".into());
+                }
+                // Revalidation reuses the initial tree's calculation table.
+                if new.contains("calc(") || old.is_some_and(|(_, value)| value.contains("calc(")) {
+                    return Err("script dynamic calc".into());
+                }
+                // The override map loses the order between writes to different
+                // properties that set the same physical longhand.
+                if rules.insert(name, new).is_some() {
+                    return Err("script".into());
+                }
+            }
         }
-        Ok(edits)
+        rules.extend(winners.into_iter().map(|(name, (_, value))| (name, value)));
+        Ok(rules)
     }
 
     fn add(&mut self, declarations: &[RawDeclaration], inline: bool, specificity: Specificity) {
@@ -603,37 +637,5 @@ impl Cascade {
             .into_iter()
             .map(|(name, (_, value))| (name, value))
             .collect()
-    }
-
-    pub fn edited(
-        self,
-        writing: exact_layout::Writing,
-        edits: Vec<(String, String)>,
-    ) -> Result<BTreeMap<String, String>, String> {
-        if edits.is_empty() {
-            return Ok(self.physical(writing));
-        }
-        let mut winners = self.physical_winners(writing);
-        let mut rules = BTreeMap::new();
-        for (name, new) in edits {
-            // The browser reading stores the physical winner inline, losing
-            // whether an important rule came from a sheet.
-            let name = values::physical(&name, writing).unwrap_or(name);
-            let old = winners.remove(&name);
-            if old.as_ref().is_some_and(|(priority, _)| priority.important) {
-                return Err("script priority".into());
-            }
-            // Revalidation reuses the initial tree's calculation table.
-            if new.contains("calc(") || old.is_some_and(|(_, value)| value.contains("calc(")) {
-                return Err("script dynamic calc".into());
-            }
-            // The override map loses the order between writes to different
-            // properties that set the same physical longhand.
-            if rules.insert(name, new).is_some() {
-                return Err("script".into());
-            }
-        }
-        rules.extend(winners.into_iter().map(|(name, (_, value))| (name, value)));
-        Ok(rules)
     }
 }

@@ -191,27 +191,22 @@ fn compute(
             continue;
         }
         let cascade = cascade?;
-        let edits = cascade.inline_overrides(overrides.get(&index))?;
-        let get = |name: &str| {
-            edits
-                .iter()
-                .find(|(prop, _)| prop == name)
-                .map(|(_, value)| value.as_str())
-                .or_else(|| cascade.get(name))
+        let direction = match cascade
+            .get("direction")
+            .or_else(|| element.attrs.get("dir").map(String::as_str))
+        {
+            Some("ltr") => Direction::Ltr,
+            Some("rtl") => Direction::Rtl,
+            _ => parent.map_or(Direction::Ltr, |style| style.writing.direction),
         };
-        let direction =
-            match get("direction").or_else(|| element.attrs.get("dir").map(String::as_str)) {
-                Some("ltr") => Direction::Ltr,
-                Some("rtl") => Direction::Rtl,
-                _ => parent.map_or(Direction::Ltr, |style| style.writing.direction),
-            };
-        let mode = get("writing-mode")
+        let mode = cascade
+            .get("writing-mode")
             .and_then(values::writing_mode)
             .unwrap_or_else(|| {
                 parent.map_or(WritingMode::HorizontalTb, |style| style.writing.mode)
             });
         let writing = Writing { mode, direction };
-        let mut rules = cascade.edited(writing, edits)?;
+        let mut rules = cascade.physical_with_overrides(writing, overrides.get(&index))?;
         let button_item = element
             .parent
             .is_some_and(|i| doc.elements[i].name == "button");

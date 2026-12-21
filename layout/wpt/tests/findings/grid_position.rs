@@ -458,3 +458,20 @@ fn a_resize_requires_unambiguous_writes_to_each_physical_dimension() {
         "script dynamic calc",
     );
 }
+
+#[test]
+fn a_script_cannot_remap_a_logical_margin_before_a_grid_calculation() {
+    let grid = resized_grid("height:240px;margin-inline-start:calc(10% + 40px);margin-right:15px");
+    let script = |write: &str| {
+        format!("<script>document.body.offsetTop; t.style.{write}; checkLayout('#t');</script>")
+    };
+    admit(&grid, &script("direction = 'ltr'"));
+    refuse(&grid, &script("direction = 'rtl'"), "script writing mode");
+    let plain = resized_grid("height:240px");
+    admit(&plain, &script("writingMode = 'horizontal-tb'"));
+    refuse(
+        &plain,
+        &script("writingMode = 'vertical-rl'"),
+        "script writing mode",
+    );
+}

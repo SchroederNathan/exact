@@ -497,8 +497,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   so a later call cannot select the new log. Reserve the class prefix
   `exact-before-` in markup, class replacements and checker selectors.
   The browser reading uses those classes to apply each element's `::before` style.
-  Resolve logical declarations and script writes in the target's writing
-  mode before checking which physical property a write would replace.
+  Resolve logical declarations and script writes in the target's initial
+  writing mode and direction. The reading stores physical edges and
+  inherited values inline, so refuse changes to either setting.
   Refuse computed arguments, edits that replace an important winner or
   change the calculation table, and writes through different properties
   that set the same physical longhand. Auto-placement also requires that
