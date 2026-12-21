@@ -315,8 +315,8 @@ impl Build<'_, '_, '_> {
             && self.before_boxes[i].is_none()
     }
 
-    // CSS 2 §10.8.1 uses the bottom margin edge when there is no
-    // in-flow line. A nested inline-block adds a line and its strut.
+    // A nested inline-block adds a line and its strut (CSS 2 §10.8.1).
+    // An empty block scroller can export a baseline even without a line.
     fn baseline_atom(&self, i: usize) -> bool {
         let baseline = |id: usize| {
             let s = &self.styles[id];
@@ -342,10 +342,11 @@ impl Build<'_, '_, '_> {
                     && only_child(self.doc, i).is_some_and(|child| {
                         baseline(child)
                             && empty(child)
-                            && matches!(
-                                self.styles[child].display,
-                                Display::Block | Display::InlineBlock
-                            )
+                            && match self.styles[child].display {
+                                Display::InlineBlock => true,
+                                Display::Block => !self.computed[child].style.is_scroll_container(),
+                                _ => false,
+                            }
                     })
             }
             _ => false,

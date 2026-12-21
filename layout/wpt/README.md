@@ -931,7 +931,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   nonnegative pixel margins on the boxes, no generated content in the
   row and no script edits. An inline-block can be empty or contain one
   empty block or inline-block. A container with a child must have visible
-  overflow and the same line metrics as the row.
+  overflow and the same line metrics as the row. Exclude block children
+  that create scroll containers. The browser can use their synthesized
+  baseline even when the child has no line of text.
 
   A 100 px canvas, a space and a 50 px inline-block fit a 154 px line.
   At 153 px the inline-block wraps. Its baseline comes from the last

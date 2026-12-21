@@ -49,6 +49,24 @@ fn the_last_line_or_the_margin_edge_sets_the_inline_block_baseline() {
 }
 
 #[test]
+fn a_nested_block_scroll_container_needs_its_own_baseline() {
+    let row = |height, child: &str| {
+        format!(
+            r#"<div id="t" style="position:relative;width:200px" data-expected-height="{height}">
+            <canvas width="100" height="100"></canvas> <div
+            style="display:inline-block;border:5px solid;height:100px">{child}</div></div>"#
+        )
+    };
+    let block = r#"<div style="width:50px;height:20px;overflow:hidden"></div>"#;
+    refuse(&row(185, block), CHECK, "font");
+    let rule = r#"<hr style="width:50px;height:20px;margin:0">"#;
+    refuse(&row(183, rule), CHECK, "font");
+    admit(&row(114, &block.replace("hidden", "clip")), CHECK);
+    let inline = block.replace("width:", "display:inline-block;width:");
+    admit(&row(185, &inline), CHECK);
+}
+
+#[test]
 fn flex_items_blockify_hyphenated_elements_but_keep_their_inline_children() {
     let page = r#"<style>
         flex-stack { display:flex; flex-direction:column; height:120px; line-height:0 }
