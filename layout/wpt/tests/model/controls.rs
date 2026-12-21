@@ -1,10 +1,17 @@
-//! Form controls whose checked sizes are independent of native text metrics.
+//! Native control metrics and the layout contexts that can use them.
 use super::{
     css_whitespace, grid_labels, parity, values, BTreeMap, BTreeSet, Child, Display, Document,
     FloatSide, LengthValue, Position, Resolved, VerticalAlign, WhiteSpace, Writing,
 };
-use crate::{document::form_control, mutations::ScriptAction};
-use exact_layout::{LayoutRefusal, NodeKey, Question, SolverFactory, SolverFrame};
+use crate::{
+    document::{form_control, DomNode},
+    mutations::ScriptAction,
+};
+use exact_layout::{
+    AlignItems, FlexDirection, FlexWrap, LayoutRefusal, LeafMetrics, MeasureLeaf, NodeKey,
+    Question, SolverFactory, SolverFrame,
+};
+use std::rc::Rc;
 
 fn pixel(value: &str) -> bool {
     matches!(values::dimension(value), Some((_, "px")))
@@ -22,16 +29,24 @@ fn box_declaration(name: &str, value: &str) -> bool {
 pub(super) fn declarations(
     name: &str,
     item: bool,
+    parent: Option<&Resolved>,
     rules: &BTreeMap<String, String>,
 ) -> Result<(), String> {
     let display = rules.get("display").map(String::as_str);
     let contained = name == "button" && rules.get("contain").is_some_and(|v| v == "size");
     let button = name == "button" && matches!(display, Some("flex" | "grid"));
-    if button || item || contained {
+    let field =
+        matches!(name, "input" | "textarea") && parent.is_some_and(|p| p.display == Display::Flex);
+    if button || item || contained || field {
         if !rules.iter().all(|(key, value)| match key.as_str() {
             "display" => button || (contained && display == Some("inline-block")),
             "contain" | "contain-intrinsic-width" | "contain-intrinsic-height" => contained,
-            "min-width" | "min-height" | "max-width" | "max-height" => contained && pixel(value),
+            "min-width" | "min-height" | "max-width" | "max-height" => {
+                (contained || field) && pixel(value)
+            }
+            "flex-grow" | "flex-shrink" => field,
+            "position" => field && matches!(value.as_str(), "static" | "relative"),
+            "flex-basis" => field && (matches!(value.as_str(), "auto" | "0%") || pixel(value)),
             "flex-direction" => display == Some("flex"),
             "grid-template-columns" => {
                 display == Some("grid") && value.split_ascii_whitespace().all(pixel)
@@ -65,6 +80,27 @@ pub(super) fn declarations(
     } else {
         Err("form control".into())
     }
+}
+
+pub(crate) fn field_metrics(node: &DomNode) -> Result<LeafMetrics, String> {
+    let input = node.name == "input";
+    let count = match node.attrs.get(if input { "size" } else { "cols" }) {
+        None => 0,
+        Some(s) if s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.parse::<u16>().map_err(|_| "field size")?
+        }
+        Some(_) => return Err("field size".into()),
+    };
+    let columns = f32::from(if count == 0 { 20 } else { count });
+    // The pinned input reserves 5 px beyond its average character widths.
+    // The textarea rounds the whole run up before reserving its scrollbar.
+    let size = if input {
+        [7. * columns + 5., 15.]
+    } else {
+        const ADVANCE: f32 = 13.33 * 1233. / 2048.;
+        [(columns * ADVANCE).ceil() + 16., 30.]
+    };
+    Ok(LeafMetrics::fixed(size.map(parity::unit)))
 }
 
 fn button_items(
@@ -109,6 +145,7 @@ pub(super) fn prepare(
     doc: &Document<'_>,
     styles: &[Resolved],
     computed: &mut [parity::Computed],
+    leaves: &mut [Option<Rc<dyn MeasureLeaf>>],
     generated: bool,
 ) -> Result<BTreeSet<usize>, String> {
     let mut labels = BTreeSet::new();
@@ -131,14 +168,14 @@ pub(super) fn prepare(
         || !doc.stable_when_logging()
         || !styles[0].unstyled
         || !styles[body].unstyled
-        || doc.actions.iter().any(|action| match action {
-            ScriptAction::Check { .. } => false,
-            ScriptAction::SetStyle { prop, .. } => prop != "box-sizing",
-            _ => true,
-        })
     {
         return Err("form control".into());
     }
+    let box_sizing_only = doc.actions.iter().all(|action| match action {
+        ScriptAction::Check { .. } => true,
+        ScriptAction::SetStyle { prop, .. } => prop == "box-sizing",
+        _ => false,
+    });
     for (id, control) in controls {
         let parent = control.parent.ok_or("form control")?;
         if control.name == "button" && matches!(styles[id].display, Display::Flex | Display::Grid) {
@@ -151,18 +188,53 @@ pub(super) fn prepare(
             continue;
         }
         let container = &computed[parent].style;
+        if !control.children.is_empty()
+            || styles[id].hidden
+            || styles[id].writing != Writing::default()
+            || elements[parent].parent != Some(body)
+            || container.writing != Writing::default()
+            || container.position != Position::Static
+        {
+            return Err("form control".into());
+        }
+        if matches!(control.name.as_str(), "input" | "textarea")
+            && container.display == Display::Flex
+        {
+            match doc.actions.as_slice() {
+                [] => (),
+                [ScriptAction::ForceLayout, ScriptAction::SetInputValue(i), ScriptAction::Check { .. }]
+                    if *i == id =>
+                {
+                    ()
+                }
+                _ => return Err("form control".into()),
+            }
+            if doc.quirks
+                || !container.size[0].is_nonneg_finite_px()
+                || !matches!(
+                    container.flex_direction,
+                    FlexDirection::Row | FlexDirection::RowReverse
+                )
+                || container.flex_wrap != FlexWrap::Nowrap
+                || matches!(
+                    container.align_items,
+                    AlignItems::Baseline | AlignItems::LastBaseline
+                )
+            {
+                return Err("form control".into());
+            }
+            leaves[id] = Some(Rc::new(field_metrics(control)?));
+            continue;
+        }
         let isolated = elements[parent].children.iter().all(|child| match child {
             Child::Element(child) => *child == id,
             Child::Text(text) => css_whitespace(text),
         });
         if !isolated
-            || !control.children.is_empty()
-            || styles[id].hidden
-            || styles[id].writing != Writing::default()
-            || elements[parent].parent != Some(body)
+            || !box_sizing_only
+            || control.attrs.contains_key("size")
+            || control.attrs.contains_key("cols")
             || container.display != Display::InlineBlock
-            || container.position != Position::Static
-            || container.writing != Writing::default()
             || container.float != FloatSide::None
             || container.is_scroll_container()
             || computed[parent].text.white_space != WhiteSpace::Normal

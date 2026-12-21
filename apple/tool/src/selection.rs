@@ -520,10 +520,12 @@ pub fn native(plan: &Plan, kind: &str) -> bool {
 
 mod fields;
 pub use exact_origin_state::time::reads_wall_clock;
-pub use fields::{date_picker, growing_textarea, markdown_editor, search_field, textarea};
+pub use fields::{
+    date_picker, field_submit, growing_textarea, markdown_editor, search_field, textarea,
+};
 pub(crate) use fields::{
-    field_completion, field_handles, field_insets, field_policy, field_submit, handles,
-    markdown_menu, secure_field_text, DatePickers,
+    field_completion, field_handles, field_insets, field_policy, handles, markdown_menu,
+    secure_field_text, DatePickers,
 };
 
 pub(crate) fn textarea_selection(plan: &Plan) -> bool {

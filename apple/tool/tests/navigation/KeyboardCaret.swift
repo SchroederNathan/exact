@@ -435,7 +435,9 @@
       list.contentSize = CGSize(width: 900, height: 1200)
       note.frame.origin.x = 400
       let opening = mask.convert(mask.bounds, to: panel)
-      for (dx, dy): (CGFloat, CGFloat) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+      let edges: [(CGFloat, CGFloat)] = [(0, -1), (0, 1), (-1, 0), (1, 0)]
+      let corners: [(CGFloat, CGFloat)] = [(-1, -1), (-1, 1), (1, -1), (1, 1)]
+      for (dx, dy) in edges + corners {
         let target = CGPoint(
           x: opening.midX + dx * (opening.width - hidden.width) / 2,
           y: opening.midY + dy * (opening.height - hidden.height) / 2)
@@ -452,8 +454,37 @@
         check(
           opening.contains(cursor()) && abs(cursor().midX - target.x) < 1
             && abs(cursor().midY - target.y) < 1 && outer.contentOffset == anchor,
-          "the caret stopped inside the clipped band")
+          dx * dy == 0
+            ? "the caret stopped inside the clipped band"
+            : "the caret stayed outside the clip corner")
       }
+      // Put the caret 50 points past both trailing edges. The keyboard covers
+      // the nearest corner, so one axis must travel farther than 50 points.
+      let start = cursor()
+      list.contentOffset = CGPoint(
+        x: list.contentOffset.x + start.maxX - opening.maxX - 50,
+        y: list.contentOffset.y + start.maxY - opening.maxY - 50)
+      let corner = CGRect(x: opening.maxX - 10, y: opening.maxY - 20, width: 200, height: 112)
+      check(corner.contains(cursor()), "invalid keyboard corner")
+      let right = list.bounds.maxX
+      list.contentSize.width = right + 40
+      let cornerOffset = list.contentOffset
+      floatKeys(corner)
+      check(
+        list.contentOffset == cornerOffset && outer.contentOffset == anchor,
+        "an unreachable corner moved the editor")
+      list.contentSize.width = right + 51
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      check(
+        abs(cursor().maxX - opening.maxX) < 1 && abs(cursor().maxY - corner.minY) < 1,
+        "the caret missed the only reachable corner exit")
+      list.contentSize.width = 900
+      list.contentOffset = cornerOffset
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      check(
+        abs(cursor().maxX - corner.minX) < 1 && abs(cursor().maxY - opening.maxY) < 1
+          && outer.contentOffset == anchor,
+        "the caret missed the shorter corner exit")
       phone.isHidden = true
       phone.rootViewController = nil
     }

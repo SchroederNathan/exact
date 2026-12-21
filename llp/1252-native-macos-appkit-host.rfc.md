@@ -83,6 +83,11 @@ Bringing up a fast, native macOS AppKit host requires solving three concrete pre
 2. **One shared Core-product archive selector (`P11`):**
    - The scene generator supplies native property names, style groups and typography fields with the native headers. The Apple build tool uses these lists and the generated kernel identifiers and layout mask to select links independently for each plan.
    - Include the Swift side-table text reader in `Links.swift` for native hints, Tier-2 text or images. The plain text archive omits its C entry point.
+   - A field with a `submit` handler selects native input support on both
+     the `shown` and `inputs` archives. Enable field submission before opening
+     the session so Return works without a scroll view. For fields without
+     a handler, keep the submit entry on `inputs` when native input support
+     is already linked. A plan update can then add a handler.
    - Expose the pure plan-to-archive selection logic from `apple/tool/src/build/{core_product,scene_headers,swift_hooks}.rs` (or a small shared crate/module `exact-apple-tool::core_recipe` used by both `apple/tool` and `host/macos/`, avoiding any second copy of catalogue/cfg/header/piece mapping):
      - Given `(plan, target_triple, development, options)`, returns:
        - **One** primary archive piece (`session`, `shown`, `inputs`, or `transport` — **strictly one `.a` per binary**, because `transport`, `shown`, and `inputs` each embed `exact-apple-session` and linking two causes duplicate `_exact_snapshot_*`/runtime symbols),
@@ -188,6 +193,10 @@ bytes only for the duration of the native call.
 ### D2. `scene/` ABI Fix, Explicit `exact_scene_colours` Control, and Host Admission (`P11`, `P13`, `P15`)
 
 Use the `macos` package target for both checking and building ordinary apps and local collections. For ordinary apps, `exact check macos` uses the AppKit admission rules for the plan, including scroll padding and scroll margins. The package declaration decides whether a keyboard overlay operation is available. A native text field needs no overlay package.
+
+The Origin session has no field submit entry. Both `exact check macos` and
+`exact build macos` report each field's `submit` handler and suggest moving
+the action to a button's `press` handler.
 
 For each reachable node, check every possible explicit role against the AppKit scene table or the role supplied by its native control (LLP 1258.003 D4). A literal text field type must name a keyboard in the scene table or request a password field. Live field hints follow LLP 1246.000 D1. Checking and building report the same source locations and repairs before creating a bundle.
 
@@ -2241,6 +2250,13 @@ label takes 41 points at 1×. Read the window's backing scale at startup,
 attachment and backing changes. Use it both for measurement and for
 aligning the edges of mounted views (LLP 1190 C4, LLP 1250.001 D1).
 
+Read a heading's size and authored weight from its heading row. When a
+text style row is present, `own_weight` marks an explicit weight even
+though the row's weight is zero. Without an explicit weight, use the
+text style's default if present and the heading's default otherwise.
+Select the weight override for a literal heading or a computed role.
+Hello and a label with only the status role omit it.
+
 The AppKit tests `mail::list_fonts_on_appkit` and `mail::list_fonts_on_main`
 compare the published width to the pixel-rounded CoreText advance of the
 drawn label at both ends of an 80-row list. They check the face, a
@@ -2248,8 +2264,10 @@ missing family, a missing glyph, an intermediate weight, italic serif
 text and equal widths for tabular digits. `mail::system_label_widths_on_appkit`
 and `mail::system_label_widths_on_main` check all 24 widths and origins
 against the drawn fonts in a wide row and a narrow wrapping row after a
-weight change. They check italic text on either side of a system face
-transition and alternate 1× and 2× without resizing the viewport.
+weight change. They compare a 31-point heading at weights 400 and 700
+with the matching system fonts while an unweighted heading stays regular.
+They check italic text on either side of a system face transition and
+alternate 1× and 2× without resizing the viewport.
 The scale change can arrive as a partial revision. Align every mounted
 view to the new grid even when its layout box did not change. The same
 windows check a nested button and its adjoining divider after fractional

@@ -25,6 +25,7 @@ pub const STYLE_CHANGE_HELPER_SUFFIX: &str = "support/style-change.js";
 /// A single bounded action in a WPT script sequence.
 pub enum ScriptAction {
     Flex(flex::Edit),
+    SetInputValue(usize),
     /// Append and remove one new grid item with no intervening layout read.
     TemporaryGridItem {
         grid: usize,
@@ -854,49 +855,57 @@ impl<'a> SizeStep<'a> {
     }
 }
 
-/// A synchronous harness test can flush layout, resize one element and
-/// check that same element before returning to the harness.
-pub fn resize_test(source: &str, doc: &Document<'_>) -> Option<ParsedScript> {
-    fn last_argument<'a>(source: &'a str, prefix: &str) -> Option<(&'a str, &'a str)> {
-        let args = source.trim_start_matches(js_space).strip_prefix(prefix)?;
-        let (value, rest) = parse_string_lit(args)?;
-        let tail = rest.trim_start_matches(js_space).strip_prefix(')')?;
-        Some((value, tail.trim_matches(js_space)))
-    }
+pub fn synchronous_test(source: &str, doc: &Document<'_>) -> Option<ParsedScript> {
     if !doc.stable_when_logging() || doc.rules.iter().any(Rule::reads_style) {
         return None;
     }
-    let callback = source
-        .strip_prefix("test(")?
-        .trim_start_matches(js_space)
-        .strip_prefix("()")?
-        .trim_start_matches(|c| js_space(c) && !LINE_END.contains(&c))
-        .strip_prefix("=>")?
-        .trim_start_matches(js_space)
-        .strip_prefix('{')?;
-    let (body, name) = callback.split_once('}')?;
-    let (_, end) = last_argument(name, ",")?;
-    if !matches!(end, "" | ";") {
-        return None;
+    let mut input = Input(source.strip_prefix("test(")?);
+    let anonymous = input.eat("function()");
+    if !anonymous {
+        input.expect("()")?;
+        input.0 = input
+            .0
+            .trim_start_matches(|c| js_space(c) && !LINE_END.contains(&c))
+            .strip_prefix("=>")?;
     }
-    let (read, write) = body.split_once(';')?;
+    input.expect("{")?;
+    input.expect("document.body.")?;
     if !matches!(
-        read.trim_matches(js_space).strip_prefix("document.body.")?,
+        input.word()?,
         "offsetTop" | "offsetLeft" | "offsetWidth" | "offsetHeight"
     ) {
         return None;
     }
-    let (id, rest) = last_argument(write, "document.getElementById(")?;
-    let (statement, check) = rest.strip_prefix('.')?.split_once(';')?;
-    let step @ SizeStep::Write {
-        first_child: false, ..
-    } = SizeStep::parse(statement)?
-    else {
-        return None;
+    input.expect(";")?;
+    input.expect("document.getElementById(")?;
+    let id = input.literal()?;
+    let index = doc.unique_id(id)?;
+    let node = &doc.elements[index];
+    input.expect(")")?;
+    input.expect(".")?;
+    let edit = if anonymous {
+        if node.name != "input" {
+            return None;
+        }
+        input.exact_word("value")?;
+        input.expect("=")?;
+        input.literal()?;
+        input.expect(";")?;
+        ScriptAction::SetInputValue(index)
+    } else {
+        let (statement, rest) = input.0.split_once(';')?;
+        let step @ SizeStep::Write {
+            first_child: false, ..
+        } = SizeStep::parse(statement)?
+        else {
+            return None;
+        };
+        input.0 = rest;
+        step.action(doc, index)?
     };
-    let (selector, end) = last_argument(check, "checkLayout(")?;
-    if !matches!(end, "" | ";")
-        || selector.strip_prefix('#')? != id
+    input.expect("checkLayout(")?;
+    let selector = input.literal()?;
+    if selector.strip_prefix('#')? != id
         || !id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
@@ -904,13 +913,41 @@ pub fn resize_test(source: &str, doc: &Document<'_>) -> Option<ParsedScript> {
         return None;
     }
     let selectors = Selectors::parse(selector).ok()?;
-    let [index] = doc.select_indices(&selectors)[..] else {
-        return None;
+    input.expect(")")?;
+    input.eat(";");
+    input.expect("}")?;
+    let description = if anonymous {
+        None
+    } else {
+        input.expect(",")?;
+        Some(input.literal()?)
     };
+    input.expect(")")?;
+    input.eat(";");
+    if !skip_comments(input.0).ok()?.is_empty() {
+        return None;
+    }
+    // The harness falls back to the first title for an unnamed function
+    // or a multiline arrow. A single-line arrow can use its source text.
+    let name = description.filter(|s| !s.is_empty()).unwrap_or_else(|| {
+        let title = doc.elements.iter().find(|n| n.name == "title");
+        match title.and_then(|n| n.children.first()) {
+            Some(Child::Text(text)) => text.as_str(),
+            _ => "",
+        }
+    });
+    let mut check_name = format!("{selector} 1");
+    if let Some(title) = node.attrs.get("title").filter(|s| !s.is_empty()) {
+        check_name.push_str(": ");
+        check_name.push_str(title);
+    }
+    if name == check_name {
+        return None;
+    }
     Some(ParsedScript {
         actions: vec![
             ScriptAction::ForceLayout,
-            step.action(doc, index)?,
+            edit,
             ScriptAction::Check {
                 selectors,
                 done: true,

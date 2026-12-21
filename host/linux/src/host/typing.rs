@@ -120,6 +120,61 @@ where
         self.modifiers &= !Held::bit(code).unwrap_or(0);
     }
 
+    #[cfg(feature = "paired-arrows")]
+    fn arrow_owner(&self, name: &str) -> Option<(u32, u32, u64)> {
+        let node = self.live_focus()?;
+        if self.editable(node)
+            || self.inert(node)
+            || !self.companion.open_modals.is_empty()
+            || self.answers(name, Held::default(), false).is_some()
+        {
+            return None;
+        }
+        Some((
+            node,
+            self.snapshot.item(node)?.node.generation,
+            self.deliveries,
+        ))
+    }
+
+    /// On a permanent root listener, take the first arrow and poll once
+    /// before presenting. Return None to keep ordinary dispatch.
+    #[cfg(feature = "paired-arrows")]
+    pub fn sample_arrow(
+        &mut self,
+        name: &str,
+        next: impl FnOnce() -> bool,
+    ) -> Result<Option<After>, String> {
+        if !matches!(name, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown")
+            || self.stale()
+            || self.deadline().is_some()
+            || self.unanswered() != 0
+            || self.pointer_pressed()
+        {
+            return Ok(None);
+        }
+        let Some(owner) = self.arrow_owner(name) else {
+            return Ok(None);
+        };
+        // A fast reply to this step must not overtake a key already
+        // ahead of its wake in the window queue.
+        self.defer_replies = true;
+        let first = self.stroke(name, Held::default(), false);
+        self.defer_replies = false;
+        let mut after = first?;
+        if after == After::Stay
+            && self.prevented
+            && next()
+            && self.deadline().is_none()
+            && Some(owner) == self.arrow_owner(name)
+        {
+            after = self.stroke(name, Held::default(), false)?;
+        } else {
+            self.settle()?;
+        }
+        Ok(Some(after))
+    }
+
     /// A keyboard key (`KeyboardEvent.key`) and its modifiers act on the presented frame.
     /// An open menu takes Escape, Browser Back and Alt+Left before these steps.
     ///

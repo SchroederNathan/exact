@@ -708,6 +708,21 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   so losing a release cannot leave a button armed. Verify under
   separate 200 ms engine and presenter stalls, including a scroll, DPI change,
   capture loss, resize and focus transfer.
+- **Consecutive arrows.** A package may bind plain arrows to one
+  collection through a single permanent root key handler. Check that
+  listener when opening the plan. Before presenting, sample at most
+  two adjacent identical presses from the same window and displayed
+  revision. Never wait for the second. Require an idle display with
+  no pending request or pointer press. After the first keydown, check
+  the queue once before delivering replies it released. A reply's
+  wake ahead of the next key ends the pair. Dispatch the second as its own
+  keydown only if the first prevented the default and the same enabled
+  control retains focus and generation. A field, shortcut, modal,
+  deadline, resource delivery, modifier or auto-repeat rules out the
+  pair. Preserve any different message with its original identity.
+  [Check](../host/windows/tests/files/folder.rs) photo order, focus
+  transfer, a competing listener, an immediate read failure, a reversal
+  and a stale Enter.
 - **Apartments and thread ownership:**
   - The Win32 UI thread initializes **COM STA (`OleInitialize`)**—required by OLE `RegisterDragDrop`, TSF, and `ICoreWebView2CompositionController`—and owns HWNDs, message dispatch, input, TSF, UIA, and modal loops.
   - The engine runs off the UI thread (`LLP 1172.023` E14), publishing atomic scene revisions (`LLP 1172.023` E13).

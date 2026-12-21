@@ -13,6 +13,7 @@ use crate::{
     values::{self, LineHeight, Units},
     VIEWPORT,
 };
+pub(crate) use controls::field_metrics;
 use exact_layout::*;
 pub(crate) use grid_tracks::grid_area_parent;
 use std::{
@@ -206,7 +207,7 @@ fn compute(
         let native_font = crate::document::form_control(name) || button_item;
         if native_font {
             // Inline-block controls require authored edges before defaults fill any gaps.
-            controls::declarations(name, button_item, &rules)?;
+            controls::declarations(name, button_item, parent, &rules)?;
         }
         crate::model_names::element_defaults(name, writing, &mut rules)?;
         let br_clear_attr = if name == "br" {
@@ -948,7 +949,7 @@ pub fn convert_with_overrides(
         if let Some(ref rep) = styles[index].replaced {
             leaves[index] = Some(rep.measurement(
                 &mut style.style,
-                parent.map(|p| &p.style),
+                doc.ancestors(index).map(|i| &computed[i].style),
                 styles[index].authored_aspect_ratio.as_deref(),
             )?);
         }
@@ -980,8 +981,9 @@ pub fn convert_with_overrides(
     }
     fieldset::prepare(doc, &styles, &mut computed)?;
     let generated = before_boxes.iter().any(Option::is_some);
-    let formatted = first_line::prepare(doc, &styles, &computed, generated)?;
-    let mut independent_text = controls::prepare(doc, &styles, &mut computed, generated)?;
+    let formatted = first_line::prepare(doc, &styles, &computed, generated, &tree.calc)?;
+    let mut independent_text =
+        controls::prepare(doc, &styles, &mut computed, &mut leaves, generated)?;
     flex_percentages::prepare(doc, &styles, &computed, &mut independent_text)?;
     independent_text.extend(containment::labels(doc, &styles, &computed, &before_boxes)?);
     if let Some(labels) = flow::scroll_labels(doc, &styles, &computed, generated) {
@@ -1260,6 +1262,7 @@ impl Build<'_, '_, '_> {
                 Child::Text(_) => (),
             }
         }
+        self.check_image_line(index, &children)?;
         if node.name == "fieldset" {
             self.fieldset(index, &mut children, key)?;
         }

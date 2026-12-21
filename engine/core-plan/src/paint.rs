@@ -525,7 +525,7 @@ enum Source {
     Translate(u16, PaintField),
 }
 
-fn translate_kind(ordinal: u16) -> Option<PaintField> {
+pub(super) fn translate_kind(ordinal: u16) -> Option<PaintField> {
     use crate::vocab::StyleId;
     match ordinal {
         x if x == StyleId::Translate as u16 => Some(PaintField::Translate),

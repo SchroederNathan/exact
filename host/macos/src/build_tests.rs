@@ -106,7 +106,7 @@ fn video_controls_require_a_dedicated_development_host() {
 }
 
 #[test]
-fn origin_build_reports_audio_and_only_the_videos_that_request_controls() {
+fn origin_build_reports_unsupported_media_and_field_submits() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("app.contract"),
@@ -116,12 +116,18 @@ collection clips: Clip key id origin:
 
 component App:
   state shown = false
+  state draft = ""
+  action send:
+    draft = ""
   view:
     column:
       audio "assets/song.mp3" controls=true
       video "assets/clip.mp4" controls=false
       video "assets/clip.mp4" controls=shown
       video "assets/clip.mp4" controls=true
+      input bind=draft submit=send aria-label="Draft"
+      input bind=draft aria-label="Preview"
+      input bind=draft submit=send aria-label="Reply"
       list virtualized=true height=160 estimated-item-height=40:
         for c in clips:
           row height=40:
@@ -132,7 +138,7 @@ component App:
     let Err(super::BuildError::Presentation(failure)) =
         super::compile_presented_app(dir.path(), None)
     else {
-        panic!("the Origin build must refuse unsupported media before packaging");
+        panic!("the Origin build must refuse unsupported controls before packaging");
     };
     let sites = |key| {
         failure
@@ -145,6 +151,7 @@ component App:
     };
     assert_eq!(sites("node.Audio"), 1);
     assert_eq!(sites("host.macos.video-controls"), 2);
+    assert_eq!(sites("host.macos.field-submit"), 2);
 }
 
 #[cfg(target_os = "macos")]
