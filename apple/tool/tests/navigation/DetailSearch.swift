@@ -337,9 +337,12 @@ private final class EdgeChange {
   drain()
   host.reports.removeAll()
   for view in [results, pane.view!] {
-    let edge = objc_getAssociatedObject(view, EdgeChange.key) as? EdgeChange
-    edge?.send()
-    edge?.send()
+    guard let edge = objc_getAssociatedObject(view, EdgeChange.key) as? EdgeChange else {
+      preconditionFailure(
+        view === results ? "missing results observer" : "missing arrangement observer")
+    }
+    edge.send()
+    edge.send()
   }
   precondition(host.reports.isEmpty, "pane reentered layout from a trait callback")
   drain()

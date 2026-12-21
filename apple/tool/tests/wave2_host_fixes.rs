@@ -1133,12 +1133,12 @@ extension SessionView {{
         (
             "watchOwnerEdge(view) { [weak self] in self?.report() }",
             "if !(self is ResultPane) { watchOwnerEdge(view) { [weak self] in self?.report() } }",
-            "missed or repeated pane bar edge",
+            "missing results observer",
         ),
         (
             "watchOwnerEdge(view) { [weak self] in self?.report() }",
             "if self is ResultPane { watchOwnerEdge(view) { [weak self] in self?.report() } }",
-            "missed or repeated pane bar edge",
+            "missing arrangement observer",
         ),
         (
             "_ = applyControllerMinimum(host, root, pane)",
