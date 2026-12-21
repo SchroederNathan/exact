@@ -42,6 +42,9 @@ func test_scroll_offset() -> Double
 func test_resting_offset() -> Double
 
 final class TestScroll: CompletionScroll {
+  var cachedImages: [UInt32: CGImage] = [:]
+  var warmRequests: [UInt32] = []
+  var source = "image"
   override var animatingOffset: Bool { requestedAnimation }
   var simulatedTrack = false
   override var isTracking: Bool { simulatedTrack }
@@ -115,27 +118,35 @@ func collectRasterHostViews(in root: UIView) -> [RasterRowHostView] {
 // The list contains a pressable, so select the flat presenter's caption filter.
 func hasButtonCaptions(_: Snapshot) -> Bool { true }
 
-private var warmRequests: [UInt32] = []
+func rowRasterCachedAsset(
+  _ view: SessionView, _ asset: RowRasterPendingAsset
+) -> (CGImage, CGSize)? {
+  guard let scroll = view.views[2] as? TestScroll, let image = scroll.cachedImages[asset.nodeId]
+  else { return nil }
+  return (image, asset.pixels)
+}
+
 func rowRasterPendingAsset(
   _ view: SessionView, _ scene: Snapshot, _ id: UInt32, _ generation: UInt32,
   _ rect: CGRect, _ scale: CGFloat
 ) -> RowRasterPendingAsset? {
-  guard id == 61 || id == 62 else { return nil }
+  guard id == 61 || id == 62, let scroll = view.views[2] as? TestScroll else { return nil }
   return RowRasterPendingAsset(nodeId: id, nodeGeneration: generation, kind: id == 61 ? 0 : 1,
-    name: "image-\(id)", pixels: rect.size, fit: 3, scale: scale, style: 0)
+    name: "\(scroll.source)-\(id)", pixels: rect.size, fit: 3, scale: scale, style: 0)
 }
 
 func rowRasterWarmAsset(
   _ view: SessionView, _ asset: RowRasterPendingAsset, onScreen: Bool, _ done: @escaping (CGImage?) -> Void
 ) -> (NSString, UUID)? {
-  warmRequests.append(asset.nodeId)
+  guard let scroll = view.views[2] as? TestScroll else { return nil }
+  scroll.warmRequests.append(asset.nodeId)
   return (asset.name as NSString, UUID())
 }
 
 @main
 struct RowRasterHostSimTests {
   @MainActor
-  static func checkDeferredRows(_ view: SessionView, _ scroll: UIScrollView) {
+  static func checkDeferredRows(_ view: SessionView, _ scroll: TestScroll) {
     let scene = view.snapshot!
     func apply(_ ids: Set<UInt32>, removing: [UInt32] = [], moving: [UInt32] = []) -> Set<UInt32> {
       var touched = ids, gates = ids
@@ -452,9 +463,30 @@ struct RowRasterHostSimTests {
 
     setNode(61, kind: .nativeview, frame: overlap, parent: 60)
     setNode(55, kind: .text, frame: overlap, parent: 60, role: .text, text: "Photo")
+    scroll.cachedImages[61] = image
+    let photos = deferRows([60])
+    scroll.contentOffset.y = 590
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    check(waitUntil { photos.shelf.inFlightCount == 0 } && photos.activeTiles[60]?.decodedImages[61] != nil,
+      "expected the original photo")
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: true)
+    scroll.source = "replacement"
+    scroll.cachedImages[61] = nil
+    setNode(55, kind: .text, frame: overlap, parent: 60, role: .text, text: "Replacement")
+    check(apply([55, 61]).isEmpty && photos.shelf.inFlightCount == 1,
+      "expected a pending tile with the replacement text")
+    // A second row finishes decoding the image before this worker posts its result.
+    scroll.cachedImages[61] = image
+    let replacement = photos.captureRowIfEligible(
+      rowId: 60, rowNode: scene.node(60)!, view: view, snapshot: scene, scale: photos.currentScale(view))
+    check(waitUntil { photos.shelf.inFlightCount == 0 } && replacement != nil
+      && (photos.activeTiles[60]?.key == replacement?.snapshot.key
+        || (photos.activeTiles[60] == nil && view.views[55] != nil)),
+      "a cache fill during a redraw left the old photo and text visible")
+    scroll.cachedImages.removeAll()
     for mixed in [false, true] {
       if mixed { setNode(62, kind: .nativeview, frame: overlap, parent: 60) }
-      warmRequests.removeAll()
+      scroll.warmRequests.removeAll()
       let images = deferRows([60])
       let start = CACurrentMediaTime()
       func sample(_ offset: CGFloat, _ elapsed: Double) {
@@ -467,11 +499,11 @@ struct RowRasterHostSimTests {
       check(images.activeTiles[60] != nil && images.deferredAssetRepaints[60] != nil,
         "the approaching image did not defer")
       sample(414, 0.022)
-      check(!warmRequests.contains(61) && images.deferredAssetRepaints[60] != nil,
+      check(!scroll.warmRequests.contains(61) && images.deferredAssetRepaints[60] != nil,
         "lookahead dropped the deferred remote request")
       sample(465, 0.039)
       sample(475, 0.045)
-      check(warmRequests == (mixed ? [62, 61] : [61]) && images.deferredAssetRepaints.isEmpty,
+      check(scroll.warmRequests == (mixed ? [62, 61] : [61]) && images.deferredAssetRepaints.isEmpty,
         "a visible row did not request each image exactly once")
     }
   }

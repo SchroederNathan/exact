@@ -1087,9 +1087,8 @@ final class RowRasterHost {
     view: SessionView,
     scene: Snapshot
   ) {
-    if pendingOffscreenRows.removeValue(forKey: rowId) != nil {
-      inFlightTokens.removeValue(forKey: rowId)?.cancel()
-    }
+    pendingOffscreenRows.removeValue(forKey: rowId)
+    inFlightTokens.removeValue(forKey: rowId)?.cancel()
     let placed = view.placement(rowId)
     let parent = placed?.0 ?? view
     let frame = placed?.1 ?? scene.node(rowId)?.frame ?? .zero
@@ -1345,109 +1344,68 @@ final class RowRasterHost {
         key: renderSnap.key
       )
     }
-    let expectedKey = captured.snapshot.key
-    let expectedEpoch = shelf.envEpoch
-    if case .refusedPinnedBudget = admission {
-      // The uncached image can replace its live tile or fill the original deferred row.
-      inFlightTokens[rowId]?.cancel()
-      let token = RasterCancelToken()
-      inFlightTokens[rowId] = token
-      let cache = renderCache
-      queue.async { [weak self] in
-        let image = token.isCancelled ? nil : RowRasterPainter.render(renderSnap, cache: cache)
-        DispatchQueue.main.async {
-          guard let self, let owner = self.owner, let scene = owner.snapshot else { return }
-          guard !token.isCancelled, self.inFlightTokens[rowId] === token,
-            self.shelf.envEpoch == expectedEpoch
-          else { return }
-          self.inFlightTokens.removeValue(forKey: rowId)
-          guard let image, let node = scene.node(rowId), node.generation == nodeGeneration,
-            self.scrollOwner(rowId, in: scene) == scrollParent
-          else { return }
-          let current: CapturedRow
-          if let pending = self.pendingOffscreenRows[rowId] {
-            guard pending.nodeGeneration == nodeGeneration,
-              pending.captured?.snapshot.key == expectedKey
-            else { return }
-            current = captured
-          } else {
-            guard self.activeTiles[rowId]?.nodeGeneration == nodeGeneration,
-              let fresh = self.captureRowIfEligible(
-                rowId: rowId, rowNode: node, view: owner, snapshot: scene,
-                scale: self.currentScale(owner)),
-              fresh.snapshot.key == expectedKey
-            else { return }
-            current = fresh
-          }
-          self.installCapturedTile(
-            rowId: rowId, nodeGeneration: nodeGeneration, snapshotKey: renderSnap.key,
-            image: image, scale: renderScale, captured: current, view: owner, scene: scene,
-            warmAssets: !fastOffscreen)
-        }
-      }
-      return true
+    let stamp: RowRasterStamp?
+    switch admission {
+    case .admitted(let reservation):
+      stamp = reservation
+    case .refusedPinnedBudget:
+      guard activeTiles[rowId] != nil else { return false }
+      stamp = nil
+    default:
+      return false
     }
-    guard case .admitted(let stamp) = admission else { return false }
+    let expectedEpoch = shelf.envEpoch
     inFlightTokens[rowId]?.cancel()
     let token = RasterCancelToken()
     inFlightTokens[rowId] = token
     let cache = renderCache
     queue.async { [weak self] in
-      // Fast pre-render cancellation: skip CoreGraphics allocation & glyph rasterization entirely
-      // when the row already scrolled out or was materialized synchronously (`LLP 1250.002`).
       let image = token.isCancelled ? nil : RowRasterPainter.render(renderSnap, cache: cache)
       DispatchQueue.main.async {
-        guard let self, let owner = self.owner, let scene = owner.snapshot else { return }
-        let isLatest = !token.isCancelled && self.inFlightTokens[rowId] === token
-        if self.inFlightTokens[rowId] === token {
-          self.inFlightTokens.removeValue(forKey: rowId)
+        guard let self else { return }
+        let current = self.inFlightTokens[rowId] === token
+        if current { self.inFlightTokens.removeValue(forKey: rowId) }
+        let scene = self.owner?.snapshot
+        let node = scene?.node(rowId)
+        if let stamp {
+          let stored = self.shelf.finishWorker(
+            stamp: stamp, image: current && !fastOffscreen ? image : nil,
+            currentNodeGeneration: node?.generation)
+          if !fastOffscreen && !stored { return }
         }
-        let currentGen = scene.node(rowId)?.generation
-        let admitted = self.shelf.finishWorker(
-          stamp: stamp,
-          image: (fastOffscreen || !isLatest) ? nil : image,
-          currentNodeGeneration: currentGen
-        )
-        guard isLatest, self.shelf.envEpoch == expectedEpoch,
-          self.scrollOwner(rowId, in: scene) == scrollParent
+        guard current, !token.isCancelled, self.shelf.envEpoch == expectedEpoch,
+          let owner = self.owner, let scene, let node, node.generation == nodeGeneration,
+          self.scrollOwner(rowId, in: scene) == scrollParent, let image
         else { return }
-        let matchesPending =
-          self.pendingOffscreenRows[rowId].map {
-            $0.nodeGeneration == nodeGeneration && $0.captured?.snapshot.key == expectedKey
-          } ?? false
-        if fastOffscreen, let image, currentGen == nodeGeneration, matchesPending {
-          self.installCapturedTile(
-            rowId: rowId, nodeGeneration: nodeGeneration, snapshotKey: stamp.key, image: image,
-            scale: 1.0, captured: captured, view: owner, scene: scene, warmAssets: false)
-          return
+        let result: CapturedRow
+        if let pending = self.pendingOffscreenRows[rowId] {
+          guard pending.nodeGeneration == nodeGeneration,
+            pending.captured?.snapshot.key == captured.snapshot.key
+          else { return }
+          result = captured
+        } else {
+          guard !fastOffscreen else { return }
+          guard
+            let fresh = self.captureRowIfEligible(
+              rowId: rowId, rowNode: node, view: owner, snapshot: scene,
+              scale: self.currentScale(owner)),
+            fresh.snapshot.key == renderSnap.key
+          else {
+            // Another row can finish decoding an image between capture and publication.
+            if self.activeTiles[rowId] != nil {
+              self.restoreNativeRow(rowId, view: owner, scene: scene)
+            }
+            return
+          }
+          result = fresh
         }
-        guard admitted, let image, currentGen == nodeGeneration else {
-          // Do NOT fall back to synchronous main-thread rendering if the row was already
-          // evicted/cancelled by scrolling; only re-enqueue if still visible in the viewport.
-          return
-        }
-        // Only install directly when the row was still waiting offscreen or matches its captured key;
-        // skipping redundant full-tree re-capture when `matchesPending` cuts main CPU dramatically!
-        if matchesPending {
-          self.installCapturedTile(
-            rowId: rowId, nodeGeneration: nodeGeneration, snapshotKey: stamp.key, image: image,
-            scale: captured.snapshot.scale, captured: captured, view: owner, scene: scene,
-            warmAssets: true)
-          self.retryDeferredMatchingKey(stamp.key, view: owner, scene: scene)
-          return
-        }
-        // Re-verify row still matches digest before host-local presentation swap (no nested CATransaction.commit).
-        guard let rowNode = scene.node(rowId),
-          let fresh = self.captureRowIfEligible(
-            rowId: rowId, rowNode: rowNode, view: owner, snapshot: scene,
-            scale: captured.snapshot.scale),
-          fresh.snapshot.key == stamp.key
-        else { return }
         self.installCapturedTile(
-          rowId: rowId, nodeGeneration: nodeGeneration, snapshotKey: stamp.key, image: image,
-          scale: captured.snapshot.scale, captured: fresh, view: owner, scene: scene,
-          warmAssets: true)
-        self.retryDeferredMatchingKey(stamp.key, view: owner, scene: scene)
+          rowId: rowId, nodeGeneration: nodeGeneration, snapshotKey: renderSnap.key,
+          image: image, scale: renderScale, captured: result, view: owner, scene: scene,
+          warmAssets: !fastOffscreen)
+        if let stamp, !fastOffscreen {
+          self.retryDeferredMatchingKey(stamp.key, view: owner, scene: scene)
+        }
       }
     }
     return true
