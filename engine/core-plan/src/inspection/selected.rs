@@ -7,7 +7,6 @@ pub(super) struct CheckedBinding {
     pub(super) rule_idx: u32,
     pub(super) literal: Option<translate::Binding>,
     pub(super) computed: bool,
-    pub(super) filter_guard: bool,
     pub(super) themed_display: bool,
     pub(super) block_choice: Option<bool>,
     pub(super) reverse_scroll: bool,

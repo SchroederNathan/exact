@@ -474,6 +474,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             written: b.written,
             ..Default::default()
         };
+        let mut filter_guard = false;
         if let Some(reason) = unlinked {
             if bound_overflow(p, &b) {
                 c.refused_axis = Some("style.unlinked");
@@ -629,13 +630,13 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     }
                     // A dynamic binder can know calls that the entry does not link.
                     let filter = b.is_style(StyleId::Filter);
-                    c.filter_guard = SELECT & GUARD_CALLS != 0
+                    filter_guard = SELECT & GUARD_CALLS != 0
                         && filter
                         && closed
                         && code::closed_values(p, &b, |_| Some(())).is_none();
                     let masked = SELECT & GUARD_CALLS != 0
                         && links.property_mask & GUARD_CALLS == 0
-                        && (c.filter_guard
+                        && (filter_guard
                             || style == Some(P::DISPLAY) && computed::needs_guard_calls(p, &b));
                     let paint_ready = paint && (SELECT & GUARD_CALLS != 0 || closed || !filter);
                     c.computed = !masked
@@ -719,7 +720,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             styled && b.is_style(StyleId::FlexDirection) && sites::reverses_scroll(p, &b);
         c.node_check = c.reverse_scroll
             || c.check_press_target
-            || c.filter_guard
+            || filter_guard
             || c.refused_axis.is_some()
             || selected::needs_node_check::<SELECT>(&b, rule, c.computed);
         next += 1;
@@ -868,8 +869,10 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     .1
                     .and_then(|_| opt_out(b))
             };
-            let filter = |id: &BindingsId| p.binding(*id).is_style(StyleId::Filter);
-            for id in n.bindings.iter().filter(filter) {
+            for id in n.bindings.iter().filter(|id| {
+                let b = p.binding(*id);
+                b.is_style(StyleId::Filter)
+            }) {
                 if !is_leaf(i)
                     || (n.node_type != NodeType::Image as u8
                         && !sites::foreground_text(p, node_id, &linked))
@@ -1261,12 +1264,13 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             if SELECT & BOUND_STYLE != 0 && checked.computed && b.kind == BindingKind::Style {
                 let grid = b.id == StyleId::GridTemplateColumns as u16;
                 let display = b.id == StyleId::Display as u16;
+                let filter = SELECT & GUARD_CALLS != 0 && b.id == StyleId::Filter as u16;
                 // The block reader checks its own narrower set of root guards and theme names.
-                if (display || checked.filter_guard)
+                if (display || filter)
                     && checked.block_choice.is_none()
                     && ((checked.themed_display && in_region(n))
                         || !display_scope.is_some_and(|check| {
-                            let key = (u128::from(b.id) << 96)
+                            let key = (u128::from(filter) << 96)
                                 | (u128::from(n.arm.map_or(u32::MAX, |a| a.0)) << 64)
                                 | (u128::from(b.expr.offset) << 32)
                                 | u128::from(b.expr.len);
