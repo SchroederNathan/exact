@@ -144,6 +144,36 @@ fn only_a_fixed_literal_uses_the_text_session() {
 }
 
 #[test]
+fn the_slot_parent_decides_whether_a_link_needs_inline_controls() {
+    let calls = "      Panel():\n        text \"Other\" href=\"/\"\n".repeat(64);
+    let source = format!(
+        r#"component App:
+  view:
+    column:
+      button "Save" -exact-control-size="small"
+{calls}component Panel:
+  slot
+  view:
+    column:
+      children
+"#
+    );
+    let mut plan = contract::compile(&source).unwrap();
+    assert_eq!(plan.component_uses.len(), 64);
+    assert_eq!(plan.component_use_frames.len(), 64);
+    let titles = button_metrics::content(&plan).titles;
+    assert_eq!(titles, [((1, 2), ["Save".to_owned()].into())].into());
+    let inline = |plan: &exact_plan::Plan| {
+        swift_link::text_sources(&mut Vec::new(), false, false, plan, false)
+    };
+    assert!(!inline(&plan));
+    // Contract only permits explicit runs in a paragraph. A decoded plan can use a slot.
+    let parent = plan.component_slots[0].parent.unwrap();
+    plan.nodes.to_mut()[parent.0 as usize].node_type = exact_schema::NodeType::Text as u8;
+    assert!(inline(&exact_plan::Plan::decode(&plan.encode()).unwrap()));
+}
+
+#[test]
 fn only_macos_release_archives_merge_functions_and_tails() {
     let own = Selected::of(&BuildAction::LinkOwn(Own::Core));
     for (target, development, debug_info, merge, outline) in [
