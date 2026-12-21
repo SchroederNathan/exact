@@ -859,7 +859,6 @@ impl<'a> Document<'a> {
                                     return Err("script before document is ready".into());
                                 }
                                 inline_time = Some(when);
-                                result.inline_call = true;
                             }
                             calls.extend(found);
                         }
@@ -907,7 +906,7 @@ impl<'a> Document<'a> {
             result.push(tree.root_element(), None);
             result.html = Cow::Owned(tree);
             result.constructed_from = Some(start);
-            result.inline_call = true;
+            inline_time = Some(When::Here);
             calls.push(Call {
                 selectors,
                 done: true,
@@ -1040,6 +1039,7 @@ impl<'a> Document<'a> {
         if onload_fn.is_some() {
             return Err("script".into());
         }
+        result.inline_call = inline_time.is_some();
         if let Some((when, found)) = load_calls.pop() {
             if !calls.is_empty() || !load_calls.is_empty() {
                 return Err("script order".into());

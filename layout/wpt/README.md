@@ -905,7 +905,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   elements per template. The expanded tree may contain at most 1,280
   new elements, counting each break at its own loop depth. Require an
   unstyled document with at most an empty harness log before the script
-  and one final class check.
+  and one final class check. The check runs synchronously while the
+  document is still parsing, so the harness can fill an existing log
+  but cannot append one yet.
 
   The converter expands only the solver input. In the browser the
   original script creates every column in both documents. The reading
