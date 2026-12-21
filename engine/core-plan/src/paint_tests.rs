@@ -129,33 +129,51 @@ fn foreground_blur_checks_each_callers_text_argument() {
         links.admit(&decoded).unwrap().missing
     };
     let gap: Counts = [("style-binding.computed".into(), 1)].into();
-    for calls in [[r#"" ""#, "term"], ["term", r#"" ""#]] {
-        let p = plan(&format!(
-            r#"component App:
+    let check_callers = |[first, second]: [&str; 2], local: &str, filter: &str| {
+        let p = contract::compile_at_tier(
+            &format!(
+                r#"component App:
   state term = "Lake"
-  state active = true
+  state active = false
   view:
     column:
-      Panel(query={})
-      Panel(query={})
+      Panel(seed={first})
       if active:
-        text "Peak"
-component Panel(query: string):
+        Panel(seed={second})
+component Panel(seed: string):
+  {local}
   view:
-    text "Lake" filter=(query.trim().isEmpty() ? "none" : "blur(2px)")
-"#,
-            calls[0], calls[1]
-        ));
+    text "Lake" filter={filter}
+"#
+            ),
+            contract::ComponentTier::Frames,
+        )
+        .unwrap();
         assert_eq!(p.component_uses.len(), 2);
-        assert_eq!(check(&p), Counts::new());
+        assert_eq!(check(&p), Counts::new(), "{local}");
         for caller in &p.component_uses {
             let mut wrong = p.clone();
             wrong.args[caller.args.start as usize].expr = p.slots[1].init;
-            assert_eq!(check(&wrong), gap);
+            assert_eq!(check(&wrong), gap, "{local}");
         }
         let mut scoped = p;
         scoped.slots[0].owner = Some(scoped.component_defs[0].arm);
         assert_eq!(check(&scoped), gap);
+    };
+    for calls in [[r#"" ""#, "term"], ["term", r#"" ""#]] {
+        let choice = r#"(seed.trim().isEmpty() ? "none" : "blur(2px)")"#;
+        check_callers(calls, "", choice);
+        check_callers(
+            calls,
+            "state query = seed",
+            &choice.replace("seed", "query"),
+        );
+        check_callers(
+            calls,
+            "derive clean = seed.trim()",
+            &choice.replace("seed.trim()", "clean"),
+        );
+        check_callers(calls, &format!("derive effect = {choice}"), "effect");
     }
 }
 

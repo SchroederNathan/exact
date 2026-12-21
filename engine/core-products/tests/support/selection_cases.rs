@@ -43,8 +43,9 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
         Panel(label="Fixed", query=" ")
         Panel(label="Live", query=query)
 component Panel(label: string, query: string):
+  derive effect = query.trim().isEmpty() ? "none" : "blur(3px)"
   view:
-    text label testId=label filter=(query.trim().isEmpty() ? "none" : "blur(3px)")
+    text label testId=label filter=effect
 "#,
         "query.trim().isEmpty()",
         r#"query == " ""#,

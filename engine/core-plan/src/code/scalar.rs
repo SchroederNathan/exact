@@ -10,7 +10,7 @@ use exact_plan::{
 
 #[derive(Default)]
 struct Checked<'a> {
-    seen: BTreeSet<(u32, usize)>,
+    seen: BTreeSet<(bool, u32, usize)>,
     scope: Option<&'a DisplayScope<'a>>,
 }
 
@@ -64,29 +64,33 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
         return None;
     }
     let rotation = crate::paint::rotates(b);
-    let mounted = FILTER && expected.is_none();
+    // Local initializers and unsettled derives run in the mounted frame.
+    // Root derives run before late root slots are ready.
+    let mounted = FILTER && (expected.is_none() || arm.is_some());
     let check_body = result::<COMPONENTS, SELECT, FILTER>;
     let mut checked_input = |reader, op, id| {
-        if COMPONENTS && mounted && op == Op::LoadDerive {
-            let row = plan.derives.get(id as usize)?;
-            if row.unsettled {
-                if !checked.seen.insert((id, depth)) {
-                    return Some(row.ty);
+        let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
+        let slot = op == Op::LoadSlot;
+        if slot && (!mounted || plan.slots[id as usize].owner.is_none()) {
+            return Some(ty);
+        }
+        if checked.seen.insert((slot, id, depth)) {
+            let (owner, expr) = if slot {
+                let local = &plan.slots[id as usize];
+                (local.owner, local.init)
+            } else if let Some(expr) = super::domain::alternative_body(plan, id) {
+                (plan.derives[id as usize].owner, expr)
+            } else {
+                if !COMPONENTS || !mounted {
+                    return None;
                 }
                 return checked.scope?.text_argument(id, |arm, expr| {
                     let arg = BindingsRow { expr, ..*b };
                     check_body(plan, arm, &arg, None, checked, depth + 1, calls)
                         == Some(Kind::String)
                 });
-            }
-        }
-        let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
-        if op == Op::LoadDerive && checked.seen.insert((id, depth)) {
-            let inner = BindingsRow {
-                expr: super::domain::alternative_body(plan, id)?,
-                ..*b
             };
-            let owner = plan.derives[id as usize].owner;
+            let inner = BindingsRow { expr, ..*b };
             let row = plan.type_(ty);
             let kind = check_body(plan, owner, &inner, Some(ty), checked, depth + 1, calls)?;
             if kind != row.kind {

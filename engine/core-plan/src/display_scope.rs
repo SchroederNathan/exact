@@ -155,6 +155,10 @@ pub(super) fn input_type<const COMPONENTS: bool>(
         Opcode::LoadDerive => {
             let row = p.derives.get(id as usize)?;
             if row.unsettled {
+                // The mounted scope has already checked every caller's frame.
+                if mounted && COMPONENTS && row.owner.is_some() {
+                    return Some(row.ty);
+                }
                 // Inlining can leave a Boolean argument in the caller's row.
                 // Check visibility at every read, even for a body already checked.
                 return (rotation
