@@ -38,6 +38,13 @@ fn an_index_guard_can_count_computed_lists() {
         r#"query.replaceAll(" ", "-").split("-")"#,
         r#"(42).toFixed(2).split(".")"#,
         "match parseNumber(query) { case some(n) => range(n), case none => [1] }",
+        r#"[formatTime(1000, 0, "short")]"#,
+        r#"data.map(s => formatNumber(s.length, "currency", "USD"))"#,
+        r#"[formatNumber(count, "decimal", 2)]"#,
+        r#"[formatDay(count, 0, 0, "day")]"#,
+        r#"[formatDate(1000, 0, "medium"), formatDate("2025-05-03", 0, "iso")]"#,
+        r#"match calendarDiff("2000-01-01", "2003-01-01", "years") { case some(n) => range(n), case none => [] }"#,
+        "[performanceNow()]",
         r#"[Entry(name="Lake", names=data)]"#,
     ] {
         let p = plan(&format!(
@@ -95,6 +102,15 @@ fn an_index_source_can_only_compare_compatible_lists_for_equality() {
 fn an_index_source_checks_the_inputs_to_list_calls() {
     for (initial, invalid, derive) in [
         ("2", r#""no""#, "range(source)"),
+        ("2", "false", r#"[formatTime(source, 0, "short")]"#),
+        ("2", "false", r#"[formatNumber(source, "decimal")]"#),
+        ("2", "true", r#"[formatDate(source, 0, "medium")]"#),
+        ("2", "true", r#"[formatDay(0, source, 0, "day")]"#),
+        (
+            r#""2025-01-02""#,
+            "1",
+            r#"match calendarDiff(source, "2025-06-01", "months") { case some(n) => range(n), case none => [] }"#,
+        ),
         (
             r#"["Lake"]"#,
             "2",

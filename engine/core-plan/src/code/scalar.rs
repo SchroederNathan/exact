@@ -90,12 +90,24 @@ fn producer_call(
     call: Stdlib,
 ) -> Option<Operand> {
     use Stdlib::*;
+    if call == PerformanceNow {
+        return Some((Number, Plain));
+    }
+    // Lowering appends the format locale after the authored arguments.
+    if call.localized() && stack.pop()?.0 != String {
+        return None;
+    }
     let (kind, detail) = stack.pop()?;
     let mut take = |kind| stack.pop().filter(|v| v.0 == kind).map(|v| v.1);
     let result = match (call, kind, detail) {
         (First, List, _) => return Some((Optional, detail)),
         (At, Number, _) => return Some((Optional, take(List)?)),
         (ParseNumber, String, _) => return Some((Optional, Scalar(Number))),
+        (CalendarDiff, String, _) => {
+            take(String)?;
+            take(String)?;
+            return Some((Optional, Scalar(Number)));
+        }
         (Range, Number, _) => return Some((List, Scalar(Number))),
         (Split, String, _) if take(String).is_some() => return Some((List, Scalar(String))),
         (Slice, Number, _) if take(Number).is_some() => {
@@ -117,7 +129,26 @@ fn producer_call(
             _,
         ) => String,
         (ToFixed | FormatDecimal, Number, _) if take(Number).is_some() => String,
-        (ReplaceAll, String, _) if take(String).is_some() && take(String).is_some() => String,
+        (FormatNumber, Number | String, _) => {
+            take(String)?;
+            take(Number)?;
+            String
+        }
+        (FormatDate | FormatTime | FormatDay, String, _) => {
+            take(Number)?;
+            if call == FormatDay {
+                take(Number)?;
+            }
+            match (call, stack.pop()?.0) {
+                (_, Number) | (FormatDate, String) => String,
+                _ => return None,
+            }
+        }
+        (T, List, Empty | Scalar(String)) | (ReplaceAll, String, _) => {
+            take(String)?;
+            take(String)?;
+            String
+        }
         (ToString, Bool | Number | String, _) => String,
         (Min | Max, Number, _) if take(Number).is_some() => Number,
         (Round | Ceil | Floor | Sin | Cos, Number, _) => Number,
