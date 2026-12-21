@@ -1058,10 +1058,10 @@ impl Scan {
                     // A closing edge can cancel the next opening
                     // edge at this boundary after the word fits.
                     let last = i - 1;
+                    let items = p.break_space_items();
                     let separate = last > m.settled
                         && p.kept_space(last)
-                        && (!p.flow.same_text_item(last - 1, last)
-                            || p.bidi.level(last - 1) != p.bidi.level(last))
+                        && items.binary_search_by_key(&last, |r| r.start).is_ok()
                         && !p.emergency_at(last);
                     let before = if separate {
                         pen(last) + p.edge_width_at(last).0

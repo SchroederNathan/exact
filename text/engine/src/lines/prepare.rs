@@ -615,6 +615,7 @@ impl Prepared {
                             if run.end == i
                                 && flow.cells[i - 1].is_text()
                                 && flow.style(i - 1) == c_style
+                                && itemization.context(i - 1) == itemization.context(i)
                                 && merged.level(i - 1) == merged.level(i) =>
                         {
                             run.end += 1

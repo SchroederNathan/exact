@@ -60,6 +60,22 @@ fn items_for(pattern: &str, direction: Direction) -> Items {
 }
 
 fn padded_items(pattern: &str, direction: Direction, padding_end: LayoutUnit) -> Items {
+    inline_items(
+        pattern,
+        direction,
+        padding_end,
+        [LayoutUnit::ZERO; 2],
+        LayoutUnit::ZERO,
+    )
+}
+
+fn inline_items(
+    pattern: &str,
+    direction: Direction,
+    padding_end: LayoutUnit,
+    [margin_start, margin_end]: [LayoutUnit; 2],
+    atomic_width: LayoutUnit,
+) -> Items {
     let mut items = Items::default();
     let mut source = 0;
     let mut text = String::new();
@@ -91,20 +107,24 @@ fn padded_items(pattern: &str, direction: Direction, padding_end: LayoutUnit) ->
                     continuation: false,
                     padding_start: LayoutUnit::ZERO,
                     border_start: LayoutUnit::ZERO,
-                    margin_start: LayoutUnit::ZERO,
+                    margin_start,
                     vertical_align: VerticalAlign::Baseline,
-                    paint_only: padding_end == LayoutUnit::ZERO,
+                    paint_only: [padding_end, margin_start, margin_end] == [LayoutUnit::ZERO; 3],
                 }
             }
             ']' => ItemKind::InlineBoxEnd {
                 node: boxes.pop().unwrap(),
                 padding_end,
                 border_end: LayoutUnit::ZERO,
-                margin_end: LayoutUnit::ZERO,
+                margin_end,
             },
             _ => ItemKind::AtomicInline {
                 node: key,
-                width: LayoutUnit::ZERO,
+                width: if ch == 'A' {
+                    atomic_width
+                } else {
+                    LayoutUnit::ZERO
+                },
                 height: LayoutUnit::ZERO,
                 baseline: LayoutUnit::ZERO,
                 vertical_align: VerticalAlign::Baseline,
@@ -482,6 +502,38 @@ fn a_nowrap_separator_must_fit_before_the_following_space_hangs() {
         let p = Prepared::new(&items, &styles, settings, &mut shaper).unwrap();
         let lines = p.layout(&mut shaper, None);
         assert_eq!(lines.iter().map(|l| l.bytes.end).collect::<Vec<_>>(), ends);
+        check_line_breaks(&p, &mut shaper, &lines);
+    }
+}
+
+#[test]
+fn kept_spaces_follow_box_boundaries_even_with_one_text_style() {
+    for (pattern, direction, width, margins, count, x) in [
+        ("A [ XX]A", Direction::Ltr, 19., [-11., 0.], 3, 0.),
+        ("A [ XX]A", Direction::Ltr, 19., [-10., 0.], 4, 0.),
+        ("XX A[ X ]YA", Direction::Rtl, 40., [-15., -30.], 2, 35.),
+    ] {
+        let items = inline_items(
+            pattern,
+            direction,
+            LayoutUnit::ZERO,
+            margins.map(px),
+            px(10.),
+        );
+        let style = TextStyle {
+            white_space: WhiteSpace::BreakSpaces,
+            ..Default::default()
+        };
+        let settings = Settings {
+            width: px(width),
+            direction,
+            ..Default::default()
+        };
+        let mut shaper = DeterministicShaper { em: 10. };
+        let p = Prepared::new(&items, &[style], settings, &mut shaper).unwrap();
+        let lines = p.layout(&mut shaper, None);
+        assert_eq!(lines.len(), count, "{pattern}");
+        assert_eq!(lines[0].atomics[0].inline, px(x), "{pattern}");
         check_line_breaks(&p, &mut shaper, &lines);
     }
 }
