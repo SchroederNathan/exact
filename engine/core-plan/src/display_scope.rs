@@ -453,8 +453,12 @@ impl DisplayScope<'_> {
 
     // An index needs a list, but it never reads an item. Follow direct aliases
     // and callers without restricting computed lists to scalar guard operations.
-    pub(super) fn index_subject(&self, subject: exact_plan::Code) -> Option<()> {
+    pub(super) fn index_subject<const COMPONENTS: bool>(
+        &self,
+        subject: exact_plan::Code,
+    ) -> Option<()> {
         let p = self.plan;
+        let slot_base = p.derives.len();
         let mut pending = vec![subject];
         let mut seen = BTreeSet::new();
         while let Some(expr) = pending.pop() {
@@ -464,7 +468,7 @@ impl DisplayScope<'_> {
                 if p.type_(slot.ty).kind != TypeKind::List {
                     return None;
                 }
-                if slot.owner.is_some() && seen.insert((true, id)) {
+                if slot.owner.is_some() && seen.insert(slot_base + id as usize) {
                     pending.push(slot.init);
                 }
             } else if let Some(id) = crate::direct(&code, Opcode::LoadDerive) {
@@ -472,10 +476,10 @@ impl DisplayScope<'_> {
                 if p.type_(row.ty).kind != TypeKind::List {
                     return None;
                 }
-                if !seen.insert((false, id)) {
+                if !seen.insert(id as usize) {
                     continue;
                 }
-                if row.unsettled && p.component_prop(id).is_some() {
+                if COMPONENTS && row.unsettled && p.component_prop(id).is_some() {
                     self.check_arguments(id, |_, arg| {
                         pending.push(arg);
                         Some(())

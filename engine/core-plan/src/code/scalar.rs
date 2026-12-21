@@ -161,7 +161,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool>(
                     return None;
                 }
                 if FILTER && step.op == Op::LoadIndex {
-                    scope?.index_subject(source.subject)?;
+                    scope?.index_subject::<COMPONENTS>(source.subject)?;
                 }
                 let project = |item| {
                     let row = plan.type_(item);
