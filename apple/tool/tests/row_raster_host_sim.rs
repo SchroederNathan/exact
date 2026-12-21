@@ -517,6 +517,8 @@ struct RowRasterHostSimTests {
       "native row restoration exposed an inert control")
     test_scene_set_side_flags(11, false, false)
 
+    let atRow = overlap.offsetBy(dx: 0, dy: 620)
+    setNode(59, kind: .pressable, flags: SceneFlag.pressable, frame: atRow, parent: 2)
     setNode(60, kind: .box, frame: CGRect(x: 0, y: 620, width: 390, height: 72),
       parent: 2, role: .listitem)
     for id: UInt32 in [61, 62, 63] {
@@ -594,6 +596,25 @@ struct RowRasterHostSimTests {
       && shared.activeTiles[60] == nil, "an unowned redraw left the old text on screen")
     shared.shelf.finishWorker(stamp: stamp, image: nil, currentNodeGeneration: 1)
     RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
+
+    setNode(57, kind: .pressable, flags: SceneFlag.pressable, frame: overlap, parent: 60)
+    setNode(58, kind: .text, frame: atRow, parent: 2, role: .text, text: "After")
+    let between = deferRows([60])
+    for id: UInt32 in [58, 59] {
+      view.update(id)
+      view.mount(id)
+    }
+    scroll.contentOffset.y = 590
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll)
+    check(between.activeTiles[60] != nil && view.views[59]?.superview === scroll
+      && view.views[58]?.superview === scroll, "expected a tile between native siblings")
+    test_scene_set_side_flags(61, true, false)
+    changeAppearance(between)
+    let order = scroll.subviews.map(\.tag).filter { [59, 61, 62, 57, 58].contains($0) }
+    check(order == [59, 61, 62, 57, 58], "a restored row moved behind earlier siblings")
+    check(view.views[57] != nil
+      && scroll.hitTest(CGPoint(x: atRow.midX, y: atRow.midY), with: nil) === view.views[57],
+      "the earlier sibling intercepted a restored control")
   }
 
   @MainActor

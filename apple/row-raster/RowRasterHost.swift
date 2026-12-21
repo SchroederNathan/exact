@@ -1174,6 +1174,24 @@ final class RowRasterHost {
     }
     var lastView: [ObjectIdentifier: UIView] = [:]
     var lastLayer: [ObjectIdentifier: CALayer] = [:]
+    // A flat row shares its scroll view with the previous row's last mounted child.
+    if let parent = UInt32(exactly: scene.parent(rowId)), let scroll = view.views[parent] {
+      let key = ObjectIdentifier(scroll)
+      var earlier = Array(scene.children(parent).prefix { $0 != rowId })
+      while let id = earlier.popLast() {
+        if let sibling = view.views[id] ?? activeTiles[id]?.view {
+          guard sibling.superview === scroll else { continue }
+          lastView[key] = sibling
+          break
+        }
+        #if APPEARANCE
+          if lastLayer[key] == nil, let layer = view.layers[id], layer.superlayer === scroll.layer {
+            lastLayer[key] = layer
+          }
+        #endif
+        earlier.append(contentsOf: scene.children(id))
+      }
+    }
     for id in ids {
       view.mount(
         id, ordering: true, tail: false, framing: true, lastView: &lastView, lastLayer: &lastLayer)
