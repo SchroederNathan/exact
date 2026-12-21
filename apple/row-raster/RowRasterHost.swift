@@ -46,7 +46,7 @@ final class RowRasterHost {
   var deferredAssetRepaints: [UInt32: (scrollId: UInt32, nodeGeneration: UInt32, wait: AssetWait)] =
     [:]
   private var inFlightTokens: [UInt32: RasterCancelToken] = [:]
-  private var uncachedScrollRedraw = false
+  private(set) var uncachedScrollRedraw = false
   var warmingAssets: [UInt32: [UInt32: WarmTicket]] = [:]
   var warmDecodedImages: [UInt32: [UInt32: RowRasterDecodedAsset]] = [:]
   var reportedNaturalSizes: [UInt32: RowRasterPendingAsset] = [:]
@@ -1053,6 +1053,7 @@ final class RowRasterHost {
       widthPx: widthPx,
       heightPx: heightPx
     )
+    guard let bytes = key.alignedByteCount, bytes <= shelf.maxBytes else { return nil }
     let rasterSnap = RowRasterSnapshot(
       key: key,
       sizePt: CGSize(width: rowW, height: rowH),

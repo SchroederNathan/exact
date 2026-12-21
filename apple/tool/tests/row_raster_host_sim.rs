@@ -593,11 +593,35 @@ struct RowRasterHostSimTests {
     scroll.warmReplies[62]?(image)
     check(paired.deferredAssetRepaints[60]?.wait == .raster,
       "the second image must wait for the active redraw")
+    let busyReads = scroll.imageReads
+    paired.retryWaitingRasters(view: view, scene: scene)
+    paired.flushDeferredAssetRepaints(view: view, scroll: scroll)
+    check(scroll.imageReads == busyReads, "a busy redraw slot caused another capture")
     check(waitUntil { paired.activeTiles[60]?.decodedImages.count == 2 }
       && paired.activeTiles[60]?.view === tile && paired.deferredAssetRepaints[60] == nil,
       "a second image under pressure displaced a live tile")
     budget.finishWorker(stamp: full, image: nil, currentNodeGeneration: 1)
     RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
+    paired.deferredAssetRepaints[60] = (2, row.generation, .raster)
+    scroll.contentOffset.y = 400
+    let waitingReads = scroll.imageReads
+    paired.retryWaitingRasters(view: view, scene: scene)
+    let fling = CACurrentMediaTime()
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: fling)
+    scroll.contentOffset.y = 590
+    RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: fling + 0.005)
+    paired.retryWaitingRasters(view: view, scene: scene)
+    check(paired.currentScrollVelocity(2) >= 10_000 && scroll.imageReads == waitingReads
+      && paired.deferredAssetRepaints[60]?.wait == .raster,
+      "an offscreen or fast-moving tile retried ahead of visible rows")
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
+    check(scroll.imageReads > waitingReads && paired.deferredAssetRepaints[60] == nil,
+      "a visible waiting row did not resume on stop")
+    var oversized = row
+    oversized.height = 100_000
+    check(paired.captureRowIfEligible(rowId: 60, rowNode: oversized, view: view,
+      snapshot: scene, scale: paired.currentScale(view)) == nil,
+      "an oversized row could enter the redraw queue")
     scroll.warmReplies.removeAll()
     view.views[56] = other
     for besideDrag in [false, true] {

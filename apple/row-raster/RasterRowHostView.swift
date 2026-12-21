@@ -145,6 +145,7 @@ extension RowRasterHost {
         continue
       }
       if vel >= 10_000 { continue }
+      if entry.wait == .raster && !scroll.bounds.intersects(rowNode.frame) { continue }
       if entry.wait == .remote && vel >= 1_500
         && isFarOffscreen(rowFrame: rowNode.frame, scroll: scroll)
       {
@@ -157,6 +158,7 @@ extension RowRasterHost {
     guard !ready.isEmpty else { return }
     let scale = currentScale(view)
     for item in ready {
+      if uncachedScrollRedraw && deferredAssetRepaints[item.rowId]?.wait == .raster { continue }
       repaintTileAfterWarm(
         rowId: item.rowId, nodeGeneration: item.nodeGeneration, view: view, scene: scene,
         scale: scale)
@@ -291,6 +293,11 @@ extension RowRasterHost {
 
   func retryWaitingRasters(view: SessionView, scene: Snapshot) {
     for (rowId, entry) in deferredAssetRepaints where entry.wait == .raster {
+      if uncachedScrollRedraw { return }
+      guard let scroll = view.views[entry.scrollId] as? UIScrollView,
+        currentScrollVelocity(entry.scrollId) < 10_000, let row = scene.node(rowId),
+        scroll.bounds.intersects(row.frame)
+      else { continue }
       repaintTileAfterWarm(
         rowId: rowId, nodeGeneration: entry.nodeGeneration, view: view, scene: scene,
         scale: currentScale(view))
