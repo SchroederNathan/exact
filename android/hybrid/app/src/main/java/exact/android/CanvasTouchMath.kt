@@ -568,6 +568,10 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
     private fun sendScrollReport(node: SceneNode, owner: ScrollOwner = ownerOf(node)) {
         lastReported = owner
         lastReportedOffset = node.reportOffset
+        // A captured move can report a hidden write before visibility returns.
+        scene.scrollRequests?.get(node.id)?.takeIf {
+            it.generation == owner.generation && it.across == owner.across
+        }?.reportDue = false
         scrollReportInFlight = true
         onScrollReport(node.id, lastReportedOffset)
     }
