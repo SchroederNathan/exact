@@ -6,7 +6,7 @@ use exact_plan::{
     TypesId,
 };
 
-use Detail::{Empty, Member, Nested, Plain, Scalar, Typed};
+use Detail::{Empty, Failure, Member, Nested, Plain, Scalar, Typed};
 use Kind::{Bool, List, Number, Option as Optional, Record, String};
 
 #[derive(Default)]
@@ -25,6 +25,7 @@ enum Detail {
     // prove membership in the expected set.
     Member,
     Empty,
+    Failure,
     Scalar(Kind),
     Typed(TypesId),
     Nested(usize),
@@ -61,6 +62,7 @@ fn declared(p: &Plan, ty: TypesId) -> Operand {
 fn element(p: &Plan, nested: &[Operand], detail: Detail) -> Option<Operand> {
     Some(match detail {
         Nested(i) => nested[i],
+        Failure => (Record, Failure),
         Typed(ty) => declared(p, ty),
         Scalar(kind) => (kind, Plain),
         _ => return None,
@@ -76,6 +78,9 @@ fn combine(p: &Plan, nested: &[Operand], a: Operand, b: Operand) -> Option<Opera
         (x.0 == y.0).then_some(())?;
         match (x.0, x.1, y.1) {
             (String, _, _) => return Some((String, Plain)),
+            (Record, Failure, Typed(ty)) | (Record, Typed(ty), Failure) => {
+                return p.is_failure_record(ty).then_some(a)
+            }
             (List | Optional, Empty, _) => return Some(b),
             (List | Optional, _, Empty) => return Some(a),
             (List | Optional, ..) => {
@@ -432,6 +437,24 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                 operand_kind(ty)?
             }
             Op::LoadResource if producer => operand_kind(plan.resources.get(arg as usize)?.ty)?,
+            Op::PendingResource
+            | Op::CurrentResource
+            | Op::FailedResource
+            | Op::HasMoreResource
+            | Op::CappedResource
+            | Op::PendingMoreResource
+            | Op::FailedMoreResource
+            | Op::PendingMutation
+            | Op::FailedMutation
+                if producer =>
+            {
+                Bool
+            }
+            Op::FailureResource | Op::FailureMutation | Op::FailureMoreResource if producer => {
+                // Inlined matches need no record in the plan's type table.
+                detail = Failure;
+                Optional
+            }
             Op::LoadResource if SELECT & super::VIEWPORT_GUARD != 0 && rotation => {
                 let resource = plan.resources.get(arg as usize)?;
                 let row = plan.type_(resource.ty);
@@ -488,13 +511,14 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                 continue;
             }
             // A producer merges only records with the same declared type.
-            Op::Field if producer || target.is_none() => {
-                let (Record, Typed(ty)) = stack.pop()? else {
-                    return None;
-                };
-                let field = plan.type_(ty).fields.iter().nth(arg as usize)?;
-                operand_kind(plan.field(field).ty)?
-            }
+            Op::Field if producer || target.is_none() => match stack.pop()? {
+                (Record, Typed(ty)) => {
+                    let field = plan.type_(ty).fields.iter().nth(arg as usize)?;
+                    operand_kind(plan.field(field).ty)?
+                }
+                (Record, Failure) if (arg as usize) < Plan::FAILURE_FIELDS.len() => String,
+                _ => return None,
+            },
             Op::DropLocal => {
                 locals.pop()?;
                 continue;

@@ -73,6 +73,48 @@ component App:
 }
 
 #[test]
+fn an_index_guard_counts_rows_selected_by_resource_status() {
+    for subject in [
+        "item.names",
+        r#"current(item) ? item.names : ["Wait"]"#,
+        r#"pending(item) ? ["Wait"] : item.names"#,
+        r#"failed(item) ? ["Error"] : item.names"#,
+        "match failure(item) { case some(e) => [e.message], case none => item.names }",
+    ] {
+        let source = format!(
+            r#"type Result = {{ names: string[] }}
+component App:
+  state query = ""
+  resource item = get() as shape Result
+  derive rows = {subject}
+  view:
+    column:
+      for row, i in rows key=i:
+        text row filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")
+"#
+        );
+        let p = plan(&source);
+        check_filter_mount(&p, true);
+        if subject.contains("failure(item)") {
+            let alias = source.replace("failure(item)", "last").replace(
+                "  derive rows",
+                "  derive last = failure(item)\n  derive rows",
+            );
+            check_filter_mount(&plan(&alias), true);
+            let mut bad = p;
+            let code = bad.derives[0].body;
+            let field = exact_plan::bytecode::instructions_of(bad.code_at(code))
+                .map(Result::unwrap)
+                .find(|i| i.op == Opcode::Field)
+                .unwrap();
+            assert_eq!(field.args[0], 1);
+            bad.code.to_mut()[code.offset as usize + field.pc + 1] = 3;
+            check_filter_mount(&bad, false);
+        }
+    }
+}
+
+#[test]
 fn an_index_guard_counts_routes_from_the_declared_router() {
     for subject in [
         "stack(nav)",
