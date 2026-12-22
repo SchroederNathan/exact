@@ -1280,7 +1280,7 @@ impl Layout {
                         break;
                     }
                     let skip_cross =
-                        skip_cross && !self.items[self.i].refits_column_width(&self.c, ctx.tree);
+                        skip_cross && !self.items[self.i].refits_inline_size(&self.c, ctx.tree);
                     if skip_cross {
                         l.main_used += i64::from(self.targets[self.i].size.raw());
                     }

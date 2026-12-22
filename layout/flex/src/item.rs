@@ -879,11 +879,10 @@ impl Item {
         tree.deps(self.node).available_block != 0
             || tree.hints(self.node).intrinsic_depends_on_block != 0
     }
-    // Descendants can size an automatic width or constrain a stretched
-    // or definite width once the distributed height is definite.
-    pub fn refits_column_width(&self, c: &Container, tree: &dyn LayoutTree) -> bool {
-        c.main == 1
-            && self.axis == 1
+    // Distribution can give descendants a block basis in a parallel
+    // column item or an orthogonal row item. Refit the item's inline size.
+    pub fn refits_inline_size(&self, c: &Container, tree: &dyn LayoutTree) -> bool {
+        self.axis == 1
             && self.cross.is_some()
             && self.definite_main(c)
             && (self.needs_inline_fit || !self.stretch && self.metrics.size[0].is_none())
@@ -900,7 +899,7 @@ impl Item {
         parent: &ConstraintSpace,
         kind: &mut QuestionKind,
     ) -> Option<Available> {
-        if self.axis != 1 || self.single_line && !self.refits_column_width(c, tree) {
+        if self.axis != 1 || self.single_line && !self.refits_inline_size(c, tree) {
             return None;
         }
         let measure_stretch = self.stretch && matches!(kind, QuestionKind::Measure(_));

@@ -598,6 +598,26 @@ fn an_orthogonal_column_fits_its_content_within_a_definite_offer() {
 }
 
 #[test]
+fn a_row_refits_an_orthogonal_column_after_assigning_its_block_size() {
+    for display in ["block", "flex", "grid"] {
+        admit(
+            &format!(
+                r#"<div style="display:flex;width:55px;height:45px;align-items:start">
+                    <div id="t" style="display:flex;writing-mode:vertical-lr;flex-flow:column wrap"
+                         data-expected-width="8" data-expected-height="20">
+                        <div style="display:{display};aspect-ratio:0.5;max-block-size:8px;block-size:50%"
+                             data-expected-width="4" data-expected-height="20">
+                            <div style="inline-size:20px;block-size:10px"
+                                 data-expected-width="10" data-expected-height="20"></div>
+                        </div>
+                    </div></div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
 fn a_column_fits_an_unresolved_height_at_the_item_width() {
     let check = |outer: &str, align: &str, rule: &str, [column, width, height]: [u32; 3]| {
         admit(
