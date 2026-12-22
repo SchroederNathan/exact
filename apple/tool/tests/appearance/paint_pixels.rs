@@ -458,13 +458,16 @@ fn foreground_blur_reaches_the_core_text_renderer() -> Result<()> {
                 }
             }
         }
-        if tones[1][0] > 100 && tones[0][1] > 100 {
+        if tones[1][0] > 100 && tones[0][1] > 100 && tones[0][1] > tones[1][1] * 2 {
             break;
         }
     }
     device.stop(pid)?;
     let [blur, reference] = tones;
     assert!(reference[0] > 100, "sharp glyphs never appeared: {tones:?}");
-    assert!(blur[1] > reference[1] * 2, "blurred edges: {tones:?}");
+    assert!(
+        blur[1] > 100 && blur[1] > reference[1] * 2,
+        "blurred edges: {tones:?}"
+    );
     Ok(())
 }

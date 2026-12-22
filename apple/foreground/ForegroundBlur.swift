@@ -5,6 +5,12 @@ import UIKit
 @MainActor private let blurContextKey = unsafeBitCast(
   BlurredTextLabel.self, to: UnsafeRawPointer.self)
 
+// A recycled label can lose its blur without a removal for its new node.
+@MainActor func tracksBlurSwaps(_: SessionView, _ revision: Revision) -> Bool {
+  !revision.replaces.isEmpty || !revision.foreground_blurs.isEmpty
+    || revision.removals.contains { $0.table == SceneTable.foregroundblur.rawValue }
+}
+
 extension SessionView {
   func blurLabelType(_ id: UInt32, _ base: UIView.Type) -> UIView.Type {
     guard let _: ExactSceneForegroundBlur = snapshot?.row(id, .foregroundblur) else { return base }

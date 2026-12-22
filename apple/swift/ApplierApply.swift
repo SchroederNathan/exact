@@ -338,7 +338,7 @@ extension SessionView {
     if whole { for id in objectIDs where snapshot.node(id) == nil { remove(id) } }
     removed.forEach { remove($0) }
     adoptRecycledViews(recycled)
-    let pairedChildSet = recycledPairedChildren(recycle, snapshot)
+    var pairedChildSet = recycledPairedChildren(recycle, snapshot)
     #if NAVIGATION
       if navChanged {
         try presentEntries(animatePush: prevAnim && !whole)
@@ -411,11 +411,13 @@ extension SessionView {
       self, snapshot, &touched, &gates, &geometry, &replaced, &reordered, &movedChildren, removed)
     var readoutRoutes = Set<UInt32>()
     captureFoldPaint(self, enabled: prevAnim && !whole)
+    let trackBlur = !whole && tracksBlurSwaps(self, revision)
+    let trackSwaps = tracksFieldSwaps(self) || trackBlur
     #if COLOUR_SCOPES
       var created: [UInt32] = []
-      let trackViews = appliesScopes || trackReadouts || tracksFieldSwaps(self)
+      let trackViews = appliesScopes || trackReadouts || trackSwaps
     #else
-      let trackViews = trackReadouts || tracksFieldSwaps(self)
+      let trackViews = trackReadouts || trackSwaps
     #endif
     for id in touched {
       let gated = gates.contains(id)
@@ -426,6 +428,12 @@ extension SessionView {
       update(id, skipAccess: gated)
       guard trackViews, views[id] !== prev else { continue }
       finishFieldSwap(self, prev, id, &gates, &geometry, &replaced)
+      if trackBlur, prev != nil, snapshot.node(id)?.kind == SceneKind.text.rawValue {
+        gates.insert(id)
+        geometry.append(id)
+        replaced.append(id)
+        pairedChildSet.remove(id)
+      }
       #if COLOUR_SCOPES
         if appliesScopes && views[id] != nil { created.append(id) }
       #endif
@@ -1448,6 +1456,7 @@ private func retireTextSelection(_: some UIView, _: UIView) {}
 private func refreshTextSelection(_: some UIView) {}
 private func isSystemPicker(_: some UIView, _: UIView) -> Bool { false }
 private func tracksFieldSwaps(_: some UIView) -> Bool { false }
+private func tracksBlurSwaps(_: some UIView, _: Revision) -> Bool { false }
 private func finishFieldSwap(
   _: some UIView, _: UIView?, _: UInt32, _: inout Set<UInt32>, _: inout [UInt32], _: inout [UInt32]
 ) {}
