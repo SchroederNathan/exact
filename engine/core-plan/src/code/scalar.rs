@@ -105,9 +105,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         check(plan, owner, &inner, goal, checked, depth + 1, calls)
     };
     // A shorter path or a check at mount cannot stand in for an earlier read.
-    let key = |index: usize, mounted: bool, mode: u128| {
+    let visit = |checked: &mut Checked<'_>, index: usize, mounted: bool, mode: u128| {
         let mode = (u128::from(mounted) << 2) | mode;
-        ((index as u128) << 64) | ((depth as u128) << 3) | mode
+        let key = ((index as u128) << 64) | ((depth as u128) << 3) | mode;
+        checked.seen.get_or_insert_with(key, || None)
     };
     let checked_input = |checked: &mut Checked<'_>, reader, op, id, in_producer: bool| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
@@ -121,19 +122,15 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             && matches!(goal, Goal::Positions(_))
             && crate::direct(&plan.code_at(b.expr), op).is_some();
         let mode = u128::from(in_producer) + u128::from(positions);
-        let (_, fresh) = checked
-            .seen
-            .get_or_insert_with(key(index, mounted, mode), || None);
+        let (_, fresh) = visit(checked, index, mounted, mode);
         if !fresh {
             return Some(ty);
         }
         let mut check_value = |owner, expr, at_mount| {
-            let goal = if positions {
-                Goal::Positions(at_mount)
-            } else if in_producer {
-                Goal::Producer(ty, at_mount)
-            } else {
-                Goal::Input(ty, at_mount)
+            let goal = match (in_producer, positions) {
+                (_, true) => Goal::Positions(at_mount),
+                (true, _) => Goal::Producer(ty, at_mount),
+                _ => Goal::Input(ty, at_mount),
             };
             child(checked, owner, expr, goal)
         };
@@ -213,38 +210,31 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             };
         }
         let mut detail = Plain;
+        let can_project = FILTER || matches!(step.op, Op::LoadItem | Op::LoadResource);
         // Capturing producer here keeps computed list calls in direct row products.
         let mut operand_kind = |ty, producer: bool| {
             let row = plan.type_(ty);
-            match row.kind {
-                String => {
-                    if let Some(to) = constraint.filter(|&to| enum_fits(plan, ty, to)) {
-                        detail = Typed(to);
-                    }
-                }
-                Optional | List if producer => detail = item(plan, row.elem?),
-                Record
-                    if producer
-                        || (FILTER || matches!(step.op, Op::LoadItem | Op::LoadResource))
-                            && ops.peek()?.as_ref().ok()?.op == Op::Field =>
-                {
-                    detail = Typed(ty)
-                }
-                List | Optional
-                    if FILTER && expected.is_some_and(|to| container_fits(plan, ty, to)) => {}
+            let fits = |to| FILTER && container_fits(plan, ty, to);
+            let mut field = || Some(ops.peek()?.as_ref().ok()?.op == Op::Field);
+            detail = match row.kind {
+                String => constraint
+                    .filter(|&to| enum_fits(plan, ty, to))
+                    .map_or(Plain, Typed),
+                Optional | List if producer => item(plan, row.elem?),
+                Record if producer || can_project && field()? => Typed(ty),
+                List | Optional if expected.is_some_and(fits) => Plain,
                 Record | List | Optional if Some(ty) != expected => return None,
-                _ => {}
-            }
+                _ => Plain,
+            };
             Some(row.kind)
         };
         let kind = match step.op {
             Op::Bool => Bool,
             Op::Str => {
-                if let Some(ty) =
-                    constraint.filter(|&ty| enum_member(plan, ty, exact_plan::StrId(arg as u32)))
-                {
-                    detail = Typed(ty);
-                }
+                let id = exact_plan::StrId(arg as u32);
+                detail = constraint
+                    .filter(|&ty| enum_member(plan, ty, id))
+                    .map_or(Plain, Typed);
                 String
             }
             Op::Number if step.number.is_finite() => Number,
@@ -252,8 +242,15 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                 let ty = checked_input(checked, arm, step.op, arg as u32, producer)?;
                 operand_kind(ty, producer)?
             }
-            Op::LoadResource if producer => {
-                operand_kind(plan.resources.get(arg as usize)?.ty, true)?
+            Op::LoadResource if producer || SELECT & super::VIEWPORT_GUARD != 0 && rotation => {
+                let resource = plan.resources.get(arg as usize)?;
+                if !producer
+                    && (plan.str(resource.source) != "exactViewport"
+                        || plan.type_(resource.ty).kind != Record)
+                {
+                    return None;
+                }
+                operand_kind(resource.ty, producer)?
             }
             Op::FailureResource | Op::FailureMutation | Op::FailureMoreResource if producer => {
                 // Inlined matches need no record in the plan's type table.
@@ -262,14 +259,6 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             }
             Op::PendingMutation | Op::FailedMutation if producer => Bool,
             op if producer && exact_core_eval::reads_resource(op) => Bool,
-            Op::LoadResource if SELECT & super::VIEWPORT_GUARD != 0 && rotation => {
-                let resource = plan.resources.get(arg as usize)?;
-                let row = plan.type_(resource.ty);
-                if plan.str(resource.source) != "exactViewport" || row.kind != Record {
-                    return None;
-                }
-                operand_kind(resource.ty, false)?
-            }
             Op::LoadItem | Op::LoadBound | Op::LoadIndex if ROWS != 0 => {
                 let source =
                     guard_payload::<COMPONENTS, false>(plan, inputs, arm, arg as usize, step.op)?;
@@ -277,31 +266,25 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                 let index = plan.derives.len() + plan.slots.len() + source.arms.start as usize;
                 let count = step.op == Op::LoadIndex;
                 if FILTER {
+                    let (owner, expr) = (source.arm, source.subject);
                     let read_item = producer && !count;
                     let mode = u128::from(count) | (u128::from(read_item) << 1);
-                    let (at, fresh) = checked
-                        .seen
-                        .get_or_insert_with(key(index, true, mode), || None);
+                    let (at, fresh) = visit(checked, index, true, mode);
                     if fresh {
-                        scope?
-                            .available::<COMPONENTS>(source.arm, source.subject)
-                            .then_some(())?;
-                        let check = |checked: &mut Checked<'_>, goal| {
-                            child(checked, source.arm, source.subject, goal)
-                        };
+                        scope?.available::<COMPONENTS>(owner, expr).then_some(())?;
                         if count && !computed {
-                            let id = crate::direct(&plan.code_at(source.subject), Op::LoadSlot)?;
-                            let ty = checked_input(checked, source.arm, Op::LoadSlot, id, false)?;
+                            let id = crate::direct(&plan.code_at(expr), Op::LoadSlot)?;
+                            let ty = checked_input(checked, owner, Op::LoadSlot, id, false)?;
                             (plan.type_(ty).kind == List).then_some(())?;
                         } else if count {
-                            check(checked, Goal::Positions(true))?;
+                            child(checked, owner, expr, Goal::Positions(true))?;
                         } else if read_item {
-                            let kind = if step.op == Op::LoadBound {
-                                Optional
-                            } else {
+                            let kind = if step.op == Op::LoadItem {
                                 List
+                            } else {
+                                Optional
                             };
-                            let value = check(checked, Goal::Payload(kind))?;
+                            let value = child(checked, owner, expr, Goal::Payload(kind))?;
                             *checked.seen.by_index_mut(at) = Some(value);
                         }
                     }

@@ -318,11 +318,8 @@ fn input_order(p: &Plan, inputs: &Inputs) -> Vec<usize> {
 /// argument or a local initializer can be the only reference to the row.
 #[cfg(not(exact_core_no_std))]
 pub fn filter_row_reader(plan: &Plan, filters: &BTreeSet<exact_plan::BindingsId>) -> u8 {
-    if !plan
-        .regions
-        .iter()
-        .any(|r| matches!(r.kind, RegionKind::Each | RegionKind::Match))
-    {
+    use RegionKind::{Each, Match};
+    if !plan.regions.iter().any(|r| matches!(r.kind, Each | Match)) {
         return 0;
     }
     let Ok(order) = crate::derive_evaluation_order(plan) else {
@@ -332,8 +329,8 @@ pub fn filter_row_reader(plan: &Plan, filters: &BTreeSet<exact_plan::BindingsId>
     let mut seen = BTreeSet::new();
     let mut rows = 0;
     for node in plan.nodes.iter().filter(|node| node.arm.is_some()) {
-        for id in node.bindings.iter().filter(|id| filters.contains(id)) {
-            if !seen.insert((node.arm, id)) {
+        for id in node.bindings.iter() {
+            if !filters.contains(&id) || !seen.insert((node.arm, id)) {
                 continue;
             }
             let binding = plan.binding(id);
