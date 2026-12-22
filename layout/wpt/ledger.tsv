@@ -6,7 +6,7 @@ css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495
 css/css-flexbox	235	165	0	70	0	0	726b1657b97c033a04ee64504240070a070ae3780a6043f0db14bbcb131472b0
 css/css-grid	574	285	0	289	0	0	b93fbf6d9da24d237173f045c361f6fe721a040b2195b5af98ab575544a71eb1
 css/css-position	4	2	0	2	0	0	5e9eec89eb8762d17e74a38feecf97d82c31a01c9591a5c12cbdeecd328aeb3c
-css/css-sizing	100	68	0	32	0	0	d057240b9916e9518b4760445127f4d14ff899957cc88ce37387bf3af19395ef
+css/css-sizing	100	69	0	31	0	0	0b43356b48de652ebf17eb5518f1bd4df4af16610ae1b6957179bb88c0c231fc
 css/css-values	10	10	0	0	0	0	b23db708af6f80c59de0914dd23f4820a591c038caf3e9546cabbf1a2af2d9b8
 # matched files
 css/CSS2/floats/zero-space-between-floats-001.html
@@ -573,6 +573,7 @@ css/css-sizing/intrinsic-size-fallback-video.html
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html
 css/css-sizing/keyword-sizes-for-intrinsic-contributions-002.html
 css/css-sizing/min-max-width-contribution-box-sizing.html
+css/css-sizing/percentage-min-width.html
 css/css-sizing/replaced-keyword-max-width-contribution.html
 css/css-sizing/replaced-min-width-greater-than-max-width.html
 css/css-sizing/stretch/aspect-ratio-1.html

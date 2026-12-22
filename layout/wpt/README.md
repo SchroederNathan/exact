@@ -108,7 +108,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
   headings `h1` through `h6`, `pre`, `hr`, `fieldset` and `legend`,
-  inline display for `span a code img canvas svg video`, for text-only
+  inline display for `span a code img canvas svg video strong`, for text-only
   `label` elements, for `em` in the independent scrollport labels below,
   and for the unknown HTML elements `container item`,
   a forced break for `br` in the inline contexts below,

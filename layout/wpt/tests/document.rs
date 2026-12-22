@@ -370,7 +370,9 @@ pub fn default_display(name: &str) -> Option<Display> {
         | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
         | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "fieldset" | "legend" | "hr" => Display::Block,
         _ if crate::replaced::is_replaced_tag(name) => Display::Inline,
-        "span" | "em" | "a" | "br" | "code" | "label" | "container" | "item" => Display::Inline,
+        "span" | "em" | "a" | "br" | "code" | "label" | "strong" | "container" | "item" => {
+            Display::Inline
+        }
         // The script grammar excludes custom element registration and shadow trees.
         _ if hyphenated_name(name) => Display::Inline,
         _ => return None,

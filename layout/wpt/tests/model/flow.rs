@@ -394,11 +394,15 @@ fn static_flex_labels(
         if i < body || super::metadata(&node.name) {
             continue;
         }
-        if direct(i)
-            && matches!(node.name.as_str(), "p" | "pre")
-            && styles[i].unstyled
-            && text_only(&node.children)
-        {
+        let prose = text_only(&node.children)
+            || (node.children.iter().all(|child| match child {
+                Child::Text(_) => true,
+                Child::Element(id) => super::metadata(&doc.elements[*id].name),
+            }) && node
+                .children
+                .iter()
+                .any(|child| matches!(child, Child::Text(text) if !css_whitespace(text))));
+        if direct(i) && matches!(node.name.as_str(), "p" | "pre") && styles[i].unstyled && prose {
             labels.insert(i);
             continue;
         }
@@ -545,17 +549,35 @@ fn independent_text(
     // comes from their containing block or an explicit length.
     let mut groups = vec![false; styles.len()];
     let mut labels = BTreeSet::new();
+    let prose_only = |node: &crate::document::DomNode| {
+        node.children.iter().all(|child| match child {
+            Child::Text(_) => true,
+            Child::Element(id) => {
+                super::metadata(&doc.elements[*id].name) || doc.elements[*id].name == "strong"
+            }
+        }) && node
+            .children
+            .iter()
+            .any(|child| matches!(child, Child::Text(text) if !css_whitespace(text)))
+    };
     for (i, node) in doc.elements.iter().enumerate().skip(body) {
         if i != body && (!node.parent.is_some_and(|p| groups[p]) || !plain_block(i)) {
             continue;
         }
-        if i != body && text_only(&node.children) {
+        if i != body && (text_only(&node.children) || prose_only(node)) {
             if styles[i].font.monospace()
                 && !(node.name == "pre" && node.parent == Some(body) && styles[i].unstyled)
             {
                 continue;
             }
             labels.insert(i);
+            for child in &node.children {
+                if let Child::Element(id) = child {
+                    if doc.elements[*id].name == "strong" {
+                        labels.insert(*id);
+                    }
+                }
+            }
             continue;
         }
         groups[i] = node.children.iter().all(|child| match *child {

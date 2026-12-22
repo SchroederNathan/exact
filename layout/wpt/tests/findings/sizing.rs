@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn percentage_min_width_allows_inline_formatting_prose() {
+    let page = r#"
+        <p>Test passes if there is a filled green square and <strong>no red</strong>.</p>
+        <div id="container" data-expected-width="100"
+             style="width:fit-content;min-width:100px;height:100px;background:red">
+          <div data-expected-width="100"
+               style="width:fit-content;min-width:100%;height:100px;background:green"></div>
+        </div>"#;
+    admit(page, "<script>checkLayout('#container')</script>");
+}
+
+#[test]
 fn calc_size_keeps_the_auto_basis_for_a_cyclic_percentage() {
     let page = r#"<div id="t" style="float:left;aspect-ratio:1;width:calc-size(auto, size)"
         data-expected-width="37" data-expected-height="37">
