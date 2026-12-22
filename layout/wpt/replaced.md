@@ -65,12 +65,14 @@ paragraph or an empty harness log may move the image. Check only sizes of
 the image and its flex rows. Refuse generated content and selectors that
 can change when the source is set or the log appears.
 
-A row can contain one nonbreaking space per text run, surrounded by
-collapsible whitespace. It becomes an anonymous item in regular 16 px
-serif. Its 4 px advance leaves 76 px for a growing row in an 80 px
-container. With an ordinary space the item disappears and the growing
-row takes all 80 px.
-[CSS Flexbox §4](https://www.w3.org/TR/css-flexbox-1/#flex-items)
+A row can contain one nonbreaking space per text node, surrounded by
+spaces, tabs or segment breaks. Refuse form feed because the browser
+can render a fallback glyph. A lone nonbreaking space becomes an anonymous
+item in regular 16 px serif. Its 4 px advance leaves 76 px for a growing
+row in an 80 px container. With an ordinary space the item disappears
+and the growing row takes all 80 px.
+[CSS Flexbox §4](https://www.w3.org/TR/css-flexbox-1/#flex-items) ·
+[CSS Text 3 §4.1.1](https://www.w3.org/TR/css-text-3/#white-space-phase-1)
 
 ## Video and SVG
 

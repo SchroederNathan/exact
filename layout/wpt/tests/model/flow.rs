@@ -976,7 +976,7 @@ fn image_labels(
                 .all(|&v| v == LengthValue::Auto || v.is_nonneg_finite_px() || v.is_percentage())
             || node.children.iter().any(|c| {
                 matches!(c, Child::Text(t) if !css_whitespace(t)
-                    && !(row && t.trim_matches(crate::css::space) == "\u{a0}"))
+                    && !(row && t.trim_matches(inline_spacing::collapsible_space) == "\u{a0}"))
             })
             || !css.ok()?.physical(s.writing).keys().all(|k| {
                 matches!(k.as_str(), "display" | "width" | "height")

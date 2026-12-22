@@ -5,9 +5,13 @@ use super::{
 };
 use crate::mutations::{ElementRef, ScriptAction};
 
+// CSS Text §4.1.1 excludes form feed, which CSS Syntax treats as whitespace.
+pub(super) fn collapsible_space(c: char) -> bool {
+    matches!(c, ' ' | '\n' | '\t' | '\r')
+}
+
 pub(super) fn css_whitespace(text: &str) -> bool {
-    text.bytes()
-        .all(|c| matches!(c, b' ' | b'\n' | b'\t' | b'\r'))
+    text.chars().all(collapsible_space)
 }
 
 pub(super) fn plain_block(s: &Resolved) -> bool {

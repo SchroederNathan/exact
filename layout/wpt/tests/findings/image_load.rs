@@ -243,6 +243,8 @@ fn row_sizes_must_be_independent_of_progress_text_and_font_fallback() {
     for page in [
         ROW.replace("&nbsp;", "x"),
         ROW.replace("&nbsp;", "&emsp;"),
+        ROW.replace("&nbsp;", "&nbsp;\x0c"),
+        ROW.replace("&nbsp;", "\x0c&nbsp;"),
         ROW.replace("&nbsp;", "&nbsp;&nbsp;"),
         ROW.replace("display:flex", "display:flex;font-size:24px"),
         ROW.replace("display:flex", "display:flex;white-space:pre"),
