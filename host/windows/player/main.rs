@@ -194,6 +194,7 @@ impl Sources for Playlist {
     const NAMES: &'static [&'static str] = &["playlist"];
     const TEXT_EXPORT: bool = true;
     const MANIFEST: Option<&'static str> = Some(include_str!("../../../apps/player/app.json"));
+    const ROOT_HORIZONTAL: bool = true;
     const MEDIA_KEYS: bool = true;
     const VIDEO: bool = true;
     const MEDIA_TIME: bool = true;

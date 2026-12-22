@@ -1093,6 +1093,7 @@ impl SwiftHooks {
         } else {
             out.push_str("  @inline(__always) func shouldAttachTransport() -> Bool {\n");
             swift_sources! { out;
+                self.resident => ["    if argument(\"--host-socket\") != nil { return false }\n"];
                 self.list_acceptance => ["    if CommandLine.arguments.contains(\"--list-suite\") { return false }\n"];
                 self.captured_input_acceptance => ["    if CommandLine.arguments.contains(\"--captured-inputs-suite\") { return false }\n"];
                 self.notes_acceptance => ["    return !CommandLine.arguments.contains(\"--notes-suite\")\n"]

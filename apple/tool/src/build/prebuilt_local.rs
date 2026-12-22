@@ -202,11 +202,11 @@ fn workspace(work: &Path) -> Result<()> {
 }
 
 pub(super) fn prepare_for(
-    kind: ResidentKind,
+    recipe: Recipe,
     mut stage: impl FnMut(&str) -> Result<()>,
 ) -> Result<Prepared> {
     let workspace_root = root();
-    let recipe = Recipe::new(kind);
+    let kind = recipe.kind;
     let env: BTreeMap<_, _> = std::env::vars_os().collect();
     let read =
         catalogue::ReadFiles::with_cargo_home(&workspace_root, cargo_home(&workspace_root, &env));
@@ -227,7 +227,7 @@ pub(super) fn prepare_for(
     let building = if host.exists() {
         None
     } else {
-        reject_if!(kind == ResidentKind::Core && super::catalogue::declared("cache:apple-resident") =>
+        reject_if!(kind == ResidentKind::Core && !recipe.live_transport && super::catalogue::declared("cache:apple-resident") =>
             Failure::environment(format!("resident simulator host {key} was not published; rerun the resident_host publisher")));
         claim_host_build(&host, &key)?
     };
@@ -313,9 +313,9 @@ pub(super) fn prepare_for(
             reference: false,
         },
         ("host", &root().join("apple/development/app.contract")),
+        recipe.live_transport,
         false,
-        false,
-        Some(("host", &work, kind)),
+        Some(("host", &work, &recipe)),
         BuildAction::RecordSwift {
             selection: &mut swift,
             archive: Some(&archive),

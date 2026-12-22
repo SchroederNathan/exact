@@ -5,7 +5,7 @@ use exact_apple_stamp::{
     SdkTarget,
 };
 
-fn linked_minimum(build: &str) -> Result<String> {
+pub(super) fn linked_minimum(build: &str) -> Result<String> {
     let mut versions = build.lines().filter_map(|line| {
         let (field, value) = line.trim().split_once(char::is_whitespace)?;
         (field == "minos").then(|| value.trim())
@@ -17,17 +17,6 @@ fn linked_minimum(build: &str) -> Result<String> {
     exact_apple_stamp::plist::validate_apple_version("minos", version)
         .map_err(|err| err.to_string())?;
     Ok(version.to_owned())
-}
-
-#[test]
-fn host_floor_comes_from_minos_not_the_sdk() {
-    for version in ["16.0", "17.0", "18.2.1"] {
-        let build = format!("  cmd LC_BUILD_VERSION\n    minos {version}\n      sdk 27.3");
-        assert_eq!(linked_minimum(&build).unwrap(), version);
-    }
-    for invalid in ["sdk 27.3", "minos unknown", "minos 16.0\nminos 17.0"] {
-        assert!(linked_minimum(invalid).is_err());
-    }
 }
 
 fn detect_sdk_metadata(simulator: bool, executable: &Path) -> Result<SdkMetadata> {
@@ -140,7 +129,7 @@ fn emit_pack(
 /// Packs an unsigned `dev-sim` (`ios-sim-host`, `PLATFORM_IOSSIMULATOR = 7`) directory
 /// with `apple/manifest.json`, `apple/dev-sim/Hello.app`, and compact `ledger.json`.
 pub fn pack_dev_sim(out: &Path, commit: &str) -> Result<PathBuf> {
-    let prepared = prebuilt::prepare_for(ResidentKind::Core, |_| Ok(()))?;
+    let prepared = prebuilt::prepare_for(prebuilt::Recipe::SIMULATOR_PACK, |_| Ok(()))?;
     emit_pack(
         out,
         commit,

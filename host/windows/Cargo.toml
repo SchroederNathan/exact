@@ -78,6 +78,7 @@ file-picker = [
     "windows/Win32_UI_WindowsAndMessaging",
 ]
 player = [
+    "paired-arrows",
     "file-picker",
     "picker-result",
     "reorder-steps",

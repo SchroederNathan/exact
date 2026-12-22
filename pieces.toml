@@ -3706,6 +3706,7 @@ seeded = "cargo test -p exact-windows-form seeded_"
 interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
+  [7, "Verify the selected note handle before decoding a reopened path (LLP 1197 D6)."],
   [5, "Keep pending writes and displaced copies out of Notes folder search (LLP 1197 D6)."],
   [16, "Suggest the selected notes folder in the native New dialog on explicit request (LLP 1197 D2)."],
   [6, "Let an empty folder selection start a fresh file picker on explicit request (LLP 1197 D2)."],
@@ -3853,6 +3854,7 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [15, "Admit one root listener for horizontal steps and let Player opt in (LLP 1197 D1)."],
   [48, "Offer F3 in a single search input while preserving text services, focus and draft revision checks (LLP 1197 D1 and D2)."],
   [39, "Route an opted-in Ctrl+Enter from a textarea to one presented button after text services and revision checks (LLP 1197 D1 and D2)."],
   [63, "Review a saved playlist before choosing its media through a separate native picker (LLP 1197 D1)."],
@@ -3966,6 +3968,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [46, "Share the guarded grid loop with horizontal steps that preserve root and focus identity (LLP 1197 D1, LLP 1231 D10)."],
   [67, "Keep rapid moves on one grid cursor while checking live focus and shortcuts after each keydown (LLP 1197 D1, LLP 1231 D10)."],
   [102, "Filter scaled stills inside the shared picture clip for Files and Chat without allocating another raster (LLP 1231 D9, LLP 1197 D1)."],
   [82, "Move a focused row one position in the shared display after checking the presented handle, list and adjacent gap (LLP 1197 D1, LLP 1215.004 D4)."],

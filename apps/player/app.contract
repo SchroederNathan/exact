@@ -88,11 +88,6 @@ component Player:
   action returnToMark:
     if marked >= 0:
       jump(marked)
-  action skip(delta: number):
-    if seeking >= 0:
-      jump(cursor + delta)
-    elif seekable:
-      fastSeek(track.format == "MP4" ? "clip" : "song", max(0, min(elapsed + delta, duration - 1)))
   action prepare(index: number):
     if index != position || notice == "Finished":
       resetSeek()
@@ -107,7 +102,10 @@ component Player:
     if expanded:
       scrollIntoView("tracks", track.id, block="nearest")
     expanded = !expanded
-  action transport(key: string):
+  action transport(key: string, event: KeyboardEvent):
+    if seekable && (key == "ArrowLeft" || key == "ArrowRight") && !event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && !event.repeat:
+      jump(cursor + (key == "ArrowRight" ? 10 : -10))
+      preventDefault()
     if key == "Escape" && expanded:
       togglePicture()
       preventDefault()
@@ -230,12 +228,12 @@ component Player:
         row align-items="center" justify-content="center" gap=(seekable ? 6 : 12) height=44 flex-shrink=0:
           if seekable:
             button (marked < 0 ? "Mark" : "Replace mark") press=remember aria-keyshortcuts="Control+B" testId="mark" aria-label=(marked < 0 ? "Mark this position" : `Replace mark at ${clock(marked)}`) width=106 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=7 color="light-dark(#155746, #a7efda)" background-color="light-dark(#d9ede6, #1e423b)"
-            button "−10 s" press=skip(-10) aria-label="Back ten seconds" aria-keyshortcuts="ArrowLeft" testId="back10" width=54 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
+            button "−10 s" press=jump(cursor - 10) aria-label="Back ten seconds" testId="back10" width=54 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
           button "Previous" press=previous aria-keyshortcuts="Control+ArrowLeft MediaTrackPrevious" testId="previous" width=(seekable ? 74 : 96) height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
           button (paused ? "Play" : "Pause") press=toggle aria-keyshortcuts="Space MediaPlayPause" testId="toggle" width=(seekable ? 86 : 110) height=44 appearance="none" display="flex" justify-content="center" align-items="center" font-size=16 font-weight=700 border-radius=22 color="light-dark(#ffffff, #102b28)" background-color="light-dark(#066755, #8ce2c7)"
           button "Next" press=next aria-keyshortcuts="Control+ArrowRight MediaTrackNext" testId="next" width=(seekable ? 74 : 96) height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
           if seekable:
-            button "+10 s" press=skip(10) aria-label="Forward ten seconds" aria-keyshortcuts="ArrowRight" testId="ahead10" width=54 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
+            button "+10 s" press=jump(cursor + 10) aria-label="Forward ten seconds" testId="ahead10" width=54 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
             button (marked < 0 ? "Go to mark" : `Go to ${clock(marked)}`) press=returnToMark disabled=(marked < 0) aria-keyshortcuts="Control+J" testId="go-to-mark" aria-label=(marked < 0 ? "Go to mark" : `Go to mark at ${clock(marked)}`) width=112 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=7 color=(marked < 0 ? "light-dark(#63716e, #a2adab)" : "light-dark(#155746, #a7efda)") background-color=(marked < 0 ? "light-dark(#e8edeb, #293434)" : "light-dark(#d9ede6, #1e423b)")
         row align-items="center" height=28 flex-shrink=0 gap=10:
           text (expanded ? `Track ${position + 1} of ${tracks.length}` : "Play queue") font-weight=700 font-size=19 color="light-dark(#202f31, #ecf3f2)" flex=1

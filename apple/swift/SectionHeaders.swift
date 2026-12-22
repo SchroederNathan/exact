@@ -20,13 +20,7 @@ class SectionScroll: SectionScrollBase {
 
   private var headers: [Header] = []
   private var pinned: Range<Int>?
-  private var topCredit: CGFloat = 0
-
-  fileprivate func setTopCredit(_ amount: CGFloat) {
-    guard amount != topCredit else { return }
-    topCredit = amount
-    positionHeaders()
-  }
+  fileprivate var topCredit: CGFloat = 0
 
   fileprivate var hasHeaders: Bool { !headers.isEmpty }
 
@@ -69,7 +63,7 @@ class SectionScroll: SectionScrollBase {
     positionHeaders()
   }
 
-  private func positionHeaders() {
+  fileprivate func positionHeaders() {
     guard !headers.isEmpty else { return }
     let edge = bounds.minY + adjustedContentInset.top + topCredit
     pinned = headers.pinSections(clipTop: bounds.minY, edge: edge, previous: pinned)
@@ -77,7 +71,9 @@ class SectionScroll: SectionScrollBase {
 }
 
 @MainActor func setHeaderCredit(_ scroll: UIScrollView, _ amount: CGFloat) {
-  (scroll as? SectionScroll)?.setTopCredit(amount)
+  guard let list = scroll as? SectionScroll, list.topCredit != amount else { return }
+  list.topCredit = amount
+  list.positionHeaders()
 }
 
 // A colour refresh repaints layers in arbitrary order. Read the owner’s ground

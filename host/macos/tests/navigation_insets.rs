@@ -190,10 +190,13 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
 #[cfg(target_os = "macos")]
 #[test]
 fn appkit_frame_wakes_follow_the_active_display_link() {
-    run_appkit(&[
-        include_str!("../swift/Wake.swift"),
-        include_str!("FrameWindow.swift"),
-    ]);
+    for worker in [false, true] {
+        run_appkit(&[
+            &format!("let macCoreOffMain = {worker}"),
+            include_str!("../swift/Wake.swift"),
+            include_str!("FrameWindow.swift"),
+        ]);
+    }
 }
 
 #[cfg(target_os = "macos")]

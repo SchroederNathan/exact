@@ -1,4 +1,4 @@
-use crate::{catalog::ROLES, support::Field, vocab::StyleId::Animation};
+use crate::{catalog::ROLES, support::Field, vocab::StyleId};
 use alloc::{
     format,
     string::{String, ToString},
@@ -134,6 +134,14 @@ pub(super) fn repeated<'a, const SELECT: u32>(
                 }
             }
         }
+        #[cfg(any(test, exact_android_diagnostics))]
+        let note = |decl, ordinal| {
+            let ids = plan.node(exact_plan::NodesId(decl)).bindings;
+            refused.set(ids.iter().find(|&id| {
+                let b = plan.binding(id);
+                b.kind == exact_plan::BindingKind::Style && b.id == ordinal
+            }));
+        };
         if let Field::HostStyle(style_id) = field {
             let none = Value::Option(None);
             let val = value.unwrap_or(&none);
@@ -142,9 +150,7 @@ pub(super) fn repeated<'a, const SELECT: u32>(
             let result = paint.publish_host_style(plan, decl, style_id, val, turn, node);
             #[cfg(any(test, exact_android_diagnostics))]
             if unreadable(field, result) {
-                let ids = plan.node(exact_plan::NodesId(decl)).bindings;
-                let animation = |&id: &_| crate::BindingKey::is_style(&plan.binding(id), Animation);
-                refused.set(ids.iter().find(animation));
+                note(decl, style_id);
             }
             return result;
         }
@@ -157,11 +163,21 @@ pub(super) fn repeated<'a, const SELECT: u32>(
                 refused.set(binding.map(|(id, _)| id));
             }
         }
+        #[cfg(any(test, exact_android_diagnostics))]
+        if let Err(CoreFault::MalformedStyle | CoreFault::InvalidPlan) = result {
+            if let (Field::Border { ordinal, .. }, Some(d)) = (field, turn.declaration(node)) {
+                note(d, ordinal);
+            }
+        }
         result
     }
 }
 
 pub(super) fn unreadable(field: Field, result: Result<(), CoreFault>) -> bool {
-    let animation = field == Field::HostStyle(Animation as u16);
-    cfg!(any(test, exact_android_diagnostics)) && animation && result == Err(CoreFault::InvalidPlan)
+    use StyleId::{Animation, BackgroundImage, ZIndex};
+    let host = |id: StyleId| Field::HostStyle(id as u16);
+    cfg!(any(test, exact_android_diagnostics))
+        && result == Err(CoreFault::InvalidPlan)
+        && ([host(Animation), host(BackgroundImage), host(ZIndex)].contains(&field)
+            || matches!(field, Field::Style(p, _) if p.border_width_side().is_some()))
 }

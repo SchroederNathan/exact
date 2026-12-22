@@ -53,19 +53,25 @@ pub struct SelectedNote {
 
 #[cfg(feature = "note-search")]
 impl SelectedNote {
+    const LIMIT: u64 = 16 * 1024;
+
     pub fn read(path: &Path) -> io::Result<Self> {
+        Self::snapshot(path, Self::open(path)?)
+    }
+
+    fn open(path: &Path) -> io::Result<File> {
         if !markdown(path) {
             return Err(io::Error::other("Choose an existing Markdown file."));
         }
         #[cfg(windows)]
-        let file = exact_fs::documents::open_local_file(path)?;
+        let open = exact_fs::documents::open_local_file;
         #[cfg(not(windows))]
-        let file = File::open(path)?;
-        Self::snapshot(path, file)
+        let open = File::open;
+        open(path)
     }
 
     pub fn snapshot(path: &Path, file: File) -> io::Result<Self> {
-        let source = body(&file, 16 * 1024)?;
+        let source = body(&file, Self::LIMIT)?;
         Ok(Self {
             path: path.into(),
             file,
@@ -82,22 +88,25 @@ impl SelectedNote {
     }
 
     fn verified_source(&self) -> io::Result<String> {
-        let current = Self::read(&self.path)?;
+        let current = Self::open(&self.path)?;
         #[cfg(windows)]
-        let same = exact_fs::documents::same_local_file(&self.file, &current.file)?;
+        let same = exact_fs::documents::same_local_file(&self.file, &current)?;
         #[cfg(unix)]
         let same = {
             use std::os::unix::fs::MetadataExt;
             let a = self.file.metadata()?;
-            let b = current.file.metadata()?;
+            let b = current.metadata()?;
             (a.dev(), a.ino()) == (b.dev(), b.ino())
         };
-        if !same || current.source != self.source {
-            return Err(io::Error::other(
-                "The note changed. Search again before editing.",
-            ));
+        if same {
+            let text = body(current, Self::LIMIT)?;
+            if text == self.source {
+                return Ok(text);
+            }
         }
-        Ok(current.source)
+        Err(io::Error::other(
+            "The note changed. Search again before editing.",
+        ))
     }
 
     fn reopen(&self) -> io::Result<FileSession> {

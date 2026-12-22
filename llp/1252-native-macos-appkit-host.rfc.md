@@ -1647,9 +1647,10 @@ A closed window discards pending wakes and releases the session after the
 active turn returns. File I/O and JS execution never borrow an AppKit
 object or a live session on the worker.
 
-The Fieldbook editor is keyed by note id. Equal text in two notes must
-still have distinct undo histories. The active row carries its pressed state
-to the table described in LLP 1115.002. Fieldbook uses TypeScript for
+The Fieldbook editor keeps its key when a new note receives its store ID
+(LLP 1254). Two notes with equal text have distinct undo histories.
+The active row carries its pressed state to the table described in
+LLP 1115.002. Fieldbook uses TypeScript for
 writing statistics and six native calls for persistence and sync (LLP 1254).
 A failed bytecode load reports a delivery refusal while the store remains
 available. Marked text delays refresh until composition ends so a pending

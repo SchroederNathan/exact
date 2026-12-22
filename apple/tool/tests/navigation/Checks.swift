@@ -788,7 +788,7 @@ final class NavigationChecks {
       "scroll identity or policy")
     check(edge > 0 && abs(y - edge) <= 0.5, "heading at \(y), bar ends at \(edge)")
     checkHeadingMotion(nav, header, marker, scroll, window, edge) {
-      if self.stage == 6 { return self.finish() }
+      if self.stage == 9 { return self.finish() }
       marker.sendActions(for: .touchUpInside)
       self.stage += 1
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }

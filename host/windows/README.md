@@ -180,8 +180,9 @@ Release to seek. Escape cancels a drag. With the timeline focused, use
 the arrows for one second at a time. Page Up goes forward about a tenth
 of the track. Page Down goes back. Home and End go to the ends.
 When neither slider has focus, Left and Right skip ten seconds.
-The timeline and buttons work while paused too. Player
-aims for the start or the last full second near the ends. The decoder
+Each skip starts from the time on the screen, even if the decoder
+is still catching up. The timeline and buttons work while paused too.
+Player aims for the start or the last full second near the ends. The decoder
 can land nearby. Select a track title to play it. Playback continues
 while minimized and stops at the end of the queue by default.
 
@@ -275,8 +276,9 @@ the absolute position in seconds. Leave the control unavailable until
 a positive duration arrives. A seek never starts playback. The position
 reported by `timeupdate` can move backward after a seek. After the last
 pending seek lands, expect a position even if the displayed second
-did not change. Player keeps just the latest timeline adjustment while
-waiting for this event.
+did not change. Player keeps the latest target while waiting for this
+event. Use the displayed target for relative skips so that two quick
+presses advance twice.
 
 ```text
   action back:
@@ -1065,6 +1067,15 @@ arrows can share a frame, even when they change direction. In Sheet,
 three Rights and a Down from A1 select D2. With the grid focused,
 Home or End can also pair with one arrow. A field, a competing
 shortcut, a focus change or a request ends the sequence.
+
+For horizontal movement without a grid, enable `paired-arrows` and set
+`Sources::ROOT_HORIZONTAL` to true. [Player](../../apps/player/app.contract)
+handles plain Left and Right in a single permanent root listener. Check
+the modifiers and repeat flag, update the target synchronously and call
+`preventDefault()` for each handled step. Keep the same navigation
+scope and focus throughout, including when nothing has focus. Leave
+shortcut bindings off those two keys. A focused slider takes its own
+steps. Up to four adjacent key presses can share one frame.
 
 To support a single image preview in a packaged app, enable
 `picture-preview`. Give each window a [PicturePreview](src/picture.rs)

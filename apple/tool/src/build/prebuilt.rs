@@ -120,13 +120,22 @@ impl ResidentKind {
 }
 
 pub(super) struct Recipe {
-    kind: ResidentKind,
+    pub(super) kind: ResidentKind,
+    pub(super) live_transport: bool,
 }
 
 impl Recipe {
     pub(super) fn new(kind: ResidentKind) -> Self {
-        Self { kind }
+        Self {
+            kind,
+            live_transport: false,
+        }
     }
+
+    pub(super) const SIMULATOR_PACK: Self = Self {
+        kind: ResidentKind::Core,
+        live_transport: true,
+    };
 
     pub(super) fn archive(&self) -> &'static str {
         match self.kind {
@@ -141,18 +150,22 @@ impl Recipe {
         &["exact-apple-development", "exact-apple-tool"]
     }
 
-    fn key(&self, read: impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> Result<Identity> {
-        let version = match self.kind {
+    pub(super) fn cache_version(&self) -> &'static str {
+        match self.kind {
+            ResidentKind::Core if self.live_transport => "resident-simulator-pack-v1",
             ResidentKind::Core => "resident-all-v1",
             ResidentKind::Calls => "resident-app-calls-v1",
             ResidentKind::Canvas => "resident-canvas-draw-v1",
             ResidentKind::CanvasCalls => "resident-canvas-calls-v1",
-        };
+        }
+    }
+
+    fn key(&self, read: impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> Result<Identity> {
         input_key(
             &root(),
             self.packages(),
             SDK,
-            &format!("{TRIPLE};{version}"),
+            &format!("{TRIPLE};{}", self.cache_version()),
             read,
         )
     }
@@ -185,6 +198,7 @@ impl Recipe {
         let ordinary = !self.kind.draws();
         swift_defines([
             (true, "RESIDENT"),
+            (self.live_transport, "TRANSPORT"),
             (true, "SCROLL"),
             (ordinary, "ACCESSIBILITY_HIDDEN"),
             (true, "REPORTS"),
@@ -540,13 +554,13 @@ impl Drop for Building {
 include!("prebuilt_local.rs");
 
 #[cfg(not(unix))]
-pub(super) fn prepare_for(_: ResidentKind, _: impl FnMut(&str) -> Result<()>) -> Result<Prepared> {
+pub(super) fn prepare_for(_: Recipe, _: impl FnMut(&str) -> Result<()>) -> Result<Prepared> {
     Err(catalogue::requires_mac())
 }
 
 /// A cache miss announces compilation; a hit never enters the compilation stage.
 pub fn prepare(stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
-    Ok(prepare_for(ResidentKind::Core, stage)?.host)
+    Ok(prepare_for(Recipe::new(ResidentKind::Core), stage)?.host)
 }
 
 pub(super) struct Prepared {
@@ -642,6 +656,7 @@ pub(super) fn stamp_with<'a>(
         Some(plan_started.elapsed().as_millis() as u64),
     );
     plan_step.inputs.extend(input);
+    let recipe = Recipe::new(kind);
     let prepared = if kind.draws() {
         stage("compile")?;
         let host = output.path.join("canvas-host");
@@ -669,7 +684,7 @@ pub(super) fn stamp_with<'a>(
             ("host", &root().join("apple/development/app.contract")),
             false,
             false,
-            Some(("host", &host, kind)),
+            Some(("host", &host, &recipe)),
             BuildAction::RecordSwift {
                 selection: &mut swift_selection,
                 archive: None,
@@ -677,7 +692,6 @@ pub(super) fn stamp_with<'a>(
             Some(&canvas),
         )?;
         let canvas_link_ms = canvas_link_started.elapsed().as_millis() as u64;
-        let recipe = Recipe::new(kind);
         let identity = recipe.key(|path| fs::read(path))?;
         let key =
             digest(&fs::read(host.join("Hello.app/Hello")).map_err(|error| error.to_string())?);
@@ -706,7 +720,7 @@ pub(super) fn stamp_with<'a>(
             ],
         }
     } else {
-        prepare_for(kind, &mut stage)?
+        prepare_for(recipe, &mut stage)?
     };
     let mut steps = Vec::with_capacity(5);
     steps.push(plan_step);

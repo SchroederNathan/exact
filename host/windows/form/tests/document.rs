@@ -60,6 +60,12 @@ fn seeded_selected_note_rejects_changed_replaced_or_missing_files() {
         bind().is_err(),
         "the same text in a new file is a different note"
     );
+    fs::write(&path, [0xff]).unwrap();
+    let error = bind().err().unwrap();
+    assert!(
+        error.contains("note changed"),
+        "decoded a replacement: {error}"
+    );
     fs::remove_file(&path).unwrap();
     assert!(bind().is_err(), "a search result cannot create a note");
     assert!(!path.exists());

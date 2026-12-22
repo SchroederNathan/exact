@@ -686,9 +686,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     Discard old positions and pending frames when seeking. Resume
     sampling from the actual landing position. Publish the position
     after the final seek even if it lands on the same whole second.
-    Until then suppress earlier position samples. Player holds only
-    the most recent additional timeline target for that load. Fail the load on
+    Until then suppress earlier position samples. Fail the load on
     overflow, refusal or five seconds without acknowledgment.
+    Player keeps only the latest additional target for that load.
+    Apply each ten-second skip to the displayed target and clamp
+    before the next skip. [Check](../host/windows/tests/player/app.rs)
+    reversal at either end and a paused burst beyond the queue limit.
   - In Player, **Mark** or Ctrl+B remembers one whole second per
     track ID in the window. Use the displayed timeline target during
     a seek. Bound it below the duration. **Go to** or Ctrl+J uses
@@ -1036,6 +1039,16 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     revision. [Check](../host/windows/tests/sheet/history.rs) launch
     to D2, scrolling and reversal against separate frames, End then
     Left to K512, remount, focus transfer, requests and stale edits.
+  - A permanent root that handles synchronous horizontal steps can
+    opt into `Sources::ROOT_HORIZONTAL` alone. Share the grid limit
+    and checks for up to four Left or Right presses in either order.
+    Preserve the session, root and focus generations. With no focus,
+    require focus to stay absent. Leave both sliders and fields to
+    their own handlers. Require the same navigation scope throughout.
+    Keep the first rejected message on its original frame.
+    [Check Player](../host/windows/tests/player/app.rs) at both ends
+    of a track, with a reversal, after a remount and across focus,
+    shortcut and request changes.
 - **Apartments and thread ownership:**
   - The Win32 UI thread initializes **COM STA (`OleInitialize`)**—required by OLE `RegisterDragDrop`, TSF, and `ICoreWebView2CompositionController`—and owns HWNDs, message dispatch, input, TSF, UIA, and modal loops.
   - The engine runs off the UI thread (`LLP 1172.023` E14), publishing atomic scene revisions (`LLP 1172.023` E13).
@@ -6152,9 +6165,9 @@ the query or selection changes. Retire a pending press when the
 view, note, occurrence or search term changes.
 
 On **Open note**, resolve the key in this selection.
-Reopen the chosen path and require the same file identity and
-contents, including the signature. Check before creating a lock
-file and again under the editing lease. An already stale result
+Reopen the chosen path and compare file identity before reading
+the contents. Require identical text including the signature.
+Check before creating a lock file and again under the editing lease. An already stale result
 must leave the replacement folder untouched. Never create a
 missing note from a search. Place the caret at the start of
 the matching line. [Check a changed result during a press and the

@@ -558,7 +558,7 @@ impl Session {
             let plan = self.engine.plan();
             if let Some(reason) = self.engine.action_refusal(index) {
                 let name = reason.action.map(|id| plan.str(plan.action(id).name));
-                warn_animation(name.unwrap_or("action"), &reason.message(plan));
+                warn_style(name.unwrap_or("action"), &reason.message(plan));
             }
         }
         self.engine.forget_turns(end);
@@ -936,18 +936,36 @@ mod dynamic_colours_tests;
 mod tests;
 
 #[cfg(exact_android_diagnostics)]
-fn warn_animation(action: &str, reason: &str) {
+fn warn_style(action: &str, reason: &str) {
     use std::ffi::{c_char, CString};
     #[link(name = "log")]
     unsafe extern "C" {
         fn __android_log_write(priority: i32, tag: *const c_char, text: *const c_char) -> i32;
     }
-    if reason.starts_with("Invalid `animation` binding ")
-        || reason.contains("\"animation.unreadable\":")
-    {
-        let line = format!("{action} refused. Android cannot read this animation. Spell the complete string as a literal or an arm of a closed choice.");
-        let text = CString::new(line.replace(['\0', '\r', '\n'], " ")).unwrap();
+    if let Some(line) = style_warning(action, reason) {
+        let text = CString::new(line).unwrap();
         // The tag and message stay live through Android's synchronous write.
         unsafe { __android_log_write(5, c"Exact".as_ptr(), text.as_ptr()) };
     }
+}
+
+#[cfg(any(test, exact_android_diagnostics))]
+fn style_warning(action: &str, reason: &str) -> Option<String> {
+    let repair = if reason.starts_with("Invalid `animation` binding ")
+        || reason.contains("\"animation.unreadable\":")
+    {
+        "Android cannot read this animation. Spell the complete string as a literal or an arm of a closed choice."
+    } else if reason.starts_with("Invalid `background-image` binding ")
+        || reason.contains("\"background-image.unreadable\":")
+    {
+        "Write the complete background-image gradient as a literal or an arm of a closed choice."
+    } else if reason.starts_with("Invalid `border-width-") {
+        "Use a number or a pixel length such as 1px for border-width."
+    } else if reason.starts_with("Invalid `z-index` binding ") {
+        "Use an integer or auto for z-index."
+    } else {
+        return None;
+    };
+    let action = action.replace(['\0', '\r', '\n'], " ");
+    Some(format!("{action} refused. {repair}"))
 }

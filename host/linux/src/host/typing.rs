@@ -133,15 +133,7 @@ where
             if target.id.as_deref() != Some(id) && target.test_id.as_deref() != Some(id) {
                 return None;
             }
-            // A new shortcut can mount before the next frame's controls exist.
-            if self
-                .companion
-                .nodes
-                .values()
-                .filter_map(|m| m.aria_keyshortcuts.as_deref())
-                .flat_map(str::split_ascii_whitespace)
-                .any(|key| crate::keys::chord_matches(key, name, Held::default()))
-            {
+            if self.has_arrow_shortcut(name) {
                 return None;
             }
         }
@@ -160,6 +152,53 @@ where
         ))
     }
 
+    // A shortcut may mount before the next frame's controls exist.
+    #[cfg(feature = "paired-arrows")]
+    fn has_arrow_shortcut(&self, name: &str) -> bool {
+        self.companion
+            .nodes
+            .values()
+            .filter_map(|m| m.aria_keyshortcuts.as_deref())
+            .flat_map(str::split_ascii_whitespace)
+            .any(|key| crate::keys::chord_matches(key, name, Held::default()))
+    }
+
+    #[cfg(feature = "paired-arrows")]
+    fn horizontal_owner(&self, name: &str) -> Option<impl Eq> {
+        if !matches!(name, "ArrowLeft" | "ArrowRight") || self.has_arrow_shortcut(name) {
+            return None;
+        }
+        let &[root] = self.snapshot.roots() else {
+            return None;
+        };
+        let root = self.arrow_target(name, None, root)?;
+        let focus = match self.focus {
+            None => None,
+            Some(node) if self.kind(node) == Some(Kind::Range) => return None,
+            Some(_) => Some(self.arrow_owner(name, None)?),
+        };
+        let header = &self.snapshot.header;
+        Some((header.session, header.generation, root, focus))
+    }
+
+    /// Group plain horizontal steps while one permanent root retains ownership.
+    #[cfg(feature = "paired-arrows")]
+    pub fn sample_horizontal<'a>(
+        &mut self,
+        name: &str,
+        next: impl FnMut() -> Option<&'a str>,
+    ) -> Result<Option<(After, bool)>, String> {
+        if self.stale() || !self.ready_for_moves() {
+            return Ok(None);
+        }
+        let Some(owner) = self.horizontal_owner(name) else {
+            return Ok(None);
+        };
+        self.sample_steps(name, next, |host, key| {
+            host.horizontal_owner(key).as_ref() == Some(&owner)
+        })
+    }
+
     #[cfg(feature = "paired-arrows")]
     fn ready_for_moves(&mut self) -> bool {
         self.deadline().is_none() && self.unanswered() == 0 && !self.pointer_pressed()
@@ -172,9 +211,8 @@ where
         &mut self,
         name: &str,
         grid: Option<&str>,
-        mut next: impl FnMut() -> Option<&'a str>,
+        next: impl FnMut() -> Option<&'a str>,
     ) -> Result<Option<(After, bool)>, String> {
-        use exact_engine_api::{Engine, Verdict};
         let arrows = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
         if grid.is_none() || !arrows.contains(&name) {
             return self.sample_navigation(name, grid, next);
@@ -199,6 +237,19 @@ where
         } else {
             return Ok(None);
         };
+        self.sample_steps(name, next, |host, key| {
+            arrows.contains(&key) && host.arrow_owner(key, grid) == Some(owner)
+        })
+    }
+
+    #[cfg(feature = "paired-arrows")]
+    fn sample_steps<'a>(
+        &mut self,
+        name: &str,
+        mut next: impl FnMut() -> Option<&'a str>,
+        accepts: impl Fn(&Self, &str) -> bool,
+    ) -> Result<Option<(After, bool)>, String> {
+        use exact_engine_api::{Engine, Verdict};
         let mut key = name;
         let mut remaining = 4;
         let (after, consumed) = loop {
@@ -214,14 +265,14 @@ where
             let Some(candidate) = next() else {
                 break (after, false);
             };
-            if !arrows.contains(&candidate) || self.arrow_owner(candidate, grid) != Some(owner) {
+            if !accepts(self, candidate) {
                 break (after, false);
             }
             // A held revision would defer the next focus command until
             // presentation. Retire it without claiming it was displayed.
             if let Some(revision) = self.unshown.take() {
                 if self.engine.refuse(self.acknowledgement(revision)) != Verdict::Accepted {
-                    return Err("Cannot retire an intermediate grid revision".into());
+                    return Err("Cannot retire an intermediate navigation revision".into());
                 }
             }
             key = candidate;

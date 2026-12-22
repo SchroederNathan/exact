@@ -39,7 +39,7 @@ pub(super) unsafe fn throw_refusal(env: JNIEnv, message: &str) {
         return;
     }
     #[cfg(exact_android_diagnostics)]
-    crate::warn_animation("launch", message);
+    crate::warn_style("launch", message);
     let cls = find_class(env, b"java/lang/IllegalStateException\0");
     if cls.is_null() {
         return;

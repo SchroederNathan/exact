@@ -340,12 +340,25 @@ extension NavigationChecks {
     _ nav: UINavigationController, _ header: UIView, _ row: UIView, _ scroll: UIScrollView,
     _ window: UIWindow, _ bar: CGFloat, advance: @escaping () -> Void
   ) {
+    geometry[stage]["height"] = scroll.bounds.height
+    if stage == 9 {
+      let red = UIColor(red: 1, green: 0, blue: 0, alpha: 1)
+      check(header.layer.backgroundColor == red.cgColor, "heading missed list paint during resize")
+      return advance()
+    }
+    if stage > 6 {
+      // Binding rewrites the layer order even when the heading stays at the same edge.
+      check(header.layer.zPosition == 1001, "viewport resize rebound the pinned heading")
+      header.layer.zPosition = 1001
+      return advance()
+    }
     guard stage >= 5, let page = nav.topViewController else { return advance() }
     let changes: [CGFloat] = [8, 32, 56, 24, 0]
     var samples: [[String: CGFloat]] = []
     func move(_ i: Int) {
       guard i < changes.count else {
         geometry[stage]["motion"] = samples
+        if stage == 6 { header.layer.zPosition = 1001 }
         return advance()
       }
       let top = changes[i]

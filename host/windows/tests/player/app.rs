@@ -208,6 +208,17 @@ fn seeded_mark_tracks_the_requested_second_and_the_original_track() {
     key(&mut app, "b");
     key(&mut app, "j");
     assert_eq!(rx.try_recv().unwrap(), (current(&app).node, 0.));
+    update(&mut app, AudioEvent::TimeUpdate(0.));
+    for _ in 0..20 {
+        click(&mut app, "ahead10");
+    }
+    click(&mut app, "back10");
+    assert_eq!(app.host.text("time").as_deref(), Some("0:49 / 1:00"));
+    assert_eq!(rx.try_recv().unwrap(), (current(&app).node, 10.));
+    assert!(rx.try_recv().is_err());
+    update(&mut app, AudioEvent::TimeUpdate(10.));
+    assert_eq!(rx.try_recv().unwrap(), (current(&app).node, 49.));
+    assert!(current(&app).paused);
     click(&mut app, "previous");
     update(&mut app, AudioEvent::DurationChange(64.));
     app.dispatch(Input::Resize((1280, 960), 192), show).unwrap();
@@ -219,6 +230,178 @@ fn seeded_mark_tracks_the_requested_second_and_the_original_track() {
     update(&mut app, AudioEvent::Error);
     key(&mut app, "j");
     assert!(rx.try_recv().is_err());
+}
+
+fn together<C: Sources, const N: usize>(app: &mut Display<C>, keys: [Input; N]) {
+    let targets = app.targets();
+    let mut messages = keys.map(|key| targets.capture(key)).into_iter();
+    let mut pending = None;
+    let event = app
+        .sample(messages.next().unwrap(), &mut pending, || messages.next())
+        .unwrap();
+    for message in [event].into_iter().chain(pending).chain(messages) {
+        app.deliver(message, |f, _| Ok(f)).unwrap();
+    }
+}
+
+#[test]
+fn seeded_horizontal_steps_stop_before_a_new_owner_or_intervening_message() {
+    struct App;
+    impl Calls for App {
+        fn call(&mut self, _: &str, _: &[Value], answer: Answer) {
+            answer.give(Err("Unavailable".into()));
+        }
+    }
+    impl Sources for App {
+        const ROOT_HORIZONTAL: bool = true;
+        const NAMES: &'static [&'static str] = &["read"];
+    }
+    let source = r#"component App:
+  state count = 0
+  resource record = read(count) when count == 5 as shape string
+  action move(key: string):
+    if key == "ArrowRight":
+      let step = count + 1
+      count = step
+      preventDefault()
+  action activate:
+    count = count + 10
+  view:
+    column keydown=move:
+      text `${count}` testId="count"
+      button "First" press=activate
+      button "Other" id="other" press=activate
+"#;
+    let right = Input::Stroke("ArrowRight", Held::default(), false);
+    let tab = Input::Stroke("Tab", Held::default(), false);
+    let change = |step| source.replace("preventDefault()", step);
+    let focus = change("if step == 2:\n        focus(\"other\")\n      preventDefault()");
+    let admit = |text: &str| {
+        Display::with_calls(contract::compile(text).unwrap(), App, (320, 240), 96, || {})
+    };
+    let modal = format!("{}      dialog id=\"confirm\" aria-label=\"Confirm\":\n        button \"OK\" press=activate\n",
+        change("showModal(\"confirm\")\n      preventDefault()"));
+    assert!(admit(&modal).err().unwrap().contains("showModal"));
+    let nested = source.replace("id=", "keydown=move id=");
+    assert!(admit(&nested).err().unwrap().contains("permanent root"));
+    let open = |text: &str| {
+        let mut app = admit(text).unwrap();
+        app.dispatch(Input::Expose, |f, _| Ok(f)).unwrap();
+        app
+    };
+    let shortcut = format!("{source}      if count == 2:\n        button \"New\" press=activate aria-keyshortcuts=\"ArrowRight\"\n");
+    let remount = source.replace(
+        "button \"First\"",
+        "for i in [count] key=(i == 2 ? 1 : 0):\n        button \"First\"",
+    );
+    for (reason, text, focused, expected) in [
+        ("stable", source.to_owned(), true, "3"),
+        ("acquire", focus.clone(), false, "2"),
+        ("transfer", focus, true, "2"),
+        (
+            "request",
+            source.replace("count == 5", "count == 2"),
+            false,
+            "2",
+        ),
+        (
+            "default",
+            change("if step != 2:\n        preventDefault()"),
+            true,
+            "2",
+        ),
+        ("shortcut", shortcut, false, "2"),
+        ("remount", remount, true, "2"),
+    ] {
+        let mut app = open(&text);
+        if focused {
+            app.dispatch(tab, |f, _| Ok(f)).unwrap();
+        }
+        together(&mut app, [right; 3]);
+        assert_eq!(
+            app.host.text("count").as_deref(),
+            Some(expected),
+            "{reason}"
+        );
+    }
+    let mut app = open(source);
+    for (i, barrier) in [
+        Input::Tick,
+        tab,
+        Input::Down(0, 0),
+        Input::Stroke("Enter", Held::default(), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        together(&mut app, [right, barrier, right]);
+        assert_eq!(app.host.text("count").unwrap(), (i + 1).to_string());
+    }
+}
+
+#[test]
+fn seeded_quick_skips_use_the_displayed_position_and_leave_slider_arrows_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("Cut.wav");
+    std::fs::write(&file, [0; 8]).unwrap();
+    let queue = Playlist::open(&[file]).unwrap();
+    let mut app = Display::with_calls(plan().unwrap(), queue, (640, 480), 96, || {}).unwrap();
+    let show = |frame, _| Ok(frame);
+    app.dispatch(Input::Expose, show).unwrap();
+    let track = app.host.companion().audio.values().next().unwrap().clone();
+    let send = |app: &mut Display<Playlist>, event| {
+        app.host.audio_event(&track, event).unwrap();
+        app.dispatch(Input::Tick, show).unwrap();
+    };
+    send(&mut app, AudioEvent::DurationChange(120.));
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.host.on_media_seek(move |_, s| tx.send(s).unwrap());
+    let right = Input::Stroke("ArrowRight", Held::default(), false);
+    let left = Input::Stroke("ArrowLeft", Held::default(), false);
+    for (held, repeat) in [
+        (Held::default(), true),
+        (
+            Held {
+                shift: true,
+                ..Held::default()
+            },
+            false,
+        ),
+    ] {
+        app.dispatch(Input::Stroke("ArrowRight", held, repeat), show)
+            .unwrap();
+    }
+    assert!(rx.try_recv().is_err());
+    // The fifth press only belongs to the old frame.
+    together(&mut app, [right; 5]);
+    assert_eq!(app.host.text("time").as_deref(), Some("0:40 / 2:00"));
+    assert_eq!(rx.try_recv().unwrap(), 10.);
+    assert!(rx.try_recv().is_err());
+    send(&mut app, AudioEvent::TimeUpdate(10.));
+    assert_eq!(rx.try_recv().unwrap(), 40.);
+    send(&mut app, AudioEvent::TimeUpdate(40.));
+    together(&mut app, [left; 2]);
+    assert_eq!(app.host.text("time").as_deref(), Some("0:20 / 2:00"));
+    assert_eq!(rx.try_recv().unwrap(), 30.);
+    send(&mut app, AudioEvent::TimeUpdate(30.));
+    assert_eq!(rx.try_recv().unwrap(), 20.);
+    send(&mut app, AudioEvent::TimeUpdate(20.));
+    together(&mut app, [right, left, left, left]);
+    assert_eq!(app.host.text("time").as_deref(), Some("0:00 / 2:00"));
+    assert_eq!(rx.try_recv().unwrap(), 30.);
+    send(&mut app, AudioEvent::TimeUpdate(30.));
+    assert_eq!(rx.try_recv().unwrap(), 0.);
+    send(&mut app, AudioEvent::TimeUpdate(0.));
+    click(&mut app, "volume");
+    together(&mut app, [right; 2]);
+    assert_eq!(app.host.text("percent").as_deref(), Some("51%"));
+    assert!(rx.try_recv().is_err());
+    click(&mut app, "timeline");
+    assert_eq!(rx.try_recv().unwrap(), 60.);
+    send(&mut app, AudioEvent::TimeUpdate(60.));
+    together(&mut app, [right; 2]);
+    assert_eq!(rx.try_recv().unwrap(), 61.);
+    assert_eq!(app.host.companion().audio[&track.node], track);
 }
 
 #[test]
@@ -268,10 +451,18 @@ fn seeded_video_frames_belong_to_the_active_clip() {
         app.dispatch(Input::Stroke(key, Held::default(), false), show)
             .unwrap();
     }
-    assert_eq!(
-        *seeks.borrow(),
-        [(clip.node, 0.), (clip.node, 0.), (clip.node, 19.)]
-    );
+    assert_eq!(app.host.text("time").as_deref(), Some("0:10 / 1:03"));
+    assert_eq!(*seeks.borrow(), [(clip.node, 0.)]);
+    let landed = |app: &mut Display<Playlist>, seconds| {
+        app.host
+            .audio_event(&clip, AudioEvent::TimeUpdate(seconds))
+            .unwrap();
+        app.dispatch(Input::Tick, show).unwrap();
+    };
+    landed(&mut app, 0.);
+    assert_eq!(*seeks.borrow(), [(clip.node, 0.), (clip.node, 10.)]);
+    landed(&mut app, 9.);
+    assert_eq!(app.host.text("time").as_deref(), Some("0:09 / 1:03"));
     let source = clip.source.clone();
     app.host.pictures_with(Box::new(move |key| {
         assert_eq!(key, source);

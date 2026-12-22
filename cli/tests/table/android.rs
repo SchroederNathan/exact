@@ -424,3 +424,28 @@ fn inactive_dialog_cannot_mask_an_ordinary_popover() {
         );
     }
 }
+
+#[test]
+fn android_paint_diagnostics_point_to_the_literal_and_leave_open_values_to_the_reader() {
+    for (property, fix, expected) in [
+        ("border-width", "0.5px", "border-width=0.5"),
+        ("z-index", "1", "integer"),
+    ] {
+        let source = |value: &str| {
+            format!("component App:\n  state n = 1\n  view:\n    view {property}={value}\n")
+        };
+        for value in [r#""0.5""#, r#"(n == 1 ? "0.5" : "0")"#] {
+            let source = source(value);
+            let out = run_app("exact check android", &source);
+            let issue = finding(&out, "[lower-attr-value]").unwrap();
+            let range = issue.range.as_ref().unwrap();
+            assert_eq!(&source[range.start..range.end], r#""0.5""#);
+            assert!(issue.message.contains(expected), "{}", issue.message);
+            let repaired = source.replace("0.5", fix);
+            let ok = run_app("exact check android", &repaired);
+            assert_eq!(ok.exit_code, 0, "{:?}", ok.findings);
+        }
+        let open = run_app("exact check android", &source("`0.${n}`"));
+        assert_eq!(open.exit_code, 0, "{:?}", open.findings);
+    }
+}

@@ -920,8 +920,16 @@ fn pinned_heading_tracks_native_clearance() -> Result<()> {
             let stages = row["geometry"]
                 .as_array()
                 .ok_or("missing heading readings")?;
-            assert_eq!(stages.len(), 7, "{row}");
+            assert_eq!(stages.len(), 10, "{row}");
             let number = |i: usize, key: &str| stages[i][key].as_f64().unwrap();
+            assert_eq!(number(9, "height"), number(7, "height"), "{row}");
+            assert!(number(7, "height") < number(6, "height") - 10., "{row}");
+            assert_eq!(number(8, "height"), number(6, "height"), "{row}");
+            for i in 7..=9 {
+                for key in ["marker", "offset"] {
+                    assert!((number(i, key) - number(6, key)).abs() <= 0.5, "{row}");
+                }
+            }
             let credit = number(0, "inset") - number(1, "inset");
             assert!(
                 credit > 0. && (credit - number(1, "window")).abs() <= 0.5,
