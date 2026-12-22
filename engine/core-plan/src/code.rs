@@ -1025,7 +1025,8 @@ pub(crate) fn guarded_values<const SELECT: u32>(
     let position = const { crate::links::positions(SELECT) }
         && b.is_style(crate::vocab::StyleId::PositionType)
         && crate::literal_value(p, b).is_none();
-    domain::values::<SELECT>(p, b, None, position, position, add)
+    let strict_slots = position || b.is_style(crate::vocab::StyleId::Filter);
+    domain::values::<SELECT>(p, b, None, position, strict_slots, add)
 }
 
 /// Local to rotation checks, independent of the product's property mask.
