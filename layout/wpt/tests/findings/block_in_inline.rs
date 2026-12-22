@@ -68,3 +68,31 @@ fn a_split_edge_can_wrap_away_from_an_atomic_neighbor() {
     refuse(&page, READY, "block in inline");
     admit(&page.replace("Ahem;width:100", "Ahem;width:103"), READY);
 }
+
+#[test]
+fn fixed_width_atoms_dominate_short_labels_in_a_shrink_to_fit_block() {
+    let page = r#"<div style="justify-self:start;border:1px solid">
+        <span style="display:inline-block;width:200px;height:50px">wide inline-block</span>
+        <div id="t" style="height:50px" data-expected-width="200">block-in-inline</div>
+        <span style="display:inline-block;width:100px;height:50px">inline-block</span>
+        </div>"#;
+    admit(page, CHECK);
+    admit(&page.replace("200", "190"), CHECK);
+    let wrong = page.replace("200px", "220px");
+    assert!(matches!(fixture(&wrong, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "220"));
+    for changed in [
+        page.replace("block-in-inline", "wider than the available line"),
+        page.replace("inline-block</span>", "unbreakableword</span>"),
+        page.replace("50px", "15px"),
+        page.replace("200px", "200px;max-width:60px"),
+        page.replace("100px", "100px;padding:3px"),
+        page.replace("data-expected-width", "data-expected-height"),
+        page.replace("height:50px", "height:50px;font-weight:bold"),
+        page.replace("block-in-inline", "WWWWWWWWWWWWW"),
+        page.replace("justify-self:start", "justify-self:start;font-size:20px"),
+        page.replace("data-expected-width", "data-offset-y"),
+    ] {
+        refuse(&changed, CHECK, "font");
+    }
+}

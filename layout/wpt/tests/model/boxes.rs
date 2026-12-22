@@ -27,15 +27,30 @@ pub(super) fn split_sizes_only(
         })
         && crate::compare::only_subtree_geometry(
             doc,
-            |i, _| {
+            |i, axis| {
                 styles[i].display == Display::Block
                     && doc.elements[i]
                         .children
                         .iter()
-                        .all(|c| matches!(c, Child::Text(_)))
+                        .all(|c| matches!(c, Child::Text(t) if axis == 0 || css_whitespace(t)))
             },
             |_| false,
         )
+}
+
+// The pinned 16 px serif face fits most ASCII letters in half an em.
+// This bound is only for admission. It never supplies a glyph advance.
+fn label_bound(label: &str) -> Option<LayoutUnit> {
+    let mut width = LayoutUnit::ZERO;
+    for byte in label.trim_matches(crate::css::space).bytes() {
+        let bound = match byte {
+            b'A'..=b'Z' | b'm' | b'w' => 16.,
+            b'a'..=b'z' | b'0'..=b'9' | b' ' | b'-' => 8.,
+            _ => return None,
+        };
+        width = width + parity::unit(bound);
+    }
+    Some(width)
 }
 
 impl Build<'_, '_, '_> {
@@ -97,5 +112,76 @@ impl Build<'_, '_, '_> {
         let end = self.tree.insert(Some(parent), closing);
         self.tree.set_text_style(end, computed.text.clone());
         Ok(())
+    }
+
+    // In a shrink-to-fit block each fixed atom supplies the same width
+    // to both intrinsic queries. The widest one dominates a label that
+    // fits on that line, even before the parent gets an available width.
+    pub(super) fn labels_fit(&self, index: usize) -> bool {
+        let node = &self.doc.elements[index];
+        let Some(body) = node.parent else {
+            return false;
+        };
+        let parent = &self.computed[index].style;
+        let unconstrained = |s: &BoxStyle| {
+            s.min_size == [LengthValue::Auto; 2]
+                && s.max_size == [LengthValue::Auto; 2]
+                && s.margin.into_iter().all(LengthValue::is_zero_px)
+                && s.padding.into_iter().all(LengthValue::is_zero_px)
+        };
+        if !self.split_sizes_only
+            || self.doc.elements[body].name != "body"
+            || !self.styles[0].unstyled
+            || !self.styles[body].unstyled
+            || parent.display != Display::Block
+            || !exact_layout_block::requests_alignment(parent, &self.computed[body].style)
+            || !unconstrained(parent)
+            || parent.size != [LengthValue::Auto; 2]
+            || !self.serif_line(index)
+            || !self.doc.stable_when_logging()
+        {
+            return false;
+        }
+        let metrics = crate::ahem::line_metrics(DEFAULT_SERIF);
+        let line = metrics.ascent + metrics.descent + metrics.line_gap;
+        let mut after_atom = false;
+        let mut widest_atom = None;
+        let mut widest_block = None;
+        for child in &node.children {
+            let i = match child {
+                Child::Text(t) if css_whitespace(t) => continue,
+                Child::Text(_) => return false,
+                Child::Element(i) => *i,
+            };
+            let s = &self.computed[i].style;
+            if !unconstrained(s)
+                || s.border != LayoutSides::default()
+                || !self.serif_line(i)
+                || self.styles[i].vertical_align != VerticalAlign::Baseline
+                || !matches!(s.size[1], LengthValue::Px(h) if h >= line)
+                || exact_layout_block::requests_alignment(s, parent)
+            {
+                return false;
+            }
+            let [Child::Text(label)] = self.doc.elements[i].children.as_slice() else {
+                return false;
+            };
+            let Some(bound) = label_bound(label) else {
+                return false;
+            };
+            match (s.display, s.size[0]) {
+                (Display::InlineBlock, LengthValue::Px(w))
+                    if !after_atom && bound <= parity::unit(w) =>
+                {
+                    widest_atom = widest_atom.max(Some(parity::unit(w)));
+                }
+                (Display::Block, LengthValue::Auto) => {
+                    widest_block = widest_block.max(Some(bound));
+                }
+                _ => return false,
+            }
+            after_atom = s.display == Display::InlineBlock;
+        }
+        matches!((widest_atom, widest_block), (Some(atom), Some(block)) if atom >= block)
     }
 }

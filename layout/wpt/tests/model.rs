@@ -1182,7 +1182,8 @@ impl Build<'_, '_, '_> {
         {
             return Err("font".into());
         }
-        if !style.hidden && !verified_font && !atomic(style.display) {
+        let labels_fit = self.labels_fit(index);
+        if !style.hidden && !verified_font && !atomic(style.display) && !labels_fit {
             let line_height_zero = matches!(
                 style.font.line_height,
                 LineHeight::Factor(n) | LineHeight::Px(n) if n == 0.
@@ -1324,7 +1325,8 @@ impl Build<'_, '_, '_> {
                         self.fixed_grids[*id] =
                             grid_labels::independent(self.doc, self.computed, *id);
                     }
-                    self.node(*id, Some(key), local_scroll && self.plain_text_block(*id))?;
+                    let independent = labels_fit || local_scroll && self.plain_text_block(*id);
+                    self.node(*id, Some(key), independent)?;
                     if self.doc.elements[*id].name == "br"
                         && self.styles[*id].clear == ClearSide::None
                     {
