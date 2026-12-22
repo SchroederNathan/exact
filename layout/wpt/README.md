@@ -38,10 +38,10 @@ for any other path. It loads each admitted document at 800 by 600 CSS px and
 checks the window, root client and scroll dimensions at every checker call.
 It then loads the converter's reading of the document. This keeps the same
 elements, attributes, text and scripts. The reading drops author sheets.
-Elements in the markup carry the converter's computed styles inline.
+Authored boxes normally carry their computed styles inline.
 Checker selectors cannot depend on the `style` attribute, even after a script edit.
-Generated rules style supported pseudo-elements and
-[script-created flex boxes](flex-columns.md#replaying-constructed-boxes).
+Rules style supported pseudo-elements, [script-created boxes](flex-columns.md#replaying-constructed-boxes)
+and both groups when a script deep-copies a block containing split inlines.
 Another rule replays a grid width change. For every node each call visits,
 the browser must compute the same boxes, client and scroll sizes,
 display, padding and margins in both documents, and must use every declaration

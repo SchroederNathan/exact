@@ -96,3 +96,100 @@ fn fixed_width_atoms_dominate_short_labels_in_a_shrink_to_fit_block() {
         refuse(&changed, CHECK, "font");
     }
 }
+
+pub(crate) const TEMPLATE: &str = r#"<style>
+    .sheet { display:inline-block; vertical-align:top }
+    .sheet > .box { width:80px; height:90px; margin:10px }
+    .sheet.frame > .box { border:2px solid }
+    .sheet.line > .box { outline:solid }
+    .item { height:stretch; margin:10px }
+    </style><div id="log"></div>
+    <div class="sheet">
+      <div class="box"><div class="item"></div></div>
+      <div class="box"><span style="border:3px solid">
+        <div class="item"></div></span></div>
+    </div>"#;
+
+pub(crate) const COPY: &str = r#"<script>
+    let first = document.querySelector(".sheet");
+    let second = first.cloneNode(true);
+    first.classList.add("frame");
+    second.classList.add("line");
+    for (let cell of first.querySelectorAll(".item")) {
+      cell.dataset.expectedHeight = "70";
+    }
+    for (let cell of second.querySelectorAll(".item")) {
+      cell.dataset.expectedHeight = "90";
+    }
+    first.after(second);
+    checkLayout(".item");
+</script>"#;
+
+#[test]
+fn a_deep_copy_keeps_the_original_rows_and_gets_its_own_containing_blocks() {
+    let run = fixture(TEMPLATE, COPY, HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.harness_tests, run.reading.calls), (4, 1));
+    assert_eq!((run.reading.elements, run.reading.expectations), (4, 4));
+    let html = run.html.unwrap();
+    let script = COPY.strip_prefix("<script>").unwrap();
+    assert!(html.contains(&format!(">{script}")));
+    assert_eq!(html.matches(r#"class="sheet""#).count(), 1);
+    assert_eq!(html.matches(r#"class="item""#).count(), 2);
+    assert!(!html.contains("data-expected-height="));
+    for (expected, wrong) in [("70", "71"), ("90", "89")] {
+        let edit = COPY.replace(expected, wrong);
+        assert!(matches!(fixture(TEMPLATE, &edit, HARNESS).outcome,
+            Outcome::Differs(d) if d.attribute == "data-expected-height"
+                && d.expected == wrong && d.got == expected));
+    }
+}
+
+#[test]
+fn cloning_requires_one_stable_template_and_two_scoped_writes() {
+    for script in [
+        COPY.replace("true", "false"),
+        COPY.replace("second.querySelectorAll", "first.querySelectorAll"),
+        COPY.replace("let cell", "let second"),
+        COPY.replace("first.after(second)", "second.after(first)"),
+        COPY.replace("first", "checkLayout"),
+        COPY.replace("90", "90px"),
+        COPY.replace("line", "frame"),
+        COPY.replace("first", "getComputedStyle"),
+        COPY.replace("let second", "let first"),
+        COPY.replace("second.classList.add", "first.classList.add"),
+        COPY.replace("expectedHeight", "offsetY"),
+        COPY.replace("checkLayout", "alert(0); checkLayout"),
+        COPY.replace(r#"checkLayout(".item")"#, r#"checkLayout(".box")"#),
+    ] {
+        refuse(TEMPLATE, &script, "script");
+    }
+    for source in [
+        TEMPLATE.replace("sheet\">", "sheet\" id=\"shared\">"),
+        TEMPLATE.replace("3px solid", "3px solid!important"),
+        TEMPLATE.replace(".sheet {", ".sheet[data-edited] {"),
+        TEMPLATE.replace(".sheet {", ".sheet:last-child {"),
+        TEMPLATE.replace(".sheet {", ".sheet::before {"),
+        format!(r#"{TEMPLATE}<div class="item"></div>"#),
+        format!(r#"{TEMPLATE}<div class="sheet"></div>"#),
+        TEMPLATE.replace(
+            "class=\"item\"",
+            "class=\"item\" data-expected-height=\"0\"",
+        ),
+        TEMPLATE.replace("class=\"box\"", "class=\"box sheet\""),
+    ] {
+        refuse(&source, COPY, "script");
+    }
+}
+
+#[test]
+fn the_copy_and_each_expectation_share_the_action_limit() {
+    let cells = r#"<div class="item"></div>"#.repeat(82);
+    let group = format!(r#"<div class="sheet"> {cells}</div>"#);
+    let script = COPY.replace("70", "0").replace("90", "0");
+    // Eight fixed actions, 84 cloned nodes and 164 writes.
+    let run = fixture(&group, &script, HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!(run.reading.expectations, 164);
+    refuse(&group.replace("> ", "> <!--more-->"), &script, "script");
+}

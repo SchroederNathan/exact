@@ -56,7 +56,7 @@ impl Styles {
     // Select by child position so the reading adds no class that a
     // checker could observe. An appended harness log leaves these paths intact.
     fn positional_rules(&self, doc: &Document<'_>, css: &mut String) {
-        if self.first.is_empty() && doc.constructed.is_empty() {
+        if self.first.is_empty() && doc.constructed.range.is_empty() {
             return;
         }
         let mut positions = vec![0; doc.elements.len()];
@@ -69,7 +69,12 @@ impl Styles {
                 }
             }
         }
-        for index in self.first.keys().copied().chain(doc.constructed.clone()) {
+        for index in self
+            .first
+            .keys()
+            .copied()
+            .chain(doc.constructed.range.clone())
+        {
             let mut path = vec![index];
             path.extend(
                 doc.ancestors(index)
@@ -81,7 +86,7 @@ impl Styles {
             }
             // The unchanged script writes inline declarations. Reset them
             // before applying the solver's style so an omission is visible.
-            if doc.constructed.contains(&index) {
+            if doc.constructed.range.contains(&index) {
                 write!(css, "{selector}{{all:revert!important;").unwrap();
                 for declaration in self.elements[index].split(';').filter(|s| !s.is_empty()) {
                     write!(css, "{declaration}!important;").unwrap();
@@ -228,7 +233,9 @@ fn element(doc: &Document<'_>, styles: &Styles, extra_style: &str, index: usize,
             for child in &node.children {
                 match child {
                     Child::Element(child) => {
-                        if !doc.constructed.contains(child) {
+                        if *child == doc.constructed.range.start {
+                            out.push_str(&doc.constructed.template);
+                        } else if !doc.constructed.range.contains(child) {
                             element(doc, styles, extra_style, *child, out);
                         }
                     }

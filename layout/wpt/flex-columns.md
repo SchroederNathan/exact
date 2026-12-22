@@ -90,6 +90,16 @@ following siblings in the markup. The original script creates each box
 in both browser documents. The [reading](tests/reading.rs)
 selects each new element by child position, resets the script's inline
 declarations and applies the converter's styles with `!important`.
+
+A script can also copy a group already in the body. Select it by
+one class, add a different class to each group and write a literal
+`dataset.expectedHeight` to each matching descendant. Insert the copy
+right after the original and check the same class once. Count every
+cloned node and write toward the 256-action limit. Require a single
+template of `div` and `span` elements without IDs, earlier expectations
+or important inline styles. Both browser documents start with that
+template. Apply positional rules to the original and the copy.
+
 The replay captures the reading's stylesheets at `DOMContentLoaded`,
 before the harness appends its results stylesheet. It checks the number
 of parsed rules and parses each generated declaration in isolation.
