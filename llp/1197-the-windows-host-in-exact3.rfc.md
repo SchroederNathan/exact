@@ -257,6 +257,13 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   reader, F3 and Shift+F3 wrap through matching lines without another
   read. A new preview starts at the first match. In either view,
   if none remain, say so and keep the text readable.
+  Keep text search in source view to preserve line numbers. In an
+  expanded Markdown file outside text search, start with source and
+  let Ctrl+R switch between it and a single Markdown label. Retire
+  the old command and return focus to the reader. Links stay inactive.
+  [Copy and drag](../host/windows/tests/files/selection.rs) always
+  offer the opened source, including markup. Switching views cannot
+  read the file again.
   [Check](../host/windows/tests/files/selection.rs) a moved match,
   a file that changes while open and a match at the 12 KiB limit.
   Key the results by the lowercase search term. Start a new set
@@ -6628,6 +6635,31 @@ single child on the document worker under the 16 MiB editor limit,
 including the signature. State the limit beside the results. Retain
 the handle through both identity and content checks below. Start
 at the top of the file.
+
+In a names-only listing, **Find in text** reviews a literal phrase
+and the scope of a search through saved Markdown. Search all listed
+names in order, including names outside the current filter. Only a
+fresh **Search folder** press authorizes the first pass. Bind that
+command to the reviewed input. Trim in Contract. Start a new search
+at the beginning even when requested from results.
+
+Check at most 1,024 names per pass. Count every attempted open.
+Use the same directory handle, cancellation between opens and 16 KiB
+snapshot bound as for a small group. Count failures and oversized
+files as skipped. Apply the whole-string lowercase mapping used by
+Contract to the phrase and the body without its signature. Keep a
+snapshot only for a literal body match. Drop other handles before
+the next open. Stop at 32 matching notes. Return positions and
+excerpts through the existing Contract preview and editor checks.
+
+Keep the confirmed phrase fixed over results. Report the covered
+range, total names, skips and number of matches for this pass.
+Offer **Continue** if names remain, even after an empty pass.
+It drops this group and authorizes one pass starting at the next
+name. Keep that position with the directory in the worker. Allow
+**All names** without another enumeration. [Check an edited phrase,
+a late invocation, 1,024 skips and the first match after a full
+group](../host/windows/form/tests/desktop/collection.rs).
 
 When 1 to 32 names match, offer to search inside those notes.
 Filtering alone opens no files. The [Contract](../apps/notes/document/search.contract)

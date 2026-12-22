@@ -31,10 +31,11 @@ struct MacRouteHeight {
       return
     }
     if observation == nil { observation = pane.observeHeight(of: parent) }
-    let safe = pane.safeAreaInsets
+    // The mounted origin includes the route margin and any top clearance it consumes.
+    let origin = host.routeOwners.localOrigin(id.node, id.generation, node.frame.origin)
     let value = detent.resolve(
       content: CGFloat(node.height), available: limit(parent),
-      clearance: host.viewport.cover ? 0 : safe.top + safe.bottom)
+      clearance: origin.y + (host.viewport.cover ? 0 : pane.safeAreaInsets.bottom))
     let next = PixelGrid(scale: sheet.backingScaleFactor).snap(value)
     guard next != last else { return }
     request = (detent, next)

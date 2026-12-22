@@ -17,7 +17,7 @@ use patch::{
     flex_prev_keep_serial, record_flex_child_obs, resolve_flex_child_container, try_patch_prev_flex,
 };
 use support::{
-    all_zero_edges, block_has_only_abs_children, child_layout_space, cold_grid_max_content,
+    all_zero_edges, block_has_only_abs_children, child_layout_space, cold_child_intrinsic,
     fill_deferred_minimums, fill_minimum, held_max_content_width, insert_childless, leaf_widths,
     measure_leaf_cross, prebuilt_info, ratio_transfer, reads_incoming_percent, resolve_border_axis,
     resolve_line_flex, root_container_is_simple, simple_max_content_width, validate_flex_children,
@@ -502,15 +502,8 @@ fn solve_simple_flex_items(
         // read without a layout, when that fits the column.
         let cross_known = match (cross_known, offer) {
             (None, Some(offer)) if b == 0 && has_kids && !stretch && single_line => {
-                held_max_content_width(
-                    tree,
-                    it,
-                    space.env,
-                    cold.leaf_memos,
-                    cold.intrinsic_memos,
-                    depth,
-                )
-                .filter(|&w| w <= offer)
+                held_max_content_width(it, space.env, ctx, cold, budget, depth)
+                    .filter(|&w| w <= offer)
             }
             (known, _) => known,
         };
@@ -585,9 +578,10 @@ fn solve_simple_flex_items(
                     max,
                     cross_known,
                     leaf_src.as_deref().map(|v| &**v),
-                    tree,
                     space.env,
-                    cold.leaf_memos,
+                    ctx,
+                    cold,
+                    budget,
                     depth,
                 )?;
             }
@@ -605,26 +599,20 @@ fn solve_simple_flex_items(
                 ZERO
             } else if a == 0 && cs.flex_grow > 0. && !automatic_min {
                 let max_w = if cs.display == Display::Flex {
-                    simple_max_content_width(
-                        tree,
-                        ch,
-                        space.env,
-                        cold.leaf_memos,
-                        cold.intrinsic_memos,
-                        depth,
-                    )?
-                } else if cs.display == Display::Grid && !cold.recording_obs() {
-                    cold_grid_max_content(
-                        ctx,
-                        ch,
-                        cinfo.epoch,
-                        space.env,
-                        item_basis,
-                        provisional,
-                        cs.min_size[0] != LengthValue::Auto || cs.max_size[0] != LengthValue::Auto,
-                        cold,
-                        budget,
-                    )?
+                    simple_max_content_width(ch, space.env, ctx, cold, budget, depth)?
+                } else if cs.display == Display::Grid {
+                    let input = IntrinsicInput {
+                        writing: Writing::default(),
+                        epoch: cinfo.epoch,
+                        env: space.env,
+                        percent_basis: item_basis,
+                        ignore_inline_bounds: cs.min_size[0] != LengthValue::Auto
+                            || cs.max_size[0] != LengthValue::Auto,
+                        max_content_only: true,
+                        ..Default::default()
+                    };
+                    cold_child_intrinsic(ctx, ch, Display::Grid, input, provisional, cold, budget)?
+                        .max_content
                 } else {
                     return None;
                 };
@@ -634,16 +622,7 @@ fn solve_simple_flex_items(
                 && cs.flex_shrink > 0.
                 && cs.display == Display::Flex
                 && c_inner[0].is_some())
-            .then(|| {
-                simple_max_content_width(
-                    tree,
-                    ch,
-                    space.env,
-                    cold.leaf_memos,
-                    cold.intrinsic_memos,
-                    depth,
-                )
-            })
+            .then(|| simple_max_content_width(ch, space.env, ctx, cold, budget, depth))
             .flatten()
             .filter(|w| {
                 i64::from(w.raw()) + it.margin_sum(0) > i64::from(c_inner[0].unwrap().raw())
@@ -670,27 +649,27 @@ fn solve_simple_flex_items(
                     && (max[0].is_some() || px_min || cdeps.percentage[0] != 0)
                     && cdeps.calc[0] == 0
                 {
-                    Some(if cs.display == Display::Grid && !cold.recording_obs() {
-                        cold_grid_max_content(
+                    Some(if cs.display == Display::Grid {
+                        let input = IntrinsicInput {
+                            writing: Writing::default(),
+                            epoch: cinfo.epoch,
+                            env: space.env,
+                            percent_basis: item_basis,
+                            max_content_only: true,
+                            ..Default::default()
+                        };
+                        cold_child_intrinsic(
                             ctx,
                             ch,
-                            cinfo.epoch,
-                            space.env,
-                            item_basis,
+                            Display::Grid,
+                            input,
                             provisional,
-                            false,
                             cold,
                             budget,
                         )?
+                        .max_content
                     } else {
-                        simple_max_content_width(
-                            tree,
-                            ch,
-                            space.env,
-                            cold.leaf_memos,
-                            cold.intrinsic_memos,
-                            depth,
-                        )?
+                        simple_max_content_width(ch, space.env, ctx, cold, budget, depth)?
                     })
                 } else {
                     None
@@ -972,14 +951,7 @@ fn solve_simple_flex_items(
             }
             fill_deferred_minimums(items, tree, space.env, cold.leaf_memos)?;
             if a == 0 {
-                support::fill_container_minimums(
-                    items,
-                    tree,
-                    space.env,
-                    cold.leaf_memos,
-                    cold.intrinsic_memos,
-                    depth,
-                )?;
+                support::fill_container_minimums(items, space.env, ctx, cold, budget, depth)?;
             }
         }
         if free > 0 && line.grow_total > 0. {
@@ -1024,14 +996,7 @@ fn solve_simple_flex_items(
                         Some(if guard.ids[idx].is_some() {
                             it.prebuilt_size[0]
                         } else {
-                            held_max_content_width(
-                                tree,
-                                it,
-                                space.env,
-                                cold.leaf_memos,
-                                cold.intrinsic_memos,
-                                depth,
-                            )?
+                            held_max_content_width(it, space.env, ctx, cold, budget, depth)?
                         })
                     } else {
                         None

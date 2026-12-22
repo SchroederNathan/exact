@@ -43,7 +43,20 @@ extension ExactMacAppDelegate {
     fit(240, top: 0, bottom: 0)
     pane.additionalSafeAreaInsets = .init(top: 9, left: 13, bottom: 17, right: 0)
     fit(240, top: 9, bottom: 17)
+    func shiftedForm(_ top: CGFloat, bottom: CGFloat) {
+      until("positioned form with top \(top), bottom \(bottom)") {
+        guard let button = view("finish") else { return false }
+        return form.frame.minY == top + 22 && form.frame.height == 240
+          && pane.bounds.height == top + 22 + 240 + bottom
+          && button.convert(button.bounds, to: pane).maxY == pane.bounds.maxY - bottom
+          && !host.routeSheets.probePending
+      }
+    }
+    press("shift")
+    shiftedForm(9, bottom: 17)
     press("cover")
+    shiftedForm(0, bottom: 0)
+    press("shift")
     until("covered form") {
       window.styleMask.contains(.fullSizeContentView) && pane.bounds.height == 240
         && form.frame == pane.bounds && !host.routeSheets.probePending

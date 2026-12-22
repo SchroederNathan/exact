@@ -148,6 +148,16 @@ by `reviewVersion`. Changing the messages or delivery options retires the
 old button. An earlier request to invoke it cannot send the revised draft.
 The draft field keeps its native identity.
 
+Changing a Contract button's `id` alone can leave an old UI Automation
+reference live. When the button changes purpose, key it by the target
+and the next action. [Files](../../apps/files/app.contract) uses the
+open file and the view the button will show.
+
+```text
+for next in [formatted ? "Source" : "Reading view"] key=`${reading}-${next}`:
+  button next press=toggleFormat aria-keyshortcuts="Control+R"
+```
+
 Use `aria-keyshortcuts` to expose keyboard commands through
 [AcceleratorKey](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-automation-element-propids).
 The property keeps the authored spelling and the space between
@@ -1374,6 +1384,13 @@ Click a folder to enter it or a file to see its byte count.
 Right-click a row to open a folder or preview a file. The menu also
 offers **Copy name** and **Refresh**. Files cannot change your files.
 
+Select a nonempty `.md` file in a name listing. Press Enter to
+preview it and Ctrl+Enter to expand it. Press Ctrl+R for **Reading
+view**, then again for **Source**. The [styled build](#format-read-only-markdown)
+also shows headings, emphasis and code. Links stay inactive.
+**Copy source** and **Drag source** include the Markdown punctuation.
+Text search keeps the source lines so F3 can find each match.
+
 In a text preview, choose **Copy text** or press Ctrl+Shift+C to
 copy the whole open text. This includes lines outside the window
 and leaves out search highlighting and line numbers. To pick up
@@ -1759,15 +1776,29 @@ the current file with that name. It may have changed since you
 chose the folder. The list fits up to 8,192 names and 1 MiB of
 UTF-8 including four bytes per name.
 
-Filter a large folder to 32 names or fewer, for example by
+To find a phrase without knowing a name, type it and choose
+**Find in text**. Check the phrase and the number of names before
+choosing **Search folder**. Notes starts at the first listed name,
+even when a name filter hides it. It searches saved text only.
+For example, search for `ferry back` in a folder of daily journals.
+
+Each pass checks up to 1,024 names or stops after 32 matching notes.
+Check the name range and skipped count even if nothing matched.
+**Continue** replaces this group and resumes with the next name.
+Open a result to edit at the chosen occurrence. To try a different
+phrase, type it in the search field and confirm a new search from
+the first name. Clear the field to return to the current group
+without reading any files. **All names** returns to the original list.
+Reopen the folder to include new names.
+
+To search a smaller group, filter the list to 32 names or fewer by
 typing part of a project name. Check the count and choose
 **Search in 3 notes** for three matches. This opens a new search
 of just those files, including any matches offscreen. Type a
 phrase to find it in the saved text. Notes over 16 KiB remain
 searchable by name. To search a different group, choose **All names**
 in the results and type another filter. This restores the original list
-with an empty search field, even if every file was skipped. Reopen the
-folder to include new names.
+with an empty search field, even if every file was skipped.
 
 Use **Choose files** to search the text of up to 32 individual
 notes in a larger folder. From the editor, press Ctrl+Shift+F or

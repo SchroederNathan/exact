@@ -199,14 +199,7 @@ pub(super) fn place_simple_abs_children(
                 if !shrinks_to_max_content(cs) {
                     return None;
                 }
-                let max_w = simple_max_content_width(
-                    tree,
-                    ch,
-                    env,
-                    cold.leaf_memos,
-                    cold.intrinsic_memos,
-                    depth,
-                )?;
+                let max_w = simple_max_content_width(ch, env, ctx, cold, budget, depth)?;
                 if max_w > room[0] {
                     return None;
                 }

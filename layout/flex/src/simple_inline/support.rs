@@ -568,12 +568,14 @@ pub(super) fn container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: &BoxS
         && (s.aspect_ratio.is_none() || block_has_only_abs_children(tree, tree.children(node)))
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn needs_general_sizing(s: &BoxStyle) -> bool {
     // An intrinsic block limit can depend on the distributed main size.
-    s.has_stretch_size()
+    s.uses_stretch(0)
+        || s.size[1].is_stretch()
+        || matches!(s.min_size[1], LengthValue::Keyword(_))
+        || matches!(s.max_size[1], LengthValue::Keyword(_))
         || matches!(s.flex_basis, LengthValue::Keyword(_))
-        || s.has_intrinsic_bounds(1)
 }
 
 #[inline]
@@ -654,9 +656,21 @@ pub(super) fn child_is_simple_inner(
     let simple_pos = cs.position == Position::Static || cs.position == Position::Relative;
     let has_kids = !cinfo.children.is_empty();
     let is_grid = matches!(cs.display, Display::Grid | Display::GridLanes);
+    let empty_grid = cs.display == Display::Grid
+        && !has_kids
+        && !cinfo.has_leaf
+        && !cs.is_scroll_container()
+        && cs.aspect_ratio.is_none()
+        && cs.grid.columns.is_empty()
+        && cs.grid.rows.is_empty()
+        && cs.grid_container.auto_repeat == [None, None]
+        && !cs.grid_container.projected_subgrid
+        && cs.gap[0].is_zero_px()
+        && cs.gap[1].is_zero_px();
     let blockified_inline = cs.display == Display::Inline && !has_kids;
     if (!matches!(cs.display, Display::Block | Display::Flex)
         && !blockified_inline
+        && !empty_grid
         && !(is_grid && has_kids))
         || !simple_pos
         || cs.order != 0
@@ -778,6 +792,8 @@ pub(super) fn simple_childless_box(
             && style.aspect_ratio.is_none()
             && tree.text_style(node).properties.is_none()
             && crate::item::reusable_leaf(tree, node, style)
+    } else if style.display == Display::Grid {
+        allowed & ALLOW_GRID != 0
     } else {
         !matches!(style.display, Display::Block | Display::Inline) || allowed & ALLOW_BLOCK != 0
     };
@@ -943,61 +959,17 @@ pub(super) fn insert_childless(
 
 /// An item's max-content border-box width, read without a layout and held to its bounds.
 pub(super) fn held_max_content_width(
-    tree: &dyn LayoutTree,
     it: &SimpleItem,
     env: EnvRevision,
-    leaf_memos: &mut Pages<LeafMemo>,
-    intrinsic_memos: &mut Pages<(bool, MinMaxSizes)>,
-    depth: u8,
-) -> Option<U> {
-    simple_max_content_width(tree, it.node, env, leaf_memos, intrinsic_memos, depth)
-        .map(|w| it.clamp(0, w))
-}
-
-/// A grid child's max-content width, from the cold grid path's answer to an
-/// intrinsic question.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn cold_grid_max_content(
     ctx: &StepContext<'_>,
-    node: NodeKey,
-    epoch: Epoch,
-    env: EnvRevision,
-    percent_basis: [Option<U>; 2],
-    provisional: Option<EstimateRevision>,
-    ignore_inline_bounds: bool,
     cold: &mut ColdContext<'_>,
     budget: &mut Budget,
+    depth: u8,
 ) -> Option<U> {
-    let child_ctx = StepContext {
-        prior: None,
-        tree: ctx.tree,
-        arena: ctx.arena,
-        node,
-        key: None,
-        child: None,
-        child_proof: None,
-        provisional,
-        shaping: &[],
-        inline_cache: None,
-    };
-    let q = QuestionKind::Intrinsic(IntrinsicInput {
-        writing: Writing::default(),
-        epoch,
-        env,
-        percent_basis,
-        ignore_inline_bounds,
-        max_content_only: true,
-        ..Default::default()
-    });
-    let Ok(FrameAnswer::Intrinsic(sz)) =
-        cold.try_answer(Solver::Grid, &q, &child_ctx, None, budget)?
-    else {
-        return None;
-    };
-    Some(sz.max_content)
+    simple_max_content_width(it.node, env, ctx, cold, budget, depth).map(|w| it.clamp(0, w))
 }
 
-pub(super) use crate::intrinsic::simple_max_content_width;
+pub(super) use crate::intrinsic::{cold_child_intrinsic, simple_max_content_width};
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
@@ -1329,24 +1301,18 @@ pub(super) fn measure_leaf_cross(
 /// Fill exact automatic content minimums for shrinking row container items.
 pub(super) fn fill_container_minimums(
     line: &mut [SimpleItem],
-    tree: &dyn LayoutTree,
     env: EnvRevision,
-    memos: &mut Pages<LeafMemo>,
-    intrinsic_memos: &mut Pages<(bool, MinMaxSizes)>,
+    ctx: &StepContext<'_>,
+    cold: &mut ColdContext<'_>,
+    budget: &mut Budget,
     depth: u8,
 ) -> Option<()> {
     for it in line.iter_mut() {
         if !it.needs_auto_min() || factor(it.shrink) == 0. || !it.is_container() {
             continue;
         }
-        let min_w = crate::intrinsic::simple_min_content_width(
-            tree,
-            it.node,
-            env,
-            memos,
-            intrinsic_memos,
-            depth,
-        )?;
+        let min_w =
+            crate::intrinsic::simple_min_content_width(it.node, env, ctx, cold, budget, depth)?;
         let sugg = min_w
             .min(it.size[0].unwrap_or(U::MAX))
             .min(it.max[0].unwrap_or(U::MAX));
