@@ -108,6 +108,25 @@ fn text_only(children: &[Child]) -> bool {
             .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
 }
 
+fn formatting_text_label(doc: &Document<'_>, styles: &[Resolved], i: usize) -> bool {
+    let mut formatting = false;
+    let valid = doc.elements[i].children.iter().all(|child| match child {
+        Child::Text(_) => true,
+        Child::Element(id) => {
+            formatting = true;
+            let node = &doc.elements[*id];
+            node.name == "strong"
+                && node.attrs.is_empty()
+                && node.children.iter().all(|c| matches!(c, Child::Text(_)))
+                && styles[*id].display == Display::Inline
+                && !styles[*id].hidden
+                && !styles[*id].positioned
+                && styles[*id].float == FloatSide::None
+        }
+    });
+    valid && formatting
+}
+
 pub(super) fn labels(
     doc: &Document<'_>,
     styles: &[Resolved],
@@ -549,13 +568,19 @@ fn independent_text(
         if i != body && (!node.parent.is_some_and(|p| groups[p]) || !plain_block(i)) {
             continue;
         }
-        if i != body && text_only(&node.children) {
+        if i != body && (text_only(&node.children) || formatting_text_label(doc, styles, i)) {
             if styles[i].font.monospace()
                 && !(node.name == "pre" && node.parent == Some(body) && styles[i].unstyled)
             {
                 continue;
             }
             labels.insert(i);
+            if formatting_text_label(doc, styles, i) {
+                labels.extend(node.children.iter().filter_map(|child| match child {
+                    Child::Element(id) => Some(*id),
+                    Child::Text(_) => None,
+                }));
+            }
             continue;
         }
         groups[i] = node.children.iter().all(|child| match *child {

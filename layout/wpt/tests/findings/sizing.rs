@@ -22,6 +22,16 @@ fn calc_size_keeps_the_auto_basis_for_a_cyclic_percentage() {
 }
 
 #[test]
+fn a_formatting_child_can_appear_in_an_unmeasured_text_label() {
+    let page = r#"<p>Test passes if there is a filled green square and <strong>no red</strong>.</p>
+        <div id="t" data-expected-width="100" style="width:fit-content;min-width:100px;height:100px;background:red;">
+          <div data-expected-width="100" style="width:fit-content;min-width:100%;height:100px;background:green;"></div>
+        </div>"#;
+    admit(page, CHECK);
+    refuse(&page.replace("strong", "span"), CHECK, "font");
+}
+
+#[test]
 fn calc_size_uses_the_winning_size_keyword() {
     let page = r#"<style>#t {inline-size:CALC-SIZE( Auto , SiZe ) !important}</style>
         <div style="width:142px;height:100px">
