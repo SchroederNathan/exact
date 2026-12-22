@@ -525,6 +525,12 @@ enum Source {
     Translate(u16, PaintField),
 }
 
+// Only preview can mount an open filter. A design edit rebuilds the paint
+// table, so its indices cannot identify a radius across two frames.
+fn preview_filter(ordinal: u16) -> bool {
+    cfg!(not(exact_core_product)) && ordinal == crate::vocab::StyleId::Filter as u16
+}
+
 pub(super) fn translate_kind(ordinal: u16) -> Option<PaintField> {
     use crate::vocab::StyleId;
     match ordinal {
@@ -802,12 +808,6 @@ impl PaintRows {
         self.mounted || self.dynamic
     }
 
-    #[cfg(not(exact_core_no_std))]
-    pub(crate) fn has_choice(&self, plan: &Plan, node: NodesId, field: u16) -> bool {
-        let tag = self.ensure(plan, node.0);
-        self.cache.borrow().choice_for(tag, field).is_some()
-    }
-
     pub(crate) fn regional_choice(
         &self,
         plan: &Plan,
@@ -850,6 +850,17 @@ impl PaintRows {
                 Value::Option(None) => Declaration::Clear,
                 _ => (self.parse)(plan, binding, value)?,
             };
+            if preview_filter(id) {
+                return match decl {
+                    Declaration::Paint(PaintOp {
+                        field: PaintField::ForegroundBlur,
+                        value: PaintValue::Points(bits),
+                        ..
+                    }) => Some(bits),
+                    Declaration::Clear => Some(u32::MAX),
+                    _ => None,
+                };
+            }
             self.dynamic_ops.push(Op::from(decl)?)
         };
         let mut cache = self.cache.borrow_mut();
@@ -1136,6 +1147,13 @@ fn read<'a, const BOUND: bool>(
                     continue;
                 };
                 rows.ops.get(index)?
+            }
+            Source::Dynamic(o) if BOUND && preview_filter(o) => {
+                out.foreground_blur = props
+                    .style_choice(o)
+                    .filter(|&bits| bits != u32::MAX)
+                    .map(f32::from_bits);
+                continue;
             }
             Source::Dynamic(o) if BOUND => {
                 let Some(op) = props.style_choice(o).and_then(|i| rows.dynamic_ops.get(i)) else {

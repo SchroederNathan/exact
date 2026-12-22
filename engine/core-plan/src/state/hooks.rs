@@ -577,7 +577,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 } else if matches!(rule.style(), Some(P::GRID_COLUMNS | P::DISPLAY))
                     || crate::presentation::rotates(&b)
                     || b.is_style(crate::vocab::StyleId::Filter)
-                        && next_paint.is_some_and(|rows| rows.has_choice(p, node_id, b.id))
                 {
                     // Design edits preserve the mounted choices and their operands.
                     // Replaying a guard here would lose its caller or item scope.

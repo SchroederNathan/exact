@@ -284,18 +284,26 @@ fn a_design_edit_preserves_the_mounted_row_and_component_blur() {
   state query = "Cedar"
   state items = ["Lake"]
   state effect = " blur(4px) "
+  state effects = [" blur(5px) "]
   action change:
-    query = query == "Cedar" ? " " : "Cedar"
+    let clear = query == "Cedar"
+    query = clear ? " " : "Cedar"
+    effect = clear ? " unset " : " blur(4px) "
+    effects = clear ? [" blur(6px) "] : [" blur(5px) "]
   view:
     column:
       for name, i in items key=name:
         text name testId="row" filter=(i == 0 && !name.trim().isEmpty() && query.trim().isEmpty() ? "none" : "blur(2px)")
-      Tag(q=query)
+      for fx, i in effects key=i:
+        text "Leaf" testId="leaf" filter=(fx.trim())
+      Tag(q=query, fx=effect)
       text "Open" testId="open" filter=(effect.trim())
       button "Change" press=change testId="change"
-component Tag(q: string):
+component Tag(q: string, fx: string):
   view:
-    text "Cove" testId="tag" filter=(q.trim().isEmpty() ? "none" : "blur(3px)")
+    column:
+      text "Tag" testId="prop" filter=(fx.trim())
+      text "Cove" testId="tag" filter=(q.trim().isEmpty() ? "none" : "blur(3px)")
 "#;
     let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
     let design = |colour| {
@@ -312,24 +320,27 @@ component Tag(q: string):
     let mut scene = Snapshot::default();
     engine.open("/").unwrap();
     super::present(&mut engine, &mut scene);
-    let [node, row, tag, open] =
-        ["change", "row", "tag", "open"].map(|id| super::find(&mut engine, id).unwrap());
-    let radii = |scene: &Snapshot| {
-        [row, tag, open].map(|id| {
+    let [node, row, tag, open, leaf, prop] = ["change", "row", "tag", "open", "leaf", "prop"]
+        .map(|id| super::find(&mut engine, id).unwrap());
+    let check = |scene: &Snapshot, choices, effect| {
+        let radius = |id| {
             scene
                 .row::<exact_scene::ForegroundBlur>(id)
-                .unwrap()
-                .0
-                .radius
-        })
+                .map(|(b, _)| b.radius)
+        };
+        assert_eq!([row, tag, leaf].map(|id| radius(id).unwrap()), choices);
+        assert_eq!([open, prop].map(radius), [effect; 2]);
     };
-    assert_eq!(radii(&scene), [2., 3., 4.]);
-    for (colour, expected) in [("#abcdef", [0., 0., 4.]), ("#123456", [2., 3., 4.])] {
+    check(&scene, [2., 3., 5.], Some(4.));
+    for (colour, expected, effect) in [
+        ("#abcdef", [0., 0., 6.], None),
+        ("#123456", [2., 3., 5.], Some(4.)),
+    ] {
         super::replace_layout(&mut engine, &mut scene, &design(colour).encode());
         assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
         assert_eq!(engine.run(), Verdict::Accepted);
         super::present(&mut engine, &mut scene);
-        assert_eq!(radii(&scene), expected);
+        check(&scene, expected, effect);
     }
 }
 
