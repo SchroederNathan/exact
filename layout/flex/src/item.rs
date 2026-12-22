@@ -46,6 +46,7 @@ pub(crate) struct Item {
     pub deferred: bool,
     pub cross: Option<U>, // border box
     cross_size_suggestion: Option<U>,
+    fitted_cross_max: Option<U>,
     pub natural: U,
     pub natural_cross: bool,
     pub relative: bool,
@@ -212,6 +213,7 @@ impl Item {
             deferred: deferred && !measure_minimum && !s.max_size[axis].is_intrinsic_keyword(),
             cross,
             cross_size_suggestion: transfer_cross,
+            fitted_cross_max: None,
             natural: ZERO,
             natural_cross: false,
             relative: s.position == Position::Relative,
@@ -293,6 +295,7 @@ impl Item {
             // non-replaced row items with a definite cross size.
             let cross_max_caps_content = replaced || a != 0 || self.cross_size_suggestion.is_none();
             if let Some(upper) = self.metrics.max[cross]
+                .or(self.fitted_cross_max)
                 .filter(|_| cross_max_caps_content)
                 .and_then(|max| self.metrics.ratio(s, a, max.max(self.metrics.min[cross])))
             {
@@ -575,6 +578,9 @@ impl Item {
                 }
                 inline = m.constrain_ratio_inline(s, inline);
             }
+            if s.max_size[0].is_intrinsic_keyword() {
+                self.fitted_cross_max = Some(max);
+            }
             if let Some(cross) = self.cross_size_suggestion {
                 inline = cross.min(max).max(min);
                 self.basis_definite |= self.base.is_none() && self.keywords.basis().is_none();
@@ -635,8 +641,8 @@ impl Item {
         };
         let limits = [self.metrics.min[0], self.metrics.max[0].unwrap_or(U::MAX)];
         let [min, max] = sizes.inline_limits(s, limits, Some(offer), false);
-        // Ratio-dependent cross limits use this fit only for the basis.
-        // The distributed main size can change both limits.
+        // A ratio's cross limits constrain the basis and automatic minimum.
+        // The distributed height supplies a fresh fit for layout.
         if self.axis == 0 || self.needs_inline_fit && !self.metrics.has_ratio() {
             self.metrics.min[0] = min;
             if s.max_size[0].is_intrinsic_keyword() {

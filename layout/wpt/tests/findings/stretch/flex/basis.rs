@@ -316,6 +316,29 @@ fn a_ratio_transferred_from_fitted_content_resolves_descendant_percentages() {
 }
 
 #[test]
+fn a_column_caps_the_automatic_minimum_before_refitting_the_width() {
+    for (flex, preference, width, height) in [
+        ("0 0 auto", "width:min-content", 10, 5),
+        ("0 0 2px", "width:max-content", 10, 5),
+        ("0 0 content", "height:100px", 10, 5),
+        ("0 0 content", "width:4px", 4, 5),
+        ("1 1 content", "width:min-content", 160, 80),
+    ] {
+        admit(
+            &format!(
+                r#"<div id="t" style="display:flex;flex-direction:column;width:200px;height:80px">
+                    <div style="aspect-ratio:2;flex:{flex};{preference};max-width:min-content"
+                        data-expected-width="{width}" data-expected-height="{height}">
+                        <div style="width:10px;height:10px"></div>
+                    </div>
+                </div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
 fn a_column_refits_an_intrinsic_width_after_distributing_height() {
     for display in ["block", "grid", "flex"] {
         for (flex, rule, column, width, height) in [
