@@ -46,6 +46,10 @@ impl Line {
     }
 }
 
+// The first spill holds the inline line and eight more. Keep the first
+// doubling in the pool so a row with 17 lines can reuse its buffer.
+const INITIAL_LINE_CAPACITY: usize = 9;
+
 /// Both flex paths keep a single line inline. A second line moves
 /// the first to the reusable buffer so all lines form one slice.
 #[derive(Default)]
@@ -57,6 +61,7 @@ pub(crate) struct SmallLines<T> {
 impl<T> SmallLines<T> {
     pub(crate) fn push(&mut self, line: T) {
         if let Some(first) = self.single.take() {
+            self.buffer.reserve_exact(INITIAL_LINE_CAPACITY);
             self.buffer.push(first);
         } else if self.buffer.is_empty() {
             self.single = Some(line);
@@ -223,7 +228,7 @@ impl Layout {
         FlexScratch {
             items: recycle(&mut self.items, MAX_SCRATCH_CAP),
             targets: recycle(&mut self.targets, MAX_SCRATCH_CAP),
-            lines: recycle(&mut self.lines.buffer, 16),
+            lines: recycle(&mut self.lines.buffer, 2 * INITIAL_LINE_CAPACITY),
             balance: self.balance.take().filter(|b| b.fits_scratch()),
             source_order: self.in_source_order.take_scratch(MAX_SCRATCH_CAP),
         }
