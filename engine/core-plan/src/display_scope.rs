@@ -317,8 +317,8 @@ fn input_order(p: &Plan, callers: Option<&Callers>) -> Vec<usize> {
     order.resolvable()
 }
 
-/// Try the smaller readers on every distinct filter and frame. A caller
-/// argument or a local initializer can be the only reference to the row.
+/// Select the smallest reader that checks every filter in every frame.
+/// A component argument or a local initializer may be the only read of a row.
 #[cfg(not(exact_core_no_std))]
 pub fn filter_row_reader(plan: &Plan, filters: &BTreeSet<exact_plan::BindingsId>) -> u8 {
     let Ok(order) = crate::derive_evaluation_order(plan) else {
@@ -489,10 +489,9 @@ impl<'p> DisplayScope<'p> {
                 // order contains slots, which capture their initializer's value.
                 if ordered.is_some() {
                     let slot = &p.slots[i - p.derives.len()];
-                    if let Some(arm) = slot.owner {
-                        let failed = &mut blocked[arm.0 as usize];
-                        *failed |= read(slot.owner, slot.init) & UNAVAILABLE;
-                        ready[i] = *failed;
+                    if let Some(arm) = slot.owner.filter(|a| blocked[a.0 as usize] == 0) {
+                        ready[i] = read(slot.owner, slot.init) & UNAVAILABLE;
+                        blocked[arm.0 as usize] = ready[i];
                     }
                 }
                 continue;

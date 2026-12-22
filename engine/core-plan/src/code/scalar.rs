@@ -88,7 +88,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     }
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && checked.calls;
-    // Capturing the mode by reference retains the list producer in direct row products.
+    // Keep this choice constant so direct row readers omit computed list checks.
     let computed = || FILTER && ROWS == 2;
     let producer = || computed() && !matches!(goal, Goal::Choice | Goal::Input(..));
     let (expected, mounted) = match goal {
@@ -103,7 +103,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         let check = result::<COMPONENTS, SELECT, FILTER, ROWS>;
         check(plan, owner, &inner, goal, checked, depth + 1, types)
     };
-    // A shorter path or a check at mount cannot stand in for an earlier read.
+    // Reuse an input only at the same depth, evaluation phase and level of type checking.
     let visit = |checked: &mut Checked<'_>, index: usize, mounted: bool, mode: u128| {
         let mode = (u128::from(mounted) << 2) | mode;
         let key = ((index as u128) << 64) | ((depth as u128) << 3) | mode;
@@ -124,7 +124,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                 || plan.type_(ty).kind != String
                 || !returns_value(&code, next)?);
         let index = id as usize + if slot { plan.derives.len() } else { 0 };
-        // Slots and settled derives check their declared types before a row can mount.
+        // A direct alias can supply positions alone. Stored values must fit their declared type.
         let positions = in_producer
             && !slot
             && reads_at_use(plan, &plan.derives[id as usize])
