@@ -20,7 +20,7 @@ struct Checked<'a> {
 enum Goal {
     Choice,
     Input(TypesId, bool),
-    Positions(bool),
+    Positions,
     Payload(Kind),
     Producer(TypesId, bool),
 }
@@ -92,8 +92,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     let computed = || FILTER && ROWS == 2;
     let producer = || computed() && !matches!(goal, Goal::Choice | Goal::Input(..));
     let (expected, mounted) = match goal {
-        Goal::Choice | Goal::Payload(_) => (None, FILTER),
-        Goal::Positions(mounted) => (None, mounted),
+        Goal::Choice | Goal::Payload(_) | Goal::Positions => (None, FILTER),
         Goal::Input(ty, mounted) | Goal::Producer(ty, mounted) => (Some(ty), FILTER && mounted),
     };
     let scope = checked.scope;
@@ -104,9 +103,9 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         check(plan, owner, &inner, goal, checked, depth + 1, types)
     };
     // Reuse an input only at the same depth, evaluation phase and level of type checking.
-    let visit = |checked: &mut Checked<'_>, index: usize, mounted: bool, mode: u128| {
-        let mode = (u128::from(mounted) << 2) | mode;
-        let key = ((index as u128) << 64) | ((depth as u128) << 3) | mode;
+    let visit = |checked: &mut Checked<'_>, index: usize, mounted: bool, mode: bool| {
+        let mode = (u128::from(mounted) << 1) | u128::from(mode);
+        let key = ((index as u128) << 64) | ((depth as u128) << 2) | mode;
         checked.seen.get_or_insert_with(key, || None)
     };
     let code = plan.code_at(b.expr);
@@ -124,22 +123,15 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                 || plan.type_(ty).kind != String
                 || !returns_value(&code, next)?);
         let index = id as usize + if slot { plan.derives.len() } else { 0 };
-        // A direct alias can supply positions alone. Stored values must fit their declared type.
-        let positions = in_producer
-            && !slot
-            && reads_at_use(plan, &plan.derives[id as usize])
-            && matches!(goal, Goal::Positions(_))
-            && crate::direct(&code, op).is_some();
-        let mode = u128::from(in_producer) + u128::from(positions);
-        let (_, fresh) = visit(checked, index, mounted, mode);
+        let (_, fresh) = visit(checked, index, mounted, in_producer);
         if !fresh {
             return Some(ty);
         }
         let mut check_value = |owner, expr, at_mount| {
-            let goal = match (in_producer, positions) {
-                (_, true) => Goal::Positions(at_mount),
-                (true, _) => Goal::Producer(ty, at_mount),
-                _ => Goal::Input(ty, at_mount),
+            let goal = if in_producer {
+                Goal::Producer(ty, at_mount)
+            } else {
+                Goal::Input(ty, at_mount)
             };
             child(types, checked, owner, expr, goal)
         };
@@ -234,12 +226,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                         let index =
                             plan.derives.len() + plan.slots.len() + source.arms.start as usize;
                         let count = step.op == Op::LoadIndex;
-                        let (at, fresh) = visit(checked, index, true, u128::from(count));
+                        let (at, fresh) = visit(checked, index, true, count);
                         if fresh {
                             scope?.available::<COMPONENTS>(owner, expr).then_some(())?;
                             if computed() {
                                 let goal = match step.op {
-                                    Op::LoadIndex => Goal::Positions(true),
+                                    Op::LoadIndex => Goal::Positions,
                                     Op::LoadItem => Goal::Payload(List),
                                     _ => Goal::Payload(Optional),
                                 };
@@ -284,7 +276,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             (result == kind).then_some(())?;
             return types.element(plan, value);
         }
-        Goal::Positions(_) => return (result == List).then_some((List, value)),
+        Goal::Positions => return (result == List).then_some((List, value)),
         Goal::Producer(ty, _) if computed() => {
             types.assign(plan, (result, value), ty)?;
             return Some((result, value));

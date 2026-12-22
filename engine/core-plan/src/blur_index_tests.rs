@@ -688,6 +688,42 @@ fn an_index_guard_checks_the_list_it_counts() {
 }
 
 #[test]
+fn an_index_guard_checks_the_type_of_a_view_local_list() {
+    let mut p = plan(
+        r#"component App:
+  state query = " "
+  state wrong = [2]
+  view:
+    column:
+      let items = ["Lake"]
+      for row, i in items key=i:
+        text "Lake" filter=(i == 0 && query.trim().isEmpty() ? "none" : "blur(2px)")
+"#,
+    );
+    check_filter_mount(&p, true);
+    assert!(p.derives[0].unsettled);
+    p.derives[0].body = p.slots[1].init;
+    check_filter_mount(&p, false);
+}
+
+#[test]
+fn an_index_guard_requires_the_list_type_of_each_caller() {
+    for (ty, wrong) in [
+        ("string[]", "[2]"),
+        ("string[2]", r#"["Lake", "Peak", "Hill"]"#),
+        (r#"enum<"Lake", "Peak">[]"#, r#"["Hill"]"#),
+    ] {
+        check_blur_prop(
+            ty,
+            [r#"["Lake"]"#, r#"["Peak"]"#, wrong],
+            r#"column:
+      for row, i in value key=i:
+        text "Lake" filter=(i == 0 && query.trim().isEmpty() ? "none" : "blur(2px)")"#,
+        );
+    }
+}
+
+#[test]
 fn an_index_guard_requires_a_list_on_both_paths() {
     let mut p = plan(
         r#"component App:
