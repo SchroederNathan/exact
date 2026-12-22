@@ -547,8 +547,15 @@ mod domain {
         let ((decision, _, other), yes) = tail.split_first()?;
         // A predicate may compute local values and branch within itself. Every branch
         // must finish at the final decision before either literal arm can be read.
+        let plain_filter = SELECT & crate::GUARD_CALLS == 0 && row.is_style(StyleId::Filter);
         if guard.is_empty()
             || !guard.iter().all(|&(at, op, arg)| {
+                if plain_filter && op == Opcode::LoadDerive {
+                    return p.unsettled_body(arg as u32).is_none_or(|derive| {
+                        exact_plan::bytecode::transitive_instructions(p, &p.code_at(derive.body))
+                            .all(|step| step.is_ok_and(|s| s.op != Opcode::Call))
+                    });
+                }
                 let jump = matches!(
                     op,
                     Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Filter

@@ -28,9 +28,14 @@ fn foreground_blur_checks_both_choices_with_the_selected_guard_reader() {
     text "Lake" filter=(query.trim().isEmpty() ? "none" : "blur(2px)")
 "#;
     let guarded = plan(source);
+    let factored = plan(&source.replace(
+        r#"    text "Lake" filter=(query.trim().isEmpty()"#,
+        "    column:\n      let empty = query.trim().isEmpty()\n      text \"Lake\" filter=(empty",
+    ));
     let plain = plan(&source.replace("query.trim().isEmpty()", r#"query == " ""#));
     assert_eq!(guard_calls(&plain), 0);
     assert_eq!(guard_calls(&guarded), GUARD_CALLS);
+    assert_eq!(guard_calls(&factored), GUARD_CALLS);
     let preview = plan(&source.replace("query.trim().isEmpty()", r#"query.includes("x")"#));
     assert_eq!(guard_calls(&preview), 0);
     let decorated = plan(&source.replace(" filter=", r##" background-color="#ff0000" filter="##));
@@ -47,6 +52,7 @@ fn foreground_blur_checks_both_choices_with_the_selected_guard_reader() {
         links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
         links.property_mask |= controls;
         assert!(links.admit(&guarded).unwrap().missing.is_empty());
+        assert!(links.admit(&factored).unwrap().missing.is_empty());
         assert!(links.admit(&preview).unwrap().missing.is_empty());
         let projection = links.admit(&decorated).unwrap().missing;
         assert_eq!(projection.get("value.style.filter"), Some(&1));
@@ -72,9 +78,11 @@ fn foreground_blur_checks_both_choices_with_the_selected_guard_reader() {
         let other = links.admit_appkit(&regional).unwrap().missing;
         assert_eq!(other.get("regions.style-binding.computed"), Some(&1));
         assert_eq!(without(&guarded), gap);
+        assert_eq!(without(&factored), gap);
         assert!(without(&plain).is_empty());
         links.property_mask &= !GUARD_CALLS;
         assert_eq!(links.admit(&guarded).unwrap().missing, gap);
+        assert_eq!(links.admit(&factored).unwrap().missing, gap);
         assert!(links.admit(&plain).unwrap().missing.is_empty());
     }
 }
@@ -392,6 +400,24 @@ component Panel(value: {ty}, query: string):
         let mut wrong = p.clone();
         wrong.args[caller.args.start as usize].expr = p.slots[0].init;
         check_filter_mount(&wrong, false);
+    }
+}
+
+#[test]
+fn a_factored_blur_predicate_checks_every_caller() {
+    for test in [
+        "let empty = value.trim().isEmpty()",
+        "let clean = value.trim()\n      let empty = clean.isEmpty()",
+    ] {
+        check_blur_prop(
+            "string",
+            [r#""Lake""#, r#"" ""#, "false"],
+            &format!(
+                r#"column:
+      {test}
+      text query filter=(empty ? "none" : "blur(2px)")"#
+            ),
+        );
     }
 }
 

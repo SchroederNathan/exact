@@ -207,11 +207,23 @@ fn a_blur_selects_only_the_row_inputs_its_condition_reads() {
     column:
       text "Lake" filter=(query.trim().isEmpty() ? "none" : "blur(2px)")
 "#;
-    let emit = |src| {
+    let emit = |src: &str| {
         let p = contract::compile(src).unwrap();
         exact_core_link::emit_uikit(&p, false, false, true, false).unwrap()
     };
     assert!(emit(source).contains("style_in_scope::<false, false, 0>"));
+    let factored = source.replace("query.trim().isEmpty()", "empty").replace(
+        "      text",
+        "      let empty = query.trim().isEmpty()\n      text",
+    );
+    for value in ["none", "blur(2px)"] {
+        let generated = emit(&factored.replace("blur(2px)", value));
+        assert!(generated.contains("style_in_scope::<false, false, 0>"));
+    }
+    assert!(
+        !emit(&factored.replace("query.trim().isEmpty()", r#"query == """#))
+            .contains("style_in_scope")
+    );
     let unrelated = format!(
         r#"{source}      if true:
         text "Peak" filter="blur(3px)"
