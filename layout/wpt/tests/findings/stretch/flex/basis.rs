@@ -580,6 +580,24 @@ fn an_orthogonal_wrapping_column_allows_items_to_overflow_their_lines() {
 }
 
 #[test]
+fn an_orthogonal_column_fits_its_content_within_a_definite_offer() {
+    for (writing, width) in [("vertical-rl", 16), ("horizontal-tb", 55)] {
+        admit(
+            &format!(
+                r#"<div style="writing-mode:{writing};height:45px;width:55px">
+                    <div id="t" style="display:flex;writing-mode:horizontal-tb;flex-flow:column wrap;
+                             align-items:start" data-expected-width="{width}">
+                        <div style="aspect-ratio:2;max-height:8px;height:50%" data-expected-width="20">
+                            <div style="width:20px;height:10px"></div>
+                        </div>
+                    </div></div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
 fn a_column_fits_an_unresolved_height_at_the_item_width() {
     let check = |outer: &str, align: &str, rule: &str, [column, width, height]: [u32; 3]| {
         admit(
