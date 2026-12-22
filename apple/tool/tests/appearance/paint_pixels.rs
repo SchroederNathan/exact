@@ -445,6 +445,8 @@ fn foreground_blur_reaches_the_core_text_renderer() -> Result<()> {
     let pid = device.start(&product, &[])?;
     let capture = tempfile::tempdir().map_err(|err| err.to_string())?;
     let path = capture.path().join("screen.png");
+    let blurred =
+        |sample: [usize; 2], sharp: [usize; 2]| sample[1] > 100 && sample[1] > sharp[1] * 2;
     let mut tones = [[0usize; 2]; 4];
     for _ in 0..SCREENSHOT_ATTEMPTS {
         simctl(&["io", &device.id, "screenshot", &path.to_string_lossy()])?;
@@ -461,9 +463,8 @@ fn foreground_blur_reaches_the_core_text_renderer() -> Result<()> {
         }
         let [blur, reference, filled, cleared] = tones;
         if reference[0] > 100
-            && blur[1] > 100
-            && blur[1] > reference[1] * 2
-            && filled[1] > 100
+            && blurred(blur, reference)
+            && blurred(filled, reference)
             && cleared == [0, 0]
         {
             break;
@@ -471,15 +472,12 @@ fn foreground_blur_reaches_the_core_text_renderer() -> Result<()> {
     }
     device.stop(pid)?;
     let [blur, reference, filled, cleared] = tones;
+    assert!(reference[0] > 100, "sharp glyphs never appeared: {tones:?}");
+    assert!(blurred(blur, reference), "blurred edges: {tones:?}");
     assert!(
-        filled[1] > 100,
-        "the empty label did not gain glyphs: {tones:?}"
+        blurred(filled, reference),
+        "the empty label did not gain blurred glyphs: {tones:?}"
     );
     assert_eq!(cleared, [0, 0], "the empty label kept its old glyphs");
-    assert!(reference[0] > 100, "sharp glyphs never appeared: {tones:?}");
-    assert!(
-        blur[1] > 100 && blur[1] > reference[1] * 2,
-        "blurred edges: {tones:?}"
-    );
     Ok(())
 }
