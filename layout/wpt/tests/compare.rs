@@ -537,6 +537,16 @@ impl Checks {
         if by_element.is_empty() {
             return Err("no checked expectations".into());
         }
+        // testharness.js writes progress before the first assertion. The
+        // log can resize and its original children are no longer attached.
+        if let Some(log) = doc.harness_log() {
+            if by_element
+                .iter()
+                .any(|&(i, _)| i == log || doc.ancestors(i).any(|p| p == log))
+            {
+                return Err("harness log".into());
+            }
+        }
         Ok(Self {
             by_element,
             progress_body: match progress {

@@ -705,14 +705,16 @@ impl<'a> Document<'a> {
         })
     }
 
+    pub fn harness_log(&self) -> Option<usize> {
+        self.elements
+            .iter()
+            .position(|node| node.attrs.get("id").is_some_and(|id| id == "log"))
+    }
+
     /// Before checking the first node the harness replaces an existing log's
     /// contents or appends a log that can change sibling selectors.
     pub fn stable_when_logging(&self) -> bool {
-        !self.rules.iter().any(Rule::reads_later_siblings)
-            && !self
-                .elements
-                .iter()
-                .any(|node| node.attrs.get("id").is_some_and(|id| id == "log"))
+        !self.rules.iter().any(Rule::reads_later_siblings) && self.harness_log().is_none()
     }
 
     pub fn parse(html: &'a Html, source: &str, path: &str, files: &Files) -> Result<Self, String> {

@@ -178,6 +178,22 @@ fn the_progress_log_must_not_size_the_flex_containing_block() {
         <div class="row" data-expected-width="48"><div></div><div></div></div>"#;
     let full = page.replace("48", "784");
     admit(&full, "");
+    let measured = full.replace("id=\"log\"", "id=\"log\" data-expected-width=\"0\"");
+    let replaced = full.replace(
+        r#"id="log"></div>"#,
+        r#"id="log"><div data-expected-width="1"></div></div>"#,
+    );
+    admit(&measured.replace("log", "messages"), "");
+    admit(&replaced.replace("body > div", ".row"), "");
+    for change in [measured, replaced] {
+        refuse(&change, "", "harness log");
+    }
+    refuse(
+        r#"<div id="log" style="display:inline-block" data-expected-width="0"></div>
+           <div id="t" style="display:flex" data-expected-width="784"></div>"#,
+        "<script>document.getElementById('t').style.width='784px';checkLayout('body > div')</script>",
+        "harness log",
+    );
     for change in [
         full.replace("line-height:0", "line-height:normal"),
         full.replace("line-height:0", "line-height:0;width:60px"),
