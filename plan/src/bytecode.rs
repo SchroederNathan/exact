@@ -441,10 +441,16 @@ mod tests {
         use stack::{Detail::Plain, StackTypes};
         let builder = PlanBuilder::new(0, 0);
         let p = builder.plan();
-        for damage in [None, Some(Opcode::BindLocal), Some(Opcode::DropLocal)] {
+        for damage in [
+            None,
+            Some(Opcode::BindLocal),
+            Some(Opcode::DropLocal),
+            Some(Opcode::Bool),
+        ] {
             let mut body = Asm::new();
             let other = body.label();
             let fallback = body.label();
+            let another = body.label();
             let end = body.label();
             body.bool(true)
                 .jump_if_false(other)
@@ -469,8 +475,14 @@ mod tests {
                 .load_local(0)
                 .jump(end)
                 .place(fallback)
-                .number(3.)
-                .place(end);
+                .bool(false)
+                .jump_if_false(another);
+            if damage == Some(Opcode::Bool) {
+                body.bool(false);
+            } else {
+                body.number(4.);
+            }
+            body.jump(end).place(another).number(3.).place(end);
             let mut types = StackTypes::<32>::default();
             let code = body.finish();
             let value = types.expression(p, &code, true, None, |_, _, _, _| None);

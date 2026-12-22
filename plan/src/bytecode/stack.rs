@@ -2,7 +2,8 @@
 //! No signature strings or evaluated values are needed at run time.
 
 use crate::{Opcode as Op, Plan, Stdlib, StrId, TypeKind as Kind, TypesId};
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{collections::BinaryHeap, vec::Vec};
+use core::cmp::{Ordering, Reverse};
 use Detail::{
     Bounded, Choice, Constant, Empty, Failure, Literal, Nested, Plain, Scalar, Typed, Upper,
 };
@@ -123,6 +124,34 @@ enum Prefix {
     Direction,
 }
 
+// Jumps go forward. Finish the innermost callback first if its caller
+// also branches to the offset where the callback ends.
+struct Branch {
+    target: (Reverse<usize>, usize),
+    stack: Vec<Operand>,
+    locals: Vec<Operand>,
+}
+
+impl PartialEq for Branch {
+    fn eq(&self, other: &Self) -> bool {
+        self.target == other.target
+    }
+}
+
+impl Eq for Branch {}
+
+impl Ord for Branch {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.target.cmp(&other.target)
+    }
+}
+
+impl PartialOrd for Branch {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 struct Callback {
     end: usize,
     stack: Vec<Operand>,
@@ -147,7 +176,7 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
         mut resolve: impl FnMut(&mut Self, super::Instruction, Option<Operand>, bool) -> Option<Operand>,
     ) -> Option<Operand> {
         let mut stack: Vec<Operand> = Vec::new();
-        let mut joins = BTreeMap::<_, (Vec<Operand>, Vec<Operand>)>::new();
+        let mut joins = BinaryHeap::<Branch>::new();
         let mut saved_values = super::MAX_VALUE_NODES as usize;
         // Short-circuit guards save their left Boolean until the deciding arm
         // uses or drops it. Both paths must return to the same local scope.
@@ -162,17 +191,22 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
             if step.pc < skip_to {
                 continue;
             }
-            // A callback and its caller can both branch to the same end offset.
             let target = loop {
-                let incoming = joins.remove(&(step.pc, callbacks.len()));
-                let target = incoming.is_some();
-                if !falls_through {
-                    (stack, locals) = incoming?;
-                    falls_through = true;
-                } else if let Some((other, saved)) = incoming {
-                    (saved == locals).then_some(())?;
-                    self.join(plan, &mut stack, &other, producer)?;
+                let key = (Reverse(step.pc), callbacks.len());
+                let mut target = false;
+                while joins.peek().is_some_and(|jump| jump.target == key) {
+                    let incoming = joins.pop()?;
+                    target = true;
+                    if falls_through {
+                        (incoming.locals == locals).then_some(())?;
+                        self.join(plan, &mut stack, &incoming.stack, producer)?;
+                    } else {
+                        stack = incoming.stack;
+                        locals = incoming.locals;
+                        falls_through = true;
+                    }
                 }
+                falls_through.then_some(())?;
                 if !producer || callbacks.last().is_none_or(|cb| cb.end != step.pc) {
                     break target;
                 }
@@ -327,13 +361,11 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
                         saved_values = saved_values.checked_sub(stack.len() + locals.len())?;
                     }
 
-                    let key = (arg as usize, callbacks.len());
-                    if let Some((other, saved)) = joins.get_mut(&key) {
-                        (*saved == locals).then_some(())?;
-                        self.join(plan, other, &stack, producer)?;
-                    } else {
-                        joins.insert(key, (stack.clone(), locals.clone()));
-                    }
+                    joins.push(Branch {
+                        target: (Reverse(arg as usize), callbacks.len()),
+                        stack: stack.clone(),
+                        locals: locals.clone(),
+                    });
                     continue;
                 }
                 Op::Return => {
