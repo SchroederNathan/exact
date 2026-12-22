@@ -281,6 +281,9 @@ impl Layout {
         let children_len = ctx.tree.children(node).len();
         let empty = children_len == 0;
         let intrinsic_inline = space.needs_intrinsic_inline(s);
+        // An orthogonal parent leaves the inline fit to the child. The
+        // intrinsic pass itself measures the lines without that fit.
+        let orthogonal_fit = space.orthogonal_flow && !space.ignore_own_size[0];
         let skip_row_inline = !empty
             && c.main == 0
             && c.inner[0].is_none()
@@ -300,7 +303,8 @@ impl Layout {
             || (!skip_row_inline
                 && (!empty || check_text)
                 && (ratio_inline_floor
-                    || (c.inner[0].is_none() && (c.main == 0 || intrinsic_ratio))));
+                    || (c.inner[0].is_none()
+                        && (c.main == 0 || intrinsic_ratio || orthogonal_fit))));
         let phase = if check_text {
             Phase::CheckText { inline_size }
         } else {

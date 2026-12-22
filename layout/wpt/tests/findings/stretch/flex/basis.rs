@@ -555,6 +555,31 @@ fn wrapping_columns_transfer_height_limits_before_summing_line_widths() {
 }
 
 #[test]
+fn an_orthogonal_wrapping_column_allows_items_to_overflow_their_lines() {
+    for (mode, column, block, lines, height) in [
+        ("vertical-rl", "", "50%", 1, 16),
+        ("vertical-lr", "block-size:12px", "fit-content", 2, 35),
+    ] {
+        let item = format!(
+            r#"<div style="display:flex;aspect-ratio:0.5;max-block-size:8px;block-size:{block}"
+                     data-expected-width="8" data-expected-height="20">
+                <div style="inline-size:20px;block-size:10px"
+                     data-expected-width="10" data-expected-height="20"></div>
+            </div>"#
+        );
+        admit(
+            &format!(
+                r#"<div id="t" style="display:inline-flex;writing-mode:{mode};
+                         flex-flow:column wrap;column-gap:3px;{column}"
+                         data-expected-height="{height}">{}</div>"#,
+                item.repeat(lines)
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
 fn a_column_fits_an_unresolved_height_at_the_item_width() {
     let check = |outer: &str, align: &str, rule: &str, [column, width, height]: [u32; 3]| {
         admit(
