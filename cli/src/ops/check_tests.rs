@@ -1,6 +1,62 @@
 use super::*;
 
 #[test]
+fn a_shared_filter_keeps_the_repair_on_the_supported_label() {
+    use exact_plan::NodesId;
+    let mut plan = contract::compile(
+        r#"component App:
+  state query = "none"
+  view:
+    column:
+      text "Lake" filter=(query.trim())
+"#,
+    )
+    .unwrap();
+    let label = NodesId(1);
+    let bindings = plan.node(label).bindings;
+    plan.nodes.to_mut()[0].bindings = bindings;
+    let plan = exact_plan::Plan::decode(&plan.encode()).unwrap();
+    let mut sites = admit::Sites::new();
+    let mut missing = exact_core_link::ios_target()
+        .admit_on(AdmissionHost::UIKit, &plan, |site, key| {
+            sites.entry(key.into()).or_default().insert(site);
+        })
+        .unwrap()
+        .missing;
+    let key = "style-binding.computed";
+    let AdmissionSite::Binding(id) = *sites[key].first().unwrap() else {
+        panic!("{sites:?}");
+    };
+    let rejected = AdmissionSite::NodeBinding(NodesId(0), id);
+    let supported = AdmissionSite::NodeBinding(label, id);
+    assert_eq!(sites["value.style.filter"], [rejected].into());
+    admit::prefer_style_refusals(&plan, &mut missing, &mut sites, &[]);
+    assert_eq!(missing[key], 1);
+    assert_eq!(sites[key], [supported].into());
+    let refusal = ios::IosAdmissionRefusal {
+        key: Some("host.ios.node.0.style.filter".into()),
+        range: None,
+        message: String::new(),
+        guidance: None,
+        nodes: vec![NodesId(0)],
+        binding: Some(id),
+    };
+    sites.remove("value.style.filter");
+    for group in [vec![AdmissionSite::Binding(id)], vec![rejected, supported]] {
+        missing.insert(key.into(), group.len());
+        sites.insert(key.into(), group.into_iter().collect());
+        admit::prefer_style_refusals(
+            &plan,
+            &mut missing,
+            &mut sites,
+            std::slice::from_ref(&refusal),
+        );
+        assert_eq!(missing[key], 1);
+        assert_eq!(sites[key], [supported].into());
+    }
+}
+
+#[test]
 fn read_bounded_stdin_enforces_limit() {
     assert_eq!(read_bounded_stdin(&b"ok"[..], 2).unwrap(), "ok");
     let err = read_bounded_stdin(&b"too"[..], 2).expect_err("must reject oversized stdin");

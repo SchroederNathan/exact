@@ -57,6 +57,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("value.style.rotate", ROTATION_HINT),
         ("value.style.transform_origin", SCALE_ORIGIN_HINT),
         ("value.style.control_size", CONTROL_SIZE_HINT),
+        ("value.style.filter", "Apply filter to a standalone text label or image. Move the background and border to a wrapper."),
         ("value.style.field_sizing", "use literal `field-sizing=\"content\"` on a textarea with `value` and an `input` handler that updates it, or use fixed sizing"),
         ("value.style.resize", "use literal `resize=\"none\"` on a textarea or omit `resize` to leave sizing to layout"),
         ("style.backdrop_filter", "use `backgroundMaterial=\"thin\"` (or `\"regular\"` / `\"thick\"` / `\"ultra-thin\"`) for a system material or its translucent fallback"),
@@ -86,14 +87,7 @@ fn paint_sites(
     plan: &Plan,
     gaps: &[exact_core_plan::AdmissionSite],
 ) -> Vec<(NodesId, exact_plan::BindingsId)> {
-    use exact_core_plan::AdmissionSite::{Binding, NodeBinding};
-    let gaps: BTreeSet<_> = gaps.iter().copied().collect();
-    plan.nodes
-        .iter()
-        .enumerate()
-        .flat_map(|(i, node)| node.bindings.iter().map(move |id| (NodesId(i as u32), id)))
-        .filter(|&(node, id)| gaps.contains(&Binding(id)) || gaps.contains(&NodeBinding(node, id)))
-        .collect()
+    AdmissionSite::binding_uses(plan, &gaps.iter().copied().collect()).collect()
 }
 
 fn collect_paint_refusals(

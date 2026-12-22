@@ -115,6 +115,47 @@ fn ios_reports_the_open_scheme_and_filter_with_their_own_repairs() {
 }
 
 #[test]
+fn ios_keeps_a_sibling_paint_when_the_host_refuses_a_filter() {
+    let source = br#"component App:
+  state query = "none"
+  view:
+    column filter=(query.trim()):
+      view color-scheme=(query.trim())
+"#;
+    let (out, _) = run("exact check ios", &[("app.contract", source)]);
+    assert_eq!(
+        finding_sites(&out, "style-binding.computed"),
+        [("app.contract", 5)]
+    );
+    let paint = finding(&out, "style-binding.computed").unwrap();
+    assert!(paint.expected.as_deref().unwrap().contains("color-scheme="));
+    assert_eq!(out.findings.len(), 2, "{:?}", out.findings);
+}
+
+#[test]
+fn ios_suggests_a_literal_blur_only_on_a_surface_that_can_draw_it() {
+    let source = r##"component App:
+  state query = "none"
+  state names: string[] = []
+  view:
+    column:
+      text "Lake" background-color="#ff0000" filter=(query.trim())
+      text "Sea" filter=(query.trim())
+"##;
+    for condition in ["query.trim()", r#"names.isEmpty() ? "none" : "blur(2px)""#] {
+        let src = source.replace("query.trim()", condition);
+        let (out, _) = run("exact check ios", &[("app.contract", src.as_bytes())]);
+        let key = "value.style.filter";
+        assert_eq!(finding_sites(&out, key), [("app.contract", 6)]);
+        let computed = "style-binding.computed";
+        assert_eq!(finding_sites(&out, computed), [("app.contract", 7)]);
+        let advice = |key| finding(&out, key).unwrap().expected.as_deref().unwrap();
+        assert!(advice(key).contains("standalone"));
+        assert!(advice(computed).contains("blur(4px)"));
+    }
+}
+
+#[test]
 fn ios_keeps_filter_guidance_after_extracting_a_percentage_repair() {
     let source = r#"component App:
   state wide = false

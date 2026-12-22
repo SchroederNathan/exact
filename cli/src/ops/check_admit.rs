@@ -82,23 +82,35 @@ fn binding_repair(key: &str) -> Option<&'static str> {
 
 /// Remove only the computed bindings for which UIKit gives a specific repair.
 pub(super) fn prefer_style_refusals(
+    plan: &Plan,
     missing: &mut BTreeMap<String, usize>,
     sites: &mut Sites,
     refusals: &[exact_apple_tool::IosAdmissionRefusal],
 ) {
+    use AdmissionSite::{Binding, NodeBinding};
     const KEY: &str = "style-binding.computed";
+    let mut covered = sites.get("value.style.filter").cloned().unwrap_or_default();
     let (Some(count), Some(ids)) = (missing.get_mut(KEY), sites.get_mut(KEY)) else {
         return;
     };
-    let bindings = refusals
+    let styles = refusals
         .iter()
         .filter(|r| r.key.as_deref().and_then(host_style).is_some())
-        .filter_map(|r| r.binding);
-    for id in bindings {
-        if ids.remove(&AdmissionSite::Binding(id)) {
-            *count -= 1;
+        .flat_map(exact_apple_tool::IosAdmissionRefusal::sites);
+    covered.extend(styles);
+    let before = ids.len();
+    let mut shared = BTreeSet::new();
+    for &site in &covered {
+        let NodeBinding(_, id) = site else { continue };
+        if ids.remove(&Binding(id)) {
+            shared.insert(Binding(id));
         }
     }
+    if !shared.is_empty() {
+        ids.extend(AdmissionSite::binding_uses(plan, &shared).map(|(n, id)| NodeBinding(n, id)));
+    }
+    ids.retain(|site| !covered.contains(site));
+    *count = count.saturating_sub(before) + ids.len();
     if *count == 0 {
         missing.remove(KEY);
     }
@@ -495,6 +507,7 @@ fn mapped_ranges(
     ids: &BTreeSet<AdmissionSite>,
 ) -> Vec<Range> {
     let mut sites = BTreeSet::new();
+    let mut shared = false;
     let binding_source = |index: usize, id| {
         let binding = ctx.plan.binding(id);
         ctx.map
@@ -519,7 +532,7 @@ fn mapped_ranges(
             AdmissionSite::NodeBinding(node, id) => {
                 sites.extend(binding_source(node.0 as usize, *id))
             }
-            AdmissionSite::Binding(_) => {}
+            AdmissionSite::Binding(_) => shared = true,
         }
     }
     if ids
@@ -539,18 +552,9 @@ fn mapped_ranges(
             }
         }
     }
-    if ids
-        .iter()
-        .any(|row| matches!(row, AdmissionSite::Binding(_)))
-    {
-        for (idx, node) in ctx.plan.nodes.iter().enumerate() {
-            for id in node
-                .bindings
-                .iter()
-                .filter(|id| ids.contains(&AdmissionSite::Binding(*id)))
-            {
-                sites.extend(binding_source(idx, id));
-            }
+    if shared {
+        for (node, id) in AdmissionSite::binding_uses(ctx.plan, ids) {
+            sites.extend(binding_source(node.0 as usize, id));
         }
     }
     sites

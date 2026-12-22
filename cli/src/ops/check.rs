@@ -508,9 +508,9 @@ pub(super) fn check_source(
             }
         }
         if let Some((mut missing, mut sites)) = gaps {
-            admit::prefer_style_refusals(&mut missing, &mut sites, &ios_refusals);
             if host == "ios" && !preview {
                 ios::collect_open_paint_refusals(&plan, &missing, &sites, &mut ios_refusals);
+                admit::prefer_style_refusals(&plan, &mut missing, &mut sites, &ios_refusals);
             }
             admit::push_admission_missing(
                 &ctx,

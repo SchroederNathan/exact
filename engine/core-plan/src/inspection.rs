@@ -21,6 +21,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     use exact_plan::{BindingsId, Code, EventKind as E, NodesId, ResourcesId, StrId};
     use vocab::{NodeType, PropId, StyleId};
     use AdmissionHost::{AndroidCanvas, AppKit, UIKit};
+    use AdmissionSite::NodeBinding;
     #[cfg(exact_native)]
     let native_tables = links.native.map_or(0, |unit| unit.mask());
     let host = target.presenter();
@@ -904,7 +905,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     || (n.node_type != NodeType::Image as u8
                         && !sites::foreground_text(p, node_id, &linked))
                 {
-                    site(AdmissionSite::Binding(id), "value.style.filter");
+                    site(NodeBinding(node_id, id), "value.style.filter");
                     a.count_str("value.style.filter", 1, true);
                 }
             }
@@ -1104,10 +1105,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     choices.resize(i + 1, None);
                     choices[i] = Some(known);
                 } else {
-                    site(
-                        AdmissionSite::NodeBinding(node_id, id),
-                        "style-binding.computed",
-                    );
+                    site(NodeBinding(node_id, id), "style-binding.computed");
                     refused_layout += 1;
                 }
             }
@@ -1177,7 +1175,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             let b = p.binding(id);
             let (bname, rule, _, _) = rules.by_index(checked.rule_idx);
-            let location = AdmissionSite::NodeBinding(node_id, id);
+            let location = NodeBinding(node_id, id);
             let mut mark = |at, key: &str, count: bool| {
                 site(at, key);
                 a.count_str(key, usize::from(count), true);
@@ -1229,8 +1227,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 rotations.filter(|_| (uikit || preview) && b.is_prop(PropId::TransformDragFor))
             {
                 if let Some((at, key)) = match check.photo {
-                    Some(photo) => photo(p, node_id)
-                        .map(|(n, b)| (AdmissionSite::NodeBinding(n, b), "value.style.rotate")),
+                    Some(photo) => {
+                        photo(p, node_id).map(|(n, b)| (NodeBinding(n, b), "value.style.rotate"))
+                    }
                     None => Some((location, "style.value-unlinked")),
                 } {
                     mark(at, key, true);

@@ -108,3 +108,24 @@ pub enum AdmissionSite {
     NodeBinding(exact_plan::NodesId, exact_plan::BindingsId),
     Resource(exact_plan::ResourcesId),
 }
+
+#[cfg(not(exact_core_no_std))]
+impl AdmissionSite {
+    /// Expand shared bindings in plan order. A node-specific refusal stays on that node.
+    pub fn binding_uses<'a>(
+        plan: &'a Plan,
+        sites: &'a alloc::collections::BTreeSet<Self>,
+    ) -> impl Iterator<Item = (exact_plan::NodesId, exact_plan::BindingsId)> + 'a {
+        plan.nodes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, n)| {
+                n.bindings
+                    .iter()
+                    .map(move |id| (exact_plan::NodesId(i as u32), id))
+            })
+            .filter(|&(node, id)| {
+                sites.contains(&Self::Binding(id)) || sites.contains(&Self::NodeBinding(node, id))
+            })
+    }
+}
