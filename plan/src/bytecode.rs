@@ -777,53 +777,59 @@ mod tests {
         let strings = (List, Scalar(String));
         let rows = (List, types.payload(numbers));
         let units = (List, types.payload((TypeKind::Unit, Plain)));
-        let marker = (Bool, Plain);
-        for (call, args, result) in [
-            (Stdlib::Sum, vec![numbers], (Number, Plain)),
-            (Stdlib::Sum, vec![(List, Empty)], (Number, Plain)),
+        let boolean = (Bool, Plain);
+        let number = (Number, Plain);
+        let string = (String, Plain);
+        let cases = [
+            (Stdlib::Length, vec![strings], number),
+            (Stdlib::IsEmpty, vec![numbers], boolean),
+            (Stdlib::ToString, vec![boolean], string),
+            (Stdlib::Slice, vec![strings, number, number], strings),
+            (Stdlib::SortBy, vec![rows, numbers, boolean], rows),
+            (Stdlib::Sum, vec![numbers], number),
+            (Stdlib::Sum, vec![(List, Empty)], number),
             (Stdlib::First, vec![rows], (Optional, rows.1)),
             (
                 Stdlib::At,
-                vec![strings, (Number, Plain)],
+                vec![strings, number],
                 (Optional, Scalar(String)),
             ),
             (Stdlib::Flat, vec![rows], numbers),
             (Stdlib::Concat, vec![(List, Empty), strings], strings),
-            (
-                Stdlib::Join,
-                vec![strings, (String, Plain)],
-                (String, Plain),
-            ),
-            (Stdlib::Includes, vec![numbers, (Number, Plain)], marker),
-            (Stdlib::Includes, vec![(List, Empty), marker], marker),
-            (
-                Stdlib::IndexOf,
-                vec![(String, Plain), (String, Plain)],
-                (Number, Plain),
-            ),
-            (
-                Stdlib::T,
-                vec![(String, Plain), (String, Plain), strings],
-                (String, Plain),
-            ),
-        ] {
-            let mut stack = vec![marker];
+            (Stdlib::Join, vec![strings, string], string),
+            (Stdlib::Includes, vec![numbers, number], boolean),
+            (Stdlib::Includes, vec![(List, Empty), boolean], boolean),
+            (Stdlib::IndexOf, vec![string, string], number),
+            (Stdlib::T, vec![string, string, strings], string),
+        ];
+        for f in Stdlib::ALL {
+            // Map and filter use callback opcodes. Other polymorphic calls
+            // need an operand example because they have no fixed signature.
+            if !matches!(f, Stdlib::Map | Stdlib::Filter)
+                && (f.params().contains(&"any") || f.returns() == "any")
+            {
+                assert!(cases.iter().any(|case| case.0 == f), "missing {f:?}");
+            }
+        }
+        for (call, args, result) in cases {
+            let mut stack = vec![boolean];
             stack.extend(&args);
             assert_eq!(args.len(), call.arity());
             assert_eq!(types.call(p, call, &mut stack), Some(result), "{call:?}");
-            assert_eq!(stack, [marker]);
+            assert_eq!(stack, [boolean]);
         }
         for (call, mut args) in [
+            (Stdlib::ToString, vec![units]),
             (Stdlib::Sum, vec![strings]),
             (Stdlib::Flat, vec![numbers]),
-            (Stdlib::At, vec![strings, marker]),
+            (Stdlib::At, vec![strings, boolean]),
             (Stdlib::Concat, vec![numbers, strings]),
-            (Stdlib::Join, vec![units, (String, Plain)]),
-            (Stdlib::IndexOf, vec![numbers, (String, Plain)]),
-            (Stdlib::Includes, vec![strings, (Number, Plain)]),
+            (Stdlib::Join, vec![units, string]),
+            (Stdlib::IndexOf, vec![numbers, string]),
+            (Stdlib::Includes, vec![strings, number]),
             (Stdlib::Includes, vec![rows, numbers]),
-            (Stdlib::T, vec![(String, Plain), (String, Plain), numbers]),
-            (Stdlib::ParseNumber, vec![marker]),
+            (Stdlib::T, vec![string, string, numbers]),
+            (Stdlib::ParseNumber, vec![boolean]),
             (Stdlib::Range, vec![]),
         ] {
             let before = args.clone();

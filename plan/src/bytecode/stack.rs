@@ -112,7 +112,7 @@ pub enum Detail {
     Literal(StrId),
     /// The index of the two domains in the current [`StackTypes`].
     Choice(usize),
-    /// A nonnegative integer operand of a range or slice.
+    /// A nonnegative integer literal that fits in a `u32`.
     Constant(u32),
     /// An upper bound on a count, such as the length of a bounded list.
     Upper(u32),
