@@ -34,7 +34,11 @@ use FlexMode::{Fast, General, Quirks};
 
 enum State {
     Pooled(layout::FlexScratch),
-    Initial(QuestionKind, layout::FlexScratch),
+    Initial(
+        QuestionKind,
+        layout::FlexScratch,
+        Option<Box<dyn resume::Resuming>>,
+    ),
     Layout(layout::Layout),
     Intrinsic(Box<intrinsic::Intrinsic>),
 }
@@ -50,16 +54,14 @@ pub struct FlexFrame {
     state: State,
     mode: FlexMode,
     children: fn(NodeKey) -> BoxChildren,
-    resume: Option<Box<dyn resume::Resuming>>,
 }
 
 impl FlexFrame {
     fn new(kind: &QuestionKind, mode: FlexMode, children: fn(NodeKey) -> BoxChildren) -> Self {
         Self {
-            state: State::Initial(kind.clone(), layout::FlexScratch::default()),
+            state: State::Initial(kind.clone(), layout::FlexScratch::default(), None),
             mode,
             children,
-            resume: None,
         }
     }
 
@@ -83,7 +85,7 @@ impl FlexFrame {
 
     #[inline(never)]
     fn init_state(&mut self, ctx: &StepContext<'_>, parent: &BoxStyle) -> Option<FrameStep> {
-        let State::Initial(kind, scratch) = &mut self.state else {
+        let State::Initial(kind, scratch, resume) = &mut self.state else {
             return None;
         };
         if parent.display == Display::Flex
@@ -105,7 +107,7 @@ impl FlexFrame {
                     space,
                     ctx,
                     self.mode,
-                    self.resume.take(),
+                    resume.take(),
                     (self.children)(ctx.node),
                     scratch,
                 ) {
@@ -149,10 +151,9 @@ impl FlexFrame {
 
 impl SolverFrame for FlexFrame {
     fn prepare_for_pool(&mut self) -> bool {
-        self.resume = None;
         let scratch = match &mut self.state {
             State::Layout(layout) => layout.take_scratch(),
-            State::Initial(_, scratch) | State::Pooled(scratch) => core::mem::take(scratch),
+            State::Initial(_, scratch, _) | State::Pooled(scratch) => core::mem::take(scratch),
             State::Intrinsic(_) => layout::FlexScratch::default(),
         };
         self.state = State::Pooled(scratch);
@@ -160,11 +161,10 @@ impl SolverFrame for FlexFrame {
     }
     fn recycle(&mut self, _node: NodeKey, kind: &QuestionKind) -> bool {
         let scratch = match &mut self.state {
-            State::Pooled(scratch) | State::Initial(_, scratch) => core::mem::take(scratch),
+            State::Pooled(scratch) | State::Initial(_, scratch, _) => core::mem::take(scratch),
             _ => layout::FlexScratch::default(),
         };
-        self.resume = None;
-        self.state = State::Initial(kind.clone(), scratch);
+        self.state = State::Initial(kind.clone(), scratch, None);
         true
     }
     fn finished_children(&self, run: CompletedChildren<'_>) {
@@ -173,14 +173,14 @@ impl SolverFrame for FlexFrame {
         }
     }
     fn resume(&mut self, saved: &SavedChildren<'_>) -> bool {
-        let State::Initial(QuestionKind::Layout(space), _) = &self.state else {
+        let State::Initial(QuestionKind::Layout(space), _, resume) = &mut self.state else {
             return false;
         };
-        let resumed = saved
+        *resume = saved
             .placements()
-            .and_then(|ctx| resume::Resume::new(ctx, space));
-        self.resume = resumed.map(|resume| Box::new(resume) as _);
-        self.resume.is_some()
+            .and_then(|ctx| resume::Resume::new(ctx, space))
+            .map(|saved| Box::new(saved) as _);
+        resume.is_some()
     }
     fn allows_cold_inline_dispatch(&self) -> bool {
         self.mode == Fast
