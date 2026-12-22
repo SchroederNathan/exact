@@ -271,6 +271,63 @@ fn uikit_blur_tracks_the_query_on_the_same_label() {
     }
 }
 
+#[cfg(all(exact_native, feature = "development"))]
+#[test]
+fn a_design_edit_preserves_the_mounted_row_and_component_blur() {
+    use exact_core_plan::{native_tables::NativeTables, StyleColumn};
+    let source = r#"component App:
+  state query = "Cedar"
+  state items = ["Lake"]
+  state effect = " blur(4px) "
+  action change:
+    query = query == "Cedar" ? " " : "Cedar"
+  view:
+    column:
+      for name, i in items key=name:
+        text name testId="row" filter=(i == 0 && !name.trim().isEmpty() && query.trim().isEmpty() ? "none" : "blur(2px)")
+      Tag(q=query)
+      text "Open" testId="open" filter=(effect.trim())
+      button "Change" press=change testId="change"
+component Tag(q: string):
+  view:
+    text "Cove" testId="tag" filter=(q.trim().isEmpty() ? "none" : "blur(3px)")
+"#;
+    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    let design = |colour| {
+        let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan.clone());
+        builder.theme_entry("accent", "", colour);
+        builder.finish().unwrap()
+    };
+    let initial = design("#123456");
+    let mut inputs = host(VIEWPORT);
+    inputs.column = StyleColumn::Ios;
+    let mut links = exact_core_link::development(&initial, inputs.column, false);
+    links.native = Some(&NativeTables::UIKIT_TEST);
+    let mut engine = exact_core_engine::CoreEngine::selected(&initial, 1, inputs, links).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    super::present(&mut engine, &mut scene);
+    let [node, row, tag, open] =
+        ["change", "row", "tag", "open"].map(|id| super::find(&mut engine, id).unwrap());
+    let radii = |scene: &Snapshot| {
+        [row, tag, open].map(|id| {
+            scene
+                .row::<exact_scene::ForegroundBlur>(id)
+                .unwrap()
+                .0
+                .radius
+        })
+    };
+    assert_eq!(radii(&scene), [2., 3., 4.]);
+    for (colour, expected) in [("#abcdef", [0., 0., 4.]), ("#123456", [2., 3., 4.])] {
+        super::replace_layout(&mut engine, &mut scene, &design(colour).encode());
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        super::present(&mut engine, &mut scene);
+        assert_eq!(radii(&scene), expected);
+    }
+}
+
 #[test]
 fn a_silent_press_cue_needs_only_the_calls_in_its_condition() {
     let source = include_str!("../../../core-plan/tests/fixtures/silent-cue.contract");

@@ -802,6 +802,12 @@ impl PaintRows {
         self.mounted || self.dynamic
     }
 
+    #[cfg(not(exact_core_no_std))]
+    pub(crate) fn has_choice(&self, plan: &Plan, node: NodesId, field: u16) -> bool {
+        let tag = self.ensure(plan, node.0);
+        self.cache.borrow().choice_for(tag, field).is_some()
+    }
+
     pub(crate) fn regional_choice(
         &self,
         plan: &Plan,
