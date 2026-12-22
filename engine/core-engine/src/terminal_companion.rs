@@ -228,6 +228,8 @@ pub struct AudioTrack {
 pub enum AudioEvent {
     Ended,
     Error,
+    RateChanged,
+    RateRefused,
     TimeUpdate(f64),
     DurationChange(f64),
 }
@@ -243,6 +245,9 @@ pub struct TerminalCompanion {
     /// Effective level per media node, only for elements with volume or muted.
     #[cfg(feature = "desktop-audio")]
     pub audio_volume: BTreeMap<u32, f64>,
+    /// Requested speed for elements with an explicit playbackRate.
+    #[cfg(feature = "desktop-audio")]
+    pub audio_rate: BTreeMap<u32, f64>,
     pub insets: BTreeMap<u32, [f32; 4]>,
     pub scopes: BTreeMap<u32, exact_core_plan::paint::ColourScope>,
 }
@@ -335,6 +340,21 @@ fn carried_int(row: &TextNode, prop: PropId) -> Option<i64> {
 
 fn negative_tab_index(row: &TextNode) -> bool {
     carried_int(row, PropId::TabIndex).is_some_and(|n| n < 0)
+}
+
+#[cfg(feature = "desktop-audio")]
+fn audio_rate(row: &TextNode) -> Option<f64> {
+    use exact_core::scene_delta::columns::Value;
+    let rate = match row.properties.carried()?.get(PropId::PlaybackRate as u16)? {
+        Value::Int(n) => *n as f64,
+        Value::Float(bits) => f64::from_bits(*bits),
+        _ => 1.,
+    };
+    Some(if rate.is_finite() {
+        rate.clamp(0.25, 4.)
+    } else {
+        1.
+    })
 }
 
 #[cfg(feature = "desktop-audio")]
@@ -556,6 +576,14 @@ where
             return Ok(());
         }
         match event {
+            AudioEvent::RateChanged => {
+                self.companion_event(track.node, EventKind::Ratechange, None)
+            }
+            AudioEvent::RateRefused => self.companion_event(
+                track.node,
+                EventKind::Error,
+                Some(Value::str("playbackRate")),
+            ),
             AudioEvent::Ended => self.companion_event(track.node, EventKind::Ended, None),
             AudioEvent::Error => {
                 self.companion_event(track.node, EventKind::Error, Some(Value::str("error")))
@@ -602,6 +630,7 @@ where
             if let Some(old) = previous.audio.get(&node_num) {
                 if self.track(node_num, row).as_ref() != Some(old)
                     || audio_volume(row) != previous.audio_volume.get(&node_num).copied()
+                    || audio_rate(row) != previous.audio_rate.get(&node_num).copied()
                 {
                     return true;
                 }
@@ -677,6 +706,8 @@ where
             let text = |s: &str| alloc::vec![Value::str(s)];
             for cmd in core::mem::take(&mut self.window.pending_host_commands) {
                 let (name, args) = match cmd {
+                    #[cfg(exact_mac_text_export)]
+                    TextExport(..) => continue,
                     // The terminal collects its own scroll commands.
                     Share(_) | SetPageZoom(_) | RevealInsets(..) | TextRange(..)
                     | RemoveAllRanges | ScrollBy(..) | Reveal(..) => continue,
@@ -1116,6 +1147,9 @@ where
                         meta.image_source = Some(track.source.clone());
                     }
                     companion.audio.insert(node_num, track);
+                    if let Some(rate) = audio_rate(row) {
+                        companion.audio_rate.insert(node_num, rate);
+                    }
                     if let Some(level) = audio_volume(row) {
                         companion.audio_volume.insert(node_num, level);
                     }

@@ -16,6 +16,7 @@ use crate::{
 pub(crate) use controls::{field_metrics, select_size};
 use exact_layout::*;
 pub(crate) use grid_tracks::grid_area_parent;
+use inline_spacing::css_whitespace;
 use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
@@ -89,7 +90,7 @@ struct Resolved {
     margin_trim: Option<exact_layout_block::BlockMarginTrim>,
     size_containment: Option<SizeContainment>,
     flex_item_keywords: FlexItemKeywords,
-    stretch_basis: bool,
+    basis_keyword: Option<SizeKeyword>,
     size_keywords: [Option<SizeKeyword>; 2],
     min_size_keywords: [Option<SizeKeyword>; 2],
     max_size_keywords: [Option<SizeKeyword>; 2],
@@ -111,10 +112,11 @@ pub struct Case {
     tree: SimpleTree,
     quirks_percentage_heights: bool,
     buttons: BTreeMap<NodeKey, bool>,
-    pub unverified_rows: Vec<usize>,
+    pub lines: flow::LineChecks,
     pub nodes: Vec<NodeKey>,
     pub hidden: Vec<bool>,
     pub verified_font: Vec<bool>,
+    pub flex_progress: Option<usize>,
     pub reading: crate::reading::Styles,
     /// The root or the body is right-to-left, so the viewport can scroll leftward.
     pub rtl: bool,
@@ -166,7 +168,7 @@ fn compute(
                 margin_trim: None,
                 size_containment: None,
                 flex_item_keywords: FlexItemKeywords::default(),
-                stretch_basis: false,
+                basis_keyword: None,
                 size_keywords: [None; 2],
                 min_size_keywords: [None; 2],
                 max_size_keywords: [None; 2],
@@ -433,7 +435,7 @@ fn compute(
         }
         let mut margin_trim = None;
         let mut flex_item_keywords = FlexItemKeywords::default();
-        let mut stretch_basis = false;
+        let mut basis_keyword = None;
         let mut size_keywords: [Option<SizeKeyword>; 2] = [None; 2];
         let mut min_size_keywords: [Option<SizeKeyword>; 2] = [None; 2];
         let mut max_size_keywords: [Option<SizeKeyword>; 2] = [None; 2];
@@ -557,7 +559,7 @@ fn compute(
                             if !in_flow_flex_item {
                                 return Err(format!("value {name}"));
                             }
-                            stretch_basis = keyword == SizeKeyword::Stretch;
+                            basis_keyword = (!keyword.is_intrinsic()).then_some(keyword);
                             flex_item_keywords.set_basis(intrinsic_keyword(keyword));
                         } else if name.starts_with("min-") {
                             min_size_keywords[axis] = Some(keyword);
@@ -812,7 +814,7 @@ fn compute(
             margin_trim,
             size_containment,
             flex_item_keywords,
-            stretch_basis,
+            basis_keyword,
             size_keywords,
             min_size_keywords,
             max_size_keywords,
@@ -898,8 +900,8 @@ pub fn convert_with_overrides(
         style.style.float = styles[index].float;
         style.style.clear = styles[index].clear;
         style.style.flex_item_keywords = styles[index].flex_item_keywords;
-        if styles[index].stretch_basis {
-            style.style.flex_basis = LengthValue::Keyword(SizeKeyword::Stretch);
+        if let Some(kw) = styles[index].basis_keyword {
+            style.style.flex_basis = LengthValue::Keyword(kw);
         }
         for a in 0..2 {
             if let Some(kw) = styles[index].size_keywords[a] {
@@ -1017,6 +1019,7 @@ pub fn convert_with_overrides(
             !styles[i].hidden && computed[i].style.position == Position::Sticky
         }),
         independent_text,
+        flex_progress: None,
         unverified_rows: Vec::new(),
         styles: &styles,
         computed: &computed,
@@ -1036,8 +1039,9 @@ pub fn convert_with_overrides(
     add.fixed_lines = add.baseline_lines().unwrap_or_default();
     add.atomic_tables = add.atomic_table_offsets().unwrap_or_default();
     add.validate_stretched_parts()?;
+    add.flex_progress = add.flex_progress_log();
     add.node(0, None, false)?;
-    let unverified_rows = add.unverified_rows;
+    let (unverified_rows, flex_progress) = (add.unverified_rows, add.flex_progress);
     controls::validate_box_sizing_edits(doc, &styles)?;
     trim::apply(doc, &styles, &nodes, &mut tree)?;
     subgrid::apply(doc, &styles, &nodes, &mut tree)?;
@@ -1068,10 +1072,11 @@ pub fn convert_with_overrides(
         tree,
         quirks_percentage_heights: doc.quirks,
         buttons,
-        unverified_rows,
+        lines: flow::line_checks(doc, &styles, generated, unverified_rows),
         nodes,
         hidden,
         verified_font,
+        flex_progress,
         reading: crate::reading::Styles {
             elements,
             before: before_reading,
@@ -1089,6 +1094,7 @@ struct Build<'a, 'doc, 'font> {
     first_float: Option<usize>,
     checks_sticky_offset: bool,
     independent_text: BTreeSet<usize>,
+    flex_progress: Option<usize>,
     unverified_rows: Vec<usize>,
     styles: &'a [Resolved],
     computed: &'a [parity::Computed],
@@ -1104,11 +1110,6 @@ struct Build<'a, 'doc, 'font> {
     fixed_lines: BTreeMap<usize, LeafMetrics>,
     single_lines: &'a BTreeMap<usize, LeafMetrics>,
     atomic_tables: BTreeSet<usize>,
-}
-
-fn css_whitespace(text: &str) -> bool {
-    text.bytes()
-        .all(|c| matches!(c, b' ' | b'\n' | b'\t' | b'\r'))
 }
 
 mod breaks;
@@ -1414,7 +1415,7 @@ impl Build<'_, '_, '_> {
 pub struct LaidOut {
     pub job: LayoutSession,
     pub root: FragmentId,
-    pub unverified_rows: Vec<usize>,
+    pub lines: flow::LineChecks,
 }
 
 impl Case {
@@ -1454,7 +1455,7 @@ impl Case {
         Ok(LaidOut {
             job,
             root: root_frag,
-            unverified_rows: self.unverified_rows,
+            lines: self.lines,
         })
     }
 }

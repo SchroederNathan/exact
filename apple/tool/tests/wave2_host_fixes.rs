@@ -779,16 +779,17 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
     fs::write(&style_path, &style_src).unwrap();
     fs::write(&harness_path, STYLE_CORNER_CLIP_HARNESS).unwrap();
     let modes = &["BOX_PAINT", "NAV_CHROME", "VIEWPORT", "SCROLL"];
-    compile_swift(&[&style_path, &harness_path], modes, &bin);
+    let visibility = repo_root().join("apple/development/Visibility.swift");
+    let compile = |style: &Path, out: &Path| {
+        compile_swift(&[style, &visibility, &harness_path], modes, out);
+    };
+    compile(&style_path, &bin);
 
-    // W1 seed: disabling rounded corner clipping in clip() and clipBoxCorners() must fail!
-    let seeded_style = style_src
-        .replacen(
-            "let rounded = painted.map { hasCornerRadii($0) } ?? false",
-            "let rounded = false",
-            1,
-        )
-        .replacen("clipBoxCorners(id)", "", 1);
+    let seeded_style = style_src.replacen(
+        "let rounded = radii.contains(where: isRounded)",
+        "let rounded = false",
+        1,
+    );
     assert_ne!(
         seeded_style, style_src,
         "W1 Style rounded clip anchor must exist"
@@ -796,7 +797,7 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
     let seeded_path = tmp.path().join("StyleSeed.swift");
     let seeded_bin = tmp.path().join("style_corner_clip_seed");
     fs::write(&seeded_path, &seeded_style).unwrap();
-    compile_swift(&[&seeded_path, &harness_path], modes, &seeded_bin);
+    compile(&seeded_path, &seeded_bin);
 
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
@@ -817,9 +818,21 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
     for (name, anchor, replacement, expected) in [
         (
             "lost_title",
-            "return CGRect(x: rect.minX, y: 0, width: rect.width, height: edge)",
-            "return rect",
+            "return CGRect(x: original.minX, y: 0, width: original.width, height: edge)",
+            "return original",
             "selected list stopped below the large title",
+        ),
+        (
+            "short_sheet",
+            "sheet || !viewportCover",
+            "!viewportCover",
+            "sheet list tracked the collapsed safe top",
+        ),
+        (
+            "sheet_sibling",
+            "snapshot.children(route).filter({ $0 != row.header }) == [id]",
+            "true",
+            "sheet moved a sibling under the bar",
         ),
         (
             "short_clip",
@@ -841,14 +854,14 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
         ),
         (
             "ignored_gap",
-            "!viewportCover, rect.minY == parent.safeAreaInsets.top,",
-            "!viewportCover,",
+            "rect.minY == parent.safeAreaInsets.top,",
+            "true,",
             "authored gap was removed",
         ),
         (
             "rounded_title",
-            "hasCornerRadii(paint) {",
-            "false {",
+            "paintRadii(paint).contains(where: isRounded)",
+            "false",
             "rounded list lost its boundary",
         ),
         (
@@ -889,7 +902,7 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
         );
         fs::write(&seeded_path, style_src.replace(anchor, replacement)).unwrap();
         let mutant = tmp.path().join(name);
-        compile_swift(&[&seeded_path, &harness_path], modes, &mutant);
+        compile(&seeded_path, &mutant);
         let result = run_on_sim(&sim, &mutant);
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(
@@ -1268,8 +1281,8 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
     let probe = root.join("apple/tool/tests/navigation/SpringLinkProbe.swift");
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("spring_link");
-    let path = root.join("apple/swift/LocalDrop.swift");
-    let drop = root.join("apple/swift/DropLinks.swift");
+    let path = root.join("apple/motion/LocalDrop.swift");
+    let drop = root.join("apple/motion/DropLinks.swift");
     compile_swift(
         &[&source, &hit, &offer, &preview, &lift, &path, &drop, &probe],
         &["REPORTS"],
@@ -1301,6 +1314,22 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
     let sim = acquire_simulator();
     for (name, before, after) in [
         ("positive", "", ""),
+        (
+            "sheet",
+            "return .systemGroupedBackground",
+            "return .systemBackground",
+        ),
+        (
+            "ground",
+            "fill = .systemGroupedBackground",
+            "fill = .systemBackground",
+        ),
+        (
+            "surface",
+            "? .secondarySystemGroupedBackground : nil",
+            "? .white : nil",
+        ),
+        ("edge", "? .separator : nil", "? .opaqueSeparator : nil"),
         ("direction", "row.flags & SceneFlag.layoutRtl != 0", "false"),
         ("symbol", "?.kind == 2", "?.kind != 0"),
         ("top", "site.grouped_edges & 2 == 0", "true"),
@@ -1407,7 +1436,7 @@ fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
 }
 
 #[test]
-fn one_time_code_removes_pad_accessory_on_reused_fields() {
+fn pad_accessory_follows_return_hint_and_one_time_code_on_reused_fields() {
     let root = repo_root();
     let source = fs::read_to_string(root.join("apple/swift/FieldSubmit.swift")).unwrap();
     let start = source.find("  func updateFieldAccessory(").unwrap();
@@ -1422,28 +1451,46 @@ fn one_time_code_removes_pad_accessory_on_reused_fields() {
         ),
     )
     .unwrap();
+    let title = root.join("apple/swift/FieldNext.swift");
     let probe = root.join("apple/tool/tests/fields/PadAccessory.swift");
     let bin = tmp.path().join("pad-accessory");
-    compile_swift(&[&method, &probe], &[], &bin);
+    compile_swift(&[&method, &title, &probe], &[], &bin);
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator available");
         return;
     };
-    let out = run_on_sim(&sim, &bin);
-    assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("accessory-ok"),
-        "{out:?}"
-    );
-
+    let check = |language: &str, next: &str, expected: &str| {
+        let out = Command::new("xcrun")
+            .args(["simctl", "spawn", &sim.udid])
+            .arg(&bin)
+            .args(["-AppleLanguages", language, next])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains(expected),
+            "{language}: {out:?}"
+        );
+    };
+    check("(en)", "Next", "accessory-ok");
+    check("(fr-CA)", "Suivant", "accessory-ok");
     let original = fs::read_to_string(&method).unwrap();
-    let seeded = original.replace("field.textContentType != .oneTimeCode, ", "");
-    assert_ne!(original, seeded);
-    fs::write(&method, seeded).unwrap();
-    compile_swift(&[&method, &probe], &[], &bin);
-    let out = run_on_sim(&sim, &bin);
-    assert!(
-        out.status.success()
-            && String::from_utf8_lossy(&out.stdout).contains("unexpected OTP toolbar"),
-        "{out:?}"
-    );
+    for (from, to, failure) in [
+        (
+            "field.textContentType != .oneTimeCode, ",
+            "",
+            "unexpected OTP toolbar",
+        ),
+        (
+            "field.returnKeyType == .next",
+            "false",
+            "missing localized Next",
+        ),
+        ("item.title != title", "false", "missing focused Done"),
+    ] {
+        let seeded = original.replace(from, to);
+        assert_ne!(original, seeded);
+        fs::write(&method, seeded).unwrap();
+        compile_swift(&[&method, &title, &probe], &[], &bin);
+        check("(fr)", "Suivant", failure);
+    }
 }

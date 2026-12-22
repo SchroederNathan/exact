@@ -15,6 +15,13 @@ pub struct InsetReaders {
     pub reserved: bool,
 }
 
+pub(crate) fn grouped_section_top(value: &str) -> bool {
+    matches!(
+        value,
+        "-exact-grouped-section-top-first" | "-exact-grouped-section-top"
+    )
+}
+
 pub fn inset_readers(plan: &exact_plan::Plan) -> InsetReaders {
     use StyleId::{PaddingBottom, PaddingLeft, PaddingRight, PaddingTop};
     let reserved = exact_core_plan::geometry_reserved(plan);
@@ -59,7 +66,8 @@ pub fn inset_readers(plan: &exact_plan::Plan) -> InsetReaders {
         let local =
             region || reads_local_safe_area(text) || text.contains("--exact-keyboard-inset-bottom");
         result.regions |= region;
-        result.controller |= local;
+        result.controller |= local
+            || result.routed && (grouped_section_top(text) || text == "-exact-grouped-card-inset");
         if local || reads_window_safe_area(text) {
             result.padding = true;
             if matches!(

@@ -121,6 +121,10 @@ For wide-gamut backgrounds, pressed backgrounds and borders, the product generat
 
 On each border side, an `includes()` condition can choose between two literal colours. Whether the condition appears inline or in a `derive`, UIKit and AppKit links carry both colours without the runtime parser. Android needs no dynamic palette for that choice. If either branch uses `currentcolor`, a visible solid border needs a literal text colour or a host that supports colour roles (`includes_keeps_border_colour_choices_closed_on_every_side`).
 
+Android products resolve `currentcolor` and `unset` on open border colours before trying sRGB. Both can follow the text colour, even when identical conditional branches leave only one value or a shorthand omits the colour. With no text colour, the scene supplies the `CanvasText` role. With a fixed text colour, the border needs no palette (`android_list_borders`).
+
+In plans without themes or state looks, Android also accepts a direct test on a root list (`includes()` with a string or loop item, or `length >` a number) if every border is uniform on all four sides, both style arms are `solid` or `none`, and the width (0–65535 px) and colour (`#RRGGBB`) are both fixed or both follow that test (LLP 1258.003 D4, `android_list_borders`).
+
 AppKit links the dynamic paint reader for open fill, stroke, caret colour, colour scheme and placeholder colour, even on a field with no other paint. An open shadow has at most eight layers. Each needs a colour and two to four consecutive lengths for offsets, blur and spread. The colour and optional `inset` may precede or follow the lengths. Commas inside a colour function stay in that layer (`appkit_open_paints_match_the_linked_values`).
 
 Signed letter spacing accepts pixels, em and rem. A binding that can return rem subscribes to changes in the body size. For line height, match linked declarations and theme tokens before reading the live value. A number or an explicit em factor follows the font size. Convert pixel lengths with the same checked rounding as measured text (`pixel_line_height_mounts_without_other_style_tables`). Unitless text cannot supply a factor (LLP 1172.004).
@@ -258,6 +262,8 @@ bytes per additional row (`the_first_revision_holds_what_its_rows_use`
 in `cargo test --release -p exact-core-cost --test phases`).
 
 Lookup checks bounds, membership and generation. Removal clears membership in place. No column addressed by the journal or a reader snapshot uses swap-remove. Turn-local dense scratch may use swap-remove when no persistent reference addresses its indices. There are no per-mounted-node boxes or hot-path string-keyed lookups for mounted identity. A turn's candidate reader and pending delta write a directory page they alone hold, under pages they alone hold, where it is; the first write below a page the held reader shares copies it, so a held reader's pages never change. A removal is decided before a page is asked for: under no page it removes nothing, and the only row under a page takes the page with it, so removing the last node of a scene whose every page slot is in use needs no free page and commits. The pending delta's pools of records and pages give back, in the take that releases a revision's records, what a bulk revision grew them to, and keep what an ordinary turn uses; only a product whose plan mounts rows after boot links the request, and acknowledging stays constant work. Layout rows styled alike hold one computed style between them, the last few styled being kept and searched from the one last found, since the boxes of a list are styled alike in runs. A style is an entry of the seam's pool in an allocation of its own, and the list of those kept has its room before its first, so a turn that has to allocate a style can be refused it: the turn's verdict is `AllocationRefused` and the previous frame stands (C5). The journal keeps what a new style replaced among those kept, and a refused turn puts it back, so the next turn shares the styles the committed turns left. The journal keeps a layout preimage only for a row that stood before the turn.
+
+A text write stages a node write, which already schedules settlement. Until another box field changes, the layout journal needs only the earlier text for that row and savepoint. A subsequent change to the box records the full row at that point. Replay restores that row before restoring the earlier text. If the box changed first, its saved row already covers the text. The driver still receives every changed string and publishes every geometry change.
 
 Removing a slot present in the acknowledged snapshot or the frozen in-flight prefix places its numeric slot in an **acknowledgement quarantine** with its removal epoch. Allocation skips that slot until host acknowledgement covers the removal. A slot absent from both the acknowledged snapshot and the frozen in-flight prefix (such as a create/delete pair cancelled entirely inside the unsent suffix) returns directly to the free list with incremented generation as soon as its cancelling commit succeeds, preventing unbounded quarantine growth on net-empty loops. Reuse increments the generation. A slot at `u32::MAX` retires permanently. For a projected slot, a delete of `(slot, g1)` and an allocation before the removal acknowledgement have distinct numeric slots. The released public generations form a stack indexed by depth in the existing slot pages. Its depth and cells roll back with the allocator heads and rows. Which generation a mount takes is unspecified; C10 states what a host may rely on.
 
@@ -962,6 +968,8 @@ A `display` guard can read the first item with `first(items)` or a position with
 
 A native button that inherits a direction can have one direct text leaf with an authored, literal `text-align="center"`. This declaration fixes the caption’s alignment in either direction. A product selects the check only when its plan relies on it. The scene reports centre alignment and the inherited direction before and after a press changes the caption. The button’s frame matches one with the same alignment written on the button as well (`centered_caption_matches_a_centered_button_in_both_directions`).
 
+A painted button centres its label by default, including when it has an `href`. A `link` without an `href` renders as a button and shares that default. A link with a destination inherits alignment from its parent, even with a painted background. An alignment on the pressable overrides the default and one on the label takes precedence over both. When a sheet resolves the alignment to `unset`, the label inherits without a button default. A grouped title button on Mac therefore has no alignment override. The default leaves the authored bit clear so native buttons keep the platform’s alignment (`painted_button_labels_inherit_the_button_alignment`).
+
 A noninteractive text leaf with literal `visibility="hidden"` keeps its measured frame at the root or under a view or scroll view. The scene publishes an inert box with the label’s identity. It carries no paint, text, accessibility label or glyphs. Text queries skip it. After a resize or a change of text, the box and its siblings have the same frames as they would with visible text.
 
 Native navigation treats a hidden label inside the header as a spacer. The first visible plain text after the heading supplies the subtitle, including when it shares a column with a hidden label. Text with a role or a nonempty `href` cannot supply the subtitle. A linked group takes one bar item, so its text cannot supply the subtitle either. When the group contains the heading, the bar walks its children even if the destination changes between empty and nonempty. An empty box or one containing only hidden labels leaves the buttons of an untitled bar in place, even when the box has a background. Contract checks for bar items and spacers before treating a filled box as an avatar. A visible label beside a button still prevents an untitled header from becoming a bar.
@@ -1377,6 +1385,19 @@ nested changes and window hooks keep their usual selection and release
 order. Without prior frames or input sites, the renderer also skips
 building their removal prefixes. Fields still retire by slot.
 
+When all these occurrences are stateless text leaves with the same
+declaration and fixed numeric styles, evaluate each new text once.
+Compare the mounted styles first. Charge the full path and text, even
+when the slot stays in place. Change the readers if the expression read
+different cells but returned the same string. Validate every slot, key
+and declaration before consuming a key. A missing text binding or a
+different row shape needs ordinary placement with the evaluated values.
+Three such leaves run three bindings. Check a change of reads at equal
+text and a refused byte charge with
+`fixed_label_styles_keep_their_fields_across_changed_reads_and_refusal`.
+Check late failure and rollback with
+`label_receipts_validate_the_whole_batch_before_using_keys`.
+
 With the item and key fixed, a render that keeps the same reads and
 byte charge and has no nested regions before or after can keep the
 occurrence record. Its nodes still publish. In a group of four text
@@ -1548,6 +1569,22 @@ then uses the current parent display (`display_toggle_stacking`).
 A product without that pass keeps
 the rank computed from the node itself
 (`a_label_update_keeps_the_verified_rank`).
+
+Reordering siblings can change isolation even when their own inputs
+stay fixed. A positioned descendant can affect the sibling after its
+wrapper. Check each changed parent’s previous subtree for paint rows
+by probing the smaller of the preorder interval and the paint table.
+When the two overlap, recompute the ranks. With four keyed rows,
+opacity on an unrelated box must add zero core row reads to a rotation
+(`unrelated_opacity_does_not_reread_the_rows_of_a_keyed_move`).
+
+A native delta projects the edited nodes before rebuilding snap and
+reorder rows from the current reader. A wrapper can move every snap
+target inside it. A list edit can change a handle’s row or index.
+Compare the resulting tables with the acknowledged scene. In
+`scene_wide_tests`, all 20 edits must match a full projection and
+each must project fewer nodes. Counting projected nodes excludes the
+side table scans and the copy of the previous projection.
 
 During a list refill, index a published row by slot and check its
 generation before using the stored position. Keep colliding generations

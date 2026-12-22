@@ -240,8 +240,15 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           continue
         }
         // Placement reads the first controller's safe area before bar items are installed.
-        if nav.topViewController == nil, hidesNavigationBar(self, group) {
-          nav.isNavigationBarHidden = true
+        if nav.topViewController == nil {
+          if hidesNavigationBar(self, group) { nav.isNavigationBarHidden = true }
+          #if NAV_CHROME
+            if !nav.isNavigationBarHidden, let top = group.last, let page = stack.last,
+              chrome(top.node)?.large == 1
+            {
+              projectChromeTitle(page, top.node, in: snapshot, on: nav.navigationBar)
+            }
+          #endif
         }
         nav.setViewControllers(stack, animated: false)
       }
@@ -271,7 +278,9 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     let content = SceneContent()
     content.host = self
     content.tag = Int(entry.node)
-    content.backgroundColor = .systemBackground
+    let sheet = entry.modal_group != 0 && entry.presentation == ScenePresentation.sheet.rawValue
+    content.backgroundColor =
+      sheet ? groupedSheetGround(self, entry.node) ?? .systemBackground : .systemBackground
     modalController.view = content
     controllers[entry.visit] = modalController
     return modalController
@@ -510,6 +519,11 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         self.recordInteractiveDeferral(
           nav: nav, desiredStack: stack, key: item.group, modal: true,
           modalTopmost: index == desired.count - 1, coordinator: coordinator)
+      } else if registered == nil, item.presentation == .sheet, stack.count == 1,
+        nav.viewControllers.isEmpty, let root = stack.first
+      {
+        // Replacing an empty stack can start a wide sheet with a collapsed large title.
+        nav.pushViewController(root, animated: false)
       } else if nav.viewControllers != stack {
         let visible =
           registered != nil && index == desired.count - 1
@@ -559,6 +573,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       onDisplaced: { [weak self] group, nav in self?.clearModalInteractiveState(group, nav) },
       onSettled: { [weak self] in self?.retryPendingDialogs() },
       retry: { [weak self] in self?.presentWaitingModals() })
+    modals.inspectorEdit?.finish()
     scheduleModalBoundsSyncHook(self)
     for item in desired where item.presentation != .fullscreen {
       guard let change = modals.navigation[item.group]?.transitionCoordinator, change.isAnimated
@@ -567,6 +582,12 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         if let self { scheduleModalBoundsSyncHook(self) }
       }
     }
+  }
+  func awaitingSheetBounds(_ route: UInt32?) -> Bool {
+    guard let route, let entry = entryByNode[route],
+      entry.presentation == ScenePresentation.sheet.rawValue
+    else { return false }
+    return modals.reportedBounds[entry.modal_group] == nil
   }
   private func changedModalSize(_ entry: ExactSceneEntry) -> CGSize? {
     let size = entryContent(entry).size
@@ -597,6 +618,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
   }
   func syncModalContainerBounds() {
+    modals.inspectorEdit?.finish()
     guard let session else { return }
     var interactionChanged = false
     var changedGroups: [UInt32] = []
@@ -1240,17 +1262,25 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     if let posted = postedPops[id], change.map(ObjectIdentifier.init) != posted {
       postedPops[id] = nil
     }
-    guard !installing else { return }
-    let stack = popStack(nav)
+    let stack = installing ? nil : popStack(nav)
     #if NAV_CHROME
       preparePopChrome(nav, page, stack: stack, animated: animated)
+    #else
+      // Without projected items the primary bar only holds Back. An empty bar
+      // would add its height to the root page's safe area.
+      if navigation.values.contains(nav) {
+        let hidden = nav.viewControllers.first === page
+        if nav.isNavigationBarHidden != hidden {
+          nav.setNavigationBarHidden(hidden, animated: animated)
+        }
+      }
     #endif
+    guard let (outlet, entries) = stack else { return }
     // A Back tap commits before the slide ends. A swipe can still cancel after lift.
     guard animated, let change, !isInteractiveTransition(change), !change.isCancelled,
       postedPops[id] == nil, interactiveDivergedNavs[id] == nil,
       change.viewController(forKey: .to) === page,
       let from = change.viewController(forKey: .from), !guardsPop(from),
-      let (outlet, entries) = stack,
       transitionAwaitsBack(nav, from: from, to: page, entries: entries)
     else { return }
     postedPops[id] = ObjectIdentifier(change)
@@ -1402,6 +1432,7 @@ private func routeSheetOptions(_: some UIView, _: ExactSceneEntry, _: UISheetPre
 private func reportSheetInteraction(
   _: some UIView, _: ExactSceneEntry, _: UISheetPresentationController
 ) -> Int32 { 0 }
+private func groupedSheetGround(_: some UIView, _: UInt32) -> UIColor? { nil }
 private func routeSheetStyle(_: some UIView, _: UInt32) -> UIModalPresentationStyle { .automatic }
 private func requestedSheetStop(_: some UIView, _: ExactSceneEntry) -> UISheetPresentationController
   .Detent.Identifier?

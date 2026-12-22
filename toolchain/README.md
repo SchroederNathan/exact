@@ -60,8 +60,18 @@ browser is refused with that fix before either part is fetched.
 
 ## Native builders
 
-Publish the host sets for the apps and profiles the release supports. For
-Android, set `EXACT_ANDROID_EXPORT` to a fresh directory per build and run
+Publish the host sets for the apps and profiles the release supports.
+
+On Windows x64, set `EXACT_ANDROID_KIT=hello` when running `toolchain/pack.py`.
+The packer needs the Windows Android source build prerequisites in LLP 1209.002 D1.
+It builds the core's Hello example and exports the verified host to the
+`android-builder` part. Omit the variable for a toolchain without Android.
+With the Android SDK, NDK and JDK installed, run `exact setup --check`,
+`exact build android --plan` and `exact build android` in a pinned copy of
+Hello. You can change the app ID and label text. A different layout or minimum SDK needs
+a matching host.
+
+For Android on Unix, set `EXACT_ANDROID_EXPORT` to a fresh directory per build and run
 `android/hybrid/build.sh APP --core --profile host-dev --out preview.apk`.
 For a module preview this exports a dynamic host that can read changed
 layouts with the same native facilities. Use `--profile release` for

@@ -202,11 +202,27 @@ fn hybrid_verify_accepts_plain_and_asset_backed_world_apks() {
     assert!(verify(overflow, minimal_plan_bytes())
         .unwrap_err()
         .contains("SceneOverflowIndex"));
+    let cards = r#"component App:
+  view:
+    scroll overflow-x="auto" overflow-y="hidden":
+      row gap=12:
+        for label in ["One", "Two", "Three", "Four"] key=label:
+          column width=240 height=100 flex-shrink=0:
+            text label
+"#;
+    let list = r#"component App:
+  view:
+    list listStyle="none":
+      for label in ["One", "Two"] key=label:
+        text label
+"#;
     let reveal = include_str!("../../../engine/core-engine/tests/fixtures/nested-reveal.contract");
-    let reveal = compile_android_plan_bytes(reveal);
-    verify("Lexact/android/SceneOverflowIndex;", &reveal).unwrap();
-    let missing = verify("Lexact/android/ExactActivity;", &reveal).unwrap_err();
-    assert!(missing.contains("SceneOverflowIndex"), "{missing}");
+    for source in [cards, list, reveal] {
+        let plan = compile_android_plan_bytes(source);
+        let missing = verify("Lexact/android/ExactActivity;", &plan).unwrap_err();
+        assert!(missing.contains("SceneOverflowIndex"), "{missing}");
+        verify("Lexact/android/SceneOverflowIndex;", &plan).unwrap();
+    }
     let sizes = verify("Lexact/android/ExactActivity;", minimal_plan_bytes()).unwrap();
     assert_eq!(sizes.surface_library, 0);
     assert_eq!(sizes.shaders, 0);

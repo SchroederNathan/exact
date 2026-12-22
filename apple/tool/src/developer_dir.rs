@@ -75,9 +75,7 @@ pub fn mac_tools(dir: PathBuf) -> Option<Vec<PathBuf>> {
             ]);
         }
     }
-    if files.is_empty() {
-        return None;
-    }
+    return_if!(files.is_empty() => None);
     files.sort();
     let tools = developer.join(tools);
     files.extend(["swiftc", "swift-frontend", "clang"].map(|name| tools.join(name)));

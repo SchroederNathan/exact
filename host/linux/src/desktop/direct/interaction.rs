@@ -24,6 +24,7 @@ pub(super) struct Editor {
     pub cursor: usize,
     pub anchor: usize,
     pub scroll: std::cell::Cell<i32>,
+    pub compose: keyboard::Compose,
     pub mark: Option<composition::Mark>,
     pub reset: bool,
     pub caret: std::cell::Cell<Rect>,
@@ -32,6 +33,7 @@ pub(super) struct Editor {
 impl Editor {
     pub(super) fn select(&mut self, anchor: usize, cursor: usize) -> bool {
         let changed = (self.anchor, self.cursor) != (anchor, cursor);
+        self.compose.cancel();
         self.anchor = anchor;
         self.cursor = cursor;
         changed
@@ -140,6 +142,7 @@ impl Model {
         if let Some(edit) = self.editor.as_mut() {
             if let Some(c) = available(edit.target) {
                 if self.frame.edit >= edit.sent && c.title != edit.value {
+                    edit.compose.cancel();
                     edit.mark = None;
                     edit.reset = true;
                     edit.value.clone_from(&c.title);
@@ -359,6 +362,7 @@ impl Model {
             let _ = self.input.send(Action::Editor(e.target, e.session, false));
             // Tab can return before the worker has seen the preceding keystroke.
             if keep_draft(e.sent, self.frame.edit, self.suspended == Some(e.target)) {
+                e.compose = Default::default();
                 e.mark = None;
                 self.drafts.insert(e.target, e);
             }
@@ -385,6 +389,7 @@ impl Model {
             anchor: resume.map_or(value.len(), |e| e.anchor),
             scroll: resume.map(|e| e.scroll.clone()).unwrap_or_default(),
             value: saved.map_or_else(|| c.title.clone(), |e| e.value),
+            compose: Default::default(),
             mark: None,
             reset: false,
             caret: Default::default(),
@@ -421,51 +426,45 @@ impl Model {
         self.scroll_to(t, f64::from(offset) * f64::from(height - p.rect.h));
     }
     pub fn press(&mut self, x: f32, y: f32, down: bool) {
-        if !down && self.thumb.take().is_some() {
+        if !down {
+            let held = self.held.take();
+            if self.thumb.take().is_none() && self.editor.is_none() {
+                if let Some(h) = held.filter(|&h| self.pick(x, y) == Some(h)) {
+                    self.activate(h);
+                }
+            }
             return;
         }
-        if down {
-            let old_ring = self.keyboard_focus;
-            self.keyboard_focus = false;
-            self.dirty |= old_ring && self.focused.is_some();
-            for p in self.placed.iter().rev() {
-                if let Some(thumb) = self.thumb_rect(p) {
-                    if inside(p.clip, x, y) && x >= thumb.x as f32 {
-                        let grab = if inside(thumb, x, y) {
-                            y - thumb.y as f32
-                        } else {
-                            thumb.h as f32 / 2.
-                        };
-                        self.thumb = Some((self.frame.controls[p.index].target, grab));
-                        self.held = None;
-                        self.drag_thumb(y);
-                        return;
-                    }
-                }
+        self.dirty |= std::mem::take(&mut self.keyboard_focus) && self.focused.is_some();
+        for p in self.placed.iter().rev().filter(|p| inside(p.clip, x, y)) {
+            if let Some(thumb) = self.thumb_rect(p).filter(|r| x >= r.x as f32) {
+                let grab = if inside(thumb, x, y) {
+                    y - thumb.y as f32
+                } else {
+                    thumb.h as f32 / 2.
+                };
+                self.thumb = Some((self.frame.controls[p.index].target, grab));
+                self.held = None;
+                self.drag_thumb(y);
+                return;
             }
         }
         let hit = self.pick(x, y);
-        if down {
-            self.held = hit;
-            let was_dirty = self.dirty;
-            let previous = self.focused;
-            let extend = self.editor.as_ref().is_some_and(|e| {
-                let shift = self.keyboard.as_ref().is_some_and(|map| map.shift());
-                extend_field(hit, e.target, self.touch.is_some(), shift)
-            });
-            self.focus(hit);
-            self.point_field(x, extend);
-            if matches!(hit, Some(Hit::Row(..))) && !matches!(previous, Some(Hit::Control(_))) {
-                // Pointer focus in a compiled list has no focus ring. A duplicate
-                // commit here would postpone a changed selection by one refresh.
-                self.dirty = was_dirty;
-                if previous != hit {
-                    self.publish_access(false);
-                }
-            }
-        } else if let Some(h) = self.held.take().filter(|h| Some(*h) == hit) {
-            if self.editor.is_none() {
-                self.activate(h);
+        self.held = hit;
+        let was_dirty = self.dirty;
+        let previous = self.focused;
+        let extend = self.editor.as_ref().is_some_and(|e| {
+            let shift = self.keyboard.as_ref().is_some_and(|map| map.shift());
+            extend_field(hit, e.target, self.touch.is_some(), shift)
+        });
+        self.focus(hit);
+        self.point_field(x, extend);
+        if matches!(hit, Some(Hit::Row(..))) && !matches!(previous, Some(Hit::Control(_))) {
+            // Pointer focus in a compiled list has no focus ring. A duplicate
+            // commit here would postpone a changed selection by one refresh.
+            self.dirty = was_dirty;
+            if previous != hit {
+                self.publish_access(false);
             }
         }
     }
@@ -483,32 +482,31 @@ impl Model {
         self.held = None;
         self.pending = None;
         if !self.dirty || self.passive_scroll {
-            self.passive_scroll = port
-                .program
-                .as_ref()
-                .is_some_and(|data| match self.focused {
-                    None => true,
-                    Some(Hit::Row(owner, i)) if owner == t => {
-                        data.stays_offscreen(i, from, self.top(t), c.rect.h)
-                    }
-                    _ => false,
-                });
+            self.passive_scroll = match (&port.program, self.focused) {
+                (Some(_), None) => true,
+                (Some(data), Some(Hit::Row(owner, i))) if owner == t => {
+                    data.stays_offscreen(i, from, self.top(t), c.rect.h)
+                }
+                _ => false,
+            };
         }
         self.dirty = true;
         if port.program.is_none() {
-            let _ = self
-                .input
-                .send(Action::Scroll(t, ScrollPosition { offset, maximum }));
+            let pos = ScrollPosition { offset, maximum };
+            let _ = self.input.send(Action::Scroll(t, pos));
             self.arrange();
         }
     }
-    pub fn wheel(&mut self, x: f32, y: f32, dy: f32) {
+    pub fn scroll_by(&mut self, x: f32, y: f32, dy: f32, pixels: bool) {
         for p in self.placed.iter().rev() {
             let c = &self.frame.controls[p.index];
             if c.port.is_some() && inside(p.clip, x, y) {
-                let top =
-                    self.offsets[&c.target] + dy as f64 / 15. * (c.rect.h as f64).powf(2. / 3.);
-                self.scroll_to(c.target, top);
+                let delta = if pixels {
+                    dy as f64
+                } else {
+                    dy as f64 / 15. * (c.rect.h as f64).powf(2. / 3.)
+                };
+                self.scroll_to(c.target, self.offsets[&c.target] + delta);
                 break;
             }
         }
@@ -516,14 +514,11 @@ impl Model {
     fn page(&mut self, key: u32) {
         let mut ports = self.placed.iter().filter_map(|p| {
             let c = &self.frame.controls[p.index];
-            (p.clip.h > 0 && p.clip.w > 0 && c.enabled).then_some((c, c.port.as_ref()?))
+            (!p.clip.is_empty() && c.enabled).then_some((c, c.port.as_ref()?))
         });
-        let Some((c, port)) = ports.next() else {
+        let (Some((c, port)), None) = (ports.next(), ports.next()) else {
             return;
         };
-        if ports.next().is_some() {
-            return;
-        }
         let t = c.target;
         let top = self.top(t);
         if let Some(data) = &port.program {
@@ -602,57 +597,62 @@ impl Model {
     // A Tab into an overscan row must expose it and ask the worker
     // for the next window before traversal reaches the last mount.
     fn reveal(&mut self, target: Target) {
-        let controls = &self.frame.controls;
-        let Some(p) = self.placement(target) else {
+        let parent = |p: &Placed| self.placement(self.frame.controls[p.index].parent?);
+        let Some(field) = self.placement(target) else {
             return;
         };
-        let field = p.rect;
-        let mut parent = controls[p.index].parent;
-        while let Some(t) = parent {
-            let Some(container) = self.placement(t) else {
-                return;
+        let mut parents = std::iter::successors(parent(field), |p| parent(p));
+        if let Some(p) = parents.find(|p| self.frame.controls[p.index].port.is_some()) {
+            let t = self.frame.controls[p.index].target;
+            let dy = if field.rect.y < p.clip.y {
+                field.rect.y - p.clip.y
+            } else {
+                (field.rect.y + field.rect.h - p.clip.y - p.clip.h).max(0)
             };
-            let owner = &controls[container.index];
-            if owner.port.is_some() {
-                let visible = container.clip;
-                let dy = if field.y < visible.y {
-                    field.y - visible.y
-                } else {
-                    (field.y + field.h - visible.y - visible.h).max(0)
-                };
-                if dy != 0 {
-                    self.scroll_to(t, self.offsets[&t] + f64::from(dy));
-                }
-                return;
+            if dy != 0 {
+                self.scroll_to(t, self.offsets[&t] + f64::from(dy));
             }
-            parent = owner.parent;
         }
     }
     pub fn key(&mut self, code: u32, _repeat: bool) {
         let Some(map) = &self.keyboard else { return };
         let k = map.translate(code);
-        #[cfg(feature = "wayland-routes")]
-        if self.routed && k.symbol == 0xff51 && !k.control && !k.shift && map.alt_only() {
-            if !_repeat && self.editor.as_ref().is_none_or(|e| e.mark.is_none()) {
+        if k.reserved {
+            if let Some(e) = &mut self.editor {
+                e.compose.cancel();
+            }
+            #[cfg(feature = "wayland-routes")]
+            if self.routed
+                && k.symbol == 0xff51
+                && map.modifiers() == keyboard::ALT
+                && !_repeat
+                && self.editor.as_ref().is_none_or(|e| e.mark.is_none())
+            {
                 if let Some((hit, _)) = self.back_button() {
                     self.activate(hit);
                 }
             }
             return;
         }
-        if let Some(e) = self.editor.as_mut() {
-            if e.mark.is_some() {
-                if matches!(k.symbol, 0xff0d | 0xff8d) {
+        if let Some(e) = self.editor.as_mut().filter(|e| e.mark.is_some()) {
+            if matches!(k.symbol, 0xff0d | 0xff8d) {
+                return;
+            }
+            if k.text.is_some() || matches!(k.symbol, 0xff08 | 0xffff | 0xff50..=0xff57 | 0xff1b) {
+                self.dirty |= e.cancel_mark();
+                if k.symbol == 0xff1b {
                     return;
                 }
-                if k.text.is_some()
-                    || matches!(k.symbol, 0xff08 | 0xffff | 0xff50..=0xff57 | 0xff1b)
-                {
-                    self.dirty |= e.cancel_mark();
-                    if k.symbol == 0xff1b {
-                        return;
-                    }
+            }
+        }
+        if let Some(e) = self.editor.as_mut().filter(|e| e.mark.is_none()) {
+            if k.control {
+                e.compose.cancel();
+            } else if let Some(text) = e.compose.feed(&k) {
+                if !text.is_empty() {
+                    self.commit_text((0, 0), Some(&text));
                 }
+                return;
             }
         }
         match k.symbol {

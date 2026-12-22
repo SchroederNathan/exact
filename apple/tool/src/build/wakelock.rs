@@ -12,9 +12,7 @@ impl Selected {
         registry: &mut String,
         sources: &mut Vec<PathBuf>,
     ) -> Result<(), String> {
-        if !self.config.wakelock && !self.config.orientationlock {
-            return Ok(());
-        }
+        return_if!(!self.config.wakelock && !self.config.orientationlock => Ok(()));
         reject_if!(prefix == "exact_worker_" =>
             "Screen requests need a main-thread UIKit session. Set apple.workerEngine to false in app.json.");
         if self.config.wakelock {

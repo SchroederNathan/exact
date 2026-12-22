@@ -1,16 +1,9 @@
 #![cfg(target_os = "macos")]
 
-//! Automated iOS Simulator regression test for opt-in software keyboard viewport resize:
-//! compiles production `apple/swift/App.swift`, `apple/swift/KeyboardHost.swift`, and
-//! `apple/swift/FoldHost.swift` for `iphonesimulator` and verifies that `KeyboardHost`
-//! observes UIKit keyboard notifications (`keyboardWillChangeFrameNotification`,
-//! `keyboardWillShowNotification`, `keyboardWillHideNotification`), handles the first-open
-//! `keyboardLayoutGuide` race via `laidOutMinY`, resizes `SessionView` for both
-//! `viewport-fit="cover"` and safe-area layouts, handles offset windows and wrapped views,
-//! restores full height on dismiss even when `keyboardLayoutGuide.layoutFrame` lags, reveals carets
-//! beside floating keyboards, avoids redundant relayout on duplicate notifications (`P1`), keeps
-//! `FoldHost.sampleKeyboardHeight` aligned with `ScreenController` (`P11`), releases without
-//! retain cycles, and leaves apps without `KeyboardHost.swift` at zero `KeyboardHost` symbols (`P9`).
+//! Exercise the production keyboard, app and fold hosts in an iOS simulator.
+//! Check guide and notification races, floating and docked caret visibility,
+//! hardware typing, settled heights, duplicate layouts, ownership and erasure.
+//! Compile each fault separately and require its own diagnostic.
 
 use exact_apple_tool::simulator::Simulator;
 use std::fs;
@@ -1249,9 +1242,33 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         ),
         (
             "keyboard_resized_port",
-            "guard endsAtKeyboard(scroll),",
-            "guard false,",
+            "guard owner.views[id] === scroll,",
+            "guard owner.views[id] === scroll, !endsAtKeyboard(scroll),",
             "a shorter port must reveal the caret without a second inset",
+        ),
+        (
+            "keyboard_resized_inset_list",
+            "guard owner.views[id] === scroll,",
+            "guard owner.views[id] === scroll, owner.scrollInsets.applied[id]?.keyboard != true,",
+            "a shorter inset list left the caret covered",
+        ),
+        (
+            "keyboard_resized_without_keys",
+            "guard owner.views[id] === scroll,",
+            "guard owner.views[id] === scroll, owner.scrollInsets.applied[id]?.keyboard == true || endsAtKeyboard(scroll),",
+            "a shorter list clipped the editor without a software keyboard",
+        ),
+        (
+            "keyboard_resize_reader",
+            "guard !caret.isEmpty, clip.contains(caret)",
+            "guard !caret.isEmpty",
+            "a shorter list reclaimed a manual scroll",
+        ),
+        (
+            "keyboard_hardware",
+            "if !docked || owner.scrollInsets.applied",
+            "if owner.scrollInsets.applied",
+            "typing with no software keyboard left the caret hidden",
         ),
         (
             "keyboard_unpaid",

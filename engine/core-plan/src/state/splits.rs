@@ -237,17 +237,21 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         &mut self,
         leaving: &[SlotId],
         entering: &[SlotId],
-        bars: impl Iterator<Item = (SlotId, Option<bool>)>,
+        bars: impl Iterator<Item = (SlotId, Option<bool>, Option<SlotId>)>,
     ) -> Result<bool, exact_core::CoreVerdict> {
         let mut updates = Vec::new();
         let mut changed = !leaving.is_empty() || !entering.is_empty();
         if let Some(state) = self.state.as_ref() {
-            for (slot, bar) in bars {
+            for (slot, bar, scroll) in bars {
                 let Some(pane) = state.split_saved_styles.saved.get(&slot) else {
                     continue;
                 };
+                let Some(owner) = pane.owner.as_ref().filter(|o| o.minimum_margins.is_some())
+                else {
+                    continue;
+                };
                 if pane.policy.scroll_bar == bar
-                    || !pane.owner.is_some_and(|o| o.minimum_margins.is_some())
+                    && (owner.first_section_top != 0 || owner.title_scroll == scroll)
                 {
                     continue;
                 }
@@ -256,7 +260,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                     scroll_bar: bar,
                     ..pane.policy
                 };
-                let resize = next.set_owner(pane.owner, policy);
+                let resize = next.set_owner(Some(owner.with_title_scroll(scroll)), policy);
                 changed |= resize;
                 updates.push((slot, next, resize, pane.overrides()));
             }
@@ -293,7 +297,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         owner: Option<OwnerBlock>,
         modal_route: Option<u32>,
         resize_content: bool,
-        scroll_bar: Option<bool>,
+        binding: (Option<bool>, Option<SlotId>),
         dialog: bool,
     ) -> Result<bool, exact_core::CoreVerdict> {
         let Some(state) = self.state.as_ref() else {
@@ -319,9 +323,10 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         let policy = OwnerPolicy {
             dialog,
             resize_content,
-            scroll_bar,
+            scroll_bar: binding.0,
             ignored: self.ignored_edges(slot),
         };
+        let owner = owner.map(|o| o.with_title_scroll(binding.1));
         let previous = pane.overrides();
         let policy_changed = pane.policy != policy;
         let changed = pane.set_owner(owner, policy) || pane.intrinsic_height != intrinsic_height;

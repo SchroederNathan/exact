@@ -1352,8 +1352,8 @@
         "field-compares-live-bytes"
       ],
       "infrastructure": false,
-      "find": "  func writeTextInput(_ id: UInt32, _ input: TextInputView, _ live: String, _ value: String) {\n    guard live != value else { return }\n    worked(\"field-write\", id)\n",
-      "replace": "  func writeTextInput(_ id: UInt32, _ input: TextInputView, _ live: String, _ value: String) {\n    guard\n      live != value || (seeded(\"field-compares-live-bytes\") && !live.utf8.elementsEqual(value.utf8))\n    else { return }\n    worked(\"field-write\", id)\n"
+      "find": "    if equivalent || source != .assignment, known?.utf8.elementsEqual(live.utf8) == false { return }\n",
+      "replace": "    if (equivalent && !seeded(\"field-compares-live-bytes\")) || source != .assignment, known?.utf8.elementsEqual(live.utf8) == false { return }\n"
     },
     {
       "file": "Field.swift",
@@ -1371,8 +1371,8 @@
         "field-extra-work"
       ],
       "infrastructure": false,
-      "find": "    guard acknowledgement == nil else { return }\n    for (id, delivered) in dirtyFields where !queued.contains(id) {\n",
-      "replace": "    guard acknowledgement == nil else { return }\n    #if DEVELOPMENT\n      if seeded(\"field-extra-work\") || seeded(\"field-erases-undelivered\") {\n        for (id, value) in fieldValues {\n          guard let field = views[id] as? UITextField else { continue }\n          if seeded(\"field-extra-work\") {\n            worked(\"field-answer\", id)\n            _ = readTextInput(id, field)\n          } else if field.markedTextRange == nil {\n            writeTextInput(id, field, readTextInput(id, field), value)\n          }\n        }\n      }\n    #endif\n    for (id, delivered) in dirtyFields where !queued.contains(id) {\n"
+      "find": "    guard acknowledgement == nil else { return }\n    for (id, edit) in dirtyFields where !queued.contains(id) {\n",
+      "replace": "    guard acknowledgement == nil else { return }\n    #if DEVELOPMENT\n      if seeded(\"field-extra-work\") || seeded(\"field-erases-undelivered\") {\n        for (id, value) in fieldValues {\n          guard let field = views[id] as? UITextField else { continue }\n          if seeded(\"field-extra-work\") {\n            worked(\"field-answer\", id)\n            _ = readTextInput(id, field)\n          } else if field.markedTextRange == nil {\n            writeTextInput(id, field, value, from: nil, source: .assignment)\n          }\n        }\n      }\n    #endif\n    for (id, edit) in dirtyFields where !queued.contains(id) {\n"
     },
     {
       "file": "Field.swift",
@@ -1381,8 +1381,8 @@
         "field-keeps-rejected"
       ],
       "infrastructure": false,
-      "find": "    if let field = field as? UITextField { settleFieldDelivery(id, field) }\n    guard let value = fieldValues[id] else { return }\n    let live = readTextInput(id, field)\n    guard delivered?.utf8.elementsEqual(live.utf8) != false else { return }\n    writeTextInput(id, field, live, value)\n",
-      "replace": "    if let field = field as? UITextField { settleFieldDelivery(id, field) }\n    guard let value = fieldValues[id], !seeded(\"field-keeps-rejected\") || delivered == nil else {\n      return\n    }\n    let live = readTextInput(id, field)\n    if seeded(\"field-erases-newer\") && live == value { dirtyFields[id] = .some(live) }\n    guard\n      delivered?.utf8.elementsEqual(live.utf8) != false\n        || seeded(\"field-erases-newer\")\n    else { return }\n    writeTextInput(id, field, live, value)\n"
+      "find": "      guard let value = fieldValues[id] else { continue }\n      writeTextInput(id, field, value, from: edit.text, source: edit.source)\n",
+      "replace": "      guard let value = fieldValues[id] else { continue }\n      if seeded(\"field-keeps-rejected\") && edit.source == .input { continue }\n      let erase = seeded(\"field-erases-newer\")\n      if erase && field.textInputText == value { dirtyFields[id] = (field.textInputText, .input) }\n      writeTextInput(id, field, value, from: erase ? nil : edit.text, source: edit.source)\n"
     },
     {
       "file": "Field.swift",
@@ -1397,8 +1397,8 @@
       "file": "Field.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "      if self.dirtyFields[id] == nil {\n        self.dirtyFields[id] = .some(composition.settlementText)\n      }\n",
-      "replace": "      if self.dirtyFields[id] == nil {\n        self.dirtyFields[id] = .some(writesDuringSelection ? nil : composition.settlementText)\n      }\n"
+      "find": "        self.dirtyFields[id] = (composition.settlementText, source)\n",
+      "replace": "        self.dirtyFields[id] = (writesDuringSelection ? nil : composition.settlementText, source)\n"
     },
     {
       "file": "Field.swift",
@@ -1445,8 +1445,8 @@
         "field-skips-bound-change"
       ],
       "infrastructure": false,
-      "find": "    guard fieldValues[id]?.utf8.elementsEqual(value.utf8) != true else { return }\n    fieldValues[id] = value\n",
-      "replace": "    guard fieldValues[id]?.utf8.elementsEqual(value.utf8) != true else { return }\n    if fieldValues[id] != nil && seeded(\"field-skips-bound-change\") { return }\n    fieldValues[id] = value\n"
+      "find": "    guard fieldValues[id]?.utf8.elementsEqual(value.utf8) != true else { return }\n    let previous = fieldValues.updateValue(value, forKey: id)\n",
+      "replace": "    guard fieldValues[id]?.utf8.elementsEqual(value.utf8) != true else { return }\n    if fieldValues[id] != nil && seeded(\"field-skips-bound-change\") { return }\n    let previous = fieldValues.updateValue(value, forKey: id)\n"
     },
     {
       "file": "Field.swift",
@@ -1454,8 +1454,8 @@
         "field-drops-postponed"
       ],
       "infrastructure": false,
-      "find": "      let postponed = composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true\n      if postponed {\n",
-      "replace": "      let postponed = composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true\n        && !seeded(\"field-drops-postponed\")\n      if postponed {\n"
+      "find": "    let postponed = marked && composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true\n    if postponed {\n",
+      "replace": "    let postponed = marked && composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true\n        && !seeded(\"field-drops-postponed\")\n    if postponed {\n"
     },
     {
       "file": "Field.swift",

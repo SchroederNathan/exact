@@ -78,8 +78,15 @@ pub struct IntrinsicInput {
     /// Ask for inline content with the box's preferred inline size ignored.
     /// A positioned caller transfers the preferred ratio after this measurement.
     pub ignore_preferred_inline_size: bool,
+    /// A flex content basis can depend on this width before the item's
+    /// block size is definite for descendants.
+    pub ignore_preferred_block_size: bool,
     /// Measure the inline content before applying the box's inline min/max.
     pub ignore_inline_bounds: bool,
+    /// The caller reads only `max_content`. A solver may answer with a lower bound
+    /// for `min_content` instead of measuring it, and a text leaf asks its host for
+    /// no minimum.
+    pub max_content_only: bool,
 }
 impl IntrinsicInput {
     /// Strip fields that `node` and its subtree cannot read when computing intrinsic sizes.

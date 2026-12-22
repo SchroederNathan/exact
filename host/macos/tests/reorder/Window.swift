@@ -35,13 +35,15 @@ extension ExactMacAppDelegate {
           windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
           pressure: type == .leftMouseUp ? 0 : 0.5)!)
     }
+    func keyEvent(_ code: UInt16, _ characters: String, move: Bool, repeated: Bool) -> NSEvent {
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: move ? [.command, .option] : [],
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: window.windowNumber, context: nil, characters: characters,
+        charactersIgnoringModifiers: characters, isARepeat: repeated, keyCode: code)!
+    }
     func key(_ code: UInt16, _ characters: String, move: Bool = false, repeated: Bool = false) {
-      window.sendEvent(
-        NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: move ? [.command, .option] : [],
-          timestamp: ProcessInfo.processInfo.systemUptime,
-          windowNumber: window.windowNumber, context: nil, characters: characters,
-          charactersIgnoringModifiers: characters, isARepeat: repeated, keyCode: code)!)
+      window.sendEvent(keyEvent(code, characters, move: move, repeated: repeated))
     }
 
     until("Reorder tab") { find("tab-reorder") != nil }
@@ -73,6 +75,21 @@ extension ExactMacAppDelegate {
     require(window.makeFirstResponder(first))
     window.selectKeyView(following: first)
     require(window.firstResponder === second)
+    let clip = list.contentView
+    let start = clip.bounds.origin
+    let frame = second.convert(second.bounds, to: clip)
+    clip.scroll(to: NSPoint(x: start.x, y: frame.maxY + 1))
+    require(window.firstResponder === second && actions(second).count == 2)
+    require(!second.bounds.intersects(second.visibleRect), "the grip is still visible")
+    func routeUp(repeated: Bool) -> Bool {
+      host.pointerInput.route(host, keyEvent(126, "\u{f700}", move: true, repeated: repeated))
+    }
+    require(!routeUp(repeated: true), "offscreen grip consumed key repeat")
+    require(!routeUp(repeated: false), "offscreen grip consumed Move up")
+    require(!moveUp(), "offscreen grip accepted a saved action")
+    clip.scroll(to: NSPoint(x: start.x, y: frame.midY))
+    require(routeUp(repeated: true), "partially visible grip lost its shortcut")
+    clip.scroll(to: start)
     func liftedRow(at point: NSPoint) -> CALayer? {
       let p = host.convert(point, from: nil)
       return host.layer?.sublayers?.first {

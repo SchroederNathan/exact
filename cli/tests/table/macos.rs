@@ -1,6 +1,46 @@
 use super::{finding, finding_sites, run, Files, Verdict};
 
 #[test]
+fn text_export_grant_locates_only_callable_text_saves() {
+    let source = r#"component App:
+  action unused:
+    saveFile("draft", text="Draft", suggestedName="Draft.txt")
+  action save:
+    saveFile("path", "app:/data/tea.tsv", "Tea.tsv")
+    saveFile("export", text="Tea", suggestedName="Tea.md")
+    saveFile("other", text="Coffee", suggestedName="Coffee.md")
+  view:
+    button "Export" press=save
+"#;
+    let files: Files = &[
+        ("app.contract", source.as_bytes()),
+        (
+            "app.json",
+            br#"{"app":{"id":"org.example.export","name":"Export"}}"#,
+        ),
+    ];
+    let (mac, _) = run("exact check macos", files);
+    let key = "command.saveFile.text";
+    assert_eq!(
+        finding_sites(&mac, key),
+        [("app.contract", 6), ("app.contract", 7)]
+    );
+    let grant = finding(&mac, key).unwrap();
+    let range = grant.range.as_ref().unwrap();
+    assert_eq!(&source[range.start..range.end], "saveFile");
+    assert!(grant.message.contains("fs.write doc:/"));
+    assert_eq!(
+        finding_sites(&mac, "command.saveFile"),
+        [("app.contract", 5)]
+    );
+    let (ios, _) = run("exact check ios", files);
+    assert_eq!(
+        finding_sites(&ios, "command.saveFile"),
+        [3, 5, 6, 7].map(|line| ("app.contract", line))
+    );
+}
+
+#[test]
 fn macos_apple_sign_in_plans_require_an_external_profile() {
     let files: Files = &[
         ("app.json", br#"{"app":{"id":"test.probe","name":"Probe"},"packages":["local/probe"],"grants":["signin.apple"]}"#),
@@ -291,4 +331,54 @@ fn check_admits_video_controls_and_refuses_audio() {
         "{:?}",
         refused.findings
     );
+}
+
+#[test]
+fn macos_workspace_refusals_locate_the_authored_declaration() {
+    let source = include_str!("../../../host/macos/tests/words/app.contract");
+    let manifest = include_str!("../../../host/macos/tests/words/app.json");
+    let duplicate = source.replace("id=\"last\"", "id=\"reads\"");
+    let missing = manifest.replace("\"vocabulary\"", "\"absent\"");
+    let wrong = manifest.replace("\"vocabulary\"", "[\"vocabulary\"]");
+    let unknown = manifest.replace(
+        "\"vocabulary\"",
+        "\"vocabulary\", \"sortColumn\": \"absent\"",
+    );
+    let syntax = source.replace(" key=w.id", "");
+    for (code, json, file, token) in [
+        (duplicate.as_str(), manifest, "app.contract", "th"),
+        (source, &missing, "app.json", "\"absent\""),
+        (source, &wrong, "app.json", "[\"vocabulary\"]"),
+        (source, &unknown, "app.json", "\"sortColumn\""),
+        (syntax.as_str(), manifest, "app.contract", ":"),
+    ] {
+        let files: Files = &[
+            ("app.json", json.as_bytes()),
+            ("app.contract", code.as_bytes()),
+        ];
+        let mut expected = None;
+        for cmd in [
+            "exact check macos",
+            "exact build macos --release --unsigned",
+        ] {
+            if cmd.contains("build") && !cfg!(target_os = "macos") {
+                continue;
+            }
+            let (out, dir) = run(cmd, files);
+            assert_eq!(out.exit_code, 1, "{out:?}");
+            let issue = &out.findings[0];
+            let span = issue.range.as_ref().unwrap_or_else(|| panic!("{issue:?}"));
+            assert_eq!(span.file, file);
+            let text = if file == "app.json" { json } else { code };
+            assert_eq!(&text[span.start..span.end], token);
+            if token == "th" {
+                assert_eq!(
+                    span.start,
+                    duplicate.rfind("th scope=\"col\" id=\"reads\"").unwrap()
+                );
+            }
+            assert_eq!(expected.get_or_insert(span.clone()), span);
+            assert!(!dir.0.join(".exact/build/macos").exists());
+        }
+    }
 }

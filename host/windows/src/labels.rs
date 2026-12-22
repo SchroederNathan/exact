@@ -1,6 +1,8 @@
 //! DirectWrite layout for software and device painting (LLP 1197 D3–D4).
 #[cfg(feature = "quads")]
 pub mod hardware;
+#[cfg(exact_markdown_labels)]
+mod markdown;
 use display::{
     frame::{inner, Clip, Grid, Radii},
     paint::{finish, Label, Native, Palette, Quad, View},
@@ -123,6 +125,9 @@ impl Measurer {
             [only] => Cow::Borrowed(only.text.as_ref()),
             _ => Cow::Owned(runs.iter().map(|run| run.text.as_ref()).collect::<String>()),
         };
+        #[cfg(exact_markdown_labels)]
+        let face = request.paragraph.strut;
+        #[cfg(not(exact_markdown_labels))]
         let face = runs.first().map_or(request.paragraph.strut, |r| r.style);
         let style = Style {
             size: face.font_size,
@@ -137,6 +142,10 @@ impl Measurer {
             AxisOffer::Definite(width) => width.round(),
         };
         let layout = self.layout(&text, &style, (width, 16_777_216.))?;
+        #[cfg(exact_markdown_labels)]
+        if style.space.preserves() {
+            markdown::measure(&layout, style, request)?;
+        }
         space_lines(&layout, face.line_height)
     }
 }
@@ -239,6 +248,10 @@ impl Labels {
             rtl: paragraph.and_then(|p| p.rtl).unwrap_or(false),
             space: label.white_space,
         };
+        #[cfg(exact_markdown_labels)]
+        let wire = snapshot
+            .row::<exact_scene::MarkdownRuns>(id)
+            .map(|r| r.1.as_str());
         let rect = label.rect;
         let alignment = if label.button {
             2
@@ -256,12 +269,18 @@ impl Labels {
             .layouts
             .iter()
             .find(|(s, k, _)| *k == key && s.as_ref() == label.text);
+        #[cfg(exact_markdown_labels)]
+        let cached = cached.filter(|_| wire.is_none());
         let layout = if let Some((_, _, layout)) = cached {
             layout.clone()
         } else {
             let layout = self
                 .measure
                 .layout(label.text, &style, (rect.w as f32, rect.h as f32))?;
+            #[cfg(exact_markdown_labels)]
+            if let Some(wire) = wire.filter(|_| style.space.preserves()) {
+                markdown::paint(&layout, style, label.text, wire)?;
+            }
             if height.is_some() {
                 space_lines(&layout, height)?;
             }
@@ -283,7 +302,10 @@ impl Labels {
                     layout.SetTrimming(&trim, &sign)?;
                 }
             }
-            if label.text.len() <= 256 {
+            let cacheable = label.text.len() <= 256;
+            #[cfg(exact_markdown_labels)]
+            let cacheable = cacheable && wire.is_none();
+            if cacheable {
                 self.layouts
                     .push_front((label.text.into(), key, layout.clone()));
                 self.layouts.truncate(32);

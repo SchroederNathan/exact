@@ -4,6 +4,24 @@
 
 A website is an app directory with `app.json` and `app.contract`. Exact builds an HTML document for each route and adds script only where a page needs it. For a game, see [Package a game and its Contract HUD](#package-a-game-and-its-contract-hud).
 
+To have a coding agent build the site, replace the first line of this prompt with your idea.
+
+```prompt Build a website with Exact
+Build this website with Exact: <describe the site and its pages>.
+
+Read https://exact.expo.dev/docs/start.md to install `exact`, then https://exact.expo.dev/docs/start-site.md for routes, page metadata and static builds. Ask before installing any missing tools. Look up Contract's functions and tags in https://exact.expo.dev/docs/agents/contract-card.md.
+
+Write `app.json` and `app.contract` in a new directory:
+- Declare each page under `routes nav:` with its path and `render=build`, and add `notfound render=build`.
+- Give each page one `h1` and a `head` with its own `title` and `description`.
+- Link to a page by its route's name, as in `link "About" href=path("about")`.
+- Give each heading and link that a test reads a `testId`.
+
+After each page, run `exact check web` and fix every error. For an example of an error, find its ID's prefix, such as `type-`, in https://exact.expo.dev/docs/reference/compiler-diagnostics.md. On macOS or Linux, add a test to `app.test.contract` that opens the page at its own path (for example, `at "/about"`) and checks its heading, then run `exact test`.
+
+At the end, run `exact fmt --canonical` (and `exact verify` on macOS or Linux), then `exact --static-web build . --out dist`. Use a new output directory for each build. Confirm that each page's HTML in `dist` holds its text, title and description. Report what each command printed, and show me the files to open and edit.
+```
+
 ## Start with one page
 
 Write `app.json`. The top-level `name` supplies the document title, and `lang` sets its language. The language defaults to `en`. The compiler reads `app.id` and `app.name` for the app's identity.
@@ -102,9 +120,9 @@ component App:
 
 ## Read the browser clock and color scheme
 
-- **Clock (`exactTime()`).** Declare `resource clock = exactTime()` in a standalone page. In an action, `clock.epochAtZero + performanceNow()` gives the current Unix time in milliseconds (one elapsed sample per action). The clock also provides the UTC offset in minutes east of UTC, language, time zone and a random seed shared by the page’s clock declarations. For a heading such as “Tomorrow”, use `formatDay(then, now, clock.utcOffset, "section")`. It applies the same offset to both Unix timestamps in milliseconds. The web supports all [four day label styles](../contract/reference/docs/recipes/dates-and-days.md) in the default locale (en-US).
-- **Viewport (`exactViewport()`).** Declare `prefersColorScheme: string` (`"light"` or `"dark"`, updating on change) and `devicePixelRatio: number` (which can be fractional and can change at the same CSS width). The viewport also reports `displayMode`, `prefersReducedTransparency` and `keyboardHeight` (in CSS pixels, estimated from the visual viewport at normal zoom when keyboard geometry is absent). Declare `safeAreaTop`, `safeAreaRight`, `safeAreaBottom` and `safeAreaLeft` as `number` fields to read the document’s safe area in CSS pixels (each follows its CSS `env()` value even if the window size stays fixed); inside a sheet, use `var(--exact-safe-area-inset-top)` and the matching edge variables for the sheet’s own clearance.
-- **Page (`exactPage()`).** Use an unconditional `exactPage()` resource for `platform`, `navigationType`, `canShare`, `visibilityState`, `hasFocus` and `onLine`. The last three follow browser events, and `onLine` cannot tell whether your service is reachable. Gate a read on `current(page)` to wait for the first browser sample; the same check works for the viewport and clock.
+- **Clock (`exactTime()`).** Declare `resource clock = exactTime()` in a standalone page. In an action, `clock.epochAtZero + performanceNow()` gives the current Unix time in milliseconds (one elapsed sample per action). The clock also provides `utcOffset` (minutes east of UTC), `locale`, `formatLocale`, `resolvedLocale` (the selected strings table), `timeZone` and a random `seed` shared by the page’s clock declarations. For a heading such as “Tomorrow”, use `formatDay(then, now, clock.utcOffset, "section")`. It applies the same offset to both Unix timestamps in milliseconds. The web supports all [four day label styles](../docs/site/pages/contract.md#the-date) in the default locale (en-US).
+- **Viewport (`exactViewport()`).** Declare `prefersColorScheme: string` (`"light"` or `"dark"`, updating on change) and `devicePixelRatio: number` (which can be fractional and can change at the same CSS width). The viewport also reports `width`, `height`, `pointer`, `displayMode`, `prefersReducedMotion`, `prefersReducedTransparency`, `prefersContrast`, `devicePosture`, `horizontalViewportSegments`, `verticalViewportSegments` and `keyboardHeight` (in CSS pixels, estimated from the visual viewport at normal zoom when keyboard geometry is absent). The web always reports `"unknown"` for `screenReader` and `false` for `accessibilityTextSize` and `arrangementAvailable`. The `number` fields `safeAreaTop`, `safeAreaRight`, `safeAreaBottom` and `safeAreaLeft` follow the document’s CSS `env()` values in CSS pixels even at a fixed window size. Inside a sheet, use `var(--exact-safe-area-inset-top)` and the matching edge variables for the sheet’s own clearance.
+- **Page (`exactPage()`).** Use an unconditional `exactPage()` resource for `platform`, `navigationType`, `canShare`, `visibilityState`, `hasFocus` and `onLine`. The web refuses the other [page fields](../modules/BUILTINS.md#page-fields). `visibilityState`, `hasFocus` and `onLine` follow browser events, and `onLine` cannot tell whether your service is reachable. Gate a read on `current(page)` to wait for the first browser sample. The same check works for the viewport and clock.
 
 ## Elements and styles
 

@@ -417,6 +417,7 @@ fn record_child_obs(
         ineligible: false,
         measure_unconstrained_block: false,
         intrinsic_sizes: None,
+        max_content_only: false,
     });
 }
 

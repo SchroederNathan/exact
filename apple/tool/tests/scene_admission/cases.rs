@@ -11,7 +11,7 @@ use std::{
 };
 
 const FIXTURE: &str = include_str!("app.contract");
-include!("colour.rs");
+include!("fixtures.rs");
 const AWAITED: &[&str] = &[];
 const AWAITED_TRANSITIONS: &[&str] = &[
     "open alert refuses action and projection changes together",

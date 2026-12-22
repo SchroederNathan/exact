@@ -97,7 +97,7 @@ enum SceneKernelTextOverflow: UInt32 { case clip = 0, ellipsis = 1 }
 enum SceneKernelFontStyle: UInt32 { case normal = 0, italic = 1 }
 enum SceneKernelFontVariantNumeric: UInt32 { case normal = 0, tabularnums = 1 }
 enum SceneKind: UInt32 { case box = 1, text = 2, button = 3, field = 4, select = 5 }
-enum SceneTable: UInt32 { case textcolour = 1, slop = 2, href = 3, textstyle = 4, fieldinsets = 5 }
+enum SceneTable: UInt32 { case textcolour = 1, slop = 2, href = 3, textstyle = 4, fieldinsets = 5, pressfeedback = 6 }
 enum SceneFlag {
   static let disabled: UInt32 = 1 << 1
   static let layoutRtl: UInt32 = 1 << 6
@@ -204,7 +204,8 @@ func textDecoration(_ dec: UInt32) -> [NSAttributedString.Key: Any] {
 func drawsItsOwnText(_ view: UIView) -> Bool { view is UIButton }
 
 typealias PlatformLabel = TypographyLabel
-typealias SceneControlBase = UIControl
+struct ExactScenePressFeedback {}
+typealias SceneControlBase = LinkFeedbackControl
 typealias SceneButtonBase = UIButton
 final class SessionView: UIView {
   var recyclePool: AnyObject?

@@ -1,4 +1,4 @@
-use super::{paint::Ground, Model, Rect, ONE};
+use super::{Model, Rect, ONE};
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3, zwp_text_input_v3,
 };
@@ -32,7 +32,7 @@ pub(super) enum Input {
     PointerUp(f32, f32),
     PointerLeave,
     PointerMove(f32, f32),
-    Wheel(f32, f32, f32),
+    Scroll(f32, f32, f32, bool),
     TouchDown(i32, f32, f32),
     TouchMove(i32, f32, f32),
     TouchUp(i32),
@@ -49,7 +49,7 @@ struct Buffers {
     each: [(wl_buffer::WlBuffer, bool); 3],
 }
 
-type Footprint = (usize, [u8; 4], Rect);
+type Footprint = (usize, u64, Rect);
 fn span(a: Rect, b: Rect) -> Rect {
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
     Rect::new(
@@ -61,26 +61,28 @@ fn span(a: Rect, b: Rect) -> Rect {
 }
 fn redraw(last: Option<Footprint>, next: Option<Footprint>) -> Option<Rect> {
     let (page, bg, old) = last?;
-    let (free, color, new) = next?;
-    (page == free && bg == color).then(|| span(old, new))
+    let (free, revision, new) = next?;
+    (page == free && bg == revision).then(|| span(old, new))
+}
+
+fn controls(views: &[super::Placed], header: Rect) -> Option<Rect> {
+    views
+        .iter()
+        .map(|p| p.clip)
+        .chain([header])
+        .filter(|r| !r.is_empty())
+        .reduce(span)
 }
 
 impl Model {
     // Every control, including focus and scroll indicators, paints inside its clip.
     fn footprint(&self, page: usize) -> Option<Footprint> {
-        if self.first.is_some() || self.scale != ONE || self.bar_height() != 0 {
+        if self.first.is_some() || self.scale != ONE {
             return None;
         }
-        let Ground::Solid(color) = self.ground else {
-            return None;
-        };
-        let area = self
-            .placed
-            .iter()
-            .map(|p| p.clip)
-            .filter(|r| !r.is_empty())
-            .reduce(span)?;
-        Some((page, color, area))
+        let header = Rect::new(0, 0, self.viewport.0 as i32, self.bar_height());
+        let area = controls(&self.placed, header)?;
+        Some((page, self.ground_revision, area))
     }
 }
 
@@ -91,9 +93,18 @@ struct Output {
     /// A frame is with the compositor, which has not yet asked for the next.
     waiting: usize,
     urgent: bool,
+    parallel: bool,
 }
 
 impl Output {
+    // The first worker frame replaces the parallel opening. Let the next
+    // input draw without waiting for either of those two submissions.
+    fn request_frame(&mut self, opening: bool) -> bool {
+        let pace = !self.parallel && self.waiting < 2;
+        self.parallel &= opening;
+        pace
+    }
+
     // Only combine focus with activation when the entire click arrived together.
     fn defer_focus(&self, click: bool, configure: bool, reply: bool) -> bool {
         click && self.waiting == 0 && !self.urgent && !configure && !reply
@@ -146,6 +157,7 @@ pub(super) fn run(
         viewport,
         waiting: 0,
         urgent: false,
+        parallel: host.first.as_ref().is_some_and(|f| f.table.live),
     };
     let mut state = Surface::open(&host.name, app_id, shell, surface, output, &handle);
 
@@ -175,19 +187,14 @@ pub(super) fn run(
             m.sync(host.editor.as_mut());
         }
         queue.flush().map_err(wire::lost)?;
-        let deadline = state
-            .held
-            .map(|(_, at)| at)
+        let repeat = state.held.map(|(_, at)| at);
+        let deadlines = [repeat, host.access_deadline(), focus_until]
             .into_iter()
-            .chain(host.access_deadline())
-            .chain(focus_until)
-            .min();
+            .flatten();
         #[cfg(feature = "wayland-fields")]
-        let deadline = deadline
-            .into_iter()
-            .chain(state.output.clipboard.as_ref().and_then(|c| c.deadline()))
-            .min();
-        let wait = deadline
+        let deadlines = deadlines.chain(state.output.clipboard.as_ref().and_then(|c| c.deadline()));
+        let wait = deadlines
+            .min()
             .map(|at| at.saturating_duration_since(Instant::now()).try_into())
             .transpose()
             .map_err(wire::lost)?;
@@ -222,21 +229,16 @@ pub(super) fn run(
                     pressed = false;
                     host.press(x, y, false);
                 }
-                Input::Wheel(x, y, dy) => {
-                    host.wheel(x, y, dy);
+                Input::Scroll(x, y, dy, finger) => {
+                    host.scroll_by(x, y, dy, finger);
                     state.output.urgent = host.dirty;
                 }
                 Input::PointerLeave => {
                     host.held = None;
                     host.thumb = None;
                 }
-                Input::PointerMove(x, y) => {
-                    if host.thumb.is_some() {
-                        host.drag_thumb(y);
-                    } else if host.held.is_some() {
-                        host.point_field(x, true);
-                    }
-                }
+                Input::PointerMove(_, y) if host.thumb.is_some() => host.drag_thumb(y),
+                Input::PointerMove(x, _) if host.held.is_some() => host.point_field(x, true),
                 Input::KeyDown(code, _serial) => {
                     #[cfg(feature = "wayland-fields")]
                     if let Some(c) = &mut state.output.clipboard {
@@ -257,7 +259,12 @@ pub(super) fn run(
                         m.receive(host, *event);
                     }
                 }
-                Input::Map(map) => host.keyboard = map,
+                Input::Map(map) => {
+                    if let Some(e) = &mut host.editor {
+                        e.compose = Default::default();
+                    }
+                    host.keyboard = map;
+                }
                 Input::Modifiers(d, l, k, g) => {
                     if let Some(map) = &mut host.keyboard {
                         map.masks(d, l, k, g)
@@ -278,7 +285,7 @@ pub(super) fn run(
                     let (_, _, old) = host.touch.replace((id, x, y)).unwrap();
                     if (y - old).abs() > 1. || host.held.is_none() {
                         host.held = None;
-                        host.wheel(x, y, old - y);
+                        host.scroll_by(x, y, old - y, true);
                     }
                 }
                 Input::TouchUp(id) if host.touch.is_some_and(|t| t.0 == id) => {
@@ -310,6 +317,7 @@ pub(super) fn run(
     }
 }
 impl Input {
+    const AXIS: fn(f32, f32, f32, bool) -> Self = Self::Scroll;
     const KEY_DOWN: fn(u32, u32) -> Self = Self::KeyDown;
     const RESIZE: Option<fn(u32, u32) -> Self> = Some(Self::Resize);
     const KEY_UP: Option<fn(u32) -> Self> = None;
@@ -396,7 +404,7 @@ impl Surface {
         self.surface.attach(Some(&buffers.each[free].0), 0, 0);
         let r = damage.unwrap_or(full);
         self.surface.damage_buffer(r.x, r.y, r.w, r.h);
-        if self.output.waiting < 2 {
+        if self.output.request_frame(host.first.is_some()) {
             self.surface.frame(handle, ());
             self.output.waiting += 1;
         }

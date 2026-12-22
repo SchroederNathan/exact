@@ -282,6 +282,16 @@ pub fn verify_directory(
     component.validate_pack_target(target)?;
     let mut checked = Checked::default();
     verify_walk(component, root, root, target, strict_host, &mut checked)?;
+    if strict_host && component == AndroidBuilder && target == Target::WindowsX64.tag() {
+        let dex = crate::component_entry(component, target);
+        for name in [dex, "unsigned.apk", "unstripped/libexact_android.so"] {
+            let entry = root.join(name).metadata();
+            if !entry.is_ok_and(|m| m.is_file() && m.len() > 0) {
+                let fix = "rebuild the Windows Android kit";
+                return Err(bad(name, "missing Android host input", fix));
+            }
+        }
+    }
     let hosts = &checked.host.hosts;
     if let Some(path) = hosts.iter().find_map(|h| h.ledger_path.as_ref()) {
         let fix = "match ledger_path exactly to a file in the host pack";

@@ -86,11 +86,8 @@ fn identifier_tail(text: &[u8]) -> Option<(&str, &[u8])> {
     let length = usize::try_from(number(&text[..digits], 10)?).ok()?;
     let (name, tail) = text[digits..].split_at_checked(length)?;
     let (&first, rest) = name.split_first()?;
-    if !(first.is_ascii_alphabetic() || first == b'_')
-        || !rest.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
-    {
-        return None;
-    }
+    return_if!(!(first.is_ascii_alphabetic() || first == b'_')
+        || !rest.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_') => None);
     Some((std::str::from_utf8(name).ok()?, tail))
 }
 
@@ -117,9 +114,7 @@ fn split_byte(raw: &[u8], delim: u8) -> Option<(&[u8], &[u8])> {
 #[inline]
 fn number(bytes: &[u8], radix: u32) -> Option<u64> {
     let digits = bytes.strip_prefix(b"+").unwrap_or(bytes);
-    if digits.is_empty() {
-        return None;
-    }
+    return_if!(digits.is_empty() => None);
     digits.iter().try_fold(0u64, |value, &b| {
         value
             .checked_mul(radix.into())?
@@ -200,9 +195,7 @@ impl<'a> Object<'a> {
 
     // A late Swift symbol can identify the module for all earlier bytes of the object.
     fn observe(&mut self, name: &'a [u8], app: Option<&'a str>) {
-        if !self.swift_object || self.module.is_some() {
-            return;
-        }
+        return_if!(!self.swift_object || self.module.is_some());
         let path = Path::new(self.path.as_ref());
         let swift =
             name.starts_with(b"_$s") || name.starts_with(b"$s") || name.starts_with(b"l_$s");
@@ -389,9 +382,7 @@ pub const SENTINELS: &[(&str, &str)] = &[
 
 /// The forbidden group and crate a crate name belongs to.
 fn forbidden_crate(name: &str) -> Option<(&'static str, &'static str)> {
-    if name == "core" || name == "alloc" {
-        return None;
-    }
+    return_if!(name == "core" || name == "alloc" => None);
     FORBIDDEN.iter().find_map(|&(group, crates)| {
         crates
             .iter()
@@ -539,9 +530,7 @@ impl Forbidden {
 
 /// A legacy-mangled Rust symbol: `__ZN…17h<16 hex digits>E`, with any vendor suffix.
 fn legacy_rust(name: &str) -> bool {
-    let Some(hash) = name.rfind("17h").and_then(|at| name.get(at + 3..)) else {
-        return false;
-    };
+    let_or_return!(Some(hash) = name.rfind("17h").and_then(|at| name.get(at + 3..)) => false);
     let digit = |b: &u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
     let digits = hash.bytes().take_while(digit).count();
     let rest = &hash[digits..];
@@ -550,9 +539,7 @@ fn legacy_rust(name: &str) -> bool {
 
 #[inline]
 fn has_bytes(hay: &[u8], needle: &[u8], anchor: usize) -> bool {
-    if hay.len() < needle.len() {
-        return false;
-    }
+    return_if!(hay.len() < needle.len() => false);
     let end = hay.len() - needle.len() + 1;
     hay[anchor..end + anchor]
         .iter()

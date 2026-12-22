@@ -11,7 +11,6 @@ use Kind::{Bool, List, Number, Option as Optional, Record, String};
 
 type Types = StackTypes<{ super::MAX_CHOICE_DEPTH }>;
 
-#[derive(Default)]
 struct Checked<'a> {
     seen: KeyTable<Option<Operand>>,
     calls: bool,
@@ -37,7 +36,7 @@ fn choice<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     let mut checked = Checked {
         scope,
         calls,
-        ..Default::default()
+        seen: KeyTable::default(),
     };
     let mut types = Types::default();
     Some(check(p, arm, b, Goal::Choice, &mut checked, 0, &mut types)?.0)
@@ -173,20 +172,17 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         }
         Some(ty)
     };
-    let constraint = expected
-        .map(|ty| plan.type_(ty).elem.unwrap_or(ty))
+    let elem = expected.and_then(|ty| plan.type_(ty).elem);
+    let constraint = elem
+        .or(expected)
         .filter(|&ty| FILTER && plan.type_(ty).kind == String && !plan.type_(ty).fields.is_empty());
+    let target =
+        expected.filter(|_| FILTER || elem.is_none_or(|id| plan.type_(id).fields.is_empty()));
     let (result, value) = types.expression(
         plan,
         &code,
         producer(),
-        expected.filter(|&ty| {
-            FILTER
-                || plan
-                    .type_(ty)
-                    .elem
-                    .is_none_or(|id| plan.type_(id).fields.is_empty())
-        }),
+        target,
         |types, step, receiver, next| {
             let arg = step.args[0];
             let mut detail = Plain;
@@ -197,15 +193,14 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                     detail = declared(plan, ty).1;
                     return Some(row.kind);
                 }
-                let fits = |to| FILTER && type_fits(plan, ty, to);
+                let fits = |to| ty == to || FILTER && type_fits(plan, ty, to);
                 detail = match row.kind {
-                    String => constraint
-                        .filter(|&to| type_fits(plan, ty, to))
-                        .map_or(Plain, Typed),
+                    Bool | Number => Plain,
+                    String => constraint.filter(|&to| fits(to)).map_or(Plain, Typed),
                     Record if can_project && next.op == Op::Field => Typed(ty),
+                    Record if FILTER && expected == Some(ty) => Plain,
                     List | Optional if expected.is_some_and(fits) => Plain,
-                    Record | List | Optional if Some(ty) != expected => return None,
-                    _ => Plain,
+                    _ => return None,
                 };
                 Some(row.kind)
             };
@@ -243,52 +238,39 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                 Op::PendingMutation | Op::FailedMutation if producer() => Bool,
                 op if producer() && exact_core_eval::reads_resource(op) => Bool,
                 Op::LoadItem | Op::LoadBound | Op::LoadIndex if ROWS != 0 => {
-                    let source = guard_payload::<COMPONENTS, false>(
-                        plan,
-                        inputs,
-                        arm,
-                        arg as usize,
-                        step.op,
-                    )?;
-                    // Each region owns its arms. Its subject always runs in the same outer frame.
-                    let index = plan.derives.len() + plan.slots.len() + source.arms.start as usize;
-                    let count = step.op == Op::LoadIndex;
+                    let payload = guard_payload::<COMPONENTS, false>;
+                    let source = payload(plan, inputs, arm, arg as usize, step.op)?;
+                    let input = |types: &mut Types, checked: &mut Checked<'_>, op, id| {
+                        checked_input(types, checked, source.arm, op, id, next.pc)
+                    };
                     if FILTER {
+                        // A region always reads its subject in the same outer frame.
                         let (owner, expr) = (source.arm, source.subject);
-                        let read_item = computed() && !count;
-                        let mode = u128::from(count) | (u128::from(read_item) << 1);
-                        let (at, fresh) = visit(checked, index, true, mode);
+                        let index =
+                            plan.derives.len() + plan.slots.len() + source.arms.start as usize;
+                        let count = step.op == Op::LoadIndex;
+                        let (at, fresh) = visit(checked, index, true, u128::from(count));
                         if fresh {
                             scope?.available::<COMPONENTS>(owner, expr).then_some(())?;
-                            if count && !computed() {
-                                let id = crate::direct(&plan.code_at(expr), Op::LoadSlot)?;
-                                let ty = checked_input(
-                                    types,
-                                    checked,
-                                    owner,
-                                    Op::LoadSlot,
-                                    id,
-                                    next.pc,
-                                )?;
-                                (plan.type_(ty).kind == List).then_some(())?;
-                            } else if count {
-                                child(types, checked, owner, expr, Goal::Positions(true))?;
-                            } else if read_item {
-                                let kind = if step.op == Op::LoadItem {
-                                    List
-                                } else {
-                                    Optional
+                            if computed() {
+                                let goal = match step.op {
+                                    Op::LoadIndex => Goal::Positions(true),
+                                    Op::LoadItem => Goal::Payload(List),
+                                    _ => Goal::Payload(Optional),
                                 };
-                                let value =
-                                    child(types, checked, owner, expr, Goal::Payload(kind))?;
+                                let value = child(types, checked, owner, expr, goal)?;
                                 *checked.seen.by_index_mut(at) = Some(value);
+                            } else if count {
+                                let id = crate::direct(&plan.code_at(expr), Op::LoadSlot)?;
+                                let ty = input(types, checked, Op::LoadSlot, id)?;
+                                (plan.type_(ty).kind == List).then_some(())?;
                             }
                         }
-                        if read_item {
+                        if computed() && !count {
                             return *checked.seen.by_index(at);
                         }
                     }
-                    let input = |arm, op, id| checked_input(types, checked, arm, op, id, next.pc);
+                    let input = |op, id| input(types, checked, op, id);
                     frame_input(plan, source, step.op, input, operand_kind)?
                 }
                 Op::Field => match receiver? {
@@ -308,14 +290,6 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                 }
                 _ => return None,
             };
-            match kind {
-                Bool | Number | String => {}
-                _ if producer() => {}
-                Record if matches!(detail, Typed(_)) => {}
-                Record if FILTER && expected.is_some() => {}
-                List | Optional if expected.is_some() => {}
-                _ => return None,
-            }
             Some((kind, detail))
         },
     )?;
@@ -349,11 +323,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
 // Admission also checks the subject body before trusting its declared type.
 #[cfg(not(exact_core_no_std))]
 pub(crate) fn frame_kind(p: &Plan, arm: Option<ArmsId>, op: Op, depth: u64) -> Option<Kind> {
+    let source = guard_payload::<true, false>(p, None, arm, depth as usize, op)?;
     frame_input(
         p,
-        guard_payload::<true, false>(p, None, arm, depth as usize, op)?,
+        source,
         op,
-        |owner, op, id| input_type::<true>(p, owner, op, id, false, false),
+        |op, id| input_type::<true>(p, source.arm, op, id, false, false),
         |item| Some(p.type_(item).kind),
     )
 }
@@ -362,7 +337,7 @@ fn frame_input(
     p: &Plan,
     source: &exact_plan::RegionsRow,
     op: Op,
-    input: impl FnOnce(Option<ArmsId>, Op, u32) -> Option<TypesId>,
+    input: impl FnOnce(Op, u32) -> Option<TypesId>,
     project: impl FnOnce(TypesId) -> Option<Kind>,
 ) -> Option<Kind> {
     if op == Op::LoadIndex {
@@ -371,7 +346,7 @@ fn frame_input(
     let body = p.code_at(source.subject);
     for load in [Op::LoadSlot, Op::LoadDerive] {
         if let Some(id) = crate::direct(&body, load) {
-            let row = p.type_(input(source.arm, load, id)?);
+            let row = p.type_(input(load, id)?);
             return match (op, row.kind) {
                 (Op::LoadItem, List) | (Op::LoadBound, Optional) => project(row.elem?),
                 _ => None,

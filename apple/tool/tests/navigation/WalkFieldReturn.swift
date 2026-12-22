@@ -216,7 +216,7 @@ final class WalkKeyboard {
           }), let text = field.text, h.fieldValues[id] == text,
           h.acknowledgement == nil, h.postedRuns == 0, h.dirtyFields[id] == nil
         else { throw NSError(domain: "the two Returns need acknowledged edits", code: 1) }
-        if step["hold-first-field"] == "yes" { h.dirtyFields[id] = text }
+        if step["hold-first-field"] == "yes" { h.dirtyFields[id] = (text, .input) }
         walk[walk.count - 1]["heldFirstFieldEdit"] = h.dirtyFields[id] != nil
         if let later = step["second-return-buffer"] {
           field.text = later

@@ -189,3 +189,24 @@ fn check_worker(source: &str, selection: bool, replacements: bool) {
     assert_eq!(enabled("exact_mac_selection"), selection);
     assert_eq!(enabled("exact_mac_replacements"), replacements);
 }
+
+#[test]
+fn macos_prompt_links_only_for_a_field_inside_an_alert() {
+    let config = MacosAppConfig::defaults_for("Prompt");
+    let prompt = include_str!("mail/rename.contract");
+    let separate = r#"component App:
+  view:
+    column:
+      input aria-label="Name"
+      dialog id="notice" role="alertdialog" aria-label="Notice":
+        text "Saved"
+        button "OK" command="close" commandfor="notice"
+"#;
+    for (source, needed) in [(prompt, true), (separate, false)] {
+        let plan = contract::compile(source).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert!(selected.dialogs && selected.field);
+        let (_, links) = emit_links(&selected);
+        assert_eq!(links.contains(".accessoryView = "), needed);
+    }
+}

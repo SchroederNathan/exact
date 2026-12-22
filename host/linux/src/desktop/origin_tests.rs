@@ -54,6 +54,7 @@ pub(in crate::desktop) fn channels(
     let (frames, pages) = unbounded();
     let (input, events) = mpsc::channel();
     let channels = worker::Channels {
+        opening: None,
         scale: 1,
         drain_on_close: true,
         system: Default::default(),
@@ -111,7 +112,7 @@ fn launch(
         let font = text::Font {
             row: 20.,
             round: true,
-            description: "Sans 12".into(),
+            theme: Some(pango::FontDescription::from_string("Sans 12")),
         };
         run(
             store,

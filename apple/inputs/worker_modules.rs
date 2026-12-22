@@ -11,9 +11,7 @@ pub(super) struct Publisher {
 }
 
 pub(super) fn gesture(event: &Event) -> bool {
-    let Event::Shown { input, .. } = event else {
-        return false;
-    };
+    let_or_return!(Event::Shown { input, .. } = event => false);
     match **input {
         Event::Press { .. } => true,
         #[cfg(exact_native)]
@@ -22,8 +20,9 @@ pub(super) fn gesture(event: &Event) -> bool {
         Event::Native {
             kind: exact_scene::NativeEvent::Activate,
             ref value,
+            request,
             ..
-        } if !value.is_empty() => true,
+        } if !value.is_empty() || cfg!(exact_mac_text_export) && request != 0 => true,
         _ => false,
     }
 }
@@ -90,9 +89,7 @@ impl WorkerCore {
             std::mem::take(&mut self.modules.activated),
         );
         let calls = pending.take_ordinary();
-        if notices.is_empty() && calls.is_empty() {
-            return false;
-        }
+        return_if!(notices.is_empty() && calls.is_empty() => false);
         let mut meta = self.meta.0.lock().unwrap();
         #[cfg(exact_mac_calls)]
         meta.appkit.calls.extend(calls);
@@ -103,9 +100,7 @@ impl WorkerCore {
     }
 
     pub(super) fn deliver_module(&mut self, answer: Answer, reply: Reply) -> Verdict {
-        let Reply::Called(value) = reply else {
-            return Verdict::Dropped;
-        };
+        let_or_return!(Reply::Called(value) = reply => Verdict::Dropped);
         let engine = &mut self.loaded.engine;
         let pending = &mut self.modules.pending;
         match answer {
@@ -160,9 +155,7 @@ impl WorkerSession {
                 Answer::Finish(id) => live.remove(&id),
             }
         };
-        let Some((info, _)) = info else {
-            return false;
-        };
+        let_or_return!(Some((info, _)) = info => false);
         let capability = WorkerCapability {
             ticket: info.ticket,
             info,

@@ -134,6 +134,8 @@ pub struct State {
     pub video: bool,
     validated: bool,
     volume: Option<f64>,
+    rate: Option<f64>,
+    settled: bool,
     pub minimized: bool,
     picture: Option<display::Picture>,
     readers: Option<Arc<()>>,
@@ -153,8 +155,42 @@ impl State {
         (load == self.load && !self.finished).then_some((track.paused, self.volume, self.validated))
     }
 
+    pub fn request_rate(&mut self, next: Option<f64>) -> bool {
+        if self.rate == next {
+            return false;
+        }
+        self.rate = next;
+        self.settled = false;
+        if !self.finished {
+            self.event = None;
+        }
+        true
+    }
+
+    pub fn pending_rate(&self, load: u64) -> Option<f64> {
+        if self.settled || self.playback(load).is_none() {
+            return None;
+        }
+        self.rate
+    }
+
+    pub fn rate_result(&mut self, load: u64, rate: f64, accepted: bool) -> bool {
+        if self.pending_rate(load) != Some(rate) {
+            return false;
+        }
+        self.settled = true;
+        self.event = Some(if accepted {
+            AudioEvent::RateChanged
+        } else {
+            AudioEvent::RateRefused
+        });
+        !self.minimized
+    }
+
     pub fn validated(&mut self, load: u64) -> bool {
-        self.video && self.playback(load).is_some() && !std::mem::replace(&mut self.validated, true)
+        (self.video || self.rate.is_some())
+            && self.playback(load).is_some()
+            && !std::mem::replace(&mut self.validated, true)
     }
 
     pub fn update(&mut self, next: Option<&AudioTrack>) -> bool {
@@ -171,6 +207,7 @@ impl State {
             self.readers = None;
             self.load += 1;
             self.validated = false;
+            self.settled = false;
             self.finished = false;
             self.event = None;
             self.latest = Clock::default();
@@ -296,6 +333,9 @@ impl State {
         }
         if self.minimized || !idle {
             return None;
+        }
+        if self.event.is_some() {
+            return self.event.take();
         }
         if self.sent.duration != self.latest.duration {
             self.sent.duration = self.latest.duration;

@@ -121,12 +121,11 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, provider_type: &str, 
         )
         .unwrap();
     }
-    if schema.operations.is_empty()
-        && schema.published_values.is_empty()
-        && schema.streams.is_empty()
-    {
-        return;
-    }
+    return_if!(
+        schema.operations.is_empty()
+            && schema.published_values.is_empty()
+            && schema.streams.is_empty()
+    );
     for op in &schema.operations {
         let arg = codegen::args_name(schema, op);
         writeln!(out, "extension {arg}: Decodable {{}}").unwrap();

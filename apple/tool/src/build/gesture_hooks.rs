@@ -78,9 +78,7 @@ pub(super) fn emit_face(out: &mut String, transform: bool) {
 }
 
 pub(super) fn emit_shadow(out: &mut String, hooks: &super::SwiftHooks) {
-    if !hooks.gestures {
-        return;
-    }
+    return_if!(!hooks.gestures);
     out.push_str("@MainActor @inline(__always) func syncGestureShadow(_ host: GestureSessionHost, _ node: UInt64, _ transform: CATransform3D) {\n");
     out.when(hooks.box_shadow, "  guard let id = UInt32(exactly: node) else { return }\n  host.sessionView?.syncBoxShadowTransform(id, transform)\n");
     out.push_str("}\n");

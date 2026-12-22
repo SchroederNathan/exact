@@ -5,8 +5,8 @@ type Cell = {
 type Row = { index: number, cells: Cell[] }
 type FillLimit = { row: number, column: number, lastRow: number, lastColumn: number }
 type Sheet = {
-  start: number, firstFormula: number, columns: string[], rows: Row[],
-  limits: FillLimit[], formulas: number, error: string, tsv: string,
+  start: number, firstFormula: number, firstForward: number, columns: string[], rows: Row[],
+  limits: FillLimit[], formulas: number, errors: number[], error: string, tsv: string,
 }
 
 const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -20,6 +20,29 @@ const maxRows = 1024
 type Summary = {
   first: number, last: number,
   count: number, sum: number, min: number, max: number,
+}
+
+// Shift the decimal point in the shortest spelling. Multiplying by a
+// power of ten first can turn 1.005 into a value just below 100.5.
+function round(value: number, precision: number): number {
+  if (!Number.isFinite(value) || !Number.isFinite(precision)) throw "#NUM!"
+  const places = Math.trunc(precision)
+  const parts = String(Math.abs(value)).split("e")
+  const mantissa = parts[0].split(".")
+  const digits = mantissa[0] + (mantissa[1] || "")
+  const keep = mantissa[0].length + Number(parts[1] || 0) + places
+  if (keep >= digits.length) return value
+  if (keep < 0) return 0
+  let prefix = digits.slice(0, keep)
+  if (digits.charAt(keep) >= "5") {
+    let end = keep
+    while (end > 0 && digits.charAt(end - 1) === "9") end--
+    const next = end ? Number(digits.charAt(end - 1)) + 1 : 1
+    prefix = digits.slice(0, Math.max(0, end - 1)) + String(next) + "0".repeat(keep - end)
+  }
+  const result = Number((prefix || "0") + "e" + String(-places))
+  if (!Number.isFinite(result)) throw "#NUM!"
+  return value < 0 ? -result : result
 }
 
 function formula(
@@ -53,6 +76,61 @@ function formula(
     if (evaluate && (row >= rows || col < 0 || col >= columns)) throw "#REF!"
     return [row, col]
   }
+  function range(evaluate: boolean) {
+    const first = address(evaluate)
+    if (!take(":")) throw "#ERROR!"
+    const last = address(evaluate)
+    return { row: first[0], col: first[1], height: last[0] - first[0] + 1, width: last[1] - first[1] + 1 }
+  }
+  function criterion(evaluate: boolean): string | number {
+    if (take('"')) {
+      const start = pos
+      while (true) {
+        pos = text.indexOf('"', pos)
+        if (pos < 0) throw "#ERROR!"
+        pos++
+        if (text.charAt(pos) !== '"') return text.slice(start, pos - 1).replace(/""/g, '"')
+        pos++
+      }
+    }
+    const literal = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)/.exec(text.slice(pos))
+    if (literal) {
+      pos += literal[0].length
+      return Number(literal[0])
+    }
+    const cell = address(evaluate)
+    return evaluate ? read(cell[0], cell[1]) : 0
+  }
+  function grouped(count: boolean, evaluate: boolean): number {
+    const keys = range(evaluate)
+    if (!take(",")) throw "#ERROR!"
+    const value = criterion(evaluate)
+    const amounts = !count && take(",") ? range(evaluate) : keys
+    if (!take(")")) throw "#ERROR!"
+    if (!evaluate) return 0
+    if (keys.height < 1 || keys.width < 1 ||
+        keys.height !== amounts.height || keys.width !== amounts.width) throw "#REF!"
+    let target = value
+    if (typeof target === "string") {
+      target = target.trim().toUpperCase()
+      if (/^[<>=]|[?*~]/.test(target)) throw "#VALUE!"
+      if (decimal.test(target)) target = Number(target)
+    }
+    let total = 0
+    for (let r = 0; r < keys.height; r++) {
+      for (let c = 0; c < keys.width; c++) {
+        const key = read(keys.row + r, keys.col + c)
+        if ((typeof key === "number" ? key : key.toUpperCase()) !== target) continue
+        if (count) {
+          total++
+        } else {
+          const amount = amounts === keys ? key : read(amounts.row + r, amounts.col + c)
+          if (typeof amount === "number") total += amount
+        }
+      }
+    }
+    return total
+  }
   function condition(depth: number, evaluate: boolean): boolean {
     const left = expression(depth, evaluate)
     const op = comparisons.find(token => take(token))
@@ -84,6 +162,15 @@ function formula(
       if (!take(")")) throw "#ERROR!"
       return matches ? first : second
     }
+    if (text.charAt(pos) === "R" && take("ROUND(")) {
+      const value = expression(depth + 1, evaluate)
+      if (!take(",")) throw "#ERROR!"
+      const places = expression(depth + 1, evaluate)
+      if (!take(")")) throw "#ERROR!"
+      return evaluate ? round(value, places) : 0
+    }
+    if (conditional && take("COUNTIF(")) return grouped(true, evaluate)
+    if (conditional && take("SUMIF(")) return grouped(false, evaluate)
     const aggregate = aggregates.find(name => take(name + "("))
     if (aggregate) {
       const a = address(evaluate)
@@ -137,12 +224,17 @@ function formula(
     if (!decimal.test(token)) throw "#ERROR!"
     return Number(token)
   }
+  function factor(depth: number, evaluate: boolean): number {
+    let value = atom(depth, evaluate)
+    while (take("%")) value /= 100
+    return value
+  }
   function product(depth: number, evaluate: boolean): number {
-    let n = atom(depth, evaluate)
+    let n = factor(depth, evaluate)
     while (true) {
-      if (take("*")) n *= atom(depth, evaluate)
+      if (take("*")) n *= factor(depth, evaluate)
       else if (take("/")) {
-        const d = atom(depth, evaluate)
+        const d = factor(depth, evaluate)
         if (evaluate && d === 0) throw "#DIV/0!"
         if (evaluate) n /= d
       } else return n
@@ -211,12 +303,16 @@ export function sortRows(values: readonly string[]): { ascending: string, descen
   return { ascending: order(1), descending: order(-1) }
 }
 
+function expands(fill: string): boolean {
+  return fill === "expand" || fill === "expandDown" || fill === "expandRight"
+}
+
 // Pastes supply their own text. Stop at the next fill or clear because a
 // fill can copy earlier results beyond the rectangle that gets replaced.
 function replacedFill(fill: Edit, edits: readonly Edit[], index: number): boolean {
   for (let i = index + 1; i < edits.length; i++) {
     const next = edits.at(i)!
-    if (!next.fill || next.fill === "expand") continue
+    if (!next.fill || expands(next.fill)) continue
     // A covering fill in the same direction reads a leading edge that
     // the earlier fill left untouched.
     return (next.fill === "clear" || next.fill === fill.fill) &&
@@ -229,8 +325,10 @@ function replacedFill(fill: Edit, edits: readonly Edit[], index: number): boolea
 
 function shifted(source: string, down: number, right: number): string {
   if ((!down && !right) || !source.trim().startsWith("=")) return source
-  return source.replace(/(^|[=<>+\-*\/:,( ])(\$?)([a-zA-Z])(\$?)([1-9][0-9]{0,3})\b/g,
-    (_, before, fixedColumn, column, fixedRow, row) => {
+  // Adjacent quoted segments also protect doubled quotes inside a label.
+  return source.replace(/"[^"]*(?:"|$)|(^|[=<>+\-*\/:,( ])(\$?)([a-zA-Z])(\$?)([1-9][0-9]{0,3})\b/g,
+    (match, before, fixedColumn, column, fixedRow, row) => {
+      if (match.startsWith('"')) return match
       if (right && !fixedColumn) {
         const index = letters.indexOf(column.toUpperCase()) + right
         // Keep the source beyond Z so an out-of-table reference remains visible.
@@ -286,9 +384,9 @@ function csvRow(line: string, row: number): string[] {
   }
 }
 
-export function calculate(input: string, edits: readonly Edit[], csv: boolean, boundary: readonly Row[]): Sheet {
+export function calculate(input: string, edits: readonly Edit[], csv: boolean, boundary: readonly Row[], replay: number): Sheet {
   const empty = (error: string): Sheet => ({
-    start: 0, firstFormula: 0, columns: [], rows: [], limits: [], formulas: 0, error, tsv: "",
+    start: 0, firstFormula: 0, firstForward: 0, columns: [], rows: [], limits: [], formulas: 0, errors: [], error, tsv: "",
   })
   if (input.length > 65536) return empty("Open a smaller table (64 KiB maximum).")
   if (input.includes("\u0000")) return empty("Remove null characters before opening this table.")
@@ -356,7 +454,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
       data.splice(edit.row, height, ...order.map(i => rows.at(i)!))
       continue
     }
-    if (edit.fill && edit.fill !== "expand") {
+    if (edit.fill && !expands(edit.fill)) {
       const across = edit.fill === "right"
       if ((!across && edit.fill !== "down" && edit.fill !== "clear") ||
           edit.row < 0 || edit.height < 1 || edit.row + edit.height > data.length ||
@@ -390,7 +488,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
     }
     const block = edit.text.split("\n").map(line => line.split("\t"))
     const columns = block[0].length
-    if (edit.fill === "expand") {
+    if (expands(edit.fill)) {
       const rows = Math.max(data.length, edit.row + block.length)
       width = Math.max(width, edit.column + columns)
       if (rows > maxRows || width > letters.length || rows * width > 6144) {
@@ -419,10 +517,15 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
   const limits: FillLimit[] = []
   const results = new Map<number, number | string>()
   const ranges = new Map<number, Summary>()
+  const errors: number[] = []
   let formulas = 0
   let reads = 0
+  let firstForward = data.length
+  let evaluating = 0
   function read(row: number, col: number, depth: number): number | string {
     if (depth > maxDepth || ++reads > 65536) throw "#LIMIT!"
+    // A cache hit or a failing reference can still depend on a later edit.
+    if (row > evaluating && evaluating < firstForward) firstForward = evaluating
     const index = row * width + col
     const cached = results.get(index)
     if (typeof cached === "string") throw cached
@@ -446,19 +549,19 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
       throw e
     }
   }
-  // Only literal rows before the edit can be retained. The last one
-  // carries the cumulative byte counts for every column.
+  // Replay formulas in order, including the retained rows. Later cells
+  // need their exact results, range summaries and remaining read budget.
   const prior = boundary.at(0)
   const start = prior && prior.index >= 0 && prior.index + 1 < data.length && prior.cells.length === width
     ? prior.index + 1 : 0
   let firstFormula = data.length
-  for (let r = start; r < data.length; r++) {
-    const previous = r === start ? (start ? prior : undefined) : rows.at(r - start - 1)
+  for (let r = Math.min(start, replay); r < data.length; r++) {
+    evaluating = r
+    const previous = start > 0 && r === start ? prior : rows.at(-1)
     const cells: Cell[] = []
     let sources = 0
     let values = 0
     for (let c = 0; c < width; c++) {
-      const address = letters.charAt(c) + String(r + 1)
       const source = data.at(r)?.at(c) || ""
       let result = ""
       let issue = false
@@ -469,18 +572,13 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
         formulas++
         try {
           const n = read(r, c, 0)
-          result = typeof n === "number" ? String(Number(n.toPrecision(12))) : n
+          if (r >= start) result = typeof n === "number" ? String(Number(n.toPrecision(12))) : n
         } catch (e) {
+          errors.push(r * width + c)
           issue = true
           result = typeof e === "string" ? e : "#ERROR!"
         }
       }
-      // Count one separator per cell. Copy and export decide whether
-      // the last row needs its terminator.
-      const size = byteLength(source)
-      sources += size + 1
-      values += (computed ? byteLength(result) : size) + 1
-      const above = previous?.cells.at(c)
       // A shift adds at most two characters per reference. Only send
       // bounds for formulas that could grow beyond the cell limit.
       if (computed && source.length > 128) {
@@ -490,6 +588,14 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
           limits.push({ row: r, column: c, lastRow, lastColumn })
         }
       }
+      if (r < start) continue
+      const address = letters.charAt(c) + String(r + 1)
+      // Count one separator per cell. Copy and export decide whether
+      // the last row needs its terminator.
+      const size = byteLength(source)
+      sources += size + 1
+      values += (computed ? byteLength(result) : size) + 1
+      const above = previous?.cells.at(c)
       // Literal cells already carry their displayed text in source.
       cells.push({
         address, source, result, issue,
@@ -498,7 +604,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
         valueBytes: values + (above?.valueBytes || 0),
       })
     }
-    rows.push({ index: r, cells })
+    if (r >= start) rows.push({ index: r, cells })
   }
   // The reader consumes one leading byte order mark and one final newline.
   const prefix = data[0][0].startsWith("\uFEFF") ? "\uFEFF" : ""
@@ -506,5 +612,5 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
   const bytes = rows[rows.length - 1].cells[width - 1].sourceBytes - 1 + byteLength(prefix) + suffix.length
   const tsv = bytes > 65536 ? ""
     : prefix + data.map(row => row.join("\t") + "\t".repeat(width - row.length)).join("\n") + suffix
-  return { start, firstFormula, columns, rows, limits, formulas, error: "", tsv }
+  return { start, firstFormula, firstForward, columns, rows, limits, formulas, errors, error: "", tsv }
 }

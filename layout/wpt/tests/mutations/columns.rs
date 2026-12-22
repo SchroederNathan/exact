@@ -1,6 +1,5 @@
 //! Each combination of literal values supplies one flex column before a single check.
-use super::{css_name, skip_comments, Input, Selectors, MAX_ACTIONS};
-use scraper::{ElementRef, Html};
+use super::{css_name, Input};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -202,34 +201,15 @@ fn template<'a>(
     }
 }
 
-fn columns(source: &str) -> Option<(Html, Selectors)> {
-    let mut input = Input(source);
+pub(super) fn parse<'a>(input: &mut Input<'a>) -> Option<(&'a str, String)> {
     let mut names = BTreeSet::new();
     let mut axes = Vec::new();
     let mut count = 1usize;
-    while input.eat("for") {
+    while Input(input.0).word()? == "for" {
         if axes.len() == 8 {
             return None;
         }
-        input.expect("(")?;
-        input.exact_word("let")?;
-        let name = input.fresh_name(&mut names)?;
-        input.exact_word("of")?;
-        input.expect("[")?;
-        let mut values = vec![token(&mut input)?];
-        while input.eat(",") {
-            if values.len() == MAX_ACTIONS {
-                return None;
-            }
-            values.push(token(&mut input)?);
-        }
-        input.expect("]")?;
-        input.expect(")")?;
-        input.expect("{")?;
-        count *= values.len();
-        if count > MAX_ACTIONS {
-            return None;
-        }
+        let (name, values) = input.choices(&mut names, &mut count, token)?;
         axes.push(Axis {
             name,
             values,
@@ -239,7 +219,7 @@ fn columns(source: &str) -> Option<(Html, Selectors)> {
     if axes.is_empty() {
         return None;
     }
-    let root = template(&mut input, &axes, &mut names)?;
+    let root = template(input, &axes, &mut names)?;
     let mut elements = names.len() - axes.len();
     let mut has_break = false;
     for axis in axes.iter_mut().rev() {
@@ -256,62 +236,7 @@ fn columns(source: &str) -> Option<(Html, Selectors)> {
         }
         input.expect("}")?;
     }
-    input.expect("checkLayout(")?;
-    let query = input.literal()?;
-    input.expect(")")?;
-    input.eat(";");
-    if !skip_comments(input.0).ok()?.is_empty() || query.strip_prefix('.')? != root.class? {
-        return None;
-    }
-    let selectors = Selectors::stable_check(query)?;
     let mut output = String::new();
     root.expand(&axes, &mut Vec::new(), &mut output)?;
-    let fragment = Html::parse_fragment(&output);
-    fragment.errors.is_empty().then_some((fragment, selectors))
-}
-
-pub(crate) fn expand(source: &str, html: &Html) -> Option<(Html, Selectors, usize)> {
-    let (fragment, selectors) = columns(source)?;
-    let mut count = 0;
-    let mut log = false;
-    let mut body = None;
-    for el in html
-        .root_element()
-        .descendants()
-        .filter_map(ElementRef::wrap)
-    {
-        count += 1;
-        if el.attr("class").is_some() || el.attr("style").is_some() {
-            return None;
-        }
-        match el.value().name() {
-            "html" if el.value().attrs.is_empty() => (),
-            "body" if el.value().attrs.is_empty() => {
-                if el.children().any(|child| {
-                    child
-                        .value()
-                        .as_text()
-                        .is_some_and(|text| !text.chars().all(crate::css::space))
-                }) {
-                    return None;
-                }
-                body = Some(el.id());
-            }
-            "div"
-                if !log
-                    && el.attr("id") == Some("log")
-                    && el.value().attrs.len() == 1
-                    && !el.has_children()
-                    && el.parent()?.id() == body? =>
-            {
-                log = true
-            }
-            name if crate::document::metadata(name) => (),
-            _ => return None,
-        }
-    }
-    let mut tree = html.clone();
-    let root = tree.tree.extend_tree(fragment.tree).first_child()?.id();
-    tree.tree.get_mut(body?)?.reparent_from_id_append(root);
-    Some((tree, selectors, count))
+    Some((root.class?, output))
 }

@@ -1153,14 +1153,11 @@ async fn session(
         let _ = close.unbounded_send(Ok(()));
         glib::Propagation::Stop
     });
+    let context = window.pango_context();
     let font = text::Font {
         row: text::theme_row(options.skip_theme_row),
-        round: window.pango_context().is_round_glyph_positions(),
-        description: window
-            .pango_context()
-            .font_description()
-            .unwrap_or_default()
-            .to_string(),
+        round: context.is_round_glyph_positions(),
+        theme: Some(context.font_description().unwrap_or_default()),
     };
     #[cfg(feature = "activities")]
     let companion = options
@@ -1172,6 +1169,7 @@ async fn session(
     #[cfg(feature = "commands")]
     let ticket = windows::Ticket::for_port(port.as_ref());
     let channels = worker::Channels {
+        opening: None,
         scale: window.scale_factor(),
         drain_on_close: options.drain_on_close,
         system,

@@ -80,6 +80,7 @@ object AndroidHybridRegressionTest {
         testTranslationHitTargets()
         testParagraphRuns()
         testSingleLineStyleChanges()
+        testDrawPaintDecorations()
         testLabelInsets()
         testPlainLineWidth()
         // A 40px trailing span puts the baseline below the requested 20px line box.
@@ -89,7 +90,8 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(20f, paragraphHeight(24, 1, 20f, true, false), "plain text uses explicit height")
         requireHybridEquals(48f, paragraphHeight(48, 1, 20f, false, true), "natural height")
         testShortLineHeightBaselineMetrics()
-        testFontStackGenericBeforeBundledDoesNotInvert()
+        testWrappedLineSpacing()
+        FontWeightAxisTest.run()
         testImageFlightCancelBeforeHandleInstallAndLateDemandHandshake()
         ImageEventsTest.run()
         testWorldHostDistinguishesUnattachedFromClosed()
@@ -99,6 +101,7 @@ object AndroidHybridRegressionTest {
         testQuietScrollWakeSuppression()
         testBidiUtf16SelectionPreservation()
         testTextareaViewport()
+        testKeyboardInsets()
         testFieldReveal()
         testFieldPlacement()
         testFieldBackgroundAndAutofocus()
@@ -110,6 +113,33 @@ object AndroidHybridRegressionTest {
         testGrowingFieldSizing()
         Wave3AccessibilityTest.runAll()
         println("AndroidHybridRegressionTest passed")
+    }
+
+    private fun testWrappedLineSpacing() {
+        // Poppins at 32 dp and 460 dpi. Paint counts the 9 px gap in its return value.
+        val paint = object : android.text.TextPaint() {
+            var gap = 9
+
+            override fun getFontMetricsInt(out: android.graphics.Paint.FontMetricsInt?): Int {
+                out?.ascent = -97
+                out?.descent = 32
+                out?.leading = gap
+                return 129 + gap
+            }
+        }
+        val measurer = TextMeasurer(2.875f)
+        fun spacing(height: Float) = measurer.layout("One two three four", paint, 317, height, 0).spacingAdd
+        requireHybridEquals(9f, spacing(48f), "request 9 px extra for a 129 px advance")
+        requireHybridEquals(-11f, spacing(44f), "tight lines keep the gap in the spacing calculation")
+        requireHybridEquals(0f, spacing(0f), "normal spacing stays with the platform")
+        requireHybridEquals(0f, spacing(45f), "a rounded 129 px pitch needs no extra spacing")
+        val out = FloatArray(3)
+        multilineMetrics(90f, 1055, 5f, 20, 36, -36f, 12f, 20f, false, 2.625f, out)
+        requireHybridEquals(1055f / 2.625f, out[1], "keep the physical layout height")
+        multilineMetrics(90f, 446, 5f, 11, 27, -27f, 9f, 20.25f, false, 2f, out)
+        requireHybridEquals(223f, out[1], "eleven lines fit the requested frame")
+        paint.gap = 0
+        requireHybridEquals(9f, spacing(48f), "removing the gap preserves the requested line height")
     }
 
     private fun testRootSettingsEntry() {
@@ -833,41 +863,6 @@ object AndroidHybridRegressionTest {
         check(!publish(2, 2))
     }
 
-    private fun testFontStackGenericBeforeBundledDoesNotInvert() {
-        val bundled = mapOf("CustomFallback" to "app_assets/fonts/CustomFallback.ttf")
-        // Generic family ahead of bundled font must stop at generic (returning null), matching resolveStackTypeface.
-        val genericFirst = ExactFontRegistry.resolveStackAssetPathWith(
-            members = listOf("sans-serif", "CustomFallback"),
-            lookupAsset = { bundled[it] },
-            isInstalled = { false },
-        )
-        requireHybridEquals(null, genericFirst, "generic-first stack must not skip to bundled fallback")
-
-        // Bundled font ahead of generic selects the bundled asset.
-        val bundledFirst = ExactFontRegistry.resolveStackAssetPathWith(
-            members = listOf("CustomFallback", "sans-serif"),
-            lookupAsset = { bundled[it] },
-            isInstalled = { false },
-        )
-        requireHybridEquals("app_assets/fonts/CustomFallback.ttf", bundledFirst, "bundled-first stack resolves asset")
-
-        // Installed system font ahead of bundled font stops at installed system font.
-        val installedFirst = ExactFontRegistry.resolveStackAssetPathWith(
-            members = listOf("Roboto", "CustomFallback"),
-            lookupAsset = { bundled[it] },
-            isInstalled = { it == "Roboto" },
-        )
-        requireHybridEquals(null, installedFirst, "installed system font stops before bundled fallback")
-
-        // Missing unknown family falls through to bundled fallback.
-        val missingThenBundled = ExactFontRegistry.resolveStackAssetPathWith(
-            members = listOf("MissingFont", "CustomFallback", "sans-serif"),
-            lookupAsset = { bundled[it] },
-            isInstalled = { false },
-        )
-        requireHybridEquals("app_assets/fonts/CustomFallback.ttf", missingThenBundled, "missing family falls through to bundled")
-    }
-
     private fun testImageFlightCancelBeforeHandleInstallAndLateDemandHandshake() {
         val url = "https://cdn.example/photo.png"
         val k1 = ImageCacheKey(url, 64, 64, 0)
@@ -1441,29 +1436,29 @@ object AndroidHybridRegressionTest {
         }
 
         // Multi-line / min-content StaticLayout fallback with short line-height must also satisfy 0 <= baseline <= height.
-        multilineMetrics(24f, 43, 1, 34, ascPx, descPx, 9f, styled = false, density = density, out = out)
+        multilineMetrics(24f, 43, -16f, 1, 34, ascPx, descPx, 9f, styled = false, density = density, out = out)
         requireHybridEquals(9f, out[1], "min-content single line uses explicit 9dp height")
         requireHybridTrue(out[2] in 0f..out[1]) { "min-content 9dp baseline (${out[2]}) must stay within ${out[1]}" }
 
-        multilineMetrics(24f, 55, 2, 34, ascPx, descPx, 4f, styled = false, density = density, out = out)
+        multilineMetrics(24f, 55, -31f, 2, 34, ascPx, descPx, 4f, styled = false, density = density, out = out)
         requireHybridEquals(8f, out[1], "two lines at 4dp height")
         requireClose((34f - 15.09f) / density, out[2], "two lines at 4dp half-leading baseline")
         requireHybridTrue(out[2] in 0f..out[1]) { "two-line 4dp invariant" }
 
-        multilineMetrics(24f, 46, 2, 34, ascPx, descPx, 1f, styled = false, density = density, out = out)
+        multilineMetrics(24f, 46, -40f, 2, 34, ascPx, descPx, 1f, styled = false, density = density, out = out)
         requireHybridEquals(2f, out[1], "two lines at 1dp height")
         requireHybridEquals(2f, out[2], "two lines at 1dp baseline clamps to box height")
 
         // Styled multi-run paragraph retains larger span height without applying strut shift, and still clamps.
-        multilineMetrics(90f, 144, 1, 114, ascPx, descPx, 20f, styled = true, density = density, out = out)
+        multilineMetrics(90f, 144, 0f, 1, 114, ascPx, descPx, 20f, styled = true, density = density, out = out)
         requireHybridEquals(48f, out[1], "styled paragraph retains 48dp span height")
         requireClose(38f, out[2], "styled paragraph keeps unshifted span baseline")
 
-        multilineMetrics(90f, 30, 1, 45, ascPx, descPx, 0f, styled = true, density = density, out = out)
+        multilineMetrics(90f, 30, 0f, 1, 45, ascPx, descPx, 0f, styled = true, density = density, out = out)
         requireHybridEquals(10f, out[1], "styled degenerate layout height")
         requireHybridEquals(10f, out[2], "styled degenerate baseline still clamps to height")
 
-        multilineMetrics(0f, 0, 0, 0, ascPx, descPx, 9f, styled = false, density = density, out = out)
+        multilineMetrics(0f, 0, 0f, 0, 0, ascPx, descPx, 9f, styled = false, density = density, out = out)
         requireHybridEquals(0f, out[1], "zero lines height")
         requireHybridEquals(0f, out[2], "zero lines baseline")
     }

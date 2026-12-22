@@ -35,6 +35,58 @@ fn seeded_opening_a_video_reconciles_the_latest_level_only_for_that_load() {
 }
 
 #[test]
+fn seeded_speed_refusal_only_reaches_the_current_request_and_does_not_seek() {
+    let mut state = State::default();
+    let mut track = AudioTrack {
+        node: 7,
+        generation: 1,
+        source: "Talk".into(),
+        paused: false,
+    };
+    state.update(Some(&track));
+    let load = state.load;
+    assert!(state.request_rate(Some(1.25)));
+    assert!(state.validated(load));
+    state.sample(load, Sample::Duration(400_000_000));
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::DurationChange(40.))
+    ));
+    state.seek(&track, 19.);
+    assert_eq!(state.begin_seek(load), Some(190_000_000));
+    assert!(state.request_rate(Some(1.5)));
+    assert!(!state.rate_result(load, 1.25, false));
+    assert!(state.take_event(true).is_none());
+    assert!(state.rate_result(load, 1.5, false));
+    assert!(state.take_event(false).is_none());
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::RateRefused)
+    ));
+    assert!(state.playback(load).is_some());
+    assert!(!state.request_rate(Some(1.5)));
+    assert!(state.landed(load, 190_000_000));
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::TimeUpdate(19.))
+    ));
+    assert!(!state.ready());
+    assert!(state.take_event(true).is_none());
+    assert!(state.request_rate(Some(1.)));
+    assert!(state.rate_result(load, 1., true));
+    track.generation += 1;
+    state.update(Some(&track));
+    assert!(!state.rate_result(load, 1., false));
+    assert!(state.take_event(true).is_none());
+    assert!(state.validated(state.load));
+    assert!(state.rate_result(state.load, 1., true));
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::RateChanged)
+    ));
+}
+
+#[test]
 fn seeded_pause_press_finishes_before_the_clock_repaints() {
     use super::*;
     let root = tempfile::tempdir().unwrap();

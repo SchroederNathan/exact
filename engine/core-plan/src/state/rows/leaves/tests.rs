@@ -966,3 +966,145 @@ fn keyed_label_updates_validate_the_batch_and_keep_duplicate_order() {
         );
     }
 }
+
+#[test]
+fn fixed_label_styles_keep_their_fields_across_changed_reads_and_refusal() {
+    let source = r#"component App
+  state choose = false
+  state left = 1
+  state right = 1
+  action flip
+    choose = !choose
+  action grow
+    right = 100
+  action bump
+    left = 2
+  view
+    column
+      for i in [1, 3, 2] key=(i % 2)
+        text ((choose ? right : left) + i).toString() height=28 font-size=16
+"#;
+    let p = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let mut links = crate::DYNAMIC;
+    links.theme = None;
+    let mut session = crate::boot_selected(&p, 1, Default::default(), "/", 0., links).unwrap();
+    let before = installed_rows(&session).1.clone();
+    let ids = [1, 2, 3].map(|n| session.reader().node_at(n).unwrap().id);
+    let initial = rows_charge(&mut session).0;
+    let assert_labels = |s: &Session, labels: [&str; 3]| {
+        for (id, label) in ids.into_iter().zip(labels) {
+            assert_eq!(s.reader().get(id).unwrap().text, label);
+            assert_eq!(s.row_fields(id).len(), 2);
+            assert!(core::ptr::eq(s.row_fields(id), before.fields(id)));
+        }
+    };
+    #[cfg(debug_assertions)]
+    let evaluated = session.core().table_work().read().bindings_run;
+    session.action(ActionsId(0), &[]).unwrap();
+    assert_labels(&session, ["2", "4", "3"]);
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        session.core().table_work().read().bindings_run - evaluated,
+        3
+    );
+    *rows_charge(&mut session).1 = initial + 5;
+    #[cfg(debug_assertions)]
+    let prior = session.retained();
+    assert!(session.action(ActionsId(1), &[]).is_err());
+    assert_eq!(rows_charge(&mut session).0, initial);
+    #[cfg(debug_assertions)]
+    assert_eq!(session.retained(), prior);
+    assert_labels(&session, ["2", "4", "3"]);
+    *rows_charge(&mut session).1 = initial + 6;
+    session.action(ActionsId(1), &[]).unwrap();
+    assert_eq!(rows_charge(&mut session).0, initial + 6);
+    assert_labels(&session, ["101", "103", "102"]);
+    session.action(ActionsId(2), &[]).unwrap();
+    assert_labels(&session, ["101", "103", "102"]);
+    session.action(ActionsId(0), &[]).unwrap();
+    assert_eq!(rows_charge(&mut session).0, initial);
+    assert_labels(&session, ["3", "5", "4"]);
+}
+
+#[test]
+fn fixed_label_styles_leave_the_identifier_binding_live() {
+    use exact_core::keyed::Scalar;
+    let source = r#"component App
+  state tick = 7
+  action bump
+    tick = tick + 1
+  view
+    column
+      for i in [1, 2] key=i
+        text tick.toString() height=28 font-size=16 testId=(tick + i).toString()
+"#;
+    let p = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let mut links = crate::DYNAMIC;
+    links.theme = None;
+    let mut s = crate::boot_selected(&p, 1, Default::default(), "/", 0., links).unwrap();
+    let parent = s.reader().node_at(0).unwrap().id;
+    for tick in [8, 9] {
+        s.action(ActionsId(0), &[]).unwrap();
+        let rows = s.core().collection(parent).unwrap();
+        for i in [1, 2] {
+            let node = s.reader().node_at(i).unwrap();
+            assert_eq!(node.text, tick.to_string().as_str());
+            let fields = rows.row(node.id).unwrap().fields();
+            assert_eq!(fields[3], Scalar::Utf8((tick + i).to_string()));
+        }
+    }
+}
+
+#[test]
+fn label_receipts_validate_the_whole_batch_before_using_keys() {
+    use exact_core::keyed::{tree::update_labels, Scalar};
+    let source = r#"component App
+  view
+    column
+      for i in range(2) key=i
+        text "old"
+"#;
+    let p = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let mut s = crate::boot(&p, 1, Default::default()).unwrap();
+    let parent = s.reader().node_at(0).unwrap().id;
+    let rows = s.core.collection(parent).unwrap();
+    let base = rows.base();
+    let id = rows.iter().next().unwrap();
+    let Some(Scalar::Utf8(key)) = rows.row(id).unwrap().key(0).cloned() else {
+        panic!("row key");
+    };
+    let declaration = s.core.declaration(id).unwrap();
+    for (last, rollback) in [
+        ("other", false),
+        (key.as_str(), true),
+        (key.as_str(), false),
+    ] {
+        let stale = last != key;
+        let result = s.core.turn(|turn| {
+            let mut edits = [
+                (id, key.clone(), Some(Value::from("a"))),
+                (id, last.into(), Some(Value::from("b"))),
+            ];
+            let accepted = update_labels(turn, parent, declaration, &mut edits, Value::text)?;
+            assert_eq!(accepted, !stale);
+            if stale {
+                assert_eq!(turn.collection(parent).unwrap().base(), base);
+                assert_eq!(edits[0].1, key, "fallback lost the first key");
+            }
+            if rollback {
+                return Err(CoreFault::InvalidPlan);
+            }
+            Ok(())
+        });
+        assert_eq!(result.is_err(), rollback);
+        let changed = !stale && !rollback;
+        assert_eq!(
+            s.reader().node_at(1).unwrap().text,
+            if changed { "b" } else { "old" }
+        );
+        assert_eq!(
+            s.core.collection(parent).unwrap().base().version,
+            base.version + u64::from(changed)
+        );
+    }
+}

@@ -24,9 +24,8 @@ final class GestureShadow: CALayer {
     var raw: GestureInput? { self }
     // Gesture transaction
     // Reorder overlay
-    func checkLift(_ check: (Bool, String) -> Void) {
-        let rect = CGRect(x: 0, y: 0, width: 8, height: 8)
-        let host = SessionView(frame: rect, identity: 1, exactApp: nil, isPrimary: true, rooted: true)
+    func checkLift(in host: SessionView, _ check: (Bool, String) -> Void) {
+        let rect = host.bounds
         host.backgroundColor = .blue
         host.snapshot?.parents = [3: 2, 2: 1]
         let row = UIView(frame: rect)
@@ -97,8 +96,10 @@ final class GestureShadow: CALayer {
     let bridge = include_str!("../../../swift/GestureBridge.swift");
     let section =
         |start: &str, end: &str| &bridge[bridge.find(start).unwrap()..bridge.find(end).unwrap()];
-    let transaction = section("  fileprivate func noAnim(", "  func rejectReorderHold(");
-    let overlay = section("  func reorderImage(", "  func close()");
+    let transaction = section("  fileprivate func noAnim(", "  func resetRecycledRow(");
+    let reorder = include_str!("../../../motion/ReorderGesture.swift");
+    let overlay = &reorder[reorder.find("  func reorderImage(").unwrap()..];
+    let overlay = overlay.split_once("\n}").unwrap().0;
     let presenter = section(
         "  private func setVisual(",
         "  private func ancestorHitChain(",

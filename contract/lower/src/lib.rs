@@ -30,7 +30,7 @@ mod attrs;
 mod box_transform;
 mod bundled;
 mod labelled_by;
-pub use bundled::image_svg_paths;
+pub use bundled::{image_svg_paths, SvgImages};
 mod buttons;
 mod cells;
 mod chrome;

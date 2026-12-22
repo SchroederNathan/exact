@@ -268,9 +268,7 @@ pub fn check(evidence: &mut Value, products: &[&str]) -> Result<()> {
 }
 
 fn finish(failures: Vec<String>) -> Result<()> {
-    if failures.is_empty() {
-        return Ok(());
-    }
+    return_if!(failures.is_empty() => Ok(()));
     let rerun = [
         "cargo",
         "test",

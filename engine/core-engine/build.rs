@@ -1,28 +1,41 @@
 use std::{env, fs, path::PathBuf};
 
+fn enabled(name: &str) -> bool {
+    env::var_os(format!("CARGO_CFG_EXACT_{}", name.to_ascii_uppercase())).is_some()
+}
+
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_invokers)");
     println!("cargo:rustc-check-cfg=cfg(exact_android_canvas)");
     println!("cargo:rustc-check-cfg=cfg(exact_popovers)");
     println!("cargo:rustc-check-cfg=cfg(exact_selection_events)");
+    println!("cargo:rustc-check-cfg=cfg(exact_slider_text)");
+    println!("cargo:rustc-check-cfg=cfg(exact_dynamic_slider_text)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
+    println!("cargo:rustc-check-cfg=cfg(exact_mac_text_export)");
     println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
-    println!("cargo:rustc-check-cfg=cfg(exact_apple_markdown)");
+    println!("cargo:rustc-check-cfg=cfg(exact_markdown_labels)");
     println!("cargo:rustc-check-cfg=cfg(exact_sdui)");
     println!("cargo:rustc-check-cfg=cfg(exact_back_fence_active)");
     println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
     println!("cargo:rustc-check-cfg=cfg(exact_engine_development)");
-    let enabled = |name: &str| env::var_os(format!("CARGO_CFG_EXACT_{name}")).is_some();
     let no_std = enabled("CORE_NO_STD");
     let product = enabled("CORE_PRODUCT");
     let development = env::var_os("CARGO_FEATURE_DEVELOPMENT").is_some();
     let general = !no_std && !product;
     println!("cargo:rustc-check-cfg=cfg(exact_markdown_runs)");
-    if enabled("APPLE_MARKDOWN") || (general && enabled("TIER2_TEXT")) {
+    if enabled("APPLE_MARKDOWN") {
+        println!("cargo:rustc-cfg=exact_markdown_labels");
+    }
+    if enabled("APPLE_MARKDOWN") || enabled("MARKDOWN_LABELS") || (general && enabled("TIER2_TEXT"))
+    {
         println!("cargo:rustc-cfg=exact_markdown_runs");
     }
     if !product || enabled("CORE_DYNAMIC") {
         println!("cargo:rustc-cfg=exact_invokers");
+        if enabled("NATIVE") && !enabled("HOST_APPKIT") {
+            println!("cargo:rustc-cfg=exact_dynamic_slider_text");
+        }
     }
     if general && development {
         println!("cargo:rustc-cfg=exact_engine_development");
@@ -63,6 +76,7 @@ fn sides_visit() -> String {
             match t["feature"].as_str() {
                 None => String::new(),
                 Some("images") => "#[cfg(exact_canvas_images)] ".into(),
+                Some("native") if t["standalone"].as_str().is_some_and(enabled) => String::new(),
                 Some("native") => "#[cfg(exact_native)] ".into(),
                 Some("admission") => "#[cfg(exact_scene_admission)] ".into(),
                 Some("vectors") => "#[cfg(exact_vectors)] ".into(),

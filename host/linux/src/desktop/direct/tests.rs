@@ -41,10 +41,30 @@ fn seeded_keyboard_uses_each_shared_keymap_from_the_start() {
     let fd = rustix::fs::memfd_create("keymap", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
     let mut file = std::fs::File::from(fd);
     let source = br#"xkb_keymap {
-        xkb_keycodes "keys" { minimum=8; maximum=255; <AC01>=38; };
-        xkb_types "types" { type "ONE_LEVEL" { modifiers=none; map[None]=Level1; }; };
+        xkb_keycodes "keys" {
+            minimum=8; maximum=255; <AC01>=38;
+            <AC02>=39; <AC03>=40; <AC04>=41; <AC05>=42; <AC06>=43;
+            <AC07>=44; <AC08>=45; <AC09>=46; <AC10>=47; <AC11>=48; <AC12>=49;
+        };
+        xkb_types "types" {
+            type "ONE_LEVEL" { modifiers=none; map[None]=Level1; };
+            type "ALT_LEVEL" { modifiers=Mod1; map[None]=Level1; map[Mod1]=Level2; };
+        };
         xkb_compatibility "compat" {};
-        xkb_symbols "custom" { key <AC01> { [ z ] }; };
+        xkb_symbols "custom" {
+            key <AC01> { [ z ] };
+            key <AC02> { [ KP_Home ] };
+            key <AC03> { [ KP_Left ] };
+            key <AC04> { [ KP_Up ] };
+            key <AC05> { [ KP_Right ] };
+            key <AC06> { [ KP_Down ] };
+            key <AC07> { [ KP_Prior ] };
+            key <AC08> { [ KP_Next ] };
+            key <AC09> { [ KP_End ] };
+            key <AC10> { [ KP_Delete ] };
+            key <AC11> { [ KP_7 ] };
+            key <AC12> { type="ALT_LEVEL", [ e, eacute ] };
+        };
     };"#;
     file.write_all(source).unwrap();
     file.write_all(&[0]).unwrap();
@@ -53,23 +73,51 @@ fn seeded_keyboard_uses_each_shared_keymap_from_the_start() {
         file.seek(SeekFrom::Start(offset)).unwrap();
         let read = |size| keyboard::Keyboard::read(file.try_clone().unwrap().into(), size);
         assert!(read(size - 1).is_none());
-        let map = read(size).unwrap();
+        let mut map = read(size).unwrap();
         assert_eq!(map.translate(30).text, Some('z'));
-        #[cfg(feature = "wayland-fields")]
-        {
-            let mut map = map;
-            for (mask, allowed) in [
-                (0, false),
-                (4, true),
-                (5, false),
-                (12, false),
-                (68, false),
-                (132, false),
-            ] {
-                map.masks(mask, 0, 0, 0);
-                assert_eq!(map.clipboard_chord(), allowed, "mask {mask}");
-            }
+        // These keypad symbols come from the letter row, not physical keypad codes.
+        for (code, symbol) in (31..=38).zip(0xff50..=0xff57) {
+            assert_eq!(map.translate(code).symbol, symbol);
         }
+        assert_eq!(map.translate(39).symbol, 0xffff);
+        assert_eq!(map.translate(40).text, Some('7'));
+        // A level switch alone still produces text. With Alt it cannot go Back.
+        for mask in [0, 1, 4, 5, 8, 9, 12, 64, 68, 72, 128, 132, 136] {
+            map.masks(mask, 0, 0, 0);
+            for code in [30, 32, 39] {
+                assert_eq!(
+                    map.translate(code).reserved,
+                    mask & (8 | 64) != 0,
+                    "mask {mask}, code {code}"
+                );
+            }
+            #[cfg(feature = "wayland-routes")]
+            assert_eq!(
+                map.modifiers() == keyboard::ALT,
+                mask == 8,
+                "back, mask {mask}"
+            );
+            #[cfg(feature = "wayland-fields")]
+            assert_eq!(
+                map.modifiers() == keyboard::CONTROL,
+                mask == 4,
+                "clipboard, mask {mask}"
+            );
+        }
+        // Alt can also select a printable level. Only unconsumed modifiers
+        // reserve the stroke, including when the modifier is latched.
+        map.masks(0, 8, 0, 0);
+        assert!(map.translate(30).reserved);
+        let accented = map.translate(41);
+        assert_eq!(accented.text, Some('é'));
+        assert!(!accented.reserved);
+        map.masks(72, 0, 0, 0);
+        assert!(map.translate(41).reserved);
+        map.masks(0, 0, 1, 0);
+        assert!(map.shift());
+        assert!(!map.translate(41).reserved);
+        map.masks(0, 0, 0, 0);
+        assert!(!map.shift());
         assert_eq!(file.stream_position().unwrap(), offset);
     }
 }

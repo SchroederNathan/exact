@@ -124,7 +124,7 @@ func exact_snapshot_side_text(
 }
 
 final class Snapshot {
-  func name(_ id: UInt32) -> String { id == 23 ? "Restore" : "" }
+  func name(_ id: UInt32) -> String { id == 23 ? "Restore" : id == 22 ? "Edit" : "" }
   var subtitles: [UInt32: String] = [:]
   func text(_ id: UInt32) -> String { subtitles[id] ?? "" }
   let store = FakeSideStore()
@@ -143,13 +143,15 @@ final class Snapshot {
   var entries: [ExactSceneEntry] = []
   var mounting: [UInt32] = []
   var all: [UInt32] {
-    mounting + Array(chromes.keys) + Array(covered.keys) + Array(chromeItems.keys)
+    mounting + Array(chromes.keys) + Array(covered.keys)
+      + chromeItems.keys.filter { !mounting.contains($0) }
   }
   var blockedTargets: Set<UInt32> = []
   var inertNodes: Set<UInt32> = []
   var authoredInertNodes: Set<UInt32> = []
   var generations: [UInt32: UInt32] = [:]
 
+  func place(_ id: UInt32) -> Int? { all.firstIndex(of: id) }
   func children(_ id: UInt32) -> [UInt32] { kids[id] ?? [] }
   func inert(_ id: UInt32) -> Bool { inertNodes.contains(id) }
   func node(_ id: UInt32) -> ExactSceneNode? {
@@ -182,6 +184,8 @@ func shortcutBarItem(_ scene: Snapshot, _ id: UInt32) -> Bool {
 
 @MainActor func shortcutEditor(_ host: SessionView) -> UITextInput? { host.editor }
 
+final class AppDelegate: UIResponder, UIApplicationDelegate {}
+
 class ScreenController: UIViewController {
   var soleSession: SessionView?
 }
@@ -204,6 +208,7 @@ final class SessionView: UIView {
   var views: [UInt32: UIView] = [:]
   let modals = FakeModals()
   var entriesByOutlet: [UInt32: [ExactSceneEntry]] = [:]
+  var entryByNode: [UInt32: ExactSceneEntry] = [:]
   var pressed: [(UInt32, UInt32)] = []
   var glassItems = Set<UInt32>()
   var projectedSubtitles: [String?] = []
@@ -333,6 +338,9 @@ struct ChromeBarItemsMain {
     screen.soleSession = session
     let shortcut = (UInt64(SceneTable.shortcut.rawValue) << 32) | 23
     snap.store.texts[shortcut] = "Meta+Shift+S Control+Enter Cmd+Shift+s Meta++ Bad+S"
+    let edit = (UInt64(SceneTable.shortcut.rawValue) << 32) | 22
+    snap.store.texts[edit] = "Meta+Shift+S"
+    snap.mounting = [23, 22]
     let commands = screen.keyCommands ?? []
     let matches = commands.filter { $0.input == "s" }
     guard let restore = matches.first else {
@@ -351,6 +359,14 @@ struct ChromeBarItemsMain {
       session.editor.markedTextRange == nil && session.editor.text == "draft", "marked shortcut")
     check(session.pressed.count == 1 && session.pressed.first?.0 == 23, "shortcut press")
     session.pressed.removeAll()
+    snap.mounting.reverse()
+    screen.validate(restore)
+    check(restore.title == "Edit", "shortcut kept its old title after a reorder")
+    _ = screen.perform(restore.action, with: restore)
+    check(session.pressed.map { $0.0 } == [22], "shortcut ignored the new button order")
+    session.pressed.removeAll()
+    snap.mounting = []
+    snap.store.texts[edit] = nil
     snap.blockedTargets.insert(23)
     check(screen.keyCommands?.contains { $0.input == "s" } != true, "disabled shortcut")
     _ = screen.perform(restore.action, with: restore)

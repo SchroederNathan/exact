@@ -119,6 +119,7 @@ struct ExactSceneEntry {
   var route: UInt32 = 0
   var presentation: UInt32 = 0
   var column: UInt32 = 0
+  var modal_group: UInt32 = 0
 }
 struct ExactSceneAuthored {
   var node: UInt32
@@ -358,6 +359,7 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
   nil
 }
 @MainActor func resultParent(_ host: SessionView, _ id: UInt32) -> UIView? { nil }
+@MainActor func acceptsOwner(_: SessionView, _ route: UInt32) -> Bool { route != 0 }
 @MainActor func allowZeroScrollSeed() -> Bool { false }
 @MainActor func nativeSearchField(_ view: UIView?) -> Bool { false }
 @MainActor func applySearchGate(_ view: UIView, _ scene: Snapshot, _ node: ExactSceneNode) {}
@@ -443,7 +445,8 @@ final class SessionView: UIView {
   func entryGroups() -> [UInt32: [ExactSceneEntry]] { active ? [1: snapshot?.entries ?? []] : [:] }
   func modalEntryGroups() -> [(group: UInt32, entries: [ExactSceneEntry])] { [] }
   func splitColumnNav(_ outlet: UInt32, _ column: UInt32) -> UINavigationController? { nil }
-  func entryContent(_ entry: ExactSceneEntry) -> CGRect { .zero }
+  var contentRect = CGRect.zero
+  func entryContent(_ entry: ExactSceneEntry) -> CGRect { contentRect }
   func finishPendingPops() {}
   func retireNavigationView(_ view: UIView) -> Bool { false }
   func presentedEntries(_ entries: [ExactSceneEntry]) -> [ExactSceneEntry] { entries }
@@ -473,6 +476,8 @@ final class SessionView: UIView {
   func applyNativeAppearances(_ touched: Set<UInt32>, _ gates: Set<UInt32>) {
     onAppearance?()
   }
+  func updateShortcutMenu(_: Revision, _: Bool, _: [UInt32]) {}
+  func applyButtonHint(_: UIView, _: ExactSceneNode, _: Snapshot) {}
   func updateDocumentTitle(contextChanged: Bool, revision: SceneRevision) {}
   func headingFont(_ id: UInt32) -> UIFont? { nil }
   func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
@@ -506,6 +511,31 @@ struct ReadoutApplierProbeMain {
   static func main() {
     var failures: [String] = []
     func check(_ ok: Bool, _ msg: String) { if !ok { failures.append(msg) } }
+
+    do {
+      let host = SessionView(frame: .zero)
+      let scene = Snapshot()
+      host.snapshot = scene
+      scene.nodes = [
+        1: ExactSceneNode(node: 1, y: 62), 2: ExactSceneNode(node: 2, x: 8, y: 34),
+        3: ExactSceneNode(node: 3, y: 5), 4: ExactSceneNode(node: 4, x: 2),
+      ]
+      scene.parents = [4: 3, 3: 2, 2: 1]
+      host.controllers[1] = UIViewController()
+      host.contentRect.origin = CGPoint(x: 1, y: 7)
+      host.entryByNode[4] = ExactSceneEntry(visit: 1, node: 4, outlet: 1)
+      check(
+        host.placement(4)?.1.origin == CGPoint(x: 11, y: 46),
+        "a nested page lost its panel offsets or counted its outlet twice")
+      host.entryByNode[4]?.modal_group = 1
+      check(host.placement(4)?.1.origin == CGPoint(x: 3, y: 7), "a sheet inherited panel offsets")
+      host.entryByNode[4] = ExactSceneEntry(visit: 1, node: 4, outlet: 1, column: 1)
+      check(
+        host.placement(4)?.1.origin == CGPoint(x: 3, y: 7),
+        "a detail column inherited panel offsets")
+      host.entryByNode[4] = ExactSceneEntry(visit: 1, node: 4, outlet: 1, route: 1)
+      check(host.placement(4)?.1.origin == CGPoint(x: 2, y: 0), "a reported root moved twice")
+    }
 
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let host = SessionView(frame: window.bounds)
@@ -620,6 +650,8 @@ struct ReadoutApplierProbeMain {
     host.onProjection = nil
     check(observations == [true], "search restoration must notify once after layout")
     check(!spinner.isUserInteractionEnabled, "updating a readout enabled touch input")
+    // Exercise the mount guard after search restoration can no longer move the spinner back.
+    host.mount(27)
     check(
       spinner.superview !== headerView && chromeOwnsReadoutView(host, 27, spinner),
       "subsequent mount reparented bar-owned readout into header")

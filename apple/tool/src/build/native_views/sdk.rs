@@ -18,9 +18,7 @@ pub(super) struct Graph {
 
 pub(super) fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
     reject_if!(dir.is_symlink() => "{} may not be a symlink", dir.display());
-    if !dir.try_exists().map_err(|e| e.to_string())? {
-        return Ok(Vec::new());
-    }
+    return_if!(!dir.try_exists().map_err(|e| e.to_string())? => Ok(Vec::new()));
     let mut result = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
         let path = entry.map_err(|e| e.to_string())?.path();
@@ -133,9 +131,7 @@ impl Graph {
         lock: &Path,
         links: &mut Vec<String>,
     ) -> Result<Vec<String>, String> {
-        if self.packages.is_empty() {
-            return Ok(vec![]);
-        }
+        return_if!(self.packages.is_empty() => Ok(vec![]));
         let root = ctx.out.join("AppSDK");
         let sources = root.join("Sources/ExactAppSDK");
         fs::create_dir_all(&sources).map_err(|e| e.to_string())?;

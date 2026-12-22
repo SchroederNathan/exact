@@ -84,6 +84,8 @@ pub enum HostCommand<Id = u32, Target = u32> {
     ScrollBy(Id, [u32; 2]),
     /// The authored URL. The host checks it, since only the host knows its schemes.
     OpenUrl(String),
+    #[cfg(exact_mac_text_export)]
+    TextExport(u32, Box<(String, String)>),
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -138,6 +140,9 @@ pub(super) struct WindowState {
     /// attached to a shared `ExactApp` (`LLP 1258.001` D3).
     #[cfg(not(exact_core_no_std))]
     pub(super) local_app_scheme: u8,
+    /// The foreground interval of the press being dispatched, consumed by its first save.
+    #[cfg(exact_mac_text_export)]
+    pub(super) export_activation: u32,
     /// Host commands in action order, before field names resolve.
     #[cfg(not(exact_core_no_std))]
     pub(super) pending_host_commands: Vec<PendingHostCommand>,
@@ -325,7 +330,7 @@ impl HostConfig {
     ) -> SessionInputs {
         let mut inputs =
             SessionInputs::with_column(scene_session, self.column).expect("kernel font column");
-        #[cfg(exact_apple_markdown)]
+        #[cfg(exact_markdown_labels)]
         {
             inputs.markdown_runs = Some(crate::carried::markdown::runs);
         }
@@ -574,8 +579,6 @@ impl<const SELECT: u32> PublicationState<SELECT> {
     pub(super) fn delta_allowed(&self, allowed: bool, #[cfg(test)] seed: Seed) -> bool {
         #[cfg(test)]
         let allowed = allowed && seed != Seed::FullProjection;
-        #[cfg(exact_native)]
-        let allowed = allowed && !self.sites.snap && !self.sites.reorder;
         // A one-node projection already visits only the affected leaf.
         !cfg!(exact_text_root) && allowed && !self.status.recovering()
     }
@@ -727,10 +730,12 @@ impl<const SELECT: u32> PublicationState<SELECT> {
     }
 }
 
-/// Non-`no_std` call refusal log and settlement counters.
+/// Session call provenance, refusal log and settlement counters.
 #[cfg(not(exact_core_no_std))]
 #[derive(Default)]
 pub(super) struct CallMetrics {
+    #[cfg(feature = "app-modules")]
+    pub(super) activated: alloc::collections::BTreeSet<Ticket>,
     pub(super) refusals: alloc::collections::BTreeMap<Ticket, String>,
     pub(super) keep_finished: core::cell::Cell<bool>,
     pub(super) settled: core::cell::Cell<usize>,
@@ -740,6 +745,8 @@ pub(super) struct CallMetrics {
 #[cfg(not(exact_core_no_std))]
 impl CallMetrics {
     pub(super) fn reset(&mut self) {
+        #[cfg(feature = "app-modules")]
+        self.activated.clear();
         self.refusals.clear();
         self.settled.set(0);
     }

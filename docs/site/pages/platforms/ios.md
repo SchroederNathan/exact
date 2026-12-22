@@ -63,6 +63,8 @@ If `apple.environment` reports a missing catalogue or a stale stamp, rerun the p
 
 The build derives the app's privacy manifest (`PrivacyInfo.xcprivacy`) from the compiled Contract plan and host APIs. It refuses raw `host.ios.infoPlist` and `host.ios.entitlements` dictionaries: an app asks for access through grants and [packages](../../../@main/modules/AUTHORING.md#ask-for-access) instead.
 
+To play your own haptic patterns, bind cues to AHAP files under `apple.haptics`, as in [Core Haptics patterns on iOS](../ios-haptics.md). The [host settings](../../../@main/contract/reference/APP-JSON.md#hosts-and-release) reference lists the keys that `host` takes for each platform.
+
 ## Build the app
 
 `exact build ios` stamps the app onto a prebuilt iOS host. When you install Exact from a clone, build that host from the clone and pass it with `--host-pack`. The host matches the clone's commit, so build it again after you update the clone. Run this command in the clone to put the Simulator host beside your app's directory.
@@ -106,7 +108,7 @@ To package the app for phones, the App Store or EAS Submit, follow [Export a mob
 
 ## Export a prepared file
 
-`exact check ios` and `exact check macos` both refuse `saveFile` and `showSaveFilePicker`. Contract recognizes `saveFile("export", "app:/data/prepared.zip", "Vocabulary.zip")` as a request to copy an existing file. `showSaveFilePicker` asks only for a destination. Neither command opens a panel or sends a completion event on these hosts. The iOS [file input](../controls.md#which-control-each-host-draws) imports files.
+`exact check ios` and `exact check macos` both refuse `saveFile("export", "app:/data/prepared.zip", "Vocabulary.zip")`, which requests a copy of an existing file, and `showSaveFilePicker`, which asks only for a destination. iOS also refuses the [text form of `saveFile` available on macOS](macos.md#export-a-text-file). The iOS [file input](../controls.md#which-control-each-host-draws) imports files.
 
 For **Save As**, let an [app-owned module](../../../@main/modules/AUTHORING.md#choose-the-public-interface) keep the prepared ZIP and present the picker. Run `exact module new deck` in the app directory and replace `modules/deck/module.contract` with this declaration.
 

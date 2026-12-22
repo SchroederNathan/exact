@@ -11,7 +11,8 @@ use std::{
     sync::LazyLock,
 };
 
-pub(crate) mod columns;
+mod columns;
+pub(crate) mod construct;
 pub(crate) mod flex;
 mod grid;
 mod scroll;
@@ -461,6 +462,14 @@ impl<'a> Input<'a> {
     fn fresh_name(&mut self, names: &mut BTreeSet<&'a str>) -> Option<&'a str> {
         let name = self.name()?;
         names.insert(name).then_some(name)
+    }
+
+    fn global_binding(&mut self, kind: &str, names: &mut BTreeSet<&'a str>) -> Option<&'a str> {
+        self.exact_word(kind)?;
+        let name = self.fresh_name(names)?;
+        global_variable_name(name).then_some(())?;
+        self.expect("=")?;
+        Some(name)
     }
 
     fn exact_word(&mut self, word: &str) -> Option<()> {

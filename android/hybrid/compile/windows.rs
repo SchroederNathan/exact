@@ -13,8 +13,11 @@ pub(crate) const KOTLIN: &str = "android/hybrid/app/src/main/java/exact/android"
 
 #[derive(Default)]
 pub(crate) struct Features {
+    stub_inputs: bool,
     images: bool,
+    image_sizes: bool,
     paragraphs: bool,
+    decoration: bool,
     gradients: bool,
     tier2: bool,
     colours: bool,
@@ -36,9 +39,11 @@ fn kotlin_files(src: &Path) -> Result<Vec<PathBuf>> {
 impl Features {
     pub(crate) fn for_plan(plan: &Plan) -> Self {
         let images = link::plan_uses_images(plan);
+        let image_sizes = exact_core_plan::native_tables::uses_image_sizes(plan);
         let tier2 = link::plan_needs_tier2_text(plan);
         let colours = link::plan_uses_colour_roles(plan);
         let material = link::material_sp(plan);
+        let decoration = link::plan_uses_text_decoration(plan);
         let mut flags = vec!["--cfg=exact_android_canvas", "--cfg=exact_native"];
         if !colours {
             flags.push("--cfg=exact_no_scene_colours");
@@ -46,28 +51,53 @@ impl Features {
         if tier2 || images || material.is_some() || link::plan_uses_android_typography(plan) {
             flags.push("--cfg=exact_typography");
         }
+        if decoration {
+            flags.push("--cfg=exact_text_decoration");
+        }
         if tier2 {
             flags.push("--cfg=exact_tier2_text");
         }
         if images {
             flags.push("--cfg=exact_canvas_images");
         }
+        if image_sizes {
+            flags.push("--cfg=exact_android_image_sizes");
+        }
         if link::plan_uses_color_scheme(plan) || link::plan_uses_accent_color(plan) {
             flags.push("--cfg=exact_scene_admission");
         }
         Self {
+            stub_inputs: !crate::uses_single_line_inputs(plan),
             images,
+            image_sizes,
             tier2,
             gradients: link::plan_uses_gradient(plan),
             paragraphs: link::plan_uses_paragraphs(plan),
+            decoration,
             colours,
             material,
             link_flags: flags,
         }
     }
 
+    pub(crate) fn jni_map(&self) -> String {
+        let mut map = String::from("{ global: Java_exact_android_Native_*;");
+        if self.colours {
+            map.push_str(" Java_exact_android_DynamicPaletteNative_*;");
+        }
+        if self.image_sizes {
+            map.push_str(" Java_exact_android_images_ImageNative_report;");
+        }
+        map.push_str(" local: *; };");
+        map
+    }
+
     pub(crate) fn kotlin_sources(&self, src: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
         let mut sources = kotlin_files(src)?;
+        if self.stub_inputs {
+            sources.retain(|p| !p.ends_with("InputEditText.kt"));
+            sources.push(src.join("fields/InputEditTextStub.kt"));
+        }
         if self.tier2 {
             sources.retain(|p| !p.ends_with("Tier2HostStub.kt"));
             sources.extend(kotlin_files(&src.join("tier2"))?);
@@ -86,6 +116,10 @@ impl Features {
             sources.retain(|p| !p.ends_with("ParagraphStub.kt"));
             sources.push(src.join("paragraph/Paragraph.kt"));
         }
+        if self.decoration {
+            sources.retain(|p| !p.ends_with("TextDecorationStub.kt"));
+            sources.push(src.join("text/TextDecoration.kt"));
+        }
         if let Some(samples) = &self.material {
             sources.retain(|p| !p.ends_with("WindowFont.kt"));
             let font = dir.join("WindowFont.kt");
@@ -98,6 +132,10 @@ impl Features {
             sources.retain(|p| {
                 !p.ends_with("ExactSymbolStub.kt") && !p.ends_with("ImageStoreStub.kt")
             });
+            if self.image_sizes {
+                sources.retain(|p| !p.ends_with("ImageSizesStub.kt"));
+                sources.push(src.join("images/ImageSizes.kt"));
+            }
             sources.push(src.join("symbols/ExactSymbolRenderer.kt"));
             for name in ["AppFiles.kt", "ImageDiskCache.kt", "ImageStore.kt"] {
                 sources.push(src.join("images").join(name));
@@ -254,18 +292,7 @@ pub(crate) fn compile_rust(
     let step = "prepare Android source inputs";
     let links = dir.join("core-links.rs");
     let map = dir.join("jni.map");
-    let palette = if features.colours {
-        "Java_exact_android_DynamicPaletteNative_*;"
-    } else {
-        ""
-    };
-    io(
-        fs::write(
-            &map,
-            format!("{{ global: Java_exact_android_Native_*; {palette} local: *; }};"),
-        ),
-        step,
-    )?;
+    io(fs::write(&map, features.jni_map()), step)?;
     let target = dir.join("target");
     let command = |op: &str, package: &str| {
         let mut cmd = cargo(root, sdk);
@@ -287,6 +314,9 @@ pub(crate) fn compile_rust(
             .args(features.tier2.then_some("--tier2")),
         "generate Android core links",
     )?;
+    if !features.stub_inputs {
+        flags.push("--cfg=exact_single_line_inputs");
+    }
     if features.colours {
         flags.push("--cfg=exact_dynamic_colours");
     }
@@ -324,7 +354,27 @@ pub(crate) fn compile_rust(
     io(fs::rename(lib, dir.join("host.so")), step)
 }
 
+/// Check the installed recipe without fetching the builder. Setup checks Hello itself.
+pub fn check_installed(root: &Path, app: Option<&Path>) -> Result<()> {
+    let example = root.join("examples/hello");
+    let app = app.unwrap_or(&example);
+    crate::check_plain_app(app)?;
+    let sdk = |dir: &Path| crate::minimum_sdk(&contract::Manifest::read(dir)?.json, false);
+    let api = sdk(&example)?;
+    if sdk(app)? != api {
+        return Err(format!(
+            "Select a host with the app's minimum SDK. This Android host requires API {api}."
+        ));
+    }
+    compile_for(app, Some(&root.join("android")), true, true).map(drop)
+        .map_err(|e| format!("{e} The installed host fits Hello with a different app ID or label text. For a different plan, use --host-pack STAGE."))
+}
+
 pub fn compile(app: &Path, pack: Option<&Path>, relink: bool) -> Result<Plan> {
+    compile_for(app, pack, relink, false)
+}
+
+fn compile_for(app: &Path, pack: Option<&Path>, relink: bool, installed: bool) -> Result<Plan> {
     let source = app.join("app.contract");
     let Ok(contract::PortCompiled::Ordinary(plan, _)) =
         contract::compile_path_ported_for_target(&source, "android")
@@ -354,9 +404,36 @@ pub fn compile(app: &Path, pack: Option<&Path>, relink: bool) -> Result<Plan> {
     if providers.exists() {
         return Err("Android resource linking does not support generated host providers.".into());
     }
-    crate::hybrid_verify::check_resource_plan(pack, &plan)?;
+    crate::hybrid_verify::package::check_resources(pack, &plan, installed)?;
     images(app, &plan, None)?;
     Ok(plan)
+}
+
+/// Validate before the CLI creates the output directory. Keep the checked plan
+/// for staging and the final APK comparison.
+#[cfg(windows)]
+pub fn prepare<'a>(
+    app: &'a Path,
+    pack: Option<&'a Path>,
+    explicit: bool,
+    link_resources: bool,
+) -> Result<impl FnOnce(&Path) -> Result<()> + 'a> {
+    let installed = pack.is_some() && !explicit;
+    let relink = !explicit || link_resources;
+    let plan = compile_for(app, pack, relink, installed)?;
+    Ok(move |apk: &Path| {
+        let dir = apk.parent().ok_or("Missing APK output directory")?;
+        let assets = relink.then(|| stage(app, dir, &plan)).transpose()?;
+        crate::hybrid_verify::package::package(
+            pack,
+            app,
+            apk,
+            Some(&plan),
+            assets.as_deref(),
+            installed,
+        )
+        .map(drop)
+    })
 }
 
 pub fn stage(app: &Path, dir: &Path, plan: &Plan) -> Result<PathBuf> {

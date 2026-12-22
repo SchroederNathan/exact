@@ -58,6 +58,10 @@ impl Document {
 }
 
 impl Sources for Document {
+    #[cfg(feature = "button-access")]
+    const COMMAND_BUTTONS: bool = super::LIST_BUTTONS;
+    #[cfg(feature = "button-access")]
+    const SCROLL_BUTTONS: bool = super::LIST_BUTTONS;
     #[cfg(feature = "paired-arrows")]
     const ROOT_GRID: Option<&'static str> = super::ROOT_GRID;
     const TEXT_EXPORT: bool = true;
@@ -79,22 +83,20 @@ impl Calls for Document {
 }
 
 #[cfg(windows)]
-pub fn launch_path(title: &str, filter: (&str, &str)) -> Result<Option<PathBuf>, String> {
-    one_path(std::env::args_os().skip(1).map(PathBuf::from), || {
-        exact_windows::choose_file(title, filter).map_err(|e| e.to_string())
-    })
+pub fn paths() -> impl Iterator<Item = PathBuf> {
+    std::env::args_os().skip(1).map(PathBuf::from)
 }
 
 #[cfg(any(windows, test))]
-pub fn one_path(
+pub fn one_path<T: From<PathBuf>>(
     mut args: impl Iterator<Item = PathBuf>,
-    choose: impl FnOnce() -> Result<Option<PathBuf>, String>,
-) -> Result<Option<PathBuf>, String> {
+    choose: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     let Some(path) = args.next() else {
         return choose();
     };
     if args.next().is_some() {
         return Err("Open one file at a time.".into());
     }
-    Ok(Some(path))
+    Ok(path.into())
 }

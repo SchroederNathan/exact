@@ -270,60 +270,94 @@ fn take_fields<V>(node: &mut Node<V>, text: fn(&V) -> &str) -> Vec<Scalar> {
         [Scalar::U32(node.declaration), Scalar::U32(node.kind as u32)],
     )
 }
-// Validate shape and identity for the entire batch before calling the text
-// projection. Mixed receipts still have to follow intermediate live sets.
 fn apply_labels<V>(
     turn: &mut Turn<'_>,
     parent: SlotId,
     edits: &mut [Placed<V>],
     text: fn(&V) -> &str,
 ) -> Result<bool, CoreFault> {
+    project_labels(turn, parent, edits, text, |edit| {
+        let Placed::Update { id, node } = edit else {
+            return None;
+        };
+        if node.row.test_id.is_some() {
+            return None;
+        }
+        Some((
+            *id,
+            &mut node.row.key,
+            node.row.text.as_ref()?,
+            node.declaration,
+            node.kind,
+        ))
+    })
+}
+
+/// A retained text leaf needs no children or declarations to publish.
+/// A refused text or stale identity leaves all keys available for full placement.
+pub fn update_labels<V>(
+    turn: &mut Turn<'_>,
+    parent: SlotId,
+    declaration: u32,
+    labels: &mut [(SlotId, String, Option<V>)],
+    text: fn(&V) -> &str,
+) -> Result<bool, CoreFault> {
+    project_labels(turn, parent, labels, text, |(id, key, v)| {
+        Some((*id, key, v.as_ref()?, declaration, LayoutKind::Text))
+    })
+}
+
+type Label<'a, V> = (SlotId, &'a mut String, &'a V, u32, LayoutKind);
+
+// Validate the whole receipt before projecting a value or consuming a key.
+fn project_labels<V, T>(
+    turn: &mut Turn<'_>,
+    parent: SlotId,
+    edits: &mut [T],
+    text: fn(&V) -> &str,
+    label: impl Fn(&mut T) -> Option<Label<'_, V>>,
+) -> Result<bool, CoreFault> {
     let Some(current) = turn.collection(parent) else {
         return Ok(false);
     };
     if current.binding.declared_kind.is_none()
-        || !edits.iter().all(|edit| {
-            let Placed::Update { id, node } = edit else {
+        || !edits.iter_mut().all(|edit| {
+            let Some((id, key, _, declaration, kind)) = label(edit) else {
                 return false;
             };
             let Some(KeyedRow {
                 fields: RowFields::Declared(row),
                 ..
-            }) = current.row(*id)
+            }) = current.row(id)
             else {
                 return false;
             };
-            node.row.text.is_some()
-                && turn.session.arena.contains(*id)
-                && node.row.test_id.is_none()
+            turn.session.arena.contains(id)
                 && row.has_text()
                 && !row.has_test_id()
                 && row.test_id.is_none()
-                && node.declaration == row.declaration
-                && node.kind as u32 == row.kind
-                && matches!(&row.key,Scalar::Utf8(key) if *key==node.row.key)
+                && row.declaration == declaration
+                && row.kind == kind as u32
+                && matches!(&row.key, Scalar::Utf8(k) if k == key)
         })
     {
         return Ok(false);
     }
-    // Compare against the original receipt, including repeated IDs. A change
-    // can become redundant after an earlier update to the same slot.
+    // Compare against the original receipt, including repeated IDs.
     let mut changes = Vec::new();
     let count = edits.len();
     for edit in edits {
-        let Placed::Update { id, node } = edit else {
-            unreachable!()
-        };
-        let value = text(node.row.text.as_ref().unwrap());
+        let (id, key, value, _, _) = label(edit).unwrap();
+        let value = text(value);
         if !current
-            .row(*id)
+            .row(id)
             .unwrap()
             .with_text_field(1, |s| s == value)?
         {
             if changes.is_empty() {
                 changes.try_reserve_exact(count)?;
             }
-            changes.push((*id, core::mem::take(&mut node.row.key), value));
+            changes.push((id, core::mem::take(key), value));
         }
     }
     if changes.is_empty() {

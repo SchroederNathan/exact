@@ -1,5 +1,6 @@
 package exact.android
 
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
@@ -301,11 +302,17 @@ open class TextMeasurer(
         val size = if (node.fontSize > 0f) node.fontSize else 14f
         val weight = if (node.fontWeight > 0) node.fontWeight else 400
         val spacing = node.letterSpacing / size
-        val baseKey = paintKey(size, weight, node.fontFamily, node.italic, node.tabularNums, spacing)
+        var baseKey = paintKey(size, weight, node.fontFamily, node.italic, node.tabularNums, spacing)
+        // Bits 14 and 15 are free above the ten-bit weight and the two font flags.
+        if (TEXT_DECORATION) baseKey = baseKey xor ((node.textFlags and 12).toLong() shl 12)
         val fullKey = baseKey xor (argb.toLong() * 0x9E3779B97F4A7C15UL.toLong())
         drawPaints[fullKey]?.let { if (it.color == argb && it.letterSpacing == spacing) return it }
         val face = typefaceFor(drawTypefaces, node.fontFamily, weight, node.italic)
         val created = newPaint(size, face, node.tabularNums, spacing)
+        if (TEXT_DECORATION) {
+            created.isUnderlineText = node.textFlags and 4 != 0
+            created.isStrikeThruText = node.textFlags and 8 != 0
+        }
         created.color = argb
         drawPaints[fullKey] = created
         return created
@@ -357,9 +364,8 @@ open class TextMeasurer(
             if (ellipsize) builder.setEllipsize(TextUtils.TruncateAt.END)
         }
         if (lineHeight.isFinite() && lineHeight > 0f) {
-            // StaticLayout advances in whole pixels. Round the target before subtracting the face's advance.
-            val natural = paint.getFontMetricsInt(null)
             val pitch = (lineHeight * density).roundToInt()
+            val natural = paint.layoutAdvancePx(pitch)
             if (natural > 0) builder.setLineSpacing((pitch - natural).toFloat(), 1f)
         }
         return builder.build()
@@ -380,6 +386,7 @@ open class TextMeasurer(
         multilineMetrics(
             widest,
             layout.height,
+            layout.spacingAdd,
             layout.lineCount,
             firstBaseline,
             fm.ascent,
@@ -395,6 +402,14 @@ open class TextMeasurer(
             out[2] = clampBaseline((firstBaseline + shift) / density, out[1])
         }
     }
+}
+
+internal fun TextPaint.layoutAdvancePx(pitch: Int): Int {
+    val metrics = Paint.FontMetricsInt()
+    val withGap = getFontMetricsInt(metrics)
+    val advance = metrics.descent - metrics.ascent
+    // Android omits the gap between baselines. Preserve the existing negative spacing for tight lines.
+    return if (pitch < advance) withGap else advance
 }
 
 internal fun clampBaseline(baseline: Float, height: Float): Float {
@@ -436,6 +451,7 @@ internal fun singleLineMetrics(
 internal fun multilineMetrics(
     widestPx: Float,
     layoutHeightPx: Int,
+    spacingAddPx: Float,
     lines: Int,
     firstBaselinePx: Int,
     ascentPx: Float,
@@ -450,7 +466,11 @@ internal fun multilineMetrics(
     val targetLinePx = if (explicit) lineHeight * scale else descentPx - ascentPx
     val heightPx = paragraphHeight(layoutHeightPx, lines, targetLinePx, explicit, styled)
     val height = if (explicit && !styled) {
-        ceil((lines * lineHeight).coerceAtLeast(0f))
+        val requested = ceil(lines * lineHeight)
+        // Each advance rounds independently. Extend only a frame that falls short in pixels.
+        if (lines > 1 && spacingAddPx >= 0f && (requested * scale).roundToInt() < layoutHeightPx) {
+            layoutHeightPx / scale
+        } else requested
     } else {
         ceil((heightPx / scale).coerceAtLeast(0f))
     }

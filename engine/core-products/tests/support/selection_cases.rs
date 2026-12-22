@@ -1029,8 +1029,35 @@ pub fn compile(output: &Path, name: &str, variant: &str, source: &str) -> Plan {
         ),
         _ => None,
     };
-    match forma {
-        Some(design) => themed(output, name, source, design),
-        None => contract::compile(source).unwrap_or_else(|e| panic!("{name}: {e:?}")),
+    if let Some(design) = forma {
+        return themed(output, name, source, design);
+    }
+    let mut plan = contract::compile(source).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    match name {
+        "display-length" | "offset-basis" => {
+            let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
+            if name == "display-length" {
+                builder.theme_entry("flex", "", "#123456");
+            } else {
+                // A sibling's token resolves to the relative child's literal inset.
+                builder.theme_token("25%", "", "50%", 1, &[]);
+            }
+            builder.finish().unwrap()
+        }
+        "metric" => {
+            if variant == "with" {
+                let at = plan.strings.iter().position(|s| s == "0.875em").unwrap();
+                plan.strings.set(at, "-exact-grouped-card-inset");
+            }
+            for b in plan.bindings.to_mut().iter_mut() {
+                if b.kind == exact_plan::BindingKind::Style
+                    && b.id == exact_schema::StyleId::MarginLeft as u16
+                {
+                    b.written = false;
+                }
+            }
+            plan
+        }
+        _ => plan,
     }
 }

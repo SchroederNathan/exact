@@ -124,6 +124,61 @@ fn extend_to(app: &mut Display<Table>, address: &str) {
 }
 
 #[test]
+fn seeded_selection_summarizes_values_without_writing_a_formula() {
+    let mut app = open("Price\tItem\n0.1\tTea\n=A2*2\t\n0\tCake\n\t=1/0");
+    let summary = |app: &Display<Table>| app.host.text("selection-summary");
+    assert_eq!(summary(&app), None);
+    click(&mut app, "column-A");
+    assert_eq!(
+        summary(&app).as_deref(),
+        Some("Sum 0.3 · Avg 0.1 · 3 numbers")
+    );
+    click(&mut app, "toggle");
+    assert_eq!(
+        summary(&app).as_deref(),
+        Some("Sum 0.3 · Avg 0.1 · 3 numbers")
+    );
+    click(&mut app, "all");
+    assert_eq!(
+        summary(&app).as_deref(),
+        Some("10 cells selected · 1 error")
+    );
+    click(&mut app, "B3");
+    extend_to(&mut app, "B1");
+    assert_eq!(summary(&app).as_deref(), Some("3 cells selected"));
+    key(&mut app, "Escape", false);
+    assert_eq!(summary(&app), None);
+    assert_eq!(app.host.title(), Some("Sheet"));
+    assert_eq!(app.host.unanswered(), 0);
+
+    let mut fractions = open("=1/3\t1\t2");
+    click(&mut fractions, "C1");
+    extend_to(&mut fractions, "A1");
+    assert_eq!(
+        summary(&fractions).as_deref(),
+        Some("Sum 3.3333 · Avg 1.1111 · 3 numbers")
+    );
+    let mut large = open(&format!(
+        "1{}\t1{}\t=A1*B1\t=C1",
+        "0".repeat(200),
+        "0".repeat(108)
+    ));
+    click(&mut large, "C1");
+    extend_to(&mut large, "D1");
+    assert_eq!(
+        summary(&large).as_deref(),
+        Some("2 cells selected · Sum out of range")
+    );
+
+    let mut tall = open(&"2\n".repeat(1024));
+    click(&mut tall, "column-A");
+    assert_eq!(
+        summary(&tall).as_deref(),
+        Some("Sum 2048 · Avg 2 · 1024 numbers")
+    );
+}
+
+#[test]
 fn seeded_shift_click_and_arrows_keep_the_same_corner_and_copy_in_reading_order() {
     let mut app = open("Tea\t3\t=B1*2\nCoffee\t\t=C1+1\nSum\t2\t=SUM(C1:C2)");
     let (copy, out) = mpsc::channel();
@@ -231,6 +286,127 @@ fn at(app: &Display<Table>, cell: &str, count: &str) {
 }
 
 #[test]
+fn seeded_sum_requires_a_new_press_to_grow_the_table() {
+    let (mut app, rx) = open_with_wake("1\n2\n\n");
+    click(&mut app, "A1");
+    key(&mut app, "ArrowDown", true);
+    let [down, up] = pointer(&app, "sum");
+    app.dispatch(down, |f, _| Ok(f)).unwrap();
+    key(&mut app, "ArrowDown", true);
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:A3"));
+    app.dispatch(up, |f, _| Ok(f)).unwrap();
+    settle(&mut app, &rx);
+    assert_eq!(app.host.title(), Some("Sheet"));
+}
+
+#[test]
+fn seeded_append_extends_the_table_once_and_reopens_with_the_new_dimensions() {
+    for (button, target, edge, saved) in [
+        ("add-row", "B3", "B2", "2\t=A1+1\n4\t\n\t"),
+        ("add-column", "C2", "B2", "2\t=A1+1\t\n4\t\t"),
+    ] {
+        let source = "2\t=A1+1\n4\t";
+        let (mut app, rx) = open_with_wake(source);
+        click(&mut app, "B2");
+        key(&mut app, "Tab", false);
+        key(&mut app, "Tab", false);
+        if button == "add-column" {
+            key(&mut app, "Tab", false);
+        }
+        assert_eq!(app.host.focus(), Some(app.host.find(button).unwrap()));
+        key(&mut app, "Enter", false);
+        settle(&mut app, &rx);
+        at(&app, target, "Values");
+        assert_eq!(app.host.title(), Some("Sheet — Unsaved changes"));
+        assert_eq!(export(&mut app), saved);
+        click(&mut app, "undo");
+        settle(&mut app, &rx);
+        at(&app, edge, "Values");
+        assert_eq!(export(&mut app), source);
+        click(&mut app, "redo");
+        settle(&mut app, &rx);
+        assert_eq!(export(&mut app), saved);
+        let mut reopened = open(saved);
+        assert!(reopened.host.find(target).is_some());
+        assert_eq!(reopened.host.text("value-B1").as_deref(), Some("3"));
+        assert_eq!(export(&mut reopened), saved);
+    }
+}
+
+#[test]
+fn seeded_append_reveals_the_far_edge_and_stops_at_each_limit() {
+    for (source, button, cell) in [
+        ("7\n".repeat(1023), "add-row", "A1024"),
+        ("7\t".repeat(24) + "7", "add-column", "Z1"),
+    ] {
+        let (mut app, rx) = open_with_wake(&source);
+        click(&mut app, button);
+        settle(&mut app, &rx);
+        if let Some(deadline) = app.host.deadline() {
+            app.host.wake(deadline).unwrap();
+            app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+        }
+        at(&app, cell, "Values");
+        assert!(app.host.find(button).is_none());
+        let saved = export(&mut app);
+        assert_eq!(saved, source + if cell == "A1024" { "\n" } else { "\t" });
+        assert!(open(&saved).host.find(button).is_none());
+    }
+    let full = open(&("7\t".repeat(11) + "7\n").repeat(512));
+    assert!(full.host.find("add-row").is_none());
+    assert!(full.host.find("add-column").is_none());
+}
+
+#[test]
+fn seeded_append_never_redirects_a_press_or_a_draft() {
+    let (mut app, rx) = open_with_wake("1\t2");
+    click(&mut app, "A1");
+    let [down, up] = pointer(&app, "add-row");
+    app.dispatch(down, |f, _| Ok(f)).unwrap();
+    key(&mut app, "ArrowRight", false);
+    app.dispatch(up, |f, _| Ok(f)).unwrap();
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("address").as_deref(), Some("B1"));
+    assert_eq!(app.host.title(), Some("Sheet"));
+    let (face, shown) = app.input_face().unwrap();
+    let mut doc = Document::new(face.field, shown, "").unwrap();
+    let edit = doc.replace(0..0, "2").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    assert!(app.host.find("add-column").is_none());
+    assert!(app.host.find("add-row").is_none());
+}
+
+#[test]
+fn seeded_total_reveals_an_added_edge_and_respects_all_three_limits() {
+    for (data, header, target, sum) in [
+        ("2\n".repeat(1023), "column-A", "A1024", "2046"),
+        ("2\t".repeat(24) + "2", "row-1", "Z1", "50"),
+    ] {
+        let (mut app, rx) = open_with_wake(&data);
+        click(&mut app, header);
+        click(&mut app, "sum");
+        settle(&mut app, &rx);
+        if let Some(deadline) = app.host.deadline() {
+            app.host.wake(deadline).unwrap();
+            app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+        }
+        assert!(app.host.deadline().is_none());
+        at(&app, target, "Values");
+        assert_eq!(app.host.text("result").as_deref(), Some(sum));
+    }
+
+    for (data, header) in [
+        ("2\n".repeat(1024), "column-A"),
+        ("2\t".repeat(25) + "2", "row-1"),
+        (("2\t".repeat(11) + "2\n").repeat(512), "column-A"),
+    ] {
+        let mut app = open(&data);
+        click(&mut app, header);
+        assert!(app.host.find("sum").is_none());
+    }
+}
+
+#[test]
 fn seeded_tall_table_finds_a_total_beyond_three_digit_rows() {
     let mut text = "1\t2\t3\t4\t5\t6\n".repeat(1023);
     text.push_str("1\t2\t3\t4\t5\t=SUM(A1:A1024)");
@@ -246,6 +422,56 @@ fn seeded_tall_table_finds_a_total_beyond_three_digit_rows() {
     assert!(app.host.find("row-1024").is_some());
     assert!(app.host.find("row-1").is_none());
     assert_eq!(export(&mut app), text);
+}
+
+#[test]
+fn seeded_find_errors_skips_literal_labels_and_returns_to_the_draft() {
+    let mut rows = vec![vec![""; 12]; 512];
+    rows[0][1] = "#DIV/0!";
+    rows[1][0] = "=IF(0,1/0,7)";
+    rows[510][11] = "=1/0";
+    rows[511][1] = "=L511";
+    let text = rows
+        .iter()
+        .map(|row| row.join("\t"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut app = open(&text);
+    assert_eq!(app.host.text("matches").as_deref(), Some("2 errors"));
+    let (draft, frame) = app.input_face().unwrap();
+    let mut doc = Document::new(draft.field, frame, "").unwrap();
+    let edit = doc.replace(0..0, "Keep me").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    key(&mut app, "F3", false);
+    at(&app, "L511", "Error 1 of 2");
+    assert!(app.host.find("apply").is_none());
+    key(&mut app, "F5", false);
+    key(&mut app, "F3", true);
+    at(&app, "B512", "Error 2 of 2");
+    click(&mut app, "next-match");
+    at(&app, "L511", "Error 1 of 2");
+    key(&mut app, "Escape", false);
+    at(&app, "A1", "2 errors");
+    assert_eq!(app.host.field_text(draft.field.node), "Keep me");
+    search(&mut app, "#DIV/0!");
+    at(&app, "B1", "1 of 1");
+}
+
+#[test]
+fn seeded_find_errors_refreshes_after_recalculation_and_undo() {
+    let (mut app, wake) = open_with_wake("=Z1\n2\n3\n=1/0\n=A4");
+    click(&mut app, "previous-match");
+    at(&app, "A5", "Error 3 of 3");
+    key(&mut app, "ArrowUp", false);
+    click(&mut app, "clear-cells");
+    settle(&mut app, &wake);
+    assert_eq!(app.host.text("matches").as_deref(), Some("1 error"));
+    key(&mut app, "F3", false);
+    at(&app, "A1", "Error 1 of 1");
+    click(&mut app, "undo");
+    settle(&mut app, &wake);
+    key(&mut app, "F3", true);
+    at(&app, "A5", "Error 3 of 3");
 }
 
 #[test]
@@ -421,4 +647,123 @@ fn seeded_find_from_the_draft_and_escape_from_a_miss() {
         .unwrap();
     app.deliver(next, show).unwrap();
     at(&app, "A1", "1 of 2");
+}
+
+#[test]
+fn seeded_column_totals_share_one_edit_and_require_every_destination() {
+    let data = "Day\tSales\tCosts\nMon\t12\t5\nTue\t9\t4";
+    for last in ["", "\nTotal\t\t", "\nTotal\t\t0", "\nTotal\t=1-1\t"] {
+        let source = format!("{data}{last}");
+        let (mut app, rx) = open_with_wake(&source);
+        click(&mut app, "C3");
+        key(&mut app, "ArrowUp", true);
+        key(&mut app, "ArrowLeft", true);
+        assert_eq!(app.host.text("range").as_deref(), Some("B2:C3"));
+        if last.ends_with('0') || last.contains('=') {
+            assert!(app.host.find("sum").is_none());
+            assert_eq!(export(&mut app), source);
+            continue;
+        }
+        click(&mut app, "sum");
+        settle(&mut app, &rx);
+        at(&app, "B4", "Values");
+        assert_eq!(app.host.text("value-B4").as_deref(), Some("21"));
+        assert_eq!(app.host.text("value-C4").as_deref(), Some("9"));
+        let label = if last.is_empty() { "" } else { "Total" };
+        let expected = format!("{data}\n{label}\t=SUM(B2:B3)\t=SUM(C2:C3)");
+        assert_eq!(export(&mut app), expected);
+        click(&mut app, "undo");
+        settle(&mut app, &rx);
+        assert_eq!(export(&mut app), source);
+        click(&mut app, "redo");
+        settle(&mut app, &rx);
+        assert_eq!(export(&mut app), expected);
+    }
+}
+
+#[test]
+fn seeded_column_totals_reach_offscreen_columns_but_skip_single_cells() {
+    let mut single = open("2");
+    click(&mut single, "column-A");
+    assert!(single.host.find("sum").is_none());
+
+    let row = "2\t".repeat(25) + "2";
+    let (mut app, rx) = open_with_wake(&format!("{row}\n{row}"));
+    click(&mut app, "all");
+    assert!(app.host.find("Z2").is_none());
+    click(&mut app, "sum");
+    settle(&mut app, &rx);
+    at(&app, "A3", "Values");
+    let formulas = ('A'..='Z')
+        .map(|c| format!("=SUM({c}1:{c}2)"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        export(&mut app).lines().last().unwrap(),
+        formulas.join("\t")
+    );
+}
+
+#[test]
+fn seeded_headings_follow_the_first_row_past_the_viewport() {
+    let text = "Date\tSite\tLights\tHeat\t\t=A2+2\t売上\n".to_owned()
+        + &"3\tSouth\t12\t18\t23\t53\t67\n".repeat(119);
+    let (mut app, wake) = open_with_wake(text.trim_end());
+    let (face, frame) = app.input_face().unwrap();
+    let mut draft = Document::new(face.field, frame, "").unwrap();
+    let edit = draft.replace(0..0, "Day").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    click(&mut app, "apply");
+    settle(&mut app, &wake);
+    key(&mut app, "End", true);
+    assert!(app.host.find("F1").is_none());
+    assert!(app.host.find("headings").is_some(), "no titles offscreen");
+    click(&mut app, "headings");
+    assert_eq!(app.host.text("label-E").as_deref(), Some("E"));
+    assert_eq!(app.host.text("label-F").as_deref(), Some("F · 5"));
+    assert_eq!(app.host.text("label-G").as_deref(), Some("G · 売上"));
+    click(&mut app, "width");
+    click(&mut app, "toggle");
+    assert_eq!(app.host.text("label-F").as_deref(), Some("F · 5"));
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:G120"));
+    assert!(app.host.find("G120").is_some());
+    assert_eq!(app.host.field_text(face.field.node), "Day");
+    assert_eq!(app.host.unanswered(), 0);
+    key(&mut app, "Home", false);
+    assert_eq!(app.host.text("label-A").as_deref(), Some("A · Day"));
+    click(&mut app, "undo");
+    settle(&mut app, &wake);
+    assert_eq!(app.host.text("label-A").as_deref(), Some("A · Date"));
+    click(&mut app, "headings");
+    assert_eq!(app.host.text("label-A").as_deref(), Some("A"));
+}
+
+#[test]
+fn seeded_six_rows_fit_without_scrolling_or_reducing_hit_targets() {
+    let mut app = open(include_str!("../../../../apps/sheet/Expenses.tsv"));
+    let show = |f, _| Ok(f);
+    for dpi in [96, 120, 144, 192] {
+        let scale = |n| n * dpi as i32 / 96;
+        app.dispatch(Input::Resize((640 * dpi / 96, 480 * dpi / 96), dpi), show)
+            .unwrap();
+        let y = |app: &Display<Table>, id| {
+            let node = app.host.find(id).expect(id);
+            let frame = app.host.presented().unwrap();
+            let rect = frame.controls.iter().find(|b| b.node == node).unwrap().rect;
+            assert!(rect.h >= 34);
+            rect.y
+        };
+        let top = y(&app, "A1");
+        app.dispatch(Input::Stroke("End", Held::default(), false), show)
+            .unwrap();
+        assert_eq!(app.host.text("address").as_deref(), Some("F6"));
+        assert_eq!(y(&app, "A1"), top, "the first row moved at {dpi} DPI");
+        let x = scale(80);
+        let bottom = scale(y(&app, "A6") + 31);
+        for event in [Input::Down(x, bottom), Input::Up(x, bottom)] {
+            app.dispatch(event, show).unwrap();
+        }
+        assert_eq!(app.host.text("address").as_deref(), Some("A6"));
+        app.dispatch(Input::Stroke("Home", Held::default(), false), show)
+            .unwrap();
+    }
 }

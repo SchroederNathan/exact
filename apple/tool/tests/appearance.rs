@@ -1,4 +1,6 @@
 //! Authored alpha, inherited pointer gates, disabled ink and content-position snapping.
+#[path = "appearance/bounds_clip.rs"]
+mod bounds_clip;
 #[path = "hourly/mod.rs"]
 mod hourly;
 #[path = "appearance/solid_direct_corner_radius.rs"]
@@ -413,6 +415,8 @@ final class Snapshot {
     func children(_ id: UInt32) -> [UInt32] { childrenMap[id] ?? [] }
     func role(_ id: UInt32) -> SceneRole { .none }
     func name(_ id: UInt32) -> String { "" }
+    var link: UInt32?
+    var styledPress = false
     var reader: ExactSceneText?
     var readerText = "One mountain"
     func text(_ id: UInt32) -> String { id == reader?.node ? readerText : "" }
@@ -426,6 +430,8 @@ final class Snapshot {
         nodesMap[id].map { NativeTarget(target: ExactSceneTarget(revision: 1, node: id, generation: $0.generation)) }
     }
     func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+        if table == .href, id == link { return ExactSceneHref() as? T }
+        if table == .pressfeedback, styledPress { return ExactScenePressFeedback() as? T }
         if table == .text, id == reader?.node { return reader as? T }
         if table == .lineargradient, id == gradient?.node { return gradient as? T }
         if table == .effect { return effects[id] as? T }
@@ -581,6 +587,40 @@ final class SessionView: UIView {
         check(window.hitTest(overlap, with: nil) === rearControl, "front scroller hides overflowing control behind it")
         check(window.hitTest(background, with: nil) === front, "unoccupied front scroller loses its touch surface")
         front.addSubview(frontControl)
+        if fault == "baseline" {
+            let layer = frontControl.layer
+            func feedback() -> CABasicAnimation? { layer.animation(forKey: "exact.link") as? CABasicAnimation }
+            s.link = 34
+            frontControl.alpha = 0.8
+            hrefFace(34)
+            frontControl.isHighlighted = true
+            let dim = feedback()
+            check(dim?.isAdditive == true && abs((dim?.fromValue as? Float ?? 0) + 0.28) < 0.001,
+                  "a pressed link did not dim relative to its opacity")
+            frontControl.isHighlighted = false
+            check(feedback()?.duration == 0.2 && layer.opacity == 0.8
+                  && (feedback()?.beginTime ?? 0) >= (dim?.beginTime ?? 0) + 0.099,
+                  "a quick tap lost its release or changed the model opacity")
+            frontControl.isHighlighted = true
+            frontControl.cancelTracking(with: nil)
+            frontControl.isHighlighted = false
+            check(feedback() == nil, "a cancelled link stayed dim")
+            frontControl.isHighlighted = true
+            s.styledPress = true
+            hrefFace(34)
+            check(feedback() == nil, "authored feedback inherited a held dim")
+            frontControl.isHighlighted = false
+            frontControl.isHighlighted = true
+            check(feedback() == nil, "link dim took over authored press feedback")
+            frontControl.isHighlighted = false
+            s.styledPress = false
+            s.link = nil
+            hrefFace(34)
+            frontControl.isHighlighted = true
+            check(feedback() == nil, "reused control inherited a link's dim")
+            frontControl.isHighlighted = false
+            frontControl.alpha = 1
+        }
         check(window.hitTest(overlap, with: nil) === frontControl, "front scroller's control loses to the control behind it")
         frontControl.removeFromSuperview()
 
@@ -1032,7 +1072,9 @@ final class SessionView: UIView {
         checkParagraph(s, check)
         checkGradient(s, check)
         if fault == "baseline" {
-            GestureInput().checkLift(check)
+            let rect = CGRect(x: 0, y: 0, width: 8, height: 8)
+            let host = SessionView(frame: rect, identity: 1, exactApp: nil, isPrimary: true, rooted: true)
+            GestureInput().checkLift(in: host, check)
             checkVoice(s, check)
         }
         checkScalePivot(s, check)

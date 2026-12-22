@@ -1016,7 +1016,7 @@ extension FrameObserver {
             revision: snapshot.header.revision, node: node.node, generation: node.generation)
           for text in ["a", "ab"] {
             edit.text = text
-            h.dirtyFields[node.node] = text
+            h.dirtyFields[node.node] = (text, .input)
             var queued = false
             let accepted = Array(text.utf8).withUnsafeBufferPointer {
               exact_session_text(session, &target, shown.raw, $0.baseAddress, $0.count, &queued)

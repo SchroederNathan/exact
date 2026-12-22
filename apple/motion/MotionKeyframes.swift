@@ -279,27 +279,6 @@ extension MotionHost: AppleKeyframeTracks {
     }
   }
 
-  func animatePressProp(
-    on layer: CALayer,
-    keyPath: String,
-    key: String,
-    from: Any,
-    to: Any,
-    duration: CFTimeInterval,
-    timing: CAMediaTimingFunction
-  ) {
-    if duration <= 0 {
-      layer.removeAnimation(forKey: key)
-      return
-    }
-    let anim = CABasicAnimation(keyPath: keyPath)
-    anim.fromValue = from
-    anim.toValue = to
-    anim.duration = duration
-    anim.timingFunction = timing
-    layer.add(anim, forKey: key)
-  }
-
   // Siblings added after touch-up share the control's animation clock.
   func inheritPressRelease(from source: CALayer, to paint: CALayer?, shadows: [CALayer]) {
     func copy(_ key: String, to layer: CALayer) {

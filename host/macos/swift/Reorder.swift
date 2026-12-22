@@ -67,9 +67,9 @@ extension SessionView {
         reorderActions(UInt64(id)) { title, kind, _, message in
           NSAccessibilityCustomAction(name: title) { [weak self] in
             guard let self, let host = sessionView, held == nil, grips[id] == grip,
-              let box = grip.view as? SceneBoxView, !box.visibleRect.isEmpty, !box.axHidden,
-              host.activePointerRoot(in: box.window) != nil, moveGrip(id, kind),
-              dispatch(host, grip)
+              let box = grip.view as? SceneBoxView, !box.axHidden,
+              host.activePointerRoot(in: box.window) != nil, !box.visibleContentBounds.isEmpty,
+              moveGrip(id, kind), dispatch(host, grip)
             else { return false }
             NSAccessibility.post(
               element: NSApp!, notification: .announcementRequested,
@@ -112,9 +112,9 @@ extension SessionView {
   override fileprivate func key(_ event: NSEvent, _ active: () -> NSWindow?) -> Bool {
     guard let host = sessionView, let window = active() else { return false }
     if event.keyCode == 53, source != nil { return end(host) }
-    guard held == nil, let box = window.firstResponder as? SceneBoxView,
-      let grip = grips[box.nodeId], grip.view === box, !box.visibleRect.isEmpty,
-      event.keyCode == 125 || event.keyCode == 126, macMouseModifiers(event) == 12
+    guard held == nil, event.keyCode == 125 || event.keyCode == 126, macMouseModifiers(event) == 12,
+      let box = window.firstResponder as? SceneBoxView, let grip = grips[box.nodeId],
+      grip.view === box, !box.visibleContentBounds.isEmpty
     else { return false }
     return event.isARepeat
       || (moveGrip(box.nodeId, event.keyCode == 125 ? 1 : 0) && dispatch(host, grip))

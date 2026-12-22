@@ -503,13 +503,17 @@ pub(crate) fn split_artwork(plan: &crate::plan::Plan) -> &'static str {
 pub(crate) fn runtime(plan: &crate::plan::Plan, dom: &mut String) -> Result<(), String> {
     let artwork = plan.facts.live_rows.borrow().has_artwork();
     if artwork && !plan.facts.tx_split {
-        let children = "else patch(node,row.children);";
-        hook(
-            dom,
-            children,
-            &format!("{ART}{children}"),
-            "symbol contents",
-        )?;
+        // A focus guard renames the recursive call to patchRows.
+        let mut sites = [
+            "else patch(node,row.children);",
+            "else patchRows(node,row.children);",
+        ]
+        .into_iter()
+        .flat_map(|anchor| dom.match_indices(anchor));
+        let (Some((at, _)), None) = (sites.next(), sites.next()) else {
+            return Err(hook_error("symbol contents"));
+        };
+        dom.insert_str(at, ART);
     }
     let svg = artwork
         || plan.view_nodes().any(|(_, n)| {
@@ -692,7 +696,10 @@ pub(crate) fn plan_element_in(
 }
 
 fn hook(text: &mut String, from: &str, to: &str, name: &str) -> Result<(), String> {
-    *text = crate::active::events::replace_once(text, from, to)
-        .map_err(|_| format!("{name} needs exactly one hook; restore its runtime anchor"))?;
+    *text = crate::active::events::replace_once(text, from, to).map_err(|_| hook_error(name))?;
     Ok(())
+}
+
+fn hook_error(name: &str) -> String {
+    format!("{name} needs exactly one hook; restore its runtime anchor")
 }

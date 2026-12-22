@@ -9,6 +9,8 @@ use exact_engine_api::*;
 use exact_plan::Plan;
 use exact_scene::Snapshot;
 
+#[path = "support/borders.rs"]
+mod borders;
 #[path = "support/indexed.rs"]
 mod indexed;
 #[path = "support/line_clamp.rs"]

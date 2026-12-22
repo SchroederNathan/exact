@@ -15,13 +15,24 @@ pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
     package_hybrid_to(Some(stage), app, &stage.join("signed.apk"), None, None)
 }
 
-/// Without a pack, build the host for the checked static plan from this checkout.
+/// Without a pack, build the host for the checked plan from this checkout.
 pub fn package_hybrid_to(
     stage: Option<&Path>,
     app: &Path,
     output: &Path,
     plan: Option<&Plan>,
     assets: Option<&Path>,
+) -> Result<HybridSizes> {
+    package(stage, app, output, plan, assets, false)
+}
+
+pub(crate) fn package(
+    stage: Option<&Path>,
+    app: &Path,
+    output: &Path,
+    plan: Option<&Plan>,
+    assets: Option<&Path>,
+    installed: bool,
 ) -> Result<HybridSizes> {
     let (ref sdk, _) = crate::hybrid_sdk(stage.is_none())?;
     let parent = output.parent().ok_or("Missing APK output directory")?;
@@ -32,7 +43,7 @@ pub fn package_hybrid_to(
         ..Default::default()
     })?;
     if assets.is_some() {
-        check_resource_plan(stage, plan.ok_or("Missing Android plan")?)?;
+        check_resources(stage, plan.ok_or("Missing Android plan")?, installed)?;
         link(sdk, app, dir, &expected)?;
     } else {
         let pack = stage.ok_or("Missing Android stage")?;
@@ -59,6 +70,14 @@ pub fn package_hybrid_to(
         ..HybridVerifyOptions::for_host_pack(plan)
     };
     let sizes = verify_hybrid_apk(&opts)?;
+    if let (None, Some(export)) = (stage, std::env::var_os("EXACT_ANDROID_EXPORT")) {
+        let dest = PathBuf::from(export);
+        io(fs::create_dir(&dest), "create Android export")?;
+        io(
+            fs::copy(dir.join("host.so"), dest.join("libexact_android.so")),
+            "export verified host",
+        )?;
+    }
     io(fs::rename(opts.apk, output), "publish verified APK")?;
     Ok(sizes)
 }
@@ -215,10 +234,11 @@ fn compile_only_classes(src: &Path) -> impl Iterator<Item = &'static str> {
     let placement = src.join("PlacementStub.kt").is_file();
     let commands =
         src.join("FieldCommandsStub.kt").is_file() && src.join("ListRevealsStub.kt").is_file();
-    "ImageEventsStubKt images/ImageResultsStubKt SettingsStubKt ScrollSnapStubKt PopoverStubKt TextBoxStubKt
+    "ImageEventsStubKt images/ImageResultsStubKt images/ImageSizesStubKt images/ImageSizesStub
+        SettingsStubKt ScrollSnapStubKt PopoverStubKt TextBoxStubKt TextDecorationStubKt TextDecorationKt
         orientation/ScreenActivityStubKt power/WakeActivityStubKt OpenUrlStubKt ExactGradientsStubKt
         ExactPickerHostStubKt FieldCommandsStubKt SceneOverflowStubKt ListRevealsStubKt PlacementStubKt
-        ExactLocalCallsStubKt ExactWallClockStubKt ExactPageStubKt ExactNativeViewHostStubKt GrowingFieldStubKt"
+        ExactLocalCallsStubKt ExactWallClockStubKt ExactPageStubKt ExactNativeViewHostStubKt GrowingFieldStubKt InputEditTextStubKt"
         .split_whitespace()
         .chain(placement.then_some("PlacementStub"))
         .chain(placement.then_some("PlacementNative"))
@@ -257,15 +277,19 @@ fn link(sdk: &Sdk, app: &Path, dir: &Path, expected: &HybridExpectation) -> Resu
 }
 
 pub fn check_resource_plan(stage: Option<&Path>, plan: &Plan) -> Result<()> {
+    check_resources(stage, plan, false)
+}
+
+pub(crate) fn check_resources(stage: Option<&Path>, plan: &Plan, installed: bool) -> Result<()> {
     let Some(stage) = stage else {
-        return exact_core_link::check_android_static_plan(plan);
+        return exact_core_link::check_android_source_plan(plan);
     };
     let archive = stage.join("unsigned.apk");
     let bytes = io(fs::read(archive), "read Android host pack")?;
-    check_plan(&bytes, plan)
+    check_plan(&bytes, plan, installed)
 }
 
-fn check_plan(bytes: &[u8], plan: &Plan) -> Result<()> {
+fn check_plan(bytes: &[u8], plan: &Plan, installed: bool) -> Result<()> {
     let dir = verify::zip_directory(Cursor::new(bytes)).ok_or(INVALID_ZIP)?;
     let mut stored = None;
     for item in dir.entries(bytes, None, INVALID_ZIP) {
@@ -278,7 +302,11 @@ fn check_plan(bytes: &[u8], plan: &Plan) -> Result<()> {
         }
     }
     let bytes = stored.ok_or("Missing stored app.plan in Android host pack.")?;
-    let old = Plan::decode(bytes).map_err(|e| e.to_string())?;
+    let mut old = Plan::decode(bytes).map_err(|e| e.to_string())?;
+    // Only the installed template is shared across apps. Keep the output plan intact.
+    if installed {
+        old.app_id.clone_from(&plan.app_id);
+    }
     if old.code != plan.code || text_interface(&old)? != text_interface(plan)? {
         return Err("Restage the Android host after a plan change.".into());
     }

@@ -5,6 +5,7 @@ use std::{env, fmt::Write, fs, path::PathBuf};
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_android_canvas)");
+    println!("cargo:rustc-check-cfg=cfg(exact_android_image_sizes)");
     println!("cargo:rustc-check-cfg=cfg(exact_canvas_images)");
     println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
@@ -12,7 +13,10 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
     println!("cargo:rustc-check-cfg=cfg(exact_markdown_runs)");
     let enabled = |name: &str| env::var_os(format!("CARGO_CFG_EXACT_{name}")).is_some();
-    if enabled("APPLE_MARKDOWN") || (enabled("TIER2_TEXT") && !enabled("CORE_PRODUCT")) {
+    if enabled("APPLE_MARKDOWN")
+        || enabled("MARKDOWN_LABELS")
+        || (enabled("TIER2_TEXT") && !enabled("CORE_PRODUCT"))
+    {
         println!("cargo:rustc-cfg=exact_markdown_runs");
     }
     println!("cargo:rustc-check-cfg=cfg(exact_native)");

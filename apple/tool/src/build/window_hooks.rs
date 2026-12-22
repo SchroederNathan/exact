@@ -59,9 +59,7 @@ pub(super) fn emit_initial_detent_hook(
     window_host: bool,
     route_detents: &[(u32, Vec<String>)],
 ) {
-    if !window_host {
-        return;
-    }
+    return_if!(!window_host);
     let mut cases = String::new();
     for (route, words) in route_detents {
         let stops = route_order(words);
@@ -72,9 +70,7 @@ pub(super) fn emit_initial_detent_hook(
             }
         }
     }
-    if cases.is_empty() {
-        return;
-    }
+    return_if!(cases.is_empty());
     out.push_str(
         "@MainActor func routeInitialDetent(_ view: SessionView, _ route: UInt32) -> UISheetPresentationController.Detent.Identifier? {\n  switch route {\n",
     );
@@ -137,9 +133,7 @@ pub(super) fn emit_sheet_options(out: &mut String, hooks: &super::SwiftHooks) {
         }
         out.push_str("    }\n  }\n}\n");
     }
-    if !hooks.window_host || (hooks.sheet_options.is_empty() && !hooks.route_grabber) {
-        return;
-    }
+    return_if!(!hooks.window_host || (hooks.sheet_options.is_empty() && !hooks.route_grabber));
     if hooks.route_grabber {
         out.push_str(r#"@MainActor private func applyRouteGrabber(
   _ view: SessionView, _ root: ExactSceneEntry, _ sheet: UISheetPresentationController, initial: Bool
@@ -658,16 +652,18 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     let arranged = policy.arrangement && hooks.window_host && hooks.scroll;
     let route_bar = policy.route_bar && hooks.window_host;
     let detail = hooks.header_search && policy.search_detail;
+    let drag = hooks.hrefs && hooks.drag_links;
     swift_sources! { out;
         hooks.hrefs && (hooks.drag_links || hooks.spring_links) => [include_str!("../../../swift/LinkHit.swift")];
         hooks.hrefs && (hooks.drag_links || hooks.menu_interactions) => [include_str!("../../../swift/LinkPreview.swift")];
-        hooks.hrefs && hooks.drag_links => [
+        drag => [
             include_str!("../../../swift/LinkOffer.swift"),
             include_str!("../../../swift/DragLinks.swift")
         ] else "@inline(__always) func bindDragLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n";
+        hooks.menu_interactions && !drag => ["@inline(__always) func linkLiftParameters(_ scene: Snapshot, _ id: UInt32, _ view: UIView) -> UIPreviewParameters? { nil }\n"];
         hooks.hrefs && hooks.local_drops => [
-            include_str!("../../../swift/LocalDrop.swift"),
-            include_str!("../../../swift/DropLinks.swift")
+            include_str!("../../../motion/LocalDrop.swift"),
+            include_str!("../../../motion/DropLinks.swift")
         ] else "@inline(__always) func bindLinkDestination(_ host: SessionView, _ view: UIView) {}\n";
         hooks.hrefs && hooks.spring_links => [include_str!("../../../swift/SpringLinks.swift")]
             else "@inline(__always) func bindSpringLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n";
@@ -811,9 +807,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 }
 "#);
     }
-    if !hooks.window_host || !(hooks.modal_sheets || owner) {
-        return;
-    }
+    return_if!(!hooks.window_host || !(hooks.modal_sheets || owner));
     out.push_str("@MainActor func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView, layout: Bool = false) {\n  guard let c = content as? SceneContent else { return }\n");
     out.when(hooks.modal_sheets, "  view.sceneContentDidLayout(c)\n");
     out.when(owner, "  view.scheduleOwnerReport(c, layout: layout)\n");
@@ -953,9 +947,7 @@ impl super::SwiftHooks {
     }
 
     pub(super) fn emit_scroll_base(&self, out: &mut String, scroll: &str) {
-        if !self.appearance {
-            return;
-        }
+        return_if!(!self.appearance);
         if self.grouped_rows {
             out.push_str(
                 r#"

@@ -1,6 +1,6 @@
 //! Target-host plan-admission diagnostics with source ranges for native checks and builds.
 
-use exact_core_plan::AdmissionSite;
+use exact_core_plan::{native_action_entries, AdmissionHost::AppKit, AdmissionSite};
 use exact_diag::{ids, Applicability, Diagnostic, Fix, Range};
 use exact_op::Outcome;
 use exact_plan::{bytecode::Instruction, ActionsId, BindingKind, Opcode, Plan};
@@ -363,10 +363,7 @@ fn ranges_for_key(
     key: &str,
 ) -> Vec<Range> {
     let to_range = |(file, span)| span_to_range(ctx.cwd, sources, file, span);
-    if key == "host.macos.collection" {
-        let Some(mut range) = exact_apple_tool::build::collection_declaration_range(ctx.map) else {
-            return Vec::new();
-        };
+    if let Some(mut range) = exact_macos::admit::declaration_range(ctx.map, key) {
         range.file = rel_display(ctx.cwd, &range.file);
         return vec![range];
     }
@@ -396,23 +393,22 @@ fn ranges_for_key(
             .collect();
     }
     if let Some(name) = key.strip_prefix("command.") {
+        let clipboard = name == "copyText" && ctx.plan.module_named(name).is_none();
         let command = |ins: Instruction, id| {
             let called = ctx.plan.str(id);
+            let arity = ins.args[1];
             ins.op == Opcode::Command
                 && match name {
-                    "openURL.reply" => called == "openURL" && ins.args[1] == 2,
+                    _ if clipboard => exact_core_plan::clipboard_command(ctx.plan, called),
+                    "openURL.reply" => called == "openURL" && arity == 2,
+                    _ if ctx.host == "macos" && AppKit.is_text_export(ctx.plan, called, arity) => {
+                        name == "saveFile.text"
+                    }
                     _ => called == name,
                 }
         };
-        let sites = if name == "copyText" && ctx.plan.module_named(name).is_none() {
-            call_sites(
-                ctx,
-                exact_core_plan::native_action_entries(ctx.plan),
-                |ins, id| {
-                    ins.op == Opcode::Command
-                        && exact_core_plan::clipboard_command(ctx.plan, ctx.plan.str(id))
-                },
-            )
+        let sites = if clipboard || name == "saveFile.text" {
+            call_sites(ctx, native_action_entries(ctx.plan), command)
         } else {
             call_sites(ctx, all_actions(ctx.plan), command)
         };

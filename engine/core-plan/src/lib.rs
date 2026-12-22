@@ -27,15 +27,17 @@ pub mod baked;
 pub use code::{
     admit_clipboard, clipboard_command, clipboard_module, clipboard_writer_required,
     deferred_evaluation_order, derive_evaluation_order, native_action_entries,
-    resource_evaluation_order, wheel_consumption, ClipboardSite,
+    resource_evaluation_order, text_export_required, wheel_consumption, ClipboardSite,
 };
 mod code;
 #[cfg(any(exact_host_appkit, exact_key_routes))]
 pub use code::bubbling_keys;
+#[cfg(not(exact_core_no_std))]
+pub use code::declares_text_export;
 pub use code::{
     active_press_cue, binding_closed_values, binding_closed_values_with, binding_literal_value,
     closed_string_words, closed_values, closed_words, display_toggles, fixed_template,
-    has_press_action, literal_numbers, optional_displays,
+    has_press_action, literal_numbers, optional_displays, plain_list_border,
 };
 mod computed;
 pub mod paint;
@@ -87,6 +89,8 @@ pub fn appkit_command(name: &str) -> bool {
 #[cfg(not(exact_core_no_std))]
 mod queries;
 
+const MAC_TEXT_EXPORT: bool = cfg!(any(not(exact_core_product), exact_mac_text_export));
+
 /// The hybrid builder selects the same bridge for the emitter and the Android library.
 pub const ANDROID_URL_BRIDGE: bool = cfg!(exact_android_open_url);
 #[cfg(not(exact_core_no_std))]
@@ -105,8 +109,8 @@ pub use exact_core::style_ir::named::NAMED_STYLES;
 pub use mounts::{ancestor_nodes, ComponentCache, Mounts};
 pub use sites::{
     bound_overflow, bound_overflows, button_box, clock_minutes, enclosing_row, file_inputs,
-    handles, mount_parents, needs_clips, needs_date_picker, needs_switch, node_bindings,
-    range_input, range_inputs, BindingKey, Site,
+    handles, mount_parents, needs_clips, needs_date_picker, needs_slider_text, needs_switch,
+    node_bindings, range_input, range_inputs, BindingKey, Site,
 };
 pub use sites::{
     button, button_metrics_eligible_nodes, button_size, button_size_binding, button_sizes,
@@ -540,6 +544,7 @@ impl Links {
                 && self.native.is_some_and(|tables| match key {
                     "handlers.event.ended" | "handlers.event.error" => tables.desktop_audio,
                     "command.fastSeek" => tables.media_seek,
+                    "handlers.event.ratechange" => tables.media_rate,
                     "handlers.event.timeupdate" | "handlers.event.durationchange" => {
                         tables.media_time
                     }
@@ -595,6 +600,7 @@ impl Links {
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| metadata(selected & HOST_COMMANDS != 0 && match key {
+                    "command.saveFile.text" => appkit && MAC_TEXT_EXPORT,
                     "command.share" => matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit),
                     "command.scrollIntoView" => apple || host == AdmissionHost::AndroidCanvas,
                     "command.scrollBy" | "command.selectText" | "command.setRangeText" | "command.setSelectionRange" => apple,

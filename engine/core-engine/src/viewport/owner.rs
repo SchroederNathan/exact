@@ -1,5 +1,5 @@
 use super::*;
-use exact_engine_api::{ScrollMeasurement, SegmentRect};
+use exact_engine_api::{ControllerMargins, ScrollMeasurement, SegmentRect};
 
 const NO_BANDS: NativeReport<'static> = NativeReport::chain(&[]);
 
@@ -265,7 +265,14 @@ where
         keyboard: Option<f32>,
         minimum: [f32; 2],
     ) -> Verdict {
-        self.report_owner(owner, Some(report), keyboard, Some(minimum), None, NO_BANDS)
+        self.report_owner(
+            owner,
+            Some(report),
+            keyboard,
+            Some(minimum.into()),
+            None,
+            NO_BANDS,
+        )
     }
 
     /// Submit the measured regions with the same allocation and keyboard sample.
@@ -299,7 +306,7 @@ where
         owner: ContentOwnerId,
         report: OwnerSample,
         keyboard: Option<f32>,
-        minimum: [f32; 2],
+        minimum: impl Into<ControllerMargins>,
         regions: exact_engine_api::LayoutRegions,
         chain: NativeReport<'_>,
     ) -> Verdict {
@@ -310,7 +317,14 @@ where
         if regions.present && bands.is_none() {
             return Verdict::AppRefused;
         }
-        self.report_owner(owner, Some(report), keyboard, Some(minimum), bands, chain)
+        self.report_owner(
+            owner,
+            Some(report),
+            keyboard,
+            Some(minimum.into()),
+            bands,
+            chain,
+        )
     }
 
     fn report_owner(
@@ -318,7 +332,7 @@ where
         owner: ContentOwnerId,
         report: Option<OwnerSample>,
         keyboard: Option<f32>,
-        minimum: Option<[f32; 2]>,
+        minimum: Option<ControllerMargins>,
         regions: Option<[[i32; 4]; 5]>,
         chain: NativeReport<'_>,
     ) -> Verdict {
@@ -345,7 +359,13 @@ where
                 }
                 block.keyboard = Some((f64::from(height) * 64. + 0.5) as i32);
             }
-            if let Some(sides) = minimum {
+            if let Some(margins) = minimum {
+                let sides = [margins.left, margins.right];
+                let Ok(top) = exact_core::layout_seam::point_units(margins.first_section_top)
+                else {
+                    return Verdict::AppRefused;
+                };
+                block.first_section_top = top;
                 if sides
                     .iter()
                     .any(|&v| !v.is_finite() || v < 0. || v > sample.width)
@@ -404,14 +424,16 @@ where
         );
         // A transparent bar releases only the top edge of a bound scroller.
         #[cfg(exact_native)]
-        let scroll_bar = minimum.and_then(|_| {
-            let (bar, _) = snapshot.row::<exact_scene::Chrome>(owner.node)?;
-            crate::native::content_scroll_bar(bar)
-        });
+        let binding = crate::publish::scroll_binding(
+            &reader,
+            minimum
+                .and_then(|_| snapshot.row::<exact_scene::Chrome>(owner.node))
+                .map(|(bar, _)| bar),
+        );
         #[cfg(not(exact_native))]
-        let scroll_bar = None;
+        let binding = (None, None);
         let Ok(changed) =
-            session.update_owner(slot, next, modal_route, resize_content, scroll_bar, dialog)
+            session.update_owner(slot, next, modal_route, resize_content, binding, dialog)
         else {
             return Verdict::CommitRefused;
         };

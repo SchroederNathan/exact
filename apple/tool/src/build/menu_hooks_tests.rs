@@ -98,6 +98,27 @@ fn menu_interaction_predicate_only_scans_when_a_provider_is_selected() {
 }
 
 #[test]
+fn link_menus_use_drag_parameters_only_with_an_offer() {
+    for menu_interactions in [false, true] {
+        for drag_links in [false, true] {
+            let mut links = String::new();
+            swift_hooks::SwiftHooks {
+                hrefs: true,
+                menu_interactions,
+                drag_links,
+                ..Default::default()
+            }
+            .emit(&mut links);
+            assert_eq!(
+                links.matches("func linkLiftParameters(").count(),
+                usize::from(menu_interactions || drag_links)
+            );
+            assert_eq!(links.contains("UIDragPreviewParameters"), drag_links);
+        }
+    }
+}
+
+#[test]
 fn filled_button_without_effects_omits_visual_style_and_disabled_styled_selects_it() {
     let plain = contract::compile(
         "component App:\n  view:\n    button buttonStyle=\"filled\":\n      text \"Save\"\n",

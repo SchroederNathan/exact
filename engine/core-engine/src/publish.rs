@@ -1,6 +1,19 @@
 //! Revision publication (`walk_native`, `delta`) and receipt acknowledgement (`settle`).
 
+use super::publication::Projection;
 use super::*;
+use exact_core::SlotId;
+
+#[cfg(exact_native)]
+pub(super) fn scroll_binding(
+    reader: &exact_core::scene_delta::ReaderProjection,
+    bar: Option<&exact_scene::Chrome>,
+) -> (Option<bool>, Option<SlotId>) {
+    let scroll = bar
+        .filter(|b| b.scroll != 0)
+        .and_then(|b| reader.resolve(b.scroll));
+    (bar.and_then(crate::native::content_scroll_bar), scroll)
+}
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
@@ -172,8 +185,11 @@ where
         let (change, structural, stacking) =
             self.view
                 .pending_projection::<EDITS>(core, &self.view.numbers, based);
-        let direct_structural =
-            based && self.view.scene.based() && !self.receiver.needs_text_comparison();
+        // A direct delta compares only the edited nodes. Snap and reorder rows can change elsewhere.
+        let direct_structural = based
+            && self.view.scene.based()
+            && !self.view.sites.scene_wide()
+            && !self.receiver.needs_text_comparison();
         #[cfg(exact_host_appkit)]
         let history = self.view.sites.history_policy || self.view.entries.history.is_some();
         // A structural change can replace a guard without touching the root.
@@ -308,6 +324,9 @@ where
                             &self.view.entries.pushed,
                             &self.view.sites.plan,
                         )?;
+                        self.view
+                            .sites
+                            .publish_scene_wide(core, &numbers, &mut next.tables);
                         if self.view.sites.navigation {
                             self.view.sites.publish_tab_bars(
                                 &core.reader(),
@@ -368,11 +387,9 @@ where
             // The projection has already resolved each scroll selector within its visit.
             let bars = sides.entries.values().filter_map(|(entry, _)| {
                 let slot = numbers.resolve(&reader, entry.node)?;
-                let bar = sides
-                    .chrome
-                    .get(&u64::from(entry.node))
-                    .and_then(|(bar, _)| crate::native::content_scroll_bar(bar));
-                Some((slot, bar))
+                let bar = sides.chrome.get(&u64::from(entry.node)).map(|(bar, _)| bar);
+                let (transparent, scroll) = scroll_binding(&reader, bar);
+                Some((slot, transparent, scroll))
             });
             let next_covered: alloc::collections::BTreeSet<exact_core::SlotId> = sides
                 .covered
@@ -606,11 +623,39 @@ where
     }
 }
 
-#[cfg(exact_native)]
 impl<const SELECT: u32> publication::Sites<SELECT> {
+    pub(super) fn update_stacking_inputs(
+        &self,
+        projection: &mut Projection,
+        removed: &[SlotId],
+        created: Vec<(SlotId, crate::stacking::Inputs)>,
+    ) {
+        if removed.is_empty() && created.is_empty() {
+            return;
+        }
+        if projection.stacking_inputs.is_none() && !created.is_empty() {
+            projection.stacking_inputs = Some(alloc::rc::Rc::new(crate::stacking::Retained::new(
+                &self.stacking_written,
+            )));
+        }
+        if let Some(rc) = &mut projection.stacking_inputs {
+            let map = alloc::rc::Rc::make_mut(rc);
+            for id in removed {
+                map.remove(id);
+            }
+            for (id, inputs) in created {
+                map.insert(id, inputs);
+            }
+            if map.is_empty() {
+                projection.stacking_inputs = None;
+            }
+        }
+    }
+
     /// A new stacking context can change ranks outside the edited subtree.
     /// Recompute ranks from the staged projection in tree order. Its host
     /// records and side tables already reflect the pending delta.
+    #[cfg(exact_native)]
     fn restack(
         &self,
         core: &exact_core_plan::paint::Reader<'_>,

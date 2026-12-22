@@ -501,17 +501,9 @@ impl Selected {
         header: &mut String,
         registry: &mut String,
     ) {
-        if !images || !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
-            return;
-        }
-        let symbol = if worker_engine {
-            "exact_worker_image_sizes".to_owned()
-        } else {
-            match selected_inputs {
-                Some(selected) => format!("{}image_sizes", selected.prefix()),
-                None => "exact_session_image_sizes".to_owned(),
-            }
-        };
+        return_if!(!images || !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)));
+        let prefix = CapturedInputs::session_prefix(selected_inputs, worker_engine);
+        let symbol = format!("{prefix}image_sizes");
         *header += &format!(
             "bool {symbol}(void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);\n"
         );
@@ -560,7 +552,7 @@ impl Selected {
                     (catalogue, target, piece),
                     host_requires_std,
                 );
-                let archive = archive(out, &plan, self.links.as_deref())?;
+                let archive = build_target_core_archive(out, &plan, self.links.as_deref())?;
                 #[cfg(unix)]
                 if self.bodies.is_some() {
                     let deps = fs::read_to_string(archive.with_extension("d"))
@@ -722,6 +714,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     catalogue_flags(&mut flags, catalogue, plan.images);
     // AppKit module packs need these callbacks even without a per-plan links file.
     flags.extend(cfgs([
+        (plan.app_http, "exact_app_http"),
         (plan.worlds, "exact_apple_world"),
         (actor, "exact_data_actor"),
         (plan.tier2, TIER2_TEXT),
@@ -748,6 +741,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
             (plan.hatches, "exact_hatches"),
             (plan.file_picker, "exact_file_input"),
             (plan.file_cancel, "exact_file_cancel"),
+            (plan.slider_text, "exact_slider_text"),
             (plan.bound_path, "exact_bound_path"),
             (plan.date_picker, "exact_date_input"),
             (plan.orientationlock, "exact_orientationlock"),
@@ -871,8 +865,11 @@ pub struct CoreArchivePlan {
     pub appkit_host: bool,
     /// A virtualized AppKit list presents a local WebKit document on the worker.
     pub mac_reader: bool,
+    pub mac_table: bool,
     pub selection_events: bool,
     pub mac_replacements: bool,
+    pub mac_text_export: bool,
+    pub mac_export_check: bool,
     pub markdown_runs: bool,
     pub geometry_observers: bool,
     /// Swift entry points that need the full session even in the minimal scene catalogue.
@@ -880,6 +877,7 @@ pub struct CoreArchivePlan {
     pub paint_order: bool,
     /// Enable `ibex-carrier` when `app.ibc` ships beside `app.contract` (LLP 1208, P9).
     pub ibex_carrier: bool,
+    pub app_http: bool,
     pub data_actor: Option<String>,
     pub app_modules: bool,
     pub app_module_views: bool,
@@ -900,6 +898,7 @@ pub struct CoreArchivePlan {
     pub key_routes: bool,
     pub file_picker: bool,
     pub file_cancel: bool,
+    pub slider_text: bool,
     pub bound_path: bool,
     pub date_picker: bool,
     pub select_control: bool,
@@ -1010,7 +1009,10 @@ fn host_cfgs(
         (plan.selection_events, "exact_selection_events"),
         (mac && plan.selection_events, "exact_mac_selection"),
         (mac && plan.mac_replacements, "exact_mac_replacements"),
+        (mac && plan.mac_text_export, "exact_mac_text_export"),
+        (mac && plan.mac_export_check, "exact_mac_export_check"),
         (mac && plan.mac_reader, "exact_mac_reader"),
+        (mac && plan.mac_table, "exact_mac_table"),
         (mac && inputs && plan.app_modules, "exact_mac_modules"),
         (mac && calls && plan.data_actor.is_none(), "exact_mac_calls"),
     ])
@@ -1051,7 +1053,10 @@ pub fn build_target_core_archive(
     plan: &CoreArchivePlan,
     links_source: Option<&str>,
 ) -> Result<PathBuf> {
-    archive(out, plan, links_source)
+    let (_, library) = admit(plan.development, &plan.catalogue, &plan.piece)?;
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let (cargo, args) = archive_command(out, plan, links_source)?;
+    run_archive(cargo, &args, library)
 }
 
 fn archive_command(
@@ -1077,13 +1082,6 @@ fn archive_command(
         cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);
     }
     Ok((cargo, args))
-}
-
-fn archive(out: &Path, plan: &CoreArchivePlan, links_source: Option<&str>) -> Result<PathBuf> {
-    let (_, library) = admit(plan.development, &plan.catalogue, &plan.piece)?;
-    fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let (cargo, args) = archive_command(out, plan, links_source)?;
-    run_archive(cargo, &args, library)
 }
 
 pub(super) fn run_archive(cargo: Command, args: &[String], library: &str) -> Result<PathBuf> {

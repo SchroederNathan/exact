@@ -30,7 +30,7 @@ fn target(catalyst: bool) -> String {
     }
 }
 
-fn compile_swift(files: &[&Path], out: &Path, catalyst: bool) {
+pub(super) fn compile_swift(files: &[&Path], out: &Path, catalyst: bool) {
     compile_scene(files, out, catalyst, false);
 }
 
@@ -106,7 +106,7 @@ fn compile_scene_with_defines(
     );
 }
 
-const BOX_HOST: &str = r#"
+pub(super) const BOX_HOST: &str = r#"
 import Foundation
 import UIKit
 
@@ -394,8 +394,8 @@ fn solid_direct_borderless_scene_box_preserves_corner_radius_with_w1_seed() {
     compile_swift(&[&style_path, &harness_path], &bin, false);
 
     let seeded_style = style_src.replacen(
-        "clipBoxCorners(id, fallbackRadius: r)",
-        "clipBoxCorners(id)",
+        "directBackground(dynamicColor(p.background_light, p.background_dark), r)",
+        "directBackground(dynamicColor(p.background_light, p.background_dark))",
         1,
     );
     assert_ne!(

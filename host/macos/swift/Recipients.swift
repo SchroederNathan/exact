@@ -38,21 +38,18 @@ private final class SceneRecipientCell: NSTokenFieldCell, MacInsetCell {
   }
 
   override func edit(
-    withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?,
-    event: NSEvent?
+    withFrame rect: NSRect, in view: NSView, editor: NSText, delegate: Any?, event: NSEvent?
   ) {
     super.edit(
-      withFrame: contentRect(rect), in: controlView, editor: textObj, delegate: delegate,
-      event: event)
+      withFrame: contentRect(rect), in: view, editor: editor, delegate: delegate, event: event)
   }
 
   override func select(
-    withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?,
-    start selStart: Int, length selLength: Int
+    withFrame rect: NSRect, in view: NSView, editor: NSText, delegate: Any?, start: Int, length: Int
   ) {
     super.select(
-      withFrame: contentRect(rect), in: controlView, editor: textObj, delegate: delegate,
-      start: selStart, length: selLength)
+      withFrame: contentRect(rect), in: view, editor: editor, delegate: delegate, start: start,
+      length: length)
   }
 }
 
@@ -138,23 +135,18 @@ final class SceneRecipientField: NSTokenField, NSTokenFieldDelegate, MacDraftEdi
   }
 
   override func becomeFirstResponder() -> Bool {
-    let focused = super.becomeFirstResponder()
-    if focused {
-      writingSettings.apply(to: editor)
-      host?.deliverFieldFocus(nodeId: nodeId, focused: true)
-    }
-    return focused
+    guard super.becomeFirstResponder() else { return false }
+    writingSettings.apply(to: editor)
+    host?.deliverFieldFocus(nodeId: nodeId, focused: true)
+    return true
   }
 
   func configure(_ snapshot: Snapshot, hints: MacFieldHints?) {
     guard let host else { return }
     writingSettings = MacWritingSettings(hints)
     // Email defaults to the email content type. autocomplete="off" clears it.
-    if let row: ExactSceneFieldHints = snapshot.row(nodeId, .fieldhints), row.content != 0 {
-      history = MacRecipients.store(in: host)
-    } else {
-      history = nil
-    }
+    let row: ExactSceneFieldHints? = snapshot.row(nodeId, .fieldhints)
+    history = (row?.content ?? 0) != 0 ? MacRecipients.store(in: host) : nil
   }
 
   private func split(_ value: String) -> [String] {

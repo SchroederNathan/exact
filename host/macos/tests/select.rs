@@ -1049,3 +1049,79 @@ fn dialog_owner_does_not_require_a_router_or_programmatic_commands() {
         assert!(!links.contains("func attachRoute("));
     }
 }
+
+#[test]
+fn only_a_callable_text_export_links_the_panel_and_the_native_press() {
+    let config = MacosAppConfig::defaults_for("Exporter");
+    let action = r#"  action save:
+    saveFile("note", text="Tea", suggestedName="Tea.md")
+"#;
+    for (declaration, view, selected) in [
+        ("", r#"text "saveFile""#, false),
+        (action, r#"text "Draft""#, false),
+        (action, r#"button "Save" press=save"#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n{declaration}  view:\n    {view}\n"
+        ))
+        .unwrap();
+        for release in [false, true] {
+            let (links, args) =
+                exact_macos::build::preview_recipe_args(&plan, &config, release).unwrap();
+            let (_, swift) = emit_links(&links);
+            assert_eq!(links.archive_plan.mac_text_export, selected);
+            assert_eq!(
+                args.iter().any(|s| s.contains("exact_mac_export_check")),
+                !declaration.is_empty(),
+                "the bundled plan checker must recognize even unbound actions"
+            );
+            assert_eq!(links.host_commands, selected);
+            assert_eq!(
+                args.iter().any(|s| s.contains("exact_mac_text_export")),
+                selected
+            );
+            assert_eq!(swift.contains("NSSavePanel()"), selected);
+            if selected {
+                assert!(links.native_events && links.captured.is_some_and(|c| c.shown));
+                assert!(exact_core_link::admit_ios(&plan, false).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn admit_appkit_matches_emit_appkit_and_tracks_svg_rect_dimensions() {
+    let gradient = contract::compile(
+        r##"component App:
+  view:
+    view width=80 height=40 background-image="linear-gradient(#ff0000, #0000ff)"
+"##,
+    )
+    .unwrap();
+    for native in [false, true] {
+        assert_eq!(
+            exact_core_link::admit_appkit(&gradient, false, native, false),
+            exact_core_link::emit_appkit(&gradient, false, false, native, false).map(drop)
+        );
+    }
+    assert!(exact_core_link::admit_appkit(&gradient, false, false, false).is_err());
+    let svg = contract::compile(
+        r##"component App:
+  state wide = false
+  view:
+    svg width=100 height=40 viewBox="0 0 100 40":
+      rect x=0 y=0 width=(wide ? 80 : 40) height=(wide ? 30 : 20) fill="#336699"
+"##,
+    )
+    .unwrap();
+    let emitted = exact_core_link::emit_appkit(&svg, true, false, true, false).unwrap();
+    assert!(exact_core_link::admit_appkit(&svg, true, true, false).is_ok());
+    let (w, h) = (
+        exact_schema::StyleId::Width as u16,
+        exact_schema::StyleId::Height as u16,
+    );
+    assert!(
+        emitted.contains(&format!("bound_edges: &[{w}, {h}]"))
+            || emitted.contains(&format!("bound_edges: &[{h}, {w}]"))
+    );
+}

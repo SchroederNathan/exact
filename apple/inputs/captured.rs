@@ -200,22 +200,7 @@ pub fn run_captured<E: Engine>(
     session: &mut Session<E>,
     run: impl FnOnce(&mut SessionLoader<E>) -> Verdict,
 ) -> Result<(Verdict, bool), String> {
-    let settle = session.settler();
-    Ok(run_recorded(session.engine()?, settle, run))
-}
-
-pub fn run_recorded<E: Engine>(
-    loaded: &mut SessionLoader<E>,
-    settle: impl FnOnce(&mut SessionLoader<E>),
-    run: impl FnOnce(&mut SessionLoader<E>) -> Verdict,
-) -> (Verdict, bool) {
-    let before = loaded.engine.next_turn_index();
-    let verdict = run(loaded);
-    let recorded = loaded.engine.next_turn_index() != before;
-    if recorded {
-        settle(loaded);
-    }
-    (verdict, recorded)
+    session.run_recorded(run)
 }
 
 /// Handle one queued clock or shown input at a time, leaving settlement to the session.

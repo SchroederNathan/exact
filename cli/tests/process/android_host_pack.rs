@@ -1,5 +1,96 @@
 use std::process::Command;
 
+#[cfg(windows)]
+#[test]
+#[ignore = "requires EXACT_ANDROID_INSTALLED_ORIGIN packed with Hello, Android SDK and JDK"]
+fn seeded_installed_android_build() {
+    use std::{env, fs, path::PathBuf};
+    let origin = PathBuf::from(env::var_os("EXACT_ANDROID_INSTALLED_ORIGIN").unwrap());
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(origin.join("pack.json")).unwrap()).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("Hello");
+    let cache = tmp.path().join("cache");
+    fs::create_dir(&app).unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../../apps/hello/app.json")).unwrap();
+    manifest["toolchain"] = format!("sha256:{}", record["hash"].as_str().unwrap()).into();
+    let config = app.join("app.json");
+    fs::write(&config, manifest.to_string()).unwrap();
+    let source = app.join("app.contract");
+    let hello = include_str!("../../../apps/hello/app.contract");
+    fs::write(&source, hello).unwrap();
+    let run = |args: &[&str], success| {
+        let output = Command::new(origin.join("exact-bootstrap.exe"))
+            .current_dir(&app)
+            .env(
+                "PATH",
+                PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32"),
+            )
+            .env_remove("KOTLIN_HOME")
+            .args([&app, &origin, &cache])
+            .args(["--airgapped-origin", "--"])
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), success, "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let plan = || run(&["build", "android", "--plan"], true)["result"]["state"].clone();
+    let build = |success| run(&["build", "android"], success);
+    let part = cache.join(record["parts"]["android-builder"]["hash"].as_str().unwrap());
+    assert_eq!(
+        run(&["setup", "--check"], true)["result"]["targets"]["android"]["ready"],
+        true
+    );
+    assert_eq!(plan(), "prepared");
+    manifest["id"] = "com.example.myapp".into();
+    manifest["app"]["id"] = "com.example.myapp".into();
+    fs::write(&config, manifest.to_string()).unwrap();
+    assert_eq!(plan(), "prepared");
+    manifest["host"]["android"]["minSdkVersion"] = 31.into();
+    fs::write(&config, manifest.to_string()).unwrap();
+    assert_eq!(plan(), "blocked");
+    manifest["host"].as_object_mut().unwrap().remove("android");
+    fs::write(&config, manifest.to_string()).unwrap();
+    fs::write(
+        &source,
+        hello.replace("\"Hello world\"", "\"Hello world\" font-size=24"),
+    )
+    .unwrap();
+    assert_eq!(plan(), "blocked");
+    build(false);
+    assert!(!part.exists());
+    let apk = app.join(".exact/build/android/app.apk");
+    assert!(!apk.exists());
+    fs::write(&source, hello.replace("Hello world", "Installed")).unwrap();
+    assert_eq!(build(true)["result"]["signing"], "local-test");
+    let bytes = fs::read(&apk).unwrap();
+    assert!(bytes.windows(9).any(|b| b == b"Installed"));
+    assert!(bytes
+        .windows(b"com.example.myapp".len())
+        .any(|b| b == b"com.example.myapp"));
+    let explicit = run(
+        &[
+            "build",
+            "android",
+            "--host-pack",
+            part.to_str().unwrap(),
+            "--link-resources",
+            "--plan",
+        ],
+        true,
+    );
+    assert_eq!(explicit["result"]["state"], "blocked");
+    assert!(explicit["result"]["blockers"]
+        .to_string()
+        .contains("Restage"));
+    fs::write(part.join("dex/classes.dex"), b"damaged").unwrap();
+    build(false);
+    assert_eq!(fs::read(apk).unwrap(), bytes);
+}
+
 #[test]
 fn checks_locate_the_android_minimum_and_respect_the_installed_ndk() {
     let tmp = tempfile::tempdir().unwrap();

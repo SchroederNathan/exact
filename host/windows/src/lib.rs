@@ -7,7 +7,7 @@ pub use display::{AudioEvent, AudioTrack};
 /// An off-thread interpreter for packaged TypeScript functions.
 #[cfg(feature = "script")]
 pub type Script = display::worker::Worker<false>;
-use exact_core_plan::{vocab::NodeType, Links, StyleColumn};
+use exact_core_plan::{app_source_names, vocab::NodeType, Links, StyleColumn};
 use exact_plan::Plan;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -32,8 +32,26 @@ mod playlist;
 pub use playlist::PlaylistNames;
 #[cfg(windows)]
 mod win32;
+#[cfg(all(windows, feature = "new-document"))]
+pub use choose::choose_file_or_new;
 #[cfg(all(windows, feature = "file-picker"))]
-pub use choose::{choose, choose_file};
+pub use choose::{choose, choose_file, sort_file_names};
+
+/// A new document has no path or permission to open the selected file.
+#[cfg(feature = "new-document")]
+pub enum DocumentChoice {
+    Open(std::path::PathBuf),
+    New,
+    Cancel,
+}
+
+#[cfg(feature = "new-document")]
+impl From<std::path::PathBuf> for DocumentChoice {
+    fn from(path: std::path::PathBuf) -> Self {
+        Self::Open(path)
+    }
+}
+
 #[cfg(all(windows, feature = "system-theme"))]
 pub use win32::app_dark_mode;
 #[cfg(all(windows, feature = "quads"))]
@@ -51,6 +69,9 @@ mod labels;
 pub use labels::hardware::DeviceText;
 #[cfg(all(windows, feature = "directwrite"))]
 pub use labels::{Labels, Measurer as LabelMeasurer, Style as LabelStyle};
+#[cfg(feature = "button-access")]
+pub mod buttons;
+mod viewport;
 #[path = "win32/wheel.rs"]
 mod wheel;
 use display::paint::Effects;
@@ -146,18 +167,16 @@ const fn display_tables() -> exact_core_plan::native_tables::NativeTables {
 }
 
 #[cfg(feature = "player")]
-const fn media_tables<C: Sources>(video: bool) -> exact_core_plan::native_tables::NativeTables {
-    use exact_core_plan::native_tables::NativeTables;
-    let tables = if video {
-        NativeTables::DESKTOP_VIDEO
-    } else {
-        NativeTables::DESKTOP_AUDIO
-    };
+use exact_core_plan::native_tables::NativeTables;
+
+#[cfg(feature = "player")]
+const fn media_tables<C: Sources>(tables: NativeTables) -> NativeTables {
     #[cfg(feature = "before-unload")]
     let tables = tables.with_before_unload();
     let tables = tables
         .with_media_time(C::MEDIA_TIME)
         .with_media_seek(C::MEDIA_SEEK)
+        .with_media_rate(C::MEDIA_RATE)
         .with_media_volume(C::MEDIA_VOLUME);
     if C::TEXT_EXPORT {
         tables.with_text_export()
@@ -229,10 +248,19 @@ pub enum MediaFiles {
 
 /// The packaged application supplies both the provider and its allowed sources.
 pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
+    /// Expose visible command buttons outside scrolling content.
+    #[cfg(feature = "button-access")]
+    const COMMAND_BUTTONS: bool = false;
+    /// With COMMAND_BUTTONS, include visible buttons inside scroll areas.
+    #[cfg(feature = "button-access")]
+    const SCROLL_BUTTONS: bool = false;
     /// One permanent root owns plain arrows, including consecutive steps
     /// through the same data. No step may replace the navigation scope.
     #[cfg(feature = "paired-arrows")]
     const ROOT_ARROWS: bool = false;
+    /// With ROOT_ARROWS, let focused buttons bind the root key action for individual dispatch.
+    #[cfg(feature = "paired-arrows")]
+    const BUTTON_KEYS: bool = false;
     /// A permanent root handles plain Left and Right synchronously.
     /// Each step must preserve focus and the navigation scope.
     #[cfg(feature = "paired-arrows")]
@@ -291,6 +319,9 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// Apply volume and muted to this window's current audio or video.
     #[cfg(feature = "player")]
     const MEDIA_VOLUME: bool = false;
+    /// Apply playbackRate once the selected audio or video opens.
+    #[cfg(feature = "player")]
+    const MEDIA_RATE: bool = false;
     /// Publish play and pause for this window in the system media panel.
     /// Requires MEDIA_KEYS. Other apps can observe playback status.
     #[cfg(feature = "player")]
@@ -583,9 +614,9 @@ impl Program {
         let links = if audio {
             Links {
                 native: Some(if video {
-                    &const { media_tables::<C>(true) }
+                    &const { media_tables::<C>(NativeTables::DESKTOP_VIDEO) }
                 } else {
-                    &const { media_tables::<C>(false) }
+                    &const { media_tables::<C>(NativeTables::DESKTOP_AUDIO) }
                 }),
                 ..links
             }
@@ -654,12 +685,11 @@ impl Program {
                 None => return Err("unknown node type".into()),
             }
         }
-        if let Some(name) =
-            exact_core_plan::app_source_names(&plan).find(|name| !C::NAMES.contains(name))
-        {
-            return Err(format!(
-                "Windows preview has no application function for {name}"
-            ));
+        if let Some(name) = app_source_names(&plan).find(|name| !C::NAMES.contains(name)) {
+            return Err(format!("Missing Windows application function `{name}`"));
+        }
+        if exact_core_plan::native_tables::plan_uses_transfers(&plan) {
+            return Err("Windows preview does not support Contract drag and drop".into());
         }
         if !plan.modules.is_empty() {
             return Err("Windows preview cannot load native modules".into());
@@ -746,6 +776,8 @@ pub enum Input {
 /// A window gives messages the identity of the targets visible at receipt.
 #[derive(Clone, Default)]
 pub struct Targets {
+    #[cfg(feature = "button-access")]
+    buttons: buttons::Slot,
     #[cfg(feature = "picker-result")]
     picker: Option<&'static (char, &'static str)>,
     #[cfg(all(windows, feature = "post-attention"))]
@@ -766,6 +798,8 @@ pub struct Targets {
 }
 
 pub struct Message {
+    #[cfg(feature = "button-access")]
+    button: Option<buttons::Request>,
     input: Input,
     #[cfg(all(windows, feature = "slider"))]
     drag: Option<win32::Drag>,
@@ -791,6 +825,8 @@ mod picker;
 impl Targets {
     pub fn capture(&self, input: Input) -> Message {
         Message {
+            #[cfg(feature = "button-access")]
+            button: None,
             input,
             #[cfg(all(windows, feature = "slider"))]
             drag: None,
@@ -831,45 +867,6 @@ struct Viewport {
     shown: (u32, u32),
     #[cfg(all(windows, feature = "directwrite"))]
     labels: Option<labels::Labels>,
-}
-
-impl Viewport {
-    fn accept(&self, message: &Message) -> Option<Input> {
-        if !Arc::ptr_eq(&message.window.version, &self.targets.version) {
-            return None;
-        }
-        #[cfg(all(windows, feature = "player"))]
-        if let Some(ticket) = &message.navigation {
-            ticket.upgrade()?;
-        }
-        let current = self.targets.version.load(Ordering::Acquire);
-        Some(match message.input {
-            #[cfg(feature = "slider")]
-            Input::Drag(_) if message.version != current => Input::Cancel,
-            Input::Wheel(..) if message.version >= self.wheel_since => message.input,
-            Input::Down(..)
-            | Input::Up(..)
-            | Input::MouseUp(..)
-            | Input::Context(..)
-            | Input::Wheel(..)
-            | Input::Stroke(..)
-                if message.version == 0 || message.version != current =>
-            {
-                Input::Cancel
-            }
-            input => input,
-        })
-    }
-
-    fn publish(&mut self, changed: bool, same_port: bool) {
-        if changed || self.shown != self.pixels {
-            let version = self.targets.version.fetch_add(1, Ordering::Release) + 1;
-            if !same_port || self.shown != self.pixels {
-                self.wheel_since = version;
-            }
-        }
-        self.shown = self.pixels;
-    }
 }
 
 #[derive(Default, Clone)]
@@ -1023,16 +1020,14 @@ impl<C: Sources> Display<C> {
             host.settle()?;
             host
         };
+        #[cfg(any(feature = "fields", feature = "follow-end"))]
+        let mut host = host;
         #[cfg(feature = "follow-end")]
-        let host = {
-            let mut host = host;
-            host.scroll_scale(dpi as f32 / 96.);
-            host
-        };
+        host.scroll_scale(dpi as f32 / 96.);
         Ok(Self {
             view: Viewport {
                 #[cfg(feature = "fields")]
-                entries: field::mount(&host)?,
+                entries: field::mount(&mut host)?,
                 targets,
                 text: TextLayer::default(),
                 wheel_since: 1,
@@ -1056,6 +1051,10 @@ impl<C: Sources> Display<C> {
 
     fn receive(&mut self, message: Message) -> Result<Option<Input>, String> {
         let input = self.view.accept(&message);
+        #[cfg(feature = "button-access")]
+        if let (Some(_), Some(request)) = (input, message.button) {
+            request.deliver(&mut self.host)?;
+        }
         #[cfg(feature = "fields")]
         if let (Some(_), Some(event)) = (input, message.field) {
             self.deliver_field(event, message.version)?;
@@ -1328,6 +1327,8 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
             )?;
             if let Some(v) = view.as_mut() {
                 v.publish(false, false);
+                #[cfg(feature = "button-access")]
+                v.publish_buttons(host, &previous.controls);
             }
         }
     }
@@ -1472,6 +1473,8 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
             }
             v.text = text;
             v.publish(changed, same_port);
+            #[cfg(feature = "button-access")]
+            v.publish_buttons(host, &painted.controls);
             v.revision = revision;
         }
         if let Some(current) = batch.as_deref_mut() {

@@ -92,6 +92,8 @@ pub(super) struct Surface {
     touch: Option<wl_touch::WlTouch>,
     /// Where the pointer is on the surface.
     pub(super) pointer: (f32, f32),
+    axis: Option<(f32, f32, f32)>,
+    finger: bool,
     /// A single committed image for displays without cursor shapes.
     arrow: Option<(wl_surface::WlSurface, i32, i32)>,
     cursor: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
@@ -129,6 +131,8 @@ impl Surface {
             mouse: None,
             touch: None,
             pointer: (0.0, 0.0),
+            axis: None,
+            finger: false,
             arrow: None,
             cursor: None,
             held: None,
@@ -320,6 +324,8 @@ dispatch!(wl_seat::WlSeat, (), |state, seat, event, handle| {
             cursor.destroy();
         }
         gone.release();
+        state.axis = None;
+        state.finger = false;
         state.input.push(Input::PointerLeave);
     }
     if has.contains(Capability::Touch) {
@@ -333,9 +339,11 @@ dispatch!(wl_seat::WlSeat, (), |state, seat, event, handle| {
 });
 
 dispatch!(wl_pointer::WlPointer, (), |state, mouse, event, handle| {
+    use wayland_client::Proxy;
+    use wl_pointer::{Axis, AxisSource, Event};
     let (x, y) = state.pointer;
     match event {
-        wl_pointer::Event::Enter {
+        Event::Enter {
             serial,
             surface_x,
             surface_y,
@@ -354,13 +362,13 @@ dispatch!(wl_pointer::WlPointer, (), |state, mouse, event, handle| {
                 }
             }
         }
-        wl_pointer::Event::Leave { .. } => state.input.push(Input::PointerLeave),
-        wl_pointer::Event::Motion {
+        Event::Leave { .. } => state.input.push(Input::PointerLeave),
+        Event::Motion {
             surface_x,
             surface_y,
             ..
         } => state.motion(surface_x as f32, surface_y as f32),
-        wl_pointer::Event::Button {
+        Event::Button {
             button: BUTTON,
             state: WEnum::Value(pressed),
             ..
@@ -368,12 +376,27 @@ dispatch!(wl_pointer::WlPointer, (), |state, mouse, event, handle| {
             wl_pointer::ButtonState::Pressed => Input::PointerDown(x, y),
             _ => Input::PointerUp(x, y),
         }),
-        // The wheel's turn is a length on the surface, down when positive.
-        wl_pointer::Event::Axis {
-            axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
+        // A frame can identify the source after delivering the displacement.
+        Event::AxisSource { axis_source } => {
+            state.finger = axis_source == WEnum::Value(AxisSource::Finger);
+        }
+        Event::Axis {
+            axis: WEnum::Value(Axis::VerticalScroll),
             value,
             ..
-        } => state.input.push(Input::Wheel(x, y, value as f32)),
+        } => {
+            if mouse.version() < 5 {
+                state.input.push((Input::AXIS)(x, y, value as f32, false));
+            } else {
+                state.axis.get_or_insert((x, y, 0.)).2 += value as f32;
+            }
+        }
+        Event::Frame => {
+            let finger = std::mem::take(&mut state.finger);
+            if let Some((x, y, dy)) = state.axis.take() {
+                state.input.push((Input::AXIS)(x, y, dy, finger));
+            }
+        }
         _ => {}
     }
 });

@@ -1,4 +1,23 @@
-# Intrinsic heights of nested flex columns
+# Intrinsic sizes of flex items
+
+## Flex basis
+
+Keep the grow and shrink factors together. A unitless
+zero can be a factor. Discard a static `flex: 1 0% 1` before the cascade
+and refuse the same scripted assignment.
+
+On an in-flow item, `content` measures the content even when `auto`
+would use a preferred main size. A definite cross size can supply the
+basis through an aspect ratio. With `stretch`, fit the margin box to the
+container's inner main size, using content if that size is indefinite.
+In a 120 px row, 20 px of margins and 20 px of padding and borders
+leave an 80 px shrink weight. Beside a 120 px item with the same shrink
+factor, the two border boxes measure 52 px and 48 px.
+[Flexbox §7.1](https://www.w3.org/TR/css-flexbox-1/#flex-property) ·
+[§7.2.3](https://www.w3.org/TR/css-flexbox-1/#flex-basis-property) ·
+[CSS Sizing 4 §3.2](https://drafts.csswg.org/css-sizing-4/#stretch-fit-sizing)
+
+## Nested flex columns
 
 An inline flex column can contain a second flex column as its sole item.
 Both columns use automatic sizes and a single flex line. A zero flex
@@ -44,8 +63,31 @@ an empty harness log before the script and one final class check.
 The check runs synchronously while the document is still parsing, so
 the harness can fill an existing log but cannot append one yet.
 
-The converter expands only the solver input. In the browser the
-original script creates every column in both documents. The [reading](tests/reading.rs)
+## Cloning a flex item with a canvas
+
+A detached flex box can contain an item with a square canvas. The
+[script reader](tests/mutations/construct.rs) tracks the classes and
+basis at each deep clone. The three literal lists select a container
+class, an optional item class and a basis keyword. Limit their product
+to 256. Each clone keeps both expected dimensions and its own canvas.
+
+A stretched cross size supplies the percentage basis for the canvas.
+In a 50 px square container, a canvas at 100% of that size contributes
+50 px on the main axis through its natural ratio. Check both axes
+with automatic and explicit stretch in rows and columns.
+
+Only the clones have classes. Require selectors to start with a class
+and exclude attribute selectors and pseudo-elements. The wrapper and
+the optional empty log that follows it keep their default styles.
+
+[Flexbox §9.2](https://www.w3.org/TR/css-flexbox-1/#line-sizing) ·
+[Flexbox §9.8](https://www.w3.org/TR/css-flexbox-1/#definite-sizes)
+
+## Replaying constructed boxes
+
+The converter expands only the solver input. Keep the wrapper and its
+following siblings in the markup. The original script creates each box
+in both browser documents. The [reading](tests/reading.rs)
 selects each new element by child position, resets the script's inline
 declarations and applies the converter's styles with `!important`.
 The replay captures the reading's stylesheets at `DOMContentLoaded`,

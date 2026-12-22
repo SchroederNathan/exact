@@ -55,12 +55,8 @@ impl Events {
                     .map_err(|e| format!("app event is not JSON ({e}): {message}"))?;
                 return Ok(Seen::App(value, pid));
             }
-            if message.starts_with("Exact refused") {
-                return Ok(Seen::Refusal(message.into()));
-            }
-            if message.contains("alertItem") {
-                return Ok(Seen::SystemAlert(message.into()));
-            }
+            return_if!(message.starts_with("Exact refused") => Ok(Seen::Refusal(message.into())));
+            return_if!(message.contains("alertItem") => Ok(Seen::SystemAlert(message.into())));
         }
     }
 }
@@ -472,9 +468,7 @@ impl Simulator {
             self.id = simctl(&["create", &self.name, self.pin.device_type, self.pin.runtime])?;
             self.owns_device = true;
             eprintln!("created {} ({})", self.name, self.id);
-            let Err(error) = boot(self) else {
-                return Ok(());
-            };
+            let_or_return!(Err(error) = boot(self) => Ok(()));
             self.discard()
                 .map_err(|cleanup| format!("{error}; cleanup failed: {cleanup}"))?;
             reject_if!(attempt == attempts => error);
@@ -685,9 +679,7 @@ impl Simulator {
         reject_if!(!self.owns_device => "restart needs a simulator this check created".into());
         self.stop_all();
         simctl(&["shutdown", &self.id])?;
-        let Err(error) = self.boot() else {
-            return Ok(());
-        };
+        let_or_return!(Err(error) = self.boot() => Ok(()));
         self.discard()
             .map_err(|cleanup| format!("{error}; cleanup failed: {cleanup}"))?;
         self.fresh_boot(1, Self::boot)?;

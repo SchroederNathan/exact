@@ -164,7 +164,7 @@ where
             return self.release_slider(x);
         }
         match self.pressed.take() {
-            Some(node) if self.hit(x, y) == Some(node) => {
+            Some(node) if !self.click_canceled && self.hit(x, y) == Some(node) => {
                 let modifiers = held.shift as u8
                     | (held.control as u8) << 1
                     | (held.alt as u8) << 2
@@ -188,6 +188,7 @@ where
             self.stale = true;
         }
         self.pressed = None;
+        self.click_canceled = false;
     }
 
     /// The wheel turned over a point by `dy` pixels, down when positive: the innermost
@@ -290,6 +291,9 @@ where
 
     /// A disabled control still shields the controls below it.
     fn hit(&self, x: f32, y: f32) -> Option<u32> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
         let (x, y) = (x.floor() as i32, y.floor() as i32);
         let mut controls = self.presented()?.controls.iter();
         let hit = controls.rfind(|c| !c.pointer_ignored && c.rect.intersect(c.clip).contains(x, y));
@@ -338,5 +342,22 @@ where
             return self.press_with(node, event);
         }
         self.settle()
+    }
+}
+
+#[cfg(feature = "drag-source")]
+impl<C: Calls, H: Http> Host<C, H> {
+    /// Transfer a live pointer press at its original position to the drag presenter.
+    pub fn take_drag_source(
+        &mut self,
+        at: (f32, f32),
+    ) -> Option<exact_core_engine::drag::DragSource> {
+        let node = self.pressed?;
+        if self.stale() || self.click_canceled || self.hit(at.0, at.1) != Some(node) {
+            return None;
+        }
+        let source = self.engine.drag_source(node)?;
+        self.pointer_leave();
+        Some(source)
     }
 }

@@ -91,7 +91,7 @@ pub use world::{check_worlds, link_swift_product, world_surface_selector};
 pub use world_target::{build_target_world_archive, build_target_world_archive_with_options};
 pub(crate) mod button_metrics;
 mod captured_inputs;
-pub use captured_inputs::{CapturedInputs, LinkSelection};
+pub use captured_inputs::{emit_installers, CapturedInputs, LinkSelection};
 #[cfg_attr(not(unix), path = "build/catalogue_remote.rs")]
 mod catalogue;
 mod core_product;
@@ -118,6 +118,13 @@ pub use origin_product::{
 mod app_bytecode;
 
 pub mod actor;
+
+pub const APP_HTTP_STUB: &str = "@inline(__always) func installIbexHTTP(_ worker: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? { worker }\n";
+pub const APP_HTTP_HEADER: &str = "bool exact_http_sender_install(void *, void *(*)(const uint8_t *, size_t, const uint8_t *, size_t, const void *, bool (*)(const void *, uint8_t, uint16_t, const uint8_t *, size_t)), void (*)(void *, bool));\n";
+
+pub fn app_http(ibc: Option<&[u8]>) -> bool {
+    ibc.is_some_and(|bytes| exact_js_ibex::fetch_grants(bytes).is_ok_and(|lines| !lines.is_empty()))
+}
 
 mod products;
 pub(crate) use products::build_preparing;
@@ -416,12 +423,17 @@ fn build_at(
     };
     // Account apps dispatch through the door. Their view is never a Session pointer.
     let ibex_carrier = origin.is_none() && app_bytecode.is_some();
-    let (dedicated, session_archive) = own.select_session_archive(
+    let app_http = ibex_carrier && app_http(app_bytecode.as_deref());
+    own.config.app_http = app_http;
+    let (dedicated, mut session_archive) = own.select_session_archive(
         compiled.as_ref().map(|((plan, _), _, _)| plan),
         origin.is_some() || resident.is_some() || !standalone_drawers.is_empty(),
         ibex_carrier,
         development.then_some(app_dir),
     );
+    if let Some(archive) = &mut session_archive {
+        archive.app_http = app_http;
+    }
     let archive_root = if unpublished || dedicated || session_archive.is_some() {
         root().join("target/skelios")
     } else if let BuildAction::PrepareAndLink(prebuild) = action {
@@ -505,7 +517,10 @@ fn build_at(
             &out,
             options,
             standalone_drawers,
-            canvas::Host::Standalone { ibex_carrier },
+            canvas::Host::Standalone {
+                ibex_carrier,
+                app_http,
+            },
             false,
             plan,
         )?)
@@ -578,6 +593,7 @@ fn build_at(
         hooks.sdui = selection::sdui(&plan);
         own.config.file_picker = hooks.file_picker;
         own.config.file_cancel = hooks.file_cancel;
+        own.config.slider_text = hooks.slider_text;
         own.config.bound_path = plan
             .nodes
             .iter()
@@ -868,6 +884,7 @@ fn build_at(
             resident: is_resident,
             development,
             ibex_carrier,
+            app_http,
             account_view: account,
             tier2_text: own.is_tier2(),
             ..hooks
@@ -920,6 +937,12 @@ fn build_at(
         }
         if dialog_sheet || (owner.reports_owners() && navigation) {
             sources.push(root().join("apple/swift/ControllerSample.swift"));
+            let opening = enabled(|p| {
+                selection::style_reads(p, |_, _, value| {
+                    selection::inset_readers::grouped_section_top(value)
+                })
+            });
+            registry += &format!("\nlet readsFirstSectionTop = {opening}\n");
             sources.swift(owner.samples_bands(), "swift/NativeChain");
         }
         if worker_engine {
@@ -1097,6 +1120,12 @@ fn build_at(
             &mut registry,
         );
         if hooks.field {
+            if field_submit {
+                crate::swift_sources! { registry;
+                    enabled(selection::next_on_pad) => [include_str!("../../swift/FieldNext.swift")]
+                        else "let nextFieldTitle: String? = nil\n";
+                }
+            }
             captured_inputs::emit_field_entries(
                 &mut sources,
                 &mut header,
@@ -1120,10 +1149,10 @@ fn build_at(
                 },
             );
         }
-        captured_inputs::emit_installers(
+        emit_installers(
             &mut header,
             &mut registry,
-            canvas,
+            swift(canvas, "exact_canvas_", CapturedInputs::publisher(false)),
             resident_submit,
             [
                 flags.field_policy,
@@ -1167,7 +1196,14 @@ fn build_at(
             hooks.gestures || hooks.layout_pan.is_some() || flags.back_guards,
             "swift/GestureScroll",
         );
-        hooks.attach_optional_bridges(app_dir, simulator, &mut header, &mut sources);
+        hooks.attach_optional_bridges(
+            app_dir,
+            simulator,
+            &plan,
+            reloadable || own.config.delivery_check || origin.is_some(),
+            &mut header,
+            &mut sources,
+        );
         own.config.ibex_carrier = ibex_carrier;
         header += &delivery_header;
         own.select_plan_updates(

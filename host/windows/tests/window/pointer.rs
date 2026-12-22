@@ -111,3 +111,63 @@ fn seeded_mouse_record_uses_the_release_in_layout_pixels_and_expires() {
         Some("9 12 16 false true false true")
     );
 }
+
+#[cfg(feature = "button-access")]
+#[test]
+fn seeded_command_access_alone_keeps_scrolling_content_private() {
+    struct Toolbar;
+    impl exact_windows::Calls for Toolbar {
+        fn call(&mut self, _: &str, _: &[exact_plan::Value], _: exact_windows::Answer) {
+            panic!("no calls")
+        }
+    }
+    impl exact_windows::Sources for Toolbar {
+        const NAMES: &'static [&'static str] = &[];
+        const COMMAND_BUTTONS: bool = true;
+    }
+    let source = r#"component App:
+  state picked = ""
+  action pick(label: string):
+    picked = label
+  view:
+    column:
+      button "Clear" press=pick("") height=36
+      scroll height=60:
+        button "Private title" press=pick("title") height=40
+        button "Second" press=pick("second") height=40
+      text picked
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut app = Display::with_calls(plan, Toolbar, (640, 480), 96, || {}).unwrap();
+    let buttons = app.targets().watch_buttons();
+    app.dispatch(Expose, |f, _| Ok(f)).unwrap();
+    assert_eq!(buttons.current().len(), 1);
+    assert_eq!(buttons.current()[0].name, "Clear");
+}
+
+#[test]
+fn seeded_drag_offer_needs_a_native_transfer_presenter() {
+    let source = r#"component App:
+  state active = false
+  action hide:
+    active = false
+  view:
+    column:
+      if active:
+        link href="" draggable=true dataTransfer=DataTransfer(text="Harbor"):
+          text "Drag text"
+"#;
+    let plain = source.replace(
+        r#" draggable=true dataTransfer=DataTransfer(text="Harbor")"#,
+        "",
+    );
+    let open = |s| Display::boot(contract::compile(s).unwrap(), (320, 240), 96);
+    open(&plain).unwrap();
+    let target = plain.replace(
+        r#"link href="""#,
+        r#"row dropAccept="x-exact/item" drop=hide"#,
+    );
+    for invalid in [source, &target] {
+        assert!(open(invalid).err().unwrap().contains("drag and drop"));
+    }
+}

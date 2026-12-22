@@ -77,6 +77,72 @@ mod native {
         })
     }
 
+    #[cfg(exact_markdown_labels)]
+    #[test]
+    fn seeded_markdown_styles_follow_the_displayed_utf16_ranges() {
+        for marked in ["**Ticket**", "*Ticket*", "`Ticket`", "~~Ticket~~"] {
+            let program = compile(&format!(r##"component App:
+  state rich = false
+  action toggle:
+    rich = !rich
+  view:
+    column width=380 background-color="#ffffff":
+      button "Switch" width=72 height=32 press=toggle
+      text (rich ? "🌊 {marked} for two" : "🌊 Ticket for two") testId="words" markup="markdown" width=360 height=48 font-size=22 white-space="pre-wrap"
+"##)).with_directwrite();
+            let mut view = Display::open(&program, (380, 120), 96, || {}).unwrap();
+            let ink = |display: &mut Display| {
+                let frame = show(display, Expose).frame.clone();
+                assert_eq!(
+                    display.host.text("words").as_deref(),
+                    Some("🌊 Ticket for two")
+                );
+                frame.pixels[32 * 380..80 * 380].to_vec()
+            };
+            let plain = ink(&mut view);
+            click(&mut view, 30, 18);
+            let styled = ink(&mut view);
+            assert!(plain != styled, "missing style in {marked}");
+            assert!(
+                plain
+                    .chunks(380)
+                    .zip(styled.chunks(380))
+                    .all(|(a, b)| a[..24] == b[..24]),
+                "emoji changed in {marked}"
+            );
+            click(&mut view, 30, 18);
+            assert!(ink(&mut view) == plain, "kept {marked}");
+        }
+    }
+
+    #[cfg(exact_markdown_labels)]
+    #[test]
+    fn seeded_markdown_measurement_tracks_headings_and_wrapping() {
+        let app = compile(
+            r##"component App:
+  view:
+    column width=200 background-color="#ffffff":
+      head title="Arrivals"
+      text "Next train" testId="plain" markup="markdown" font-size=20
+      text "# Next train" testId="heading" markup="markdown" font-size=20
+      text "File iiiiiiii" testId="body" markup="markdown" font-size=20 width=98
+      text "File `iiiiiiii`" testId="code" markup="markdown" font-size=20 width=98
+"##,
+        )
+        .with_directwrite();
+        let mut view = Display::open(&app, (200, 200), 96, || {}).unwrap();
+        show(&mut view, Expose);
+        assert_eq!(view.host.title(), Some("Arrivals"));
+        let height = |id| {
+            let node = view.host.find(id).unwrap();
+            view.host.snapshot().window_frame(node).unwrap().3
+        };
+        for (before, after) in [("plain", "heading"), ("body", "code")] {
+            assert_eq!(view.host.text(before), view.host.text(after));
+            assert!(height(after) > height(before), "{after}");
+        }
+    }
+
     #[test]
     fn seeded_focus_outlines_preserve_the_label_and_fill() {
         let app = compile(r##"component App:

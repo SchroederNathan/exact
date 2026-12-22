@@ -12,6 +12,7 @@ mod tests;
 #[cfg(feature = "paired-arrows")]
 const ROOT_GRID: Option<&str> = None;
 const INPUTS: usize = 1;
+const LIST_BUTTONS: bool = true;
 const FIND_KEYS: bool = true;
 const CTRL_ENTER: Option<(&str, &str)> = None;
 const INPUT: &str = "conversationText";
@@ -27,7 +28,10 @@ fn plan() -> Result<Plan, String> {
 
 #[cfg(windows)]
 fn launch() -> Result<(), String> {
-    let Some(path) = file::launch_path("Open a conversation", ("JSON conversations", "*.json"))?
+    let Some(path) = file::one_path(file::paths(), || {
+        exact_windows::choose_file("Open a conversation", ("JSON conversations", "*.json"))
+            .map_err(|e| e.to_string())
+    })?
     else {
         return Ok(());
     };

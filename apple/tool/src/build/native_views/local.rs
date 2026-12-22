@@ -616,9 +616,8 @@ impl Packages {
                 // location. Keep the whole provider on real paths in that case.
                 for source in &self.legacy {
                     let text = fs::read_to_string(source).map_err(|e| e.to_string())?;
-                    if text.contains("#file") || text.contains("#sourceLocation") {
-                        return Ok(None);
-                    }
+                    return_if!(text.contains("#file") || text.contains("#sourceLocation") =>
+                        Ok(None));
                 }
                 return SimulatorJobs::share(cache, id, root, out)
                     .map(Some)
@@ -646,9 +645,7 @@ impl Packages {
         ctx: &Build<'_>,
         sources: &mut Vec<PathBuf>,
     ) -> Result<Vec<String>, String> {
-        if !self.can_reuse_host() {
-            return self.attach(ctx, sources);
-        }
+        return_if!(!self.can_reuse_host() => self.attach(ctx, sources));
         let help = crate::run("xcrun", &strings(&["swiftc", "-help-hidden"]))
             .map_err(|e| e.to_string())?;
         self.attach_swift(ctx, sources, Some(&help))
@@ -814,9 +811,7 @@ impl Packages {
             fs::write(&path, swift).map_err(|e| e.to_string())?;
             sources.push(path);
         }
-        if !self.selected() {
-            return Ok(Vec::new());
-        }
+        return_if!(!self.selected() => Ok(Vec::new()));
         let sdk = root().join("modules/apple-runtime");
         let mut args = Vec::new();
         let (mode, mut flags) = match development {

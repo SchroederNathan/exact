@@ -20,6 +20,38 @@ pack = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pack)
 
 class PackHost(unittest.TestCase):
+    def test_windows_android_part_matches_the_core(self):
+        import zipfile
+
+        def build(args, *, cwd, env, **kwargs):
+            self.assertEqual(cwd, core / "examples/hello")
+            self.assertNotIn("EXACT_TOOLCHAIN_ROOT", env)
+            export = Path(env["EXACT_ANDROID_EXPORT"])
+            export.mkdir()
+            (export / "libexact_android.so").write_bytes(b"host")
+            out = Path(args[-1])
+            out.mkdir()
+            with zipfile.ZipFile(out / "app.apk", "w") as apk:
+                apk.writestr("assets/app.plan", b"plan")
+                apk.writestr("classes.dex", b"code")
+                apk.writestr("classes2.dex", b"more")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pack.subprocess, "run", build):
+            core = Path(tmp) / "core"
+            part = Path(tmp) / "android-builder"
+            core.mkdir()
+            with self.assertRaisesRegex(SystemExit, "toolchain.android-kit"):
+                pack.stage_windows_android(core, part, "exact.exe", "other")
+            pack.stage_windows_android(core, part, "exact.exe", "hello")
+            self.assertEqual((part / "unstripped/libexact_android.so").read_bytes(), b"host")
+            self.assertEqual((part / "dex/classes.dex").read_bytes(), b"code")
+            self.assertEqual((part / "dex/classes2.dex").read_bytes(), b"more")
+            recipe = core / "android/unsigned.apk"
+            self.assertEqual(recipe.read_bytes(), (part / "unsigned.apk").read_bytes())
+            with zipfile.ZipFile(recipe) as apk:
+                self.assertEqual(apk.namelist(), ["assets/app.plan"])
+                self.assertEqual(apk.read("assets/app.plan"), b"plan")
+
     def test_module_guide_examples_ship_with_the_core(self):
         with tempfile.TemporaryDirectory() as tmp:
             tracked = set(pack.command("git", "ls-files").splitlines())
@@ -28,7 +60,7 @@ class PackHost(unittest.TestCase):
             guide = root / "examples/modules/AUTHORING.md"
             self.assertTrue(guide.is_file())
             for doc in (root / "examples").rglob("*.md"):
-                for ref in re.findall(r"\]\((\.\./[^)]+)\)", doc.read_text()):
+                for ref in re.findall(r"\]\((\.\./[^)]+)\)", doc.read_text(encoding="utf-8")):
                     self.assertTrue((doc.parent / ref.split("#")[0]).exists(), (doc, ref))
             self.assertTrue((root / "examples/apps/stocktake/modules/camera/apple/Camera.swift").is_file())
             self.assertFalse(list(root.rglob("*.jar")))

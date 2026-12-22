@@ -362,3 +362,49 @@ fn dynamic_id_references_name_mounted_references() {
     let result = crate::build(&request);
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
 }
+
+#[test]
+fn the_notfound_refusal_says_whether_the_compiler_wrote_the_route() {
+    use crate::regressions_tests::{fixture, refused};
+
+    for (notfound, message, fix) in [
+        (
+            "",
+            "The notfound route the compiler adds needs build-time rendering",
+            "Add `notfound render=build` to the routes table",
+        ),
+        (
+            "  notfound",
+            "Authored notfound route needs build-time rendering",
+            "Declare notfound with render=build and a static view",
+        ),
+    ] {
+        // A parameter selects pattern documents. A snapshot forces literal documents.
+        for pattern in [r#"  item "/items/:id" render=request"#, ""] {
+            let source = format!(
+                r#"routes nav:
+  home "/" render=build
+{pattern}
+{notfound}
+component App:
+  view:
+    main navigationKey=`${{top(nav).id}}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}`:
+          text "Home"
+"#
+            );
+            let (_temp, request) = fixture(&source);
+            if pattern.is_empty() {
+                fs::write(
+                    request.app.join("app.json"),
+                    r#"{"app":{"id":"dev.exact.test","name":"Test"},"web":{"url_states":["/"],"snapshots":{}}}"#,
+                )
+                .unwrap();
+            }
+            let error = refused(&request, "notfound");
+            assert_eq!(error.message, message, "{source}");
+            assert_eq!(error.fixes[0].title, fix, "{source}");
+        }
+    }
+}

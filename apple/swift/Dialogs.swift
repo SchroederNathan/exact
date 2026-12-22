@@ -101,7 +101,7 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
       controllerIDs[ObjectIdentifier(vc)].map { ($0, vc) }
     }
   }
-  private func presentedChain() -> [UInt32] {
+  func presentedChain() -> [UInt32] {
     rawChain().compactMap { id, vc in !vc.isBeingDismissed && presented[id] != nil ? id : nil }
   }
   @discardableResult private func detach(_ id: UInt32, retiring: Bool = false) -> Presentation? {

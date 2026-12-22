@@ -8,12 +8,10 @@ use std::{
 
 pub(crate) fn validate(names: &[String]) -> Result<(), String> {
     let mut seen = BTreeSet::new();
+    let valid = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     for name in names {
         reject_if!(!name.starts_with(|c: char| c.is_ascii_lowercase())
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            || !seen.insert(name) =>
+            || !name.bytes().all(valid) || !seen.insert(name) =>
             "launch must list distinct module names matching [a-z][a-z0-9]*");
     }
     Ok(())
@@ -48,16 +46,14 @@ pub(crate) fn sources(app: &Path, names: &[String]) -> Result<Vec<PathBuf>, Stri
 }
 
 pub(crate) fn emit(names: &[String], swift: &mut String) {
-    if names.is_empty() {
-        swift.push_str(
-            r#"
+    const STUB: &str = r#"
 struct MacLaunchParts {
   @inline(__always) func start() -> Bool { true }
   @inline(__always) func stop() {}
 }
-"#,
-        );
-        return;
+"#;
+    if names.is_empty() {
+        return swift.push_str(STUB);
     }
     swift.push_str(include_str!("../swift/Launch.swift"));
     swift.push_str("\nprivate let macLaunchParts: [ExactLaunchPart.Type] = [\n");

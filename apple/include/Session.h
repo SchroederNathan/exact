@@ -133,8 +133,9 @@ typedef struct {
 int32_t exact_session_update_owner(void *, ExactContentOwnerId, const ExactOwnerSample *);
 // Docked overlap in controller points, including the bottom band. Zero means hidden.
 int32_t exact_session_update_owner_with_keyboard(void *, ExactContentOwnerId, const ExactOwnerSample *, float);
-// A mounted controller's physical left/right minimum margins. NULL keyboard inherits.
-int32_t exact_session_update_controller(void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *);
+// Physical minimums and opening grouped section gap. NULL keyboard inherits.
+typedef struct { float left, right, first_section_top; } ExactControllerMargins;
+int32_t exact_session_update_controller(void *, ExactContentOwnerId, const ExactOwnerSample *, ExactControllerMargins, const float *);
 
 typedef struct {
     ExactSafeAreaInsets reach, overlap, keyboard;
@@ -209,10 +210,10 @@ typedef struct {
     const ExactReservedRegion *rows;
     size_t count;
 } ExactReservedRegions;
-int32_t exact_session_update_controller_native(void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t, const ExactReservedRegions *);
-int32_t exact_session_update_controller_chain(void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t);
+int32_t exact_session_update_controller_native(void *, ExactContentOwnerId, const ExactOwnerSample *, ExactControllerMargins, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t, const ExactReservedRegions *);
+int32_t exact_session_update_controller_chain(void *, ExactContentOwnerId, const ExactOwnerSample *, ExactControllerMargins, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t);
 // Submit a controller's regions in the same placement report as its safe area.
-int32_t exact_session_update_controller_regions(void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *);
+int32_t exact_session_update_controller_regions(void *, ExactContentOwnerId, const ExactOwnerSample *, ExactControllerMargins, const float *, const ExactLayoutRegions *);
 typedef struct {
     float width;
     float height;

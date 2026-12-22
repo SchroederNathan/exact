@@ -122,9 +122,8 @@ pub fn parse_available_simulators(
 ) -> Result<Vec<HumanSimulator>> {
     let inv: SimctlInventory<'_> = serde_json::from_str(inventory_json)
         .map_err(|e| format!("simctl device inventory is not JSON: {e}"))?;
-    let Some(devices) = inv.devices else {
-        return Err("simctl device inventory has no devices object".into());
-    };
+    let_or_return!(Some(devices) = inv.devices =>
+        Err("simctl device inventory has no devices object".into()));
     let mut out = Vec::new();
     for (runtime, rows) in devices {
         if parse_ios_version(&runtime).is_none_or(|(major, _, _)| major < MIN_IOS_MAJOR) {
@@ -201,18 +200,15 @@ pub fn select_simulator(
         }
         sub.sort_by(|a, b| cmp_human(a, b, remembered));
         let first_name = sub[0].name.as_str();
-        if sub[1..].iter().any(|d| d.name != first_name) {
-            return Selection::Ambiguous(sub.into_iter().cloned().collect());
-        }
+        return_if!(sub[1..].iter().any(|d| d.name != first_name) =>
+            Selection::Ambiguous(sub.into_iter().cloned().collect()));
         return chosen(sub[0], true);
     }
 
     let any_iphone = candidates.iter().any(HumanSimulator::is_iphone);
     let pool = candidates.iter().filter(|d| !any_iphone || d.is_iphone());
     let booted: Vec<_> = pool.clone().filter(|d| d.is_booted()).collect();
-    if booted.len() == 1 {
-        return chosen(booted[0], false);
-    }
+    return_if!(booted.len() == 1 => chosen(booted[0], false));
     if booted.len() > 1 {
         let mut with_app = booted
             .iter()
@@ -283,13 +279,9 @@ pub fn log_predicate(pid: Option<u32>) -> String {
 /// Read pool-owned simulator UDIDs from the user cache directory (`.cache/exact3/simulator-pool-v1`) if present.
 pub fn read_pool_udids() -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
-    let Some(home) = std::env::var_os("HOME") else {
-        return ids;
-    };
+    let_or_return!(Some(home) = std::env::var_os("HOME") => ids);
     let root = Path::new(&home).join(".cache/exact3/simulator-pool-v1");
-    let Ok(entries) = fs::read_dir(root) else {
-        return ids;
-    };
+    let_or_return!(Ok(entries) = fs::read_dir(root) => ids);
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -325,9 +317,7 @@ pub fn list_available() -> Result<Vec<HumanSimulator>> {
 /// Check which booted candidates currently have `bundle_id` installed.
 pub fn installed_on(booted: &[HumanSimulator], bundle_id: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    if !cfg!(target_os = "macos") {
-        return out;
-    }
+    return_if!(!cfg!(target_os = "macos") => out);
     for sim in booted {
         if simulator::simctl(&["get_app_container", &sim.udid, bundle_id]).is_ok() {
             out.insert(sim.udid.clone());

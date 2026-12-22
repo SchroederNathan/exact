@@ -45,6 +45,7 @@ func reportController(
   _ keyboard: UnsafePointer<Float>?, _ regions: UnsafePointer<ExactLayoutRegions>?,
   _ raw: ExactSafeAreaInsets? = nil
 ) -> Int32 {
+  let margins = controllerMargins(controller, left, right)
   let sidebar = sampleTabSidebar(host, controller)
   let content = controller.viewIfLoaded
   let reserved = readReserved(host, content)
@@ -52,11 +53,11 @@ func reportController(
     if let reserved {
       return withReserved(reserved) { list in
         exact_session_update_controller_native(
-          session, id, sample, left, right, keyboard, regions, bands, count, list)
+          session, id, sample, margins, keyboard, regions, bands, count, list)
       }
     }
     return exact_session_update_controller_chain(
-      session, id, sample, left, right, keyboard, regions, bands, count)
+      session, id, sample, margins, keyboard, regions, bands, count)
   }
   guard readsNativeHierarchy(host) else {
     var owner = ownerBand(controller.viewIfLoaded, sidebar: sidebar)

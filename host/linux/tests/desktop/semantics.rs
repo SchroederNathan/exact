@@ -280,7 +280,7 @@ fn seeded_worker_waits_to_open_services_and_propagates_refusal() {
     let font = text::Font {
         row: 22.,
         round: true,
-        description: "Sans 11".into(),
+        theme: Some(pango::FontDescription::from_string("Sans 11")),
     };
     let result = worker_frames(Options::default(), [Action::End], |channels| {
         start(font, channels)
@@ -301,7 +301,7 @@ fn seeded_opening_size_stops_at_the_first_non_resize() {
                 text::Font {
                     row: 22.,
                     round: true,
-                    description: "Sans 11".into(),
+                    theme: Some(pango::FontDescription::from_string("Sans 11")),
                 },
                 channels,
             )

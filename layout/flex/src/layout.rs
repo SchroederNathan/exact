@@ -96,13 +96,17 @@ impl core::ops::IndexMut<usize> for SmallLines {
 pub(crate) use crate::geometry::SourceOrder;
 
 enum Phase {
-    CheckText { inline_size: bool },
+    CheckText {
+        inline_size: bool,
+    },
     ResumeCheck,
     InlineSize,
     InlineSizeAnswer,
     Collect,
     Base,
-    BaseFitAnswer(U, bool),
+    /// The offer, whether the fit sizes only the minimum, and whether the question
+    /// asked for max-content alone.
+    BaseFitAnswer(U, bool, bool),
     BaseAnswer(bool),
     Line,
     Minimum,
@@ -277,6 +281,9 @@ impl Layout {
         let children_len = ctx.tree.children(node).len();
         let empty = children_len == 0;
         let intrinsic_inline = space.needs_intrinsic_inline(s);
+        // An orthogonal parent leaves the inline fit to the child. The
+        // intrinsic pass itself measures the lines without that fit.
+        let orthogonal_fit = space.orthogonal_flow && !space.ignore_own_size[0];
         let skip_row_inline = !empty
             && c.main == 0
             && c.inner[0].is_none()
@@ -296,7 +303,8 @@ impl Layout {
             || (!skip_row_inline
                 && (!empty || check_text)
                 && (ratio_inline_floor
-                    || (c.inner[0].is_none() && (c.main == 0 || intrinsic_ratio))));
+                    || (c.inner[0].is_none()
+                        && (c.main == 0 || intrinsic_ratio || orthogonal_fit))));
         let phase = if check_text {
             Phase::CheckText { inline_size }
         } else {
@@ -475,14 +483,21 @@ impl Layout {
                 && natural_width_item(ctx.tree, ctx.arena, item.node, style);
             let q = if natural_row {
                 let space = item.base_space(style, &self.c, self.space.env);
-                Question {
-                    solver: solver(style),
-                    node: item.node,
-                    kind: QuestionKind::Layout(space),
-                }
+                item.question(style, QuestionKind::Layout(space))
             } else {
                 let mut q =
                     item.content_question(style, &self.c, ctx, self.space.env, fitted_inline);
+                let max_content_only = self.c.main == 0
+                    && item.minimum.is_none()
+                    && fitted_inline.is_none()
+                    && self.space.available[0] != Available::MinContent
+                    && item.max_content_suffices(style, &self.c);
+                if let QuestionKind::Intrinsic(input) = &mut q.kind {
+                    if max_content_only {
+                        input.max_content_only = true;
+                        self.items.last_mut().unwrap().max_content_only = true;
+                    }
+                }
                 if natural_col {
                     let QuestionKind::Measure(mut space) = q.kind else {
                         unreachable!("a block-axis flex basis needs a block measurement")
@@ -1094,9 +1109,16 @@ impl Layout {
                         item.base = item.minimum;
                     }
                     let fit = item.fit_inline_question(s, &self.c, ctx, self.space.env, false);
+                    let max_first = item.fit_reads_max_content_first(s);
                     self.items.push(item);
-                    if let Some((offer, question, fitted_minimum)) = fit {
-                        self.phase = Phase::BaseFitAnswer(offer, fitted_minimum);
+                    if let Some((offer, mut question, fitted_minimum)) = fit {
+                        let max_first = max_first && !fitted_minimum;
+                        if let (true, QuestionKind::Intrinsic(input)) =
+                            (max_first, &mut question.kind)
+                        {
+                            input.max_content_only = true;
+                        }
+                        self.phase = Phase::BaseFitAnswer(offer, fitted_minimum, max_first);
                         finish_return!(FrameStep::Ask(question));
                     } else if let Some(q) = self.measure_base(ctx, parent, s, None) {
                         finish_return!(FrameStep::Ask(q));
@@ -1253,6 +1275,8 @@ impl Layout {
                         self.phase = Phase::Line;
                         break;
                     }
+                    let skip_cross =
+                        skip_cross && !self.items[self.i].refits_inline_size(&self.c, ctx.tree);
                     if skip_cross {
                         l.main_used += i64::from(self.targets[self.i].size.raw());
                     }
@@ -1454,9 +1478,7 @@ impl Layout {
             measure,
             item.uses_ratio_content_floor(style) && !style.leaf_sizing.is_replaced(),
         );
-        if let Some(offer) =
-            item.wrapped_cross_fit(style, c, ctx.tree, &self.space, &mut question.kind)
-        {
+        if let Some(offer) = item.cross_fit(style, c, ctx.tree, &self.space, &mut question.kind) {
             self.phase = Phase::CrossFitAnswer(offer);
         }
         FrameStep::Ask(question)

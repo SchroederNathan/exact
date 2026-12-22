@@ -67,6 +67,33 @@ fn seeded_only_two_independent_permanent_fields_are_admitted() {
 }
 
 #[test]
+fn seeded_autofocus_chooses_once_in_reading_order() {
+    let show = |frame, _| Ok(frame);
+    let second = TWO.replace("value=query", "autofocus=true value=query");
+    let mut app = open(&second).unwrap();
+    app.dispatch(Expose, show).unwrap();
+    let first = app.input_face().unwrap().0.field;
+    let search = app.input_face_at(1).unwrap().0.field;
+    assert_eq!(app.host.focus(), Some(search.node));
+    app.deliver(app.targets().field_tab(search, true), show)
+        .unwrap();
+    app.dispatch(Expose, show).unwrap();
+    assert_eq!(app.host.focus(), Some(first.node));
+    let both = second.replace("value=draft", "autofocus=true value=draft");
+    let mut app = open(&both).unwrap();
+    app.dispatch(Expose, show).unwrap();
+    assert_eq!(
+        app.host.focus(),
+        Some(app.input_face().unwrap().0.field.node)
+    );
+    let mut app = open(&second.replace("autofocus=true", "autofocus=false")).unwrap();
+    app.dispatch(Expose, show).unwrap();
+    assert_eq!(app.host.focus(), None);
+    let dynamic = second.replace("autofocus=true", "autofocus=(draft == \"\")");
+    assert!(open(&dynamic).err().unwrap().contains("autofocus"));
+}
+
+#[test]
 fn seeded_field_events_follow_their_editor_even_at_equal_revisions() {
     use exact_windows_editor::Document;
     let show = |f, _| Ok(f);

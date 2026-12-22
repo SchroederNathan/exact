@@ -882,7 +882,7 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
     assert_eq!(empty_path["ready"], false);
     let remedy = empty_path["remedy"].as_str().unwrap();
     if cfg!(windows) {
-        assert!(remedy.contains("--host-pack"), "{remedy}");
+        assert!(remedy.contains("android-builder"), "{remedy}");
         assert_eq!(installed("bin"), empty_path);
         android_host_pack::check_source_build(scratch.path(), &sdk, &run);
         let (status, plan) = run(&["build", "android", "--host-pack", "missing", "--plan"]);

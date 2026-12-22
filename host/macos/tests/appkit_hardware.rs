@@ -4,6 +4,7 @@
 #![cfg(target_os = "macos")]
 
 use exact_macos::{build_app, MacosBuildOptions};
+use floor::{build_floor_app, zip_bytes};
 use package::WindowMode;
 use std::{
     fs,
@@ -150,107 +151,6 @@ fn measure_memory_at_rest(exec: &Path, probe_path: &Path, settle_secs: u64) -> S
     memory_report(sample, settle_secs)
 }
 
-fn build_floor_app(out_dir: &Path) -> (PathBuf, PathBuf) {
-    let ws = workspace_root();
-    let sdk = exact_apple_tool::sdk_tool(
-        "xcrun",
-        &exact_apple_tool::strings(&["--sdk", "macosx", "--show-sdk-path"]),
-    )
-    .unwrap();
-    let work = out_dir.join("floor-work");
-    fs::create_dir_all(&work).unwrap();
-    let clock_o = work.join("Clock.o");
-    let st = Command::new("xcrun")
-        .args([
-            "--sdk",
-            "macosx",
-            "clang",
-            "-target",
-            "arm64-apple-macos14.0",
-            "-isysroot",
-            &sdk,
-            "-O2",
-            "-I",
-            ws.join("apple/include").to_str().unwrap(),
-            "-c",
-            ws.join("apple/swift/Clock.c").to_str().unwrap(),
-            "-o",
-            clock_o.to_str().unwrap(),
-        ])
-        .status()
-        .unwrap();
-    assert!(st.success());
-
-    let bundle = out_dir.join("Floor.app");
-    let _ = fs::remove_dir_all(&bundle);
-    let macos = bundle.join("Contents/MacOS");
-    fs::create_dir_all(&macos).unwrap();
-    let exec = macos.join("Floor");
-    let bridge = work.join("FloorBridge.h");
-    fs::write(&bridge, "#include \"Clock.h\"\n").unwrap();
-    let st = Command::new("xcrun")
-        .args([
-            "--sdk",
-            "macosx",
-            "swiftc",
-            "-parse-as-library",
-            "-swift-version",
-            "5",
-            "-Osize",
-            "-whole-module-optimization",
-            "-target",
-            "arm64-apple-macos14.0",
-            "-sdk",
-            &sdk,
-            "-import-objc-header",
-            bridge.to_str().unwrap(),
-            "-I",
-            ws.join("apple/include").to_str().unwrap(),
-            "-framework",
-            "AppKit",
-            ws.join("host/macos/bench/floor.swift").to_str().unwrap(),
-            clock_o.to_str().unwrap(),
-            "-o",
-            exec.to_str().unwrap(),
-        ])
-        .status()
-        .unwrap();
-    assert!(st.success());
-    let _ = Command::new("/usr/bin/strip")
-        .args(["-x", exec.to_str().unwrap()])
-        .status();
-    fs::write(
-        bundle.join("Contents/Info.plist"),
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>CFBundleExecutable</key><string>Floor</string>
-  <key>CFBundleIdentifier</key><string>com.exact.floor</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-</dict></plist>"#,
-    )
-    .unwrap();
-    let _ = Command::new("/usr/bin/codesign")
-        .args(["--force", "--sign", "-"])
-        .arg(&bundle)
-        .status();
-    (bundle, exec)
-}
-
-fn zip_bytes(bundle: &Path, out_zip: &Path) -> u64 {
-    let _ = fs::remove_file(out_zip);
-    let st = Command::new("/usr/bin/ditto")
-        .args(["-c", "-k", "--keepParent"])
-        .arg(bundle)
-        .arg(out_zip)
-        .status()
-        .unwrap();
-    assert!(st.success());
-    fs::metadata(out_zip).unwrap().len()
-}
-
 #[test]
 #[ignore = "runs the macOS text normalizer with the Swift toolchain"]
 fn windows_line_endings_collapse_to_one_space() {
@@ -278,14 +178,20 @@ fn run_swift(parts: &[&str]) {
 #[ignore = "runs the native AppKit editor with the Swift toolchain"]
 fn seeded_text_area_undo_cannot_escape_the_edited_note() {
     let source = include_str!("../swift/Field.swift");
-    let section =
-        |start: &str, end: &str| &source[source.find(start).unwrap()..source.find(end).unwrap()];
+    let section = |start: &str, end: &str| {
+        let rest = &source[source.find(start).unwrap()..];
+        &rest[..rest.find(end).unwrap()]
+    };
     run_swift(&[
         field_input::text_comparison(),
         section("private let macAreaLight", "extension NSTextField {"),
         section(
             "class SceneTextAreaView:",
             "final class SceneTextAreaScroll:",
+        ),
+        section(
+            "@MainActor protocol MacDraftEditor:",
+            "extension SessionView {",
         ),
         include_str!("../../../apple/selection/TextReplacement.swift"),
         include_str!("../swift/ReplaceText.swift"),
@@ -488,25 +394,7 @@ fn slice1b_verifies_tier2_exgl_fields_and_virtualized_list_work_laws() {
     fs::create_dir_all(&bench_dir).unwrap();
     fs::write(
         bench_dir.join("app.contract"),
-        r##"component ListBench:
-  state cursor = 0
-  state batch = 0
-  action nextRow:
-    cursor = cursor + 1
-  action swapDataset:
-    batch = batch + 1
-  view:
-    column width="100%" height="100%" gap=4:
-      row gap=8:
-        button press=nextRow testId="next":
-          text `Cursor ${cursor}`
-        button press=swapDataset testId="swap":
-          text `Batch ${batch}`
-      list virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=36 testId="rows":
-        for i in range(1000) key=(batch * 10000 + i):
-          row height=36 padding=6 background-color=(i == cursor ? "#dceaff" : "#ffffff"):
-            text `Batch ${batch} Row ${i} — subject line` font-size=13 color="#111111"
-"##,
+        include_str!("package/ListBench.contract"),
     )
     .unwrap();
     let bench = build_app(&bench_dir, &release_in(out_root.join("list-bench-build")))
@@ -528,13 +416,16 @@ fn slice1b_verifies_tier2_exgl_fields_and_virtualized_list_work_laws() {
         Some(0),
         "40 cursor moves + scrolling + dataset swap must perform 0 key-view-loop rebuilds (W10)"
     );
+    assert_eq!(bench_probe["script"]["timing"], "host", "{bench_probe}");
+
+    package::check_worker_bursts(&bench.executable, &out_root);
     let median_ms = bench_probe["script"]["median_ms"].as_f64().unwrap_or(999.0);
     let p95_ms = bench_probe["script"]["p95_ms"].as_f64().unwrap_or(999.0);
     let quiet_hits = bench_probe["scroll_quiet_hits"].as_u64().unwrap_or(0);
     let recycled = bench_probe["recycled_views"].as_u64().unwrap_or(0);
     assert!(
         median_ms < 16.0,
-        "1000-row list turn median {median_ms:.3} ms exceeded 16 ms budget"
+        "1000-row list steps took a median of {median_ms:.3} ms on the main thread, over the 16 ms budget"
     );
     assert!(
         quiet_hits >= 1,
@@ -1334,6 +1225,9 @@ fn build_window_fixture(
         compile.arg(path);
     }
     let mut links = work.join("Links.swift");
+    if name == "TextExport" {
+        links = export::isolated_panel(&links, &root);
+    }
     if name == "ListHeaders" {
         let source = fs::read_to_string(&links).unwrap();
         let counted = source
@@ -1349,6 +1243,9 @@ fn build_window_fixture(
         fs::write(&links, counted).unwrap();
     }
     compile.args([links, work.join("Scene.swift")]);
+    if selected.workspace {
+        compile.arg(work.join("Workspace.swift"));
+    }
     let menus = selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus;
     let chrome = selected.nav_chrome
         || selected.material
@@ -1369,7 +1266,6 @@ fn build_window_fixture(
         (selected.field, "DragDrop"),
         (selected.field, "Field"),
         (selected.recipient_fields, "Recipients"),
-        (selected.workspace, "Workspace"),
         (selected.workspace, "Documents"),
         (selected.router, "Router"),
         (selected.dialogs, "Dialogs"),
@@ -1468,6 +1364,7 @@ fn run_window<'a>(home: &tempfile::TempDir, name: &str, args: impl IntoIterator<
 #[path = "mail/field_input.rs"]
 mod field_input;
 
+mod export;
 mod mail;
 
 #[path = "reader/mod.rs"]
@@ -1483,7 +1380,30 @@ mod select;
 #[path = "buttons/mod.rs"]
 mod buttons;
 
+#[test]
+#[ignore = "sorts a keyed Contract table in an AppKit workspace window"]
+fn seeded_workspace_table_headers() {
+    let home = exercise_window(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/words"),
+        &workspace_root().join("target/macos-words"),
+        "Words",
+        include_str!("words/Window.swift"),
+        false,
+    );
+    let report = fs::read_to_string(home.path().join("report.json")).unwrap();
+    eprintln!("{report}");
+    for i in 0..5 {
+        let path = format!("sort-{i}.png");
+        fs::copy(
+            home.path().join(&path),
+            workspace_root().join("target/macos-words").join(path),
+        )
+        .unwrap();
+    }
+}
+
 mod cold_boot;
+mod floor;
 mod geometry;
 mod images;
 mod reorder;

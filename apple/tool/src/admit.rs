@@ -74,9 +74,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("prop.navigationGrabber", "set `navigationGrabber` on a dialog sheet or the keyed root of a sheet route"),
         ("prop.refreshing-target", "attach `refreshing=` only on `<scroll>` or `<list>` nodes"),
     ] {
-        if raw.contains(key) {
-            return (Some(key.into()), Some(hint.into()));
-        }
+        return_if!(raw.contains(key) => (Some(key.into()), Some(hint.into())));
     }
     (None, None)
 }
@@ -84,6 +82,25 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
 /// The iOS archive omits the scene colour table, even when the build host has one.
 #[cfg(test)]
 pub(crate) use link::emit_uikit as ios_links;
+
+/// A decoded binding can have multiple owners or none. Keep a plan error
+/// for every unattached declaration, even beside a located refusal.
+fn binding_sites(
+    plan: &Plan,
+    mut sites: BTreeSet<AdmissionSite>,
+) -> Vec<(Option<NodesId>, exact_plan::BindingsId)> {
+    let mut uses: Vec<_> = AdmissionSite::binding_uses(plan, &sites)
+        .map(|(node, id)| (Some(node), id))
+        .collect();
+    for &(_, id) in &uses {
+        sites.remove(&Binding(id));
+    }
+    uses.extend(sites.into_iter().filter_map(|s| match s {
+        Binding(id) => Some((None, id)),
+        _ => None,
+    }));
+    uses
+}
 
 fn collect_paint_refusals(
     plan: &Plan,
@@ -102,7 +119,7 @@ fn collect_paint_refusals(
         .chain(reported)
         .collect();
     let uses = gaps.iter().map(|&(_, s)| s).collect();
-    for (node, id) in link::ProductGaps::binding_sites(plan, uses) {
+    for (node, id) in binding_sites(plan, uses) {
         let site = node.map_or(Binding(id), |node| NodeBinding(node, id));
         if covered.contains(&site) || covered.contains(&Binding(id)) {
             continue;
@@ -150,14 +167,30 @@ fn collect_product_refusals(
     gaps: &link::ProductGaps,
     refusals: &mut Vec<IosAdmissionRefusal>,
 ) -> bool {
-    for (key, site) in &gaps.other {
+    let mut shared = BTreeMap::<exact_plan::BindingsId, Vec<&str>>::new();
+    let mut report = |key: &str, site| {
         refusals.push(IosAdmissionRefusal {
-            key: Some(key.clone()),
-            site: *site,
+            key: Some(key.into()),
+            site,
             message: format!("The iOS product does not support `{key}` here."),
             guidance: format_refusal_guidance(key).1,
             ..Default::default()
-        });
+        })
+    };
+    for (key, site) in &gaps.other {
+        if let Some(Binding(id)) = site {
+            shared.entry(*id).or_default().push(key);
+        } else {
+            report(key, *site);
+        }
+    }
+    if !shared.is_empty() {
+        let uses = shared.keys().copied().map(Binding).collect();
+        for (node, id) in binding_sites(plan, uses) {
+            for &key in &shared[&id] {
+                report(key, node.map(|n| NodeBinding(n, id)));
+            }
+        }
     }
     collect_paint_refusals(plan, gaps.paint.iter().copied(), [], refusals) || !gaps.other.is_empty()
 }
@@ -211,9 +244,7 @@ pub(crate) fn canvas_conflict(name: &str) -> String {
 }
 
 pub(crate) fn canvas_refusals(plan: &Plan, has_canvas: bool) -> Vec<String> {
-    if !has_canvas {
-        return Vec::new();
-    }
+    return_if!(!has_canvas => Vec::new());
     exact_apple_stamp::vectors::needed(plan)
         .then(|| CANVAS_SVG.to_owned())
         .into_iter()
@@ -241,12 +272,8 @@ pub(crate) fn fresh_entry(
     plan: &Plan,
     manifest: &serde_json::Value,
 ) -> Result<Option<String>, String> {
-    let Some(raw) = manifest["start_url"].as_str() else {
-        return Ok(None);
-    };
-    if plan.router.is_none() || matches!(raw, "" | "/") {
-        return Ok(None);
-    }
+    let_or_return!(Some(raw) = manifest["start_url"].as_str() => Ok(None));
+    return_if!(plan.router.is_none() || matches!(raw, "" | "/") => Ok(None));
     reject_if!(!raw.starts_with('/')
         || raw.starts_with("//")
         || raw.contains('\\')
@@ -262,9 +289,8 @@ pub(crate) fn audio(
     manifest: &serde_json::Value,
     standalone: bool,
 ) -> Result<bool, &'static str> {
-    let Some((_, unlinked)) = exact_apple_stamp::classify::unlinked_audio(plan) else {
-        return Ok(false);
-    };
+    let_or_return!(Some((_, unlinked)) = exact_apple_stamp::classify::unlinked_audio(plan) =>
+        Ok(false));
     reject_if!(!standalone => unlinked);
     if manifest["host"]["ios"]["backgroundModes"]
         .as_array()
@@ -485,9 +511,7 @@ pub fn check_ios_plan(
     {
         refusals.push(app_error(None, message, None));
     }
-    if is_origin || !check_links {
-        return refusals.is_empty().then_some(omitted).ok_or(refusals);
-    }
+    return_if!(is_origin || !check_links => refusals.is_empty().then_some(omitted).ok_or(refusals));
     let vectors = selection::native(plan, "Svg");
     let images = selection::native(plan, "Image") || vectors;
     let scene_admission = selection::native(plan, "Head")
@@ -529,9 +553,7 @@ pub fn check_ios_plan(
         false,
         &mut paint_gaps,
     ) {
-        if collect_product_refusals(plan, &paint_gaps, &mut refusals) {
-            return Err(refusals);
-        }
+        reject_if!(collect_product_refusals(plan, &paint_gaps, &mut refusals) => refusals);
         let (key, guidance) = format_refusal_guidance(&raw);
         let message = match &guidance {
             Some(hint) => format!("exact-core-link did not admit plan whole: {raw}; fix: {hint}"),
@@ -585,9 +607,7 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
         let node_id = NodesId(idx as u32);
         let role_binding = last_prop(plan, &node, PropId::AccessibilityRole);
         let mut refuse = |key: String, message: String, guidance: &str| {
-            if inactive_site(plan, node_id) {
-                return;
-            }
+            return_if!(inactive_site(plan, node_id));
             if let Some(r) = refusals
                 .iter_mut()
                 .find(|r| r.key.as_ref() == Some(&key) && r.guidance.as_deref() == Some(guidance))

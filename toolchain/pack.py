@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_DIRECTORY = "target"
@@ -372,7 +373,7 @@ def stage_mac_sources(core):
     for pattern in (
         "host/macos/swift/*.swift", "apple/include/*.h", "apple/swift/Clock.c",
         "apple/native-views/*.swift", "modules/apple-runtime/*.swift",
-        "apple/transport/Carrier.*", "apple/worker/CoreTextMeasure.swift",
+        "apple/transport/Carrier.h", "apple/transport/Carrier.swift", "apple/worker/CoreTextMeasure.swift",
         "apple/vectors/swift/VectorRecord.swift", "apple/clipboard/ClipboardCommands.swift",
         "modules/packages/webview/swift/ExactWebView.swift",
     ):
@@ -408,6 +409,31 @@ def stage_mac_hosts(part, directory, executable):
             shutil.copyfile(kit / name, dest / name)
         index.append(recipe)
     (part / "macos/index.json").write_text(json.dumps(sorted(index)))
+
+def stage_windows_android(core, builder, executable, kit):
+    """Build the host and its reference plan together, from the core's Hello example."""
+    if kit != "hello":
+        raise SystemExit("toolchain.android-kit: set EXACT_ANDROID_KIT=hello on Windows")
+    builder.mkdir()
+    output = builder.parent / "hello-apk"
+    env = dict(os.environ, EXACT_ANDROID_EXPORT=str(builder / "unstripped"))
+    env.pop("EXACT_TOOLCHAIN_ROOT", None)
+    subprocess.run([str(executable), "build", "android", "--out", str(output)],
+                   cwd=core / "examples/hello", env=env, check=True, stdout=sys.stderr)
+    dex = builder / "dex"
+    dex.mkdir()
+    with zipfile.ZipFile(output / "app.apk") as apk:
+        for name in apk.namelist():
+            if re.fullmatch(r"classes[0-9]*\.dex", name):
+                (dex / name).write_bytes(apk.read(name))
+        if not (dex / "classes.dex").is_file():
+            raise SystemExit("toolchain.android-dex: rebuild the Windows Android host")
+        recipe = core / "android/unsigned.apk"
+        recipe.parent.mkdir()
+        with zipfile.ZipFile(recipe, "x") as archive:
+            archive.writestr(zipfile.ZipInfo("assets/app.plan"), apk.read("assets/app.plan"))
+        shutil.copyfile(recipe, builder / recipe.name)
+
 
 def stage_android(core, directory, commit):
     tools = core / "bin/android"
@@ -521,7 +547,13 @@ def pack_staged(origin, stage, commit, core_target, executable, built_bootstrap,
     inputs = {"javascript": javascript, "browser": browser, "web-motion": motion}
     if kit := os.environ.get("EXACT_ANDROID_KIT"):
         inputs["android-builder"] = stage / "android-builder"
-        stage_android(inputs["android-builder"], Path(kit), commit)
+        if core_target == WINDOWS_X64:
+            stage_windows_android(core, inputs["android-builder"], packed_exact, kit)
+            clean()
+            if commit != command("git", "rev-parse", "HEAD"):
+                raise SystemExit("toolchain.tree-moved: rebuild the Windows Android host")
+        else:
+            stage_android(inputs["android-builder"], Path(kit), commit)
     if hosts := os.environ.get("EXACT_MACOS_HOSTS"):
         inputs["macos-host"] = stage / "macos-host"
         stage_mac_hosts(inputs["macos-host"], Path(hosts), packed_exact)

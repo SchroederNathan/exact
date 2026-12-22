@@ -19,9 +19,7 @@ pub(crate) fn app_drawers_requested(plan: &Plan, app: &Path, compile_only: bool)
 }
 
 pub(crate) fn app_canvas(plan: &Plan, app: &Path, compile_only: bool) -> Result<Vec<String>> {
-    if !app_drawers_requested(plan, app, compile_only) {
-        return Ok(Vec::new());
-    }
+    return_if!(!app_drawers_requested(plan, app, compile_only) => Ok(Vec::new()));
     canvas(plan, app)
 }
 

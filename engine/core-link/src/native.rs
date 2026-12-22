@@ -1,11 +1,57 @@
-use super::{emit_for, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
+use super::{link_product, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
 use exact_core_plan::{AdmissionSite, BindingKey};
 use exact_kernel_style::StyleId;
-use exact_plan::{BindingsId, BindingsRow, EventKind::Scrolldragstart, NodesId, Plan};
+use exact_plan::{BindingsId, BindingsRow, EventKind::Scrolldragstart, Plan};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
 };
+
+/// A Rust expression for the plan's runtime links. Matching the complete
+/// wire body prevents a different plan's operand from selecting stale code.
+pub fn emit(p: &Plan) -> Result<String, String> {
+    emit_current(p, false, false, false)
+}
+
+/// Emit product-scoped runtime links for a host whose scene catalogue carries
+/// image nodes and sources (`exact_canvas_images`), even when the build tool
+/// itself is compiled without that cfg.
+pub fn emit_images(p: &Plan) -> Result<String, String> {
+    emit_current(p, true, false, false)
+}
+
+/// Emit product-scoped Tier-2 runtime links selecting `driver_*_tier2` for `p`'s exact
+/// solver set (`LLP 1236.000` D1, `P9`, `P18`).
+pub fn emit_tier2(p: &Plan) -> Result<String, String> {
+    emit_current(p, false, true, false)
+}
+
+/// Emit product-scoped Tier-2 runtime links with image nodes enabled (`LLP 1236.000` D1).
+pub fn emit_images_tier2(p: &Plan) -> Result<String, String> {
+    emit_current(p, true, true, false)
+}
+
+// The Android build uses the general emitters. Its compiled configuration
+// selects the canvas tables. An explicit terminal or Apple target takes precedence.
+fn emit_current(p: &Plan, images: bool, tier2: bool, development: bool) -> Result<String, String> {
+    let canvas = (cfg!(exact_native)
+        && AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas)
+        .then_some(NativeTarget {
+            host: AdmissionHost::CURRENT,
+            scene_admission: None,
+        });
+    let images = images || exact_core_plan::IMAGE_NODES;
+    emit_for(p, false, images, tier2, canvas, false, development).map(|(src, _)| src)
+}
+
+/// Generate canvas links on a build host without Android configuration flags.
+pub fn emit_android(p: &Plan) -> Result<String, String> {
+    let canvas = NativeTarget {
+        host: AdmissionHost::AndroidCanvas,
+        scene_admission: None,
+    };
+    emit_for(p, false, false, false, Some(canvas), false, false).map(|(src, _)| src)
+}
 
 /// Emit product-scoped links for a target native archive whose `exact_native` /
 /// `exact_scene_admission` cfgs are known at build time (independent of the host tool's cfgs).
@@ -23,27 +69,17 @@ pub fn emit_native(
 /// for target archives compiled with `--cfg exact_no_scene_colours` (`LLP 1252` D2.2).
 pub fn emit_native_with_colours(
     p: &Plan,
-    with_images: bool,
+    images: bool,
     tier2: bool,
     native: bool,
-    scene_admission: bool,
-    literal_colours: bool,
+    scene: bool,
+    colours: bool,
 ) -> Result<String, String> {
-    let native_cfg = native.then_some(NativeTarget {
-        scene_admission: Some(scene_admission),
+    let target = native.then_some(NativeTarget {
+        scene_admission: Some(scene),
         host: AdmissionHost::Portable,
     });
-    emit_for(
-        p,
-        false,
-        with_images,
-        tier2,
-        native_cfg,
-        literal_colours,
-        false,
-        None,
-    )
-    .map(|(src, ..)| src)
+    emit_for(p, false, images, tier2, target, colours, false).map(|(src, _)| src)
 }
 
 #[derive(Clone, Copy)]
@@ -63,16 +99,11 @@ macro_rules! apple_emitter {
             native: bool,
             scene_admission: bool,
         ) -> Result<String, String> {
-            emit_apple_with_sites(
-                p,
-                with_images,
-                tier2,
-                AdmissionHost::$host,
-                native.then_some(scene_admission),
-                $development,
-                &mut ProductGaps::default(),
-            )
-            .map(|(src, _)| src)
+            let target = Some(NativeTarget {
+                scene_admission: native.then_some(scene_admission),
+                host: AdmissionHost::$host,
+            });
+            emit_for(p, false, with_images, tier2, target, true, $development).map(|(src, _)| src)
         }
     };
 }
@@ -82,35 +113,37 @@ apple_emitter!(emit_uikit_development, UIKit, true);
 apple_emitter!(emit_appkit, AppKit, false);
 apple_emitter!(emit_appkit_development, AppKit, true);
 
+/// Check AppKit product admission without formatting Rust link source.
+pub fn admit_appkit(p: &Plan, images: bool, native: bool, scene: bool) -> Result<(), String> {
+    let target = Some(NativeTarget {
+        scene_admission: native.then_some(scene),
+        host: AdmissionHost::AppKit,
+    });
+    let mut sites = ProductGaps::default();
+    link_product::<false>(p, false, images, false, target, true, true, &mut sites).map(drop)
+}
+
 /// Return the generated links and their property mask for archive selection.
 pub fn emit_apple_with_sites(
     p: &Plan,
-    with_images: bool,
+    images: bool,
     tier2: bool,
     host: AdmissionHost,
     scene_admission: Option<bool>,
-    development: bool,
-    paint_gaps: &mut ProductGaps,
+    dev: bool,
+    gaps: &mut ProductGaps,
 ) -> Result<(String, u32), String> {
-    emit_for(
-        p,
-        false,
-        with_images,
-        tier2,
-        Some(NativeTarget {
-            scene_admission,
-            host,
-        }),
-        true,
-        development,
-        Some(paint_gaps),
-    )
-    .map(|(src, _, mask)| (src, mask))
+    let target = Some(NativeTarget {
+        host,
+        scene_admission,
+    });
+    link_product::<true>(p, false, images, tier2, target, true, dev, gaps)
+        .map(|(src, _, mask)| (src, mask))
 }
 
 /// Android supplies its native selection via the tool's own build configuration.
 pub fn emit_module_development(p: &Plan, images: bool, tier2: bool) -> Result<String, String> {
-    super::emit_current(p, images, tier2, true)
+    emit_current(p, images, tier2, true)
 }
 
 /// Select the reader for replacement plans before compiling the product.
@@ -298,12 +331,8 @@ pub fn admit_ios(plan: &Plan, with_images: bool) -> Result<Admission, String> {
 
 /// The account archive opens its engine with the account door's sources (LLP 1172.026.006 §8).
 pub fn admit_ios_account(plan: &Plan) -> Result<Admission, String> {
-    admit_ios_with_sites(
-        plan,
-        super::plan_uses_images(plan),
-        true,
-        &mut ProductGaps::default(),
-    )
+    let images = super::plan_uses_images(plan);
+    admit_ios_with_sites(plan, images, true, &mut ProductGaps::default())
 }
 
 pub fn admit_ios_with_sites(
@@ -351,6 +380,20 @@ pub(super) fn admit_product(
     Ok((admission, providers))
 }
 
+pub(super) fn emit_for(
+    p: &Plan,
+    term: bool,
+    images: bool,
+    tier2: bool,
+    target: Option<NativeTarget>,
+    colours: bool,
+    dev: bool,
+) -> Result<(String, bool), String> {
+    let mut sites = ProductGaps::default();
+    link_product::<true>(p, term, images, tier2, target, colours, dev, &mut sites)
+        .map(|(src, data, _)| (src, data))
+}
+
 pub(super) fn supports_open_paint(
     host: AdmissionHost,
     id: StyleId,
@@ -378,12 +421,11 @@ pub struct ProductGaps {
 
 pub fn refused_filter(plan: &Plan, sites: &BTreeMap<String, BTreeSet<AdmissionSite>>) -> bool {
     sites.contains_key(FILTER_VALUE)
-        || sites
-            .get(COMPUTED)
-            .into_iter()
-            .flatten()
-            .filter_map(|s| s.binding(plan))
-            .any(|b| b.is_style(StyleId::Filter))
+        || sites.get(COMPUTED).is_some_and(|group| {
+            group
+                .iter()
+                .any(|s| s.binding(plan).is_some_and(|b| b.is_style(StyleId::Filter)))
+        })
 }
 
 impl ProductGaps {
@@ -393,58 +435,20 @@ impl ProductGaps {
         missing: &exact_core_plan::Counts,
         mut reported: BTreeMap<String, BTreeSet<AdmissionSite>>,
     ) {
-        let mut shared = BTreeMap::<BindingsId, Vec<&str>>::new();
         for (key, &count) in missing {
             let sites = reported.remove(key).unwrap_or_default();
-            let unlocated = sites.len() < count;
-            let cause = [COMPUTED, FILTER_VALUE].into_iter().find(|&k| k == key);
-            for site in sites {
-                if let Some(cause) =
-                    cause.filter(|_| site.binding(plan).and_then(|b| b.style_id()).is_some())
-                {
-                    self.paint.push((cause, site));
-                    continue;
-                }
-                if let AdmissionSite::Binding(id) = site {
-                    shared.entry(id).or_default().push(key);
-                } else {
-                    self.other.push((key.clone(), Some(site)));
-                }
-            }
-            if unlocated {
+            if sites.len() < count {
                 self.other.push((key.clone(), None));
+            }
+            let style = [COMPUTED, FILTER_VALUE].into_iter().find(|&k| k == key);
+            for site in sites {
+                match style.filter(|_| site.binding(plan).and_then(|b| b.style_id()).is_some()) {
+                    Some(cause) => self.paint.push((cause, site)),
+                    None => self.other.push((key.clone(), Some(site))),
+                }
             }
         }
         self.paint.extend(unlinked_uikit_paint(plan, missing));
-        if shared.is_empty() {
-            return;
-        }
-        let uses = shared.keys().copied().map(AdmissionSite::Binding).collect();
-        for (node, id) in Self::binding_sites(plan, uses) {
-            let site = node.map(|n| AdmissionSite::NodeBinding(n, id));
-            for &key in &shared[&id] {
-                self.other.push((key.into(), site));
-            }
-        }
-    }
-
-    /// A decoded binding can have multiple owners or none. Keep a plan error
-    /// for every unattached declaration, even beside a located refusal.
-    pub fn binding_sites(
-        plan: &Plan,
-        mut sites: BTreeSet<AdmissionSite>,
-    ) -> Vec<(Option<NodesId>, BindingsId)> {
-        let mut uses: Vec<_> = AdmissionSite::binding_uses(plan, &sites)
-            .map(|(node, id)| (Some(node), id))
-            .collect();
-        for &(_, id) in &uses {
-            sites.remove(&AdmissionSite::Binding(id));
-        }
-        uses.extend(sites.into_iter().filter_map(|s| match s {
-            AdmissionSite::Binding(id) => Some((None, id)),
-            _ => None,
-        }));
-        uses
     }
 }
 
@@ -512,15 +516,13 @@ pub fn paint_refusal(p: &Plan, gaps: &[PaintGap]) -> (String, &'static str) {
         let message = format!("UIKit cannot draw this foreground blur ({FILTER_VALUE}). {hint}");
         return (message, hint);
     }
-    let mut bindings = gaps.iter().filter_map(|&(_, site)| site.binding(p));
-    let paint = bindings.clone().filter_map(|b| b.style_id()).all(is_paint);
-    let fields: BTreeSet<_> = bindings
-        .clone()
-        .filter_map(|binding| binding.style_id())
-        .map(|style| style.name().replace('_', "-"))
-        .collect();
-    let repair = match bindings.next() {
-        Some(first) if fields.len() == 1 => uikit_paint_repair(&first),
+    let fields = gaps
+        .iter()
+        .filter_map(|(_, site)| site.binding(p)?.style_id());
+    let paint = fields.clone().all(is_paint);
+    let fields: BTreeSet<_> = fields.map(|id| id.name().replace('_', "-")).collect();
+    let repair = match gaps.first().and_then(|(_, site)| site.binding(p)) {
+        Some(b) if fields.len() == 1 => uikit_paint_repair(&b),
         _ => "Choose supported literal values in every branch.",
     };
     let fields = fields.into_iter().collect::<Vec<_>>().join(", ");
@@ -533,8 +535,11 @@ pub fn paint_refusal(p: &Plan, gaps: &[PaintGap]) -> (String, &'static str) {
     (message, repair)
 }
 
-/// Admission for the static Android source host (LLP 1209.002 D1).
-pub fn check_android_static_plan(plan: &Plan) -> Result<(), String> {
+#[path = "android_interactive.rs"]
+mod interactive;
+
+/// Admission for the Android source host (LLP 1209.002 D1).
+pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
     use exact_core_plan::vocab::{NodeType, PropId, StyleId::*};
 
     let paragraphs = super::plan_uses_paragraphs(plan);
@@ -571,14 +576,26 @@ pub fn check_android_static_plan(plan: &Plan) -> Result<(), String> {
     {
         return Err("An inline text run supports text, color, font styles and letter spacing. Set padding and background-color on the paragraph. Place images outside it.".into());
     }
-    let supported = |b: BindingsRow| {
+    let supported = |b: BindingsRow, button: bool| {
+        if button
+            && !b.written
+            && (b.is_prop(PropId::Type)
+                || b.is_prop(PropId::AccessibilityRole)
+                || b.is_style(Appearance)
+                || b.is_style(BoxSizing))
+        {
+            return b.direct_text(plan).is_some();
+        }
+        if b.is_prop(PropId::TestId) {
+            return b.direct_text(plan).is_some();
+        }
         if b.is_prop(PropId::ImageSource) {
             return b
                 .direct_text(plan)
                 .is_some_and(|src| src.starts_with("assets/"));
         }
         if b.is_prop(PropId::Text) {
-            return b.direct_text(plan).is_some();
+            return b.direct_text(plan).is_some() || interactive::local_read(plan, b.expr);
         }
         let style = match b.style_id() {
             Some(Width | Height | PaddingTop | PaddingRight | PaddingBottom | PaddingLeft) => true,
@@ -597,15 +614,19 @@ pub fn check_android_static_plan(plan: &Plan) -> Result<(), String> {
             })
     };
     if !plan.nodes.iter().all(|n| {
-        matches!(
-            NodeType::from_wire(n.node_type),
-            Some(NodeType::View | NodeType::Text | NodeType::Image)
-        )
-    }) || !plan.bindings.iter().all(supported)
-        || !plan.regions.is_empty()
-        || !plan.handlers.is_empty()
-        || !plan.actions.is_empty()
-        || !plan.slots.is_empty()
+        let button = exact_core_plan::button_box(plan, &n) || exact_core_plan::button(plan, &n);
+        (button
+            || (n.handlers.is_empty()
+                && matches!(
+                    NodeType::from_wire(n.node_type),
+                    Some(NodeType::View | NodeType::Text | NodeType::Image)
+                )))
+            && exact_core_plan::node_bindings(plan, &n).all(|b| supported(b, button))
+    }) || !plan.looks.iter().all(|look| {
+        look.bindings
+            .iter()
+            .all(|id| supported(plan.binding(id), false))
+    }) || !interactive::supported(plan)
         || !plan.resources.is_empty()
         || !plan.routes.is_empty()
         || !plan.timers.is_empty()
@@ -615,12 +636,12 @@ pub fn check_android_static_plan(plan: &Plan) -> Result<(), String> {
         || exact_core_plan::wakelock_required(plan)
         || (paragraphs && super::plan_needs_tier2_text(plan))
     {
-        return Err("Windows source builds support static views, text and bundled images. Supply --host-pack STAGE for another app.".into());
+        return Err("Windows source builds support views, text, bundled images and buttons with local state. Supply --host-pack STAGE for another app.".into());
     }
     Ok(())
 }
 
-pub struct AndroidPresenterRefusal {
+pub struct PresenterRefusal {
     pub key: String,
     pub message: String,
     pub repair: String,
@@ -655,7 +676,7 @@ const REFRESH_REPAIR: &str =
     "Remove `refresh` and `refreshing`. Use a button to run the refresh action.";
 
 /// Android check and the APK linker must reject the same missing presenters.
-pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPresenterRefusal> {
+pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRefusal> {
     use exact_core_plan::{binding_closed_values, presentation::transition_text};
     use exact_motion::{Property, Transitions};
     use std::collections::BTreeMap;
@@ -677,6 +698,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
     for site in super::refresh_sites(p) {
         record(Gap::PullToRefresh, site);
     }
+    let mut border_pattern = super::predicates::border_pattern(p);
     // The canvas receives final translations, rotations and opacity, and the width and colour of each edge.
     for (index, b) in p.bindings.iter().enumerate() {
         if b.kind != exact_plan::BindingKind::Style {
@@ -696,7 +718,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
             if known.is_none() {
                 record(Gap::OpenTransition, site);
             }
-        } else if super::predicates::border_pattern(p, &b) {
+        } else if border_pattern(b) {
             record(Gap::BorderPattern, site);
         }
     }
@@ -731,7 +753,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
                 REFRESH_REPAIR.into(),
             ),
         };
-        AndroidPresenterRefusal { key, message, repair, sites }
+        PresenterRefusal { key, message, repair, sites }
     })
 }
 

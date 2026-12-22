@@ -153,13 +153,13 @@ private struct MacRetirePool {
     let parent: ObjectIdentifier
   }
   private var byParent: [Key: [NSView]] = [:]
-  private var bySlot: [[NSView]] = [[], [], []]
+  private var bySlot: [ArraySlice<NSView>] = [[], [], []]
   private var all: [NSView] = []
-  private var claimed = Set<ObjectIdentifier>()
+  private var free = Set<ObjectIdentifier>()
   var isEmpty: Bool { all.isEmpty }
   mutating func reserve(_ count: Int) {
     all.reserveCapacity(count)
-    claimed.reserveCapacity(count)
+    free.reserveCapacity(count)
   }
   mutating func add(_ view: NSView) -> Bool {
     let slot: UInt8
@@ -170,6 +170,7 @@ private struct MacRetirePool {
     default: return false
     }
     all.append(view)
+    free.insert(ObjectIdentifier(view))
     bySlot[Int(slot)].append(view)
     if let parent = view.superview {
       byParent[Key(slot: slot, parent: ObjectIdentifier(parent)), default: []].append(view)
@@ -179,21 +180,20 @@ private struct MacRetirePool {
   mutating func take(_ slot: UInt8, preferredParent: NSView) -> NSView? {
     let key = Key(slot: slot, parent: ObjectIdentifier(preferredParent))
     while let v = byParent[key]?.popLast() {
-      if claimed.insert(ObjectIdentifier(v)).inserted { return v }
+      if free.remove(ObjectIdentifier(v)) != nil { return v }
     }
-    byParent.removeValue(forKey: key)
-    // Cross-parent reuse takes only leaf views so subview attachment can never form a cycle.
-    while let v = bySlot[Int(slot)].popLast() {
-      if v.subviews.isEmpty && claimed.insert(ObjectIdentifier(v)).inserted { return v }
+    // Prefer the far end over displacing the next family. Only leaves can move safely.
+    while let next = bySlot[Int(slot)].last {
+      let family = next.superview.map { free.contains(ObjectIdentifier($0)) } == true
+      let v = family ? bySlot[Int(slot)].removeFirst() : bySlot[Int(slot)].removeLast()
+      if v.subviews.isEmpty && free.remove(ObjectIdentifier(v)) != nil { return v }
     }
     return nil
   }
   func detachUnclaimed(_ detach: (NSView, Bool) -> Void) {
-    guard claimed.count < all.count else { return }
-    var kept = Set<ObjectIdentifier>(minimumCapacity: all.count - claimed.count)
-    for v in all where !claimed.contains(ObjectIdentifier(v)) { kept.insert(ObjectIdentifier(v)) }
-    for v in all.reversed() where kept.contains(ObjectIdentifier(v)) {
-      detach(v, v.superview.map { !kept.contains(ObjectIdentifier($0)) } ?? false)
+    guard !free.isEmpty else { return }
+    for v in all.reversed() where free.contains(ObjectIdentifier(v)) {
+      detach(v, v.superview.map { !free.contains(ObjectIdentifier($0)) } ?? false)
     }
   }
 }

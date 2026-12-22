@@ -8,6 +8,13 @@ extension NSEvent {
 }
 
 extension NSView {
+  // An unclipped view's visibleRect can extend past its bounds and behind the toolbar.
+  var visibleContentBounds: NSRect {
+    guard let window else { return .zero }
+    let content = convert(window.contentLayoutRect, from: nil)
+    return bounds.intersection(visibleRect).intersection(content)
+  }
+
   fileprivate func windowHit(at point: NSPoint) -> NSView? {
     guard let window, var root = window.contentView else { return nil }
     // AppKit updates the layout rect before the newly attached toolbar can take hits.

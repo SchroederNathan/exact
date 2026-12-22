@@ -555,7 +555,7 @@ fn ordinary_lists_ignore_reported_controller_minimums() {
 }
 
 #[test]
-fn controller_starts_a_headerless_first_section_at_the_list_origin() {
+fn controller_sets_the_opening_gap_only_for_a_headerless_first_section() {
     for style in ["inset-grouped", "grouped"] {
         for (attrs, start) in [("", 0.), ("margin-top=12", 12.), ("class=Space", 7.)] {
             let plan = compile(&format!(
@@ -606,14 +606,39 @@ component App:
                     ..Default::default()
                 },
             };
-            let result = engine.update_controller(owner, report, None, [20., 0.]);
-            assert!(matches!(result, Verdict::Accepted | Verdict::Idle));
-            sync_snapshot(&mut engine, &mut scene);
-            assert_eq!(
-                positions(&scene),
-                (start, original.1),
-                "{style} {attrs}, initial {original:?}"
-            );
+            for top in [35., 0., 35., -1., f32::NAN] {
+                let margins = exact_engine_api::ControllerMargins {
+                    left: 20.,
+                    right: 0.,
+                    first_section_top: top,
+                };
+                for repeat in [false, true] {
+                    let pass = engine.viewport_layout_pass();
+                    let result = engine.update_controller_native(
+                        owner,
+                        report,
+                        None,
+                        margins,
+                        Default::default(),
+                        Default::default(),
+                    );
+                    if !top.is_finite() || top < 0. {
+                        assert_eq!(result, Verdict::AppRefused);
+                        assert_eq!(engine.viewport_layout_pass(), pass);
+                        break;
+                    }
+                    assert!(matches!(result, Verdict::Accepted | Verdict::Idle));
+                    if repeat {
+                        assert_eq!(engine.viewport_layout_pass(), pass);
+                    }
+                    sync_snapshot(&mut engine, &mut scene);
+                    assert_eq!(
+                        positions(&scene),
+                        (if attrs.is_empty() { top } else { start }, original.1),
+                        "{style} {attrs}, initial {original:?}"
+                    );
+                }
+            }
             assert!(matches!(
                 engine.update_owner(owner, Some(report)),
                 Verdict::Accepted | Verdict::Idle

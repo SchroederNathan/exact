@@ -172,6 +172,8 @@ impl Output {
 }
 
 impl Input {
+    // The panel already interprets every axis source in surface coordinates.
+    const AXIS: fn(f32, f32, f32, bool) -> Self = |x, y, dy, _| Self::Wheel(x, y, dy);
     const KEY_DOWN: fn(u32, u32) -> Self = |code, _| Self::KeyDown(code);
     const RESIZE: Option<fn(u32, u32) -> Self> = None;
     const KEY_UP: Option<fn(u32) -> Self> = Some(Self::KeyUp);

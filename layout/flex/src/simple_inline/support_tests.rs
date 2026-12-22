@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn a_stretch_size_or_content_minimum_excludes_the_subtree_before_flex_layout() {
+fn a_keyword_basis_stretch_size_or_intrinsic_limit_requires_general_sizing() {
     use LengthValue::{Auto, Keyword, Px};
     let stretch = Keyword(SizeKeyword::Stretch);
     let allowed = ALLOW_BLOCK | ALLOW_GRID | ALLOW_LEAF;
@@ -18,6 +18,7 @@ fn a_stretch_size_or_content_minimum_excludes_the_subtree_before_flex_layout() {
         ),
         (Px(100.), Auto, stretch, Auto, false),
         (Px(100.), Auto, Auto, stretch, false),
+        (Px(100.), Auto, Auto, Keyword(SizeKeyword::Content), false),
     ] {
         let mut tree = SimpleTree::default();
         let flex = BoxStyle {

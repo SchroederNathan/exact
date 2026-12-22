@@ -257,6 +257,7 @@ fn try_patch_prev_block_inner(
                 ineligible: false,
                 measure_unconstrained_block: false,
                 intrinsic_sizes: None,
+                max_content_only: false,
             });
         }
         list.replace(

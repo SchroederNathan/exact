@@ -410,10 +410,10 @@ to check its pixels, resizes and target lifetimes.
 ## Draw a ripple at a world position
 
 This post effect draws a ring that expands across visible surfaces for one
-second after an impact. Use it with a perspective lens. Dividing the near
-distance by `depth.x` gives the distance along the camera's forward axis.
-To measure along a unit ray, multiply by the length of the ray that advances
-one unit along that axis. The difference grows towards the edges of the view.
+second after an impact. With `GLOBALS` set, `post_world_ray(point, depth.x)`
+returns the pixel's ray in world space: its `origin`, unit `direction` and
+`distance` to the first surface. It works with perspective and orthographic
+lenses and with `Lens::with_shift`.
 
 ```rust
 use exact_game_core::{components, Data};
@@ -439,27 +439,11 @@ impl Effect for Ripple {
         out.vec4(self.impact);
     }
     const WGSL: &'static str = r#"
-struct Ray { eye: vec3f, direction: vec3f, distance: f32 }
-
-fn scene_ray(point: vec2f, depth: f32) -> Ray {
-    let m = transpose(exact_globals.view_proj);
-    let x = m[0].xyz;
-    let y = m[1].xyz;
-    let w = m[3].xyz;
-    let axes = mat3x3f(cross(y, w), cross(w, x), cross(x, y));
-    let basis = axes * (1.0 / dot(x, axes[0]));
-    let eye = basis * -vec3f(m[0].w, m[1].w, m[3].w);
-    let ndc = (point - 0.5) * vec2f(2.0, -2.0);
-    let ray = basis * vec3f(ndc, 1.0);
-    let scale = length(ray);
-    return Ray(eye, ray / scale, scale * m[2].w / depth);
-}
-
 fn effect(colour: vec4f, depth: vec4f, size: vec2f, point: vec2f, p: array<vec4f, 8>) -> vec4f {
     let age = p[0].x - p[1].w;
     if (depth.x == 0.0 || age < 0.0 || age >= 1.0) { return colour; }
-    let ray = scene_ray(point, depth.x);
-    let hit = ray.eye + ray.direction * ray.distance;
+    let ray = post_world_ray(point, depth.x);
+    let hit = ray.origin + ray.direction * ray.distance;
     let offset = abs(distance(hit, p[1].xyz) - age * 2.0);
     let ring = 1.0 - smoothstep(0.02, 0.08, offset);
     return vec4f(colour.rgb + vec3f(ring * (1.0 - age)), colour.a);
@@ -476,10 +460,18 @@ to its post producer. Import `exact_game_post::ViewPost` and call
 Pass the impact's world position and its start time in simulation seconds.
 Use `start = -1.0` for an empty slot.
 
-`scene_ray` inverts the clip X, Y and W rows together so it also works with
-`Lens::with_shift`. Skip sky pixels before dividing by depth. For an orthographic
-lens, follow the [aerial effect](../post/src/aerial.wgsl) and start each ray at
-its pixel on the near plane.
+The ray starts on the near plane, so `distance` is measured from there. An
+orthographic lens has its near plane 1000 metres behind the camera. In the sky
+`depth.x` is 0 and `distance` is `1e9`. An effect that needs only the
+direction can leave `DEPTH` unset, and a `.lit()` view then keeps no depth
+texture for it.
+
+Call `post_world_ray` directly from `effect` or a step's fragment function. A
+shader that nests calls more than four deep can crash some mobile drivers. The
+`post_` names belong to the engine.
+
+For fog or a light volume, integrate from 0 to `distance` along the ray and stop
+there, so that a wall hides what stands behind it.
 
 When a new impact replaces an old one, `Step` keeps the old position and start
 time together until phase one. Blending that slot would draw a ring between
@@ -817,11 +809,12 @@ selects, temporarily use its blend weight to tint the scene magenta.
 Capture the same tick and camera angle with each mask.
 
 For example, take a custom `Effect` that reads depth and computes each
-pixel's world position, as in the [aerial effect](../post/src/aerial.wgsl).
+pixel's world position from `post_world_ray`, as in the
+[ripple](#draw-a-ripple-at-a-world-position). Name that position `world`.
 This example uses Y up and paving within 5 cm of zero. The cross product
 of changes in position across neighbouring pixels estimates the surface
 normal. Compute it before branching on depth so all neighbours take part.
-Keep `world` finite even for sky pixels, then exclude them from the mask.
+The position is finite even for sky pixels, so exclude them from the mask.
 
 ```wgsl
 let face = cross(dpdx(world), dpdy(world));

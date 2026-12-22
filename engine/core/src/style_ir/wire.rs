@@ -13,7 +13,7 @@ impl StyleValue {
     /// The scene identity of a closed border width or style, preserved at equal geometry.
     pub fn edge_scalar(self) -> Option<u32> {
         match self {
-            Self::Factor(bits) => Some(bits),
+            Self::Factor(bits) | Self::OverlayWidth(bits) => Some(bits),
             Self::Keyword(k) => Some(k.into()),
             // Negative widths are invalid and u32::MAX denotes a cleared declaration.
             Self::Hairline => Some((-1f32).to_bits()),
@@ -98,6 +98,7 @@ fn read_value(tag: u8, input: &mut &[u8]) -> Result<StyleValue, CoreFault> {
         26 => V::Rem(u32_le(input)?),
         27 => V::GridPlacement([u32_le(input)?, u32_le(input)?]),
         13 => V::Factor(u32_le(input)?),
+        34 => V::OverlayWidth(u32_le(input)?),
         9 if byte(input)? == 1 => V::Calc(CalcExpr {
             length: i32_le(input)?,
             basis_points: i32_le(input)?,
@@ -196,6 +197,7 @@ fn write_value(out: &mut Vec<u8>, value: StyleValue) {
         V::GridColumns(id) => word(out, 20, id),
         V::Integer(id) => word(out, 21, id),
         V::Factor(bits) => word(out, 13, bits),
+        V::OverlayWidth(x) => word(out, 34, x),
         V::Calc(c) => {
             out.extend_from_slice(&[9, 1]);
             out.extend_from_slice(&c.length.to_le_bytes());

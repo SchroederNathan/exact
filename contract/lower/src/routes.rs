@@ -752,7 +752,10 @@ pub(crate) enum NavPlace {
     /// Deeper inside a root, behind a wrapper, outside any route.
     InRoot(Vec<String>, Vec<Expr>),
     /// Inside a route, with its literal primary scroller when known.
-    InRoute(Option<std::rc::Rc<str>>),
+    InRoute {
+        scroll: Option<std::rc::Rc<str>>,
+        cover_sides: bool,
+    },
 }
 
 /// @ref LLP 1116.006 D2 — the attribute marking a box as the split's own placeholder, written as
@@ -867,8 +870,21 @@ impl NavPlace {
         Some([&[role][..], attrs].concat())
     }
 
+    pub(crate) fn may_cover(&self, roots: &[Node]) -> bool {
+        matches!(
+            self,
+            Self::InRoute {
+                cover_sides: true,
+                ..
+            }
+        ) || crate::grouped::may_cover_viewport(roots)
+    }
+
     pub(crate) fn primary_scroll(&self, attrs: &[Attr]) -> bool {
-        let Self::InRoute(Some(name)) = self else {
+        let Self::InRoute {
+            scroll: Some(name), ..
+        } = self
+        else {
             return false;
         };
         attrs
@@ -1044,7 +1060,7 @@ impl NavPlace {
                         modal.map_or(span, |a| a.span),
                     );
                 }
-                NavPlace::InRoute(_) => {
+                NavPlace::InRoute { .. } => {
                     return err(
                         "lower-route-place",
                         format!("this `{tag}` has a `navigationKey` inside another route; a route is a child of the navigation root or of a linked `role=\"tabpanel\"` in it, never of a route, so no host would show it"),
@@ -1053,7 +1069,10 @@ impl NavPlace {
                 }
                 NavPlace::Outside => return Ok(NavPlace::Outside),
                 _ => {
-                    return check_scroll(tag, attrs, children).map(NavPlace::InRoute);
+                    return Ok(NavPlace::InRoute {
+                        scroll: check_scroll(tag, attrs, children)?,
+                        cover_sides: attrs.iter().any(covers_sides),
+                    });
                 }
             };
             return err(
@@ -1083,8 +1102,30 @@ impl NavPlace {
                     NavPlace::InRoot(path(p), tabs.clone())
                 }
             }
-            other => other.clone(),
+            NavPlace::InRoute {
+                scroll,
+                cover_sides,
+            } => NavPlace::InRoute {
+                scroll: scroll.clone(),
+                cover_sides: *cover_sides || attrs.iter().any(covers_sides),
+            },
+            NavPlace::Outside => NavPlace::Outside,
         })
+    }
+}
+
+// A route or one of its panels can extend under its own controls inside an automatic window.
+// Computed policies read the remaining local depth, which can be zero.
+fn covers_sides(attr: &Attr) -> bool {
+    use exact_kernel_style::safe_area::Ignore;
+    let policy = match attr.name.as_str() {
+        "-exact-safe-area-ignore" => Ignore::parse,
+        "-exact-safe-area" => Ignore::from_plan,
+        _ => return false,
+    };
+    match crate::values::style_input(&attr.value) {
+        Expr::Str(words, _) => policy(words).is_some_and(|p| p.container & 0b1010 != 0),
+        _ => true,
     }
 }
 

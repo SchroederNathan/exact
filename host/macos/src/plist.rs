@@ -34,27 +34,24 @@ pub(crate) fn render_plan_plist(
     packages: &Packages,
     digest: Option<&str>,
 ) -> Result<String, String> {
+    use exact_plan::BindingKind::Prop;
     use exact_schema::PropId;
     let mut menus = String::new();
     if let Some(digest) = digest {
-        menus.push_str(&format!(
-            "  <key>ExactPlanSHA256</key><string>{digest}</string>\n"
-        ));
+        let key = "ExactPlanSHA256";
+        writeln!(menus, "  <key>{key}</key><string>{digest}</string>").unwrap();
     }
     if !packages.callbacks.is_empty() {
         menus.push_str("  <key>ExactAuthenticationSchemes</key><array>\n");
         for scheme in &packages.callbacks {
-            menus.push_str(&format!("    <string>{}</string>\n", xml_escape(scheme)));
+            writeln!(menus, "    <string>{}</string>", xml_escape(scheme)).unwrap();
         }
         menus.push_str("  </array>\n");
     }
     for (name, value) in &packages.purposes {
         string_entry(&mut menus, name, value);
     }
-    for binding in plan.bindings.iter() {
-        if binding.kind != exact_plan::BindingKind::Prop {
-            continue;
-        }
+    for binding in plan.bindings.iter().filter(|b| b.kind == Prop) {
         let key = match PropId::from_wire(binding.id) {
             Some(PropId::MenuKeys) => "ExactMenuKeys",
             Some(PropId::MenuRemove) => "ExactMenuRemove",
@@ -100,12 +97,8 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
         }
     };
     flag(&mut xml, "LSUIElement", config.accessory, "  ");
-    flag(
-        &mut xml,
-        "NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac",
-        config.explicit_otp_autofill,
-        "  ",
-    );
+    let otp = "NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac";
+    flag(&mut xml, otp, config.explicit_otp_autofill, "  ");
     if has_bundled_fonts {
         string_entry(&mut xml, "ATSApplicationFontsPath", "assets/fonts");
     }
@@ -161,9 +154,7 @@ pub(crate) fn module_entitlements(packages: &Packages) -> String {
         ("NSMicrophoneUsageDescription", "audio-input"),
     ] {
         if packages.purposes.contains_key(usage) {
-            xml.push_str(&format!(
-                "<key>com.apple.security.device.{name}</key><true/>"
-            ));
+            write!(xml, "<key>com.apple.security.device.{name}</key><true/>").unwrap();
         }
     }
     if packages.apple_sign_in {

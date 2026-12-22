@@ -125,6 +125,9 @@ fn admission() -> String {
                 }
                 _ if *id == StyleId::PressHaptic => "Requests vibration on primary pointer-down on an enabled control when the browser supports it".into(),
                 _ if *id == StyleId::Mode => "Forma mode selection".into(),
+                _ if matches!(id, StyleId::Translate | StyleId::TranslatePercent | StyleId::TranslateZ) => {
+                    "CSS `translate` for x and y offsets. Static pages refuse a nonzero z offset".into()
+                }
                 styles::Disposition::IgnoredMotion => "Accepted on ordinary elements without playback. Removal and layout changes are immediate".into(),
                 styles::Disposition::MergedInto(owner) => format!("`{}`", styles::css_name(owner)),
                 styles::Disposition::Print(_) => format!("`{}`", styles::css_name(*id)),
@@ -155,9 +158,10 @@ fn admission() -> String {
                 .push(format!("`{}`", id.name()));
         }
     }
-    let mut table = String::from("\n| Contract element | Web projection |\n|---|---|\n");
+    let mut table =
+        String::from("\n## Elements\n\n| Contract element | Web projection |\n|---|---|\n");
     rows(&mut table, elements);
-    table.push_str("\n| Contract style | Web projection |\n|---|---|\n");
+    table.push_str("\n## Styles\n\n| Contract style | Web projection |\n|---|---|\n");
     rows(&mut table, attributes);
     table
 }
@@ -354,6 +358,23 @@ fn author_examples_publish() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn author_static_translate_requires_a_zero_z_offset() {
+    let markdown = guide();
+    let manifest = blocks(&markdown, "json")[0];
+    let source = r#"component App:
+  view:
+    text "Moved" translate="5% 3px 0px"
+"#;
+    let work = checked_site(manifest, source, false).unwrap();
+    let site = work.path().join("site");
+    contains(&site, "index.html", &["translate:5% 3px;"]).unwrap();
+    let refusal = checked_site(manifest, &source.replace("0px", "1px"), false).unwrap_err();
+    assert!(refusal
+        .iter()
+        .any(|d| d.id == "web.static-required" && d.message.contains("translate_z")));
 }
 
 #[test]

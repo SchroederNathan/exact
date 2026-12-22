@@ -94,7 +94,7 @@ impl Playback {
                 let latest =
                     |state: &State| state.load == load && state.track.as_ref() == Some(&track);
                 let result = match &mut current {
-                    Some(active) => active.update(&shared),
+                    Some(active) => active.update(&shared, wake.as_ref()),
                     None if track.paused => Ok(()),
                     None => runtime.clone().and_then(|_| {
                         let source = files
@@ -108,14 +108,35 @@ impl Playback {
                                     player,
                                     load,
                                     shared.clone(),
-                                    opened.clone(),
                                     wake.clone(),
                                     finish.clone(),
                                 )?;
                             }
+                            if video || shared.lock().unwrap().pending_rate(load).is_some() {
+                                let signal = opened.clone();
+                                let opening = shared.clone();
+                                let reject = finish.clone();
+                                let ready = TypedEventHandler::<MediaPlayer, IInspectable>::new(
+                                    move |sender, _| {
+                                        if video
+                                            && sender
+                                                .as_ref()
+                                                .is_none_or(|p| video::dimensions(p).is_err())
+                                        {
+                                            reject(AudioEvent::Error);
+                                        } else if opening.lock().unwrap().validated(load) {
+                                            if let Some(tx) = signal.upgrade() {
+                                                let _ = tx.try_send(());
+                                            }
+                                        }
+                                        Ok(())
+                                    },
+                                );
+                                player.MediaOpened(&ready)?;
+                            }
                             Ok(())
                         })?;
-                        active.update(&shared)?;
+                        active.update(&shared, wake.as_ref())?;
                         current = Some(active);
                         Ok(())
                     }),
@@ -153,6 +174,7 @@ impl Playback {
         &self,
         next: Option<&AudioTrack>,
         volume: Option<f64>,
+        rate: Option<f64>,
         video: bool,
         minimized: bool,
         idle: bool,
@@ -160,7 +182,8 @@ impl Playback {
         let mut state = self.state.lock().unwrap();
         state.video = video;
         state.minimized = minimized;
-        if state.update_playback(next, volume) || state.ready() {
+        let changed = state.request_rate(rate);
+        if state.update_playback(next, volume) || changed || state.ready() {
             let _ = self.signal.try_send(());
         }
         state.take_event(idle)
@@ -272,7 +295,7 @@ struct Player {
 }
 
 impl Player {
-    fn update(&mut self, shared: &Mutex<State>) -> Result<()> {
+    fn update(&mut self, shared: &Mutex<State>, wake: &dyn Fn()) -> Result<()> {
         let desired = || shared.lock().unwrap().playback(self.load);
         let Some(settings @ (paused, volume, validated)) = desired() else {
             return Ok(());
@@ -280,6 +303,23 @@ impl Player {
         if self.volume != volume {
             self.player.SetVolume(volume.unwrap_or(1.))?;
             self.volume = volume;
+        }
+        // Waiting for MediaOpened also keeps the first Play at the requested speed.
+        let pending = shared.lock().unwrap().pending_rate(self.load);
+        if let Some(speed) = pending {
+            if !validated {
+                return Ok(());
+            }
+            let session = self.player.PlaybackSession()?;
+            let matches = || session.PlaybackRate().ok() == Some(speed);
+            let accepted = matches() || session.SetPlaybackRate(speed).is_ok() && matches();
+            if shared
+                .lock()
+                .unwrap()
+                .rate_result(self.load, speed, accepted)
+            {
+                wake();
+            }
         }
         // Recheck after native calls. A changed level or load has its own wake.
         if validated && !self.released && desired() == Some(settings) {

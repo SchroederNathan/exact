@@ -952,6 +952,23 @@ where
             }
             _ => return Verdict::Dropped,
         };
+        #[cfg(exact_mac_text_export)]
+        if event == EventKind::Press && request != 0 {
+            // An ordinary button without a handler may invoke a dialog or follow a link.
+            if !has {
+                return if payload.is_none() {
+                    self.dispatch(&mut Event::Press { node: target.node }, writes)
+                } else {
+                    Verdict::Accepted
+                };
+            }
+            // Only this commit can spend the foreground press. Discard older, unactivated saves.
+            self.collect_host_commands(None);
+            self.window.export_activation = request as u32;
+            let verdict = self.deliver_action(id, event, payload, writes);
+            self.window.export_activation = 0;
+            return verdict;
+        }
         let verdict = if has {
             self.deliver_action(id, event, payload, writes)
         } else {

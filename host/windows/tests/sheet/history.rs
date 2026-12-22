@@ -1,6 +1,93 @@
 use super::*;
 
 #[test]
+fn seeded_blank_starts_without_a_path_and_round_trips_all_cells() {
+    let args = std::iter::empty;
+    assert!(table(args(), || Ok(DocumentChoice::Cancel))
+        .unwrap()
+        .is_none());
+    assert!(table(args(), || Err("Unavailable".into())).is_err());
+    let source = table(args(), || Ok(DocumentChoice::New)).unwrap().unwrap();
+    assert!(!source.csv);
+    let (mut app, wake) = open_snapshot(source);
+    assert_eq!(app.host.title(), Some("Sheet"));
+    assert_eq!(app.host.text("address").as_deref(), Some("A1"));
+    let empty = export(&mut app);
+    assert_eq!(empty.lines().count(), 20);
+    assert!(empty.lines().all(|row| row == "\t\t\t\t\t"));
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "Price\t4\t=B1*3").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    click(&mut app, "apply");
+    settle(&mut app, &wake);
+    assert_eq!(app.host.text("value-C1").as_deref(), Some("12"));
+    assert_eq!(app.host.title(), Some("Sheet — Unsaved changes"));
+    click(&mut app, "undo");
+    settle(&mut app, &wake);
+    assert_eq!(export(&mut app), empty);
+    assert_eq!(app.host.title(), Some("Sheet"));
+    click(&mut app, "redo");
+    settle(&mut app, &wake);
+    let saved = export(&mut app);
+    let mut reopened = open(&saved);
+    assert_eq!(reopened.host.text("value-C1").as_deref(), Some("12"));
+    assert_eq!(export(&mut reopened), saved);
+}
+
+#[test]
+fn seeded_blank_preserves_explicit_files_and_checks_the_picked_path_too() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("Trip.CSV");
+    std::fs::write(&path, "Day,Cost").unwrap();
+    let no_picker = || panic!("unexpected picker");
+    let opened = table([path.clone()].into_iter(), no_picker)
+        .unwrap()
+        .unwrap();
+    assert!(opened.csv);
+    assert_eq!(opened.text, "Day,Cost");
+    assert!(table([path.clone(), path.clone()].into_iter(), no_picker).is_err());
+    let pick = || Ok(DocumentChoice::Open(path.clone()));
+    assert_eq!(
+        table(std::iter::empty(), pick).unwrap().unwrap().text,
+        opened.text
+    );
+    std::fs::remove_file(&path).unwrap();
+    assert!(table(std::iter::empty(), pick).is_err());
+}
+
+#[test]
+fn seeded_hold_copy_during_navigation_or_save_during_an_edit() {
+    let (mut app, wake) = open_with_wake("2\t=A1*3");
+    let show = |frame, _| Ok(frame);
+    let (copy, copied) = mpsc::channel();
+    app.host
+        .on_copy(move |body| copy.send(body.to_owned()).unwrap());
+    for (key, expected) in [("ArrowRight", "6"), ("F5", "=A1*3")] {
+        let [down, up] = pointer(&app, "copy");
+        app.dispatch(down, show).unwrap();
+        app.dispatch(Input::Stroke(key, Held::default(), false), show)
+            .unwrap();
+        app.dispatch(up, show).unwrap();
+        assert!(copied.try_recv().is_err(), "{key}");
+        click(&mut app, "copy");
+        assert_eq!(copied.try_recv().unwrap(), expected);
+    }
+    let (save, saved) = mpsc::channel();
+    app.host
+        .on_text_export(move |_, body| save.send(body.to_owned()).unwrap());
+    let [down, up] = pointer(&app, "export");
+    app.dispatch(down, show).unwrap();
+    app.dispatch(Input::Stroke("Delete", Held::default(), false), show)
+        .unwrap();
+    settle(&mut app, &wake);
+    app.dispatch(up, show).unwrap();
+    assert!(saved.try_recv().is_err());
+    click(&mut app, "export");
+    assert_eq!(saved.try_recv().unwrap(), "2\t");
+}
+
+#[test]
 fn seeded_fill_translates_four_digit_references_on_both_axes() {
     let mut rows = vec!["\t\t\t"; 1024];
     rows[0] = "=b1000+$B1000+C$1024+$B$1024\t\t\t";
@@ -235,6 +322,58 @@ fn seeded_a_covering_fill_in_the_other_direction_needs_the_previous_edge() {
 }
 
 #[test]
+fn seeded_total_can_append_one_row_or_column_and_undo_the_growth() {
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    for (key, target, formula, total, after) in [
+        (
+            "ArrowDown",
+            "A3",
+            "=SUM(A1:A2)",
+            "7",
+            "2\t4\n5\t8\n=SUM(A1:A2)\t",
+        ),
+        (
+            "ArrowRight",
+            "C1",
+            "=SUM(A1:B1)",
+            "6",
+            "2\t4\t=SUM(A1:B1)\n5\t8\t",
+        ),
+    ] {
+        let source = "2\t4\n5\t8";
+        let (mut app, rx) = open_with_wake(source);
+        click(&mut app, "A1");
+        app.dispatch(Input::Stroke(key, shift, false), |f, _| Ok(f))
+            .unwrap();
+        assert!(app.host.find("sum").is_some(), "{target}");
+        click(&mut app, "sum");
+        settle(&mut app, &rx);
+        assert_eq!(app.host.text("address").as_deref(), Some(target));
+        assert_eq!(app.host.text("expression").as_deref(), Some(formula));
+        assert_eq!(app.host.text("result").as_deref(), Some(total));
+        assert_eq!(export(&mut app), after);
+        click(&mut app, "undo");
+        settle(&mut app, &rx);
+        assert_eq!(export(&mut app), source);
+        assert!(app.host.find(target).is_none());
+        assert_eq!(
+            app.host.text("address").as_deref(),
+            Some(if key == "ArrowDown" { "A2" } else { "B1" })
+        );
+        click(&mut app, "redo");
+        settle(&mut app, &rx);
+        assert_eq!(export(&mut app), after);
+        assert_eq!(
+            open(after).host.text(&format!("value-{target}")).as_deref(),
+            Some(total)
+        );
+    }
+}
+
+#[test]
 fn seeded_sum_writes_one_live_formula_only_after_an_explicit_range() {
     let source = "2\t=A1*3\t\n8\t1\t4\n\t5\t=C4\n0\t0\t";
     let (mut app, rx) = open_with_wake(source);
@@ -304,7 +443,7 @@ fn seeded_sum_does_not_redirect_a_pending_paste() {
 }
 
 #[test]
-fn seeded_sheet_returns_rows_from_the_first_change_or_formula() {
+fn seeded_sheet_returns_rows_from_the_first_change_or_forward_reference() {
     // Show the actual worker row count without changing the shipping UI.
     let plan = include_str!("../../../../apps/sheet/app.contract").replace(
         "text active.address color=",
@@ -335,14 +474,15 @@ fn seeded_sheet_returns_rows_from_the_first_change_or_formula() {
     click(&mut app, "B5");
     click(&mut app, "clear-cells");
     settle(&mut app, &rx);
-    check(&app, "2:B5");
+    check(&app, "1:B5");
     click(&mut app, "undo");
     settle(&mut app, &rx);
-    check(&app, "2:B5");
+    check(&app, "1:B5");
+    assert!(app.host.text("count").unwrap().contains("1 formula "));
     assert_eq!(export(&mut app), cleared);
     click(&mut app, "redo");
     settle(&mut app, &rx);
-    check(&app, "2:B5");
+    check(&app, "1:B5");
     assert!(export(&mut app).ends_with("End\t\t9"));
     click(&mut app, "undo");
     settle(&mut app, &rx);
@@ -365,6 +505,25 @@ fn seeded_sheet_returns_rows_from_the_first_change_or_formula() {
     settle(&mut app, &rx);
     check(&app, "5:B5");
     assert_eq!(app.host.text("value-B2").as_deref(), Some("0"));
+
+    // The first two formulas never read ahead. The third reads a
+    // failing cell in row five through a range in the selected IF branch.
+    let (mut app, rx) = start(
+        contract::compile(&plan).unwrap(),
+        Source {
+            text: "1\t=A1\n2\t=SUM(A1:A2)\n3\t=IF(B2>2,SUM(A1:A5),0)\n4\t\n=1/0\t=B2*2".into(),
+            csv: false,
+        },
+    );
+    assert_eq!(app.host.text("value-B3").as_deref(), Some("#DIV/0!"));
+    click(&mut app, "A5");
+    for (action, value) in [("clear-cells", "10"), ("undo", "#DIV/0!"), ("redo", "10")] {
+        click(&mut app, action);
+        settle(&mut app, &rx);
+        check(&app, "3:A5");
+        assert_eq!(app.host.text("value-B3").as_deref(), Some(value));
+        assert_eq!(app.host.text("value-B5").as_deref(), Some("6"));
+    }
 }
 
 #[test]

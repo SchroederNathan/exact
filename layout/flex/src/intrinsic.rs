@@ -39,26 +39,31 @@ impl Intrinsic {
             has_column_child: false,
         })
     }
-    fn accumulate(
-        &mut self,
-        mut item: Item,
-        s: &BoxStyle,
-        parent: &BoxStyle,
-        sizes: MinMaxSizes,
-        replaced: bool,
-    ) {
+    fn accumulate(&mut self, mut item: Item, s: &BoxStyle, parent: &BoxStyle, sizes: MinMaxSizes) {
         let c = &self.c;
-        let orthogonal = vertical(s.writing) != vertical(c.writing);
+        let replaced = s.leaf_sizing.is_replaced();
+        let orthogonal = item.axis != c.main;
         let child_inline_axis = usize::from(orthogonal);
-        let basis = item.base.map(|v| v + item.metrics.edges[item.axis]);
-        if c.main == 0 && !orthogonal && item.has_keywords(s, child_inline_axis) {
-            item.resolve_inline_keywords(s, sizes.max_content, sizes);
+        // A ratio transfer supplies a content basis for distribution. Only a
+        // resolved basis length can clamp the preferred contribution (§9.9.3).
+        let basis = item
+            .base
+            .filter(|_| c.main == 0 && item.basis_from_length)
+            .filter(|_| !replaced || !s.has_intrinsic_bounds(1 - child_inline_axis))
+            .map(|v| v + item.metrics.edges[item.axis]);
+        let mut contribution = sizes;
+        if c.main == 0 && !orthogonal {
+            let fitted = item.resolve_inline_keywords(s, sizes.max_content, sizes);
+            if !s.ratio_can_grow_to_content(0) {
+                contribution = fitted;
+            }
         }
         if c.main == 0 {
-            item.supply_content(s, sizes.min_content, sizes.max_content, replaced);
+            item.supply_content(s, sizes.min_content, sizes.max_content);
         }
-        let sizes = item.wrapped_column_sizes(s, c, sizes);
+        let sizes = item.column_sizes(s, c, contribution);
         let pref_kw = item.keywords.preferred(child_inline_axis);
+        let gap = if self.count == 0 { ZERO } else { c.gap[0] };
         for (i, contribution) in [sizes.min_content, sizes.max_content]
             .into_iter()
             .enumerate()
@@ -69,17 +74,17 @@ impl Intrinsic {
                 Some(IntrinsicSizeKeyword::FitContent) => contribution,
                 None => item.metrics.size[child_inline_axis].unwrap_or(contribution),
             };
-            if c.main == 0 {
-                if let Some(base) =
-                    basis.filter(|_| !replaced || !s.has_intrinsic_bounds(1 - child_inline_axis))
-                {
-                    if s.flex_grow == 0. && (i == 1 || parent.flex_wrap == FlexWrap::Nowrap) {
-                        value = value.min(base);
-                    }
-                    if s.flex_shrink == 0. {
-                        value = value.max(base);
-                    }
+            let sum = c.main == 0 && (i == 1 || parent.flex_wrap == FlexWrap::Nowrap);
+            if let Some(base) = basis {
+                if s.flex_grow == 0. && sum {
+                    value = value.min(base);
                 }
+                if s.flex_shrink == 0. {
+                    value = value.max(base);
+                }
+            }
+            if c.main == 1 && !orthogonal {
+                item.fit_width_limits(s, contribution, sizes);
             }
             let mut border = item.metrics.clamp(child_inline_axis, value);
             if c.main == 0 {
@@ -88,15 +93,8 @@ impl Intrinsic {
                 border = border.max(sizes.min_content);
             }
             let outer = i64::from(border.raw()) + item.margin_sum(c, 0);
-            let sum = c.main == 0 && (i == 1 || parent.flex_wrap == FlexWrap::Nowrap);
             self.sums[i] = LayoutSum::from_raw(if sum {
-                self.sums[i].raw()
-                    + outer
-                    + if self.count > 0 {
-                        i64::from(c.gap[0].raw())
-                    } else {
-                        0
-                    }
+                self.sums[i].raw() + outer + i64::from(gap.raw())
             } else {
                 self.sums[i].raw().max(outer)
             });
@@ -112,20 +110,27 @@ impl Intrinsic {
         #[cfg(debug_assertions)] budget: &mut Budget,
     ) -> FrameStep {
         let parent = ctx.tree.style(ctx.node);
-        if let Some(item) = self.pending.take() {
+        if let Some(mut item) = self.pending.take() {
             let s = ctx.tree.style(item.node);
             let sizes = match child_answer(ctx) {
+                // A row needs the orthogonal item's fitted inline size to
+                // know how many lines contribute to its block size.
+                FrameAnswer::Intrinsic(sizes) if item.axis != self.c.main => {
+                    let offer = item.cross_offer(&self.c).unwrap_or(U::MAX);
+                    let preferred = item.cross_preference(s, offer, sizes);
+                    item.cross = Some(item.metrics.clamp(0, preferred));
+                    let space = item.base_space(s, &self.c, self.input.env);
+                    let question = item.question(s, QuestionKind::Measure(space));
+                    self.pending = Some(item);
+                    return FrameStep::Ask(question);
+                }
                 FrameAnswer::Intrinsic(sizes) => sizes,
                 FrameAnswer::Layout(id) => {
                     let inline_sz = logical_size(self.c.writing, ctx.arena.with(id, |f| f.size))[0];
-                    MinMaxSizes {
-                        min_content: inline_sz,
-                        max_content: inline_sz,
-                    }
+                    MinMaxSizes::fixed(inline_sz)
                 }
             };
-            let replaced = s.leaf_sizing.is_replaced();
-            self.accumulate(item, s, parent, sizes, replaced);
+            self.accumulate(item, s, parent, sizes);
             return FrameStep::Continue;
         }
         if let Some(key) = self.children.step(ctx.tree) {
@@ -141,9 +146,10 @@ impl Intrinsic {
                             Ok(item) => item,
                             Err(error) => return error.into(),
                         };
+                    let orthogonal = item.axis != self.c.main;
                     let can_skip = item.metrics.size[0].is_some()
                         && s.display != Display::Table
-                        && vertical(s.writing) == vertical(self.c.writing)
+                        && !orthogonal
                         && !item.has_keywords(s, 0)
                         && s.aspect_ratio.is_none()
                         && s.leaf_sizing == LeafSizing::Intrinsic
@@ -151,27 +157,29 @@ impl Intrinsic {
                         && ctx.tree.hints(node).intrinsic_depends_on_block == 0
                         && (self.c.main == 1 || (item.base.is_some() && item.minimum.is_some()));
                     if can_skip {
-                        self.accumulate(item, s, parent, MinMaxSizes::default(), false);
+                        self.accumulate(item, s, parent, MinMaxSizes::default());
                         return FrameStep::Continue;
                     }
-                    let orthogonal = vertical(s.writing) != vertical(self.c.writing);
-                    let question = if orthogonal {
-                        let space = item.base_space(s, &self.c, self.input.env);
-                        Question {
-                            node,
-                            solver: solver(s),
-                            kind: QuestionKind::Measure(space),
-                        }
-                    } else if self.c.main == 0 && item.minimum.is_none() {
+                    let mut question = if !orthogonal && self.c.main == 0 && item.minimum.is_none()
+                    {
                         item.content_question(s, &self.c, ctx, self.input.env, None)
                     } else {
-                        let space = item.base_space(s, &self.c, self.input.env);
-                        Question {
-                            node,
-                            solver: solver(s),
-                            kind: QuestionKind::Intrinsic(intrinsic_input(ctx.tree, node, &space)),
-                        }
+                        let mut space = item.base_space(s, &self.c, self.input.env);
+                        let kind = if orthogonal && !item.fits_inline_bounds() {
+                            QuestionKind::Measure(space)
+                        } else {
+                            item.use_preferred_height(s, &mut space);
+                            QuestionKind::Intrinsic(intrinsic_input(ctx.tree, node, &space))
+                        };
+                        item.question(s, kind)
                     };
+                    // A lower bound for each minimum keeps the minimum sums lower bounds
+                    // and leaves the maximum sums exact. Only keywords read the minimum.
+                    if let QuestionKind::Intrinsic(input) = &mut question.kind {
+                        input.max_content_only = self.input.max_content_only
+                            && !parent.uses_intrinsic_keyword(0)
+                            && item.max_content_suffices(s, &self.c);
+                    }
                     self.pending = Some(item);
                     return FrameStep::Ask(question);
                 }
@@ -183,7 +191,8 @@ impl Intrinsic {
         // main limits or uses this width to resolve intrinsic height limits.
         let intrinsic_bound = !self.input.ignore_inline_bounds && parent.has_intrinsic_bounds(0);
         let content_only = self.input.ignore_preferred_inline_size
-            && (!in_flow(parent)
+            && (self.input.definite_block.is_none()
+                || !in_flow(parent)
                 || intrinsic_bound
                 || parent.size[1].is_intrinsic_keyword()
                 || parent.has_intrinsic_bounds(1) && !parent.has_intrinsic_bounds(0)
@@ -215,28 +224,26 @@ impl Intrinsic {
             };
             max = logical_size(self.c.writing, ctx.arena.with(id, |f| f.size))[0];
         }
-        let has_kw = parent.uses_intrinsic_keyword(0);
-        if !has_kw {
-            return FrameStep::Finish(FrameAnswer::Intrinsic(MinMaxSizes {
-                min_content: self.c.metrics.clamp(0, min),
-                max_content: self.c.metrics.clamp(0, max.max(min)),
-            }));
-        }
-        // A preferred block size can determine both inline limits. With only
-        // a parent-assigned height, the ratio is a floor on the content range.
-        let limit = transferred.filter(|_| {
-            self.input.ignore_preferred_inline_size
-                && parent.has_intrinsic_bounds(0)
-                && (self.input.definite_block.is_none() || self.c.metrics.size[0].is_some())
-        });
         let metrics = self.c.metrics;
-        // With automatic height the block limits still constrain the range
-        // used to resolve an intrinsic inline bound (CSS Sizing 4 §4.4).
-        // Only the layout pass knows which margins reduce a stretch limit.
+        let limits = [metrics.min[0], metrics.max[0].unwrap_or(U::MAX)];
         let mut raw = MinMaxSizes {
             min_content: min,
             max_content: max.max(min),
         };
+        if !parent.uses_intrinsic_keyword(0) {
+            let sizes = raw.constrained(limits, None, None);
+            return FrameStep::Finish(FrameAnswer::Intrinsic(sizes));
+        }
+        // A parent-assigned height sets a floor on the content range.
+        // With a definite inline preference it supplies both intrinsic limits.
+        let limit = transferred.filter(|_| {
+            self.input.ignore_preferred_inline_size
+                && parent.has_intrinsic_bounds(0)
+                && self.c.metrics.size[0].is_some()
+        });
+        // With automatic height the block limits still constrain the range
+        // used to resolve an intrinsic inline bound (CSS Sizing 4 §4.4).
+        // Only the layout pass knows which margins reduce a stretch limit.
         if let Some(size) = limit {
             raw = MinMaxSizes::fixed(size);
         } else if !self.input.ignore_preferred_inline_size
@@ -254,12 +261,9 @@ impl Intrinsic {
         {
             raw = raw.constrained(metrics.ratio_inline_limits(parent), None, None);
         }
-        let out = self.input.inline_contribution(
-            parent,
-            raw,
-            [metrics.min[0], metrics.max[0].unwrap_or(U::MAX)],
-            metrics.size[0],
-        );
+        let out = self
+            .input
+            .inline_contribution(parent, raw, limits, metrics.size[0]);
         FrameStep::Finish(FrameAnswer::Intrinsic(out))
     }
 }

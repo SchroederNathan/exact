@@ -618,12 +618,12 @@ pub fn has_grouped_rows(plan: &Plan) -> bool {
 }
 
 pub fn grouped_row(b: &BindingsRow) -> bool {
-    b.kind == BindingKind::Prop && !b.written && b.id == PropId::GroupedRowSeparator as u16
+    !b.written && b.is_prop(PropId::GroupedRowSeparator)
 }
 
 // Only delete= generates a trailing action. An authored swipe can use the same id.
 fn generated_delete(b: &BindingsRow) -> bool {
-    b.kind == BindingKind::Prop && !b.written && b.id == PropId::SwipeTrailing as u16
+    !b.written && b.is_prop(PropId::SwipeTrailing)
 }
 
 pub fn has_grouped_delete(plan: &Plan) -> bool {
@@ -641,43 +641,26 @@ fn list_symbol(plan: &Plan, node: &NodesRow) -> bool {
     }
     let mut leading = false;
     for b in node_bindings(plan, node) {
-        if b.kind != BindingKind::Style {
-            continue;
-        }
-        use exact_schema::StyleId as S;
-        match StyleId::from_bit(b.id.into()) {
-            Some(S::Width | S::Height | S::FontSize | S::FontWeight | S::ObjectFit)
-                if b.written =>
-            {
-                return false
-            }
-            Some(S::Width) => {
-                leading = crate::literal_value(plan, &b)
-                    .is_some_and(|v| v.as_str() == Some("-exact-grouped-symbol-width"))
-            }
+        use exact_schema::StyleId::*;
+        match b.style_id() {
+            Some(Width | Height | FontSize | FontWeight | ObjectFit) if b.written => return false,
+            Some(Width) => leading = b.direct_text(plan) == Some("-exact-grouped-symbol-width"),
             _ => {}
         }
     }
     leading
 }
 
-fn grouped_edges(plan: &Plan, node: &NodesRow) -> u32 {
+fn grouped_edges(plan: &Plan, node: &NodesRow, uikit: bool) -> u32 {
+    use exact_schema::StyleId::*;
     let mut edges = 1;
     for b in node_bindings(plan, node) {
-        if matches!(
-            AdmissionHost::CURRENT,
-            AdmissionHost::UIKit | AdmissionHost::Portable
-        ) && generated_delete(&b)
-        {
+        if uikit && generated_delete(&b) {
             edges |= 16;
-        } else if b.written && b.kind == BindingKind::Style {
-            edges |= match StyleId::from_bit(b.id.into()) {
-                Some(StyleId::BorderWidthTop | StyleId::BorderStyleTop) => 2,
-                Some(
-                    StyleId::BorderWidthBottom
-                    | StyleId::BorderStyleBottom
-                    | StyleId::BackgroundImage,
-                ) => 4,
+        } else if b.written {
+            edges |= match b.style_id() {
+                Some(BorderWidthTop | BorderStyleTop) => 2,
+                Some(BorderWidthBottom | BorderStyleBottom | BackgroundImage) => 4,
                 _ => 0,
             };
         }
@@ -690,22 +673,36 @@ pub fn resolve(plan: &Plan) -> Policies {
 }
 
 pub(crate) fn resolve_with(plan: &Plan, parse: Option<StyleLink>) -> Policies {
+    resolve_for(plan, parse, AdmissionHost::CURRENT)
+}
+
+pub fn resolve_for(plan: &Plan, parse: Option<StyleLink>, host: AdmissionHost) -> Policies {
+    use exact_schema::StyleId::{BackgroundColor, BorderWidthTop};
+    let uikit = matches!(host, AdmissionHost::UIKit | AdmissionHost::Portable);
     let mut rows = BTreeMap::<u32, Presentation>::new();
     let selection = crate::uses_selection_group(plan);
     for (i, node) in plan.nodes.iter().enumerate() {
         let mut row = Presentation::default();
-        if matches!(
-            AdmissionHost::CURRENT,
-            AdmissionHost::UIKit | AdmissionHost::Portable
-        ) && list_symbol(plan, &node)
-        {
+        if uikit && list_symbol(plan, &node) {
             row.grouped_edges = 8;
         }
-        for b in node_bindings(plan, &node).filter(|b| resolves_policy(b) || grouped_row(b)) {
-            if b.kind == BindingKind::Style {
+        for b in node_bindings(plan, &node) {
+            if grouped_row(&b) {
+                row.grouped_edges |= grouped_edges(plan, &node, uikit);
+            } else if host == AdmissionHost::UIKit
+                && !b.written
+                && matches!(b.style_id(), Some(BackgroundColor | BorderWidthTop))
+            {
+                row.grouped_edges |= match b.direct_text(plan) {
+                    Some("-exact-grouped-ground" | "-exact-grouped-page-ground") => 32,
+                    Some("-exact-grouped-card-fill") => 64,
+                    Some("-exact-grouped-edge-width") => 128,
+                    _ => 0,
+                };
+            } else if !resolves_policy(&b) {
+                continue;
+            } else if b.kind == BindingKind::Style {
                 row.style(plan, &b, parse);
-            } else if grouped_row(&b) {
-                row.grouped_edges = grouped_edges(plan, &node);
             } else {
                 let photo = b.id == PropId::TransformDragFor as u16;
                 if let Some((target, depth)) = drag(plan, NodesId(i as u32), photo) {

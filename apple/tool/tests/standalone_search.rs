@@ -200,7 +200,8 @@ final class SessionView: UIView {
   var views: [UInt32: UIView] = [:]
   var adoptedPromptFields = Set<UInt32>()
   var fieldValues: [UInt32: String] = [:]
-  var dirtyFields: [UInt32: String?] = [:]
+  enum FieldUpdate { case input, assignment, composition }
+  var dirtyFields: [UInt32: (text: String?, source: FieldUpdate)] = [:]
   var changeDrafts: [UInt32: FieldChangeDraft] = [:]
   var composingFields: [UInt32: FieldComposition] = [:]
   var postedRuns = 0

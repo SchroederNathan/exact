@@ -200,6 +200,16 @@ mod seeds {
             r#"<div id="log"></div>"#,
             &crate::findings::flex_lines::COLUMNS.replace(r#", "column-reverse""#, ""),
         );
+        let minimums = scripted(crate::findings::flex_basis::MINIMUMS);
+        let clones = page(
+            "",
+            "",
+            &crate::findings::flex_basis::CASES.replace(".unit {", ".unit { width:17px;"),
+            &crate::findings::flex_basis::CLONES
+                .replace(r#", "tall""#, "")
+                .replace("false, ", "")
+                .replace(r#""auto", "#, ""),
+        );
         let empty_grid = scripted(crate::findings::grid_position::EMPTY);
         let lists = scripted(crate::findings::containment::LISTS);
         let graphic = simple(
@@ -269,6 +279,16 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            same("flex-minimums", minimums.clone(), "pass"),
+            Seed {
+                edit: Some(("width:32px;", "width:40px;")),
+                ..same("changed-flex-offer", minimums, "reading-differs")
+            },
+            same("content-basis-clones", clones.clone(), "pass"),
+            Seed {
+                edit: Some(("flex-basis:content!important;", "flex-basis:auto!important;")),
+                ..same("lost-content-basis", clones, "reading-differs")
+            },
             same("constructed-columns", columns.clone(), "pass"),
             Seed {
                 edit: Some((

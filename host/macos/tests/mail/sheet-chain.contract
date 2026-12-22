@@ -19,6 +19,9 @@ component App:
   resource port = exactGeometry("items") as shape Port
   resource chain = exactNativeChain("nested-probe") as shape Chain
   state rows = range(80)
+  state picks = ""
+  action choose(i: number):
+    picks = picks + `/${i}`
   action zoom(factor: number):
     setPageZoom(factor)
   action compose:
@@ -45,8 +48,9 @@ component App:
             column position="absolute" inset=4:
               list id="items" virtualized=true listStyle="none" width="100%" height="100%" estimated-item-height=40 testId="items":
                 for i in rows key=i:
-                  row height=40:
+                  button press=choose(i) testId=`pick-${i}` height=40:
                     text `Row ${i}`
+            text picks testId="picks"
             text (match port.scroll { case some(s) => edges(s.adjustedContentInset), case none => "absent" }) testId="clip"
             column id="nested-probe" position="absolute" left=0 top=0 width=4 height="var(--exact-safe-area-inset-top, 0px)" testId="local"
             column position="absolute" left=4 top=0 width=4 height="env(safe-area-inset-top)" testId="document"

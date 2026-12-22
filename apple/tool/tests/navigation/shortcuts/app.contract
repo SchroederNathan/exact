@@ -30,6 +30,10 @@ component App:
     shares = shares + 1
   action body:
     bodies = bodies + 1
+  action show:
+    showModal("popup")
+  action dismiss:
+    close("popup")
   action observe(name: string, e: KeyboardEvent):
     if e.code == "KeyS" && e.metaKey && e.shiftKey:
       keys = keys + 1
@@ -58,3 +62,8 @@ component App:
             button "Use body" press=switchToBody height=44
             button "Body" aria-keyshortcuts="Meta+Shift+S" disabled=(!useBody || bodies > 0) press=body
             button "Study" press=openStudy
+            button "Open sheet" press=show height=44
+      dialog id="popup" aria-label="Options" width="100%" height=240:
+        column:
+          button "Popup" aria-keyshortcuts="Meta+Shift+P Meta+G" press=share height=44
+          button "Dismiss" press=dismiss height=44

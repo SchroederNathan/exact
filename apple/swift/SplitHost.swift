@@ -52,21 +52,37 @@ final class SplitHost {
 
   // UIKit ends editing when the old stack detaches its page. Keep the app's
   // editing subtree in the same window until the new stack mounts that page.
-  private func carryEditor(_ page: UIViewController, in host: SessionView) -> (() -> Void)? {
+  static func carryEditor(_ page: UIViewController, in host: SessionView)
+    -> (body: UIView, input: UIView, restore: () -> Void)?
+  {
     guard let root = page.viewIfLoaded as? SceneContent, let window = host.window,
       root.window === window
     else {
       return nil
     }
+    var input: UIView?
     func editing(_ view: UIView) -> Bool {
-      if view.isFirstResponder && (view is UITextField || view is UITextView) { return true }
+      if view.isFirstResponder && (view is UITextField || view is UITextView) {
+        input = view
+        return true
+      }
       return view.subviews.contains(where: editing)
     }
     let children = root.subviews
-    guard let index = children.firstIndex(where: editing) else { return nil }
+    guard let index = children.firstIndex(where: editing), let input else { return nil }
     let body = children[index]
-    host.addSubview(body)
-    return { root.insertSubview(body, at: min(index, root.subviews.count)) }
+    host.insertSubview(body, at: 0)
+    return (
+      body, input,
+      { [weak host] in
+        guard let host, body.superview === host else { return }
+        // A new split can attach its navigation controller on the next layout.
+        if root.window == nil, let nav = page.navigationController {
+          columnContainer(nav).view.layoutIfNeeded()
+        }
+        root.insertSubview(body, at: min(index, root.subviews.count))
+      }
+    )
   }
 
   func syncColumns(
@@ -77,6 +93,15 @@ final class SplitHost {
     buildController: (ExactSceneEntry) -> UIViewController,
     makeNavController: (UInt32) -> UINavigationController
   ) -> Bool {
+    let previous = activeColumns[outlet]?.last ?? 0
+    var restore: (() -> Void)?
+    if let detail = entries.last, detail.column != previous,
+      let top = nav(outlet: outlet, column: previous, in: view)?.topViewController,
+      top === buildController(detail)
+    {
+      restore = Self.carryEditor(top, in: view)?.restore
+    }
+    defer { restore?() }
     guard entries.contains(where: { $0.column != 0 }) else {
       // Keep the sidebar attached when the selection clears. Layout checks
       // the current projection even when no route changed.
@@ -88,19 +113,11 @@ final class SplitHost {
         showEmptyDetail(in: secondary)
         return false
       }
-      if activeColumns[outlet] == [0, 1],
-        let top = nav(outlet: outlet, column: 1)?.topViewController,
-        let last = entries.last, let primary = view.navigation[outlet],
-        top === buildController(last), let restore = carryEditor(top, in: view)
-      {
-        teardownSecondaryColumns(outlet: outlet)
-        primary.setViewControllers(entries.map(buildController), animated: false)
-        primary.view.layoutIfNeeded()
-        restore()
-        return true
-      }
       teardownSecondaryColumns(outlet: outlet)
-      return false
+      guard restore != nil, let primary = view.navigation[outlet] else { return false }
+      primary.setViewControllers(entries.map(buildController), animated: false)
+      primary.view.layoutIfNeeded()
+      return true
     }
     var grouped: [UInt32: [UIViewController]] = [:]
     var specs: [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] = [:]
@@ -112,13 +129,6 @@ final class SplitHost {
       }
     }
     let activeCols = grouped.keys.sorted()
-    var restore: (() -> Void)?
-    if activeColumns[outlet] == nil, activeCols == [0, 1], let detail = grouped[1]?.last,
-      detail === view.navigation[outlet]?.topViewController
-    {
-      restore = carryEditor(detail, in: view)
-    }
-    defer { restore?() }
     let canAnimate = animatePush && activeColumns[outlet] == activeCols
     activeColumns[outlet] = activeCols
     fallbackWidths[outlet] = specs

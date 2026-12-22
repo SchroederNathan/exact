@@ -488,6 +488,7 @@ fn try_answer_cold_block_inner(
                 ineligible: false,
                 measure_unconstrained_block: false,
                 intrinsic_sizes: shrink_intrinsics.get(child_idx).copied().flatten(),
+                max_content_only: false,
             });
         }
         let item = PlacedChild {
@@ -883,6 +884,7 @@ fn solve_abs_only_block(
                 ineligible: false,
                 measure_unconstrained_block: false,
                 intrinsic_sizes: None,
+                max_content_only: false,
             });
         }
         if has_scrollable_area(f_ov) {

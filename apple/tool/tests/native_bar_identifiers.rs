@@ -597,6 +597,15 @@ fn link_menu() -> Probe {
         r#"
 import UIKit
 
+@MainActor
+func linkLiftParameters(_ scene: Snapshot, _ id: UInt32, _ view: UIView) -> UIDragPreviewParameters? {
+  guard scene.hasOffer && id == 8 else { return nil }
+  let parameters = UIDragPreviewParameters()
+  parameters.backgroundColor = .secondarySystemGroupedBackground
+  parameters.visiblePath = UIBezierPath(roundedRect: view.bounds.insetBy(dx: -4, dy: -4), cornerRadius: 16)
+  return parameters
+}
+
 enum SceneTable { case invocation, authored, dialogpart, contextmenu }
 enum SceneRole { case menu, none }
 final class SceneButton: UIButton {}
@@ -615,6 +624,7 @@ struct ExactSceneEntry { var visit: UInt64 }
 
 final class Snapshot {
   var header = (session: 1, generation: 1, revision: 1)
+  var hasOffer = false
   var submenu: UInt32? = 4
   var binding: UInt32 = 2
   var covered = false
@@ -912,6 +922,14 @@ final class SessionView: UIView {
           && lift?.target.transform == strip.transform, "the menu lift lost the live card position")
     check(lift?.parameters.backgroundColor == .clear && card.superview === strip && strip.clipsToBounds,
           "the menu lift changed the card background or row")
+    scene.hasOffer = true
+    let row = highlight()
+    check(row?.parameters.backgroundColor == .secondarySystemGroupedBackground
+          && row?.parameters.visiblePath?.bounds == card.bounds.insetBy(dx: -4, dy: -4)
+          && row?.target.center == lift?.target.center, "the menu lost the row's drag appearance")
+    scene.hasOffer = false
+    check(highlight()?.parameters.backgroundColor == .clear && highlight()?.parameters.visiblePath == nil,
+          "a withdrawn offer still styled the menu")
     // Move the live row into a child page after configuration. The card fits the
     // row exactly. Its measured 3x lift adds 15 pixels above and below the row.
     let page = UIViewController()
@@ -1064,8 +1082,14 @@ final class SessionView: UIView {
             },
             Mutation {
                 file: "LinkMenu.swift",
-                anchor: "let parameters = UIPreviewParameters()",
-                replacement: "if $active { return UITargetedPreview(view: view) }\n    let parameters = UIPreviewParameters()",
+                anchor: "if let lift = linkLiftParameters(scene, link.id, view)",
+                replacement: "if !$active, let lift = linkLiftParameters(scene, link.id, view)",
+                failure: "the menu lost the row's drag appearance",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "let parameters: UIPreviewParameters",
+                replacement: "if $active { return UITargetedPreview(view: view) }\n    let parameters: UIPreviewParameters",
                 failure: "the menu lift was clipped to the scrolling row",
             },
             Mutation {

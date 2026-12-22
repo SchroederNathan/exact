@@ -1,6 +1,7 @@
 package exact.android
 
 import android.content.res.Resources
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -69,6 +70,25 @@ internal fun SceneState.applyTextMetadata(tag: Int, traits: Int = 0, right: Floa
     applyDelta(buf.array().copyOf(buf.position()))
 }
 
+internal fun testDrawPaintDecorations() {
+    val measurer = TextMeasurer(1f)
+    val label = SceneNode(1).apply { kind = KIND_TEXT }
+    fun paint(flags: Int): Paint {
+        label.textFlags = flags
+        return measurer.drawPaintFor(label, -1)
+    }
+    val plain = paint(0)
+    val strike = paint(8)
+    val under = paint(4)
+    val both = paint(12)
+    // A cached layout retains its paint while other labels draw in the same face and ink.
+    check(!plain.isUnderlineText && !plain.isStrikeThruText)
+    check(!strike.isUnderlineText && strike.isStrikeThruText)
+    check(under.isUnderlineText && !under.isStrikeThruText)
+    check(both.isUnderlineText && both.isStrikeThruText)
+    check(paint(0) === plain)
+}
+
 internal fun testLabelInsets() {
     val scene = SceneState()
     val label = SceneNode(1).apply {
@@ -88,6 +108,30 @@ internal fun testLabelInsets() {
     change(7f, true)
     val edges = checkNotNull(label.fieldHints)
     check(edges.top == 3f && edges.right == 7f && edges.bottom == 5f && edges.left == 19f)
+    // At 2 px per dp the content starts at (38, 6). Both painters draw the same 66 px run.
+    val paint = Paint().apply { color = -1 }
+    fun checkRun(glyphs: Boolean, end: Int) {
+        val pixels = Bitmap.createBitmap(104, 24, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(pixels)
+        canvas.drawLabel(label, 2f, label.shownWidth * 2f, label.shownHeight * 2f, drawGlyphs = {
+            if (glyphs) canvas.drawRect(38f, 6f, 104f, 8f, paint)
+            glyphs
+        }) { width ->
+            check(!glyphs)
+            requireHybridEquals(216f, width, "wrap at the committed content width")
+            canvas.drawRect(0f, 0f, 66f, 2f, paint)
+        }
+        val ink = (0 until pixels.width).filter { pixels.getPixel(it, 6) != 0 }
+        check(ink == (38 until end).toList()) { "Expected ink from 38 to ${end - 1} at y=6, got $ink" }
+        canvas.drawRect(0f, 0f, 2f, 2f, paint)
+        requireHybridEquals(-1, pixels.getPixel(0, 0), "canvas restored after label")
+    }
+    checkRun(glyphs = true, end = 104)
+    checkRun(glyphs = false, end = 104)
+    label.layoutSample = doubleArrayOf(0.0, 0.0, 50.0, 12.0)
+    checkRun(glyphs = true, end = 100)
+    checkRun(glyphs = false, end = 100)
+    label.layoutSample = null
     change(7f, false)
     change(24f, true)
     change(null, true)
@@ -430,6 +474,14 @@ internal fun testFieldPlacement() {
         check(resolve(scene, field, 0, 2.5f))
         check(port == 0 && left == 0f && top == 0f && right == field.width && bottom == field.height)
     }
+}
+
+internal fun testKeyboardInsets() {
+    fun keyboard(bottom: Int, height: Float = 844f) = keyboardHeight(bottom, 144, height, 28f, 3f)
+    requireHybridEquals(0f, keyboard(2448), "only the status bar remains")
+    requireHybridEquals(816f, keyboard(2448, height = 845f), "a taller window leaves room for content")
+    requireHybridEquals(0f, keyboard(144), "hardware keyboard leaves the navigation bar")
+    requireHybridEquals(800 / 3f, keyboard(800), "keep the full software keyboard inset")
 }
 
 internal fun testFieldReveal() {

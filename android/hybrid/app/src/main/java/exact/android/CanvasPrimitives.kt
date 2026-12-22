@@ -17,6 +17,34 @@ import android.text.TextUtils
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
+internal inline fun Canvas.drawLabel(
+    node: SceneNode,
+    density: Float,
+    wPx: Float,
+    hPx: Float,
+    drawGlyphs: () -> Boolean,
+    drawText: (Float) -> Unit,
+) {
+    var saved = -1
+    if (node.animatingLayout || (node.singleLine && !node.ellipsize)) {
+        saved = save()
+        clipRect(0f, 0f, wPx, hPx)
+    }
+    // Glyph positions already include the insets. The fallback wraps at the
+    // committed content width even while the visible bounds animate.
+    if (!drawGlyphs()) {
+        var width = node.width
+        val edges = node.fieldHints
+        if (edges != null) {
+            if (saved < 0) saved = save()
+            translate(edges.left * density, edges.top * density)
+            width = node.width - edges.left - edges.right
+        }
+        drawText(width.coerceAtLeast(0f) * density)
+    }
+    if (saved >= 0) restoreToCount(saved)
+}
+
 /**
  * Reusable HWUI drawing primitives and scratch buffers owned per [ExactCanvasView] instance:
  * fills, borders, video cutout shapes, rounded hardware `BitmapShader` images, and single-line /

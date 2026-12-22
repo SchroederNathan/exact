@@ -193,6 +193,7 @@ impl Recipe {
             (shared || app.markdown, "exact_apple_markdown"),
             (development && canvas, "exact_canvas_measure"),
             (development, IOS_DEVELOPMENT),
+            (app.app_http, "exact_app_http"),
             (app.images, "exact_canvas_images"),
             (app.field_events, "exact_canvas_field_events"),
             (app.field_keys, "exact_key_routes"),
@@ -628,9 +629,8 @@ pub(super) fn stamp_with<'a>(
     let editing = compile_session.is_some();
     let failure = |mut errors: Vec<contract::CompileError>| {
         // The edit host needs the input path to give a relative name and a repair.
-        if editing && errors.len() == 1 && errors[0].id.ends_with("-unreadable") {
-            return Failure::Compile(Box::new(errors.remove(0)));
-        }
+        return_if!(editing && errors.len() == 1 && errors[0].id.ends_with("-unreadable") =>
+            Failure::Compile(Box::new(errors.remove(0))));
         let checks = errors
             .into_iter()
             .map(|e| crate::failure::check_failed(e.to_string(), &["exact", "build", "ios"]));
@@ -851,9 +851,7 @@ pub fn compile_clock_object(
         "-I".into(),
         root().join("apple/include").display().to_string(),
     ]);
-    if reuse {
-        return super::native_views::reuse::clock_object(out, &clock);
-    }
+    return_if!(reuse => super::native_views::reuse::clock_object(out, &clock));
     let object = out.join("Clock.o");
     clock.extend(["-o".into(), object.display().to_string()]);
     run("xcrun", &clock)?;

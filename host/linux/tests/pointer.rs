@@ -131,6 +131,50 @@ fn seeded_keyboard_focus_after_a_click_survives_prevent_default() {
 }
 
 #[test]
+fn seeded_a_held_button_needs_the_same_id_until_release() {
+    let source = r#"component App:
+  state turn = 0
+  state count = 0
+  action add:
+    count = count + 1
+  action step(key: string):
+    if key == "ArrowDown" || key == "ArrowUp":
+      turn = turn == 0 ? 1 : 0
+      preventDefault()
+    if key == "ArrowLeft":
+      preventDefault()
+  view:
+    column keydown=step:
+      button "Add" id=`add-${turn}` press=add testId="add" width=100 height=40
+      button "Next" press=add aria-keyshortcuts="F3"
+      text `${count}` testId="count"
+"#;
+    let mut host = support::boot(source, (160, 100));
+    host.keys_are(Keys::Keyboard);
+    let (x, y) = centre(&host, "add");
+    let first = host.find("add-0").unwrap();
+    host.pointer_down(x, y).unwrap();
+    for (key, id) in [("ArrowDown", "add-1"), ("ArrowUp", "add-0")] {
+        host.stroke(key, Default::default(), false).unwrap();
+        host.frame().unwrap();
+        assert_eq!(host.focus(), Some(first));
+        assert_eq!(host.find(id), Some(first));
+        assert!(host.pointer_pressed());
+    }
+    host.pointer_up(x, y).unwrap();
+    host.frame().unwrap();
+    assert_eq!(text(&host, "count"), "0");
+    host.pointer_down(x, y).unwrap();
+    for key in ["Control", "ArrowLeft", "F3"] {
+        host.stroke(key, Default::default(), false).unwrap();
+        host.frame().unwrap();
+    }
+    host.pointer_up(x, y).unwrap();
+    host.frame().unwrap();
+    assert_eq!(text(&host, "count"), "2");
+}
+
+#[test]
 fn a_click_presses_the_button_under_it_and_a_key_then_shows_the_focus() {
     let mut host = boot();
     let at = centre(&host, "ask");
@@ -625,4 +669,62 @@ fn split_placeholder_loses_focus_and_keeps_its_state_while_collapsed() {
     assert!(host.snapshot().reading_order().contains(&add));
     click_on(&mut host, "add");
     assert_eq!(text(&host, "total"), "Total 2");
+}
+
+#[cfg(feature = "drag-source")]
+#[test]
+fn seeded_lift_owns_one_visible_press_and_keeps_the_original_text() {
+    let mut host = support::boot(
+        r##"component App:
+  state name = "朝 ☕"
+  state clicked = false
+  action edit:
+    name = "New text"
+  action open:
+    clicked = true
+  view:
+    column:
+      link href="#detail" testId="card" id=name press=open draggable=true dataTransfer=DataTransfer(text=name) width=160 height=32:
+        text name
+      button "Edit" testId="edit" press=edit height=32
+      if clicked:
+        text "Reader" testId="opened"
+"##,
+        (320, 240),
+    );
+    let at = centre(&host, "card");
+    let other = centre(&host, "edit");
+    let down = |host: &mut Host| {
+        host.pointer_down(at.0, at.1).unwrap();
+        host.frame().unwrap();
+    };
+    let up = |host: &mut Host| {
+        host.pointer_up(at.0, at.1).unwrap();
+        host.frame().unwrap();
+    };
+    assert!(host.take_drag_source(at).is_none());
+    host.pointer_down(at.0, f32::NAN).unwrap();
+    up(&mut host);
+    assert!(host.find("opened").is_none());
+    down(&mut host);
+    assert!(host.take_drag_source(other).is_none());
+    assert!(host.take_drag_source((f32::NAN, at.1)).is_none());
+    host.pointer_leave();
+    assert!(host.take_drag_source(at).is_none());
+    down(&mut host);
+    let held = host.take_drag_source(at).unwrap();
+    assert!(host.take_drag_source(at).is_none());
+    up(&mut host);
+    assert!(host.find("opened").is_none());
+    down(&mut host);
+    host.press(host.find("edit").unwrap()).unwrap();
+    assert!(host.take_drag_source(at).is_none());
+    host.frame().unwrap();
+    assert!(host.take_drag_source(at).is_none());
+    assert_eq!(held.text(), "朝 ☕");
+    down(&mut host);
+    assert_eq!(host.take_drag_source(at).unwrap().text(), "New text");
+    down(&mut host);
+    up(&mut host);
+    assert!(host.find("opened").is_some());
 }

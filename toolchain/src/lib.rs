@@ -351,6 +351,7 @@ pub fn component_entry(component: Component, target: &str) -> &'static str {
         Component::WebBake => "libexec/exact-web-bake",
         Component::IosHost | Component::IosDevHost | Component::IosSimHost => "apple/manifest.json",
         Component::AndroidHost => "android/manifest.json",
+        Component::AndroidBuilder if windows => "dex/classes.dex",
         Component::AndroidBuilder => "android/hybrid/build.sh",
         Component::MacosHost => "macos/index.json",
         Component::GameEngine => "game/manifest.json",

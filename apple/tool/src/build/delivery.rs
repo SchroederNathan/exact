@@ -121,9 +121,7 @@ pub fn prepare(
     sources: &mut Vec<PathBuf>,
     packages: &native_views::local::Packages,
 ) -> Result<Option<Vec<u8>>> {
-    let Some(mut cfg) = read(app_dir)? else {
-        return Ok(None);
-    };
+    let_or_return!(Some(mut cfg) = read(app_dir)? => Ok(None));
     if let Some(bytes) = &packages.receipt {
         let release: exact_module_schema::local::Release =
             serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
@@ -140,9 +138,7 @@ pub fn prepare(
 
 fn read(app_dir: &Path) -> Result<Option<exact_delivery::DeliveryBootstrap>> {
     let path = app_dir.join("delivery.json");
-    if !path.is_file() {
-        return Ok(None);
-    }
+    return_if!(!path.is_file() => Ok(None));
     let file = path.display();
     let raw = fs::read(&path)
         .map_err(|e| format!("read {file}: {e}; supply a readable delivery.json"))?;
@@ -290,9 +286,7 @@ pub fn record(
     ibc: Option<&[u8]>,
     exls: Option<&[u8]>,
 ) -> Result<()> {
-    let Some(canonical) = canonical else {
-        return Ok(());
-    };
+    let_or_return!(Some(canonical) = canonical => Ok(()));
     fs::write(bundle.join("delivery.json"), canonical).map_err(|e| e.to_string())?;
     let blob = |bytes: &[u8]| exact_delivery::Blob {
         sha256: Sha256::digest(bytes).into(),

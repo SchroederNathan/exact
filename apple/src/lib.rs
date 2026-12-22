@@ -361,6 +361,22 @@ impl<E: Engine> SessionState<E> {
     }
 
     #[doc(hidden)]
+    pub fn run_recorded(
+        &mut self,
+        run: impl FnOnce(&mut SessionLoader<E>) -> Verdict,
+    ) -> Result<(Verdict, bool), String> {
+        let settle = self.settler();
+        let loaded = self.engine()?;
+        let before = loaded.engine.next_turn_index();
+        let verdict = run(loaded);
+        let recorded = loaded.engine.next_turn_index() != before;
+        if recorded {
+            settle(loaded);
+        }
+        Ok((verdict, recorded))
+    }
+
+    #[doc(hidden)]
     pub fn settler(&self) -> impl FnOnce(&mut SessionLoader<E>) + use<E> {
         let (turns, hook) = (self.turns, self.settle);
         move |loaded| turns.settle(loaded, hook)
@@ -977,8 +993,8 @@ mod mac_markdown;
 mod native;
 mod viewport;
 pub use exact_engine_api::{
-    ContentOwnerId, LayoutRegions, NavigationClearance, OwnerSample, ScrollClearance,
-    ScrollMeasurement, ScrollTerms, ViewportSample,
+    ContentOwnerId, ControllerMargins, LayoutRegions, NavigationClearance, OwnerSample,
+    ScrollClearance, ScrollMeasurement, ScrollTerms, ViewportSample,
 };
 pub use viewport::*;
 
@@ -1186,6 +1202,8 @@ pub mod ibex_carrier;
 pub mod mac_calls;
 #[cfg(all(feature = "tier2-text", exact_core_product, exact_tier2_text))]
 pub mod tier2_text;
+#[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+mod url_session;
 
 macro_rules! selected_session {
     ($engine:ty) => {

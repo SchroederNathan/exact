@@ -2,13 +2,13 @@ import UIKit
 
 final class ScopedPaintLayer: CALayer {
   weak var traitOwner: UIView?
-  var paintedScheme: UIUserInterfaceStyle?
+  var paintedTraits: UITraitCollection?
 }
 
 func resetPooledLayerScope(_ layer: CALayer) {
   if let scoped = layer as? ScopedPaintLayer {
     scoped.traitOwner = nil
-    scoped.paintedScheme = nil
+    scoped.paintedTraits = nil
   }
 }
 
@@ -16,7 +16,7 @@ extension SceneBox {
   // A sheet can finish applying its appearance after its controller repaints.
   func refreshScopedPaint(after previous: UITraitCollection?) {
     let id = UInt32(truncatingIfNeeded: tag)
-    guard previous?.userInterfaceStyle != traitCollection.userInterfaceStyle, let host,
+    guard traitCollection.hasDifferentColorAppearance(comparedTo: previous), let host,
       host.views[id] === self
     else { return }
     if let layer = host.layers[id] as? ScopedPaintLayer, layer.traitOwner === self {
@@ -30,7 +30,9 @@ extension SceneBox {
 extension SessionView {
   // UIKit can deliver the owner's new traits before or after the scope walk.
   func refreshScopedPaint(_ id: UInt32, _ layer: ScopedPaintLayer, for owner: UIView) {
-    guard layer.paintedScheme != owner.traitCollection.userInterfaceStyle else { return }
+    guard owner.traitCollection.hasDifferentColorAppearance(comparedTo: layer.paintedTraits) else {
+      return
+    }
     worked("scope-paint", id)
     style(id)
   }

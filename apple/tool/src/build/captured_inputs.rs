@@ -71,16 +71,13 @@ impl CapturedInputs {
         );
     }
 
-    fn input_prefix(self, worker: bool) -> &'static str {
-        if worker {
-            "exact_worker_"
-        } else {
-            self.prefix()
-        }
+    pub fn session_prefix(captured: Option<Self>, worker: bool) -> &'static str {
+        let direct = captured.map_or("exact_session_", Self::prefix);
+        super::swift(worker, "exact_worker_", direct)
     }
 
     pub fn emit_identifiers(self, header: &mut String, swift: &mut String, worker: bool) {
-        let symbol = format!("{}identifiers", self.input_prefix(worker));
+        let symbol = format!("{}identifiers", Self::session_prefix(Some(self), worker));
         *header += &format!(
             "ExactIdentifierCursor *{symbol}(void *, ExactIdentifierCursor *, void *, ExactIdentifierReceive);\n"
         );
@@ -89,7 +86,7 @@ impl CapturedInputs {
 
     pub fn emit(self, header: &mut String, swift: &mut String, links: LinkSelection) {
         // Each entry pairs its Swift namespace with the C prefix that implements it.
-        let session = ("session", self.input_prefix(links.worker));
+        let session = ("session", Self::session_prefix(Some(self), links.worker));
         let images = ("images", Self::publisher(true));
         let publishes_images = links.companion && !links.worker;
         let publisher = if publishes_images {
@@ -110,7 +107,7 @@ impl CapturedInputs {
         let geometry = "void *, size_t *, ExactContentOwnerId *";
         let scroll = |output: &str| format!("void *, uint64_t, uint32_t, {output} *");
         let owner = "void *, ExactContentOwnerId, const ExactOwnerSample *";
-        let controller_args = format!("{owner}, float, float, const float *");
+        let controller_args = format!("{owner}, ExactControllerMargins, const float *");
         let regions = format!("{controller_args}, const ExactLayoutRegions *");
         let (create, measure) = if links.styled {
             ("create_styled_in_app", "ExactStyledMeasure")
@@ -233,9 +230,7 @@ impl DialogEntries {
         resident: bool,
         companion: bool,
     ) -> Option<Self> {
-        if canvas {
-            return None;
-        }
+        return_if!(canvas => None);
         // The resident executable is shared by stamped plans. Its constructor selects
         // the carrier from the delivered plan before the first open.
         let commands = resident || exact_core_plan::dialog_commands_required(plan);
@@ -501,9 +496,7 @@ extension SessionView {
 "
     };
     emit_unposted_field_capture(swift, symbol.is_some() && submit);
-    if !shown {
-        return;
-    }
+    return_if!(!shown);
     *swift += "@inline(__always) func postFieldText(
   _ session: UnsafeMutableRawPointer, _ target: UnsafePointer<ExactSceneTarget>,
   _ identity: OpaquePointer, _ bytes: UnsafePointer<UInt8>?, _ count: Int,
@@ -559,48 +552,38 @@ extension SessionView {
     };
 }
 
-pub(super) fn emit_installers(
+pub fn emit_installers(
     header: &mut String,
     swift: &mut String,
-    canvas: bool,
+    prefix: &str,
     resident: bool,
-    selected: [bool; 5],
+    [field, submit, keys, hover, gesture]: [bool; 5],
 ) {
-    if !selected.contains(&true) {
-        *swift += "@inline(__always) func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool { true }\n";
-        return;
+    let mut calls = Vec::new();
+    for hook in super::selected([
+        (field, "field_policy"),
+        (submit, "field_submit"),
+        (keys, "key_receiver"),
+        (hover, "hover_receiver"),
+        (gesture, "gesture_receiver"),
+    ]) {
+        let symbol = format!("{prefix}install_{hook}");
+        *header += &format!("bool {symbol}(void *);\n");
+        let install = format!("{symbol}(session)");
+        calls.push(if resident && hook == "field_submit" {
+            format!("((((try? loadBundledPlan()).map {{ $0.withUnsafeBytes {{ exact_session_plan_flags($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }} }} ?? 0) & 32) == 0 || {install})")
+        } else {
+            install
+        });
     }
-    let prefix = if canvas {
-        "exact_canvas_"
+    if calls.is_empty() {
+        *swift += "@inline(__always) func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool { true }\n";
     } else {
-        "exact_clock_shown_"
-    };
-    let calls = selected
-        .into_iter()
-        .zip([
-            "install_field_policy",
-            "install_field_submit",
-            "install_key_receiver",
-            "install_hover_receiver",
-            "install_gesture_receiver",
-        ])
-        .filter(|(selected, _)| *selected)
-        .map(|(_, name)| {
-            *header += &format!("bool {prefix}{name}(void *);\n");
-            let install = format!("{prefix}{name}(session)");
-            if resident && name == "install_field_submit" {
-                format!(
-                    "((((try? loadBundledPlan()).map {{ $0.withUnsafeBytes {{ exact_session_plan_flags($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }} }} ?? 0) & 32) == 0 || {install})",
-                )
-            } else {
-                install
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" && ");
-    *swift += &format!(
-        "func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool {{ {calls} }}\n"
-    );
+        let calls = calls.join(" && ");
+        *swift += &format!(
+            "func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool {{ {calls} }}\n"
+        );
+    }
 }
 
 // Compile the same flags and select the same piece as the link. The companion cases

@@ -136,6 +136,31 @@ fn page_zoom(value: f64) -> u64 {
         .to_bits()
 }
 
+#[cfg(any(test, exact_mac_text_export))]
+fn text_export(args: &[Value]) -> Option<Box<(String, String)>> {
+    let [id, Value::Option(None), name, text] = args else {
+        return None;
+    };
+    id.as_str()?;
+    let (name, text) = (name.as_str()?, text.as_str()?);
+    let (stem, ext) = name.rsplit_once('.')?;
+    if name.len() > 255
+        || stem.trim().is_empty()
+        || name.starts_with('.')
+        || name
+            .chars()
+            .any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+        || !["txt", "md", "tsv", "json"]
+            .iter()
+            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+        || text.len() > 64 * 1024
+        || text.contains('\0')
+    {
+        return None;
+    }
+    Some(Box::new((name.to_owned(), text.to_owned())))
+}
+
 fn share(args: &[Value], origin: Option<u32>) -> Option<Box<ShareRequest<String>>> {
     let [title, text, url, files] = args else {
         return None;
@@ -252,6 +277,8 @@ where
             // The test viewport handles field focus but cannot present a window or a selection.
             "focus" => n != 0 || !authored,
             "share" => NATIVE_SHARE,
+            #[cfg(exact_mac_text_export)]
+            "saveFile" => n == 4,
             "selectText" | "setRangeText" => apple && !authored,
             "setSelectionRange" => !authored && (appkit || (apple && n == 3)),
             "scrollBy" => apple && Self::HOST_REVEALS && n == 3,
@@ -263,6 +290,17 @@ where
         let session_id = self.view.scene.session();
         for (name, args) in drained {
             let command = match (name.as_str(), args.as_slice()) {
+                #[cfg(exact_mac_text_export)]
+                ("saveFile", args) => {
+                    let activation = core::mem::take(&mut self.window.export_activation);
+                    if activation == 0 || origin.is_none() {
+                        continue;
+                    }
+                    let Some(request) = text_export(args) else {
+                        continue;
+                    };
+                    TextExport(activation, request)
+                }
                 ("share", args) if NATIVE_SHARE => {
                     let numbers = &self.view.numbers;
                     let node = origin
@@ -458,6 +496,8 @@ where
                     }))
                 }))),
                 OpenUrl(url) => Some(OpenUrl(url)),
+                #[cfg(exact_mac_text_export)]
+                TextExport(token, request) => Some(TextExport(token, request)),
                 SetScheme(s) => Some(SetScheme(s)),
                 Blur => Some(Blur),
                 FocusWindow => Some(FocusWindow),

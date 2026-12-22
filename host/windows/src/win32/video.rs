@@ -23,29 +23,11 @@ pub(super) fn attach(
     player: &MediaPlayer,
     load: u64,
     mailbox: Arc<Mutex<State>>,
-    opened: std::sync::Weak<std::sync::mpsc::SyncSender<()>>,
     wake: Arc<dyn Fn() + Send + Sync>,
     finish: Arc<dyn Fn(AudioEvent) + Send + Sync>,
 ) -> Result<()> {
     player.SetIsVideoFrameServerEnabled(true)?;
     player.SetIsMuted(true)?;
-    let reject = finish.clone();
-    let opening = mailbox.clone();
-    player.MediaOpened(&TypedEventHandler::<MediaPlayer, IInspectable>::new(
-        move |sender, _| {
-            if sender
-                .as_ref()
-                .is_none_or(|player| dimensions(player).is_err())
-            {
-                reject(AudioEvent::Error);
-            } else if opening.lock().unwrap().validated(load) {
-                if let Some(signal) = opened.upgrade() {
-                    let _ = signal.try_send(());
-                }
-            }
-            Ok(())
-        },
-    ))?;
     let reader = Mutex::new(None);
     player.VideoFrameAvailable(&TypedEventHandler::<MediaPlayer, IInspectable>::new(
         move |sender, _| {
@@ -91,7 +73,7 @@ pub(super) fn attach(
     Ok(())
 }
 
-fn dimensions(player: &MediaPlayer) -> Result<(u32, u32)> {
+pub(super) fn dimensions(player: &MediaPlayer) -> Result<(u32, u32)> {
     let session = player.PlaybackSession()?;
     let w = session.NaturalVideoWidth()?;
     let h = session.NaturalVideoHeight()?;

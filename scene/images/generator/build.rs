@@ -583,9 +583,12 @@ fn swift_traits(v: &Value) -> String {
 /// and states the accessibility source presents, compiled only into an app that uses one.
 fn access(table: &Value, rust: &mut String) -> String {
     let states = list(&table["states"]);
-    let bits = lines(states.iter().enumerate(), |(i, st)| {
-        format!("pub const {}: u32 = 1 << {i};", s(st).to_uppercase())
-    });
+    let mac_table = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
+        || env::var_os("CARGO_CFG_EXACT_MAC_TABLE").is_some();
+    let selected =
+        states.iter().enumerate().filter(|(_, st)| mac_table || st["feature"] != "mac_table");
+    let bits =
+        lines(selected, |(i, st)| format!("pub const {}: u32 = 1 << {i};", s(st).to_uppercase()));
     w!(rust, "/// Accessibility state an `Authored` row carries, one bit each.\npub mod state {{\n{bits}}}\n");
     let mut swift = String::from("// Generated from scene/tables/scene.json.\nimport UIKit\n");
     let bits = lines(states.iter().enumerate(), |(i, st)| {
@@ -981,9 +984,11 @@ fn focus_extension_layouts(table: &Value) {
 // The native catalogue already includes these rows. A smaller product
 // can request them independently without selecting the other native rows.
 fn select_standalone(table: &mut Value, selected: impl Fn(&str) -> bool) {
-    for row in table["tables"].as_array_mut().unwrap() {
-        if row["standalone"].as_str().is_some_and(&selected) {
-            row["feature"] = row["standalone"].take();
+    for key in ["tables", "records"] {
+        for row in table[key].as_array_mut().unwrap() {
+            if row["standalone"].as_str().is_some_and(&selected) {
+                row["feature"] = row["standalone"].take();
+            }
         }
     }
 }
@@ -996,10 +1001,8 @@ fn optional_headers(source: &Value, out: &std::path::Path) {
     for ((audio, hatches), (shortcuts, advisory)) in native.into_iter().chain(standalone) {
         let native = audio || hatches;
         let mut base = source.clone();
-        select_standalone(&mut base, |name| match name {
-            "shortcuts" => shortcuts,
-            "advisory" => advisory,
-            _ => unreachable!(),
+        select_standalone(&mut base, |name| {
+            (shortcuts && name == "shortcuts") || (advisory && name == "advisory")
         });
         if !audio {
             omit(&mut base, &["tables"], "audio");
@@ -1141,7 +1144,7 @@ fn generate(table: &Value, suffix: &str) {
 }
 fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let mut version = table["version"].as_u64().unwrap();
-    for feature in ["audio", "hatches", "shortcuts", "advisory"] {
+    for feature in ["audio", "hatches", "shortcuts", "advisory", "markdown_labels"] {
         if list(&table["tables"]).iter().any(|row| row["feature"] == feature) {
             version |= table[format!("{feature}_version_bit")].as_u64().unwrap();
         }

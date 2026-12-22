@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 #[path = "../../tests/support/action_queue.rs"]
 mod fixture;
-#[path = "actions/queues.rs"]
+#[path = "../../tests/support/action_queue_tests.rs"]
 mod queues;
 
 const SOURCE: &str = include_str!("../../../core-difftest/tests/fixtures/action.contract");

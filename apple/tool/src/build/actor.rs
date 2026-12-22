@@ -11,9 +11,7 @@ pub fn check(plan: &exact_plan::Plan, map: &contract::SourceMap) -> Result<(), S
 pub fn link(request: &Request) -> super::Result<Outcome> {
     let (sdk, mut outcome) =
         exact_apple_stamp::classify::standalone_plan(request).map_err(Failure::check)?;
-    if request.flag("plan") {
-        return Ok(outcome);
-    }
+    return_if!(request.flag("plan") => Ok(outcome));
     let simulator = sdk == SdkTarget::Simulator;
     let out = request
         .string("out")

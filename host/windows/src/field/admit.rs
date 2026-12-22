@@ -121,6 +121,13 @@ fn inspect(
                 }
                 markdown = true;
             }
+            Some(Autofocus) if field && matches!(surface, Surface::Display) => {
+                if code.first() != Some(&(Opcode::Bool as u8))
+                    || !exact_plan::is_literal(plan, code)
+                {
+                    return Err("use autofocus=true or autofocus=false on a permanent input".into());
+                }
+            }
             Some(Spellcheck) if field => {
                 if !constant_spellcheck(plan, code) {
                     return Err("use a constant spellcheck flag".into());
@@ -296,9 +303,13 @@ pub fn check_writers(
 
 fn scroll_only(plan: &Plan, action: exact_plan::ActionsId) -> bool {
     use Opcode::{LoadDerive, LoadSlot, Number, Str};
-    let mut ops = exact_plan::bytecode::instructions(plan.code(plan.action(action).body));
+    let mut ops =
+        exact_plan::bytecode::instructions(plan.code(plan.action(action).body)).peekable();
     while let Some(Ok(op)) = ops.next() {
         match op.op {
+            Number if matches!(ops.peek(), Some(Ok(next)) if next.op == Opcode::Neg) => {
+                ops.next();
+            }
             Str | Number | Opcode::None | LoadSlot | LoadDerive => continue,
             Opcode::Command => {
                 return plan.str(exact_plan::StrId(op.args[0] as u32)) == "scrollIntoView"
@@ -355,12 +366,8 @@ fn check_field(plan: &Plan, node: NodesRow) -> Result<(), String> {
         .map(|id| plan.handler(id))
         .find(|h| h.event == EventKind::Input)
         .ok_or("supply an input action")?;
-    if plan
-        .handlers
-        .iter()
-        .filter(|h| h.action == handler.action)
-        .count()
-        != 1
+    let callers = plan.handlers.iter().filter(|h| h.action == handler.action);
+    if callers.count() != 1
         || plan.timers.iter().any(|t| t.action == handler.action)
         || !plan.sequences.is_empty()
     {
@@ -368,7 +375,7 @@ fn check_field(plan: &Plan, node: NodesRow) -> Result<(), String> {
     }
     for task in &plan.timers {
         if !task.change || !scroll_only(plan, task.action) {
-            return Err("a display with an input supports only change tasks with one scrollIntoView command".into());
+            return Err("a display with an input supports only change tasks with one scrollIntoView command using literals or direct reads".into());
         }
     }
     let others = (0..plan.actions.len() as u32)

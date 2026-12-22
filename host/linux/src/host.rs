@@ -302,6 +302,8 @@ pub struct Host<
     slop: f32,
     /// The control the pointer's button went down on.
     pressed: Option<u32>,
+    /// A change of target cancels the click but leaves pointer capture intact.
+    click_canceled: bool,
     #[cfg(feature = "slider")]
     slider: Option<pointer::Slider>,
     /// The finger on the display.
@@ -653,6 +655,12 @@ where
         };
         if let Some((revision, companion)) = taken {
             self.restore_panes();
+            let held = self
+                .pressed
+                .filter(|&node| !self.click_canceled && self.button(node));
+            let generation = held
+                .and_then(|node| self.snapshot.item(node))
+                .map(|item| item.node.generation);
             self.snapshot.apply(&revision)?;
             #[cfg(feature = "follow-end")]
             self.place_followers();
@@ -661,6 +669,12 @@ where
                 #[cfg(all(target_os = "linux", feature = "desktop"))]
                 if let Some(media) = self.media.as_deref_mut() {
                     *media = self.engine.image_and_vector_rows()?;
+                }
+                if let Some(node) = held {
+                    self.click_canceled = self.snapshot.item(node).map(|item| item.node.generation)
+                        != generation
+                        || self.companion.nodes.get(&node).and_then(|m| m.id.as_ref())
+                            != companion.nodes.get(&node).and_then(|m| m.id.as_ref());
                 }
                 self.companion = companion;
                 self.refresh_navigation();

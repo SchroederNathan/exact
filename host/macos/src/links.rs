@@ -97,6 +97,23 @@ func workerTextFrame(
 "#]);
     }
     updates::emit(&mut swift, delivery, ibex, framed);
+    if delivery && selected.archive_plan.mac_table {
+        header.push_str(
+            "bool exact_mac_table_matches(const uint8_t *, size_t, const uint8_t *, size_t);\n",
+        );
+        swift.push_str(r#"
+func deliverySessionRefusal(_ plan: Data) -> String? {
+  guard let json = Bundle.main.object(forInfoDictionaryKey: "ExactWorkspace") as? String,
+    let options = try? JSONDecoder().decode(MacWorkspace.Options.self, from: Data(json.utf8))
+  else { return "Missing workspace settings" }
+  var ids = ([options.rows] + macTableIDs).joined(separator: "\0")
+  let matches = withDecodedPlanBytes(plan) { bytes in
+    ids.withUTF8 { exact_mac_table_matches(bytes.baseAddress, bytes.count, $0.baseAddress, $0.count) }
+  }
+  return matches == true ? nil : "The update must match the installed workspace table columns"
+}
+"#);
+    }
     crate::launch::emit(&selected.launch, &mut swift);
     let settings = selected.archive_plan.root_settings && !selected.origin;
     swift_sources!(header; settings => ["void exact_mac_prepare_probe_settings(void);\n"]);
@@ -183,6 +200,7 @@ extension SessionView {
     crate::links_optional::emit_optional_host_links(selected, &mut header, &mut swift);
     crate::links_optional::emit_wheel_links(selected, &mut swift);
     crate::links_desktop::emit_desktop_links(selected, &mut header, &mut swift);
+    swift_sources!(&mut swift; !selected.archive_plan.mac_table => ["@inline(__always) func macTableHeaderAction(_ host: SessionView, _ id: UInt32) -> Bool { false }\n"]);
     (header, swift)
 }
 
@@ -335,39 +353,20 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
              let setAppScrollInteractive = exact_session_scroll_interactive\n"]);
 
     let prefix = selected.session_prefix();
-    let submit = shown && selected.field;
-    swift_sources!(header; submit => [&format!("bool {prefix}submit(void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *);\n")]);
-    swift_sources!(swift; submit => [&format!(r#"func postAppFieldSubmit(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool {{
+    let field = shown && selected.field;
+    swift_sources!(header; field => [&format!("bool {prefix}submit(void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *);\n")]);
+    swift_sources!(swift; field => [&format!(r#"func postAppFieldSubmit(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool {{
   postShownInput(session, target, snapshot) {{ {prefix}submit(session, &$0, $1, &$2) }}
 }}
 "#)] else "@inline(__always) func postAppFieldSubmit(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool { false }\n");
     swift_sources!(swift; selected.router => ["func postAppBack(_ session: UnsafeMutableRawPointer) -> Bool { exact_session_back(session) && exact_session_run(session) }\n"]
         else "@inline(__always) func postAppBack(_ session: UnsafeMutableRawPointer) -> Bool { false }\n");
 
-    let mut calls = Vec::new();
-    if shown && !selected.worker_engine {
-        // The inputs piece keeps the site for a plan update that adds a handler.
-        let submit =
-            selected.field_submit || (selected.field && selected.archive_plan.piece == "inputs");
-        for (enabled, name) in [
-            (selected.field, "field_policy"),
-            (submit, "field_submit"),
-            (selected.field_keys, "key_receiver"),
-            (selected.hover, "hover_receiver"),
-        ] {
-            if enabled {
-                header.push_str(&format!("bool {prefix}install_{name}(void *);\n"));
-                calls.push(format!("{prefix}install_{name}(session)"));
-            }
-        }
-    }
-    let install = match calls.as_slice() {
-        [] => "true".into(),
-        inputs => inputs.join(" && "),
-    };
-    swift.push_str(&format!(
-        "@inline(__always) func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool {{ {install} }}\n"
-    ));
+    // The inputs piece keeps the site for a plan update that adds a handler.
+    let submit = selected.field_submit || (field && selected.archive_plan.piece == "inputs");
+    let installers = [field, submit, selected.field_keys, selected.hover, false]
+        .map(|enabled| enabled && shown && !selected.worker_engine);
+    exact_apple_tool::build::emit_installers(header, swift, prefix, false, installers);
 
     swift.push_str(
         "func appLinks(_ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? { openAtCreation ? nil : UnsafeMutableRawPointer(bitPattern: 1) }\n",
@@ -647,6 +646,7 @@ fn emit_field_and_tier2_links(selected: &SelectedPlan, swift: &mut String) {
   return (editor as? MacDraftEditor)?.nodeId
 }"#], "nil";
         "deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) -> Bool" => "host.deliverFieldSubmit(nodeId: id)", "false";
+        @MainActor "saveMacFieldEdit(_ view: NSView)" => "(view as? SceneTextField)?.saveInterruptedEdit()";
     }
     let recipient = |source| optional(selected.recipient_fields, source);
     swift_sources!(swift; selected.field => [

@@ -53,6 +53,34 @@ fn seeded_archive_limit_covers_tar_and_gzip_bytes() {
 }
 
 #[test]
+fn seeded_windows_android_builder_requires_a_native_host_and_recipe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let request = Pack {
+        directory: tmp.path().join("stage"),
+        origin: tmp.path().join("origin"),
+        commit: "b".repeat(40),
+        target: "x86_64-pc-windows-msvc".into(),
+    };
+    let stage = &request.directory;
+    fs::create_dir_all(stage.join("dex")).unwrap();
+    fs::write(stage.join("dex/classes.dex"), b"dex").unwrap();
+    let pack = || pack_component_verified(&request, Component::AndroidBuilder, BTreeMap::new());
+    assert!(pack().is_err());
+    fs::write(stage.join("unsigned.apk"), b"recipe").unwrap();
+    assert!(pack().is_err());
+    fs::create_dir(stage.join("unstripped")).unwrap();
+    let library = stage.join("unstripped/libexact_android.so");
+    fs::write(
+        &library,
+        build_elf64(3, 183, 16384, true, &["libc.so"], None, None),
+    )
+    .unwrap();
+    pack().unwrap();
+    fs::write(library, b"invalid").unwrap();
+    assert!(pack().is_err());
+}
+
+#[test]
 fn seeded_windows_pack_requires_verified_exe_entries() {
     let tmp = tempfile::tempdir().unwrap();
     let stage = tmp.path().join("stage");

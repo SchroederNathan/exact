@@ -99,9 +99,7 @@ impl<'a> Framework<'a> {
         fs::File::open(&binary)
             .and_then(|mut f| f.read_exact(&mut prefix))
             .map_err(|e| format!("{}: {e}", binary.display()))?;
-        if &prefix == b"!<arch>\n" {
-            return Ok(None);
-        }
+        return_if!(&prefix == b"!<arch>\n" => Ok(None));
         let input = binary.to_str().ok_or("non-UTF-8 framework path")?;
         let arches = tool(&["lipo", "-archs", input])?;
         reject_if!(!arches.split_whitespace().any(|a| a == arch) =>

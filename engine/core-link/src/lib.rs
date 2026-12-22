@@ -17,6 +17,8 @@ mod android_url;
 #[cfg(test)]
 mod android_url_tests;
 pub use android_url::android_open_url;
+mod appkit;
+pub use appkit::appkit_presenter_refusals;
 mod development;
 mod fonts;
 mod grid;
@@ -25,16 +27,17 @@ pub(crate) use exact_core_plan::literal_value;
 use layout::driver;
 pub use layout::layout_link;
 mod native;
-use native::NativeTarget;
 pub use native::{
-    admit_ios, admit_ios_account, admit_ios_with_sites, android_presenter_refusals,
-    app_clipboard_writer, check_android_commands, check_android_static_plan, clipboard_writer,
-    emit_appkit, emit_appkit_development, emit_apple_with_sites, emit_module_development,
-    emit_native, emit_native_with_colours, emit_uikit, emit_uikit_development, enable_plan_updates,
-    paint_refusal, refused_filter, uikit_filter_repair, uikit_paint_repair, unlinked_uikit_paint,
-    AndroidPresenterRefusal, PaintGap, ProductGaps, COMPUTED, FILTER_VALUE, UIKIT_FILTER_REPAIR,
-    UIKIT_PAINT_REPAIR,
+    admit_appkit, admit_ios, admit_ios_account, admit_ios_with_sites, android_presenter_refusals,
+    app_clipboard_writer, check_android_commands, check_android_source_plan, clipboard_writer,
+    emit, emit_android, emit_appkit, emit_appkit_development, emit_apple_with_sites, emit_images,
+    emit_images_tier2, emit_module_development, emit_native, emit_native_with_colours, emit_tier2,
+    emit_uikit, emit_uikit_development, enable_plan_updates, paint_refusal, refused_filter,
+    uikit_filter_repair, uikit_paint_repair, unlinked_uikit_paint, PaintGap, PresenterRefusal,
+    PresenterRefusal as AndroidPresenterRefusal, ProductGaps, COMPUTED, FILTER_VALUE,
+    UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
 };
+use native::{emit_for, NativeTarget};
 mod post_stream;
 pub use post_stream::PostStream;
 mod predicates;
@@ -49,15 +52,15 @@ pub use fonts::{
     plan_uses_select, serialize_custom_font_stacks,
 };
 pub use predicates::{
-    literal_gesture, plan_paints_accent, plan_uses_accent_color, plan_uses_android_transforms,
-    plan_uses_border_patterns, plan_uses_button_face, plan_uses_color_scheme,
-    plan_uses_colour_roles, plan_uses_dialogs, plan_uses_element_scroll, plan_uses_field_commands,
-    plan_uses_glass_button, plan_uses_growing_textarea, plan_uses_host_commands, plan_uses_hrefs,
-    plan_uses_image_events, plan_uses_images, plan_uses_material, plan_uses_native_tab_bar,
-    plan_uses_native_views, plan_uses_open_window, plan_uses_paragraphs, plan_uses_refresh,
-    plan_uses_scroll_edge, plan_uses_set_scheme, plan_uses_standalone_translate, plan_uses_vectors,
-    plan_uses_video, plan_uses_video_controls, plan_uses_window_commands, refresh_sites,
-    video_control_sites,
+    literal_gesture, plan_paints_accent, plan_uses_accent_color, plan_uses_android_overflow,
+    plan_uses_android_transforms, plan_uses_border_patterns, plan_uses_button_face,
+    plan_uses_color_scheme, plan_uses_colour_roles, plan_uses_dialogs, plan_uses_element_scroll,
+    plan_uses_field_commands, plan_uses_glass_button, plan_uses_growing_textarea,
+    plan_uses_host_commands, plan_uses_hrefs, plan_uses_image_events, plan_uses_images,
+    plan_uses_material, plan_uses_native_tab_bar, plan_uses_native_views, plan_uses_open_window,
+    plan_uses_paragraphs, plan_uses_refresh, plan_uses_scroll_edge, plan_uses_set_scheme,
+    plan_uses_standalone_translate, plan_uses_text_decoration, plan_uses_vectors, plan_uses_video,
+    plan_uses_video_controls, plan_uses_window_commands, refresh_sites, video_control_sites,
 };
 pub use style::paint_values::{
     animation_bindings, plan_uses_animations, plan_uses_box_shadow, plan_uses_foreground_blur,
@@ -239,7 +242,7 @@ const DYNAMIC_LITERAL_COLOURS: Links = Links {
 const APPKIT_LITERAL_COLOURS: Links = Links {
     styles: Some(&StyleUnit {
         metric: Some(style::appkit_metric),
-        parse: style::parse_literal_colours,
+        parse: |p, b, v| style::product_literal(p, b, v, StyleColumn::Mac, true),
         ..DYNAMIC_STYLES
     }),
     ..DYNAMIC_LITERAL_COLOURS
@@ -285,13 +288,13 @@ fn parse_in<const COLUMN: usize>(
 /// decides is read in that one, at boot and at each later mount, and nothing reads the
 /// process's switch (`exact_kernel_style::style::metrics::set_column`).
 pub const fn dynamic(column: StyleColumn) -> Links {
-    dynamic_for::<BOUND_ROWS>(column)
+    column_links::<BOUND_ROWS, false>(column)
 }
 
 /// Dynamic links for hosts whose scene catalogue admits image nodes even without
 /// `--cfg exact_canvas_images` (such as Apple companion image archives).
 pub const fn dynamic_images(column: StyleColumn) -> Links {
-    dynamic_for::<IMAGE_ROWS>(column)
+    column_links::<IMAGE_ROWS, false>(column)
 }
 
 /// Android can answer account calls in an Auth Tab without opening a partition.
@@ -302,8 +305,14 @@ pub fn android_accounts(mut links: Links, plan: &Plan) -> Links {
     links
 }
 
-const fn dynamic_for<const ROWS: u32>(column: StyleColumn) -> Links {
-    const fn unit<const COLUMN: usize, const ROWS: u32>() -> StyleUnit {
+const fn column_links<const ROWS: u32, const PRODUCT: bool>(column: StyleColumn) -> Links {
+    const fn unit<const COLUMN: usize, const ROWS: u32, const PRODUCT: bool>() -> StyleUnit {
+        if PRODUCT {
+            return StyleUnit {
+                parse: |p, b, v| style::product_literal(p, b, v, METRIC_COLUMNS[COLUMN], false),
+                ..PRODUCT_STYLES
+            };
+        }
         StyleUnit {
             parse: parse_in::<COLUMN>,
             line_height: Some(exact_core_plan::LineHeights::with_theme(parse_in::<COLUMN>)),
@@ -312,12 +321,12 @@ const fn dynamic_for<const ROWS: u32>(column: StyleColumn) -> Links {
         }
     }
     let styles: &'static StyleUnit = match column {
-        StyleColumn::Web => &const { unit::<0, ROWS>() },
-        StyleColumn::Ios => &const { unit::<1, ROWS>() },
-        StyleColumn::Mac => &const { unit::<2, ROWS>() },
-        StyleColumn::Neutral => &const { unit::<3, ROWS>() },
-        StyleColumn::Material => &const { unit::<4, ROWS>() },
-        StyleColumn::Terminal => &const { unit::<5, ROWS>() },
+        StyleColumn::Web => &const { unit::<0, ROWS, PRODUCT>() },
+        StyleColumn::Ios => &const { unit::<1, ROWS, PRODUCT>() },
+        StyleColumn::Mac => &const { unit::<2, ROWS, PRODUCT>() },
+        StyleColumn::Neutral => &const { unit::<3, ROWS, PRODUCT>() },
+        StyleColumn::Material => &const { unit::<4, ROWS, PRODUCT>() },
+        StyleColumn::Terminal => &const { unit::<5, ROWS, PRODUCT>() },
     };
     Links {
         style_column: Some(column),
@@ -414,55 +423,18 @@ pub fn boot_at_with_facts(
     admitted.boot_with_facts(inputs, space, location, now, host_facts)
 }
 
-// The Android build uses the general emitters. Its compiled configuration
-// selects the canvas tables. An explicit terminal or Apple target takes precedence.
-fn emit_current(p: &Plan, images: bool, tier2: bool, development: bool) -> Result<String, String> {
-    let canvas = (cfg!(exact_native)
-        && AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas)
-        .then_some(NativeTarget {
-            host: AdmissionHost::CURRENT,
-            scene_admission: None,
-        });
-    let images = images || exact_core_plan::IMAGE_NODES;
-    emit_for(p, false, images, tier2, canvas, false, development, None).map(|(src, ..)| src)
-}
-
-/// A Rust expression for the plan's runtime links. Matching the complete
-/// wire body prevents a different plan's operand from selecting stale code.
-pub fn emit(p: &Plan) -> Result<String, String> {
-    emit_current(p, false, false, false)
-}
-
-/// Emit product-scoped runtime links for a host whose scene catalogue carries
-/// image nodes and sources (`exact_canvas_images`), even when the build tool
-/// itself is compiled without that cfg.
-pub fn emit_images(p: &Plan) -> Result<String, String> {
-    emit_current(p, true, false, false)
-}
-
-/// Emit product-scoped Tier-2 runtime links selecting `driver_*_tier2` for `p`'s exact
-/// solver set (`LLP 1236.000` D1, `P9`, `P18`).
-pub fn emit_tier2(p: &Plan) -> Result<String, String> {
-    emit_current(p, false, true, false)
-}
-
-/// Emit product-scoped Tier-2 runtime links with image nodes enabled (`LLP 1236.000` D1).
-pub fn emit_images_tier2(p: &Plan) -> Result<String, String> {
-    emit_current(p, true, true, false)
-}
-
 /// Emit product-scoped terminal [`Links`] for `p` (LLP 1211): selects
 /// `StyleColumn::Terminal`, `exact_core_layout::driver_terminal`, and only the
 /// evaluators, styles, regions, clips, and sources `p` actually uses so shipped TUI
 /// binaries omit `exact-core-link` and the runtime style parser (P9).
 pub fn emit_terminal(p: &Plan) -> Result<String, String> {
-    emit_for(p, true, false, false, None, false, false, None).map(|(src, ..)| src)
+    emit_for(p, true, false, false, None, false, false).map(|(src, _)| src)
 }
 
 /// Emit a self-contained Rust module defining `LINKS`, `DATA`, `EDITS`, `ROUTES`,
 /// `SELECT`, `TerminalHost`, and `boot` for a product-linked terminal binary.
 pub fn emit_terminal_module(p: &Plan) -> Result<String, String> {
-    let (links, uses_data, _) = emit_for(p, true, false, false, None, false, false, None)?;
+    let (links, uses_data) = emit_for(p, true, false, false, None, false, false)?;
     let mut out = String::new();
     writeln!(
         out,
@@ -503,7 +475,7 @@ fn selected(enabled: bool, link: &str) -> &str {
     }
 }
 
-fn emit_for(
+fn link_product<const EMIT: bool>(
     p: &Plan,
     terminal_surface: bool,
     with_images: bool,
@@ -511,10 +483,9 @@ fn emit_for(
     native_target: Option<NativeTarget>,
     literal_colours: bool,
     module_development: bool,
-    paint_gaps: Option<&mut ProductGaps>,
+    sites: &mut ProductGaps,
 ) -> Result<(String, bool, u32), String> {
-    let mut local = ProductGaps::default();
-    let sites = paint_gaps.unwrap_or(&mut local);
+    let _batch = style::theme_batch::enter(p);
     let target = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
     let host = target.presenter();
     // Admission and product emission must ask the same metric reader.
@@ -522,13 +493,10 @@ fn emit_for(
         (true, _, _) => (terminal(), StyleColumn::Terminal),
         // Computed choices use the parser directly. Give it the same column as the Android session.
         (_, false, AdmissionHost::AndroidCanvas) => (dynamic(StyleColumn::Web), StyleColumn::Web),
-        (_, false, _) => (
-            Links {
-                styles: Some(&PRODUCT_STYLES),
-                ..DYNAMIC
-            },
-            exact_kernel_style::style::metrics::column(),
-        ),
+        (_, false, _) => {
+            let column = exact_kernel_style::style::metrics::column();
+            (column_links::<BOUND_ROWS, true>(column), column)
+        }
         (_, true, AdmissionHost::AppKit) => (APPKIT_LITERAL_COLOURS, StyleColumn::Web),
         _ => (DYNAMIC_LITERAL_COLOURS, StyleColumn::Web),
     };
@@ -547,6 +515,9 @@ fn emit_for(
     native::require_presenters(p, native_target)?;
     let session = exact_core_plan::needs_session(p, used, base_links.opcodes);
     let mut out = native::body_links(p, session, module_development)?;
+    if !EMIT {
+        return Ok((out, false, 0));
+    }
     let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
     let sheet_headers =
         host == AdmissionHost::UIKit && exact_core_plan::native_tables::needs_sheet_headers(p);
@@ -599,23 +570,19 @@ fn emit_for(
     let delivered = exact_core_plan::delivered_regions(p);
     let resources: BTreeSet<_> = delivered.iter().map(|fed| fed.1.to_string()).collect();
     let delivers = !delivered.is_empty();
-    let has_non_component_regions = p
+    let mut ordinary = p
         .regions
         .iter()
         .enumerate()
-        .any(|(i, _)| !p.is_component_region(exact_plan::RegionsId(i as u32)));
-    let regions = if !has_non_component_regions && !has_components {
+        .filter(|(i, _)| !p.is_component_region(exact_plan::RegionsId(*i as u32)))
+        .peekable();
+    let regions = if !has_components && ordinary.peek().is_none() {
         None
+    } else if panels && windows {
+        Some("tab_regions_with")
     } else if panels {
-        Some(if windows {
-            "tab_regions_with"
-        } else {
-            "tab_regions_without_windows"
-        })
-    } else if p.regions.iter().enumerate().any(|(i, r)| {
-        !p.is_component_region(exact_plan::RegionsId(i as u32))
-            && r.kind == exact_plan::RegionKind::Each
-    }) {
+        Some("tab_regions_without_windows")
+    } else if ordinary.any(|(_, r)| r.kind == exact_plan::RegionKind::Each) {
         Some("keyed_regions_with")
     } else {
         Some("regions_with")
@@ -814,7 +781,8 @@ fn emit_for(
         plan::HOST_COMMANDS,
         plan_uses_host_commands(p)
             || (android || apple) && (plan_uses_element_scroll(p) || has("command.openURL"))
-            || apple && has("command.share"),
+            || apple && has("command.share")
+            || host == AdmissionHost::AppKit && has("command.saveFile.text"),
     );
     select(plan::ROOT_FONT, plan::sets_root_font(used));
     let failures = !p.mutation_failures.is_empty();
@@ -873,7 +841,17 @@ fn style_entries(
 ) -> Option<(String, bool)> {
     use exact_kernel_style::StyleId;
     use paint::PaintField as F;
+    let _batch = style::theme_batch::enter(p);
     let styles = base_links.styles?;
+    let rect_dims = std::cell::LazyCell::new(|| {
+        p.nodes
+            .iter()
+            .filter(|n| n.node_type == exact_kernel_style::NodeType::SvgRect as u8)
+            .flat_map(|n| n.bindings.iter().map(|id| p.binding(id)))
+            .filter(|r| r.kind == exact_plan::BindingKind::Style)
+            .map(|r| (r.id, r.expr.offset, r.expr.len))
+            .collect::<BTreeSet<_>>()
+    });
     let parse_fn = styles.parse;
     let metric = styles.metric?;
     let metric_cols: &[StyleColumn] = if terminal_surface {
@@ -1156,27 +1134,18 @@ fn style_entries(
             arm(v, declaration)?;
             continue;
         }
-        if paint
-            || matches!(
-                id,
-                StyleId::BoxShadow | StyleId::Animation | StyleId::ExitAnimation
-            )
-        {
-            if let Some(v) = literal.as_ref() {
-                let declaration = parse_fn(p, &b, v)?;
-                paints |= paint
-                    && !matches!(
-                        declaration,
-                        Declaration::EmptyShadow | Declaration::EmptyAnim(_)
-                    );
-                arm(v, declaration)?;
-                continue;
-            }
-            if !paint {
-                continue;
-            }
+        if let Some(v) = literal.as_ref().filter(|_| paint) {
+            let declaration = parse_fn(p, &b, v)?;
+            paints |= !matches!(
+                declaration,
+                Declaration::EmptyShadow | Declaration::EmptyAnim(_)
+            );
+            arm(v, declaration)?;
+            continue;
         }
-        if exact_core_plan::native_tables::rectangle_dimension(p, &b) {
+        if matches!(id, StyleId::Width | StyleId::Height)
+            && rect_dims.contains(&(b.id, b.expr.offset, b.expr.len))
+        {
             painted_edges.insert(b.id);
             open_edge = true;
         }
@@ -1194,6 +1163,17 @@ fn style_entries(
                     style::open_roles(p, &b, parse_fn, &mut arm)?;
                 }
                 if native::supports_open_paint(host, id, field) {
+                    // Identical alternatives also reach the open reader. Resolve border
+                    // keywords before the sRGB fallback, even without a palette.
+                    if host == AdmissionHost::AndroidCanvas && matches!(field, Some(F::Border(_))) {
+                        for word in ["currentcolor", "unset"] {
+                            let decl = render_decl(parse_fn(p, &b, &Value::str(word))?)?;
+                            open_values.insert(format!(
+                                "if b.id == {} && v.as_str()?.trim().eq_ignore_ascii_case({word:?}) {{ return Some({decl}); }}",
+                                b.id
+                            ));
+                        }
+                    }
                     paints = true;
                     bound_paint = true;
                     open_paint = true;
@@ -1258,8 +1238,7 @@ fn style_entries(
             bound_display |= !block;
         }
         if id == StyleId::Filter {
-            let indirect = paint::direct_filter_calls(p, &b).is_none();
-            filter_inputs = Some(filter_inputs.unwrap_or(false) || indirect);
+            *filter_inputs.get_or_insert(false) |= paint::direct_filter_calls(p, &b).is_none();
             if guarded && exact_core_plan::needs_guard_calls(p, &b) {
                 filter_calls.insert(binding);
             }
@@ -1275,7 +1254,7 @@ fn style_entries(
                 && !p.regions.is_empty()
                 && operand.is_some_and(|prop| exact_core_plan::baked::needs_table(prop, &v, &d))
             {
-                table_choices.insert(exact_plan::BindingsId(index as u32));
+                table_choices.insert(binding);
             }
             arm(&v, d)?;
         }

@@ -3,6 +3,8 @@ use crate::windows_host as android;
 use std::cell::RefCell;
 use std::process::Command;
 
+mod interactive;
+
 fn prepare_stage(sdk: &Sdk, stage: &Path) {
     fs::create_dir_all(stage.join("unstripped")).unwrap();
     let ndk = sdk.strip.parent().unwrap().parent().unwrap();
@@ -389,6 +391,38 @@ fn build_source_fixture(body: &str, export: &str) {
 }
 
 #[test]
+fn seeded_installed_recipe_checks_the_app_before_fetching_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = dir.path();
+    let example = core.join("examples/hello");
+    let recipe = core.join("android");
+    let app = core.join("my-app");
+    for path in [&example, &recipe, &app] {
+        fs::create_dir_all(path).unwrap();
+    }
+    let plan = hello_plan(&example, r#"text "Hello world""#).encode();
+    let archive = crate::hybrid_fixture::build_zip(&[(HYBRID_PLAN, &plan, 0)], false);
+    fs::write(recipe.join("unsigned.apk"), archive).unwrap();
+    android::check_installed(core, None).unwrap();
+
+    write_app(&app, r#"text "Installed""#);
+    let config = app.join("app.json");
+    let mut manifest = serde_json::json!({"app":{"id":"com.example.myapp","name":"My app"}});
+    fs::write(&config, manifest.to_string()).unwrap();
+    let check = || android::check_installed(core, Some(&app));
+    check().unwrap();
+    assert!(android::compile(&app, Some(&recipe), true)
+        .err()
+        .unwrap()
+        .contains("Restage"));
+    manifest["host"]["android"]["minSdkVersion"] = 31.into();
+    fs::write(&config, manifest.to_string()).unwrap();
+    assert!(check().unwrap_err().contains("requires API 29"));
+    write_app(&app, r#"text "Installed" font-size=24"#);
+    assert!(check().unwrap_err().contains("Restage"));
+}
+
+#[test]
 fn seeded_relink_keeps_program_and_rejects_stale_payloads() {
     use crate::hybrid_fixture::{build_zip, compile_android_plan_bytes};
     let app = |text: &str| {
@@ -403,7 +437,7 @@ fn seeded_relink_keeps_program_and_rejects_stale_payloads() {
     let flex = compile_android_plan_bytes(&grid.replace("grid", "flex"));
     let stage = build_zip(&[(HYBRID_PLAN, &flex, 0)], false);
     let changed = Plan::decode(&compile_android_plan_bytes(grid)).unwrap();
-    assert!(check_plan(&stage, &changed)
+    assert!(check_plan(&stage, &changed, false)
         .unwrap_err()
         .contains("Restage"));
     let bytes = app("Before");
@@ -413,20 +447,29 @@ fn seeded_relink_keeps_program_and_rejects_stale_payloads() {
     let mut undercounted = build_zip(&[before, ("classes.dex", b"old", 0)], false);
     let counts = undercounted.len() - 14;
     undercounted[counts..counts + 4].copy_from_slice(&[1, 0, 1, 0]);
-    assert_eq!(check_plan(&undercounted, &after).unwrap_err(), INVALID_ZIP);
+    assert_eq!(
+        check_plan(&undercounted, &after, false).unwrap_err(),
+        INVALID_ZIP
+    );
     let clean = build_zip(&[before, (HYBRID_ADMISSION, b"{}", 0)], false);
-    check_plan(&clean, &after).unwrap();
+    check_plan(&clean, &after, false).unwrap();
+    assert!(check_plan(&stage, &changed, true).is_err());
     for extra in [
         "classes.dex",
         "lib/arm64-v8a/other.so",
         "assets/app.ibc",
         HYBRID_PLAN,
     ] {
-        assert!(check_plan(&build_zip(&[before, (extra, b"old", 0)], false), &after).is_err());
+        assert!(check_plan(
+            &build_zip(&[before, (extra, b"old", 0)], false),
+            &after,
+            false
+        )
+        .is_err());
     }
     let other =
         compile_android_plan_bytes("component App:\n  view:\n    column:\n      text \"After\"\n");
-    assert!(check_plan(&clean, &Plan::decode(&other).unwrap()).is_err());
+    assert!(check_plan(&clean, &Plan::decode(&other).unwrap(), false).is_err());
 }
 
 #[test]
@@ -602,6 +645,8 @@ fn seeded_kotlin_omissions_match_the_plain_hybrid_builder() {
     for file in [&field, &list, &placement] {
         fs::write(file, []).unwrap();
     }
+    let staged = Features::default().kotlin_sources(src, src).unwrap();
+    assert!(staged.iter().all(|path| path.is_file()));
     let omitted = || compile_only_classes(src).collect::<HashSet<_>>();
     assert_eq!(omitted(), expected);
 
@@ -766,7 +811,14 @@ fn seeded_source_selects_link_flags_independently() {
     ] {
         let plan = hello_plan(dir.path(), body);
         check_resource_plan(None, &plan).unwrap();
-        let flags = Features::for_plan(&plan).link_flags;
+        let features = Features::for_plan(&plan);
+        let map = features.jni_map();
+        assert!(!map.contains("Java_exact_android_images_ImageNative_report;"));
+        assert_eq!(
+            map.contains("Java_exact_android_DynamicPaletteNative_*;"),
+            colours
+        );
+        let flags = features.link_flags;
         assert_eq!(
             flags.contains(&"--cfg=exact_typography"),
             typography,
@@ -787,12 +839,41 @@ fn seeded_source_selects_link_flags_independently() {
 }
 
 #[test]
+fn decorations_select_the_encoder_and_drawing_paint_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (body, selected) in [
+        (r#"text "Price" text-decoration="line-through""#, true),
+        (
+            "text:\n      text \"Detail\" text-decoration=\"underline\"",
+            true,
+        ),
+        (r#"text "Price" line-height=24"#, false),
+        (r#"text "Price" text-decoration="none""#, false),
+        (PARAGRAPH, false),
+    ] {
+        let features = Features::for_plan(&hello_plan(dir.path(), body));
+        let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(
+            features.link_flags.contains(&"--cfg=exact_text_decoration"),
+            selected,
+            "{body}"
+        );
+        assert_eq!(has("TextDecoration.kt"), selected, "{body}");
+        assert_eq!(has("TextDecorationStub.kt"), !selected, "{body}");
+    }
+}
+
+#[test]
 fn seeded_source_selects_kotlin_sources_by_plan() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);
     let mixed = format!("{PARAGRAPH}\n      image \"assets/sample.png\" width=96 height=48");
     for body in [
         r#"text "Card""#,
+        r#"input aria-label="Name""#,
+        r#"textarea aria-label="Notes""#,
         CARD,
         THEME,
         TITLE,
@@ -809,6 +890,9 @@ fn seeded_source_selects_kotlin_sources_by_plan() {
             .kotlin_sources(&root, dir.path())
             .unwrap();
         let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        let input = body.starts_with("input ");
+        assert_eq!(has("InputEditText.kt"), input);
+        assert_eq!(has("InputEditTextStub.kt"), !input);
         assert_eq!(has("Paragraph.kt"), paragraphs);
         assert_eq!(has("ParagraphStub.kt"), !paragraphs);
         for name in [
@@ -936,4 +1020,107 @@ fn relinking_hello_requires_restage_when_the_minimum_changes() {
         assert_eq!(fs::read(&output).unwrap(), original);
     }
     assert!(stale_calls.is_empty(), "{stale_calls:?}");
+}
+
+#[test]
+fn only_images_missing_an_axis_select_natural_size_reporting() {
+    let dir = tempfile::tempdir().unwrap();
+    for (dimensions, needs_size) in [
+        ("width=150 height=36", false),
+        (r#"width=150 height=36 aspect-ratio="0 / 1""#, false),
+        ("height=36 aspect-ratio=2", false),
+        (r#"height=36 aspect-ratio="2 / 1""#, false),
+        (r#"width="100%" aspect-ratio="3 / 4""#, false),
+        ("height=36", true),
+        ("width=150", true),
+        ("", true),
+        (r#"width="auto" height=36"#, true),
+        (r#"width="AUTO" height=36"#, true),
+        (r#"height=36 aspect-ratio="AUTO""#, true),
+        (r#"height=36 aspect-ratio="0 / 1""#, true),
+        (r#"width=150 aspect-ratio="1 / 0""#, true),
+        ("height=36 aspect-ratio=0", true),
+        (r#"width=" min-content " height=36"#, true),
+        (r#"height=36 aspect-ratio="Auto 2 / 1""#, true),
+    ] {
+        let body = format!(r#"image "assets/logo.png" {dimensions}"#);
+        let plan = hello_plan(dir.path(), &body);
+        let features = Features::for_plan(&plan);
+        let root = crate::workspace().unwrap().join(android::KOTLIN);
+        let files = features.kotlin_sources(&root, dir.path()).unwrap();
+        assert_eq!(
+            files.iter().any(|p| p.ends_with("ImageSizes.kt")),
+            needs_size,
+            "{dimensions}"
+        );
+        assert_eq!(
+            files.iter().any(|p| p.ends_with("ImageSizesStub.kt")),
+            !needs_size
+        );
+        assert_eq!(
+            features
+                .link_flags
+                .contains(&"--cfg=exact_android_image_sizes"),
+            needs_size
+        );
+        assert_eq!(
+            features
+                .jni_map()
+                .contains("Java_exact_android_images_ImageNative_report;"),
+            needs_size,
+            "{dimensions}"
+        );
+    }
+}
+
+#[test]
+fn numeric_image_expressions_skip_sizing_even_inside_loops_and_components() {
+    let plan = contract::compile(
+        r#"component App:
+  state w = 150
+  state large = false
+  view:
+    column:
+      for i in range(50) key=i:
+        image "assets/logo.png" width=(i + 1) height=36
+      image "assets/logo.png" width=(w + 1) height=36
+      image "assets/logo.png" width=(large ? (w + 1) : (w * 2)) height=36
+      image "assets/logo.png" height=36 aspect-ratio=(large ? 2 : 3)
+      Logo(width=w)
+component Logo(width: number):
+  view:
+    image "assets/logo.png" width=(width * 2) height=36
+"#,
+    )
+    .unwrap();
+    assert!(!Features::for_plan(&plan)
+        .link_flags
+        .contains(&"--cfg=exact_android_image_sizes"));
+}
+
+#[test]
+fn image_sizing_can_become_automatic() {
+    for style in [
+        r#"width=(fixed ? 150 : "AUTO")"#,
+        "aspect-ratio=(fixed ? 2 : 0)",
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state fixed = true
+  action flip:
+    fixed = !fixed
+  view:
+    column:
+      image "assets/logo.png" {style} height=36
+      button "Toggle" press=flip
+"#,
+        ))
+        .unwrap();
+        assert!(
+            Features::for_plan(&plan)
+                .link_flags
+                .contains(&"--cfg=exact_android_image_sizes"),
+            "{style}"
+        );
+    }
 }

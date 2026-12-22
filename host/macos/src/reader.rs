@@ -52,18 +52,16 @@ struct AppReaderPreparation {
   @inline(__always) func close() {}
 }
 "#);
-    if !selected.webview {
-        swift.push_str(
-            r#"
+    const STUB: &str = r#"
 @inline(__always) func macReaderView(_ kind: UInt32, _ old: NSView?) -> NSView? { nil }
 @inline(__always) func closeMacReaders(_ host: SessionView) {}
 @inline(__always) func configureMacReader(
   _ view: NSView, _ id: UInt32, _ node: ExactSceneNode, _ snapshot: Snapshot, _ host: SessionView,
   _ testId: String?
 ) -> Bool { false }
-"#,
-        );
-        return;
+"#;
+    if !selected.webview {
+        return swift.push_str(STUB);
     }
     let (owner, result) = if selected.worker_engine {
         ("exact_worker", "int32_t")
@@ -111,29 +109,24 @@ struct AppReaderPreparation {
     return true
   }
 "#]);
-    if scripted {
-        let close = match selected.reader_closes.as_slice() {
-            [] => "true".to_owned(),
-            ids => format!(r#"send(SceneNativeEvent.close, {ids:?}, "")"#),
-        };
-        write!(
-            swift,
-            r#"  let scripted = [UInt32]({messages:?}).contains(doc)
+    let close = || match selected.reader_closes.as_slice() {
+        [] => "true".to_owned(),
+        ids => format!(r#"send(SceneNativeEvent.close, {ids:?}, "")"#),
+    };
+    let sizes = format!("{owner}_webview_sizes(current, sessionID, &target, doc, width, height)");
+    swift_sources! { swift;
+        scripted => [&format!(r#"  let scripted = [UInt32]({messages:?}).contains(doc)
   let receive: (@MainActor (String?) -> Bool)?
   if scripted {{
     receive = {{ value in
-      guard let value else {{ return {close} }}
+      guard let value else {{ return {} }}
       return send(SceneNativeEvent.message, nil, value)
     }}
   }} else {{
     receive = nil
   }}
-"#
-        )
-        .unwrap();
-    }
-    swift.push_str(
-        r#"  reader.present(
+"#, close())];
+        true => [r#"  reader.present(
     session: sessionID, node: id, generation: node.generation, document: doc,
     source: source, width: node.width,
     policy: { [weak host, weak reader] in
@@ -144,19 +137,14 @@ struct AppReaderPreparation {
     resized: { [weak host, weak reader] width, height in
       guard let host, !host.retired, let reader, host.views[id] === reader,
         let current = host.session else { return true }
-"#,
-    );
-    let sizes = format!("{owner}_webview_sizes(current, sessionID, &target, doc, width, height)");
-    swift_sources! { swift;
+"#];
         selected.worker_engine => [&format!("      return {sizes} >= 0\n")]
             else &format!(r#"      if {sizes} {{
         host.take()
       }}
       return true
 "#);
-    }
-    swift.push_str("    },\n");
-    swift_sources! { swift;
+        true => ["    },\n"];
         loads => [&format!("    loaded: {{ send(SceneNativeEvent.load, {:?}, \"\") }},\n", selected.reader_loads)];
         scripted && !loads => ["    loaded: nil,\n"];
         scripted => ["    receive: receive,\n"];
@@ -168,7 +156,10 @@ struct AppReaderPreparation {
     } else {
         format!("{csp:?}")
     };
-    swift.push_str(&format!(
-        "    csp: {policy}, rules: {IOS_WK_BLOCK_ALL_RULE_LIST_JSON:?})\n  return true\n}}\n"
-    ));
+    let rules = IOS_WK_BLOCK_ALL_RULE_LIST_JSON;
+    writeln!(
+        swift,
+        "    csp: {policy}, rules: {rules:?})\n  return true\n}}"
+    )
+    .unwrap();
 }

@@ -303,6 +303,37 @@ pub(super) fn decode<const TABLES: u128>(
     Ok(input)
 }
 
+/// Check the reader installed with this binary before accepting a staged plan.
+/// The workspace test ID and column IDs cannot contain NUL.
+///
+/// # Safety
+/// Both buffers must remain readable for the duration of the call.
+#[cfg(any(test, exact_mac_table))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_mac_table_matches(
+    bytes: *const u8,
+    len: usize,
+    identifiers: *const u8,
+    count: usize,
+) -> bool {
+    use exact_core_plan::{native_tables::workspace_columns, node_bindings, BindingKey};
+    let bytes = core::slice::from_raw_parts(bytes, len);
+    crate::let_or_return!(Ok(input) = decode::<INSPECTION_TABLES>(bytes, false) => false);
+    let plan = input.plan();
+    let mut ids = core::slice::from_raw_parts(identifiers, count).split(|&b| b == 0);
+    let name = ids.next().unwrap();
+    let mut tables = plan.nodes.iter().enumerate().filter(|(_, node)| {
+        node_bindings(plan, node)
+            .find(|b| b.is_prop(exact_schema::PropId::TestId))
+            .and_then(|b| b.direct_text(plan))
+            .is_some_and(|s| s.as_bytes() == name)
+    });
+    crate::let_or_return!(Some((i, _)) = tables.next() => false);
+    tables.next().is_none()
+        && workspace_columns(plan, exact_plan::NodesId(i as u32))
+            .is_ok_and(|columns| columns.iter().map(|s| s.as_bytes()).eq(ids))
+}
+
 pub(super) const INSPECTION_TABLES: u128 = LINKS.inspection_tables::<{ LINKS.selection() }>();
 
 // Styled sessions inspect run tables even in a fixed product. Only styled

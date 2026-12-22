@@ -498,12 +498,10 @@ pub fn bake_svg_images(bundle: &Path, map: &contract::SourceMap) -> Result<(), S
             continue;
         }
         let fail = |reason: String| {
+            let file = path.display();
             StampError::new(
                 "stamp.svg-bake-failed",
-                format!(
-                    "Cannot draw {} ({reason}). Use static SVG shapes or a PNG.",
-                    path.display()
-                ),
+                format!("Cannot draw {file} ({reason}). Use static SVG shapes or a PNG."),
             )
         };
         let resolvers = usvg::Resolvers {
@@ -512,18 +510,19 @@ pub fn bake_svg_images(bundle: &Path, map: &contract::SourceMap) -> Result<(), S
                 resolve_string: Box::new(|_, _, _| None),
             },
         };
-        let tree = usvg::Tree::from_data(xml, &usvg::Options::default(), &resolvers)
-            .map_err(|e| fail(e.to_string()))?;
+        let direct = map.is_direct_svg_image(path);
+        let tree = match usvg::Tree::from_data(xml, &usvg::Options::default(), &resolvers) {
+            Ok(tree) => tree,
+            Err(_) if !direct => continue,
+            Err(e) => return Err(fail(e.to_string())),
+        };
         let size = tree.size().to_int_size();
-        let edge = size.width().max(size.height());
-        if edge > 4096 {
-            return Err(fail("reduce the longest edge to 4096 pixels".into()));
-        }
         // Larger drawings already cover the loader's largest thumbnail.
-        let (scale, suffix) = if edge < 768 {
-            (3, "3x.png")
-        } else {
-            (1, "png")
+        let (scale, suffix) = match size.width().max(size.height()) {
+            0..768 => (3, "3x.png"),
+            768..=4096 => (1, "png"),
+            _ if !direct => continue,
+            _ => return Err(fail("reduce the longest edge to 4096 pixels".into())),
         };
         let mut pixels = tiny_skia::Pixmap::new(size.width() * scale, size.height() * scale)
             .ok_or_else(|| fail("invalid image size".into()))?;

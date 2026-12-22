@@ -106,9 +106,8 @@ fn locked_packages(
         .map_err(|error| error.to_string())?
         .parse()
         .map_err(|error| format!("read archive Cargo.lock: {error}"))?;
-    let Some(toml::Value::Array(mut records)) = lock.remove("package") else {
-        return Err("archive Cargo.lock lacks its package records".into());
-    };
+    let_or_return!(Some(toml::Value::Array(mut records)) = lock.remove("package") =>
+        Err("archive Cargo.lock lacks its package records".into()));
     // An unused patch is outside Cargo's resolved graph. Keep the format and any
     // other lockfile-wide fields until their effects are known.
     if let Some(toml::Value::Table(patch)) = lock.get_mut("patch") {
@@ -248,9 +247,7 @@ fn recent_digest(
     meta: &fs::Metadata,
     before: Option<&FileState>,
 ) -> io::Result<Option<Hash>> {
-    if !meta.is_file() {
-        return Ok(None);
-    }
+    return_if!(!meta.is_file() => Ok(None));
     let compare = before.map_or_else(
         || {
             let now = std::time::SystemTime::now()
@@ -260,9 +257,7 @@ fn recent_digest(
         },
         |state| state.digest.is_some(),
     );
-    if !compare {
-        return Ok(None);
-    }
+    return_if!(!compare => Ok(None));
     let mut hash = Sha256::new();
     io::copy(&mut fs::File::open(path)?, &mut hash)?;
     Ok(Some(hash.finalize().into()))
@@ -351,9 +346,7 @@ impl Snapshot {
         for file in files {
             let after = file_state(file, self.files[file].as_ref())
                 .map_err(|error| format!("check archive input {}: {error}", file.display()))?;
-            if after != self.files[file] {
-                return Ok(Some(file));
-            }
+            return_if!(after != self.files[file] => Ok(Some(file)));
         }
         Ok(None)
     }
@@ -432,12 +425,9 @@ fn cargo_metadata(recipe: &[String], loader: &[PathBuf]) -> Result<Metadata> {
 
 fn local_path<'a>(workspace: &Path, file: &'a Path) -> Option<&'a Path> {
     let relative = file.strip_prefix(workspace).ok()?;
-    if relative
+    return_if!(relative
         .components()
-        .any(|p| p == std::path::Component::ParentDir)
-    {
-        return None;
-    }
+        .any(|p| p == std::path::Component::ParentDir) => None);
     file.canonicalize()
         .ok()?
         .starts_with(workspace)
@@ -1187,9 +1177,7 @@ pub(super) fn settings(
 }
 
 fn only_rustflags(config: &str) -> bool {
-    if !config.starts_with("build.rustflags=") {
-        return false;
-    }
+    return_if!(!config.starts_with("build.rustflags=") => false);
     config.parse::<toml::Table>().is_ok_and(|table| {
         table.len() == 1
             && table
@@ -1231,12 +1219,10 @@ pub(super) fn recipes_bypass(recipes: &[Vec<String>], lock: &Path) -> Option<&'s
         if let Some(reason) = recipe.iter().find_map(|arg| flags_bypass(arg)) {
             return Some(reason);
         }
-        if recipe_configs(recipe).any(|c| c.starts_with("build.build-dir=")) {
-            return Some("external Cargo build directory");
-        }
-        if resolution_configs(recipe).ne(first.iter().copied()) {
-            return Some("unkeyed recipe Cargo configuration");
-        }
+        return_if!(recipe_configs(recipe).any(|c| c.starts_with("build.build-dir=")) =>
+            Some("external Cargo build directory"));
+        return_if!(resolution_configs(recipe).ne(first.iter().copied()) =>
+            Some("unkeyed recipe Cargo configuration"));
     }
     first
         .iter()
@@ -1304,52 +1290,36 @@ fn config_bypass(
     release: bool,
     lock: Option<&Path>,
 ) -> Option<&'static str> {
-    let Some(config) = std::str::from_utf8(bytes)
+    let_or_return!(Some(config) = std::str::from_utf8(bytes)
         .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-    else {
-        return Some("unreadable Cargo configuration");
-    };
-    if config.contains_key("include") || config.contains_key("env") {
-        return Some("Cargo configuration adds files or environment");
-    }
-    if !release && config.contains_key("paths") {
-        return Some("Cargo configuration overrides dependency paths");
-    }
+        .and_then(|text| text.parse::<toml::Table>().ok()) =>
+        Some("unreadable Cargo configuration"));
+    return_if!(config.contains_key("include") || config.contains_key("env") =>
+        Some("Cargo configuration adds files or environment"));
+    return_if!(!release && config.contains_key("paths") =>
+        Some("Cargo configuration overrides dependency paths"));
     if let Some(path) = config.get("resolver").and_then(|r| r.get("lockfile-path")) {
-        if lock.is_some_and(|p| path.as_str().map(OsStr::new) != Some(p.as_os_str())) {
-            return Some("external Cargo lockfile");
-        }
+        return_if!(lock.is_some_and(|p| path.as_str().map(OsStr::new) != Some(p.as_os_str())) =>
+            Some("external Cargo lockfile"));
     }
     let build = config.get("build").and_then(toml::Value::as_table);
-    if release && build.is_none() {
-        return Some("compiler wrapper");
-    }
-    if release
+    return_if!(release && build.is_none() => Some("compiler wrapper"));
+    return_if!(release
         && (config.keys().any(|k| k != "build" && k != "profile")
-            || build.is_some_and(|b| b.keys().any(|k| k != "rustflags" && k != "rustc-wrapper")))
-    {
-        return Some("release configuration may change Cargo metadata");
-    }
+            || build.is_some_and(|b| b.keys().any(|k| k != "rustflags" && k != "rustc-wrapper"))) =>
+        Some("release configuration may change Cargo metadata"));
     let external = |t: &toml::Table, key| {
         t.get(key)
             .and_then(toml::Value::as_str)
             .is_some_and(|v| outside_toolchain(OsStr::new(v), tool_roots))
     };
     if let Some(build) = build {
-        if build.contains_key("build-dir") {
-            return Some("external Cargo build directory");
-        }
+        return_if!(build.contains_key("build-dir") => Some("external Cargo build directory"));
         let wrapper = build.get("rustc-wrapper");
-        if (release && wrapper.and_then(toml::Value::as_str) != Some("device/remap-rustc"))
+        return_if!((release && wrapper.and_then(toml::Value::as_str) != Some("device/remap-rustc"))
             || (!release && wrapper.is_some())
-            || build.contains_key("rustc-workspace-wrapper")
-        {
-            return Some("compiler wrapper");
-        }
-        if external(build, "rustc") {
-            return Some("compiler outside the toolchain or SDK");
-        }
+            || build.contains_key("rustc-workspace-wrapper") => Some("compiler wrapper"));
+        return_if!(external(build, "rustc") => Some("compiler outside the toolchain or SDK"));
     }
     let targets = config
         .get("target")
@@ -1358,9 +1328,7 @@ fn config_bypass(
         .flat_map(toml::Table::values)
         .filter_map(toml::Value::as_table);
     for section in targets.chain(build) {
-        if external(section, "linker") {
-            return Some("linker outside the toolchain or SDK");
-        }
+        return_if!(external(section, "linker") => Some("linker outside the toolchain or SDK"));
         if let Some(reason) = section
             .get("rustflags")
             .and_then(|v| flags_bypass(&v.to_string()))
@@ -1381,9 +1349,7 @@ fn cargo_home(workspace: &Path) -> Option<PathBuf> {
 pub(super) const LOADER: &str = "DYLD_FALLBACK_LIBRARY_PATH";
 
 pub(super) fn compiler_loader() -> Vec<PathBuf> {
-    let Some(value) = std::env::var_os(LOADER) else {
-        return Vec::new();
-    };
+    let_or_return!(Some(value) = std::env::var_os(LOADER) => Vec::new());
     let workspace = root();
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .or_else(|| std::env::var_os("CARGO_BUILD_TARGET_DIR"))

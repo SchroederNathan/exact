@@ -184,9 +184,7 @@ pub(super) fn admit_manifest(app: &Path) -> Result<contract::Manifest> {
     };
 
     let manifest = contract::Manifest::read(app)?;
-    if associated_domains(&manifest).next().is_none() {
-        return Ok(manifest);
-    }
+    return_if!(associated_domains(&manifest).next().is_none() => Ok(manifest));
     let sdk = SdkTarget::Simulator;
     let plan = classify(&ClassifyRequest {
         app_dir: app,

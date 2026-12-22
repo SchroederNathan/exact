@@ -101,9 +101,8 @@ impl<'a> SymbolIndex<'a> {
 fn nm_symbol(line: &str) -> Option<&str> {
     let (first, rest) = line.trim_start().split_once(char::is_whitespace)?;
     let rest = rest.trim_start();
-    if first.len() == 1 && first.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return (!rest.is_empty()).then_some(rest);
-    }
+    return_if!(first.len() == 1 && first.bytes().all(|b| b.is_ascii_alphabetic()) =>
+        (!rest.is_empty()).then_some(rest));
     let sym = rest.split_once(char::is_whitespace)?.1.trim_start();
     (!sym.is_empty()).then_some(sym)
 }

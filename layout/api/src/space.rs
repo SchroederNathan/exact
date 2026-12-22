@@ -141,7 +141,9 @@ impl ConstraintSpace {
             orthogonal_flow: self.orthogonal_flow,
             definite_block: self.fixed[1].filter(|v| v.1 .0).map(|v| v.0),
             ignore_preferred_inline_size: self.ignore_own_size[0],
+            ignore_preferred_block_size: self.ignore_own_size[1],
             ignore_inline_bounds: self.ignore_own_bounds[0],
+            max_content_only: false,
         }
     }
 }
@@ -155,7 +157,10 @@ impl crate::IntrinsicInput {
             stretch_fit: self.stretch_fit,
             orthogonal_flow: self.orthogonal_flow,
             fixed: [None, self.definite_block.map(|v| (v, Definite(true)))],
-            ignore_own_size: [self.ignore_preferred_inline_size, false],
+            ignore_own_size: [
+                self.ignore_preferred_inline_size,
+                self.ignore_preferred_block_size,
+            ],
             ignore_own_bounds: [self.ignore_inline_bounds, false],
             ..Default::default()
         }
@@ -164,7 +169,7 @@ impl crate::IntrinsicInput {
     /// Flex and grid apply the preferred inline size after measuring the lines or tracks.
     pub fn content_space(&self) -> ConstraintSpace {
         ConstraintSpace {
-            ignore_own_size: [true, false],
+            ignore_own_size: [true, self.ignore_preferred_block_size],
             ..self.constraint_space()
         }
     }

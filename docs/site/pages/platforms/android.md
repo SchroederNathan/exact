@@ -67,7 +67,7 @@ Exact draws most of an Android app itself, on one canvas: boxes, text, buttons, 
 - Web views and video
 - Haptic feedback for gestures, predictive back, dynamic color and scroll physics
 
-Checkboxes, switches, radio buttons, sliders, selects, date and time inputs and progress bars do not appear on Android yet, and `exact check android` does not report them. Which controls Android draws next is decided by measurement on phones.
+Checkboxes, switches, radio buttons, selects, date and time inputs and progress bars do not appear on Android yet, and `exact check android` does not report them. It refuses a slider (`input type="range"`, `input.range`): use buttons that set the value or change it by one step. Which controls Android draws next is decided by measurement on phones.
 
 ### Popovers and menus
 
@@ -86,8 +86,9 @@ Give a `role="menu"` popover an `aria-label`. Android exposes the menu as a list
 `exact check android` refuses these, which other platforms accept:
 
 - `input type="file"`: Android has no document picker for it yet.
-- A `rotate` whose angle changes with state, rotates outside the z axis, or sits on an element with children. Use a literal z-axis angle on a painted leaf (`view`, `text`, `image` or `button` with no children).
-- `layout-transition` on a container or control: Android only animates layout moves on painted leaves with no children.
+- A `transition` that animates `translate`, `opacity` or `rotate`. Keep only the `scale` entry or omit `transition` for an immediate change.
+- A `rotate` that reads its angle directly from state, rotates outside the z axis or sits on an element with children. On a painted leaf (`view`, `text`, `image` or `button` with no children), state can choose between literal angles, as in `rotate=(picked ? "90deg" : "0deg")`.
+- `-exact-layout-transition` on a container or native control. Android animates layout changes only on painted leaves.
 - `copyText` unless clipboard write access is granted in `app.json`.
 - An SVG `path` whose `d` changes with state. Bind its fill, stroke or color instead.
 

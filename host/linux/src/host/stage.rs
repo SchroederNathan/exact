@@ -62,7 +62,7 @@ where
         generation: u32,
         positions: [Option<ScrollPosition>; 2],
         index: usize,
-        key: &str,
+        key: &exact_core_plan::lists::program::RowKey,
     ) -> Result<Option<(u32, u32)>, String> {
         if !self.has_scroller(owner) {
             return Ok(None);

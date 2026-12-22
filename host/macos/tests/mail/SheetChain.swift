@@ -65,6 +65,29 @@ extension ExactMacAppDelegate {
         return false
       }
     }
+    var picks = ""
+    func pick(_ index: Int) {
+      guard let row = find("pick-\(index)").flatMap({ host.views[$0] }),
+        row.window === options
+      else { fatalError("missing option \(index)") }
+      let point = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+      guard let hit = host.contentHit(at: point), hit === row else {
+        fatalError(
+          "missed option \(index) at \(point), zoom \(factor), insets \(child.safeAreaInsets)")
+      }
+      func mouse(_ type: NSEvent.EventType) -> NSEvent {
+        NSEvent.mouseEvent(
+          with: type, location: point, modifierFlags: [], timestamp: 0,
+          windowNumber: options.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+          pressure: 1)!
+      }
+      hit.mouseDown(with: mouse(.leftMouseDown))
+      hit.mouseUp(with: mouse(.leftMouseUp))
+      picks += "/\(index)"
+      until("expected picks \(picks)") {
+        find("picks").flatMap { host.snapshot?.text($0) } == picks
+      }
+    }
     func checkChain() {
       var last = ""
       until(
@@ -102,6 +125,7 @@ extension ExactMacAppDelegate {
         return false
       }
       checkScroll()
+      pick(5)
     }
     checkChain()
     zoom("larger", 1.25)
@@ -146,5 +170,14 @@ extension ExactMacAppDelegate {
     checkChain()
     zoom("reset", 1)
     checkChain()
+    let port = host.views[find("items")!] as! SceneScrollView
+    port.contentView.scroll(to: NSPoint(x: 0, y: 40 * 40))
+    until("scrolled options") {
+      guard let row = find("pick-45").flatMap({ host.views[$0] }) else { return false }
+      return row.window === options
+        && row.visibleRect.contains(
+          NSPoint(x: row.bounds.midX, y: row.bounds.midY))
+    }
+    pick(45)
   }
 }
