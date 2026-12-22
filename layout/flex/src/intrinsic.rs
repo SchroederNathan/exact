@@ -110,9 +110,20 @@ impl Intrinsic {
         #[cfg(debug_assertions)] budget: &mut Budget,
     ) -> FrameStep {
         let parent = ctx.tree.style(ctx.node);
-        if let Some(item) = self.pending.take() {
+        if let Some(mut item) = self.pending.take() {
             let s = ctx.tree.style(item.node);
             let sizes = match child_answer(ctx) {
+                // A row needs the orthogonal item's fitted inline size to
+                // know how many lines contribute to its block size.
+                FrameAnswer::Intrinsic(sizes) if item.axis != self.c.main => {
+                    let offer = item.cross_offer(&self.c).unwrap_or(U::MAX);
+                    let preferred = item.cross_preference(s, offer, sizes);
+                    item.cross = Some(item.metrics.clamp(0, preferred));
+                    let space = item.base_space(s, &self.c, self.input.env);
+                    let question = item.question(s, QuestionKind::Measure(space));
+                    self.pending = Some(item);
+                    return FrameStep::Ask(question);
+                }
                 FrameAnswer::Intrinsic(sizes) => sizes,
                 FrameAnswer::Layout(id) => {
                     let inline_sz = logical_size(self.c.writing, ctx.arena.with(id, |f| f.size))[0];
@@ -154,17 +165,13 @@ impl Intrinsic {
                         item.content_question(s, &self.c, ctx, self.input.env, None)
                     } else {
                         let mut space = item.base_space(s, &self.c, self.input.env);
-                        let kind = if orthogonal {
+                        let kind = if orthogonal && !item.fits_inline_bounds() {
                             QuestionKind::Measure(space)
                         } else {
                             item.use_preferred_height(s, &mut space);
                             QuestionKind::Intrinsic(intrinsic_input(ctx.tree, node, &space))
                         };
-                        Question {
-                            node,
-                            solver: solver(s),
-                            kind,
-                        }
+                        item.question(s, kind)
                     };
                     // A lower bound for each minimum keeps the minimum sums lower bounds
                     // and leaves the maximum sums exact. Only keywords read the minimum.

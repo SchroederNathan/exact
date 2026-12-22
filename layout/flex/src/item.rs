@@ -170,7 +170,7 @@ impl Item {
         let transfer_main_limits = ratio_column && (s.has_intrinsic_bounds(1) || unresolved_height);
         let fit_cross =
             cross.is_some() || c.main == 1 && s.max_size[1].is_stretch() && specified.is_some();
-        let fit_cross_bounds = c.main == 1 && axis == 1 && no_ratio && s.has_intrinsic_bounds(0);
+        let fit_cross_bounds = axis == 1 && no_ratio && s.has_intrinsic_bounds(0);
         let needs_inline_fit = fit_cross_bounds
             || ratio_block && base.is_none() && transfer_cross.is_none()
             || ratio_inline_bounds
@@ -388,13 +388,22 @@ impl Item {
             space.fixed[b] = Some((v, Definite(true)));
             space.available[b] = Available::Definite(v);
             // A numeric maximum cannot undo the fitted intrinsic minimum.
-            space.ignore_own_bounds[b] = self.needs_inline_fit && !self.metrics.has_ratio();
-        } else if let Some(v) = c.inner[1 - c.main] {
+            space.ignore_own_bounds[b] = self.fits_inline_bounds();
+        } else if let Some(offer) = self.cross_offer(c) {
             space.ignore_own_size[b] = b == 0 && !s.leaf_sizing.is_replaced();
-            space.available[b] =
-                Available::Definite(unit(i64::from(v.raw()) - self.margin_sum(c, 1 - c.main)));
+            space.available[b] = Available::Definite(offer);
         }
         space
+    }
+    pub fn fits_inline_bounds(&self) -> bool {
+        self.needs_inline_fit && !self.metrics.has_ratio()
+    }
+    pub fn question(&self, style: &BoxStyle, kind: QuestionKind) -> Question {
+        Question {
+            node: self.node,
+            solver: solver(style),
+            kind,
+        }
     }
     #[inline]
     pub fn fit_inline_question(
@@ -410,7 +419,7 @@ impl Item {
         }
         let fixed =
             self.cross.is_some() || stretch_line(c, self.stretch, self.single_line).is_some();
-        if fixed && c.main == 0 && self.metrics.size[1].is_some() {
+        if fixed && c.main == 0 && self.metrics.size[1].is_some() && self.metrics.has_ratio() {
             return None;
         }
         let intrinsic_main = self.orthogonal_main_keyword(s, c);
@@ -455,9 +464,9 @@ impl Item {
         // size the content used to measure that minimum or the basis.
         space.ignore_own_size[1] = c.main == 1 && self.needs_base_measurement(s);
         space.ignore_own_bounds[0] = measure_minimum || self.needs_inline_fit;
-        // A fixed item width can constrain the measurement, but fit-content
-        // still takes the space the column offers between the item's margins.
-        let offer = if self.fits_column_width(s, c) {
+        // A fit-content bound uses the cross space between the item's
+        // margins even when the item has a fixed inline size.
+        let offer = if self.fits_column_width(s, c) || self.fits_inline_bounds() {
             self.cross_offer(c).unwrap_or(U::MAX)
         } else {
             match space.available[0] {
@@ -466,13 +475,10 @@ impl Item {
                 _ => return None,
             }
         };
+        let input = intrinsic_input(ctx.tree, self.node, &space);
         Some((
             offer,
-            Question {
-                node: self.node,
-                solver: solver(s),
-                kind: QuestionKind::Intrinsic(intrinsic_input(ctx.tree, self.node, &space)),
-            },
+            self.question(s, QuestionKind::Intrinsic(input)),
             probe,
         ))
     }
@@ -497,7 +503,7 @@ impl Item {
     }
     pub fn cross_preference(&mut self, s: &BoxStyle, offer: U, sizes: MinMaxSizes) -> U {
         self.fit_width_limits(s, offer, sizes);
-        if self.needs_inline_fit && !self.metrics.has_ratio() {
+        if self.fits_inline_bounds() {
             if let Some(width) = self.cross_size_suggestion {
                 return width;
             }
@@ -769,11 +775,7 @@ impl Item {
             }
             QuestionKind::Measure(space)
         };
-        Question {
-            solver: solver(s),
-            node: self.node,
-            kind,
-        }
+        self.question(s, kind)
     }
     /// Whether this item's max-content contribution reads nothing of its content but
     /// its max-content size: no keyword, ratio, table or definite flex basis can raise
@@ -909,10 +911,14 @@ impl Item {
         } else if style.aspect_ratio.is_none()
             && (self.needs_inline_fit || !self.stretch && style.size[0] == LengthValue::Auto)
         {
-            let offer = self.cross_offer(c)?;
+            let offer = match self.cross_offer(c) {
+                Some(room) => Available::Definite(room),
+                None if c.main == 0 && self.fits_inline_bounds() => Available::MaxContent,
+                None => return None,
+            };
             space.ignore_own_size[0] = true;
             space.ignore_own_bounds[0] |= self.needs_inline_fit;
-            Available::Definite(offer)
+            offer
         } else if measure_stretch
             && space.fixed[0].is_none()
             && matches!(space.available[0], Available::Definite(_))
@@ -1102,11 +1108,7 @@ impl Item {
         } else {
             QuestionKind::Layout(space)
         };
-        Question {
-            solver: solver(s),
-            node: self.node,
-            kind,
-        }
+        self.question(s, kind)
     }
 
     pub fn uses_ratio_content_floor(&self, s: &BoxStyle) -> bool {

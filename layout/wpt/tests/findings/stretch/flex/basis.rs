@@ -700,6 +700,80 @@ fn a_row_measures_an_orthogonal_block_at_its_fitted_inline_size() {
 }
 
 #[test]
+fn a_row_fits_orthogonal_bounds_before_measuring_its_own_width() {
+    for (display, limits, width, height) in [
+        ("flex", "min-height:max-content;max-height:20px", 6, 40),
+        ("block", "height:75px;max-height:fit-content", 12, 30),
+        ("grid", "height:fit-content;max-height:fit-content", 12, 30),
+    ] {
+        admit(
+            &format!(
+                r#"<div id="t" style="display:inline-flex;width:max-content;height:36px"
+                         data-expected-width="{width}">
+                    <div style="display:{display};writing-mode:vertical-rl;margin:3px 0;
+                         flex:1 1 content;min-width:0;{limits}"
+                         data-expected-width="{width}" data-expected-height="{height}">
+                        <div style="display:flex;flex-wrap:wrap"
+                             data-expected-width="{width}" data-expected-height="{height}">
+                            <div style="height:20px;width:6px"></div>
+                            <div style="height:20px;width:6px"></div>
+                        </div>
+                    </div>
+                </div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
+fn an_auto_height_row_remeasures_the_inline_limit_after_growth() {
+    for (limits, height) in [
+        ("height:75px;max-height:fit-content", 75),
+        ("min-height:max-content;max-height:20px", 160),
+    ] {
+        admit(
+            &format!(
+                r#"<div id="t" style="display:flex;width:80px" data-expected-height="{}">
+                    <div style="writing-mode:vertical-rl;flex:1 1 auto;width:35px;
+                         margin:3px 0;{limits}" data-expected-width="80" data-expected-height="{height}">
+                        <canvas width="10" height="20" style="display:block;width:100%"
+                                data-expected-width="80" data-expected-height="160"></canvas>
+                    </div>
+                </div>"#,
+                height + 6,
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
+fn a_row_refits_orthogonal_inline_bounds_at_the_distributed_width() {
+    for display in ["block", "grid", "flex"] {
+        for limits in [
+            "max-height:min-content",
+            "min-height:min-content;max-height:30px",
+            "height:10px;min-height:min-content",
+        ] {
+            admit(
+                &format!(
+                    r#"<div id="t" style="display:flex;width:80px;height:200px">
+                        <div style="display:{display};writing-mode:vertical-rl;
+                             flex:1 1 content;min-width:0;{limits}"
+                             data-expected-width="80" data-expected-height="160">
+                            <canvas width="10" height="20" style="display:block;width:100%"
+                                    data-expected-width="80" data-expected-height="160"></canvas>
+                        </div>
+                    </div>"#
+                ),
+                CHECK,
+            );
+        }
+    }
+}
+
+#[test]
 fn a_row_refits_an_orthogonal_column_after_assigning_its_block_size() {
     for row in [
         "display:flex;width:55px",
