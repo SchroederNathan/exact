@@ -270,6 +270,12 @@ impl Container {
             text_orientation: s.text_orientation,
         })
     }
+    /// Whether an item stretched along `axis` has a definite size there. A line's height is
+    /// definite for its items even where the container's is not (CSS Flexbox 1 §9.4,
+    /// step 11).
+    pub fn stretches_definitely(&self, axis: usize) -> bool {
+        axis == 1 || self.definite[0]
+    }
     /// Whether this is a column as wide as its widest item, whose width its items' heights
     /// can depend on. A wrapping column finds its intrinsic width by a layout, which cannot
     /// ask for it.

@@ -2,6 +2,8 @@
 //! Trees the cold fast path solves inside the root's frame lay out as the general path
 //! lays them out, scroll geometry included (LLP 1186, "Cold layout").
 
+#[path = "cold_coverage/declined.rs"]
+mod declined;
 #[path = "cold_coverage/edits.rs"]
 mod edits;
 mod support;

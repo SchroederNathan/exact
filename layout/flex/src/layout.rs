@@ -1456,7 +1456,8 @@ impl Layout {
         } else {
             None
         };
-        let stretch = known.filter(|_| item.stretch).map(|v| (v, c.definite[b]));
+        let definite = c.stretches_definitely(b);
+        let stretch = known.filter(|_| item.stretch).map(|v| (v, definite));
         item.quirks_bound = self.mode == FlexMode::Quirks
             && b == 1
             && item.axis == 0

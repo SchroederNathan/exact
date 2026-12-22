@@ -31,11 +31,70 @@ iOS 27.1 Duo simulator, opening `/safe-areas/status-bar` keeps that URL
 but shows “Page not found”. The two Contract driver checks pass with
 those routes missing. The adapted C3 test below uses a separate app.
 
-On 2026-12-22, Duo Lab declares 13 of the 40 screen URLs. They are
-`status-bar`, `nav-inline`, `nav-large`, `nav-search`, `more`,
+On 2026-12-22, Duo Lab declares 17 of the 40 screen URLs. They are
+`status-bar`, `nav-inline`, `nav-large`, `nav-search`, `nav-toolbar`, `more`,
+`vertical-bar`, `strip`, `carousel`,
 `moving-edge`, `scroll-policies`, `fullscreen`,
 `sheet-nested`, `sheet-page`, `sheet-form`, `sheet-detents` and `sheet-fitted`.
 A route counts here even when some of its cases still need comparison.
+
+## Side clearance on 2026-12-22 (C13, C14, C33)
+
+On the closed Duo the carousel’s layout checks passed while its native
+frame stopped at 382 points. The page was 466 points wide. A standalone
+rail now uses the local page’s safe area when it spans the safe width.
+The list already reached both edges. Its rows use the narrower document
+width and need no extra inset.
+
+| iOS 27.2 simulator | Native list and rail widths | Accessible width | Rail left and right insets | Last card’s right edge |
+| --- | ---: | ---: | ---: | ---: |
+| Closed Duo | 466 | 382 | 0, 84 | 382 |
+| Open Duo | 951 | 867 | 0, 84 | 867 |
+| SE | 375 | 375 | 0, 0 | 375 |
+
+The carousel row needs its intrinsic width. With a viewport-wide row,
+XCTest could see the last label after a swipe but could not hit it.
+Check the rail’s native frame, the accessible area and both end cards
+independently of the six layout verdicts on each page.
+
+## Vertical bar on 2026-12-22 (C12a)
+
+At `/safe-areas/vertical-bar` the Duo page initially reported disabled
+while UIKit still held an 84-point trailing inset. Updating the page
+alone left that space intact. Forwarding through the window and tab
+slot lets UIKit change the bar layout.
+
+| iOS 27.2 simulator | Automatic content width | Disabled width | Restored width |
+| --- | ---: | ---: | ---: |
+| Duo closed | 382 | 466 | 382 |
+| Duo open | 867 | 951 | 867 |
+| SE | 375 | 375 | 375 |
+
+On Duo, disabling clears the trailing inset and changes the bottom
+from 34 to 83 points. The named scroller and its first row follow
+the guide in both layouts. Back from disabled restores the trailing
+bar on Combinations. A standalone navigation item on the SE reads
+automatic after all three compression requests. On Duo it preserves
+all three. Check the native readback separately from the request.
+
+## Bottom toolbar on 2026-12-22 (C11b)
+
+At `/safe-areas/nav-toolbar`, the last row ends 16 points above the
+controller’s bottom guide. The offset is the document’s padding.
+The last row observes zero bottom inset. The controller and adjusted
+scroll insets agree before and after scrolling.
+
+| Simulator | Bottom inset | Guide bottom | Last row bottom |
+| --- | ---: | ---: | ---: |
+| iOS 26.5 phone | 86 | 788 | 772 |
+| iOS 27.2 SE | 86 | 581 | 565 |
+| iOS 27.2 Duo closed | 58 | 620 | 604 |
+| iOS 27.2 Duo open | 58 | 611 | 595 |
+
+On the three iOS 27.2 runs, tapping Press, cancelling an edge swipe and
+tapping again gives counts 1 and 2. The button keeps its frame. Back
+removes the button and returns to Combinations. A collapsed split and
+a change of posture during the gesture still need comparison.
 
 ## Navigation bars on 2026-12-22 (C7–C10, C12)
 

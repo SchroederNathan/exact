@@ -71,6 +71,15 @@ the window the default title, **Exact**.
 folder. [Sheet](../../apps/sheet/app.contract) marks applied changes as
 unsaved until you undo them all. Typing a draft leaves the title alone.
 
+## Toggle full screen
+
+Enable `full-screen` on `exact-windows` and set `Sources::FULL_SCREEN`
+to true. Press F11 with the display focused to fill its monitor.
+Press F11 again or Escape to restore the window. A maximized window
+returns maximized. The host keeps the same window and resizes its
+content. A native input keeps its own keys. Finish a pointer drag
+before switching.
+
 ## Protect a draft on close
 
 Enable `before-unload` on `exact-windows`. Put one `beforeunload` listener
@@ -320,8 +329,9 @@ directives, blank lines, leading and trailing spaces, `#` and `%`.
 Keep the list within 64 KiB. Player accepts LF or CRLF and an optional
 UTF-8 byte order mark. A missing or extra track prevents playback.
 
-Press Space to play or pause. Ctrl+Left and Ctrl+Right move through the
-queue. Once the duration appears, click the timeline or drag its thumb.
+Space activates the focused button. With no button focused, Space
+plays or pauses the track. Ctrl+Left and Ctrl+Right move through
+the queue. Once the duration appears, click the timeline or drag its thumb.
 Release to seek. Escape cancels a drag. With the timeline focused, use
 the arrows for one second at a time. Page Up goes forward about a tenth
 of the track. Page Down goes back. Home and End go to the ends.
@@ -338,9 +348,11 @@ can land nearby. Select a track title to play it. Playback continues
 while minimized and stops at the end of the queue by default.
 
 For video, choose **Expand** or press Ctrl+E to hide the queue.
-Resize the window to give the picture more room, even while paused.
-The timeline, volume and playback controls stay available. Press
-Escape or choose **Show queue** to return to the playing row.
+Press F11 to fill the monitor, even while paused. The video can
+use the extra space. The timeline, volume and playback controls
+stay together near the centre. Press Escape once
+to restore the window. Press it again or choose **Show queue**
+to return to the playing row.
 Changing tracks also brings the queue back. The picture scales
 from a frame of at most 960 by 540 pixels.
 
@@ -366,6 +378,13 @@ track after the last. Repeat one replays the current track until
 you change modes or select a different track. Next and Previous
 still work. A playback error stops even in repeat mode. Choose
 another track or press Play to retry.
+
+To finish the current track and stop, choose **Stop at end** or press
+Ctrl+Shift+R. **Cancel stop** or the same shortcut restores normal
+playback. A scheduled stop survives pausing and reordering the queue.
+The current row reads **Stops here** and then **Finished**. The track
+stops even with Repeat on. Press Play to replay it with your previous
+Repeat setting. Changing tracks or a playback error clears the stop.
 
 Choose **Move** beside a track. **First** and **Last** send it to
 either end of the queue. **Up** and **Down** move it one place.
@@ -861,7 +880,9 @@ the reading pane by message number and focus its scroll box.
 
 Choose **Read thread** or press Ctrl+R outside the search field
 to read consecutive messages. Clear any search and turn off
-**Replies only** first. Page Up and Page Down move through the
+**Replies only** first. In a wide window the conversation uses a
+centred reading column. The search field stays in place when you
+open **Details**. Page Up and Page Down move through the
 text, even within one long reply. Home and End go to the beginning
 and end. **Details** opens that message for images, copying or
 export. Escape returns to the message where you started reading.
@@ -1069,6 +1090,17 @@ Only the chosen expression reads cells. For example,
 `=IF(B2=0,0,C2/B2)` skips division when B2 is zero. Sheet checks the
 syntax of both expressions. Comparisons use the underlying numbers
 before display rounding. Use whole units for exact comparisons.
+
+To track payments, open [Invoices.tsv](../../apps/sheet/Invoices.tsv).
+In E3, `=IF(B3="Paid",0,C3-D3)` subtracts the deposit from the bill
+until the status is Paid. Change B3 from Late to Paid. The amount due
+falls from 500 to 260 and the overdue amount falls from 400 to 160.
+Undo restores both totals.
+
+Use `=` or `<>` with a quoted label on either side of the test. Sheet
+ignores case and surrounding spaces. A blank cell matches `""`. A
+number differs from a quoted label, even if it looks the same. Double
+a quote inside a label. An asterisk matches only an asterisk.
 
 For a total below the prices, select C2 and press Shift+Down five
 times. Choose **Sum in C8** beside the range address. This enters

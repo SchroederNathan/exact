@@ -676,3 +676,134 @@ component HeaderSearch:
           NavigationReadings(name="nav-search", chain=chain, port=port, first=first)
           for n in range(24) key=n:
             text `Row ${n + 1}` padding-top=12 padding-bottom=12 font-variant-numeric="tabular-nums" testId=`nav-search-row-${n}`
+
+component BottomToolbar:
+  props:
+    routeKey: string
+  state taps = 0
+  action countTap:
+    taps = taps + 1
+  resource chain = exactNativeChain("nav-toolbar-scroll") as shape Hierarchy
+  resource port = exactGeometry("nav-toolbar-scroll") as shape Port
+  resource first = exactGeometry("nav-toolbar-first") as shape FirstRow
+  resource last = exactGeometry("nav-toolbar-last") as shape FirstRow
+  derive bottom = match last.observations { case some(o) => o.safeArea, case none => none }
+  view:
+    column navigationKey=routeKey navigationScroll="nav-toolbar-scroll" id="nav-toolbar-root" testId="nav-toolbar-root" class=NavigationSurface:
+      header testId="nav-toolbar-header":
+        text "Toolbar" role="heading" aria-level=2
+      scroll id="nav-toolbar-scroll" testId="nav-toolbar-scroll" flex=1 min-height=0:
+        column id="nav-toolbar-first" testId="nav-toolbar-first" padding=16 gap=12:
+          text "Tap Press, then scroll to the end. The last row should rest above the toolbar." testId="nav-toolbar-intro"
+          row gap=8:
+            text "Presses"
+            text `${taps}` testId="nav-toolbar-taps"
+          NavigationReadings(name="nav-toolbar", chain=chain, port=port, first=first)
+          for n in range(16) key=n:
+            text `Row ${n + 1}` padding-top=12 padding-bottom=12 font-variant-numeric="tabular-nums"
+          row gap=8 id="nav-toolbar-last" testId="nav-toolbar-last":
+            text "No second bottom inset" flex=1
+            text (match bottom { case some(i) => compare(i.bottom, 0), case none => "Waiting" }) testId="nav-toolbar-last-observes-verdict"
+      row role="toolbar" toolbarPlacement="bottom" testId="nav-toolbar-tools":
+        view flex=1
+        button "Press" press=countTap testId="nav-toolbar-press"
+
+type BarTraits = { verticalBarEdge: string? }
+type BarGeometry = { chrome: BarTraits? }
+
+component VerticalBar:
+  props:
+    routeKey: string
+  state disabled = false
+  state compression = "automatic"
+  action toggle:
+    disabled = !disabled
+  action cycle:
+    compression = (compression == "automatic" ? "prefers-bar-items" : compression == "prefers-bar-items" ? "prefers-tab-bar" : "automatic")
+  resource chain = exactNativeChain("vertical-bar-scroll") as shape Hierarchy
+  resource port = exactGeometry("vertical-bar-scroll") as shape Port
+  resource root = exactGeometry("vertical-bar-root") as shape BarGeometry
+  resource first = exactGeometry("vertical-bar-first") as shape FirstRow
+  derive edge = match root.chrome { case some(c) => match c.verticalBarEdge { case some(e) => e, case none => "unavailable" }, case none => "unavailable" }
+  derive band = values(insets(entries(chain).at(0)))
+  derive side = band.right > band.left ? "trailing" : band.left > band.right ? "leading" : "unspecified"
+  derive behavior = disabled ? "disabled" : "automatic"
+  view:
+    column navigationKey=routeKey navigationScroll="vertical-bar-scroll" hatch="navigation-bar" data-vertical-bar=behavior data-vertical-bar-compression=compression id="vertical-bar-root" testId="vertical-bar-root" class=NavigationSurface:
+      header testId="vertical-bar-header":
+        text "Vertical bar" role="heading" aria-level=2
+        button "Compression" press=cycle testId="vertical-bar-compress"
+      scroll id="vertical-bar-scroll" testId="vertical-bar-scroll" flex=1 min-height=0:
+        column id="vertical-bar-first" testId="vertical-bar-first" padding=16 gap=12:
+          text "Switch bar layouts and check which edge UIKit reserves. Tap Compression to change which items get priority." testId="vertical-bar-intro"
+          button press=toggle buttonStyle="filled" aria-pressed=disabled align-self="flex-start" testId="vertical-bar-toggle":
+            text (disabled ? "Allow the vertical bar" : "Disable the vertical bar")
+          row gap=8:
+            text "Preference" flex=1
+            text behavior testId="vertical-bar-behavior"
+          row gap=8:
+            text "Compression" flex=1
+            text compression testId="vertical-bar-compression"
+          row gap=8:
+            text "Controller edge" flex=1
+            text edge testId="vertical-bar-edge"
+          row gap=8:
+            text "Content clears that edge" flex=1
+            text (edge == "unavailable" || edge == side ? "holds" : "differs") testId="vertical-bar-side-verdict"
+          NavigationReadings(name="vertical-bar", chain=chain, port=port, first=first)
+
+component Strip:
+  props:
+    routeKey: string
+  resource chain = exactNativeChain("strip-scroll") as shape Hierarchy
+  resource port = exactGeometry("strip-scroll") as shape Port
+  resource first = exactGeometry("strip-first") as shape FirstRow
+  resource card = exactGeometry("strip-row") as shape FirstRow
+  derive observed = match card.observations { case some(o) => o.safeArea, case none => none }
+  view:
+    column navigationKey=routeKey navigationScroll="strip-scroll" id="strip-root" class=NavigationSurface testId="strip-root":
+      header testId="strip-header":
+        text "Strip" role="heading" aria-level=2
+      scroll id="strip-scroll" flex=1 min-height=0 testId="strip-scroll":
+        column id="strip-first" padding=16 gap=8:
+          text "The list extends behind the side bar. Its rows should stay clear on both sides." testId="strip-intro"
+          NavigationReadings(name="strip", chain=chain, port=port, first=first)
+          column id="strip-row" padding=12 gap=6 background-color="-exact-secondary-grouped-background" testId="strip-row":
+            text "This row needs no extra inset." font-weight=600
+            row gap=8:
+              text "Left" flex=1
+              text (match observed { case some(i) => compare(i.left, 0), case none => "Waiting" }) testId="strip-row-observes-left-verdict"
+            row gap=8:
+              text "Right" flex=1
+              text (match observed { case some(i) => compare(i.right, 0), case none => "Waiting" }) testId="strip-row-observes-right-verdict"
+          for n in range(16) key=n:
+            text `Row ${n + 1}` padding-top=12 padding-bottom=12 testId=`strip-item-${n}`
+
+component Carousel:
+  props:
+    routeKey: string
+  resource chain = exactNativeChain("carousel-root") as shape Hierarchy
+  resource root = exactGeometry("carousel-root") as shape Reading
+  resource rail = exactGeometry("carousel-rail") as shape Reading
+  derive box = distances(root)
+  derive track = distances(rail)
+  derive ready = available(box) && available(track)
+  view:
+    column navigationKey=routeKey class=Surface:
+      header testId="carousel-header":
+        text "Carousel" role="heading" aria-level=2
+      column id="carousel-root" testId="carousel-root" flex=1 min-height=0:
+        column flex=1 min-height=0 overflow="hidden" padding=16 gap=8 testId="carousel-readouts":
+          text "Swipe sideways. Cards should slide behind the side bar and stop clear of it at either end." testId="carousel-intro"
+          RootChecks(name="carousel", box=root, chain=chain)
+          row gap=8:
+            text "Carousel starts at the left edge" flex=1
+            text (ready ? compare(values(track).left, values(box).left) : "Waiting") testId="carousel-rail-left-verdict"
+          row gap=8:
+            text "Ends at the right edge" flex=1
+            text (ready ? compare(values(track).right, values(box).right) : "Waiting") testId="carousel-rail-right-verdict"
+        scroll id="carousel-rail" testId="carousel-rail" overflow-x="auto" overflow-y="hidden" flex-shrink=0:
+          row width="max-content" gap=12 padding-top=8 padding-bottom=8:
+            for n in range(12) key=n:
+              column width="10rem" height="7.5rem" flex-shrink=0 border-radius=12 padding=12 background-color="-exact-secondary-background" justify-content="flex-end" testId=`carousel-card-${n}`:
+                text `Card ${n + 1}` testId=`carousel-name-${n}`

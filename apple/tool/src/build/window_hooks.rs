@@ -669,7 +669,8 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
             else "@inline(__always) func bindSpringLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n";
         arranged || detail => [include_str!("../../../swift/ContentPane.swift")];
         arranged || route_bar => [include_str!("../../../swift/ArrangementBar.swift")];
-        route_bar => [include_str!("../../../swift/RouteBar.swift")];
+        route_bar => [include_str!("../../../swift/RouteBar.swift")]
+            else "typealias WindowScreen = LaunchScreen\n";
         arranged => [include_str!("../../../swift/ArrangementHost.swift")];
     }
     let owner = policy.reports_owners();

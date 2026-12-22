@@ -3881,6 +3881,7 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [94, "Let an opted-in window fill its monitor and restore its previous placement with F11 or Escape (LLP 1197 D1)."],
   [2, "Let a document change indentation from the Format menu (LLP 1197 D2)."],
   [298, "Receive a bounded Unicode copy at the marked insertion point of an opted-in Windows field (LLP 1197 D2)."],
   [142, "Offer a blank document in the Windows Open dialog and start Sheet without reading a file (LLP 1197 D1)."],
