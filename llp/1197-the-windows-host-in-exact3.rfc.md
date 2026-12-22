@@ -257,6 +257,13 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   reader, F3 and Shift+F3 wrap through matching lines without another
   read. A new preview starts at the first match. In either view,
   if none remain, say so and keep the text readable.
+  Keep text search in source view to preserve line numbers. In an
+  expanded Markdown file outside text search, start with source and
+  let Ctrl+R switch between it and a single Markdown label. Retire
+  the old command and return focus to the reader. Links stay inactive.
+  [Copy and drag](../host/windows/tests/files/selection.rs) always
+  offer the opened source, including markup. Switching views cannot
+  read the file again.
   [Check](../host/windows/tests/files/selection.rs) a moved match,
   a file that changes while open and a match at the 12 KiB limit.
   Key the results by the lowercase search term. Start a new set

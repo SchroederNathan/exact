@@ -148,6 +148,16 @@ by `reviewVersion`. Changing the messages or delivery options retires the
 old button. An earlier request to invoke it cannot send the revised draft.
 The draft field keeps its native identity.
 
+Changing a Contract button's `id` alone can leave an old UI Automation
+reference live. When the button changes purpose, key it by the target
+and the next action. [Files](../../apps/files/app.contract) uses the
+open file and the view the button will show.
+
+```text
+for next in [formatted ? "Source" : "Reading view"] key=`${reading}-${next}`:
+  button next press=toggleFormat aria-keyshortcuts="Control+R"
+```
+
 Use `aria-keyshortcuts` to expose keyboard commands through
 [AcceleratorKey](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-automation-element-propids).
 The property keeps the authored spelling and the space between
@@ -1373,6 +1383,13 @@ reach the search controls.
 Click a folder to enter it or a file to see its byte count.
 Right-click a row to open a folder or preview a file. The menu also
 offers **Copy name** and **Refresh**. Files cannot change your files.
+
+Select a nonempty `.md` file in a name listing. Press Enter to
+preview it and Ctrl+Enter to expand it. Press Ctrl+R for **Reading
+view**, then again for **Source**. The [styled build](#format-read-only-markdown)
+also shows headings, emphasis and code. Links stay inactive.
+**Copy source** and **Drag source** include the Markdown punctuation.
+Text search keeps the source lines so F3 can find each match.
 
 In a text preview, choose **Copy text** or press Ctrl+Shift+C to
 copy the whole open text. This includes lines outside the window
