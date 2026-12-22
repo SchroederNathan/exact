@@ -299,6 +299,11 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            same("flex-minimums", minimums.clone(), "pass"),
+            Seed {
+                edit: Some(("width:32px;", "width:40px;")),
+                ..same("changed-flex-offer", minimums, "reading-differs")
+            },
             same("balanced-flex-lines", balanced.clone(), "pass"),
             Seed {
                 edit: Some(("flex-wrap:balance;", "flex-wrap:wrap;")),
@@ -308,11 +313,6 @@ mod seeds {
             Seed {
                 edit: Some(("height:11px;", "height:12px;")),
                 ..same("unmeasured-flex-item", siblings, "reading-differs")
-            },
-            same("flex-minimums", minimums.clone(), "pass"),
-            Seed {
-                edit: Some(("width:32px;", "width:40px;")),
-                ..same("changed-flex-offer", minimums, "reading-differs")
             },
             same("split-inline-copy", groups.clone(), "pass"),
             lost_edge("original-inline-edge", "frame"),
