@@ -448,14 +448,17 @@ impl Item {
         // The preferred height can cap the automatic minimum, but cannot
         // size the content used to measure that minimum or the basis.
         space.ignore_own_size[1] = c.main == 1 && self.needs_base_measurement(s);
-        space.ignore_own_bounds[0] = measure_minimum
-            || self.needs_inline_fit
-                && !self.ratio_inline_bounds
-                && (!self.metrics.has_ratio() || s.min_size[1].is_intrinsic_keyword());
-        let offer = match space.available[0] {
-            Available::Definite(offer) => offer,
-            Available::MaxContent if intrinsic_main || self.fits_column_width(s, c) => U::MAX,
-            _ => return None,
+        space.ignore_own_bounds[0] = measure_minimum || self.needs_inline_fit;
+        // A fixed item width can constrain the measurement, but fit-content
+        // still takes the space the column offers between the item's margins.
+        let offer = if self.fits_column_width(s, c) {
+            self.cross_offer(c).unwrap_or(U::MAX)
+        } else {
+            match space.available[0] {
+                Available::Definite(offer) => offer,
+                Available::MaxContent if intrinsic_main => U::MAX,
+                _ => return None,
+            }
         };
         Some((
             offer,
@@ -474,11 +477,11 @@ impl Item {
             .unwrap_or(IntrinsicSizeKeyword::FitContent);
         keyword_size(keyword, available, sizes)
     }
-    fn fit_width_limits(&mut self, s: &BoxStyle, offer: Option<U>, sizes: MinMaxSizes) {
+    pub fn fit_width_limits(&mut self, s: &BoxStyle, offer: U, sizes: MinMaxSizes) {
         // A descendant can change either bound when the item flexes.
         // Start each fit with the edges, keeping numeric limits intact.
         let m = &mut self.metrics;
-        let [min, max] = sizes.inline_limits(s, [m.edges[0], U::MAX], offer, false);
+        let [min, max] = sizes.inline_limits(s, [m.edges[0], U::MAX], Some(offer), false);
         if s.min_size[0].is_intrinsic_keyword() {
             m.min[0] = min;
         }
@@ -487,8 +490,8 @@ impl Item {
         }
     }
     pub fn cross_preference(&mut self, s: &BoxStyle, offer: U, sizes: MinMaxSizes) -> U {
+        self.fit_width_limits(s, offer, sizes);
         if self.needs_inline_fit && !self.metrics.has_ratio() {
-            self.fit_width_limits(s, Some(offer), sizes);
             if let Some(width) = self.cross_size_suggestion {
                 return width;
             }
@@ -530,17 +533,8 @@ impl Item {
     }
     // Line collection and sizing at max-content use the same preferred
     // contribution. The content basis can change once the column has a width.
-    pub fn column_sizes(
-        &mut self,
-        s: &BoxStyle,
-        c: &Container,
-        mut sizes: MinMaxSizes,
-    ) -> MinMaxSizes {
-        if !self.fits_column_width(s, c) {
-            return sizes;
-        }
-        if s.leaf_sizing.is_replaced() {
-            self.fit_width_limits(s, None, sizes);
+    pub fn column_sizes(&self, s: &BoxStyle, c: &Container, mut sizes: MinMaxSizes) -> MinMaxSizes {
+        if !self.fits_column_width(s, c) || s.leaf_sizing.is_replaced() {
             return sizes;
         }
         if c.inner[0].is_none() {
@@ -549,7 +543,6 @@ impl Item {
                 let floor = if auto { sizes.min_content } else { ZERO };
                 sizes = MinMaxSizes::fixed(width.max(floor));
             }
-            self.fit_width_limits(s, None, sizes);
         }
         if self.single_line || !self.metrics.has_ratio() || self.metrics.size[1].is_some() {
             return sizes;
@@ -805,7 +798,7 @@ impl Item {
             return None;
         }
         let width = self.preferred_ratio_width(s)?;
-        self.fit_width_limits(s, None, MinMaxSizes::fixed(width));
+        self.fit_width_limits(s, width, MinMaxSizes::fixed(width));
         let m = &self.metrics;
         m.ratio(s, 1, m.clamp(0, m.size[0].unwrap_or(width)))
     }

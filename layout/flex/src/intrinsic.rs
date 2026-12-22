@@ -83,6 +83,9 @@ impl Intrinsic {
                     value = value.max(base);
                 }
             }
+            if c.main == 1 && !orthogonal {
+                item.fit_width_limits(s, contribution, sizes);
+            }
             let mut border = item.metrics.clamp(child_inline_axis, value);
             if c.main == 0 {
                 border = border.max(item.minimum.unwrap_or(ZERO) + item.metrics.edges[item.axis]);

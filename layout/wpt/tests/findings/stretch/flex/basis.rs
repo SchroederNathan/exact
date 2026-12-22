@@ -429,6 +429,71 @@ fn a_column_measures_percentage_descendants_before_distributing_height() {
 }
 
 #[test]
+fn a_column_fits_each_intrinsic_contribution_to_its_own_offer() {
+    for (outer, expected, height) in [
+        ("min-content", 20, 20),
+        ("max-content", 50, 10),
+        ("auto", 30, 20),
+    ] {
+        for rule in [
+            "width:20px;min-width:fit-content",
+            "width:10px;min-width:fit-content",
+            "width:100px;max-width:fit-content",
+        ] {
+            admit(
+                &format!(
+                    r#"{AHEM}<div style="width:30px;font:10px/1 Ahem">
+                        <div id="t" style="display:inline-flex;flex-direction:column;width:{outer}"
+                             data-expected-width="{expected}">
+                            <div style="{rule}" data-expected-width="{expected}"
+                                 data-expected-height="{height}">AA BB</div>
+                        </div></div>"#
+                ),
+                READY,
+            );
+        }
+    }
+}
+
+#[test]
+fn a_column_fits_width_limits_between_the_item_margins() {
+    for (rule, width, height) in [
+        ("width:10px;min-width:fit-content;margin:0 5px", 30, 20),
+        ("width:100px;max-width:fit-content", 40, 20),
+        ("min-width:fit-content;max-width:15px", 40, 20),
+        (
+            "aspect-ratio:2;min-width:fit-content;margin:0 5px;min-height:0",
+            30,
+            15,
+        ),
+    ] {
+        admit(
+            &format!(
+                r#"{AHEM}<div id="t" style="display:flex;flex-direction:column;width:40px;font:10px/1 Ahem">
+                    <div style="{rule}" data-expected-width="{width}"
+                         data-expected-height="{height}">AA BB</div></div>"#
+            ),
+            READY,
+        );
+    }
+}
+
+#[test]
+fn a_column_transfers_the_fitted_width_to_the_automatic_minimum() {
+    admit(
+        &format!(
+            r#"{AHEM}<div id="t" style="display:flex;flex-direction:column;align-items:start;
+                    width:40px;height:5px;font:10px/1 Ahem">
+                <div style="aspect-ratio:2;min-width:fit-content;max-width:min-content;flex:0 1 2px"
+                     data-expected-width="40" data-expected-height="20">
+                    <div style="height:50px">AA BB</div>
+                </div></div>"#
+        ),
+        READY,
+    );
+}
+
+#[test]
 fn a_column_fits_replaced_widths_before_the_canvas_flexes() {
     let minimum = "min-width:min-content;max-width:12px";
     for (wrap, width, height, bounds, column, used) in [
