@@ -140,13 +140,21 @@ impl Item {
         } else {
             metrics.size[other].map(|v| metrics.clamp(other, v))
         };
+        // A column's fitted width is available for stretching before it
+        // supplies a percentage basis. A wrapping line still has to be sized.
         let transfer_cross = cross.or_else(|| {
-            (stretch && parent.flex_wrap == FlexWrap::Nowrap && c.definite[1 - c.main]).then(|| {
-                metrics.clamp(
-                    other,
-                    c.inner[1 - c.main].unwrap() - margin[cross_sides[0]] - margin[cross_sides[1]],
-                )
-            })
+            c.inner[1 - c.main]
+                .filter(|_| {
+                    stretch
+                        && parent.flex_wrap == FlexWrap::Nowrap
+                        && (c.main == 1 || c.definite[1])
+                })
+                .map(|line| {
+                    metrics.clamp(
+                        other,
+                        line - margin[cross_sides[0]] - margin[cross_sides[1]],
+                    )
+                })
         });
         // The contained inner size can supply the flex basis while the
         // automatic main minimum stays zero (LLP 1186.000 S5.2).

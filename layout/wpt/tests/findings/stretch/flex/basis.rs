@@ -213,6 +213,33 @@ fn the_orthogonal_block_offer_is_independent_of_the_main_minimum() {
 }
 
 #[test]
+fn a_fitted_column_width_stretches_the_item_before_ratio_transfer() {
+    for (basis, limits, column, width, height, child) in [
+        ("auto", "", 120, 120, 60, 30),
+        ("content", "height:100px", 200, 200, 100, 50),
+        ("content", "margin:0 10px", 120, 100, 50, 25),
+        ("auto", "max-width:80px", 120, 80, 40, 20),
+        ("content", "min-width:min-content", 120, 120, 60, 30),
+        ("auto", "max-width:min-content", 120, 43, 22, 11),
+    ] {
+        admit(
+            &format!(
+                r#"<div id="t" style="display:inline-flex;flex-direction:column"
+                    data-expected-width="{column}" data-expected-height="{}">
+                    <div style="width:120px;height:10px"></div>
+                    <div style="aspect-ratio:2;flex:0 0 {basis};{limits}"
+                        data-expected-width="{width}" data-expected-height="{height}">
+                        <div style="width:43px;height:50%" data-expected-height="{child}"></div>
+                    </div>
+                </div>"#,
+                height + 10
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
 fn a_column_ratio_uses_the_inline_fit_even_with_an_intrinsic_height() {
     for display in ["flex", "grid", "block"] {
         for (basis, height, align, extra, width, used) in [
