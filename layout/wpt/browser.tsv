@@ -472,6 +472,7 @@ css/css-grid/grid-definition/grid-auto-repeat-intrinsic-001.html	pass	8	1
 css/css-grid/grid-definition/grid-auto-repeat-min-max-size-001.html	pass	4	1
 css/css-grid/grid-definition/grid-auto-repeat-min-size-003.html	pass	1	1
 css/css-grid/grid-definition/grid-change-auto-repeat-tracks.html	pass	16	8
+css/css-grid/grid-definition/grid-change-fit-content-argument-001.html	pass	8	4
 css/css-grid/grid-definition/grid-change-intrinsic-size-with-auto-repeat-tracks-001.html	pass	8	8
 css/css-grid/grid-definition/grid-percentage-auto-rows-indefinite-height-003.html	fails	4	1
 css/css-grid/grid-definition/grid-percentage-rows-indefinite-height-002.html	pass	4	1

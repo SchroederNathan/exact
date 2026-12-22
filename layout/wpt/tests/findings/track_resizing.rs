@@ -83,11 +83,37 @@ fn a_track_series_needs_expectations_on_each_call_and_every_selected_grid() {
         "checkLayout('.grid', false);",
     );
     refuse(TRACKS, &no_checks, "unchecked target");
+    let empty = MEASURE.replace(r#"width:"20", height:"60""#, r#"width:"", height:"""#);
+    refuse(TRACKS, &empty, "unchecked target");
+    let partial = MEASURE
+        .replace(
+            "function change()",
+            r##"function finish(data) {
+                var item = document.getElementById(data.id);
+                item.setAttribute("data-expected-width", data.width);
+                checkLayout("#second", false);
+            }
+            function change()"##,
+        )
+        .replace("done();", r#"finish({id:"down", width:"20"}); done();"#);
+    refuse(TRACKS, &partial, "unchecked target");
     refuse(
         &TRACKS.replace("id=\"down\"", "id=\"down\" data-expected-wdith=\"30\""),
         MEASURE,
         "expectation data-expected-wdith",
     );
+}
+
+#[test]
+fn pending_grids_need_stable_positions_under_the_body() {
+    for page in [
+        TRACKS.replace("position:relative", "position:static"),
+        TRACKS.replace("position:relative", "position:relative; margin:1px"),
+        TRACKS.replace("position:relative", "position:relative; float:left"),
+        TRACKS.replace("<div id=\"second\"", "<section><div id=\"second\"") + "</section>",
+    ] {
+        refuse(&page, MEASURE, "unchecked target");
+    }
 }
 
 #[test]
