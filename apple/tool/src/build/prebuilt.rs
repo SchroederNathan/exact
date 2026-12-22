@@ -636,13 +636,9 @@ pub(super) fn stamp_with<'a>(
             .map(|e| crate::failure::check_failed(e.to_string(), &["exact", "build", "ios"]));
         Failure::Admission(checks.collect())
     };
-    let ((plan, map), _) = origin::compile_for_build(
-        compile_session,
-        source,
-        origin::Target::Resident,
-        false,
-        failure,
-    )?;
+    let target = origin::Target::Resident;
+    let ((plan, map), _) =
+        origin::compile_for_build(compile_session, source, target, false, failure)?;
     if previous.is_some() {
         resident::Resident::validate(session, app)?;
     }
