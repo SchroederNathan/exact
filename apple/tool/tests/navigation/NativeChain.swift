@@ -926,6 +926,32 @@ extension FoldHostProbeMain {
     page.navigationItem.largeTitleDisplayMode = .always
     func gap() -> Float { controllerMargins(page, 0, 0).first_section_top }
     check(gap() == 0, "a large title kept the opening gap")
+    if #available(iOS 17.0, *) {
+      let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 667, height: 375))
+      window.rootViewController = nav
+      window.isHidden = false
+      let bar = nav.navigationBar
+      nav.traitOverrides.verticalSizeClass = .regular
+      bar.traitOverrides.verticalSizeClass = .compact
+      nav.view.layoutIfNeeded()
+      check(page.traitCollection.verticalSizeClass == .regular, "missing regular page")
+      check(bar.traitCollection.verticalSizeClass == .compact, "missing compact bar")
+      if #available(iOS 27.1, *), page.traitCollection.verticalBarEdge != .unspecified {
+        check(gap() == 0, "compact height overrode the vertical bar")
+      } else {
+        check(gap() == 35, "compact height lost the inline gap")
+      }
+      nav.traitOverrides.verticalSizeClass = .compact
+      bar.traitOverrides.verticalSizeClass = .regular
+      nav.view.layoutIfNeeded()
+      check(page.traitCollection.verticalSizeClass == .compact, "missing compact page")
+      check(bar.traitCollection.verticalSizeClass == .regular, "missing regular bar")
+      check(gap() == 0, "returning to a large title kept the compact gap")
+      bar.traitOverrides.remove(UITraitVerticalSizeClass.self)
+      nav.traitOverrides.remove(UITraitVerticalSizeClass.self)
+      window.isHidden = true
+      window.rootViewController = nil
+    }
     nav.setNavigationBarHidden(true, animated: false)
     check(gap() == 35, "a hidden bar suppressed the opening gap")
     nav.setNavigationBarHidden(false, animated: false)
@@ -935,6 +961,20 @@ extension FoldHostProbeMain {
     } else {
       check(gap() == 35, "an inline title suppressed the opening gap")
     }
+    let inlineGap = gap()
+    let middle = UIViewController()
+    let last = UIViewController()
+    nav.setViewControllers([page, middle, last], animated: false)
+    func inheritedGap() -> Float { controllerMargins(last, 0, 0).first_section_top }
+    check(inheritedGap() == inlineGap, "automatic title lost the inline gap")
+    middle.navigationItem.largeTitleDisplayMode = .always
+    check(inheritedGap() == 0, "automatic title skipped the nearer large title")
+    middle.navigationItem.largeTitleDisplayMode = .automatic
+    page.navigationItem.largeTitleDisplayMode = .automatic
+    check(inheritedGap() == 0, "automatic root lost the bar preference")
+    last.navigationItem.largeTitleDisplayMode = .never
+    check(gap() == 0, "a later title changed the root gap")
+    nav.setViewControllers([page], animated: false)
     let split = UISplitViewController(style: .doubleColumn)
     if #available(iOS 17.0, *) { split.traitOverrides.horizontalSizeClass = .regular }
     split.setViewController(nav, for: .primary)

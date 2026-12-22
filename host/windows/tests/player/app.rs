@@ -123,7 +123,8 @@ fn seeded_automation_invokes_the_displayed_button_in_its_own_window() {
     assert!(speed.enabled);
     assert!(speed.bounds.w >= 215);
     assert!(first.iter().any(|b| b.name == "Play"));
-    assert!(first.iter().all(|b| !b.name.contains("Private title")));
+    assert!(first.iter().any(|b| b.name == "Play Private title · WAV"));
+    assert!(first.iter().all(|b| !b.name.contains(['/', '\\'])));
     let id = speed.id;
     let mut other = open();
     other.dispatch(Input::Expose, show).unwrap();
@@ -964,6 +965,7 @@ fn seeded_snapshots_refuse_unbounded_or_unselected_tracks() {
     assert!(Playlist::open(&[root.path().to_owned()]).is_err());
 }
 
+mod commands;
 mod turn;
 
 fn center(app: &Display<Playlist>, name: &str) -> (i32, i32) {

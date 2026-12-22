@@ -1,6 +1,62 @@
 use super::*;
 
 #[test]
+fn seeded_blank_starts_without_a_path_and_round_trips_all_cells() {
+    let args = std::iter::empty;
+    assert!(table(args(), || Ok(DocumentChoice::Cancel))
+        .unwrap()
+        .is_none());
+    assert!(table(args(), || Err("Unavailable".into())).is_err());
+    let source = table(args(), || Ok(DocumentChoice::New)).unwrap().unwrap();
+    assert!(!source.csv);
+    let (mut app, wake) = open_snapshot(source);
+    assert_eq!(app.host.title(), Some("Sheet"));
+    assert_eq!(app.host.text("address").as_deref(), Some("A1"));
+    let empty = export(&mut app);
+    assert_eq!(empty.lines().count(), 20);
+    assert!(empty.lines().all(|row| row == "\t\t\t\t\t"));
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "Price\t4\t=B1*3").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    click(&mut app, "apply");
+    settle(&mut app, &wake);
+    assert_eq!(app.host.text("value-C1").as_deref(), Some("12"));
+    assert_eq!(app.host.title(), Some("Sheet — Unsaved changes"));
+    click(&mut app, "undo");
+    settle(&mut app, &wake);
+    assert_eq!(export(&mut app), empty);
+    assert_eq!(app.host.title(), Some("Sheet"));
+    click(&mut app, "redo");
+    settle(&mut app, &wake);
+    let saved = export(&mut app);
+    let mut reopened = open(&saved);
+    assert_eq!(reopened.host.text("value-C1").as_deref(), Some("12"));
+    assert_eq!(export(&mut reopened), saved);
+}
+
+#[test]
+fn seeded_blank_preserves_explicit_files_and_checks_the_picked_path_too() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("Trip.CSV");
+    std::fs::write(&path, "Day,Cost").unwrap();
+    let no_picker = || panic!("unexpected picker");
+    let opened = table([path.clone()].into_iter(), no_picker)
+        .unwrap()
+        .unwrap();
+    assert!(opened.csv);
+    assert_eq!(opened.text, "Day,Cost");
+    assert!(table([path.clone(), path.clone()].into_iter(), no_picker).is_err());
+    let pick = || Ok(DocumentChoice::Open(path.clone()));
+    assert_eq!(
+        table(std::iter::empty(), pick).unwrap().unwrap().text,
+        opened.text
+    );
+    std::fs::remove_file(&path).unwrap();
+    assert!(table(std::iter::empty(), pick).is_err());
+}
+
+#[test]
 fn seeded_hold_copy_during_navigation_or_save_during_an_edit() {
     let (mut app, wake) = open_with_wake("2\t=A1*3");
     let show = |frame, _| Ok(frame);

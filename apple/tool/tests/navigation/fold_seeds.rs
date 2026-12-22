@@ -577,7 +577,6 @@ pub fn animated_scroll_seeds(
     .map(|(name, old, new, expected)| (compile(name, old, new), expected, false))
 }
 
-/// Compile each W1 seeded mutation of `FoldHost.swift` and `ContentOwners.swift`.
 pub fn compile_seeds(
     tmp: &Path,
     fold_src: &str,
@@ -925,6 +924,18 @@ pub fn compile_seeds(
             "return frontSheet(host) === content",
             "return true",
             "acknowledgement accepted a detached sheet",
+        ),
+        (
+            "ignore_compact_height",
+            "nav.navigationBar.traitCollection.verticalSizeClass != .compact",
+            "true",
+            "compact height lost the inline gap",
+        ),
+        (
+            "ignore_prior_title",
+            "if mode == .automatic,",
+            "if false,",
+            "automatic title lost the inline gap",
         ),
         (
             "window_depth",
@@ -1312,12 +1323,7 @@ void exact_session_free(void *raw) { (void)raw; }
     )
     .unwrap();
 
-    let compile = |applier: &Path,
-                   button: &Path,
-                   native_app: &Path,
-                   glass: &Path,
-                   button_symbol: &Path,
-                   out: &Path| {
+    let compile = |applier: &Path, button: &Path, button_symbol: &Path, out: &Path| {
         let mut args = vec![
             "--sdk".to_owned(),
             "iphonesimulator".to_owned(),
@@ -1356,10 +1362,10 @@ void exact_session_free(void *raw) { (void)raw; }
             links_path.as_path(),
             no_test_ids.as_path(),
             button,
-            native_app,
+            native_app_path.as_path(),
             text_style_path.as_path(),
             button_symbol,
-            glass,
+            glass_path.as_path(),
             button_config_path.as_path(),
             app_modules_path.as_path(),
             native_providers_path.as_path(),
@@ -1385,14 +1391,7 @@ void exact_session_free(void *raw) { (void)raw; }
     };
 
     let base_bin = tmp.join("fold_button_hatch_probe");
-    compile(
-        &applier_path,
-        &button_path,
-        &native_app_path,
-        &glass_path,
-        &button_symbol_path,
-        &base_bin,
-    );
+    compile(&applier_path, &button_path, &button_symbol_path, &base_bin);
 
     let mut seeds = Vec::new();
     for (name, old, new, expected) in [
@@ -1417,14 +1416,7 @@ void exact_session_free(void *raw) { (void)raw; }
         let seed_path = tmp.join(format!("{name}.swift"));
         fs::write(&seed_path, button_src.replacen(old, new, 1)).unwrap();
         let out = tmp.join(name);
-        compile(
-            &applier_path,
-            &seed_path,
-            &native_app_path,
-            &glass_path,
-            &button_symbol_path,
-            &out,
-        );
+        compile(&applier_path, &seed_path, &button_symbol_path, &out);
         seeds.push((out, expected, false));
     }
 
@@ -1456,14 +1448,7 @@ void exact_session_free(void *raw) { (void)raw; }
         let seed_path = tmp.join(format!("{name}.swift"));
         fs::write(&seed_path, button_symbol_src.replacen(old, new, 1)).unwrap();
         let out = tmp.join(name);
-        compile(
-            &applier_path,
-            &button_path,
-            &native_app_path,
-            &glass_path,
-            &seed_path,
-            &out,
-        );
+        compile(&applier_path, &button_path, &seed_path, &out);
         seeds.push((out, expected, false));
     }
 
@@ -1477,14 +1462,7 @@ void exact_session_free(void *raw) { (void)raw; }
     let anim_seed = tmp.join("fold_button_bypass_fold_layout.swift");
     fs::write(&anim_seed, applier_src.replacen(anim_old, "do {", 1)).unwrap();
     let anim_out = tmp.join("fold_button_bypass_fold_layout");
-    compile(
-        &anim_seed,
-        &button_path,
-        &native_app_path,
-        &glass_path,
-        &button_symbol_path,
-        &anim_out,
-    );
+    compile(&anim_seed, &button_path, &button_symbol_path, &anim_out);
     seeds.push((
         anim_out,
         "stacked button never displayed intermediate presentation width during fold",

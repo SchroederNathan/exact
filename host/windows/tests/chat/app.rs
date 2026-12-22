@@ -8,9 +8,10 @@ mod retry;
 #[test]
 fn seeded_chat_launch_distinguishes_cancel_from_a_failed_picker() {
     let no_paths = std::iter::empty;
-    assert_eq!(file::one_path(no_paths(), || Ok(None)), Ok(None));
+    type Choice = Option<std::path::PathBuf>;
+    assert_eq!(file::one_path::<Choice>(no_paths(), || Ok(None)), Ok(None));
     assert_eq!(
-        file::one_path(no_paths(), || Err("Unavailable".into())),
+        file::one_path::<Choice>(no_paths(), || Err("Unavailable".into())),
         Err("Unavailable".into())
     );
 }

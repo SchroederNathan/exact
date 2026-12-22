@@ -31,12 +31,13 @@ pub enum AdmissionHost {
 }
 
 impl AdmissionHost {
-    pub(crate) fn splits_text_export(self, plan: &Plan) -> bool {
+    /// Whether this host checks the call as a separate text export overload of `saveFile`.
+    pub fn is_text_export(self, plan: &Plan, name: &str, arity: u64) -> bool {
         let selected = match self {
             Self::AppKit => crate::MAC_TEXT_EXPORT || cfg!(exact_mac_export_check),
             _ => cfg!(feature = "text-export"),
         };
-        selected && plan.module_named("saveFile").is_none()
+        selected && crate::code::text_export(name, arity) && plan.module_named(name).is_none()
     }
 
     // AppKit can omit the panel when only unreachable actions mention it.

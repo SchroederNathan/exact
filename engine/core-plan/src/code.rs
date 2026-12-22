@@ -82,7 +82,7 @@ pub fn native_action_entries(
         .filter(move |action| seen.insert(*action))
 }
 
-fn text_export(name: &str, n: u64) -> bool {
+pub(super) fn text_export(name: &str, n: u64) -> bool {
     name == "saveFile" && n == 4
 }
 

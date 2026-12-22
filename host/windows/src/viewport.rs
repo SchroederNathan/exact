@@ -10,6 +10,10 @@ impl Viewport {
             ticket.upgrade()?;
         }
         let current = self.targets.version.load(Ordering::Acquire);
+        #[cfg(feature = "button-access")]
+        if message.button.is_some() && message.version != current {
+            return None;
+        }
         Some(match message.input {
             #[cfg(feature = "slider")]
             Input::Drag(_) if message.version != current => Input::Cancel,

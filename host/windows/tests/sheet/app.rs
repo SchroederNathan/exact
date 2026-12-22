@@ -1485,7 +1485,7 @@ fn seeded_sheet_launch_chooses_only_without_a_path() {
         file::one_path(std::iter::empty(), select).unwrap(),
         Some(name.clone())
     );
-    let explicit = || panic!("unexpected picker");
+    let explicit = || -> Result<Option<std::path::PathBuf>, String> { panic!("unexpected picker") };
     assert_eq!(
         file::one_path([name.clone()].into_iter(), explicit).unwrap(),
         Some(name.clone())

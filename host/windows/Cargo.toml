@@ -72,6 +72,7 @@ fields = [
     "windows/Win32_UI_WindowsAndMessaging",
 ]
 field-markdown = ["fields", "exact-windows-editor/markdown"]
+new-document = ["file-picker", "dep:windows-core"]
 file-picker = [
     "windows/Win32_System_Com",
     "windows/Win32_UI_Shell_Common",
@@ -131,7 +132,7 @@ reorder-steps = ["display/reorder-steps"]
 before-unload = ["exact-core-plan/before-unload"]
 picker-result = ["before-unload"]
 paired-fields = ["fields"]
-sheet = ["paired-fields", "paired-arrows", "file-picker", "range-text", "script-file", "list-seek", "text-export", "before-unload"]
+sheet = ["paired-fields", "paired-arrows", "new-document", "range-text", "script-file", "list-seek", "text-export", "before-unload"]
 list-seek = ["display/list-seek"]
 shortcut-menu = ["display/shortcut-menu"]
 chat = ["file-picker", "fields", "script-file", "list-seek", "text-export", "embedded-pictures"]

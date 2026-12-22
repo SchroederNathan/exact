@@ -21,12 +21,17 @@ fn seeded_player_invokes_speed_without_starting_audio() -> Result<()> {
 
 unsafe fn exercise(desktop: &windows_core::HSTRING) -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("Sample.wav");
-    std::fs::write(&file, [0; 8]).unwrap();
+    let files: Vec<_> = (0..32)
+        .map(|n| {
+            let file = dir.path().join(format!("Part {n}.wav"));
+            std::fs::write(&file, [0; 8]).unwrap();
+            format!(r#""{}""#, file.display())
+        })
+        .collect();
     let (process, pid) = process::start(
         desktop,
         env!("CARGO_BIN_EXE_exact-player"),
-        &format!(r#""{}""#, file.display()),
+        &files.join(" "),
     )?;
     let window = HWND(until("Player", || find_window(pid)));
     let client: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
@@ -47,6 +52,38 @@ unsafe fn exercise(desktop: &windows_core::HSTRING) -> Result<()> {
     let faster = button("Change speed. 1.25 times")?;
     assert!(client.CompareElements(&speed, &faster)?.as_bool());
     assert_eq!(speed.CurrentName()?.to_string(), "Change speed. 1.25 times");
+    let first = button("Play Part 0 · WAV")?;
+    let bounds = first.CurrentBoundingRectangle()?;
+    let point = POINT {
+        x: (bounds.left + bounds.right) / 2,
+        y: (bounds.top + bounds.bottom) / 2,
+    };
+    assert!(client
+        .CompareElements(&first, &client.ElementFromPoint(point)?)?
+        .as_bool());
+    let wheel = |delta: i16| {
+        let coords = point.x as u16 as isize | ((point.y as u16 as isize) << 16);
+        PostMessageW(
+            Some(window),
+            WM_MOUSEWHEEL,
+            WPARAM((delta as u16 as usize) << 16),
+            LPARAM(coords),
+        )
+    };
+    let retired: IUIAutomationInvokePattern =
+        button("Play Part 2 · WAV next")?.GetCurrentPatternAs(UIA_InvokePatternId)?;
+    wheel(-4800)?;
+    button("Play Part 31 · WAV")?;
+    assert!(first.CurrentName().is_err());
+    assert!(retired.Invoke().is_err());
+    wheel(4800)?;
+    button("Play Part 0 · WAV")?;
+    assert!(first.CurrentName().is_err());
+    assert!(retired.Invoke().is_err());
+    let queue: IUIAutomationInvokePattern =
+        button("Play Part 2 · WAV next")?.GetCurrentPatternAs(UIA_InvokePatternId)?;
+    queue.Invoke()?;
+    button("Play Part 1 · WAV next")?;
     button("Play")?;
     PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0))?;
     assert_eq!(WaitForSingleObject(*process.0, 8000), WAIT_OBJECT_0);

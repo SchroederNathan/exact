@@ -60,13 +60,23 @@ func controllerMargins(_ controller: UIViewController, _ left: Float, _ right: F
       return margins
     }
     if !nav.isNavigationBarHidden {
-      if nav.navigationBar.prefersLargeTitles
-        && controller.navigationItem.largeTitleDisplayMode != .never
-      {
-        return margins
-      }
       if #available(iOS 27.1, *), controller.traitCollection.verticalBarEdge != .unspecified {
         return margins
+      }
+      if nav.navigationBar.prefersLargeTitles,
+        nav.navigationBar.traitCollection.verticalSizeClass != .compact
+      {
+        let item = controller.navigationItem
+        var mode = item.largeTitleDisplayMode
+        // Automatic items inherit the preceding request, even across several pushes.
+        if mode == .automatic, let items = nav.navigationBar.items,
+          let index = items.lastIndex(of: item)
+        {
+          mode =
+            items[..<index].last { $0.largeTitleDisplayMode != .automatic }?.largeTitleDisplayMode
+            ?? .automatic
+        }
+        if mode != .never { return margins }
       }
     }
   }

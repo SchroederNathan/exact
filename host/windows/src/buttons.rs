@@ -105,7 +105,7 @@ impl Request {
     }
 }
 
-fn eligible(scene: &exact_scene::Snapshot, node: u32) -> bool {
+fn eligible<C: Sources>(scene: &exact_scene::Snapshot, node: u32) -> bool {
     let mut at = Some(node);
     while let Some(id) = at {
         if scene
@@ -113,7 +113,7 @@ fn eligible(scene: &exact_scene::Snapshot, node: u32) -> bool {
             .is_some_and(|(r, _)| r.state & state::HIDDEN != 0)
             || scene
                 .item(id)
-                .is_none_or(|row| row.node.flags & flag::SCROLLS != 0)
+                .is_none_or(|row| !C::SCROLL_BUTTONS && row.node.flags & flag::SCROLLS != 0)
         {
             return false;
         }
@@ -158,7 +158,7 @@ impl Viewport {
                 if bounds.is_empty()
                     || scene.role(node) != Some(Role::Button)
                     || !host.companion().nodes.get(&node)?.has_press
-                    || !eligible(scene, node)
+                    || !eligible::<C>(scene, node)
                 {
                     return None;
                 }

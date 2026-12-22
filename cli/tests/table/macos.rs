@@ -1,6 +1,46 @@
 use super::{finding, finding_sites, run, Files, Verdict};
 
 #[test]
+fn text_export_grant_locates_only_callable_text_saves() {
+    let source = r#"component App:
+  action unused:
+    saveFile("draft", text="Draft", suggestedName="Draft.txt")
+  action save:
+    saveFile("path", "app:/data/tea.tsv", "Tea.tsv")
+    saveFile("export", text="Tea", suggestedName="Tea.md")
+    saveFile("other", text="Coffee", suggestedName="Coffee.md")
+  view:
+    button "Export" press=save
+"#;
+    let files: Files = &[
+        ("app.contract", source.as_bytes()),
+        (
+            "app.json",
+            br#"{"app":{"id":"org.example.export","name":"Export"}}"#,
+        ),
+    ];
+    let (mac, _) = run("exact check macos", files);
+    let key = "command.saveFile.text";
+    assert_eq!(
+        finding_sites(&mac, key),
+        [("app.contract", 6), ("app.contract", 7)]
+    );
+    let grant = finding(&mac, key).unwrap();
+    let range = grant.range.as_ref().unwrap();
+    assert_eq!(&source[range.start..range.end], "saveFile");
+    assert!(grant.message.contains("fs.write doc:/"));
+    assert_eq!(
+        finding_sites(&mac, "command.saveFile"),
+        [("app.contract", 5)]
+    );
+    let (ios, _) = run("exact check ios", files);
+    assert_eq!(
+        finding_sites(&ios, "command.saveFile"),
+        [3, 5, 6, 7].map(|line| ("app.contract", line))
+    );
+}
+
+#[test]
 fn macos_apple_sign_in_plans_require_an_external_profile() {
     let files: Files = &[
         ("app.json", br#"{"app":{"id":"test.probe","name":"Probe"},"packages":["local/probe"],"grants":["signin.apple"]}"#),

@@ -89,6 +89,15 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   an argument. Reserve multiple selection for apps that accept
   it. Both modes can [read the dialog results](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileopendialog-getresults)
   after the dialog succeeds.
+  With `new-document`, [add a button](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifiledialogcustomize-addpushbutton)
+  to the existing Open dialog. Scope the event handler to that dialog.
+  On activation [close the dialog](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifiledialog-close)
+  as cancelled and record **New** only if the close succeeds. Read no
+  selection even if the user has typed a path. Ordinary cancellation
+  still exits. Sheet offers **New blank table** and starts at A1 with
+  a six-column, 20-row TSV in memory. The normal parser, edit history
+  and Save a copy apply. [Check](../host/windows/tests/sheet/history.rs)
+  the empty and edited exports, undo, redo and reopening.
   Run the picker and the window in the same single-threaded
   apartment. Closing the dialog must leave the apartment active
   so UI Automation can still reach the editing controls.
@@ -6272,8 +6281,11 @@ tree and replaces identities on revision changes. It cannot establish
 incremental cost, stable identity for surviving nodes or Narrator support.
 
 Player opts into a [server-side provider](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-serversideprovider)
-for named buttons outside scrolling content in a window without native
-fields. Keep this trial separate from the choice in open question 1.
+for named buttons in a window without native fields. Include buttons
+inside scrolling content only with the additional `SCROLL_BUTTONS`
+opt-in. Player exposes **Play** and **Play next** with the displayed
+title and format. Omit directory paths, reorder grips and offscreen
+rows. Keep this trial separate from the choice in open question 1.
 Only a reader holds the [button snapshot](../host/windows/src/buttons.rs)
 alive. Publish names, enabled state, focus and clipped bounds after
 presentation. Preserve identity across name changes. Retire a command
@@ -6284,8 +6296,11 @@ on the window's input channel. Check the presentation version on delivery.
 
 [Invoke Speed](../host/windows/tests/desktop/player.rs) from another
 process. Require the new name on the original element, unchanged playback
-and refusal after close. Qualify foreground focus, Narrator, scrolling
-and mixed native controls separately.
+and refusal after close. Scroll to the last track and back. Reject
+old commands even if the same row is visible again. Invoke **Play next**
+without starting playback. [Check clipping and duplicate titles](../host/windows/tests/player/commands.rs)
+through reordering and undo. Qualify foreground focus, Narrator,
+offscreen item navigation and mixed native controls separately.
 
 ### D6. Windows delivery, per-user packaging, unified CRT policy, Windows 10 floor, and durable-storage gate
 

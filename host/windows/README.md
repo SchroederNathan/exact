@@ -98,11 +98,20 @@ button **Change speed. Normal**. Invoking it changes the name to
 The first request schedules a presentation, even in an idle window.
 A client can then find visible buttons, check their bounds and enabled
 state, request focus or invoke them. Only the active window reports
-keyboard focus. This preview excludes windows with native input fields,
-buttons inside scrolling content and other controls such as sliders.
+keyboard focus. This preview excludes windows with native input fields
+and controls such as sliders.
 
-From a signed-in Windows session, check the name change and try the
-saved command again after closing Player. The test uses its own
+By default, buttons inside scrolling content stay private. With
+`COMMAND_BUTTONS`, set `const SCROLL_BUTTONS: bool = true;` to expose
+the visible portion of each button there too. Give list items stable
+keys and label commands with information the reader should hear.
+Player exposes track titles and formats. It leaves out directory paths.
+A command that scrolls entirely out of view expires. Find it again
+after scrolling back.
+
+From a signed-in Windows session, check the speed change, scroll to
+the last track and back, and invoke Play next. Try the old command
+again after closing Player. The test uses its own
 desktop and leaves playback stopped.
 
 ```sh
@@ -621,6 +630,13 @@ Cancel returns `Ok(None)`. In `open_table`, check the selected
 path and file contents just as you would a path argument.
 The filter helps people find a file. It cannot validate a file.
 
+Enable `new-document` to offer a blank document in the Open dialog.
+Call `choose_file_or_new(title, filter, "New blank table")` in place
+of `choose_file`. Match the returned `DocumentChoice`. Open the path
+only for `Open(path)`. Build an in-memory document for `New` and exit
+on `Cancel`. [Sheet](sheet/main.rs) uses the same parser for a new
+table and an imported TSV.
+
 Use `choose(title, Some(filter))` for multiple files and
 `choose(title, None)` for one folder. Both return an empty list
 on cancellation.
@@ -742,8 +758,13 @@ cargo build --release -p exact-windows --features sheet --bin exact-sheet
 .\target\release\exact-sheet.exe
 ```
 
-Choose one local TSV or CSV file, or pass its path at launch.
-For a guided example, choose [Market.tsv](../../apps/sheet/Market.tsv).
+Choose **New blank table** in the Open dialog to start with six
+columns and 20 rows. Select A1, type `=2*3` in **New value or formula**
+and press Ctrl+Enter. Choose **Save a copy** to create a TSV.
+Nothing is written until you save.
+
+To open an existing table, choose one local TSV or CSV file or pass
+its path at launch. For a guided example, choose [Market.tsv](../../apps/sheet/Market.tsv).
 Select B2 and enter `=20+20` in **New value or formula**. Press
 Ctrl+Enter or click **Apply to B2**. D2 becomes 140. Press End to see
 426.5 after fees. The input keeps the last replacement. Select its

@@ -3862,7 +3862,9 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [142, "Offer a blank document in the Windows Open dialog and start Sheet without reading a file (LLP 1197 D1)."],
   [16, "Honor one initial focus request in a display with permanent inputs and keep Escape available in a focused picker (LLP 1197 D2)."],
+  [5, "Opt into commands in visible list rows and retire stale requests at the viewport (LLP 1197 D5)."],
   [14, "Share the Windows shell comparison for numbered names across Files and Notes (LLP 1197 D1)."],
   [634, "Expose named buttons from the last presentation to Windows UI Automation and retire stale commands (LLP 1197 D5)."],
   [63, "Set the window's playback speed after media opens and report acceptance or refusal for the current request (LLP 1197 D1)."],

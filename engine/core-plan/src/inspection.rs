@@ -149,7 +149,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     _ if copy && (!writer || controls()) => {}
                     _ if copy => record("command.copyText", count),
                     _ if controls() && name != support::ROOT_FONT_COMMAND => {}
-                    ("saveFile", 4) if host.splits_text_export(p) => {
+                    (name, arity) if host.is_text_export(p, name, arity) => {
                         if host.counts_text_export(p, &mut export) {
                             record("command.saveFile.text", count)
                         }

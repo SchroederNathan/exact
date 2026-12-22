@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 use exact_plan::{Plan, Value};
+#[cfg(any(windows, test))]
+use exact_windows::DocumentChoice;
 use std::path::Path;
 
 #[cfg(test)]
@@ -48,12 +50,34 @@ fn read(path: &Path) -> Result<Source, String> {
     Ok(Source { text, csv })
 }
 
+#[cfg(any(windows, test))]
+fn table(
+    paths: impl Iterator<Item = std::path::PathBuf>,
+    choose: impl FnOnce() -> Result<DocumentChoice, String>,
+) -> Result<Option<Source>, String> {
+    Ok(match file::one_path(paths, choose)? {
+        DocumentChoice::Open(path) => Some(read(&path)?),
+        DocumentChoice::New => Some(Source {
+            text: "\t\t\t\t\t\n".repeat(20),
+            csv: false,
+        }),
+        DocumentChoice::Cancel => None,
+    })
+}
+
 #[cfg(windows)]
 fn launch() -> Result<(), String> {
-    let Some(path) = file::launch_path("Open a table", ("Tables", "*.tsv;*.csv"))? else {
+    let Some(source) = table(file::paths(), || {
+        exact_windows::choose_file_or_new(
+            "Open or create a table",
+            ("Tables", "*.tsv;*.csv"),
+            "New blank table",
+        )
+        .map_err(|e| e.to_string())
+    })?
+    else {
         return Ok(());
     };
-    let source = read(&path)?;
     let plan = plan()?;
     let calls = Table::new(&plan, source)?;
     exact_windows::run_with_calls(plan, calls)
