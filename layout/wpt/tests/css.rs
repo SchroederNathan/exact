@@ -148,6 +148,10 @@ impl Selectors {
         self.reads_attributes
     }
 
+    pub fn reads_style(&self) -> bool {
+        self.reads_style
+    }
+
     pub fn class_list(&self) -> bool {
         use scraper::selector::ToCss;
         static CLASS: LazyLock<Regex> =
@@ -351,7 +355,7 @@ impl Rule {
     }
 
     pub fn reads_style(&self) -> bool {
-        self.0.reads_style
+        self.0.reads_style()
     }
 
     pub fn reads_later_siblings(&self) -> bool {
