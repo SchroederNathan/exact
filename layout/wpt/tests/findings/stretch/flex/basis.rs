@@ -452,6 +452,37 @@ fn a_column_fits_replaced_widths_before_the_canvas_flexes() {
 }
 
 #[test]
+fn a_wrapping_column_collects_replaced_items_at_their_preferred_contribution() {
+    let minimum = "width:34px;min-width:min-content;max-width:15px";
+    let narrow = "min-width:min-content;max-width:7px";
+    let maximum = "max-height:min-content";
+    for (height, preferred, rule, basis, floor, column, width, used_height) in [
+        (63, 31, minimum, "content", "0", 126, 22, 11),
+        (64, 31, minimum, "content", "0", 62, 22, 11),
+        (63, 31, "width:min-content", "max-content", "0", 126, 22, 11),
+        (63, 31, "max-width:30px", "content", "0", 30, 22, 11),
+        (43, 31, maximum, "content", "auto", 22, 22, 11),
+        (63, 31, "", "19px", "auto", 126, 38, 19),
+        (63, 31, "", "19px", "min-content", 126, 38, 19),
+        (63, 31, "", "19px", "0", 62, 38, 19),
+        (12, 5, "", "content", "min-content", 46, 22, 11),
+        (12, 5, narrow, "3px", "auto", 10, 10, 5),
+    ] {
+        let canvas = format!(
+            r#"<canvas width="22" height="11" data-expected-width="{width}" data-expected-height="{used_height}"
+                       style="height:{preferred}px;flex:0 1 {basis};min-height:{floor};{rule}"></canvas>"#
+        );
+        admit(
+            &format!(
+                r#"<div id="t" style="display:inline-flex;flex-flow:column wrap;align-items:start;
+                           height:{height}px;gap:2px" data-expected-width="{column}">{canvas}{canvas}</div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
 fn an_intrinsic_column_fits_width_limits_at_the_preferred_height() {
     let minimum = "height:36px;flex:0 0 content;min-width:min-content;max-width:14px";
     let maximum = "height:36px;flex:0 0 content;max-width:min-content";

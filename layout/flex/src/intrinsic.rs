@@ -59,7 +59,7 @@ impl Intrinsic {
             }
         }
         if c.main == 0 {
-            item.supply_content(s, sizes.min_content, sizes.max_content, replaced);
+            item.supply_content(s, sizes.min_content, sizes.max_content);
         }
         let sizes = item.column_sizes(s, c, contribution);
         let pref_kw = item.keywords.preferred(child_inline_axis);
@@ -206,12 +206,15 @@ impl Intrinsic {
             };
             max = logical_size(self.c.writing, ctx.arena.with(id, |f| f.size))[0];
         }
-        let has_kw = parent.uses_intrinsic_keyword(0);
-        if !has_kw {
-            return FrameStep::Finish(FrameAnswer::Intrinsic(MinMaxSizes {
-                min_content: self.c.metrics.clamp(0, min),
-                max_content: self.c.metrics.clamp(0, max.max(min)),
-            }));
+        let metrics = self.c.metrics;
+        let limits = [metrics.min[0], metrics.max[0].unwrap_or(U::MAX)];
+        let mut raw = MinMaxSizes {
+            min_content: min,
+            max_content: max.max(min),
+        };
+        if !parent.uses_intrinsic_keyword(0) {
+            let sizes = raw.constrained(limits, None, None);
+            return FrameStep::Finish(FrameAnswer::Intrinsic(sizes));
         }
         // A parent-assigned height sets a floor on the content range.
         // With a definite inline preference it supplies both intrinsic limits.
@@ -220,14 +223,9 @@ impl Intrinsic {
                 && parent.has_intrinsic_bounds(0)
                 && self.c.metrics.size[0].is_some()
         });
-        let metrics = self.c.metrics;
         // With automatic height the block limits still constrain the range
         // used to resolve an intrinsic inline bound (CSS Sizing 4 §4.4).
         // Only the layout pass knows which margins reduce a stretch limit.
-        let mut raw = MinMaxSizes {
-            min_content: min,
-            max_content: max.max(min),
-        };
         if let Some(size) = limit {
             raw = MinMaxSizes::fixed(size);
         } else if !self.input.ignore_preferred_inline_size
@@ -245,12 +243,9 @@ impl Intrinsic {
         {
             raw = raw.constrained(metrics.ratio_inline_limits(parent), None, None);
         }
-        let out = self.input.inline_contribution(
-            parent,
-            raw,
-            [metrics.min[0], metrics.max[0].unwrap_or(U::MAX)],
-            metrics.size[0],
-        );
+        let out = self
+            .input
+            .inline_contribution(parent, raw, limits, metrics.size[0]);
         FrameStep::Finish(FrameAnswer::Intrinsic(out))
     }
 }
