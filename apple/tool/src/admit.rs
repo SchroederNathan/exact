@@ -148,8 +148,9 @@ fn collect_product_refusals(
     }
     let uses = shared.keys().copied().map(Binding).collect();
     for (node, id) in binding_declarations(plan, uses) {
+        let site = node.map_or(Binding(id), |n| NodeBinding(n, id));
         for &key in &shared[&id] {
-            report(key, node.map(|n| NodeBinding(n, id)));
+            report(key, Some(site));
         }
     }
     collect_paint_refusals(plan, gaps.paint.iter().copied(), [], refusals) || !gaps.other.is_empty()

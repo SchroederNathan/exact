@@ -62,7 +62,7 @@ fn refused_release(path: &Path) -> Vec<exact_diag::Diagnostic> {
 
 #[test]
 fn a_shared_refusal_survives_an_open_filter_and_a_missing_owner() {
-    use exact_core_plan::AdmissionSite::NodeBinding;
+    use exact_core_plan::AdmissionSite::{Binding, NodeBinding};
     use exact_plan::{NodesId, Plan};
 
     let mut plan = contract::compile(
@@ -86,7 +86,7 @@ fn a_shared_refusal_survives_an_open_filter_and_a_missing_owner() {
         assert_eq!(gaps.paint.len(), 1);
         let key = "value.style.background_image".to_owned();
         let expected = if owners == 0 {
-            vec![(key, None)]
+            vec![(key, Some(Binding(id)))]
         } else {
             (2..2 + owners)
                 .map(|i| (key.clone(), Some(NodeBinding(NodesId(i), id))))
