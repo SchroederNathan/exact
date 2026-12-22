@@ -58,43 +58,6 @@ fn refused_release(path: &Path) -> Vec<exact_diag::Diagnostic> {
 }
 
 #[test]
-fn a_filter_and_a_missing_module_keep_their_own_declarations() {
-    let dir = tempfile::tempdir().unwrap();
-    let source = r#"use PhotoAsset, pickMedia as attach from "@exact/photos"
-component App:
-  state query = "none"
-  mutation saved as shape PhotoAsset[]
-  action record:
-    send saved = attach()
-  view:
-    column:
-      text "Lake" filter=(query.trim())
-      button "Record" press=record
-"#;
-    let path = dir.path().join("app.contract");
-    fs::write(&path, source).unwrap();
-    fs::write(
-        dir.path().join("app.json"),
-        r#"{"app":{"id":"org.exact.test","name":"Test"},"packages":["@exact/photos"]}"#,
-    )
-    .unwrap();
-    let findings = refused_release(&path);
-    for (key, name) in [
-        ("style-binding.computed", "filter"),
-        ("modules.send", "attach"),
-        ("send.modules", "attach"),
-        ("completion.modules", "attach"),
-    ] {
-        let range = findings
-            .iter()
-            .find(|f| f.actual.as_deref() == Some(key))
-            .and_then(|f| f.range.as_ref())
-            .unwrap_or_else(|| panic!("missing {key} range in {findings:?}"));
-        assert_eq!(&source[range.start..range.end], name);
-    }
-}
-
-#[test]
 fn a_shared_refusal_survives_an_open_filter_and_a_missing_owner() {
     use exact_core_plan::AdmissionSite::NodeBinding;
     use exact_plan::{NodesId, Plan};

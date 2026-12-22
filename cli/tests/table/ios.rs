@@ -513,6 +513,48 @@ fn intersect_refusal_points_to_an_admitted_list_edge() {
 }
 
 #[test]
+fn a_filter_and_a_missing_module_keep_their_own_declarations() {
+    use exact_apple_tool::{build, Failure};
+
+    let source = r#"use PhotoAsset, pickMedia as attach from "@exact/photos"
+component App:
+  state query = "none"
+  mutation saved as shape PhotoAsset[]
+  action record:
+    send saved = attach()
+  view:
+    column:
+      text "Lake" filter=(query.trim())
+      button "Record" press=record
+"#;
+    let manifest = br#"{"app":{"id":"org.exact.test","name":"Test"},"packages":["@exact/photos"]}"#;
+    let app = super::Scratch::new(&[("app.contract", source.as_bytes()), ("app.json", manifest)]);
+    let options = build::Options {
+        simulator: true,
+        development: false,
+        reference: false,
+    };
+    let error =
+        build::build_app_from(options, "recorder", &app.0.join("app.contract")).unwrap_err();
+    let Failure::Admission(findings) = error else {
+        panic!("{error:?}");
+    };
+    for (key, name) in [
+        ("style-binding.computed", "filter"),
+        ("modules.send", "attach"),
+        ("send.modules", "attach"),
+        ("completion.modules", "attach"),
+    ] {
+        let range = findings
+            .iter()
+            .find(|f| f.actual.as_deref() == Some(key))
+            .and_then(|f| f.range.as_ref())
+            .unwrap_or_else(|| panic!("missing {key} range in {findings:?}"));
+        assert_eq!(&source[range.start..range.end], name);
+    }
+}
+
+#[test]
 fn module_refusal_names_only_unlinked_calls_and_explains_the_repair() {
     let entry = br#"use PhotoAsset, pickMedia as attach from "@exact/photos"
 use scheduleLocal from "@exact/notifications"
