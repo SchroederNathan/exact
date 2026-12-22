@@ -77,6 +77,60 @@ fn ratio_only_leaf_uses_the_offer_or_transfers_a_definite_height() {
     }
 }
 
+#[test]
+fn a_size_contained_float_or_flex_item_transfers_only_an_authored_ratio() {
+    let auto = LengthValue::Auto;
+    let width = LengthValue::Px(60.);
+    let height = LengthValue::Px(15.);
+    for (display, flex_direction, float) in [
+        (Display::Block, FlexDirection::Row, FloatSide::Left),
+        (Display::Flex, FlexDirection::Row, FloatSide::None),
+        (Display::Flex, FlexDirection::Column, FloatSide::None),
+    ] {
+        for (ratio_from_host, size, expected) in [
+            (true, [auto, auto], [37, 23]),
+            (true, [width, auto], [60, 23]),
+            (true, [auto, height], [37, 15]),
+            (false, [width, auto], [60, 30]),
+            (false, [auto, height], [30, 15]),
+        ] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display,
+                    flex_direction,
+                    align_items: AlignItems::FlexStart,
+                    ..block()
+                },
+            );
+            let mut style = BoxStyle {
+                size,
+                float,
+                leaf_sizing: LeafSizing::Replaced { ratio_from_host },
+                aspect_ratio: Some(AspectRatio::new(2., 1.)),
+                ..block()
+            };
+            *style.size_containment_mut() = SizeContainment {
+                inline: Some(px(37)),
+                block: Some(px(23)),
+            };
+            let leaf = tree.insert(Some(root), style);
+            let mut metrics = LeafMetrics::fixed([px(80), px(40)]);
+            metrics.ratio = Some(2.);
+            tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(metrics)))
+                .unwrap();
+            let (job, id) = layout(tree, root, 200);
+            let (_, actual) = child_of(&job, id, leaf);
+            assert_eq!(
+                [actual.width, actual.height],
+                expected.map(px),
+                "{display:?} {flex_direction:?} {size:?} host ratio {ratio_from_host}"
+            );
+        }
+    }
+}
+
 /// A replaced box keeps its natural size between opposing insets; a
 /// non-replaced box stretches between them (CSS Position 3 §5.1, §5.2).
 #[test]

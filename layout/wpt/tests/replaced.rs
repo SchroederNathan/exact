@@ -132,8 +132,7 @@ impl ReplacedInfo {
         // `LeafMetrics.ratio` is logical inline / logical block.
         leaf.ratio = natural.map(|(w, h)| if vertical { h / w } else { w / h });
 
-        let ratio_from_host = style.size_containment().is_none()
-            && leaf.ratio.is_some()
+        let ratio_from_host = leaf.ratio.is_some()
             && authored_aspect_ratio.is_none_or(|v| {
                 v.split_whitespace().any(|word| word == "auto") || style.aspect_ratio.is_none()
             });

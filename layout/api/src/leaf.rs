@@ -34,6 +34,15 @@ impl LeafSizing {
     pub fn is_replaced(self) -> bool {
         matches!(self, Self::Replaced { .. })
     }
+
+    pub(crate) fn ratio_from_host(self) -> bool {
+        matches!(
+            self,
+            Self::Replaced {
+                ratio_from_host: true
+            }
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -859,14 +868,8 @@ fn answer(
         }
     }
     let allow_definite_reuse = style.aspect_ratio.is_none() && !style.leaf_sizing.is_replaced();
-    let authored = AspectRatio::preferred(style.aspect_ratio)?.filter(|_| {
-        !matches!(
-            style.leaf_sizing,
-            LeafSizing::Replaced {
-                ratio_from_host: true
-            }
-        )
-    });
+    let authored = AspectRatio::preferred(style.aspect_ratio)?
+        .filter(|_| !style.leaf_sizing.ratio_from_host());
     let replaced = style.leaf_sizing.is_replaced();
     let intrinsic_bounds = !space.ignore_own_bounds[0] && style.has_intrinsic_bounds(0);
     let probe = if replaced
