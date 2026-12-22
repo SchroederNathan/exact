@@ -199,11 +199,14 @@ pub(super) fn place_simple_abs_children(
                 if !shrinks_to_max_content(cs) {
                     return None;
                 }
-                let max_w = simple_max_content_width(ch, env, ctx, cold, budget, depth)?;
-                if max_w > room[0] {
-                    return None;
+                let mut w = simple_max_content_width(ch, env, ctx, cold, budget, depth)?;
+                if w > room[0] {
+                    w = crate::intrinsic::simple_min_content_width(
+                        ch, env, ctx, cold, budget, depth,
+                    )?
+                    .max(room[0]);
                 }
-                child_space.available[0] = Available::Definite(max_w);
+                child_space.available[0] = Available::Definite(w);
                 shrunk = true;
             }
             let csolver = cs.display.child_solver();
@@ -585,10 +588,10 @@ pub(super) fn solve_abs_only_flex(
 }
 
 /// Whether a positioned box's automatic width is its max-content width whenever that
-/// fits: a flex container with no maximum width, a zero or automatic minimum (a bound
+/// fits: a block or flex container with no maximum width, a zero or automatic minimum (a bound
 /// changes the fit), no stretch keyword and no aspect ratio.
 fn shrinks_to_max_content(cs: &BoxStyle) -> bool {
-    cs.display == Display::Flex
+    matches!(cs.display, Display::Block | Display::Flex)
         && (cs.min_size[0] == LengthValue::Auto || cs.min_size[0].is_zero_px())
         && cs.max_size[0] == LengthValue::Auto
         && !cs.uses_stretch(0)

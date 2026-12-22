@@ -580,9 +580,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       private func hasScrollInsetBar(_ route: UInt32?) -> Bool { false }
     #endif
     private func stripSides(
-      _ strip: ViewportScroll, _ listSides: [UInt32: UIEdgeInsets]
+      _ strip: ViewportScroll, _ lists: [UInt32: UIEdgeInsets]?, _ page: UIView?
     ) -> UIEdgeInsets {
-      guard !listSides.isEmpty,
+      guard let listSides = lists,
         strip.contentInsetAdjustmentBehavior == .automatic, strip.transform.isIdentity
       else { return .zero }
       let rect = strip.frame.inset(by: strip.stripInsets)
@@ -593,20 +593,25 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       var ancestor: UIView? = group
       while let view = ancestor, view !== self {
         guard view.transform.isIdentity, view.layer.mask == nil else { return .zero }
+        let band: UIEdgeInsets
         if let parent = view as? UIScrollView {
-          // Compare the snapped frame and UIKit's insets in the credit's layout units.
           guard let id = UInt32(exactly: parent.tag), views[id] === parent,
             parent.contentSize.width <= parent.bounds.width,
             let safe = listSides[id]
           else { return .zero }
-          let local = group.convert(rect, to: parent)
-          guard sameLayoutLength(local.minX, safe.left),
-            sameLayoutLength(parent.bounds.width - local.maxX, safe.right)
-          else { return .zero }
-          return UIEdgeInsets(top: 0, left: safe.left, bottom: 0, right: safe.right)
+          band = safe
+        } else if view === page {
+          band = view.safeAreaInsets
+        } else {
+          if view.clipsToBounds { return .zero }
+          ancestor = view.superview
+          continue
         }
-        if view.clipsToBounds { return .zero }
-        ancestor = view.superview
+        let local = group.convert(rect, to: view)
+        guard sameLayoutLength(local.minX, band.left),
+          sameLayoutLength(view.bounds.width - local.maxX, band.right)
+        else { return .zero }
+        return UIEdgeInsets(top: 0, left: band.left, bottom: 0, right: band.right)
       }
       return .zero
     }
@@ -628,7 +633,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         if let owner, !scroll.isDescendant(of: owner) { continue }
         let measured = usesScrollPadding(self) ? scrollPaddingHook(self, revision, id) : nil
         if usesScrollPadding(self) && measured == nil { continue }
-        if let measured, scrollInsets.routes.count > 1,
+        if let measured,
           measured.credit.left <= 0, measured.credit.right <= 0,
           let strip = scroll as? ViewportScroll, strip.contentSize.height <= strip.bounds.height,
           strip.stripInsets != .zero || strip.contentSize.width > strip.bounds.width
@@ -643,7 +648,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       }
       func apply(
         _ id: UInt32, _ registered: UInt32?, _ scroll: UIScrollView,
-        _ measured: ExactScrollClearance?, lists: [UInt32: UIEdgeInsets] = [:]
+        _ measured: ExactScrollClearance?, lists: [UInt32: UIEdgeInsets]? = nil
       ) {
         let (route, results, page) = reconcileScrollRoute(id, scroll, registered)
         let updatePolicy =
@@ -711,7 +716,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         }
         var resizedStrip = false
         if measured != nil, let port = scroll as? ViewportScroll {
-          let sides = stripSides(port, lists)
+          let sides = stripSides(port, lists, page)
           let changing = sides != port.stripInsets
           if changing {
             returning =

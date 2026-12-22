@@ -425,3 +425,122 @@ fn seeded_thresholds_follow_later_edits_and_survive_fill_undo_and_export() {
     check(&app, before);
     assert_eq!(export(&mut app), original);
 }
+
+#[test]
+fn seeded_running_groups_reach_day_365_after_an_edit_and_undo() {
+    let mut log = String::from("Day\tMode\tDistance\tTrips\tTotal\tMean\n");
+    let formula = |name: &str, row, amounts: &str| format!("={name}(B$2:B{row},\"Bike\"{amounts})");
+    for day in 1..=365 {
+        let mode = if day % 2 == 1 { "Bike" } else { "Bus" };
+        let row = day + 1;
+        let amounts = format!(",C$2:C{row}");
+        log.push_str(&format!(
+            "{day}\t{mode}\t{day}\t{}\t{}\t{}\n",
+            formula("COUNTIF", row, ""),
+            formula("SUMIF", row, &amounts),
+            formula("AVERAGEIF", row, &amounts)
+        ));
+    }
+    let (mut app, rx) = open_with_wake(&log);
+    let key = |app: &mut Display<Table>, name| {
+        app.dispatch(Input::Stroke(name, Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+    };
+    let check = |app: &mut Display<Table>, total: &str, mean: &str| {
+        key(app, "End");
+        assert_eq!(app.host.text("value-D366").as_deref(), Some("183"));
+        assert_eq!(app.host.text("value-E366").as_deref(), Some(total));
+        assert_eq!(app.host.text("value-F366").as_deref(), Some(mean));
+    };
+    check(&mut app, "33489", "183");
+    key(&mut app, "Home");
+    click(&mut app, "C2");
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "184").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    check(&mut app, "33672", "184");
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    check(&mut app, "33489", "183");
+}
+
+#[test]
+fn seeded_running_groups_require_the_same_test_and_aligned_sources() {
+    let app = open(
+        "2\t10\t100\t=COUNTIF(A1:A2,\">=2\")\t=SUMIF(A1:A2,\">=2\",B1:B2)\t=AVERAGEIF(A1:A2,\">2\",B1:B2)\n\
+         3\t20\t200\t=COUNTIF(A1:A2,\"<=2\")\t=SUMIF(A1:A2,\">2\",C1:C2)\t=SUMIF(A1:A2,\">2\",C2:C3)\n\
+         1\t30\t300\t=COUNTIF(A1:A2,\"<=3\")\t=SUMIF(A2:A3,\">2\",C2:C3)\t=SUMIF(A2:A3,\">=1\",C2:C3)\n\
+         3\t=1/0\t400\t=COUNTIF(B1:B2,\"<=3\")\t=SUMIF(A1:A4,\">=1\",B1:B4)\t=SUMIF(A1:A3,\">=1\",B1:B3)",
+    );
+    for (row, expected) in [
+        ["2", "30", "20"],
+        ["1", "200", "300"],
+        ["2", "200", "500"],
+        ["0", "#DIV/0!", "60"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (column, value) in ["D", "E", "F"].into_iter().zip(expected) {
+            let id = format!("value-{column}{}", row + 1);
+            assert_eq!(app.host.text(&id).as_deref(), Some(value), "{id}");
+        }
+    }
+}
+
+#[test]
+fn seeded_status_edit_updates_both_totals_and_survives_export() {
+    let original = include_str!("../../../../apps/sheet/Invoices.tsv").trim_end_matches('\n');
+    let (mut app, rx) = open_with_wake(original);
+    let totals = |app: &Display<Table>, due, late| {
+        assert_eq!(app.host.text("value-E6").as_deref(), Some(due));
+        assert_eq!(app.host.text("value-F6").as_deref(), Some(late));
+    };
+    totals(&app, "500", "400");
+    click(&mut app, "B3");
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "Paid").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    totals(&app, "260", "160");
+    totals(&open(&export(&mut app)), "260", "160");
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    totals(&app, "500", "400");
+    assert_eq!(export(&mut app), original);
+}
+
+#[test]
+fn seeded_status_tests_select_amounts_without_reading_inactive_branches() {
+    let app = open(concat!(
+        " paid \t=IF($A1=\"PAID\",0,1/0)\t=IF(A1<>\"paid\",1,2)\t=IF(\"Paid\"=A1,3,4)\n",
+        "A \"B\"\t=IF(A2=\"A \"\"B\"\"\",5,6)\t=IF(A3=\"\",7,8)\t=IF(A2=\"*\",9,10)\n",
+        "\t=IF(A3<>\"\",11,12)\t=IF(0,IF(Z9=\"Yes\",1,0),13)\t=IF(1,14,IF(A1=\"no,1,2))\n",
+        "12\t=IF(A4=\"12\",15,16)\t=IF(C4=\"Paid\",0,1)\t=IF(A1=\"Paid\",1/0,0)"
+    ));
+    for (cell, expected) in [
+        ("B1", "0"),
+        ("C1", "2"),
+        ("D1", "3"),
+        ("B2", "5"),
+        ("C2", "7"),
+        ("D2", "10"),
+        ("B3", "12"),
+        ("C3", "13"),
+        ("D3", "#ERROR!"),
+        ("B4", "16"),
+        ("C4", "#CYCLE!"),
+        ("D4", "#DIV/0!"),
+    ] {
+        assert_eq!(
+            app.host.text(&format!("value-{cell}")).as_deref(),
+            Some(expected),
+            "{cell}"
+        );
+    }
+}

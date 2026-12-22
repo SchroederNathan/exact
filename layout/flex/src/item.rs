@@ -427,7 +427,7 @@ impl Item {
         let probe = !intrinsic_main
             && self.metrics.has_ratio()
             && (self.metrics.size[1].is_some() || fit && (fixed || self.stretch));
-        if !intrinsic_main && !fit && (fixed || self.stretch && !probe) {
+        if !intrinsic_main && !fit && (fixed || self.stretch && self.single_line && !probe) {
             return None;
         }
         // A definite main preference still needs a content measurement
