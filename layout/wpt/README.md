@@ -1200,21 +1200,26 @@ refuse lost matches by name, and the ordinary replay names new matches.
   script edits and checks affected by the harness log. Both browser
   documents retain the spaces and separators.
 
-  A normal block directly inside the body can also group text-free inline
-  containers with fixed widths and heights. In that case every check must
-  measure the border-box size of a container or its direct child. This
-  excludes the block's own height, which depends on wrapping.
+  A block in the body can group text-free inline containers with fixed
+  sizes. Check only their border-box sizes or those of their direct
+  children. The block's own height depends on wrapping.
 
   In a horizontal block with regular 16 px serif and normal line height,
-  the pinned browser measures a space at 4 px when the checker runs.
-  Keep collapsible whitespace between baseline-aligned replaced inlines
-  and inline-blocks in the line breaker. Require normal whitespace,
+  keep the pinned browser's 4 px spaces between baseline-aligned replaced
+  inlines and inline-blocks in the line breaker. Require normal whitespace,
   nonnegative pixel margins on the boxes, no generated content in the
   row and no script edits. An inline-block can be empty or contain one
   empty block or inline-block. A container with a child must have visible
   overflow and the same line metrics as the row. Exclude block children
   that create scroll containers. The browser can use their synthesized
   baseline even when the child has no line of text.
+
+  Keep these spaces between fixed-width inline blocks containing one flex
+  container. One static call can check flex border-box widths there and
+  directly in the body. Require an unstyled root and body. A leading empty
+  `div#log` styled only as an inline-block with zero line height can be the
+  first target. A following block flex container keeps the log on its own
+  line. Count its visit even though only later targets have expectations.
 
   A 100 px canvas, a space and a 50 px inline-block fit a 154 px line.
   At 153 px the inline-block wraps. Its baseline comes from the last
@@ -1352,7 +1357,7 @@ a nonnumeric attribute fails against a finite CSSOM observation.
 | Order | Attribute or step | Pinned expression | Observation |
 | --- | --- | --- | --- |
 | Before checks | Selector | `document.querySelectorAll(selectorList)` | Snapshot at the call, in document order |
-| Per selected node | Visit | `checkExpectedValues(t, node.parentNode, prefix)`, then `checkSubtreeExpectedValues(t, node, prefix)` | Parent, then the selected node and descendants in preorder. Require an expectation per target except for grids awaiting their first track edit. Limit all calls together to 65,536 visits. |
+| Per selected node | Visit | `checkExpectedValues(t, node.parentNode, prefix)`, then `checkSubtreeExpectedValues(t, node, prefix)` | Parent, then the selected node and descendants in preorder. Require an expectation per target except for the isolated flex progress log and grids awaiting their first track edit. Limit all calls together to 65,536 visits. |
 | Per visited node | Keys and presence | `assert_true(validData.has(name), name + " is a valid data attribute")`, then `output.checked \|= !!result` | Recognized keys, with the checker's `data-test*` exception |
 | 1 | `data-expected-width` | `assert_tolerance(node.offsetWidth, expectedWidth, ...)` | Snapped border-box width |
 | 2 | `data-expected-height` | `assert_tolerance(node.offsetHeight, expectedHeight, ...)` | Snapped border-box height |

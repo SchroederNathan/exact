@@ -461,6 +461,7 @@ impl Checks {
             &doc.checked,
             &empty,
             None,
+            case.flex_progress,
         )?;
         checks.check_inline_white_space(doc, case)?;
         Ok(checks)
@@ -503,6 +504,7 @@ impl Checks {
             std::collections::BTreeMap<String, String>,
         >,
         grids: Option<&StagedGrids>,
+        flex_progress: Option<usize>,
     ) -> Result<Self, String> {
         let mut by_element = Vec::new();
         for visits in visit_lists {
@@ -518,6 +520,7 @@ impl Checks {
             )?;
             if by_element.len() == before
                 && !matches!((grids, visits.as_slice()), (Some(series), [_, grid, ..]) if series.pending.contains(grid))
+                && !matches!(visits.as_slice(), [_, log] if Some(*log) == flex_progress)
             {
                 return Err("unchecked target".into());
             }

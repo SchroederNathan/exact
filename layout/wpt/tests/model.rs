@@ -16,6 +16,7 @@ use crate::{
 pub(crate) use controls::{field_metrics, select_size};
 use exact_layout::*;
 pub(crate) use grid_tracks::grid_area_parent;
+use inline_spacing::css_whitespace;
 use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
@@ -115,6 +116,7 @@ pub struct Case {
     pub nodes: Vec<NodeKey>,
     pub hidden: Vec<bool>,
     pub verified_font: Vec<bool>,
+    pub flex_progress: Option<usize>,
     pub reading: crate::reading::Styles,
     /// The root or the body is right-to-left, so the viewport can scroll leftward.
     pub rtl: bool,
@@ -1037,6 +1039,7 @@ pub fn convert_with_overrides(
     add.atomic_tables = add.atomic_table_offsets().unwrap_or_default();
     add.validate_stretched_parts()?;
     add.node(0, None, false)?;
+    let flex_progress = add.flex_progress();
     let unverified_rows = add.unverified_rows;
     controls::validate_box_sizing_edits(doc, &styles)?;
     trim::apply(doc, &styles, &nodes, &mut tree)?;
@@ -1072,6 +1075,7 @@ pub fn convert_with_overrides(
         nodes,
         hidden,
         verified_font,
+        flex_progress,
         reading: crate::reading::Styles {
             elements,
             before: before_reading,
@@ -1104,11 +1108,6 @@ struct Build<'a, 'doc, 'font> {
     fixed_lines: BTreeMap<usize, LeafMetrics>,
     single_lines: &'a BTreeMap<usize, LeafMetrics>,
     atomic_tables: BTreeSet<usize>,
-}
-
-fn css_whitespace(text: &str) -> bool {
-    text.bytes()
-        .all(|c| matches!(c, b' ' | b'\n' | b'\t' | b'\r'))
 }
 
 mod breaks;

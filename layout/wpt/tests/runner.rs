@@ -601,6 +601,7 @@ pub fn evaluate_scripted(
             &visit_lists,
             &attr_overrides,
             grids.as_ref(),
+            None,
         )?;
         if let Some(series) = &mut grids {
             if series.progress_body.is_none() {

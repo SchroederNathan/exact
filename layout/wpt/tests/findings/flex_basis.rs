@@ -118,3 +118,99 @@ fn bound_the_number_of_clones_before_appending_the_first_one() {
     );
     refuse(CASES, &copies(129), "script");
 }
+
+pub(crate) const MINIMUMS: &str = r#"<style>
+        div {display:inline-block;line-height:0}
+        .row {display:flex;flex-wrap:wrap;width:6px;min-width:fit-content}
+        .row > div {width:24px;height:10px}
+        </style><body onload="checkLayout('body > div')">
+        <div id="log"></div>
+        <div class="row" data-expected-width="48"><div></div><div></div></div>
+        <div style="width:32px">
+            <div class="row" data-expected-width="32"><div></div><div></div></div>
+        </div>
+        <div style="width:12px">
+            <div class="row" data-expected-width="24"><div></div><div></div></div>
+        </div>"#;
+
+#[test]
+fn wrapping_flex_minimums_take_the_offer_from_each_inline_block() {
+    let page = MINIMUMS;
+    let run = fixture(page, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!(
+        (run.reading.harness_tests, run.reading.expectations),
+        (4, 3)
+    );
+    let no_log = page.replace(r#"<div id="log"></div>"#, "");
+    admit(&no_log, "");
+    refuse(&no_log.replacen("class=", "id=log class=", 1), "", "font");
+    refuse(&no_log.replacen("style=", "id=log style=", 1), "", "font");
+    let wider = page.replace("width:32px", "width:40px");
+    assert!(matches!(
+        fixture(&wider, "", HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "40"
+    ));
+    for change in [
+        page.replace("id=\"log\"", "id=\"log\" data-expected-width=\"0\""),
+        page.replace("width:32px", "width:32px;position:relative"),
+        page.replace("data-expected-width=\"32\"", "data-offset-x=\"8\""),
+    ] {
+        refuse(&change, "", "font");
+    }
+    for change in [
+        page.replace("data-expected-width=\"32\"", ""),
+        page.replace("id=\"log\"", "id=\"other\""),
+        page.replace("width:32px", "width:32px;float:left"),
+    ] {
+        refuse(&change, "", "unchecked target");
+    }
+}
+
+#[test]
+fn the_progress_log_must_not_size_the_flex_containing_block() {
+    let page = r#"<style>
+        #log {display:inline-block;line-height:0}
+        .row {display:flex;flex-wrap:wrap;min-width:fit-content}
+        .row > div {width:24px;height:10px}
+        </style><body onload="checkLayout('body > div')">
+        <div id="log"></div>
+        <div class="row" data-expected-width="48"><div></div><div></div></div>"#;
+    let full = page.replace("48", "784");
+    admit(&full, "");
+    for change in [
+        full.replace("line-height:0", "line-height:normal"),
+        full.replace("line-height:0", "line-height:0;width:60px"),
+        full.replace("id=\"log\"", "id=\"other\""),
+        full.replace("data-expected-width=\"784\"", ""),
+        full.replace("body > div", "#log"),
+        full.replace("body > div", "#log', false);checkLayout('.row"),
+    ] {
+        refuse(&change, "", "unchecked target");
+    }
+    for ancestor in ["html", "body"] {
+        for width in ["min-content", "max-content", "fit-content"] {
+            let rule = format!("{ancestor} {{width:{width}}}</style>");
+            refuse(&page.replace("</style>", &rule), "", "unchecked target");
+        }
+    }
+}
+
+#[test]
+fn a_space_can_wrap_a_flex_wrapper_past_the_viewport() {
+    let page = r#"<style>
+        div {display:inline-block;line-height:0}
+        .row {display:flex;height:300px}
+        </style><body onload="checkLayout('body > div')">
+        <div id="log"></div>
+        <div class="row" style="height:1px" data-expected-width="784"></div>
+        <div style="width:390px"><div class="row" data-expected-width="390"></div></div>
+        <div style="width:390px"><div class="row" data-expected-width="390"></div></div>"#;
+    admit(page, "");
+    let wrapped = page.replacen("390", "391", 2);
+    refuse(&wrapped, "", "scrollbar geometry");
+    admit(
+        &wrapped.replace("</div>\n        <div style", "</div><div style"),
+        "",
+    );
+}
