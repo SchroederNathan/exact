@@ -259,7 +259,6 @@ pub(crate) struct Alternatives {
 /// templates, and shorthand keep closed admission so layout solver selection stays exact.
 pub fn open_style_supported(p: P) -> bool {
     p.font_relative_length()
-        || crate::style_selection::typography_property(p)
         || p.border_style_side().is_some()
         || p.border_width_side().is_some()
         || matches!(
@@ -291,7 +290,15 @@ pub fn open_style_supported(p: P) -> bool {
                 | P::SCROLL_SNAP_STOP
                 | P::SCROLL_SNAP_ALIGN
                 | P::ASPECT_RATIO
+                | P::LINE_CLAMP
+                | P::WHITE_SPACE
+                | P::TEXT_OVERFLOW
                 | P::TEXT_DECORATION
+                | P::OVERFLOW_WRAP
+                | P::HYPHENS
+                | P::TEXT_WRAP_STYLE
+                | P::TEXT_BOX_TRIM
+                | P::TEXT_BOX_EDGE
                 | P::TEXT_TRANSFORM
                 | P::OPACITY
         )

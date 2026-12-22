@@ -523,25 +523,20 @@ pub fn measures_typography(plan: &Plan) -> bool {
 }
 
 pub(super) fn typography_style(b: &BindingsRow) -> bool {
-    b.kind == BindingKind::Style
-        && support::binding(b.kind, b.id)
-            .and_then(support::Lower::style)
-            .is_some_and(typography_property)
-}
-
-pub(super) fn typography_property(p: exact_core::style_ir::StylePropId) -> bool {
-    use exact_core::style_ir::StylePropId as P;
+    use StyleId::*;
     matches!(
-        p,
-        P::LETTER_SPACING
-            | P::LINE_CLAMP
-            | P::WHITE_SPACE
-            | P::TEXT_OVERFLOW
-            | P::OVERFLOW_WRAP
-            | P::HYPHENS
-            | P::TEXT_WRAP_STYLE
-            | P::TEXT_BOX_TRIM
-            | P::TEXT_BOX_EDGE
+        b.style_id(),
+        Some(
+            LetterSpacing
+                | LineClamp
+                | WhiteSpace
+                | TextOverflow
+                | OverflowWrap
+                | Hyphens
+                | TextWrapStyle
+                | TextBoxTrim
+                | TextBoxEdge
+        )
     )
 }
 
