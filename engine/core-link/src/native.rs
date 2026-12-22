@@ -471,7 +471,8 @@ pub fn uikit_filter_repair<'a>(
 }
 
 /// A filter refusal can stop emission before it reports other open paints.
-/// Literal choices cannot repair a style the host refuses outright.
+/// Use the archive's literal parser. A metric or a linked declaration
+/// already has a literal value, and a rejected style needs its own repair.
 pub fn unlinked_uikit_paint<'a>(
     p: &'a Plan,
     missing: &'a exact_core_plan::Counts,
@@ -517,6 +518,10 @@ pub fn paint_refusal(p: &Plan, gaps: &[PaintGap]) -> (String, &'static str) {
         let hint = "Apply filter to a standalone text label or image. Move the background and border to a wrapper.";
         let message = format!("UIKit cannot draw this foreground blur ({FILTER_VALUE}). {hint}");
         return (message, hint);
+    }
+    if !gaps.is_empty() && gaps.iter().all(|(key, _)| *key == FILTER_VALUE) {
+        let message = format!("UIKit received an unsupported filter value. {UIKIT_FILTER_REPAIR}");
+        return (message, UIKIT_FILTER_REPAIR);
     }
     let fields = gaps
         .iter()

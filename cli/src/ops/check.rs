@@ -516,7 +516,7 @@ pub(super) fn check_source(
             }
         }
         if let Some((mut missing, mut sites)) = gaps {
-            if host == "ios" && !preview {
+            if host == "ios" {
                 admit::prefer_style_refusals(&plan, &mut missing, &mut sites, &mut ios_refusals);
             }
             admit::push_admission_missing(

@@ -187,6 +187,40 @@ fn a_filter_refusal_preserves_other_missing_paint_readers() {
 }
 
 #[test]
+fn recovered_paint_refusals_match_the_uikit_emitter() {
+    let p = contract::compile(
+        r#"component App:
+  state query = "none"
+  state x = 1
+  view:
+    column:
+      text "Lake" filter="none"
+      text "Peak" color-scheme=(query.trim()) opacity=(x / 2)
+      view background-image=(query.trim())
+      text "Sky" color-scheme=(query == "day" ? "light" : "dark")
+      view width=12 height=12 rotate="2deg"
+"#,
+    )
+    .unwrap();
+    let mut emitted = exact_core_link::ProductGaps::default();
+    let error = exact_core_link::emit_apple_with_sites(
+        &p,
+        false,
+        false,
+        exact_core_plan::AdmissionHost::UIKit,
+        Some(true),
+        false,
+        &mut emitted,
+    )
+    .unwrap_err();
+    assert!(emitted.other.is_empty());
+    assert_eq!(emitted.paint.len(), 2, "{error}: {:?}", emitted.paint);
+    let recovered =
+        exact_core_link::unlinked_uikit_paint(&p, &Default::default()).collect::<Vec<_>>();
+    assert_eq!(recovered, emitted.paint);
+}
+
+#[test]
 fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
     let source = r#"component App:
   state query = " "

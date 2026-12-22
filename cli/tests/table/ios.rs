@@ -131,6 +131,12 @@ fn ios_distinguishes_an_invalid_filter_from_an_unsupported_surface() {
             .find(|err| err.range.as_ref().is_some_and(|range| range.line == line))
             .unwrap();
         assert_eq!(error.actual.as_deref(), Some("value.style.filter"));
+        let cause = if line == 5 {
+            "unsupported filter value"
+        } else {
+            "cannot draw this foreground blur"
+        };
+        assert!(error.message.contains(cause), "{error:?}");
         let advice = error.expected.as_deref().unwrap();
         assert!(advice.contains(hint) && !advice.contains(wrong), "{advice}");
     }
