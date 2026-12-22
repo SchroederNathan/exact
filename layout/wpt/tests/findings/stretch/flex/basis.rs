@@ -456,6 +456,70 @@ fn a_column_fits_each_intrinsic_contribution_to_its_own_offer() {
 }
 
 #[test]
+fn a_column_transfers_height_limits_before_resolving_intrinsic_width_bounds() {
+    for display in ["block", "grid", "flex"] {
+        for (outer, rule, column, width, height) in [
+            (
+                "max-content",
+                "max-height:10px;min-width:fit-content",
+                20,
+                20,
+                10,
+            ),
+            (
+                "min-content",
+                "max-height:8px;min-width:fit-content",
+                16,
+                16,
+                8,
+            ),
+            (
+                "max-content",
+                "min-height:20px;max-width:min-content",
+                40,
+                40,
+                20,
+            ),
+            (
+                "auto",
+                "height:fit-content;max-height:8px;min-width:fit-content",
+                16,
+                16,
+                8,
+            ),
+            (
+                "max-content",
+                "height:50%;max-height:8px;min-width:fit-content",
+                16,
+                16,
+                8,
+            ),
+            (
+                "max-content",
+                "width:10px;max-height:10px;min-width:fit-content;margin:0 5px",
+                30,
+                20,
+                10,
+            ),
+        ] {
+            admit(
+                &format!(
+                    r#"{AHEM}<div style="width:30px;font:10px/1 Ahem">
+                        <div id="t" style="display:inline-flex;flex-direction:column;width:{outer}"
+                             data-expected-width="{column}">
+                            <div style="display:{display};aspect-ratio:2;{rule}"
+                                 data-expected-width="{width}" data-expected-height="{height}">
+                                <div>AA BB</div>
+                            </div>
+                        </div></div>"#
+                ),
+                READY,
+            );
+        }
+    }
+}
+
+#[test]
 fn a_column_fits_width_limits_between_the_item_margins() {
     for (rule, width, height) in [
         ("width:10px;min-width:fit-content;margin:0 5px", 30, 20),

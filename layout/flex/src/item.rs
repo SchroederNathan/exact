@@ -535,8 +535,8 @@ impl Item {
             space.ignore_own_bounds[0] = raw;
         }
     }
-    // Line collection and sizing at max-content use the same preferred
-    // contribution. The content basis can change once the column has a width.
+    // The column asks for raw content when it must fit an intrinsic width
+    // bound. Transfer height limits before fitting either contribution.
     pub fn column_sizes(&self, s: &BoxStyle, c: &Container, mut sizes: MinMaxSizes) -> MinMaxSizes {
         if !self.fits_column_width(s, c) || s.leaf_sizing.is_replaced() {
             return sizes;
@@ -548,7 +548,10 @@ impl Item {
                 sizes = MinMaxSizes::fixed(width.max(floor));
             }
         }
-        if self.single_line || !self.metrics.has_ratio() || self.metrics.size[1].is_some() {
+        if !self.metrics.has_ratio()
+            || self.metrics.size[1].is_some()
+            || self.single_line && !s.has_intrinsic_bounds(0)
+        {
             return sizes;
         }
         if self.stretch_bound {
