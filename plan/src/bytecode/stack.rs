@@ -190,11 +190,14 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
             ToString if matches!(args.next()?.0, Bool | Number | String) => (String, Plain),
             IndexOf | Includes => {
                 let needle = args.next()?.0;
-                match (args.next()?.0, needle) {
-                    (List, _) | (String, String) if call == Includes => (Bool, Plain),
-                    (List, _) | (String, String) => (Number, Plain),
+                matches!(needle, Bool | Number | String).then_some(())?;
+                match args.next()? {
+                    (String, _) if needle == String => {}
+                    (List, Scalar(item)) if item == needle => {}
+                    (List, Empty) => {}
                     _ => return None,
                 }
+                (if call == Includes { Bool } else { Number }, Plain)
             }
             _ => call.fixed_result(p, || args.next())?,
         };

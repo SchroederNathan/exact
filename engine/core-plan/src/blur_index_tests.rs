@@ -198,6 +198,8 @@ fn an_index_source_checks_the_inputs_to_list_calls() {
             r#"(query.isEmpty() ? source : Entry(names=["Hill"])).names"#,
         ),
         ("2", r#""no""#, "range(source)"),
+        ("2", r#""no""#, "[1, 2].includes(source) ? [1] : []"),
+        ("2", r#""no""#, "[1, 2].indexOf(source) >= 0 ? [1] : []"),
         ("true", "2", r#"["Lake"].filter(s => source)"#),
         (r#"["Lake"]"#, "2", "Entry(names=source).names"),
         (r#"["Lake"]"#, "[2]", "Entry(names=source).names"),

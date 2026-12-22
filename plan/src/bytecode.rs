@@ -530,6 +530,13 @@ mod tests {
             ),
             (Stdlib::Flat, vec![rows], numbers),
             (Stdlib::Concat, vec![(List, Empty), strings], strings),
+            (Stdlib::Includes, vec![numbers, (Number, Plain)], marker),
+            (Stdlib::Includes, vec![(List, Empty), marker], marker),
+            (
+                Stdlib::IndexOf,
+                vec![(String, Plain), (String, Plain)],
+                (Number, Plain),
+            ),
             (
                 Stdlib::T,
                 vec![(String, Plain), (String, Plain), strings],
@@ -547,6 +554,9 @@ mod tests {
             (Stdlib::Flat, vec![numbers]),
             (Stdlib::At, vec![strings, marker]),
             (Stdlib::Concat, vec![numbers, strings]),
+            (Stdlib::IndexOf, vec![numbers, (String, Plain)]),
+            (Stdlib::Includes, vec![strings, (Number, Plain)]),
+            (Stdlib::Includes, vec![rows, numbers]),
             (Stdlib::T, vec![(String, Plain), (String, Plain), numbers]),
             (Stdlib::ParseNumber, vec![marker]),
             (Stdlib::Range, vec![]),
