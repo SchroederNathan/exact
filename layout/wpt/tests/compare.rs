@@ -486,7 +486,7 @@ fn complete_flex_group(
     };
     if !doc.single_static_check()
         || !doc.inline_call
-        || doc.harness_log().is_some()
+        || !doc.stable_when_logging()
         || hidden[parent]
         || !flex(tree.style(nodes[parent]).display)
     {
@@ -505,7 +505,9 @@ fn complete_flex_group(
                 && style.display != Display::Contents
                 && matches!(style.position, Position::Static | Position::Relative)
         })
-        && only_box_sizes(doc, |i, _| doc.elements[i].parent == Some(parent))
+        && only_item_metrics(doc, |p, metric| {
+            p == parent && matches!(metric, Metric::OffsetSize(_) | Metric::Bounds(_))
+        })
 }
 
 impl Checks {

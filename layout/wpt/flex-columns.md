@@ -32,6 +32,14 @@ Count a negative outer size as zero only when choosing breaks. Signed
 margins still affect the free space each line distributes.
 [CSS Flexbox 2 §9.7](https://drafts.csswg.org/css-flexbox-2/#algo-balance)
 
+The harness counts checks across the whole call. A single inline call
+can select all the in-flow items of one flex container in document order
+and check border-box sizes on just some of them. Require visible items
+without descendant elements, no existing log and no selectors that
+depend on later siblings. Visit every item in both browser documents
+and validate every key. A 150 px item can occupy the first line alone
+even when all three width checks apply to the second line.
+
 ## Nested flex columns
 
 An inline flex column can contain a second flex column as its sole item.

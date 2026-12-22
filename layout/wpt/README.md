@@ -1358,7 +1358,7 @@ a nonnumeric attribute fails against a finite CSSOM observation.
 | Order | Attribute or step | Pinned expression | Observation |
 | --- | --- | --- | --- |
 | Before checks | Selector | `document.querySelectorAll(selectorList)` | Snapshot at the call, in document order |
-| Per selected node | Visit | `checkExpectedValues(t, node.parentNode, prefix)`, then `checkSubtreeExpectedValues(t, node, prefix)` | Parent, then the selected node and descendants in preorder. Require an expectation per target except for the isolated flex progress log and grids awaiting their first track edit. Limit all calls together to 65,536 visits. |
+| Per selected node | Visit | `checkExpectedValues(t, node.parentNode, prefix)`, then `checkSubtreeExpectedValues(t, node, prefix)` | Parent, then the selected node and descendants in preorder. Require an expectation per target except for a [complete group of flex items](flex-columns.md#balanced-wrapping), the isolated flex progress log and grids awaiting their first track edit. Limit all calls together to 65,536 visits. |
 | Per visited node | Keys and presence | `assert_true(validData.has(name), name + " is a valid data attribute")`, then `output.checked \|= !!result` | Recognized keys, with the checker's `data-test*` exception |
 | 1 | `data-expected-width` | `assert_tolerance(node.offsetWidth, expectedWidth, ...)` | Snapped border-box width |
 | 2 | `data-expected-height` | `assert_tolerance(node.offsetHeight, expectedHeight, ...)` | Snapped border-box height |

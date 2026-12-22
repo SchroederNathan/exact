@@ -898,7 +898,7 @@ pub(crate) const BALANCED_ITEMS: &str = r#"<style>
     </div>"#;
 
 #[test]
-fn flex_siblings_share_one_width_check_but_keep_every_target() {
+fn a_flex_item_without_a_width_check_still_counts_as_a_target() {
     let script = "<script>checkLayout('#t > div')</script>";
     let run = |page: &str| fixture(page, script, HARNESS);
     let result = run(BALANCED_ITEMS);
@@ -924,12 +924,52 @@ fn flex_siblings_share_one_width_check_but_keep_every_target() {
         r#"style="width:150px" data-expected-width="99""#,
     );
     assert!(matches!(run(&first).outcome, Outcome::Differs(d) if d.got == "100"));
-    let full = first
-        .replace(r#""99""#, r#""100""#)
-        .replace(r#"id="t""#, r#"id="t" data-expected-height="30""#);
-    admit(&full, CHECK);
     let unknown = first.replace("data-expected-width=\"99\"", "data-expected-wdith=\"100\"");
     refuse(&unknown, script, "expectation data-expected-wdith");
+}
+
+#[test]
+fn balanced_flex_lines_keep_signed_margins_when_growing() {
+    let row = BALANCED_ITEMS
+        .replace(
+            r#"style="width:150px""#,
+            r#"style="width:150px" data-expected-width="100""#,
+        )
+        .replace(r#"id="t""#, r#"id="t" data-expected-height="30""#);
+    admit(&row, CHECK);
+    let clamped = row.replace(r#"width="120""#, r#"width="70""#);
+    assert!(matches!(fixture(&clamped, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.got == "120"));
+}
+
+#[test]
+fn unmeasured_flex_items_require_a_complete_static_group() {
+    let script = "<script>checkLayout('#t > div')</script>";
+    for page in [
+        BALANCED_ITEMS.replace("display:flex", "display:block"),
+        BALANCED_ITEMS.replace("<style>", r#"<div id="log"></div><style>"#),
+        BALANCED_ITEMS.replace("width:150px", "width:150px;position:absolute"),
+        BALANCED_ITEMS.replace("width:150px", "width:150px;display:none"),
+        BALANCED_ITEMS.replace(r#"<div id="t">"#, r#"<div id="t"><span></span>"#),
+        BALANCED_ITEMS.replacen("</div>", "<div></div></div>", 1),
+        BALANCED_ITEMS.replace("data-expected-width", "data-offset-x"),
+        BALANCED_ITEMS.replace("data-expected-width", "data-expected-client-width"),
+        BALANCED_ITEMS.replace("</style>", "#t:last-child {width:30px}</style>"),
+    ] {
+        refuse(&page, script, "unchecked target");
+    }
+    refuse(
+        BALANCED_ITEMS,
+        "<script>checkLayout('#t > div', false);checkLayout('#t')</script>",
+        "unchecked target",
+    );
+    refuse(
+        BALANCED_ITEMS,
+        "<script>window.onload = () => {checkLayout('#t > div');};</script>",
+        "unchecked target",
+    );
+    let none = BALANCED_ITEMS.replace("data-expected-width", "data-test-width");
+    refuse(&none, script, "no checked expectations");
 }
 
 #[test]
