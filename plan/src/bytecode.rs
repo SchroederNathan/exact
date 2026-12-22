@@ -637,6 +637,7 @@ mod tests {
         let both = builder.string_enum(&["Lake".into(), "Hill".into()]);
         let small = builder.list_with_maximum(single, core::num::NonZeroU32::new(1));
         let large = builder.list_with_maximum(both, core::num::NonZeroU32::new(2));
+        let limit = builder.list_with_maximum(both, core::num::NonZeroU32::new(u32::MAX));
         let all = builder.list(both);
         let row = builder.record("Row", &[("places", large)]);
         let hill = (String, Literal(builder.str("Hill")));
@@ -665,6 +666,12 @@ mod tests {
         let slice = types.call(p, Stdlib::Slice, &mut stack).unwrap();
         assert_eq!(slice.0, List);
         assert!(types.assign(p, slice, large).is_none());
+        for (other, fits) in [(large, true), (limit, false)] {
+            let mut args = vec![declared(p, large), declared(p, other)];
+            let joined = types.call(p, Stdlib::Concat, &mut args).unwrap();
+            assert_eq!(types.assign(p, joined, limit).is_some(), fits);
+            assert!(types.assign(p, joined, all).is_some());
+        }
     }
 
     #[test]

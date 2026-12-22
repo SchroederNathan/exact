@@ -772,7 +772,7 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
                 let max = self
                     .maximum(p, x)
                     .zip(self.maximum(p, y))
-                    .map(|(a, b)| a.saturating_add(b));
+                    .and_then(|(a, b)| a.checked_add(b));
                 self.limit(p, both, max)?
             }
             Flat => match take(List)? {
