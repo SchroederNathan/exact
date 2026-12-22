@@ -252,6 +252,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   together. On in-flow items, `content` measures the content even when
   `auto` would use a preferred size. With `stretch`, fit the margin box
   to the container's inner main size.
+- **[Balanced wrapping](flex-columns.md#balanced-wrapping).** Pass `balance`
+  to the flex solver before it distributes free space on each line.
 - **Size containment.** A horizontal inline block directly under an
   unstyled body can use `contain: size`. An empty `div`, `span` or
   `button` may have a generated block. Keep the button's native font

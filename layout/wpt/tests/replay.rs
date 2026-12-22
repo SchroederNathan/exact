@@ -201,6 +201,7 @@ mod seeds {
             &crate::findings::flex_lines::COLUMNS.replace(r#", "column-reverse""#, ""),
         );
         let minimums = scripted(crate::findings::flex_basis::MINIMUMS);
+        let balanced = simple("", crate::findings::flex_lines::BALANCED);
         let groups = scripted(&format!(
             "{}{}",
             crate::findings::block_in_inline::TEMPLATE,
@@ -291,6 +292,11 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            same("balanced-flex-lines", balanced.clone(), "pass"),
+            Seed {
+                edit: Some(("flex-wrap:balance;", "flex-wrap:wrap;")),
+                ..same("greedy-flex-lines", balanced, "reading-differs")
+            },
             same("flex-minimums", minimums.clone(), "pass"),
             Seed {
                 edit: Some(("width:32px;", "width:40px;")),

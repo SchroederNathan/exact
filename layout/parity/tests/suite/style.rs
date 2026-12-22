@@ -366,8 +366,10 @@ pub fn compute_for_node_with_columns(
                 s.flex_direction = keyword!(v,FlexDirection,"row"=>Row,"row-reverse"=>RowReverse,"column"=>Column,"column-reverse"=>ColumnReverse)
             }
             "flex-wrap" => {
-                s.flex_wrap =
-                    keyword!(v,FlexWrap,"wrap"=>Wrap,"nowrap"=>Nowrap,"wrap-reverse"=>WrapReverse)
+                s.flex_wrap = keyword!(
+                    v, FlexWrap, "wrap" => Wrap, "nowrap" => Nowrap, "wrap-reverse" => WrapReverse,
+                    "balance" => Balance, "wrap-reverse balance" => BalanceReverse
+                )
             }
             "flex-grow" => s.flex_grow = number(v),
             "flex-shrink" => s.flex_shrink = number(v),

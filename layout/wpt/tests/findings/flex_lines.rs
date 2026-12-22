@@ -850,3 +850,86 @@ fn inline_offsets_and_labels_cannot_change_the_break_policy() {
     refuse(&label, READY, "inline white space");
     admit(&label.replace("label", "span"), READY);
 }
+
+pub(crate) const BALANCED: &str = r#"<style>
+    #t {position:relative;display:flex;width:100px;gap:10px;flex-wrap:balance}
+    #t > div {width:25px;height:10px}
+    </style>
+    <div id="t" data-expected-height="30">
+        <div></div><div></div>
+        <div data-offset-y="20" data-offset-x="0"></div><div></div>
+    </div>"#;
+
+#[test]
+fn balanced_flex_lines_move_the_third_item_before_distributing_space() {
+    for rule in [
+        "flex-wrap:balance",
+        "flex-wrap:wrap balance",
+        "flex-wrap:balance wrap",
+        "flex-flow:row balance",
+        "flex-flow:balance wrap row",
+    ] {
+        admit(&BALANCED.replace("flex-wrap:balance", rule), CHECK);
+    }
+    let greedy = BALANCED.replace("balance", "wrap");
+    assert!(matches!(
+        fixture(&greedy, CHECK, HARNESS).outcome,
+        Outcome::Differs(_)
+    ));
+    let reversed = BALANCED.replace(r#"data-offset-y="20""#, r#"data-offset-y="0""#);
+    for rule in [
+        "flex-wrap:wrap-reverse balance",
+        "flex-wrap:balance wrap-reverse",
+        "flex-flow:row wrap-reverse balance",
+    ] {
+        admit(&reversed.replace("flex-wrap:balance", rule), CHECK);
+    }
+}
+
+#[test]
+fn balanced_flex_lines_keep_signed_margins_when_growing() {
+    let row = r#"<style>
+        #t {display:flex;flex-wrap:wrap;flex-wrap:balance;width:100px;gap:10px;margin:100px}
+        #t > div {flex-grow:1;height:10px}
+        </style>
+        <div id="t" data-expected-height="30">
+            <div style="width:150px" data-expected-width="100"></div>
+            <div style="width:0;max-width:10px;margin:0 -50px" data-expected-width="10"></div>
+            <div style="width:0" data-expected-width="120"></div>
+            <div style="max-width:50px" data-expected-width="50"></div>
+        </div>"#;
+    admit(row, CHECK);
+    let clamped = row.replace(r#"width="120""#, r#"width="70""#);
+    assert!(matches!(fixture(&clamped, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.got == "120"));
+}
+
+#[test]
+fn balanced_flex_lines_require_one_contiguous_wrap_value() {
+    for value in [
+        "nowrap balance",
+        "balance nowrap",
+        "balance balance",
+        "wrap balance wrap-reverse",
+    ] {
+        refuse(
+            &BALANCED.replace("balance", value),
+            CHECK,
+            "value flex-wrap",
+        );
+    }
+    for value in [
+        "wrap row balance",
+        "balance column wrap",
+        "row balance column",
+        "nowrap balance",
+    ] {
+        let page = BALANCED.replace("flex-wrap:balance", &format!("flex-flow:{value}"));
+        refuse(&page, CHECK, "value flex-flow");
+    }
+    refuse(
+        &BALANCED.replace("balance", "balance;flex-line-count:3"),
+        CHECK,
+        "property flex-line-count",
+    );
+}

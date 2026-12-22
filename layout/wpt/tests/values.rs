@@ -480,6 +480,19 @@ fn column_count(value: &str) -> bool {
     value.parse::<std::num::NonZeroU16>().is_ok()
 }
 
+const FLEX_DIRECTIONS: &str = "row row-reverse column column-reverse";
+
+fn flex_wrap(words: &[&str]) -> Option<&'static str> {
+    match words {
+        ["nowrap"] => Some("nowrap"),
+        ["wrap"] => Some("wrap"),
+        ["wrap-reverse"] => Some("wrap-reverse"),
+        ["balance"] | ["wrap", "balance"] | ["balance", "wrap"] => Some("balance"),
+        ["wrap-reverse", "balance"] | ["balance", "wrap-reverse"] => Some("wrap-reverse balance"),
+        _ => None,
+    }
+}
+
 pub fn expand(name: &str, value: &str) -> Result<Declarations, String> {
     let name = match name.strip_prefix("-webkit-") {
         Some(
@@ -565,23 +578,18 @@ pub fn expand(name: &str, value: &str) -> Result<Declarations, String> {
             put("contain-intrinsic-width", width);
             put("contain-intrinsic-height", height);
         }
+        "flex-wrap" => put(name, flex_wrap(&seq).ok_or_else(bad)?),
         "flex-flow" => {
-            let mut direction = None;
-            let mut wrap = None;
-            for word in seq {
-                if one_of(word, "row row-reverse column column-reverse") && direction.is_none() {
-                    direction = Some(word);
-                } else if one_of(word, "wrap nowrap wrap-reverse") && wrap.is_none() {
-                    wrap = Some(word);
-                } else {
-                    return Err(bad());
+            // The direction can go on either side of a two-keyword wrap value.
+            let (direction, wrap) = match seq.as_slice() {
+                [d] if one_of(d, FLEX_DIRECTIONS) => (*d, "nowrap"),
+                [d, rest @ ..] | [rest @ .., d] if one_of(d, FLEX_DIRECTIONS) => {
+                    (*d, flex_wrap(rest).ok_or_else(bad)?)
                 }
-            }
-            if direction.is_none() && wrap.is_none() {
-                return Err(bad());
-            }
-            put("flex-direction", direction.unwrap_or("row"));
-            put("flex-wrap", wrap.unwrap_or("nowrap"));
+                _ => ("row", flex_wrap(&seq).ok_or_else(bad)?),
+            };
+            put("flex-direction", direction);
+            put("flex-wrap", wrap);
         }
         "flex" => {
             let (grow, shrink, basis) = match seq.as_slice() {
@@ -816,8 +824,8 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
                     },
                 )
         }
-        "flex-direction" => one_of(value, "row row-reverse column column-reverse"),
-        "flex-wrap" => one_of(value, "nowrap wrap wrap-reverse"),
+        "flex-direction" => one_of(value, FLEX_DIRECTIONS),
+        "flex-wrap" => flex_wrap(&words) == Some(value),
         "flex-grow" | "flex-shrink" => number(value).is_some_and(|n| n >= 0.),
         "order" => value.parse::<i32>().is_ok(),
         "justify-content" => alignment(value, "left right", DISTRIBUTE),

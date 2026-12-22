@@ -1,4 +1,4 @@
-# Intrinsic sizes of flex items
+# Flex items and lines
 
 ## Flex basis
 
@@ -16,6 +16,21 @@ factor, the two border boxes measure 52 px and 48 px.
 [Flexbox §7.1](https://www.w3.org/TR/css-flexbox-1/#flex-property) ·
 [§7.2.3](https://www.w3.org/TR/css-flexbox-1/#flex-basis-property) ·
 [CSS Sizing 4 §3.2](https://drafts.csswg.org/css-sizing-4/#stretch-fit-sizing)
+
+## Balanced wrapping
+
+Accept `balance` alone or beside `wrap` or `wrap-reverse` in either order.
+In `flex-flow`, the direction goes before or after the complete wrap value.
+Refuse `nowrap balance` and explicit line counts.
+
+The [flex solver](../flex/src/layout/balance.rs) keeps the greedy line
+count and minimizes the sum of squared unused space across lines.
+Four 25 px items in a 100 px row with 10 px gaps split two per line.
+The replay checks the third item's offset because ordinary wrapping
+puts it on the first line without changing the container's height.
+Count a negative outer size as zero only when choosing breaks. Signed
+margins still affect the free space each line distributes.
+[CSS Flexbox 2 §9.7](https://drafts.csswg.org/css-flexbox-2/#algo-balance)
 
 ## Nested flex columns
 
