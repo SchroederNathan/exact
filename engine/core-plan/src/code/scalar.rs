@@ -11,8 +11,15 @@ use Kind::{Bool, List, Number, Option as Optional, Record, String};
 
 type Types = StackTypes<{ super::MAX_CHOICE_DEPTH }>;
 
+#[derive(Clone, Copy)]
+enum Visit {
+    Seen,
+    Settled { id: u32, mounted: bool },
+    Payload(Operand),
+}
+
 struct Checked<'a> {
-    seen: KeyTable<Option<Operand>>,
+    seen: KeyTable<Visit>,
     calls: bool,
     scope: Option<&'a DisplayScope<'a>>,
 }
@@ -39,7 +46,25 @@ fn choice<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         seen: KeyTable::default(),
     };
     let mut types = Types::default();
-    Some(check(p, arm, b, Goal::Choice, &mut checked, 0, &mut types)?.0)
+    let (kind, _) = check(p, arm, b, Goal::Choice, &mut checked, 0, &mut types)?;
+    if FILTER && ROWS == 2 {
+        // Root derives settle before the choice. Check each body at depth zero.
+        // Its inputs join the end of the same insertion-ordered table.
+        let mut index = 0;
+        while let Some(&visit) = checked.seen.values().get(index) {
+            index += 1;
+            if let Visit::Settled { id, mounted } = visit {
+                let row = &p.derives[id as usize];
+                let input = BindingsRow {
+                    expr: row.body,
+                    ..*b
+                };
+                let goal = Goal::Producer(row.ty, mounted);
+                check(p, None, &input, goal, &mut checked, 0, &mut types)?;
+            }
+        }
+    }
+    Some(kind)
 }
 
 pub(crate) fn boolean_choice<const COMPONENTS: bool>(
@@ -113,7 +138,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     let visit = |checked: &mut Checked<'_>, index: usize, mounted: bool, mode: bool| {
         let mode = (u128::from(mounted) << 1) | u128::from(mode);
         let key = ((index as u128) << 64) | ((depth as u128) << 2) | mode;
-        checked.seen.get_or_insert_with(key, || None)
+        checked.seen.get_or_insert_with(key, || Visit::Seen)
     };
     let checked_input = |types: &mut Types, checked: &mut Checked<'_>, reader, op, id, next| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
@@ -126,7 +151,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         let in_producer = computed()
             && (!guard || slot || plan.type_(ty).kind != String || !returns_value(&code, next)?);
         let index = id as usize + if slot { plan.derives.len() } else { 0 };
-        let (_, fresh) = visit(checked, index, mounted, in_producer);
+        let (at, fresh) = visit(checked, index, mounted, in_producer);
         if !fresh {
             return Some(ty);
         }
@@ -148,7 +173,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             }
         } else {
             let row = &plan.derives[id as usize];
-            check_value(row.owner, row.body, mounted && reads_at_use(plan, row))?;
+            let mounted = mounted && reads_at_use(plan, row);
+            if in_producer && !row.unsettled {
+                *checked.seen.by_index_mut(at) = Visit::Settled { id, mounted };
+            } else {
+                check_value(row.owner, row.body, mounted)?;
+            }
         }
         Some(ty)
     };
@@ -239,7 +269,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                                     _ => Goal::Payload(Optional),
                                 };
                                 let value = child(types, checked, owner, expr, goal)?;
-                                *checked.seen.by_index_mut(at) = Some(value);
+                                *checked.seen.by_index_mut(at) = Visit::Payload(value);
                             } else if count {
                                 let id = crate::direct(&plan.code_at(expr), Op::LoadSlot)?;
                                 let ty = input(types, checked, Op::LoadSlot, id)?;
@@ -247,7 +277,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                             }
                         }
                         if computed() && !count {
-                            return *checked.seen.by_index(at);
+                            return match *checked.seen.by_index(at) {
+                                Visit::Payload(value) => Some(value),
+                                _ => None,
+                            };
                         }
                     }
                     let input = |op, id| input(types, checked, op, id);

@@ -296,6 +296,30 @@ component Panel(items: string[]):
 }
 
 #[test]
+fn a_settled_input_chain_does_not_nest_the_filter_choice() {
+    for count in [31, 32, 128] {
+        let mut source = String::from(
+            "component App:\n  state offset = 2\n  state wrong = true\n  derive d0 = offset\n",
+        );
+        for n in 1..count {
+            source.push_str(&format!("  derive d{n} = d{}\n", n - 1));
+        }
+        source.push_str(&format!(
+            "  view:\n    text \"Lake\" filter=(d{} > 0 ? \"none\" : \"blur(2px)\")\n",
+            count - 1
+        ));
+        let mut p = contract::compile(&source).unwrap();
+        let emit = |p: &exact_plan::Plan| {
+            let p = exact_plan::Plan::decode(&p.encode()).unwrap();
+            exact_core_link::emit_uikit(&p, false, false, true, false)
+        };
+        assert!(!emit(&p).unwrap().contains("style_in_scope"));
+        p.derives[0].body = p.slots[1].init;
+        assert!(emit(&p).is_err());
+    }
+}
+
+#[test]
 fn an_arithmetic_filter_without_calls_keeps_its_paint_table() {
     let plan = contract::compile(
         r#"component App:
