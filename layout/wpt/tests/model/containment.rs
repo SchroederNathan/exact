@@ -11,18 +11,20 @@ pub(super) enum Contents {
     Skipped,
 }
 
-/// Check the resolved physical properties. With two max-content sizes
-/// the box never needs the space left on a line.
+/// These client-size checks use the default display. An explicit inline
+/// block can also use columns and box limits with two max-content sizes.
 pub(super) fn intrinsic_box(
     node: &crate::document::DomNode,
     rules: &BTreeMap<String, String>,
 ) -> Result<Option<Contents>, String> {
     let name = node.name.as_str();
     let get = |key: &str| rules.get(key).map(String::as_str);
-    let both = get("width") == Some("max-content") && get("height") == Some("max-content");
+    let intrinsic = get("display").is_none()
+        && get("width") == Some("max-content")
+        && get("height") == Some("max-content");
     let contents = match (get("content-visibility"), get("contain")) {
-        (Some("hidden"), None) if both => Contents::Skipped,
-        (None, Some("size")) if both => Contents::LaidOut,
+        (Some("hidden"), None) if intrinsic => Contents::Skipped,
+        (None, Some("size")) if intrinsic => Contents::LaidOut,
         (None, _) if name == "iframe" => return Err("element iframe".into()),
         (None, _) => return Ok(None),
         _ => return Err("content visibility".into()),

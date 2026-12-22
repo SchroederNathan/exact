@@ -261,6 +261,17 @@ fn size_containment_changes_the_content_contribution_before_box_limits() {
 }
 
 #[test]
+fn max_content_inline_blocks_keep_their_box_and_column_checks() {
+    for page in [BOX.to_owned(), COLUMNS.replace("div", "span")] {
+        let sized = page.replace(
+            "display:inline-block",
+            "display:inline-block;width:max-content;height:max-content",
+        );
+        admit(&sized, CHECK);
+    }
+}
+
+#[test]
 fn strict_flex_items_take_no_size_from_their_labels() {
     for direction in ["row", "column"] {
         let row = format!(

@@ -66,8 +66,10 @@ latter lays out its generated child. A generated block 870 px wide
 therefore overflows the viewport under size containment and contributes
 no overflow with `content-visibility: hidden`.
 
-Check only client sizes on horizontal boxes under an unstyled body or
-one unstyled block wrapper. Allow pixel padding and borders. The
+Check only client sizes on horizontal boxes with their default display
+under an unstyled body or one unstyled block wrapper. Explicit inline
+blocks with `contain: size` keep their box and column checks even when
+both sizes are `max-content`. Allow pixel padding and borders. The
 built-in padding on a button adds 12 px of width and 2 px of height.
 An empty fieldset adds 24 px and 15.59375 px before rounding. A select
 can keep text-only options. Its native empty size still supplies each
