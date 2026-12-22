@@ -388,6 +388,10 @@ fn a_blur_selects_only_the_row_inputs_its_condition_reads() {
         "  view:",
         "  derive blank = query.trim().isEmpty()\n  derive empty = blank\n  view:",
     );
+    let counted = settled
+        .replace("  state places", "  state count = 2\n  state places")
+        .replace("empty ?", "empty && count + 1 > 2 ?");
+    assert!(emit(&counted).contains("style_in_scope::<false, false, 0>"));
     let mut direct = exact_core_link::ios_target();
     direct.native = Some(&NativeTables::UIKIT_TEST);
     direct.styles = Some(
@@ -458,7 +462,13 @@ fn a_blur_selects_only_the_row_inputs_its_condition_reads() {
         .replace("query.trim()", "i == 0 && query.trim()");
     let item = keyed.replace("i == 0 && query.trim()", "place.trim()");
     let sliced = keyed.replace("in places key", "in places.slice(0, 1) key");
-    for direct in [&keyed, &item] {
+    let offset = keyed
+        .replace(
+            "  view:",
+            "  derive empty = query.trim().isEmpty()\n  view:",
+        )
+        .replace("i == 0 && query.trim().isEmpty()", "empty && i + 1 > 2");
+    for direct in [&keyed, &item, &offset] {
         assert!(emit(direct).contains("style_in_scope::<false, false, 1>"));
         assert_eq!(missing(direct).get("style-binding.computed"), Some(&1));
     }
@@ -476,7 +486,7 @@ fn a_blur_selects_only_the_row_inputs_its_condition_reads() {
         },
     );
     let missing = |p: &exact_plan::Plan| links.admit(p).unwrap().missing;
-    for direct in [&keyed, &item] {
+    for direct in [&keyed, &item, &offset] {
         assert!(missing(&contract::compile(direct).unwrap()).is_empty());
     }
     let mut wrong = contract::compile(&keyed).unwrap();

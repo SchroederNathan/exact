@@ -1,6 +1,8 @@
 use crate::display_scope::{guard_payload, input_type, reads_at_use, DisplayScope};
 use exact_core::vm::KeyTable;
-use exact_plan::bytecode::stack::{declared, enum_member, type_fits, Detail, Operand, StackTypes};
+use exact_plan::bytecode::stack::{
+    declared, enum_member, type_fits, Detail, Expression, Operand, StackTypes,
+};
 use exact_plan::{
     bytecode::{instructions, returns_value},
     ArmsId, BindingsRow, Opcode as Op, Plan, Stdlib, TypeKind as Kind, TypesId,
@@ -120,9 +122,15 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     // Direct calls use the guard table. A call inside a typed input still
     // lets a call-free condition use arithmetic on the result.
     let code = plan.code_at(b.expr);
-    let direct_call =
-        computed() && guard && super::Scan::instructions(&code).any(|s| s.op == Op::Call);
-    let producer = || computed() && !direct_call;
+    let direct_call = FILTER && guard && super::Scan::instructions(&code).any(|s| s.op == Op::Call);
+    let mode = if !FILTER || direct_call {
+        Expression::Guard
+    } else if computed() {
+        Expression::Producer
+    } else {
+        Expression::Arithmetic
+    };
+    let producer = || mode == Expression::Producer;
     let (expected, mounted) = match goal {
         Goal::Choice | Goal::Payload(_) | Goal::Positions => (None, FILTER),
         Goal::Input(ty, mounted) | Goal::Producer(ty, mounted) => (Some(ty), FILTER && mounted),
@@ -188,12 +196,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         .filter(|&ty| FILTER && plan.type_(ty).kind == String && !plan.type_(ty).fields.is_empty());
     let target =
         expected.filter(|_| FILTER || elem.is_none_or(|id| plan.type_(id).fields.is_empty()));
-    let (result, value) = types.expression(
-        plan,
-        &code,
-        producer(),
-        target,
-        |types, step, receiver, next| {
+    let (result, value) =
+        types.expression(plan, &code, mode, target, |types, step, receiver, next| {
             let arg = step.args[0];
             let mut detail = Plain;
             let can_project = FILTER || matches!(step.op, Op::LoadItem | Op::LoadResource);
@@ -304,8 +308,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                 _ => return None,
             };
             Some((kind, detail))
-        },
-    )?;
+        })?;
     let ty = match goal {
         Goal::Choice => return Some((result, value)),
         Goal::Payload(kind) if computed() => {

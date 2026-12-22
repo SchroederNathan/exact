@@ -241,6 +241,17 @@ struct Callback {
     keys: bool,
 }
 
+/// Operations available when checking a typed expression.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Expression {
+    /// A condition limited to comparisons, logic and calls allowed by the resolver.
+    Guard,
+    /// A scalar condition that can also calculate numbers and concatenate strings.
+    Arithmetic,
+    /// A computed input with typed constructors, standard library calls and callbacks.
+    Producer,
+}
+
 impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
     /// Check operands, locals and branches in one validated expression.
     /// Scalar expressions can construct a primitive list or option only
@@ -251,7 +262,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
         &mut self,
         plan: &Plan,
         code: &[u8],
-        producer: bool,
+        mode: Expression,
         expected: Option<TypesId>,
         mut resolve: impl FnMut(
             &mut Self,
@@ -260,6 +271,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
             &super::Instruction,
         ) -> Option<Operand>,
     ) -> Option<Operand> {
+        let producer = mode == Expression::Producer;
         let mut stack: Vec<Operand> = Vec::new();
         let mut joins = BinaryHeap::<Branch>::new();
         let mut saved_values = super::MAX_VALUE_NODES as usize;
@@ -420,7 +432,9 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     }
                     self.call(plan, call, &mut stack)?
                 }
-                Op::Concat | Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem if producer => {
+                Op::Concat | Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem
+                    if mode != Expression::Guard =>
+                {
                     let kind = if step.op == Op::Concat {
                         String
                     } else {

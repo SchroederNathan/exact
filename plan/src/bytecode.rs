@@ -478,7 +478,7 @@ mod tests {
             let value = stack::StackTypes::<32>::default().expression(
                 builder.plan(),
                 &body.finish(),
-                true,
+                stack::Expression::Producer,
                 None,
                 |_, step, _, _| panic!("delegated an invalid {:?}", step.op),
             );
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn a_callback_and_its_caller_can_join_at_the_same_offset() {
-        use stack::{Detail::Plain, StackTypes};
+        use stack::{Detail::Plain, Expression, StackTypes};
         let builder = PlanBuilder::new(0, 0);
         let p = builder.plan();
         for damage in [
@@ -557,7 +557,7 @@ mod tests {
                 stack::inputs_in_scope(&code, |_, _| false),
                 !matches!(damage, Some(Opcode::BindLocal | Opcode::DropLocal))
             );
-            let value = types.expression(p, &code, true, None, |_, _, _, _| None);
+            let value = types.expression(p, &code, Expression::Producer, None, |_, _, _, _| None);
             if damage.is_none() {
                 let (kind, items) = value.unwrap();
                 assert_eq!(kind, TypeKind::List);
@@ -566,7 +566,7 @@ mod tests {
                 assert_eq!(value, None);
             }
             assert_eq!(
-                types.expression(p, &code, false, None, |_, _, _, _| None),
+                types.expression(p, &code, Expression::Guard, None, |_, _, _, _| None),
                 None
             );
         }
@@ -591,7 +591,13 @@ mod tests {
             }
             body.call(call);
             let code = body.finish();
-            let value = types.expression(builder.plan(), &code, true, None, |_, _, _, _| None);
+            let value = types.expression(
+                builder.plan(),
+                &code,
+                stack::Expression::Producer,
+                None,
+                |_, _, _, _| None,
+            );
             assert_eq!(value, None, "{call:?}");
         }
     }
