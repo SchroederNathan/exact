@@ -10,6 +10,8 @@ pub(crate) const HIDDEN: &str = r#"<style>
     <fieldset class="box" data-expected-client-width="47" data-expected-client-height="16"></fieldset>
     <canvas class="box" data-expected-client-width="23"
         data-expected-client-height="0"></canvas>
+    <svg class="box" viewBox="0 0 2 1" data-expected-client-width="23"
+        data-expected-client-height="0"></svg>
     <iframe class="box" data-expected-client-width="23" data-expected-client-height="0"></iframe>
     <button class="box" data-expected-client-width="35" data-expected-client-height="2"></button>
     <select class="box" data-expected-client-width="23" data-expected-client-height="17">

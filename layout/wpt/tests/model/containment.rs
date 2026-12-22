@@ -32,7 +32,7 @@ pub(super) fn intrinsic_box(
     // HTML dimension hints can still supply an aspect ratio under
     // containment. For example, an 11 px wide 2:1 canvas stays 5.5 px tall.
     let replaced = crate::replaced::is_replaced_tag(name)
-        && !["width", "height", "viewbox", "alt"]
+        && !["width", "height", "alt"]
             .iter()
             .any(|key| node.attrs.contains_key(*key))
         && (name != "img" || node.attrs.get("src").is_some_and(|s| !s.is_empty()));

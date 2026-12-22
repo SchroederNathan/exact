@@ -77,10 +77,11 @@ axis without an intrinsic override. Both browser documents retain the
 options and native fonts.
 
 A contained image, canvas, outer SVG, empty video or empty frame has
-no natural size or ratio for layout. Require a verified image source
-and exclude dimension hints. The HTML attributes on a 72 by 36 canvas
-can still supply a ratio. In the pinned browser an 11 px intrinsic
-width then gives a 5.5 px height.
+no natural size or ratio for layout. An SVG with `viewBox="0 0 2 1"`
+and a 23 px intrinsic width measures 23 by 0 px. Require a verified
+image source and exclude dimension hints. The HTML attributes on a
+72 by 36 canvas can still supply a ratio. In the pinned browser an
+11 px intrinsic width then gives a 5.5 px height.
 
 ## Comparing templates with their copies
 
