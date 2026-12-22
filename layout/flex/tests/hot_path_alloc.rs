@@ -109,16 +109,17 @@ fn balanced_wrapping_skips_a_single_item_and_reuses_the_search() {
             let Poll::Done(result) = job.step(&mut Budget::new(u32::MAX)) else {
                 panic!("incomplete layout");
             };
-            let lines = (count + 5) / 6;
+            let per_line = width / 20;
+            let lines = (count + per_line - 1) / per_line;
             assert_eq!(job.arena().get(result.root).size.height, px(10 * lines));
         };
-        // Each width fits six items per line, so the fragments and line
-        // storage are identical for ordinary and balanced wrapping.
+        // Start with room for six items per line, then fit every item
+        // on one line to exercise the deepest search at this item count.
         let cold = measure(|| layout(120)).1;
-        let warm = measure(|| (121..140).for_each(layout)).1;
+        let warm = measure(|| (121..140).chain([20 * count]).for_each(layout)).1;
         (cold, warm)
     }
-    for count in [1, 24] {
+    for count in [1, 24, 48] {
         let (cold, warm) = allocations(count, FlexWrap::BalanceReverse);
         let (ordinary, resized) = allocations(count, FlexWrap::WrapReverse);
         if count == 1 {
