@@ -2,6 +2,7 @@
 
 use crate::build::native_views::local;
 use crate::{build, selection};
+use contract::binding_declarations;
 use exact_apple_stamp::classify::{touch_action_refusal, TOUCH_ACTION_HINT};
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
@@ -83,25 +84,6 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 pub(crate) use link::emit_uikit as ios_links;
 
-/// A decoded binding can have multiple owners or none. Keep a plan error
-/// for every unattached declaration, even beside a located refusal.
-fn binding_sites(
-    plan: &Plan,
-    mut sites: BTreeSet<AdmissionSite>,
-) -> Vec<(Option<NodesId>, exact_plan::BindingsId)> {
-    let mut uses: Vec<_> = AdmissionSite::binding_uses(plan, &sites)
-        .map(|(node, id)| (Some(node), id))
-        .collect();
-    for &(_, id) in &uses {
-        sites.remove(&Binding(id));
-    }
-    uses.extend(sites.into_iter().filter_map(|s| match s {
-        Binding(id) => Some((None, id)),
-        _ => None,
-    }));
-    uses
-}
-
 fn collect_paint_refusals(
     plan: &Plan,
     gaps: impl IntoIterator<Item = PaintGap>,
@@ -119,7 +101,7 @@ fn collect_paint_refusals(
         .chain(reported)
         .collect();
     let uses = gaps.iter().map(|&(_, s)| s).collect();
-    for (node, id) in binding_sites(plan, uses) {
+    for (node, id) in binding_declarations(plan, uses) {
         let site = node.map_or(Binding(id), |node| NodeBinding(node, id));
         if covered.contains(&site) || covered.contains(&Binding(id)) {
             continue;
@@ -184,12 +166,10 @@ fn collect_product_refusals(
             report(key, *site);
         }
     }
-    if !shared.is_empty() {
-        let uses = shared.keys().copied().map(Binding).collect();
-        for (node, id) in binding_sites(plan, uses) {
-            for &key in &shared[&id] {
-                report(key, node.map(|n| NodeBinding(n, id)));
-            }
+    let uses = shared.keys().copied().map(Binding).collect();
+    for (node, id) in binding_declarations(plan, uses) {
+        for &key in &shared[&id] {
+            report(key, node.map(|n| NodeBinding(n, id)));
         }
     }
     collect_paint_refusals(plan, gaps.paint.iter().copied(), [], refusals) || !gaps.other.is_empty()

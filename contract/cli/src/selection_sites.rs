@@ -3,13 +3,42 @@ use super::SourceMap;
 use contract_lower::{AttributeArms, CaptureSites, Profile};
 use contract_syntax::Span;
 use exact_core_plan::AdmissionSite;
-use exact_plan::{bytecode::Instruction, ActionsId, Opcode, Plan, StrId};
+use exact_plan::{bytecode::Instruction, ActionsId, BindingsId, NodesId, Opcode, Plan, StrId};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::Path;
 
 pub(super) type LineStarts = HashMap<u32, Vec<usize>>;
+
+/// Expand shared declarations in plan order. A node-specific refusal stays
+/// on its owner. An unattached binding still needs a plan-level diagnostic.
+pub fn binding_declarations(
+    plan: &Plan,
+    mut sites: BTreeSet<AdmissionSite>,
+) -> Vec<(Option<NodesId>, BindingsId)> {
+    use AdmissionSite::{Binding, NodeBinding};
+    let mut uses = Vec::new();
+    if sites.is_empty() {
+        return uses;
+    }
+    for (index, node) in plan.nodes.iter().enumerate() {
+        let owner = NodesId(index as u32);
+        for id in node.bindings.iter() {
+            if sites.contains(&Binding(id)) || sites.contains(&NodeBinding(owner, id)) {
+                uses.push((Some(owner), id));
+            }
+        }
+    }
+    for &(_, id) in &uses {
+        sites.remove(&Binding(id));
+    }
+    uses.extend(sites.into_iter().filter_map(|s| match s {
+        Binding(id) => Some((None, id)),
+        _ => None,
+    }));
+    uses
+}
 
 impl SourceMap {
     /// Each authored call once, including uses of an imported alias.
@@ -58,10 +87,9 @@ impl SourceMap {
                 }
             }
         }
-        if ids.iter().any(|s| matches!(s, Binding(_))) {
-            for (node, id) in AdmissionSite::binding_uses(plan, ids) {
-                sites.extend(locate(NodeBinding(node, id)));
-            }
+        let shared = ids.iter().copied().filter(|s| matches!(s, Binding(_)));
+        for (node, id) in binding_declarations(plan, shared.collect()) {
+            sites.extend(node.and_then(|n| locate(NodeBinding(n, id))));
         }
         sites
             .into_iter()

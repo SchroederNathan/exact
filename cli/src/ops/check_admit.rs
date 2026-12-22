@@ -107,8 +107,8 @@ pub(super) fn prefer_style_refusals(
             shared.insert(Binding(id));
         }
     }
-    if !shared.is_empty() {
-        ids.extend(AdmissionSite::binding_uses(plan, &shared).map(|(n, id)| NodeBinding(n, id)));
+    for (owner, id) in contract::binding_declarations(plan, shared) {
+        ids.insert(owner.map_or(Binding(id), |n| NodeBinding(n, id)));
     }
     ids.retain(|site| !covered.contains(site));
     *count = count.saturating_sub(before) + ids.len();

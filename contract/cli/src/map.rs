@@ -22,6 +22,7 @@ mod selection_sites;
 mod style_sites;
 
 pub use component_locations::ComponentLocations;
+pub use selection_sites::binding_declarations;
 
 /// Whether an attribute writes paint rows alone (LLP 1122 D14): `set-row`
 /// edits one; a layout row, a prop or a handler is the author's. The source
