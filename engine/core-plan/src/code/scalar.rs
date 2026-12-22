@@ -265,24 +265,13 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                 operand_kind(ty)?
             }
             Op::LoadResource if producer => operand_kind(plan.resources.get(arg as usize)?.ty)?,
-            Op::PendingResource
-            | Op::CurrentResource
-            | Op::FailedResource
-            | Op::HasMoreResource
-            | Op::CappedResource
-            | Op::PendingMoreResource
-            | Op::FailedMoreResource
-            | Op::PendingMutation
-            | Op::FailedMutation
-                if producer =>
-            {
-                Bool
-            }
             Op::FailureResource | Op::FailureMutation | Op::FailureMoreResource if producer => {
                 // Inlined matches need no record in the plan's type table.
                 detail = Failure;
                 Optional
             }
+            Op::PendingMutation | Op::FailedMutation if producer => Bool,
+            op if producer && exact_core_eval::reads_resource(op) => Bool,
             Op::LoadResource if SELECT & super::VIEWPORT_GUARD != 0 && rotation => {
                 let resource = plan.resources.get(arg as usize)?;
                 let row = plan.type_(resource.ty);
