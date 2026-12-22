@@ -4,6 +4,7 @@ use crate::build::{align, io};
 #[cfg(not(test))]
 use crate::build::{development_key, sign_aligned};
 use crate::sdk::tool_path;
+use crate::windows_host::Features;
 use exact_core_plan::presentation::literals::text_interface;
 use exact_plan::Plan;
 #[cfg(test)]
@@ -129,7 +130,7 @@ fn prepare_host(
 ) -> Result<Option<[PathBuf; 2]>> {
     use crate::windows_host::{compile_rust, KOTLIN};
     use crate::{host_code, kotlin_lib, HostCode, HOST_JARS, STAGED_HOST};
-    let (src, lib, images) = if let Some(pack) = stage {
+    let (src, lib, features) = if let Some(pack) = stage {
         io(
             fs::copy(pack.join(STAGED_HOST), dir.join("host.so")),
             "stage Android library",
@@ -141,23 +142,23 @@ fn prepare_host(
                 let pack = absolute()?;
                 return Ok(Some(HOST_JARS.map(|name| pack.join(name))));
             }
-            HostCode::Kotlin(lib) => (absolute()?.join("kotlin"), lib, false),
+            HostCode::Kotlin(lib) => (absolute()?.join("kotlin"), lib, Features::default()),
         }
     } else {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let src = tool_path(&root.join(KOTLIN))?;
         let lib = kotlin_lib(&src)?;
-        let images = exact_core_link::plan_uses_images(plan.ok_or("Missing Android plan")?);
+        let features = Features::for_plan(plan.ok_or("Missing Android plan")?);
         let input = assets
             .ok_or("Missing Android assets")?
             .join("assets/app.plan");
-        compile_rust(&root, sdk, dir, &input, images, min_sdk)?;
-        (src, lib, images)
+        compile_rust(&root, sdk, dir, &input, &features, min_sdk)?;
+        (src, lib, features)
     };
-    compile_kotlin(sdk, &src, dir, &tool_path(&lib)?, images).map(Some)
+    compile_kotlin(sdk, &src, dir, &tool_path(&lib)?, &features).map(Some)
 }
 
-fn kotlin_sources(src: &Path, images: bool) -> Result<Vec<PathBuf>> {
+fn kotlin_sources(src: &Path, dir: &Path, features: &Features) -> Result<Vec<PathBuf>> {
     let mut sources = Vec::new();
     let stub = src.join("Tier2HostStub.kt").is_file();
     for entry in io(fs::read_dir(src), "list Kotlin sources")? {
@@ -169,15 +170,7 @@ fn kotlin_sources(src: &Path, images: bool) -> Result<Vec<PathBuf>> {
             sources.push(file);
         }
     }
-    if images {
-        sources.retain(|p| !p.ends_with("ExactSymbolStub.kt") && !p.ends_with("ImageStoreStub.kt"));
-        sources.push(src.join("symbols/ExactSymbolRenderer.kt"));
-        for name in ["AppFiles.kt", "ImageDiskCache.kt", "ImageStore.kt"] {
-            sources.push(src.join("images").join(name));
-        }
-        let hybrid = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hybrid");
-        sources.push(tool_path(&hybrid.join("compile/ImageResultsStub.kt"))?);
-    }
+    features.select_kotlin(src, dir, &mut sources)?;
     sources.sort();
     Ok(sources)
 }
@@ -187,9 +180,9 @@ fn compile_kotlin(
     src: &Path,
     dir: &Path,
     lib: &Path,
-    images: bool,
+    features: &Features,
 ) -> Result<[PathBuf; 2]> {
-    let sources = kotlin_sources(src, images)?;
+    let sources = kotlin_sources(src, dir, features)?;
     let runtime = lib.join("kotlin-stdlib.jar");
     let cp = std::env::join_paths([&sdk.jar, &runtime]).map_err(|e| e.to_string())?;
     let compiler = std::env::join_paths([lib.join("*")]).map_err(|e| e.to_string())?;
@@ -282,7 +275,7 @@ fn link(sdk: &Sdk, app: &Path, dir: &Path, expected: &HybridExpectation) -> Resu
 
 pub fn check_resource_plan(stage: Option<&Path>, plan: &Plan) -> Result<()> {
     let Some(stage) = stage else {
-        return crate::windows_host::check_source_plan(plan);
+        return exact_core_link::check_android_static_plan(plan);
     };
     let archive = stage.join("unsigned.apk");
     let bytes = io(fs::read(archive), "read Android host pack")?;

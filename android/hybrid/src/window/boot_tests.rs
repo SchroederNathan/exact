@@ -556,3 +556,30 @@ fn root_settings_and_clock_belong_to_the_opening_window() {
     );
     assert!(!first.refresh_wall_clock(clock, 0));
 }
+
+#[test]
+fn style_refusal_names_the_action_and_repair_without_echoing_values() {
+    for (property, repair) in [
+        ("animation", "closed choice"),
+        ("background-image", "closed choice"),
+        ("border-width-top", "1px"),
+        ("z-index", "integer"),
+    ] {
+        let reason = format!("Invalid `{property}` binding 7 on testId \"private\".");
+        let line = crate::style_warning("show", &reason).unwrap();
+        assert!(line.starts_with("show refused."));
+        assert!(line.contains(property.trim_end_matches("-top")));
+        assert!(line.contains(repair));
+        assert!(!line.contains("private"));
+        if repair == "closed choice" {
+            let missing = format!(r#"{{"{property}.unreadable": 2}}"#);
+            let warning = crate::style_warning("launch", &missing).unwrap();
+            assert!(warning.starts_with("launch refused."));
+            assert!(warning.contains(property) && warning.contains(repair));
+        }
+    }
+    let line = crate::style_warning("a\r\n\0b", "Invalid `z-index` binding 1").unwrap();
+    assert!(!line.contains(['\n', '\r', '\0']));
+    assert!(crate::style_warning("launch", "style-binding.computed").is_none());
+    assert!(crate::style_warning("show", "Invalid `width` binding 7").is_none());
+}

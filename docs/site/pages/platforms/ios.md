@@ -10,7 +10,9 @@ On a Mac with Apple silicon, follow [Install Exact](../start.md#install-exact), 
 rustup target add aarch64-apple-ios-sim
 ```
 
-`exact setup` reports `ios ready` when it finds `/Applications/Xcode.app`. It does not check the Simulator runtime. Run `xcrun simctl list devices available` to see which simulators you can use.
+`exact setup` reports `ios ready` when it finds the iOS SDK in the selected developer directory. If it reports `ios unavailable` and Xcode is installed, [select Xcode](macos.md#install-the-tools). `exact dev ios` needs the same selection.
+
+`exact setup` does not check the Simulator runtime. Run `xcrun simctl list devices available` to see which simulators you can use.
 
 ## Run the app in the Simulator
 
@@ -56,7 +58,7 @@ If `apple.environment` reports a missing catalogue or a stale stamp, rerun the p
 | `short_name`, then `name` | The name under the icon | The app's name |
 | `app.version` | The version | `1.0.0` |
 | `host.ios.buildNumber`, then `app.buildNumber` | The build number | `1` |
-| `host.ios.minimumOS` | The oldest iOS the app supports | `17.0` |
+| `host.ios.minimumOS` | The oldest iOS version the app supports | `"16.0"` for linked apps, the [host's minimum](../../../@main/contract/reference/APP-JSON.md#identity-and-install) for stamped apps |
 | `host.ios.deviceFamily` | Array of `iphone`, `ipad` or both (for example `["iphone"]`) | `["iphone", "ipad"]` |
 
 The build derives the app's privacy manifest (`PrivacyInfo.xcprivacy`) from the compiled Contract plan and host APIs. It refuses raw `host.ios.infoPlist` and `host.ios.entitlements` dictionaries: an app asks for access through grants and [packages](../../../@main/modules/AUTHORING.md#ask-for-access) instead.

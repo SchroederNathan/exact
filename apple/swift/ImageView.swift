@@ -354,10 +354,11 @@ final class SceneImageView: UIImageView {
       if let (old, ticket) = interest {
         loader.cancel(old, ticket)
       }
-      interest = (
-        url,
-        loader.load(url, pixels: size, fit: fit, scale: scale, priority: loadPriority, done: finish)
-      )
+      // A decoded hit can finish and bind another source before load returns.
+      interest = (url, expected)
+      loader.load(
+        url, pixels: size, fit: fit, scale: scale, priority: loadPriority, ticket: expected,
+        done: finish)
     } else if kind == 1 {
       if let (key, ticket) = assetInterest { loader.cancelAsset(key, ticket) }
       assetInterest = loader.loadAsset(source, pixels: size, priority: loadPriority, done: finish)

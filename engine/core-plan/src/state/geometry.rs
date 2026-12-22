@@ -5,7 +5,7 @@ use exact_core::scene_delta::{ReaderProjection, StringProperty};
 use exact_plan::{ResourcesRow, TypeKind, TypesId};
 
 mod chain;
-pub use chain::NativeBand;
+pub use chain::{NativeBand, NativeReport, NativeSnapshot, ReservedRegion};
 
 pub(super) type PendingViews = BTreeMap<SlotId, ViewReport>;
 
@@ -14,6 +14,7 @@ pub(crate) type Project = fn(&Plan, &ResourcesRow, Option<&Reading>) -> Option<V
 #[derive(Default, Clone, PartialEq)]
 pub(crate) struct Reading {
     chain: Option<alloc::rc::Rc<[NativeBand]>>,
+    reserved: Option<alloc::rc::Rc<[ReservedRegion]>>,
     frame: Option<[f64; 4]>,
     owner_size: Option<[i32; 2]>,
     safe: Option<[i32; 4]>,
@@ -183,6 +184,12 @@ pub fn geometry_keyboard_guide(plan: &Plan) -> bool {
     plan.resources.iter().any(|row| wants_guide(plan, row))
 }
 
+pub fn geometry_reserved(plan: &Plan) -> bool {
+    plan.resources.iter().any(|r| {
+        plan.str(r.source) == "exactGeometry" && plan.field_index(r.ty, "regions").is_some()
+    })
+}
+
 /// A keyboard read can be the only reason to sample a mounted controller.
 pub fn geometry_keyboard(plan: &Plan) -> bool {
     plan.resources.iter().any(|r| {
@@ -322,6 +329,7 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>
         "size" => fields.optional(ty, available, |ty| {
             numbers(plan, ty, ["width", "height"], [frame[2], frame[3]])
         }),
+        "regions" => chain::reserved(fields, ty, reading),
         "ownerSize" => fields.optional(ty, reading.owner_size.is_some(), |ty| {
             let size = reading.owner_size.unwrap_or_default();
             numbers(plan, ty, ["width", "height"], size.map(points))
@@ -449,7 +457,8 @@ const WANTS_GUIDE: u8 = 2;
 const WANTS_EDGE: u8 = 4;
 const WANTS_SIDEBAR: u8 = 8;
 const WANTS_BAR: u8 = 16;
-const WANTS_CHAIN_FIELDS: u8 = WANTS_GUIDE | WANTS_EDGE | WANTS_SIDEBAR | WANTS_BAR;
+const WANTS_REGIONS: u8 = 32;
+const WANTS_CHAIN_FIELDS: u8 = WANTS_REGIONS | WANTS_GUIDE | WANTS_EDGE | WANTS_SIDEBAR | WANTS_BAR;
 
 struct Entry {
     view: Option<usize>,
@@ -490,7 +499,8 @@ impl Samples {
                 | u8::from(wants_guide(plan, row)) * WANTS_GUIDE
                 | u8::from(wants(plan, row, "chrome", "verticalBarEdge")) * WANTS_EDGE
                 | u8::from(wants(plan, row, "chrome", "sidebarAvailable")) * WANTS_SIDEBAR
-                | u8::from(wants(plan, row, "observations", "bar")) * WANTS_BAR;
+                | u8::from(wants(plan, row, "observations", "bar")) * WANTS_BAR
+                | u8::from(plan.field_index(row.ty, "regions").is_some()) * WANTS_REGIONS;
             hierarchy |= plan.str(row.source) == "exactNativeChain";
             chain |= flags & WANTS_CHAIN_FIELDS != 0;
             safe |= plan.field_index(row.ty, "observations").is_some();
@@ -858,7 +868,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         host: &mut exact_core::HostPublication,
         environment: impl FnOnce() -> (
             exact_core::layout_seam::LayoutEnv,
-            Option<alloc::rc::Rc<[NativeBand]>>,
+            Option<NativeSnapshot>,
             bool,
         ),
     ) -> Result<(), String> {
@@ -896,7 +906,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 let chain = || target.and_then(|id| self.native_chain(id, bands.as_ref()));
                 let mut reading = if self.plan.str(row.source) == "exactNativeChain" {
                     Reading {
-                        chain: chain(),
+                        chain: chain().map(|c| c.bands.clone()),
                         ..Reading::default()
                     }
                 } else {
@@ -908,7 +918,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     .frame
                     .filter(|_| entry.flags & WANTS_CHAIN_FIELDS != 0)
                 {
-                    if let Some(owner) = chain().and_then(|c| c.first().copied()) {
+                    let sample = chain();
+                    if entry.flags & WANTS_REGIONS != 0 {
+                        reading.reserved = sample.and_then(|c| c.reserved.clone());
+                    }
+                    if let Some(owner) = sample.and_then(|c| c.bands.first().copied()) {
                         if entry.flags & WANTS_GUIDE != 0 {
                             if let Some(keys) = &mut reading.keyboard {
                                 keys.follow(&owner, frame);

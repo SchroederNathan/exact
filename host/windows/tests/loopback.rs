@@ -489,6 +489,10 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     press(&mut app, "switch-part");
     assert!(app.host.find("reply").is_none());
     assert!(app.host.find("save-reply").is_none());
+    assert!(
+        app.host.find("reuse-question").is_none(),
+        "keep the edited draft"
+    );
     press(&mut app, "latest");
     assert_eq!(app.host.text("reply").as_deref(), Some("Green tea"));
     assert!(!app.host.take_post_attention());
@@ -743,6 +747,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
 
     // Fill the history, then lose the reply that displaces its oldest pair.
     for i in 1..=9 {
+        let area = app.input_face().unwrap().0.area;
         press(&mut app, "review");
         press(&mut app, "send");
         let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
@@ -751,10 +756,27 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
             peer,
             &format!(r#"{{"done":true,"message":{{"role":"assistant","content":"reply {i}"}}}}"#),
         );
+        assert_eq!(
+            app.input_face().unwrap().0.area,
+            area,
+            "reply must not rewrap the draft"
+        );
         assert!(
             app.host.find("new-message").is_some(),
             "offer a fresh draft"
         );
+        if i == 3 {
+            press(&mut app, "older");
+            press(&mut app, "switch-part");
+            let (x, y) = point(&app, "reuse-question");
+            app.dispatch(Input::Down(x, y), |f, _| Ok(f)).unwrap();
+            press(&mut app, "older");
+            press(&mut app, "switch-part");
+            assert_eq!(point(&app, "reuse-question"), (x, y));
+            app.dispatch(Input::Up(x, y), |f, _| Ok(f)).unwrap();
+            assert!(app.take_replacement().is_none());
+            press(&mut app, "latest");
+        }
         if i == 2 {
             press(&mut app, "older");
             assert!(app.host.find("new-message").is_none());
@@ -773,7 +795,25 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
                 listener.accept().unwrap_err().kind(),
                 std::io::ErrorKind::WouldBlock
             );
-            let edit = draft.replace(0..0, "Next").unwrap().unwrap();
+            press(&mut app, "older");
+            assert!(app.host.find("reuse-question").is_none());
+            press(&mut app, "switch-part");
+            let expected = app.host.text("question").unwrap();
+            press(&mut app, "reuse-question");
+            let (revision, reuse) = app.take_replacement().unwrap();
+            assert_eq!(revision, draft.revision());
+            assert_eq!(reuse.range, Some([0, 4096]));
+            assert_eq!(reuse.text, expected);
+            let edit = draft.replace(0..0, &reuse.text).unwrap().unwrap();
+            app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+            assert!(app.host.find("reuse-question").is_none());
+            assert!(app.host.find("send").is_none());
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            press(&mut app, "latest");
+            let edit = draft.replace(0..draft.units(), "Next").unwrap().unwrap();
             app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
         }
     }

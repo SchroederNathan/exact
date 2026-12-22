@@ -79,7 +79,7 @@ pub(super) fn run(
         ack: None,
         frame: Frame::default(),
         held: None,
-        ground: None,
+        ground: paint::Ground::Solid([255; 4]),
         focused: None,
         handoff: None,
         pending: None,
@@ -146,7 +146,7 @@ struct Model {
     placed: Vec<Placed>,
     labels: RefCell<Vec<Option<paint::Slot>>>,
     fields: RefCell<HashMap<Target, paint::Field>>,
-    ground: Option<Background>,
+    ground: paint::Ground,
 }
 impl Model {
     fn bar_height(&self) -> i32 {
@@ -215,7 +215,7 @@ impl Model {
             Poll::Ready(Some(page)) => page?,
         };
         if let Some(bg) = page.background.take() {
-            self.ground = Some(bg);
+            self.ground = paint::Ground::new(bg, page.size)?;
         }
         self.ack = Some(page.receipt.id);
         self.first = None;
@@ -271,11 +271,12 @@ fn supports(p: &exact_plan::Plan) -> bool {
     use exact_schema::{NodeType, PropId};
     let navigation = match p.router {
         None => p.routes.is_empty(),
-        Some(_) => cfg!(feature = "wayland-routes") && !entry::may_show_dialog(p),
+        Some(_) => cfg!(feature = "wayland-routes"),
     };
     navigation
         && p.timers.is_empty()
         && p.keyframes.is_empty()
+        && !entry::may_show_dialog(p)
         && p.nodes.iter().all(|n| {
             if n.node_type == NodeType::TextInput as u8 {
                 // Only ordinary single-line editors may share surrounding text.

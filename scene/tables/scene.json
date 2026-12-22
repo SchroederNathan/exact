@@ -3818,6 +3818,8 @@
     {
       "name": "AdvisoryTitle",
       "rows": "advisory_titles",
+      "standalone": "advisory",
+      "source": "UIKit builds with button hints publish aria-description on buttons and pressables. Other builds publish title.",
       "feature": "native",
       "presented": true,
       "key": [
@@ -5655,6 +5657,7 @@
   "audio_version_bit": 65536,
   "hatches_version_bit": 131072,
   "shortcuts_version_bit": 262144,
+  "advisory_version_bit": 524288,
   "native_version": 295,
   "admission_version": 296,
   "field_traits": {

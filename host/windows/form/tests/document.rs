@@ -60,6 +60,12 @@ fn seeded_selected_note_rejects_changed_replaced_or_missing_files() {
         bind().is_err(),
         "the same text in a new file is a different note"
     );
+    fs::write(&path, [0xff]).unwrap();
+    let error = bind().err().unwrap();
+    assert!(
+        error.contains("note changed"),
+        "decoded a replacement: {error}"
+    );
     fs::remove_file(&path).unwrap();
     assert!(bind().is_err(), "a search result cannot create a note");
     assert!(!path.exists());
@@ -274,4 +280,23 @@ fn seeded_rejects_invalid_text_and_ambiguous_forms_before_writing() {
         .bind_document(&folder.path().join("letter.md"))
         .is_err());
     assert!(!folder.path().join("letter.md").exists());
+}
+
+#[cfg(feature = "note-search")]
+#[test]
+fn seeded_stale_search_result_does_not_create_a_lock_in_a_replacement_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let notes = folder.path().join("Notes");
+    fs::create_dir(&notes).unwrap();
+    let path = notes.join("Budget.md");
+    fs::write(&path, "Train fare").unwrap();
+    let selected = exact_windows_form::SelectedNote::read(&path).unwrap();
+    // Windows keeps the directory in place while it contains an open file.
+    fs::rename(&path, folder.path().join("Original.md")).unwrap();
+    fs::rename(&notes, folder.path().join("Archive")).unwrap();
+    fs::create_dir(&notes).unwrap();
+    fs::write(&path, "Train fare").unwrap();
+    assert!(form(NOTE).bind_selected(&selected).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "Train fare");
+    assert!(!notes.join("Budget.md.exact-lock").exists());
 }

@@ -12,7 +12,7 @@ pub(crate) mod destructive;
 #[path = "idref.rs"]
 pub(crate) mod idref;
 use idref::instance_id;
-pub(crate) use idref::{target_site, MountedIds};
+pub(crate) use idref::MountedIds;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Printer {
@@ -624,17 +624,6 @@ fn row(id: PropId, tag: &str, namespace: &str) -> Result<(&'static str, Printer)
     }
 }
 
-#[cfg(test)]
-pub(crate) fn attribute(
-    id: PropId,
-    value: &PropValue,
-    tag: &str,
-    namespace: &str,
-    ids: &[String],
-) -> Result<String, String> {
-    attribute_with_plan(None, id, value, tag, namespace, ids)
-}
-
 pub(crate) fn html_attribute(name: &str, text: &str) -> String {
     format!(" {name}=\"{}\"", super::escape(text))
 }
@@ -646,13 +635,12 @@ fn inert(id: PropId) -> bool {
     )
 }
 
-fn attribute_with_plan(
+pub(crate) fn attribute(
     plan: Option<&Plan>,
     id: PropId,
     value: &PropValue,
     tag: &str,
     namespace: &str,
-    ids: &[String],
 ) -> Result<String, String> {
     if matches!(id, PropId::ScrollTop | PropId::ScrollLeft) && plan.is_some() {
         return Ok(String::new());
@@ -710,7 +698,6 @@ fn attribute_with_plan(
         },
         _ => value.as_str().ok_or_else(bad)?.to_string(),
     };
-    references(id, printer, &text, ids)?;
     let text = printer.static_text(plan, text, namespace)?;
     Ok(html_attribute(name, &text))
 }
@@ -767,19 +754,11 @@ impl Printer {
     }
 }
 
-fn references(id: PropId, printer: Printer, text: &str, ids: &[String]) -> Result<(), String> {
-    if matches!(printer, Printer::Reference | Printer::References) {
-        let names: Vec<_> = text.split_ascii_whitespace().collect();
-        if printer == Printer::Reference && names.len() > 1 {
-            return Err(format!("property {} needs one id", id.name()));
-        }
-        for name in names {
-            if ids.iter().filter(|id| id.as_str() == name).count() != 1 {
-                return Err(format!("property {} references unresolved or duplicate id {name}; give exactly one element that id", id.name()));
-            }
-        }
-    }
-    Ok(())
+fn is_reference(id: PropId) -> bool {
+    matches!(
+        disposition(id),
+        Disposition::Attribute(_, Printer::Reference | Printer::References, _)
+    )
 }
 
 /// A live row uses native attribute semantics too. `null` removes a presence
@@ -826,13 +805,6 @@ fn expression(
         });
     }
     let (name, printer) = row(id, tag, namespace)?;
-    if matches!(printer, Printer::Reference | Printer::References) {
-        let text: String = serde_json::from_str(value)
-            .map_err(|_| "id references need a constant target; author a stable id")?;
-        for target in text.split_ascii_whitespace() {
-            target_site(plan, None, target)?;
-        }
-    }
     let value = if matches!(printer, Printer::Presence | Printer::InversePresence) {
         let (yes, no) = if printer == Printer::Presence {
             ("\"\"", "null")
@@ -847,12 +819,15 @@ fn expression(
     } else {
         printer.live_text(plan, value, namespace)?
     };
-    let name = if name.contains('-') {
-        format!("'{name}'")
+    Ok(script_attribute(name, &value))
+}
+
+fn script_attribute(name: &str, value: &str) -> String {
+    if name.contains('-') {
+        format!("'{name}':{value}")
     } else {
-        name.into()
-    };
-    Ok(format!("{name}:{value}"))
+        format!("{name}:{value}")
+    }
 }
 
 /// Sources from app data may name browser network URLs or relative paths.
@@ -1053,10 +1028,7 @@ pub(crate) fn expression_scoped(
         })?;
         return Ok(format!("...({choices})"));
     }
-    if matches!(
-        disposition(id),
-        Disposition::Attribute(_, Printer::Reference | Printer::References, _)
-    ) {
+    if is_reference(id) {
         let (name, printer) = row(id, tag, ns)?;
         return idref::expression(plan, site, id, value, name, printer, scope, retained);
     }
@@ -1304,6 +1276,34 @@ pub(crate) fn viewport_meta(plan: &Plan, fragment: bool) -> Result<String, (usiz
     Ok(content)
 }
 
+impl MountedIds {
+    // Shared calls can supply different IDs at one site. Count printed names
+    // across all roots so a reference can precede its target.
+    pub(super) fn check(
+        &self,
+        runner: &exact_core_engine::DevStyleSnapshot,
+        census: &mut crate::census::Census,
+    ) {
+        if self.references.is_empty() {
+            return;
+        }
+        let mut counts = std::collections::BTreeMap::new();
+        for name in &self.names {
+            *counts.entry(name).or_insert(0) += 1;
+        }
+        for (name, site, id) in &self.references {
+            let why = match counts.get(name) {
+                Some(1) => continue,
+                None => idref::nonconstant(),
+                Some(n) => format!(
+                    "id reference {name:?} matches {n} elements; give each target a distinct id"
+                ),
+            };
+            census.refuse(super::property_owner(runner, *site, *id), why);
+        }
+    }
+}
+
 pub(crate) fn attribute_at(
     plan: &Plan,
     runner: &exact_core_engine::DevStyleSnapshot,
@@ -1311,7 +1311,7 @@ pub(crate) fn attribute_at(
     id: PropId,
     value: &PropValue,
     (tag, ns): (&str, &str),
-    ids: &MountedIds,
+    ids: &mut MountedIds,
 ) -> Result<String, String> {
     if tag == "input"
         && id == PropId::Type
@@ -1323,10 +1323,10 @@ pub(crate) fn attribute_at(
     if id == PropId::Value && matches!(tag, "select" | "textarea") {
         return Ok(String::new());
     }
-    let (site, path) = runner
+    let (source, path) = runner
         .view_site_path(node.id)
         .ok_or("property has no plan site")?;
-    let site = site.0 as usize;
+    let site = source.0 as usize;
     if let Disposition::GroupedRow(name) = disposition(id) {
         return Ok(crate::grouped::row(plan, site, value.as_bool())?
             .map(|text| html_attribute(name, &text))
@@ -1357,10 +1357,16 @@ pub(crate) fn attribute_at(
         }
         Ok(format!("{name}@{:?}", found[0]))
     };
-    if let Disposition::Attribute(_, printer @ (Printer::Reference | Printer::References), _) =
-        disposition(id)
-    {
-        let (name, _) = row(id, tag, ns)?;
+    let shared = !plan.component_defs.is_empty() && !plan.facts.mounted_refs;
+    let mut reference = |target, name: &str| -> Result<String, String> {
+        let resolved = target_id(target, name)?;
+        if shared {
+            ids.references.push((resolved.clone(), source, id));
+        }
+        Ok(resolved)
+    };
+    if is_reference(id) {
+        let (name, printer) = row(id, tag, ns)?;
         let text = value.as_str().ok_or("id references need text")?;
         if printer == Printer::Reference && text.split_ascii_whitespace().count() > 1 {
             return Err(format!("property {} needs one id", id.name()));
@@ -1370,36 +1376,43 @@ pub(crate) fn attribute_at(
         }
         let resolved = text
             .split_ascii_whitespace()
-            .map(|name| target_id(idref::reference_target(plan, site, id, name)?, name))
+            .map(|name| reference(idref::reference_target(plan, site, id, name)?, name))
             .collect::<Result<Vec<_>, _>>()?;
         return Ok(html_attribute(name, &resolved.join(" ")));
     }
-    if id == PropId::Id && idref::repeated_id(plan, site).is_some() {
-        let name = value.as_str().ok_or("id needs text")?;
-        return Ok(html_attribute("id", &format!("{name}@{:?}", node.id)));
-    }
-    if id == PropId::AlertPart {
-        if value.as_str() == Some("actions") || node.props.str(PropId::Id).is_some() {
-            return Ok(String::new());
-        }
-        return Ok(format!(
-            " id=\"{}\"",
+    if matches!(id, PropId::Id | PropId::AlertPart) {
+        let name = if id == PropId::AlertPart {
+            if value.as_str() == Some("actions") || node.props.str(PropId::Id).is_some() {
+                return Ok(String::new());
+            }
             target_id(site, &format!("_exact_alert_{site}"))?
-        ));
+        } else {
+            let name = value.as_str().ok_or("id needs text")?;
+            if idref::repeated_id(plan, site).is_some() {
+                format!("{name}@{:?}", node.id)
+            } else {
+                name.to_owned()
+            }
+        };
+        let attr = html_attribute("id", &name);
+        if shared {
+            ids.names.push(name);
+        }
+        return Ok(attr);
     }
     if id == PropId::AccessibilityLabel
         && literal(plan, site, PropId::AlertPart).as_deref() == Some("message")
     {
         return Ok(String::new());
     }
-    let mut out = attribute_with_plan(Some(plan), id, value, tag, ns, &ids.names)?;
+    let mut out = attribute(Some(plan), id, value, tag, ns)?;
     if id == PropId::Destructive && tag == "button" && destructive::has_local_color(plan, site) {
         out.push_str(" data-exact-own-ink");
     }
     if id == PropId::AccessibilityRole && value.as_str() == Some("alertdialog") {
         for (attr, target) in alert_targets(plan, site)? {
             let name = idref::alert_id(plan, target)?;
-            out.push_str(&html_attribute(attr, &target_id(target, &name)?));
+            out.push_str(&html_attribute(attr, &reference(target, &name)?));
         }
     }
     if id == PropId::ImageSource {

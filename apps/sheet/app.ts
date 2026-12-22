@@ -15,6 +15,7 @@ const decimal = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$/
 const aggregates = ["SUM", "AVERAGE", "MIN", "MAX", "COUNT"]
 const comparisons = ["<>", "<=", ">=", "=", "<", ">"]
 const maxDepth = 32
+const maxRows = 1024
 
 type Summary = {
   first: number, last: number,
@@ -228,7 +229,7 @@ function replacedFill(fill: Edit, edits: readonly Edit[], index: number): boolea
 
 function shifted(source: string, down: number, right: number): string {
   if ((!down && !right) || !source.trim().startsWith("=")) return source
-  return source.replace(/(^|[=<>+\-*\/:,( ])(\$?)([a-zA-Z])(\$?)([1-9][0-9]{0,2})\b/g,
+  return source.replace(/(^|[=<>+\-*\/:,( ])(\$?)([a-zA-Z])(\$?)([1-9][0-9]{0,3})\b/g,
     (_, before, fixedColumn, column, fixedRow, row) => {
       if (right && !fixedColumn) {
         const index = letters.indexOf(column.toUpperCase()) + right
@@ -294,7 +295,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
   const lines = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n")
   if (lines.at(-1) === "") lines.pop()
   if (lines.length === 0) return empty("This table is empty.")
-  if (lines.length > 512) return empty("Open a table with at most 512 rows.")
+  if (lines.length > maxRows) return empty("Open a table with at most 1,024 rows.")
   const data: string[][] = []
   let width = 1
   for (const line of lines) {
@@ -392,7 +393,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
     if (edit.fill === "expand") {
       const rows = Math.max(data.length, edit.row + block.length)
       width = Math.max(width, edit.column + columns)
-      if (rows > 512 || width > letters.length || rows * width > 6144) {
+      if (rows > maxRows || width > letters.length || rows * width > 6144) {
         return empty("Undo the paste to keep the table within the size limit.")
       }
       while (data.length < rows) data.push([])

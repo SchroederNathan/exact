@@ -385,7 +385,9 @@ a file fails the call with `Cancelled`.
 On iOS, if the images are in Files, use
 `input type="file" accept="image/*" multiple change=picked aria-label="Choose images"`.
 The document picker passes the selected files to
-`action picked(files: Picked[])`. The Photos library needs a separate picker.
+`action picked(files: Picked[])`. To respond when a person cancels the
+picker, add `cancel=stop` to the input and declare `action stop` without
+parameters. The Photos library needs a separate picker.
 
 ### `@exact/sign-in`
 

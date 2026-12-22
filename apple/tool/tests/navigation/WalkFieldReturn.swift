@@ -284,6 +284,21 @@ final class WalkKeyboard {
 #endif
 
 extension FrameObserver {
+  @MainActor func walkSheetAccess(_ host: SessionView, _ sheet: UIViewController?) -> [[String]] {
+    func buttons(_ root: NSObject) -> [String] {
+      if root.accessibilityElementsHidden { return [] }
+      if root.isAccessibilityElement {
+        guard root.accessibilityTraits.contains(.button), let label = root.accessibilityLabel else {
+          return []
+        }
+        return [label]
+      }
+      return (root.accessibilityElements ?? []).compactMap { $0 as? NSObject }.flatMap(buttons)
+    }
+    let page = (sheet as? UINavigationController)?.topViewController?.viewIfLoaded
+    return [buttons(host), page.map(buttons) ?? []]
+  }
+
   @MainActor func readWalkFields(
     _ h: SessionView, _ window: UIWindow, _ steps: [[String: String]],
     into reading: inout [String: Any]

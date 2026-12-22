@@ -615,7 +615,8 @@ pub(crate) fn script(
     let cooperative = fast_adopt && data_module;
     census.cooperative_boot |= cooperative;
     if routed {
-        runtime = route_turn(plan, runtime, local, data_module)?;
+        let keep_rows = local && !deferred_local || transport.after_history;
+        runtime = route_turn(plan, runtime, local, keep_rows)?;
     }
     let settled = guards && plan.route_hold_slot().is_some();
     let fence = guards && crate::routes::operations(plan).reset;

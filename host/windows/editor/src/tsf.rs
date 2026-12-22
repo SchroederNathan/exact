@@ -516,7 +516,15 @@ impl Store {
     }
 
     pub fn submit_target(&self) -> Option<(crate::Field, u64)> {
-        if self.multiline || self.read_only {
+        if self.multiline {
+            return None;
+        }
+        self.command_target()
+    }
+
+    /// Bind an editor command to the exact unlocked draft after text services.
+    pub fn command_target(&self) -> Option<(crate::Field, u64)> {
+        if self.read_only {
             return None;
         }
         let target = self.edit_target()?;

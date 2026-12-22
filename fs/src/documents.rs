@@ -25,6 +25,20 @@ pub fn open_local_directory(path: &std::path::Path) -> std::io::Result<File> {
     Ok(directory.0)
 }
 
+/// Return sorted leaf names from a pinned local directory. Fail the
+/// whole listing if it exceeds the filesystem result limit.
+#[cfg(windows)]
+pub fn local_names(root: &File) -> std::io::Result<Vec<String>> {
+    crate::windows_directory::Directory::selected(root)?.names()
+}
+
+/// Open one regular file relative to a pinned local directory. The
+/// original path may have changed since the user selected the folder.
+#[cfg(windows)]
+pub fn open_local_child(root: &File, leaf: &str) -> std::io::Result<File> {
+    crate::windows_directory::Directory::selected(root)?.document_file(leaf)
+}
+
 #[cfg(windows)]
 fn selected_local_file(path: &std::path::Path, stream: bool) -> std::io::Result<File> {
     use crate::windows_directory::Directory;

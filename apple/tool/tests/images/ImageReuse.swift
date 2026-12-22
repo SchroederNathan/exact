@@ -206,6 +206,25 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
     let url = URL(string: direct + "/0")!
     let pixels = CGSize(width: 40, height: 20)
     var cancelled = 0
+    // A disk hit can reach main between the last cancellation and its posted check.
+    let sample = try Data(contentsOf: Bundle.main.bundleURL.appendingPathComponent("sample.png"))
+    for stale in [false, true] {
+      let saved = URL(string: prefix + (stale ? "/stale-gap" : "/fresh-gap"))!
+      let response = HTTPURLResponse(
+        url: saved, statusCode: 200, httpVersion: nil, headerFields: ["Cache-Control": "max-age=60"]
+      )
+      loader.diskCache.storeSync(saved, response: response, data: sample)
+      guard let entry = loader.diskCache.lookup(saved) else { throw URLError(.cannotOpenFile) }
+      let waiting = ImageLoader.Flight()
+      loader.flights[saved] = waiting
+      let leaving = loader.load(saved, pixels: pixels, fit: 2) { _ in cancelled += 1 }
+      loader.cancel(saved, leaving)
+      loader.acceptHit(saved, waiting, entry, stale: stale)
+      guard loader.flights[saved] == nil else {
+        throw NSError(domain: "an empty disk hit stranded the next subscriber", code: 1)
+      }
+      try await load(saved)
+    }
     let ticket = loader.load(url, pixels: pixels, fit: 2) { _ in cancelled += 1 }
     try awaitRequests(direct, count: 1)
     loader.cancel(url, ticket)
@@ -297,6 +316,33 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
     #endif
     let returned = try await showPage(prefix, page: 0, tiles: 2, pixels: pixels)
     let retained = zip(previous, returned).filter { matches, image in matches(image) }.count
+    let idle = rows.allSatisfy { !$0.hasActiveImageInterest }
+    if retained == rows.count {
+      // Bind a pending replacement from the cached image's synchronous completion.
+      let row = rows[0]
+      row.cancelImage()
+      let replacement = URL(string: prefix + "/pending")!
+      let flight = ImageLoader.Flight()
+      loader.flights[replacement] = flight
+      row.configure(
+        source: prefix + "/0", kind: 0, fit: 2, tint: nil, label: "photo", loader: loader
+      ) {
+        _ in
+        row.configure(
+          source: replacement.absoluteString, kind: 0, fit: 2, tint: nil, label: "next",
+          loader: self.loader)
+      }
+      guard flight.demands.count == 1 else {
+        throw NSError(domain: "the cached callback did not rebind the row", code: 1)
+      }
+      row.cancelImage()
+      guard flight.demands.isEmpty else {
+        throw NSError(domain: "the cached callback lost the replacement ticket", code: 1)
+      }
+    }
+    guard idle else {
+      throw NSError(domain: "a displayed image still owns a ticket", code: 1)
+    }
     var usage = rusage()
     guard getrusage(RUSAGE_SELF, &usage) == 0 else {
       throw NSError(domain: "could not read the peak resident size", code: 1)

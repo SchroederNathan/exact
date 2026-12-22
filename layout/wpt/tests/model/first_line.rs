@@ -9,12 +9,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod flex_items;
 mod grid_items;
+pub(super) use grid_items::NestedGridBox;
 
 #[derive(Default)]
 pub(super) struct Formatted {
     pub rules: BTreeMap<usize, LineStyle>,
     pub lines: BTreeMap<usize, LeafMetrics>,
     pub labels: BTreeSet<usize>,
+    pub grid_fields: BTreeSet<usize>,
 }
 
 const CONTEXT: &str = "first line context";
@@ -180,6 +182,7 @@ pub(super) fn prepare(
             return Ok(Formatted::default());
         }
         return Ok(flex_items::prepare(doc, styles, computed, body)
+            .or_else(|| grid_items::nested(doc, styles, computed, body))
             .or_else(|| grid_items::prepare(doc, styles, computed, body, calc))
             .unwrap_or_default());
     }

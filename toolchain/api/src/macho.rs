@@ -42,10 +42,96 @@ pub fn names_file(path: &Path) -> bool {
     path.file_name().is_some() && !raw.ends_with(b"/") && !raw.ends_with(b"/.")
 }
 
-/// Whether a reusable template may hold an entry at `inside`, a path within its bundle.
-/// A directory may not stand where the stamper writes a file. A device build signs
-/// each entry of `Frameworks` as a framework, which only a per-app link supplies.
+/// A flat iOS bundle holds its resources at the root. A top-level Resources
+/// directory makes codesign look for nested code among the other files.
+fn ios_bundle_path(inside: &Path, directory: bool) -> &Path {
+    let mut parts = inside.iter();
+    let first = parts.next().unwrap_or_default();
+    let rest = parts.as_path();
+    if first.eq_ignore_ascii_case("Resources") && (directory || rest.file_name().is_some()) {
+        rest
+    } else {
+        inside
+    }
+}
+
+/// Apple file system decomposition preserves these starters, including U+212B.
+/// Combining marks in the same ranges still reorder with adjacent marks.
+pub fn ios_signing_name(name: &str) -> String {
+    let classes = icu_normalizer::properties::CanonicalCombiningClassMapBorrowed::new();
+    let keep = |c: char| match c as u32 {
+        0x2000..=0x2fff => classes.get_u8(c) == 0,
+        0xf900..=0xfaff | 0x105c9 | 0x105e4 | 0x2f800..=0x2faff => true,
+        // Core Foundation treats these ICU combining marks as starters.
+        0x5c8..=0x5c9 | 0x1ade..=0x1adf | 0x1aec..=0x1af0 => true,
+        0x10ecb..=0x10ecf | 0x10ef0..=0x10ef9 | 0x1d127..=0x1d128 => true,
+        0x1d250..=0x1d252 | 0x1d25b..=0x1d25c | 0x1d25f | 0x1d280..=0x1d281 => true,
+        _ => false,
+    };
+    let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+    let mut out = String::with_capacity(name.len());
+    for part in name.split_inclusive(keep) {
+        let plain = part.trim_end_matches(keep);
+        out.push_str(&nfd.normalize(plain));
+        out.push_str(&part[plain.len()..]);
+    }
+    out
+}
+
+/// Check the confined executable path as codesign will see it. Its temporary
+/// sibling adds ".cstemp" to the leaf. A component that fits on Linux must
+/// still fit after decomposition, even when packing on a Mac.
+pub fn ios_executable_path(inside: &Path, entry: &str) -> crate::Result<String> {
+    let raw = ios_bundle_path(inside, false).to_string_lossy();
+    if raw.len() <= 248 && raw.is_ascii() {
+        return Ok(raw.into_owned());
+    }
+    let output = ios_signing_name(&raw);
+    for (i, (src, dst)) in raw.rsplit('/').zip(output.rsplit('/')).enumerate() {
+        let fix = match (i, dst.encode_utf16().count()) {
+            (0, 249..) => "shorten the executable to 248 UTF-16 units after decomposition",
+            (_, 256..) => "shorten the directory to 255 UTF-16 units after decomposition",
+            _ if src.len() <= 255 && dst.len() > 255 => {
+                "shorten the component to 255 UTF-8 bytes after decomposition for Linux"
+            }
+            _ => continue,
+        };
+        let detail = format!("component {src:?} is too long");
+        return Err(bad(entry, detail, fix));
+    }
+    Ok(output)
+}
+
+/// Check each entry before copying. A resource lifted to the root must have
+/// its own name there, distinct from the executable and the files we stamp.
+pub fn ios_template_source<'a>(
+    src: &Path,
+    inside: &'a Path,
+    directory: bool,
+    device: bool,
+) -> Option<&'a Path> {
+    let output = ios_bundle_path(inside, directory);
+    let lifted = output != inside;
+    if lifted && output.parent() == Some(Path::new("")) {
+        let root = src.ancestors().nth(2)?;
+        let name = output.as_os_str();
+        let mut entries = std::fs::read_dir(root).ok()?;
+        let free = entries.all(|e| e.is_ok_and(|e| !e.file_name().eq_ignore_ascii_case(name)));
+        // A volume may also treat two Unicode spellings as the same entry.
+        if !free || root.join(name).symlink_metadata().is_ok() {
+            return None;
+        }
+    }
+    allowed(output, directory, device, lifted).then_some(output)
+}
+
+/// Check a path in the assembled bundle before signing it.
 pub fn ios_template_entry(inside: &Path, directory: bool, device: bool) -> bool {
+    allowed(inside, directory, device, false)
+}
+
+// A device build signs each entry of Frameworks as a framework. Only a per-app link supplies them.
+fn allowed(inside: &Path, directory: bool, device: bool, lifted: bool) -> bool {
     let mut names = inside.iter().map(|name| name.to_string_lossy());
     let first = names.next().unwrap_or_default().to_ascii_lowercase();
     let nested = names.next().is_some();
@@ -60,8 +146,9 @@ pub fn ios_template_entry(inside: &Path, directory: bool, device: bool) -> bool 
             | "vectors.bin"
             | "exact-cohort.json"
     );
-    !inside.file_name().is_some_and(reserved_ios_entry)
-        && !(directory && !nested && stamped)
+    !(directory && first == "resources")
+        && !inside.file_name().is_some_and(reserved_ios_entry)
+        && !((directory || lifted) && !nested && stamped)
         && !(device && first == "frameworks" && (nested || !directory))
 }
 
@@ -84,13 +171,15 @@ pub fn ios_resource(bytes: &[u8], executable: bool) -> bool {
         && !bytes.starts_with(b"#!")
 }
 
-// Entry width and byte order of the architecture table.
-fn fat_format(bytes: &[u8]) -> Option<(usize, bool)> {
+// Entry width and field readers for each architecture table format.
+type FatFormat = (usize, fn([u8; 4]) -> u32, fn([u8; 8]) -> u64);
+
+fn fat_format(bytes: &[u8]) -> Option<FatFormat> {
     match magic(bytes)? {
-        0xcafe_babe => Some((20, true)),
-        0xbeba_feca => Some((20, false)),
-        0xcafe_babf => Some((32, true)),
-        0xbfba_feca => Some((32, false)),
+        0xcafe_babe => Some((20, u32::from_be_bytes, u64::from_be_bytes)),
+        0xbeba_feca => Some((20, u32::from_le_bytes, u64::from_le_bytes)),
+        0xcafe_babf => Some((32, u32::from_be_bytes, u64::from_be_bytes)),
+        0xbfba_feca => Some((32, u32::from_le_bytes, u64::from_le_bytes)),
         _ => None,
     }
 }
@@ -102,18 +191,8 @@ pub fn visit_slices<E>(
     invalid: impl Fn(&'static str) -> E,
     mut visit: impl FnMut(u32, &[u8]) -> Result<(), E>,
 ) -> Result<(), E> {
-    let Some((width, big)) = fat_format(bytes) else {
+    let Some((width, word, long)) = fat_format(bytes) else {
         return visit(CPU_TYPE_ARM64, bytes);
-    };
-    let word = if big {
-        u32::from_be_bytes
-    } else {
-        u32::from_le_bytes
-    };
-    let long = if big {
-        u64::from_be_bytes
-    } else {
-        u64::from_le_bytes
     };
     let header = bytes
         .get(..8)

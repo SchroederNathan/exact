@@ -529,6 +529,18 @@ fn colour_scopes_use_loaded_controllers_only_for_routed_apps() {
             }
         }
     }
+    for (colour_scopes, owner) in [(false, "host"), (true, "content")] {
+        let mut hooks = SwiftHooks {
+            window_host: true,
+            modal_sheets: true,
+            appearance: true,
+            colour_scopes,
+            route_detents: vec![(3, vec!["fit-content".into()])],
+            ..SwiftHooks::default()
+        };
+        hooks.owner.enabled = true;
+        assert!(emitted(hooks).contains(&format!("traits: {owner}.traitCollection")));
+    }
 }
 
 #[test]

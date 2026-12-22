@@ -71,7 +71,12 @@ struct Document: Decodable {
 }
 final class Editor: LocalEditor_TextEditor {
   let field = ExactNativeView(frame: .zero)
-  override var view: ExactNativeView { field }
+  var parkOnDestroy: ExactNativeView?
+  private(set) var viewReads = 0
+  override var view: ExactNativeView {
+    viewReads += 1
+    return field
+  }
   override func update(_ props: Props) throws {
     guard let text = props.lines.first else { return }
     if text.hasPrefix("{") {
@@ -79,7 +84,13 @@ final class Editor: LocalEditor_TextEditor {
     }
     throw EditorError(description: text)
   }
-  override func destroy() { print("destroy") }
+  override func destroy() {
+    if let parkOnDestroy {
+      precondition(field.superview == nil, "destroy received an attached view")
+      parkOnDestroy.addSubview(field)
+    }
+    print("destroy")
+  }
 }
 @main struct Exercise {
   @MainActor static func main() throws {
@@ -100,6 +111,20 @@ final class Editor: LocalEditor_TextEditor {
       precondition(text == "Native view unavailable")
     }
     let good = #"{"lines":[]}"#
+    for parkEarly in [false, true] {
+      try show(good)
+      let editor = mount.instance as! Editor
+      let parking = ExactNativeView(frame: .zero)
+      precondition(editor.field.superview === host)
+      if parkEarly {
+        parking.addSubview(editor.field)
+      } else {
+        editor.parkOnDestroy = parking
+      }
+      mount.teardown()
+      precondition(editor.field.superview === parking, "teardown removed a parked view")
+      precondition(editor.viewReads == 1, "teardown read the widget's view again")
+    }
     let bad = #"{"lines":["PRIVATE_INPUT"]}"#
     let accounts = #"{"lines":["{\"byID\":{\"834917259\":{\"count\":false}}}"]}"#
     let numbers = #"{"lines":["{\"byName\":{\"834917259\":{\"count\":false}}}"]}"#
@@ -195,7 +220,7 @@ final class Editor: LocalEditor_TextEditor {
         let updates = if uikit { 4 } else { 2 };
         assert_eq!(
             out.lines().filter(|s| *s == "destroy").count(),
-            6 * 3 + updates
+            2 + 6 * 3 + updates
         );
         let later = if uikit {
             details_after(

@@ -204,21 +204,23 @@ fn seeded_routes_use_the_window_visit() {
     }
 }
 
-#[cfg(feature = "wayland-routes")]
 #[test]
-fn seeded_routed_dialog_retains_native_presentation() {
-    let source = r#"routes nav:
-  home "/":
-    note "/note"
-
-component Page:
+fn seeded_dialog_retains_native_presentation() {
+    let page = r#"component Page:
   view:
     column:
       text "Home"
-      dialog id="confirm" width=220 height=120:
+"#;
+    let dialog = r#"      dialog id="confirm" width=220 height=120:
         text "Confirm"
 "#;
-    let plain = source.split("      dialog").next().unwrap();
-    assert!(supports(&contract::compile(plain).unwrap()));
-    assert!(!supports(&contract::compile(source).unwrap()));
+    let routes = "routes nav:\n  home \"/\":\n    note \"/note\"\n\n";
+    for prefix in ["", routes] {
+        let plan = |body: &str| contract::compile(&format!("{prefix}{page}{body}")).unwrap();
+        assert_eq!(
+            supports(&plan("")),
+            prefix.is_empty() || cfg!(feature = "wayland-routes")
+        );
+        assert!(!supports(&plan(dialog)));
+    }
 }

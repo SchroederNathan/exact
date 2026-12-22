@@ -918,6 +918,23 @@ impl Frame {
     }
 }
 
+/// # Safety
+/// The picker row and UTF-8 buffer are readable for this call.
+#[cfg(all(exact_native, any(not(exact_core_product), exact_date_input)))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_picker_accepts(
+    kind: u32,
+    bounds: *const exact_scene::FormControl,
+    bytes: *const u8,
+    len: usize,
+) -> bool {
+    let Some(kind) = exact_scene::Kind::of(kind) else {
+        return false;
+    };
+    exact_apple_session::captured_session::read(bytes, len)
+        .is_ok_and(|text| CoreEngine::picker_accepts(kind, text, &*bounds))
+}
+
 worker_ffi! {
     /// # Safety
     /// The AppKit thread supplies its live worker handle and uses the returned

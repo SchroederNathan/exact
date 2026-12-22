@@ -14,9 +14,12 @@ fn main() {
     #[cfg(feature = "chat")]
     script("chat", ["conversationText", "embeddedPicture"], ["history"]);
     #[cfg(feature = "files")]
-    plain("files");
+    plain("files", "files/app");
     #[cfg(feature = "player")]
-    plain("player");
+    {
+        plain("player", "player/app");
+        plain("review", "player/review");
+    }
     println!("cargo:rustc-check-cfg=cfg(exact_baked_quads)");
     println!("cargo:rerun-if-changed=src/win32/quads.hlsl");
     #[cfg(all(windows, feature = "quads"))]
@@ -30,8 +33,8 @@ fn main() {
 }
 
 #[cfg(any(feature = "files", feature = "player"))]
-fn plain(name: &str) {
-    let path = format!("../../apps/{name}/app.contract");
+fn plain(name: &str, source: &str) {
+    let path = format!("../../apps/{source}.contract");
     println!("cargo:rerun-if-changed={path}");
     let source = std::fs::read_to_string(path).expect("read Contract");
     let plan = contract::compile(&source).expect("compile Contract");

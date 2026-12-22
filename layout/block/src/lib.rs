@@ -1137,8 +1137,9 @@ impl MeasuredBlockFrame {
         } else {
             if self.independent {
                 let scroll = self.scroll_content().is_some();
+                let quirks = self.quirks_percentage_heights;
                 self.independent = resume::reusable_row(s, scroll)
-                    && (!scroll || ctx.tree.hints(n).unproven_natural_height == 0);
+                    && (!scroll || resume::independent_height(ctx.tree, n, s, quirks));
             }
             self.after_block |= s.float == FloatSide::None;
             match Child::new(self, ctx, n) {

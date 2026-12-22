@@ -560,6 +560,10 @@ where
                                 return self.navigate_link(id, &href, None, writes);
                             }
                         }
+                        #[cfg(all(exact_native, exact_invokers, not(exact_core_no_std)))]
+                        if !self.authored_test() && self.idle_invoker(id).is_some() {
+                            return Verdict::Accepted;
+                        }
                         #[cfg(not(exact_core_no_std))]
                         if let Some((cmd, target_id)) = dialog_cmd {
                             let session = self.session.as_mut().expect("mounted target");
@@ -1015,6 +1019,13 @@ where
         #[cfg(not(exact_core_no_std))]
         self.collect_host_commands(Some(id));
         self.apply_changes(windows);
+        #[cfg(all(exact_native, exact_invokers, not(exact_core_no_std)))]
+        if kind == exact_plan::EventKind::Press && self.view.dialogs.selected && !changed.is_empty()
+        {
+            if let Some(button) = self.idle_invoker(id) {
+                self.view.dialogs.openers.push(button);
+            }
+        }
         Verdict::Accepted
     }
 

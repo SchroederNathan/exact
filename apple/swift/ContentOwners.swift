@@ -24,10 +24,12 @@ private final class OwnerReport {
       current.route == mount.route, acceptsOwner(host, current.route),
       host.snapshot?.node(mount.node)?.generation == mount.generation
     else { return }
-    if current.modal_group != 0 { lastLayout = (content.bounds.size, content.safeAreaInsets) }
+    let layout = (content.bounds.size, content.safeAreaInsets)
+    let resizedSheet = current.modal_group != 0 && (lastLayout.map { $0 != layout } ?? false)
+    lastLayout = layout
     host.reportContentOwner(
       content, rect: host.entryContent(current), node: mount.node, generation: mount.generation,
-      session: session, withParent: withParent, publish: publish)
+      session: session, withParent: withParent, resizedSheet: resizedSheet, publish: publish)
     // A bottom inset can change without moving the route or resizing its content.
     refreshFitOwner(host, mount.node)
   }
@@ -75,6 +77,13 @@ private final class OwnerReport {
 @MainActor func sampleSheetPresenter(_ host: SessionView) {
   guard readsNativeHierarchy(host), let content = frontSheet(host) else { return }
   host.scheduleOwnerReport(content, withParent: true)
+}
+
+// A window revision can still be held when UIKit delivers the last sheet layout.
+@MainActor func consumeSheetLayout(_ host: SessionView) -> Bool {
+  guard let content = host.modals.heldSheetLayout else { return false }
+  host.modals.heldSheetLayout = nil
+  return frontSheet(host) === content
 }
 
 @MainActor func flushWindowOwner(_ host: SessionView) {
@@ -140,6 +149,16 @@ extension SessionView {
     report.host = self
     report.pending = (node, generation, entry.visit, entry.route)
     if withParent { return report.deliver(content, withParent: true) }
+    // UIKit lays out the returning page after willShow posts Back but before
+    // the scene removes the departing visit. Take both changes in this layout.
+    if layout, !postedPops.isEmpty, entry.modal_group == 0,
+      let last = report.lastLayout, last.0 != content.bounds.size,
+      acknowledgement == nil, !installing,
+      let page = content.next as? UIViewController, let nav = page.navigationController,
+      nav.topViewController === page, postedPops[ObjectIdentifier(nav)] != nil
+    {
+      return report.deliver(content)
+    }
     // UIKit can change a sheet’s insets before or after its bounds.
     if layout, entry.modal_group != 0, let old = report.lastLayout,
       old != (content.bounds.size, content.safeAreaInsets),
@@ -170,7 +189,7 @@ extension SessionView {
 
   func reportContentOwner(
     _ content: UIView, rect: CGRect, node: UInt32, generation: UInt32,
-    session: UnsafeMutableRawPointer, withParent: Bool = false,
+    session: UnsafeMutableRawPointer, withParent: Bool = false, resizedSheet: Bool = false,
     publish: @MainActor (SessionView) -> Void = { $0.take() }
   ) {
     let bounds = content.bounds
@@ -199,8 +218,12 @@ extension SessionView {
       sampleSheetPresenter(self)
     }
     let measured = sampleViewGeometry(self)
-    if result > 0, acknowledgement != nil, isPushing(controller) {
-      pendingPushOwner = controller
+    if result > 0, acknowledgement != nil {
+      if isPushing(controller) {
+        pendingPushOwner = controller
+      } else if resizedSheet, frontSheet(self) === content {
+        modals.heldSheetLayout = content
+      }
     }
     if result > 0 || measured { publish(self) }
     // Cover can change only the inset terms, with no new scene to take.

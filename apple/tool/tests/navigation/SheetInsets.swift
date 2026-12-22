@@ -236,6 +236,33 @@ extension FoldHostProbeMain {
       sibling, rect: sibling.bounds, node: 8, generation: 2, session: host.session!)
     check(host.takes == takes + 2, "missing unrelated owner update")
     check(probe_owner_calls() == prior + 1, "unrelated owner resampled the sheet")
+
+    // The next page layout can arrive while a previous revision is still held.
+    drainOwnerReports()
+    host.acknowledgement = pendingObserver()
+    sample()
+    host.acknowledgement = nil
+    check(!consumeSheetLayout(host), "unchanged sheet requested another update")
+    func heldResize() {
+      host.acknowledgement = pendingObserver()
+      let before = probe_owner_calls()
+      page.bounds.size.width += 10
+      page.setNeedsLayout()
+      page.layoutIfNeeded()
+      drainOwnerReports()
+      check(
+        probe_owner_calls() > before && probe_owner().width == Float(page.bounds.width),
+        "sheet lost the size measured during acknowledgement")
+      host.acknowledgement = nil
+    }
+    heldResize()
+    check(consumeSheetLayout(host), "acknowledgement postponed the measured sheet")
+    check(!consumeSheetLayout(host), "sheet reused the same measurement twice")
+    heldResize()
+    presenter.presented = nil
+    check(!consumeSheetLayout(host), "acknowledgement accepted a detached sheet")
+    presenter.presented = nav
+    check(!consumeSheetLayout(host), "sheet reused the retired measurement")
     host.modals.navigation.removeAll()
     page.host = nil
   }

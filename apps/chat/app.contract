@@ -23,8 +23,11 @@ fn messageAt(messages: Message[], index: number) -> Message:
     case none => Message(number=0, author="", body="", preview="", images=[])
   }
 
+fn passageStart(prefix: string, at: number) -> string:
+  prefix.length <= 12 || prefix.length == at ? prefix : "… " + prefix.slice(prefix.indexOf(" ") + 1)
+
 fn passage(body: string, at: number) -> string:
-  ((body.slice(max(0, at - 12), at).split("\n").at(-1) ?? "") + (body.slice(at, at + 96).split("\n").at(0) ?? "")).trim()
+  (passageStart(body.slice(max(0, at - 13), at).split("\n").at(-1) ?? "", at) + (body.slice(at, at + 96).split("\n").at(0) ?? "")).trim()
 
 component Chat:
   state cursor = 0
@@ -71,6 +74,21 @@ component Chat:
   action nextHit:
     if occurrences > 1 && picture == 0:
       hit = hit + 1 < occurrences ? hit + 1 : 0
+  action findAgain(back: bool):
+    if needle != "" && occurrences > 0 && !inContext && !reading && picture == 0:
+      if back && hit > 0:
+        hit = hit - 1
+      elif !back && hit + 1 < occurrences:
+        hit = hit + 1
+      else:
+        let previous = cursor == 0 ? messages.length - 1 : cursor - 1
+        let following = cursor + 1 == messages.length ? 0 : cursor + 1
+        let index = back ? previous : following
+        let target = messageAt(messages, index)
+        let passageIndex = back ? target.body.toLowerCase().split(needle).length - 2 : 0
+        scrollIntoView("timeline", target.number, block="nearest")
+        cursor = index
+        hit = passageIndex
   action showContext:
     picture = 0
     if inContext:
@@ -115,6 +133,9 @@ component Chat:
   action navigate(key: string, event: KeyboardEvent):
     if key == "f" && event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey:
       focus("search")
+      preventDefault()
+    if key == "F3" && !event.ctrlKey && !event.altKey && !event.metaKey:
+      findAgain(event.shiftKey)
       preventDefault()
     if !reading:
       if key == "ArrowRight" && picture < chosen.images.length:
@@ -238,7 +259,7 @@ component Chat:
                       box display="flex" width=114 height=28 align-items="center" justify-content="center" border-radius=6 tabindex=0 testId="selection" aria-label=`${chosen.author}, message ${chosen.number}` background-color="light-dark(#ebeaf8, #34324b)":
                         text `${chosen.number} of ${thread.messages.length}` font-size=13 font-weight=600 color="light-dark(#454565, #eceafc)" testId="position"
                       if chosen.images.length == 0:
-                        text "↑ ↓  Select · PgUp PgDn  Read" flex=1 font-size=13 color="light-dark(#545870, #c4c6dc)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                        text (occurrences > 0 ? "F3 next · Shift+F3 previous" : "↑ ↓  Select · PgUp PgDn  Read") flex=1 font-size=13 color="light-dark(#545870, #c4c6dc)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                       else:
                         if picture > 0:
                           button "Back to text" press=closeImage testId="hide-image" flex=1 height=28 appearance="none" display="flex" align-items="center" justify-content="center" font-size=13 font-weight=600 background-color="light-dark(#eeedff, #3d3965)" color="light-dark(#4741a9, #d9d6ff)" border-radius=6

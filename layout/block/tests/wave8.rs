@@ -217,8 +217,17 @@ fn run_solver(job: &mut LayoutJob, root: NodeKey, w: i32, solver: Solver) -> (Fr
 }
 
 fn txn_run(job: &mut LayoutJob, root: NodeKey, w: i32, solver: Solver) -> (FragmentId, u64) {
+    txn_run_in(job, root, space(w), solver)
+}
+
+fn txn_run_in(
+    job: &mut LayoutJob,
+    root: NodeKey,
+    sp: ConstraintSpace,
+    solver: Solver,
+) -> (FragmentId, u64) {
     let slices = LayoutCheckpoints::default();
-    let roots = [(root, space(w), solver)];
+    let roots = [(root, sp, solver)];
     let mut spent = 0u64;
     {
         let mut fut = job.txn_revalidate_roots(&roots, &slices);
@@ -1036,6 +1045,50 @@ fn absolute_inset_reaches_the_containing_block_across_static_wrappers() {
 }
 
 #[test]
+fn sticky_items_keep_their_natural_height_in_flex_and_grid() {
+    for (display, solver) in [(Display::Flex, Solver::Flex), (Display::Grid, Solver::Grid)] {
+        let layout = |top: LengthValue| {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, BoxStyle { display, ..block() });
+            let mut heading = block();
+            heading.position = Position::Sticky;
+            heading.inset[0] = top;
+            let item = tree.insert(Some(root), heading);
+            tree.insert(Some(item), common::sized(80., 32.));
+            let mut job = new_session(tree);
+            let style = job.tree().style(item);
+            let reuse = match solver {
+                Solver::Grid => natural_grid_item(job.tree(), item, style),
+                _ => natural_height_item(job.tree(), job.arena(), item, style),
+            };
+            assert_eq!(reuse, top == lpx(0.));
+            let (id, _) = run_solver(&mut job, root, 320, solver);
+            let parent = job.arena().get(id);
+            let row = job.arena().get(parent.children.get(0).unwrap().fragment);
+            assert_eq!(
+                row.proof,
+                if reuse {
+                    HeightProof::Measured
+                } else {
+                    HeightProof::Definite
+                }
+            );
+            let viewport = LayoutSize {
+                width: u(320),
+                height: u(480),
+            };
+            let pinned = job
+                .sticky_constraints(viewport, LayoutPoint::default())
+                .unwrap()[&item];
+            assert_eq!(pinned.natural[3] - pinned.natural[1], u(32));
+            (parent.size, parent.baselines, row.overflow, pinned)
+        };
+        // Zero percent pins to the same edge but reads the block basis.
+        assert_eq!(layout(lpx(0.)), layout(lpct(0.)));
+    }
+}
+
+#[test]
 fn scrolling_block_reuses_fixed_rows_and_rebuilds_the_native_range() {
     check_scroll_rows(LengthValue::Auto);
     check_scroll_rows(lpct(1.));
@@ -1084,19 +1137,16 @@ fn check_scroll_rows(port_height: LengthValue) {
             } else {
                 lpx(12.)
             };
-            tree.insert(
-                Some(port),
-                BoxStyle {
-                    position: if i == 80 {
-                        Position::Relative
-                    } else {
-                        Position::Static
-                    },
-                    size: [LengthValue::Auto, height],
-                    margin: [lpx(1.), lpx(0.), lpx(2.), lpx(0.)],
-                    ..block()
-                },
-            );
+            let mut row = block();
+            row.size[1] = height;
+            row.margin = [lpx(1.), lpx(0.), lpx(2.), lpx(0.)];
+            if i == 0 {
+                row.position = Position::Sticky;
+                row.inset[0] = lpx(0.);
+            } else if i == 80 {
+                row.position = Position::Relative;
+            }
+            tree.insert(Some(port), row);
         }
         (new_session(tree), root, leaf)
     };
@@ -1207,6 +1257,24 @@ fn check_scroll_rows(port_height: LengthValue) {
                 while job.rollback_txn(&mut Budget::new(1)).is_none() {}
             } else {
                 while !job.commit_txn(&mut Budget::new(1)) {}
+                while !fresh.commit_txn(&mut Budget::new(1)) {}
+                let header = job.tree().children(port)[1];
+                let project = |job: &LayoutJob| {
+                    job.sticky_constraints(LayoutSize::default(), LayoutPoint::default())
+                        .unwrap()[&header]
+                };
+                let pinned = project(&job);
+                let reference = project(&fresh);
+                assert_eq!(pinned.scroller, Some(port));
+                assert_eq!(pinned.natural, reference.natural);
+                assert_eq!(pinned.limits, reference.limits);
+                assert_eq!(pinned.port, reference.port);
+                assert_eq!(pinned.port[1], u(top as i32));
+                let scroll = LayoutPoint { x: u(0), y: u(200) };
+                assert_eq!(
+                    pinned.natural[1] + pinned.offset(scroll).y - scroll.y,
+                    pinned.port[1]
+                );
             }
         }
     }
@@ -1333,4 +1401,87 @@ fn check_scroll_rows(port_height: LengthValue) {
         fresh.arena(),
         placement.fragment,
     );
+}
+
+#[test]
+fn scrolling_sections_keep_their_own_percentage_basis() {
+    for (quirks, minimum) in [
+        (false, LengthValue::Auto),
+        (true, LengthValue::Auto),
+        (false, lpct(0.5)),
+    ] {
+        let build = || {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Column,
+                    ..Default::default()
+                },
+            );
+            let port = tree.insert(
+                Some(root),
+                BoxStyle {
+                    flex_grow: 1.,
+                    flex_basis: lpx(0.),
+                    min_size: [lpx(0.); 2],
+                    overflow: [Overflow::Auto; 2],
+                    ..block()
+                },
+            );
+            let section = tree.insert(
+                Some(port),
+                BoxStyle {
+                    min_size: [LengthValue::Auto, minimum],
+                    ..block()
+                },
+            );
+            tree.insert(
+                Some(section),
+                BoxStyle {
+                    size: [LengthValue::Auto, lpct(0.5)],
+                    min_size: [LengthValue::Auto, lpx(12.)],
+                    ..block()
+                },
+            );
+            let mut registry = registry();
+            if quirks {
+                registry.block = |_, kind| {
+                    Ok(Box::new(
+                        exact_layout_block::BlockFrame::new(kind)
+                            .with_quirks_percentage_heights(true),
+                    ))
+                };
+            }
+            (
+                LayoutReleases::default().into_job(1, 1, tree, registry),
+                root,
+            )
+        };
+        let (mut job, parent) = build();
+        for h in [440, 300, 0, 678] {
+            let mut sp = space(320);
+            sp.fixed = [Some((u(320), Definite(true))), Some((u(h), Definite(true)))];
+            sp.available[1] = Available::Definite(u(h));
+            job.begin_txn();
+            let (got, _) = txn_run_in(&mut job, parent, sp, Solver::Flex);
+            while !job.commit_txn(&mut Budget::new(7)) {}
+            let (mut fresh, root) = build();
+            fresh.start(root, sp, Solver::Flex).unwrap();
+            let expected = finish(&mut fresh, u32::MAX).root;
+            assert_same_geometry(job.arena(), got, fresh.arena(), expected);
+            let port = job
+                .arena()
+                .with(got, |f| f.children.get(0).unwrap().fragment);
+            let row = job
+                .arena()
+                .with(port, |f| f.children.get(0).unwrap().fragment);
+            let depends = quirks || minimum != LengthValue::Auto;
+            assert_eq!(
+                job.arena().with(row, |f| f.size.height),
+                u(if depends { 12.max(h / 2) } else { 12 })
+            );
+        }
+    }
 }

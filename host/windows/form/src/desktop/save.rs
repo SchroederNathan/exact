@@ -8,6 +8,7 @@ use windows_core::HSTRING;
 
 const SAVE_AS: VIRTUAL_KEY = VIRTUAL_KEY(0x100);
 const FIND_NOTES: VIRTUAL_KEY = VIRTUAL_KEY(0x101);
+const OPEN_FOLDER: VIRTUAL_KEY = VIRTUAL_KEY(0x102);
 
 pub(super) unsafe fn menu(hwnd: HWND, markdown: bool) -> Result<()> {
     use windows_core::Owned;
@@ -16,6 +17,8 @@ pub(super) unsafe fn menu(hwnd: HWND, markdown: bool) -> Result<()> {
     for (key, label) in [
         (VK_N, w!("&New…\tCtrl+N")),
         (VK_O, w!("&Open…\tCtrl+O")),
+        #[cfg(feature = "note-search")]
+        (OPEN_FOLDER, w!("Open notes &folder…\tCtrl+Shift+O")),
         (VK_S, w!("&Save\tCtrl+S")),
         (SAVE_AS, w!("Save &As…\tCtrl+Shift+S")),
         (VK_W, w!("&Close\tCtrl+W")),
@@ -99,6 +102,8 @@ impl Window {
             (VK_S, true) => SAVE_AS,
             #[cfg(feature = "note-search")]
             (VK_F, true) => FIND_NOTES,
+            #[cfg(feature = "note-search")]
+            (VK_O, true) => OPEN_FOLDER,
             _ => return Ok(false),
         };
         if msg.lParam.0 & (1 << 30) == 0 {
@@ -149,7 +154,8 @@ impl Window {
                     find::Action::Replace,
                 )?;
             }
-        } else if (matches!(key, VK_N | VK_O) || cfg!(feature = "note-search") && key == FIND_NOTES)
+        } else if (matches!(key, VK_N | VK_O)
+            || cfg!(feature = "note-search") && matches!(key, FIND_NOTES | OPEN_FOLDER))
             && field.prepare_command(self)?
             && !self.closing()
         {
@@ -158,6 +164,8 @@ impl Window {
                 VK_N => Some("--new"),
                 #[cfg(feature = "note-search")]
                 FIND_NOTES => Some("--find-notes"),
+                #[cfg(feature = "note-search")]
+                OPEN_FOLDER => Some("--notes-folder"),
                 _ => None,
             };
             if let Err(error) = crate::files::open_window(arg.map(AsRef::as_ref)) {

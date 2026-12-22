@@ -5,7 +5,7 @@ use exact_android_tool::{
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "use exact-android-tool preflight, exact-android-tool package-hybrid <stage> <app-dir> (Windows), exact-android-tool build <hello|reference> <build-directory>, exact-android-tool game <build-directory>, exact-android-tool gen-world-table <app-dir> <out-dir>, exact-android-tool gen-launch-exls <plan-file> <out-file>, exact-android-tool bake-vectors <plan-file> <out-file>, exact-android-tool stage-native-views <plan-file> <app-dir> <out-dir>, exact-android-tool check-hybrid-entries <apk>, or exact-android-tool verify-hybrid <apk> [--app-dir <dir>] [--package <pkg>] [--expect-world <name> | --no-world] [--expect-native-views | --no-native-views] [--unstripped-android <so>] [--unstripped-surface <so>] [--allow-cleartext] [--expect-dynamic-colours]";
+const USAGE: &str = "use exact-android-tool preflight, exact-android-tool package-hybrid <stage> <app-dir> (Windows), exact-android-tool build <hello|reference> <build-directory>, exact-android-tool game <build-directory>, exact-android-tool gen-world-table <app-dir> <out-dir>, exact-android-tool ibex-links <bytecode>, exact-android-tool gen-launch-exls <plan-file> <out-file>, exact-android-tool bake-vectors <plan-file> <out-file>, exact-android-tool stage-native-views <plan-file> <app-dir> <out-dir>, exact-android-tool check-hybrid-entries <apk>, or exact-android-tool verify-hybrid <apk> [--app-dir <dir>] [--package <pkg>] [--expect-world <name> | --no-world] [--expect-native-views | --no-native-views] [--unstripped-android <so>] [--unstripped-surface <so>] [--allow-cleartext] [--expect-dynamic-colours]";
 
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -15,11 +15,9 @@ fn run() -> Result<()> {
             println!("Android preflight passed");
         }
         [command, directory] if command == "game" => {
-            let sizes = build_game(Path::new(directory))?;
-            println!(
-                "{} {sizes:?}",
-                Path::new(directory).join("game.apk").display()
-            );
+            let directory = Path::new(directory);
+            let sizes = build_game(directory)?;
+            println!("{} {sizes:?}", directory.join("game.apk").display());
         }
         [command, product, directory] if command == "build" => {
             let product = match product.to_str() {
@@ -54,6 +52,11 @@ fn run() -> Result<()> {
                     println!("world_none=1");
                 }
             }
+        }
+        [command, file] if command == "ibex-links" => {
+            let ibc = std::fs::read(file)
+                .map_err(|e| format!("read {}: {e}", Path::new(file).display()))?;
+            print!("{}", exact_js_ibex::links::for_module(&ibc));
         }
         [command, plan_file, out_file] if command == "gen-launch-exls" => {
             let plan = std::fs::read(plan_file)

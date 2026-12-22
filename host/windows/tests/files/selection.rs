@@ -232,6 +232,149 @@ fn seeded_expanded_photo_keeps_the_snapshot_and_returns_to_the_right_view() {
 }
 
 #[test]
+fn seeded_text_reader_finds_each_matching_line_in_the_open_copy() {
+    let (root, mut app, _, wait) = listing(&["Trip.md".into()]);
+    let path = root.path().join("Trip.md");
+    fs::write(&path, "Ferry at noon").unwrap();
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "ferry").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    press(&mut app, "find-text");
+    settle(&mut app, &wait);
+    assert_eq!(app.host.text("entry-0").as_deref(), Some("Trip.md"));
+
+    let trip = format!(
+        "{}朝 FERRY or Ferry\rStop\r{}\nLast ferry",
+        "Pier\r\n".repeat(70),
+        "Sea\n".repeat(60)
+    );
+    fs::write(&path, &trip).unwrap();
+    let plain = Held::default();
+    let ctrl = Held {
+        control: true,
+        ..plain
+    };
+    key(&mut app, "Home", plain);
+    key(&mut app, "Enter", plain);
+    settle(&mut app, &wait);
+    assert_eq!(app.host.text("content").as_deref(), Some(trip.as_str()));
+    fs::write(&path, "Bridge only").unwrap();
+    key(&mut app, "Enter", ctrl);
+    let check = |app: &Display<DirectoryCalls>, place: &str, line: &str, text: &str| {
+        assert_eq!(app.host.text("match-position").as_deref(), Some(place));
+        assert_eq!(app.host.focus(), app.host.find("reader"));
+        assert_eq!(app.host.text(line).as_deref(), Some(text));
+        let port = app.host.presented().unwrap().scrollers[0];
+        assert!(port.offset > 0.);
+        port.offset
+    };
+    let first = check(&app, "1 of 2 · Line 71", "line-71", "朝 FERRY or Ferry");
+    key(&mut app, "F3", plain);
+    let last = check(&app, "2 of 2 · Line 134", "line-134", "Last ferry");
+    assert!(last > first);
+    key(&mut app, "F3", plain);
+    check(&app, "1 of 2 · Line 71", "line-71", "朝 FERRY or Ferry");
+    key(
+        &mut app,
+        "F3",
+        Held {
+            shift: true,
+            ..plain
+        },
+    );
+    check(&app, "2 of 2 · Line 134", "line-134", "Last ferry");
+    key(&mut app, "Escape", plain);
+    assert_eq!(app.host.focus(), app.host.find("preview"));
+    assert_eq!(app.host.text("content").as_deref(), Some(trip.as_str()));
+    key(&mut app, "Escape", plain);
+    key(&mut app, "Enter", plain);
+    settle(&mut app, &wait);
+    press(&mut app, "expand");
+    assert_eq!(
+        app.host.text("match-position").as_deref(),
+        Some("No match in this copy")
+    );
+    assert_eq!(app.host.text("content").as_deref(), Some("Bridge only"));
+    assert!(app.host.find("next-line").is_none());
+    key(&mut app, "Escape", plain);
+    key(&mut app, "Escape", plain);
+    fs::write(&path, format!("{}Ferry", "\n".repeat(TEXT_BYTES - 5))).unwrap();
+    key(&mut app, "Enter", plain);
+    settle(&mut app, &wait);
+    key(&mut app, "Enter", ctrl);
+    check(&app, "1 of 1 · Line 12284", "line-12284", "Ferry");
+    assert!(app.host.find("line-1").is_none());
+}
+
+#[test]
+fn seeded_sizes_round_once_after_summing_only_a_complete_file_range() {
+    let (root, mut app, _, wait) = listing(&[]);
+    fs::create_dir(root.path().join("a")).unwrap();
+    for (name, size) in [
+        ("b", 1023),
+        ("c", 1536),
+        ("d", 1_048_575),
+        ("e", 1470),
+        ("f", 1470),
+    ] {
+        fs::File::create(root.path().join(name))
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+    }
+    press(&mut app, "refresh");
+    settle(&mut app, &wait);
+    for (index, label) in ["Folder   ›", "1023 B", "1.5 KiB", "1 MiB"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(
+            app.host.text(&format!("size-{index}")).as_deref(),
+            Some(*label)
+        );
+    }
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    let label = |app: &Display<DirectoryCalls>, id: &str| {
+        app.host
+            .snapshot()
+            .name(app.host.find(id).unwrap())
+            .unwrap()
+    };
+    assert_eq!(label(&app, "open-0"), "a, folder");
+    assert_eq!(label(&app, "open-2"), "c, 1536 bytes");
+    key(&mut app, "Home", Held::default());
+    assert_eq!(label(&app, "selection"), "Open folder a");
+    key(&mut app, "ArrowDown", Held::default());
+    assert_eq!(app.host.focus(), app.host.find("preview"));
+    assert_eq!(label(&app, "preview"), "Preview b, 1023 bytes");
+    assert_eq!(label(&app, "copy"), "Copy name of b");
+    key(&mut app, "Enter", Held::default());
+    settle(&mut app, &wait);
+    assert_eq!(label(&app, "preview"), "Hide preview of b");
+    key(&mut app, "Escape", Held::default());
+    assert_eq!(
+        app.host.text("detail").as_deref(),
+        Some("b    /    1023 bytes")
+    );
+    key(&mut app, "ArrowDown", shift);
+    assert_eq!(app.host.text("range-size").as_deref(), Some("2.5 KiB"));
+    key(&mut app, "Home", shift);
+    assert!(app.host.find("range-size").is_none());
+    assert_eq!(
+        app.host.text("range-count").as_deref(),
+        Some("2 selected on this page")
+    );
+    key(&mut app, "End", Held::default());
+    assert_eq!(label(&app, "preview"), "Preview f, 1470 bytes");
+    key(&mut app, "ArrowUp", shift);
+    assert_eq!(app.host.text("range-size").as_deref(), Some("2.9 KiB"));
+}
+
+#[test]
 fn seeded_range_copy_refuses_an_oversize_selection_without_truncating() {
     let names: Vec<_> = (0..PAGE)
         .map(|i| format!("{i:03}-{}", "x".repeat(166)))
@@ -299,6 +442,7 @@ fn seeded_range_copy_tracks_the_filtered_page_and_rejects_a_stale_selection() {
         app.host.text("range-count").as_deref(),
         Some("128 selected on this page")
     );
+    assert_eq!(app.host.text("range-size").as_deref(), Some("0 B"));
     key(&mut app, "c", ctrl);
     assert_eq!(receive.try_recv().unwrap(), names[..PAGE].join("\n"));
     key(&mut app, "Escape", Held::default());

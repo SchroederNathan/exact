@@ -447,6 +447,7 @@ final class SceneAdmissionObserver {
     let light: UInt32 = 1
     let dark: UInt32 = 2
     let painted: UInt32 = 3
+    let direct: UInt32 = 4
     func scope(_ id: UInt32, _ scheme: SceneScopeScheme, accent: UInt32 = 0) -> [String: UInt32] {
       [
         "node": id, "scheme": scheme.rawValue,
@@ -473,13 +474,29 @@ final class SceneAdmissionObserver {
       var rows: [[String: UInt32]] = []
       for id in roots
       where old == nil || (moved && (old?.paintParent == id || shape.paintParent == id)) {
-        rows.append(node(id, shape.paintParent == id ? [painted] : []))
+        let kids: [UInt32] =
+          shape.paintParent == id ? (shape.button ? [painted] : [painted, direct]) : []
+        rows.append(node(id, kids))
       }
       if shape.paintParent != nil && (old == nil || moved || replaced) {
         rows.append(node(painted, [], shape.paintGeneration))
+        if !shape.button { rows.append(node(direct, [], shape.paintGeneration)) }
       }
+      // Keep node 3 bordered so it exercises ScopedPaintLayer mounts and the mount seed,
+      // while node 4 is borderless so it exercises direct UIView.backgroundColor mounts.
       let paint: [String: UInt32] = [
         "node": painted, "background_light": 0x1122_33ff, "background_dark": 0xddee_ffff,
+        "top": shape.button ? 0 : 1, "right": shape.button ? 0 : 1,
+        "bottom": shape.button ? 0 : 1, "left": shape.button ? 0 : 1,
+        "top_light": 0x1122_33ff, "top_dark": 0xddee_ffff,
+        "right_light": 0x1122_33ff, "right_dark": 0xddee_ffff,
+        "bottom_light": 0x1122_33ff, "bottom_dark": 0xddee_ffff,
+        "left_light": 0x1122_33ff, "left_dark": 0xddee_ffff,
+        "top_left_x": 0, "top_left_y": 0, "top_right_x": 0, "top_right_y": 0,
+        "bottom_left_x": 0, "bottom_left_y": 0, "bottom_right_x": 0, "bottom_right_y": 0,
+      ]
+      let directPaint: [String: UInt32] = [
+        "node": direct, "background_light": 0x1122_33ff, "background_dark": 0xddee_ffff,
         "top": 0, "right": 0, "bottom": 0, "left": 0,
         "top_light": 0, "top_dark": 0, "right_light": 0, "right_dark": 0,
         "bottom_light": 0, "bottom_dark": 0, "left_light": 0, "left_dark": 0,
@@ -489,6 +506,7 @@ final class SceneAdmissionObserver {
       var removals = [
         old?.keepsDarkScope == true && !shape.keepsDarkScope ? (dark, UInt32(1)) : nil,
         replaced ? (painted, old!.paintGeneration) : nil,
+        replaced && !shape.button ? (direct, old!.paintGeneration) : nil,
       ].compactMap { $0 }.map { id, generation in
         ["key": UInt64(generation) << 32 | UInt64(id), "table": UInt64(SceneTable.node.rawValue)]
       }
@@ -515,7 +533,8 @@ final class SceneAdmissionObserver {
       if shape.overrides { scopes.append(scope(painted, .dark, accent: 0xaa22_11ff)) }
       fixture["scopes"] = scopes
       fixture["paints"] =
-        shape.paintParent != nil && (old?.paintParent == nil || replaced) ? [paint] : []
+        shape.paintParent != nil && (old?.paintParent == nil || replaced)
+        ? (shape.button ? [paint] : [paint, directPaint]) : []
       fixture["removals"] = removals
       let data = try JSONSerialization.data(withJSONObject: fixture)
       guard
@@ -599,13 +618,19 @@ final class SceneAdmissionObserver {
         ],
       ]
     }
-    func colour(_ shape: Shape, after old: Shape?) throws -> [Int] {
+    func colour(_ shape: Shape, after old: Shape?) throws -> ([Int], [Int]) {
       let branch = mounted()
       defer { branch.removeFromSuperview() }
       if let old { try branch.apply(revision(old)) }
       try branch.apply(revision(shape, after: old))
-      return branch.layers[painted]?.backgroundColor?.components?.map { Int(($0 * 255).rounded()) }
-        ?? []
+      let layerRgb =
+        branch.layers[painted]?.backgroundColor?.components?.map { Int(($0 * 255).rounded()) } ?? []
+      let directRgb =
+        branch.layers[direct] == nil
+        ? (branch.views[direct]?.layer.backgroundColor?.components?.map {
+          Int(($0 * 255).rounded())
+        } ?? []) : []
+      return (layerRgb, directRgb)
     }
     var results: [String: Any] = [:]
     for (name, old, new) in [
@@ -614,7 +639,11 @@ final class SceneAdmissionObserver {
       ("outlives-dark", Shape(paintParent: dark), Shape(paintParent: light, keepsDarkScope: false)),
       ("new-generation", Shape(paintParent: dark), Shape(paintParent: dark, paintGeneration: 2)),
     ] {
-      results[name] = ["live": try colour(new, after: old), "cold": try colour(new, after: nil)]
+      let (live, directLive) = try colour(new, after: old)
+      let (cold, directCold) = try colour(new, after: nil)
+      results[name] = [
+        "live": live, "cold": cold, "directLive": directLive, "directCold": directCold,
+      ]
     }
     return results
   }
@@ -677,7 +706,7 @@ extension SessionView {
     func backing(_ name: String) -> [Int] {
       #if APPEARANCE
         byName[name].flatMap { view in
-          layers[UInt32(clamping: view.tag)]?.backgroundColor.map {
+          (layers[UInt32(clamping: view.tag)] ?? view.layer).backgroundColor.map {
             rgba(UIColor(cgColor: $0), on: view)
           }
         } ?? []

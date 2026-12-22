@@ -185,10 +185,18 @@ extension SessionView {
   #endif
   func packedColour(_ light: UInt32, _ dark: UInt32, in traits: UITraitCollection? = nil) -> UIColor
   {
-    let n = (traits ?? traitCollection).userInterfaceStyle == .dark ? dark : light
-    return UIColor(
-      red: CGFloat(n >> 24 & 255) / 255, green: CGFloat(n >> 16 & 255) / 255,
-      blue: CGFloat(n >> 8 & 255) / 255, alpha: CGFloat(n & 255) / 255)
+    rgbaColor((traits ?? traitCollection).userInterfaceStyle == .dark ? dark : light)
+  }
+  func dynamicColor(_ light: UInt32, _ dark: UInt32) -> UIColor {
+    let k = (UInt64(light) << 32) | UInt64(dark)
+    if let held = inkCache[k] { return held }
+    let c =
+      light == dark
+      ? rgbaColor(light)
+      : UIColor { traits in rgbaColor(traits.userInterfaceStyle == .dark ? dark : light) }
+    if inkCache.count == 64 { inkCache.removeAll(keepingCapacity: true) }
+    inkCache[k] = c
+    return c
   }
   private func applyNativeCornerClip(_ scroll: SceneScroll, _ layer: CALayer) -> Bool {
     guard layer.mask == nil, layer.cornerRadius > 0 else { return false }
@@ -345,16 +353,7 @@ extension SessionView {
   }
   func labelInk(_ ink: ExactSceneTextColour?) -> UIColor {
     guard let ink else { return .label }
-    let k = (UInt64(ink.light) << 32) | UInt64(ink.dark)
-    if let held = inkCache[k] { return held }
-    #if COLOUR_SCOPES
-      let c = packedControlColour(ink.light, ink.dark)
-    #else
-      let c = packedColour(ink.light, ink.dark)
-    #endif
-    if inkCache.count == 64 { inkCache.removeAll(keepingCapacity: true) }
-    inkCache[k] = c
-    return c
+    return dynamicColor(ink.light, ink.dark)
   }
   // UIKit samples the front content at zero for its scroll edges. Positive
   // depths cover the edge, and moving the entire stack below zero changes
@@ -448,11 +447,19 @@ extension SessionView {
         if label.textColor != color { label.textColor = color }
       }
     }
-    func directBackground(_ color: CGColor?, _ radius: CGFloat = 0) {
+    func directBackground(_ color: UIColor?, _ radius: CGFloat = 0) {
       guard let view = views[id], view is SceneBox || view is UILabel else { return }
       let layer = view.layer
-      if layer.backgroundColor != color { layer.backgroundColor = color }
-      if view is SceneBox && color == nil { return }
+      if view is SceneBox {
+        if view.backgroundColor != color { view.backgroundColor = color }
+        if color == nil {
+          if layer.backgroundColor != nil { layer.backgroundColor = nil }
+          return
+        }
+      } else {
+        let cg = color?.resolvedColor(with: traitCollection).cgColor
+        if layer.backgroundColor != cg { layer.backgroundColor = cg }
+      }
       if layer.cornerRadius != radius { layer.cornerRadius = radius }
       if radius > 0 && layer.cornerCurve != .circular { layer.cornerCurve = .circular }
       if view is UILabel, layer.masksToBounds != (radius > 0) { layer.masksToBounds = radius > 0 }
@@ -468,7 +475,7 @@ extension SessionView {
     adjustSidebarPaint(self, id, &p)
     dimAccent(self, id, &p)
     #if COLOUR_SCOPES
-      let solidDirect = p.background_light == p.background_dark
+      let solidDirect = p.background_light == p.background_dark || views[id] is SceneBox
     #else
       let solidDirect = true
     #endif
@@ -482,7 +489,7 @@ extension SessionView {
     {
       removePaintLayer(id)
       let r = min(CGFloat(max(0, p.top_left_x)), min(n.frame.width, n.frame.height) / 2)
-      directBackground(packedColour(p.background_light, p.background_dark).cgColor, r)
+      directBackground(dynamicColor(p.background_light, p.background_dark), r)
       clipMaterialCornersHook(self, id, r > 0 ? view.layer : nil)
       clipBoxCorners(id, fallbackRadius: r)
       return
@@ -542,6 +549,11 @@ extension SessionView {
       stack.append(contentsOf: paintChildren(id, in: snapshot).reversed())
     }
     return result
+  }
+  func refreshDirectPaint(_ id: UInt32) {
+    paintGroupedLines(self, id)
+    paintFitSheet(self, id)
+    paintInspectorSheet(self, id)
   }
   func refreshStyles() {
     for id in Set(views.keys).union(layers.keys) { style(id) }
@@ -702,6 +714,35 @@ extension SessionView {
       layer.addSublayer(e)
     }
   }
+}
+@MainActor func opaqueGroundColor(of layer: CALayer, in traits: UITraitCollection) -> UIColor? {
+  if let view = layer.delegate as? UIView, let bg = view.backgroundColor {
+    let style = view.overrideUserInterfaceStyle
+    if style == .unspecified {
+      let light = bg.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)).cgColor
+      let dark = bg.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)).cgColor
+      if light.alpha == 1 && dark.alpha == 1 { return bg }
+    }
+    let effective: UITraitCollection
+    if style == .unspecified {
+      effective = traits
+    } else if #available(iOS 17, *) {
+      effective = traits.modifyingTraits { $0.userInterfaceStyle = style }
+    } else {
+      effective = UITraitCollection(traitsFrom: [
+        traits, UITraitCollection(userInterfaceStyle: style),
+      ])
+    }
+    let resolved = bg.resolvedColor(with: effective).cgColor
+    return resolved.alpha == 1 ? UIColor(cgColor: resolved) : nil
+  }
+  guard let fill = layer.backgroundColor, fill.alpha == 1 else { return nil }
+  return UIColor(cgColor: fill)
+}
+private func rgbaColor(_ n: UInt32) -> UIColor {
+  UIColor(
+    red: CGFloat(n >> 24 & 255) / 255, green: CGFloat(n >> 16 & 255) / 255,
+    blue: CGFloat(n >> 8 & 255) / 255, alpha: CGFloat(n & 255) / 255)
 }
 typealias Radii = [(CGFloat, CGFloat)]
 

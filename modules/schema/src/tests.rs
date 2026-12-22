@@ -846,6 +846,16 @@ fn seeded_unreached_and_foreign_types_in_a_slice_file_are_refused() {
 }
 
 #[test]
+fn swift_initializers_default_only_fields_the_schema_allows_callers_to_omit() {
+    let schema = two_slice_schema();
+    let swift =
+        codegen::generate_swift6_package(&schema, &["left", "right"], "ExactModules").unwrap();
+    let types = &swift[0].content;
+    assert!(types.contains("public init(items: [Inner], tag: LeftOnly? = nil)"));
+    assert!(types.contains("public init(mode: Shared?)"));
+}
+
+#[test]
 fn package_files_declare_each_type_once_and_each_slice_its_own_interface() {
     let schema = two_slice_schema();
     let kotlin = codegen::generate_kotlin_package(&schema, &["left", "right"]).unwrap();

@@ -1,12 +1,11 @@
 //! The converter's reading of a document, written back out as HTML.
 //!
 //! The same elements, attributes, text and scripts stand in the same places, so
-//! the checker selects and visits the same nodes at the same moment. Each
-//! element's `style` attribute holds the computed style the converter handed
-//! the engine, and no author sheet remains: a sheet keeps only its import of
-//! the pinned Ahem face, and a stylesheet link other than that face loses its
-//! `href`. The browser replays this beside the original, and a file whose
-//! checked boxes differ between the two is refused.
+//! the checker selects and visits the same nodes at the same moment. The
+//! computed styles given to the engine go inline on authored elements and
+//! into positional rules for elements created by the script. Only imports
+//! and links for the pinned Ahem face keep their effect. The browser replays
+//! this beside the original and refuses any difference in checked boxes.
 
 use crate::{
     css,
@@ -56,8 +55,10 @@ pub struct LineStyle {
 impl Styles {
     // Select by child position so the reading adds no class that a
     // checker could observe. An appended harness log leaves these paths intact.
-    fn line_rules(&self, doc: &Document<'_>, css: &mut String) {
-        if self.first.is_empty() {
+    fn positional_rules(&self, doc: &Document<'_>, css: &mut String) {
+        let end = doc.elements.len();
+        let start = doc.constructed_from.unwrap_or(end);
+        if self.first.is_empty() && start == end {
             return;
         }
         let mut positions = vec![0; doc.elements.len()];
@@ -70,7 +71,7 @@ impl Styles {
                 }
             }
         }
-        for (&index, style) in &self.first {
+        for index in self.first.keys().copied().chain(start..end) {
             let mut path = vec![index];
             path.extend(
                 doc.ancestors(index)
@@ -80,6 +81,17 @@ impl Styles {
             for i in path.into_iter().rev() {
                 write!(selector, ">:nth-child({})", positions[i]).unwrap();
             }
+            // The unchanged script writes inline declarations. Reset them
+            // before applying the solver's style so an omission is visible.
+            if index >= start {
+                write!(css, "{selector}{{all:revert!important;").unwrap();
+                for declaration in self.elements[index].split(';').filter(|s| !s.is_empty()) {
+                    write!(css, "{declaration}!important;").unwrap();
+                }
+                css.push('}');
+                continue;
+            }
+            let style = self.first[&index];
             for (pseudo, value) in [("first-line", style.line), ("first-letter", style.letter)] {
                 if let Some(height) = value {
                     write!(
@@ -112,7 +124,7 @@ impl Styles {
 pub fn html(doc: &Document<'_>, styles: &Styles) -> String {
     let mut out = String::from(if doc.quirks { "" } else { "<!DOCTYPE html>" });
     let mut extra_style = String::new();
-    styles.line_rules(doc, &mut extra_style);
+    styles.positional_rules(doc, &mut extra_style);
     for (idx, bs) in styles.before.iter().enumerate() {
         if let Some(css) = bs {
             write!(
@@ -217,7 +229,11 @@ fn element(doc: &Document<'_>, styles: &Styles, extra_style: &str, index: usize,
             }
             for child in &node.children {
                 match child {
-                    Child::Element(child) => element(doc, styles, extra_style, *child, out),
+                    Child::Element(child) => {
+                        if doc.constructed_from.is_none_or(|start| *child < start) {
+                            element(doc, styles, extra_style, *child, out);
+                        }
+                    }
                     Child::Text(text) => out.push_str(&escape(text, false)),
                 }
             }

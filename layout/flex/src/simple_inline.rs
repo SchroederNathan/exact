@@ -946,8 +946,6 @@ fn solve_simple_flex_items(
     let mut cross_sum = 0i64;
     for (li, line) in lines.as_mut_slice().iter_mut().enumerate() {
         let mut line_cross = ZERO;
-        let mut line_ascent: Option<U> = None;
-        let mut line_descent = ZERO;
         let mut main_used = 0i64;
         for idx in line.start..line.end {
             let it = &mut items[idx];
@@ -1005,18 +1003,8 @@ fn solve_simple_flex_items(
             }
             let outer_cross = unit(i64::from(it.cross_used.raw()) + it.margin_sum(b));
             line_cross = line_cross.max(outer_cross);
-            if a == 0 && it.align == AlignItems::Baseline && !it.auto_side(0) && !it.auto_side(2) {
-                let bl = it.baselines.first.unwrap_or(it.cross_used);
-                let ascent = bl + it.margin[0];
-                let descent = it.cross_used - bl + it.margin[2];
-                line_descent = line_ascent.map_or(descent, |_| line_descent.max(descent));
-                line_ascent = Some(line_ascent.map_or(ascent, |old| old.max(ascent)));
-            }
         }
-        line_cross = line_cross.max(line_ascent.unwrap_or(ZERO) + line_descent);
         line.cross = line_cross;
-        line.ascent = line_ascent;
-        line.descent = line_descent;
         line.main_used = main_used;
         cross_sum += i64::from(line_cross.raw());
         if li > 0 {
@@ -1131,8 +1119,6 @@ fn solve_simple_flex_items(
     let mut placed = ChildList::with_hint(n + m.abs_count);
     let mut bounds = ScrollContent::default();
     let mut baselines = Baselines::default();
-    let mut first_aligned = false;
-    let mut last_aligned = false;
     let mut proved = true;
     let mut can_bookmark = cold.recording_obs() && patch::can_bookmark_flex_column(s, m, inner[1]);
     let [m_before, m_after] = if a == 0 { [3, 1] } else { [0, 2] };
@@ -1185,9 +1171,6 @@ fn solve_simple_flex_items(
                 } else {
                     0
                 }
-            } else if a == 0 && it.align == AlignItems::Baseline {
-                let bl = it.baselines.first.unwrap_or(final_cross);
-                i64::from((line.ascent.unwrap_or(ZERO) - bl - it.margin[0]).raw())
             } else {
                 cross_offset(it.align, false, free_cross)
             };
@@ -1359,14 +1342,11 @@ fn solve_simple_flex_items(
             } else {
                 bounds.include(child_overflow, offset);
             }
-            let aligned = it.align == AlignItems::Baseline && !auto_cb && !auto_ca;
-            if li == 0 && (baselines.first.is_none() || (!first_aligned && aligned)) {
+            if li == 0 && idx == line.start {
                 baselines.first = Some(flow_offset.y + child_bl.first.unwrap_or(h));
-                first_aligned = aligned;
             }
-            if li == num_lines - 1 && (!last_aligned || aligned) {
+            if li == num_lines - 1 && idx + 1 == line.end {
                 baselines.last = Some(flow_offset.y + child_bl.last.unwrap_or(h));
-                last_aligned = aligned;
             }
         }
     }

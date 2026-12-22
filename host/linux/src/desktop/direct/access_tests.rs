@@ -44,7 +44,9 @@ fn seeded_reading_words_uses_character_offsets_without_wrapping() {
             session: None,
         };
         let mut node = Node::new(Role::TextInput);
-        let text = field.expose(&mut node, None);
+        let mut runs = Vec::new();
+        field.expose(&mut node, None, &mut runs);
+        let text = &runs[0].1;
         assert_eq!(text.character_lengths().len(), s.chars().count());
         text.word_starts().to_vec()
     };
@@ -53,8 +55,6 @@ fn seeded_reading_words_uses_character_offsets_without_wrapping() {
     assert_eq!(starts("שלום עולם"), [5]);
     assert!(starts("   ").is_empty());
     assert_eq!(starts(&format!("{} x", "é".repeat(253))), [254]);
-    // The reader narrows even a query at the end of the run to one byte.
-    assert!(starts(&"x ".repeat(128)).is_empty());
 }
 
 #[test]
@@ -95,4 +95,39 @@ fn seeded_first_field_focus_is_distinct_from_window_updates() {
     assert_eq!(pane.children(), controls);
     assert_eq!(pane.bounds(), root.bounds());
     assert!(!pane.supports_action(Request::Focus));
+}
+
+#[test]
+fn seeded_long_words_keep_offsets_across_accessible_runs() {
+    let field = Field {
+        run: NodeId(7),
+        value: "Ideas ".repeat(64),
+        session: None,
+    };
+    let mut node = Node::new(Role::TextInput);
+    let mut runs = Vec::new();
+    field.expose(&mut node, None, &mut runs);
+    assert_eq!(node.children(), [NodeId(7), NodeId(8)]);
+    assert_eq!(runs[0].1.next_on_line(), Some(NodeId(8)));
+    assert_eq!(runs[1].1.previous_on_line(), Some(NodeId(7)));
+    assert_eq!(runs[0].1.word_starts().last(), Some(&252));
+    assert_eq!(runs[1].1.word_starts().first(), Some(&3));
+    let at = |id, n| TextPosition {
+        node: NodeId(id),
+        character_index: n,
+    };
+    let offsets =
+        |anchor, focus| selected_bytes(&field.value, field.run, TextSelection { anchor, focus });
+    assert_eq!(offsets(at(7, 252), at(8, 3)), Some((252, 258)));
+    assert_eq!(offsets(at(7, 256), at(8, 0)), None);
+    assert_eq!(offsets(at(7, 1), at(9, 0)), None);
+    let end = TextSelection {
+        anchor: at(7, 255),
+        focus: at(8, 0),
+    };
+    assert_eq!(selected_bytes(&"é".repeat(255), field.run, end), None);
+    assert_eq!(
+        selected_bytes(&"é".repeat(256), field.run, end),
+        Some((510, 510))
+    );
 }

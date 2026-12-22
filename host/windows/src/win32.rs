@@ -253,7 +253,9 @@ struct Port {
     #[cfg(feature = "player")]
     media_keys: bool,
     #[cfg(feature = "fields")]
-    child: std::cell::OnceCell<crate::field::Control>,
+    find_keys: bool,
+    #[cfg(feature = "fields")]
+    children: [std::cell::OnceCell<crate::field::Control>; crate::field::LIMIT],
     hwnd: HWND,
     targets: Targets,
     tx: Sender<Message>,
@@ -263,10 +265,12 @@ impl Drop for Port {
     fn drop(&mut self) {
         unsafe { SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0) };
         #[cfg(feature = "fields")]
-        if let Some(control) = self.child.get() {
+        if self.children[0].get().is_some() {
             unsafe {
-                SetWindowLongPtrW(control.hwnd.0, GWLP_USERDATA, 0);
-                DestroyWindow(control.hwnd.0);
+                for control in self.controls() {
+                    SetWindowLongPtrW(control.hwnd.0, GWLP_USERDATA, 0);
+                    DestroyWindow(control.hwnd.0);
+                }
                 UnregisterClassW(w!("ExactField"), GetModuleHandleW(null()));
             }
         }
@@ -307,6 +311,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     let size = client_size(hwnd)?;
     let handle = hwnd as usize;
     let targets = Targets {
+        #[cfg(feature = "picker-result")]
+        picker: app.choice.as_ref().and(C::PICKER_SHORTCUT),
         #[cfg(feature = "player")]
         playback: app
             .calls
@@ -352,7 +358,9 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         #[cfg(feature = "player")]
         media_keys: C::MEDIA_KEYS && app.calls.media().is_some(),
         #[cfg(feature = "fields")]
-        child: Default::default(),
+        find_keys: C::FIND_KEYS,
+        #[cfg(feature = "fields")]
+        children: Default::default(),
         hwnd,
         targets: targets.clone(),
         tx,
@@ -412,7 +420,7 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
             }
             _ => {
                 #[cfg(feature = "fields")]
-                if C::SINGLE_INPUT {
+                if C::INPUTS != 0 {
                     match port.field_key(&msg) {
                         Ok(true) => continue,
                         Ok(false) => (),
@@ -442,6 +450,15 @@ unsafe extern "system" fn procedure(
         PostQuitMessage(1);
         0
     })
+}
+
+unsafe fn modifiers() -> Held {
+    Held {
+        shift: GetKeyState(VK_SHIFT as i32) < 0,
+        control: GetKeyState(VK_CONTROL as i32) < 0,
+        alt: GetKeyState(VK_MENU as i32) < 0,
+        meta: GetKeyState(VK_LWIN as i32) < 0 || GetKeyState(VK_RWIN as i32) < 0,
+    }
 }
 
 unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -696,12 +713,7 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             return 1;
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
-            let held = Held {
-                shift: GetKeyState(VK_SHIFT as i32) < 0,
-                control: GetKeyState(VK_CONTROL as i32) < 0,
-                alt: GetKeyState(VK_MENU as i32) < 0,
-                meta: GetKeyState(VK_LWIN as i32) < 0 || GetKeyState(VK_RWIN as i32) < 0,
-            };
+            let held = modifiers();
             let Some(name) = keys::name(message, wparam as u16, held) else {
                 return DefWindowProcW(hwnd, message, wparam, lparam);
             };
@@ -879,10 +891,7 @@ fn engine<C: crate::Sources>(
             #[cfg(feature = "before-unload")]
             let requested = matches!(input.input, Input::Close);
             #[cfg(feature = "picker-result")]
-            let activation = matches!(
-                input.input,
-                Input::Up(..) | Input::Stroke("Enter" | " ", _, false)
-            );
+            let accepts = input.picker_acceptance();
             let running = if cfg!(feature = "quads") {
                 let animation = app.animation.as_mut().map(|a| (a, start.elapsed()));
                 display.composed_text(input, animation, &show)?
@@ -903,12 +912,9 @@ fn engine<C: crate::Sources>(
                     }
                 }
                 #[cfg(feature = "picker-result")]
-                if activation {
-                    if let Some((slot, tx)) = app.choice {
-                        if let Some(key) = display.host.root_string(slot).filter(|s| !s.is_empty())
-                        {
-                            let _ = tx.send(key.to_owned());
-                        }
+                if let Some((slot, tx)) = app.choice {
+                    if let Some(key) = display.host.root_string(slot).filter(|key| accepts(key)) {
+                        let _ = tx.send(key.to_owned());
                     }
                 }
                 break;
@@ -940,7 +946,7 @@ fn engine<C: crate::Sources>(
                 }
             }
             #[cfg(feature = "fields")]
-            if C::SINGLE_INPUT && !minimized {
+            if C::INPUTS != 0 && !minimized {
                 entry::publish(handle, &mut display)?;
             }
             #[cfg(feature = "before-unload")]

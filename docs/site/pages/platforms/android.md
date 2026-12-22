@@ -39,6 +39,17 @@ adb shell am start -n com.example.myapp/exact.android.ExactActivity
 
 The first build compiles the Android host, which takes a few minutes. After an edit, build and install again: a rebuild reuses the host and takes seconds.
 
+## Diagnose a style refusal
+
+Run `adb logcat -s Exact:W` with a development build. Each refusal below logs one warning naming `launch` or the action, the property and the fix.
+
+- A computed `animation` must return only strings the app also spells out as literal `animation` values or as arms of a [closed choice](../motion.md#play-a-sequence-with-keyframes). For a fixed delay, write `animation="wiggle 5000ms ease-in-out 1200ms infinite"`.
+- For `background-image`, write a complete gradient such as `background-image="linear-gradient(red, blue)"`. To switch gradients, put a complete literal in each arm of a choice. Interpolating the angle or computing the whole string can leave Android without a gradient to draw.
+- For `border-width`, write a number such as `border-width=0.5` or include the unit in the string, as in `border-width="0.5px"`. A nonzero width like `"0.5"` lacks a unit.
+- For `z-index`, write an integer such as `z-index=2` or use `z-index="auto"`. A fractional level such as `"0.5"` is invalid.
+
+Check and build flag invalid width and stacking literals, including those in a choice. A computed string can pass both steps and still cause a crash at launch. Android can refuse a binding even on a hidden view, or refuse a value when the view first appears. If a later press produces an unreadable value, Android refuses the press and keeps the previous screen.
+
 ## App settings
 
 - Set `host.android.applicationId` to use an existing package name. The default is `app.id` with each hyphen replaced by an underscore. `app.name` is the label under the icon.

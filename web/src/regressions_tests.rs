@@ -1245,11 +1245,11 @@ fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
     ));
     assert_eq!(
         projection::props::attribute(
+            None,
             PropId::KeyboardDismissMode,
             &PropValue::Str("interactive".into()),
             "div",
             projection::nodes::HTML,
-            &[],
         )
         .unwrap(),
         ""

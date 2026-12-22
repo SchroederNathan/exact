@@ -145,6 +145,8 @@ type ActiveEngine = core_engine::CoreEngine;
 
 /// One owner-thread Android session holding the engine, loader, and retained scene snapshot.
 pub struct Session {
+    #[cfg(exact_android_diagnostics)]
+    next_report: u64,
     pub(crate) engine: core_engine::CoreEngine,
     #[cfg(exact_native)]
     shown_identity: exact_engine_api::ShownIdentity,
@@ -459,6 +461,8 @@ impl Session {
             deadline,
             #[cfg(any(exact_wall_clock, not(exact_core_product)))]
             wall_clock,
+            #[cfg(exact_android_diagnostics)]
+            next_report: 0,
             error: String::new(),
             #[cfg(all(feature = "tier2-text", exact_tier2_text))]
             tier2_delta: tier2_text::Tier2DeltaState::default(),
@@ -548,7 +552,16 @@ impl Session {
         let _ = self
             .loader
             .pump(&mut self.engine, &mut self.transport, now_ms);
-        let _ = self.engine.forget_turns(self.engine.next_turn_index());
+        let end = self.engine.next_turn_index();
+        #[cfg(exact_android_diagnostics)]
+        for index in std::mem::replace(&mut self.next_report, end)..end {
+            let plan = self.engine.plan();
+            if let Some(reason) = self.engine.action_refusal(index) {
+                let name = reason.action.map(|id| plan.str(plan.action(id).name));
+                warn_style(name.unwrap_or("action"), &reason.message(plan));
+            }
+        }
+        self.engine.forget_turns(end);
     }
 
     /// Take newly issued HTTP requests queued by the loader since the previous call.
@@ -825,16 +838,7 @@ impl Session {
         if !self.no_open_dialogs() || self.engine_mut().post_back_fenced(None) != Verdict::Queued {
             return false;
         }
-        let v = self.drain_engine();
-        #[cfg(any(exact_back_fence, exact_dialogs))]
-        let accepted = {
-            let _ = v;
-            self.engine().last_dispatch_verdict() == Verdict::Accepted
-        };
-        #[cfg(not(any(exact_back_fence, exact_dialogs)))]
-        let accepted = v == Verdict::Accepted;
-        self.pump_loader(now_ms);
-        accepted
+        self.finish_back(now_ms)
     }
 
     /// Outgoing visit for the current stack pop or opted-in tab switch.
@@ -862,14 +866,15 @@ impl Session {
         {
             return false;
         }
-        let v = self.drain_engine();
+        self.finish_back(now_ms)
+    }
+
+    #[inline(always)]
+    fn finish_back(&mut self, now_ms: u64) -> bool {
+        let _verdict = self.drain_engine();
         #[cfg(any(exact_back_fence, exact_dialogs))]
-        let accepted = {
-            let _ = v;
-            self.engine().last_dispatch_verdict() == Verdict::Accepted
-        };
-        #[cfg(not(any(exact_back_fence, exact_dialogs)))]
-        let accepted = v == Verdict::Accepted;
+        let _verdict = self.engine.last_dispatch_verdict();
+        let accepted = _verdict == Verdict::Accepted;
         self.pump_loader(now_ms);
         accepted
     }
@@ -892,13 +897,9 @@ impl Session {
     /// inside the safe area, as every host does.
     pub fn viewport_cover(&self) -> bool {
         #[cfg(exact_native)]
-        {
-            self.engine().viewport_cover()
-        }
+        return self.engine().viewport_cover();
         #[cfg(not(exact_native))]
-        {
-            true
-        }
+        true
     }
 
     /// Query the quiet scroll interval `[lo, hi]` where scroll reports need not wake the engine.
@@ -933,3 +934,38 @@ impl Session {
 mod dynamic_colours_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(exact_android_diagnostics)]
+fn warn_style(action: &str, reason: &str) {
+    use std::ffi::{c_char, CString};
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(priority: i32, tag: *const c_char, text: *const c_char) -> i32;
+    }
+    if let Some(line) = style_warning(action, reason) {
+        let text = CString::new(line).unwrap();
+        // The tag and message stay live through Android's synchronous write.
+        unsafe { __android_log_write(5, c"Exact".as_ptr(), text.as_ptr()) };
+    }
+}
+
+#[cfg(any(test, exact_android_diagnostics))]
+fn style_warning(action: &str, reason: &str) -> Option<String> {
+    let repair = if reason.starts_with("Invalid `animation` binding ")
+        || reason.contains("\"animation.unreadable\":")
+    {
+        "Android cannot read this animation. Spell the complete string as a literal or an arm of a closed choice."
+    } else if reason.starts_with("Invalid `background-image` binding ")
+        || reason.contains("\"background-image.unreadable\":")
+    {
+        "Write the complete background-image gradient as a literal or an arm of a closed choice."
+    } else if reason.starts_with("Invalid `border-width-") {
+        "Use a number or a pixel length such as 1px for border-width."
+    } else if reason.starts_with("Invalid `z-index` binding ") {
+        "Use an integer or auto for z-index."
+    } else {
+        return None;
+    };
+    let action = action.replace(['\0', '\r', '\n'], " ");
+    Some(format!("{action} refused. {repair}"))
+}

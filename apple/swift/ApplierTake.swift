@@ -1,5 +1,6 @@
 import UIKit
 
+private func consumeSheetLayout(_: some UIView) -> Bool { false }
 private func flushOwnerLayout(_: some UIView, _: Revision) -> Bool { false }
 private func refreshUnpublishedPadding(_: some UIView) {}
 
@@ -279,6 +280,7 @@ extension SessionView {
         }
       #endif
       guard hatchObserverAlive(self, session, snapshot, observer) else { return }
+      let takeSheetLayout = consumeSheetLayout(self)
       self.acknowledgement = nil
       setViewportAck(self, nil)
       settleSheetReturn(self, accepted)
@@ -299,11 +301,11 @@ extension SessionView {
         if accepted { held.forEach { $0() } }
       #endif
       if accepted { self.notifyCanvasImageMountAcknowledged() }
-      let tookPushLayout = takePushLayout && accepted
-      if tookPushLayout { self.take() }
+      let tookOwnerLayout = (takePushLayout || takeSheetLayout) && accepted
+      if tookOwnerLayout { self.take() }
       #if IMAGES
         let flushedButtonFaces =
-          accepted && !tookPushLayout && self.acknowledgement == nil && self.flushButtonFaceSizes()
+          accepted && !tookOwnerLayout && self.acknowledgement == nil && self.flushButtonFaceSizes()
       #else
         let flushedButtonFaces = false
       #endif
@@ -312,7 +314,7 @@ extension SessionView {
         #if CANVAS && IMAGES
           if accepted { self.flushCanvasImageSizes() }
         #endif
-        if !tookPushLayout && !flushedButtonFaces { self.take() }
+        if !tookOwnerLayout && !flushedButtonFaces { self.take() }
         resumeImageLoadHost(self)
         reconcileRefreshHost(self, 0)
         #if DEVELOPMENT

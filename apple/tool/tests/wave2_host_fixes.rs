@@ -1130,7 +1130,7 @@ extension SessionView {{
             "{error}"
         );
     }
-    let attached = "nav.navigationBar.window != nil";
+    let attached = "bar.window != nil";
     for (from, to, failure) in [
         (
             "self.mounted(host, self.root) === self.view",
@@ -1235,7 +1235,7 @@ extension SessionView {{
         (attached, "true", "detached bar held publication"),
         (
             attached,
-            "nav.navigationBar.window == nil",
+            "bar.window == nil",
             "visible bar released publication",
         ),
         (

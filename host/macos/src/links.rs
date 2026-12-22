@@ -203,9 +203,9 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
 "#] else r#"@inline(__always) func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }
 @inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }
 "#);
-    if selected.origin || selected.captured.is_none() {
-        swift.push_str(appkit::DIRECT_INPUTS);
-    }
+    let worker_picker = selected.worker_engine && selected.archive_plan.date_picker;
+    appkit::emit_picker_check(header, swift, worker_picker);
+    swift_sources!(swift; selected.origin || selected.captured.is_none() => [appkit::DIRECT_INPUTS]);
     if selected.origin {
         return appkit::origin(
             header,
@@ -339,9 +339,7 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
 
     let prefix = selected.session_prefix();
     let submit = shown && selected.field;
-    if submit {
-        writeln!(header, "bool {prefix}submit(void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *);").unwrap();
-    }
+    swift_sources!(header; submit => [&format!("bool {prefix}submit(void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *);\n")]);
     swift_sources!(swift; submit => [&format!(r#"func postAppFieldSubmit(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool {{
   postShownInput(session, target, snapshot) {{ {prefix}submit(session, &$0, $1, &$2) }}
 }}

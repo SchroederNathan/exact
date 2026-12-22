@@ -4,7 +4,7 @@
 extern crate alloc;
 use alloc::{format, string::String, vec, vec::Vec};
 pub mod template;
-use exact_core_eval::{Scope, Step, Trap};
+use exact_core_eval::{Scope, Trap};
 use exact_plan::{Plan, Value};
 struct Region<B = template::ExecBody> {
     subject: B,
@@ -110,50 +110,11 @@ impl<'a> Item<'a> {
 // dependencies belong to the same outer graph and read set.
 macro_rules! forward_reads {
     ($outer:ident $(, $before:ident)?) => {
-        fn derive(&mut self, id: u32, pc: usize) -> Result<Value, Trap> {
-            $(self.$before();)?
-            self.$outer.derive(id, pc)
-        }
-        fn resource(
-            &mut self,
-            index: u32,
-            part: exact_core_eval::ResourcePart,
-            pc: usize,
-        ) -> Result<Value, Trap> {
-            $(self.$before();)?
-            self.$outer.resource(index, part, pc)
-        }
-        fn mutation(&mut self, index: usize, failed: bool, pc: usize) -> Result<Value, Trap> {
-            $(self.$before();)?
-            self.$outer.mutation(index, failed, pc)
-        }
-        fn resource_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-            $(self.$before();)?
-            self.$outer.resource_failure(index, pc)
-        }
-        fn mutation_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-            $(self.$before();)?
-            self.$outer.mutation_failure(index, pc)
-        }
-        fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-            self.$outer.executable(id)
-        }
-        fn clock(&mut self) -> Option<f64> {
-            $(self.$before();)?
-            self.$outer.clock()
-        }
-        fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
-            $(self.$before();)?
-            self.$outer.routes()
-        }
-        fn refuse(&mut self, intent: &str, message: &str) {
-            $(self.$before();)?
-            self.$outer.refuse(intent, message)
-        }
-        fn reads(&mut self) -> Option<&mut alloc::collections::BTreeSet<usize>> {
-            $(self.$before();)?
-            self.$outer.reads()
-        }
+        exact_core_eval::forward_scope!($outer $(, $before)?;
+            derive, resource, mutation, resource_failure, mutation_failure,
+            clock, routes, refuse, reads,
+        );
+        exact_core_eval::forward_scope!($outer; executable);
     };
 }
 pub(crate) use forward_reads;
@@ -767,37 +728,12 @@ impl Own<'_> {
         self.beyond.set(true);
     }
 }
-macro_rules! forward_outside {
-    ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)*) => {
-        $(
-            fn $name(&mut self, $($arg: $ty),*) -> $ret {
-                self.outside();
-                self.frame.$name($($arg),*)
-            }
-        )*
-    };
-}
-
 impl Scope for Own<'_> {
     crate::forward_reads!(frame, outside);
-    forward_outside! {
-        component_prop(plan: &Plan, derive: u32, pc: usize, depth: usize) -> Result<Option<Value>, Trap>;
-        slot(id: SlotsId, pc: usize) -> Result<Value, Trap>;
-        store(slot: SlotsId, value: Value, pc: usize) -> Result<(), Trap>;
-        demand(resource: usize, demand: exact_core_eval::Demand, pc: usize) -> Result<(), Trap>;
-        send(index: usize, source: exact_plan::StrId, args: Vec<Value>, pc: usize) -> Result<(), Trap>;
-    }
-    fn param(&self, index: u16, pc: usize) -> Result<Value, Trap> {
-        self.outside();
-        self.frame.param(index, pc)
-    }
-    fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.outside();
-        self.frame.bound(depth, pc)
-    }
-    fn cut(&self, region: Option<u32>) -> Option<u16> {
-        self.frame.cut(region)
-    }
+    exact_core_eval::forward_scope!(frame, outside;
+        component_prop, slot, store, demand, send, param, bound,
+    );
+    exact_core_eval::forward_scope!(frame; cut);
     fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
         if depth != 0 {
             self.outside();

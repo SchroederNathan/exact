@@ -191,9 +191,12 @@ fn comparison_css(
     Ok(css)
 }
 
+// The browser lifts these elements out of a container that may have cleared its edges.
+const TOP_LAYER: &str = ":where(:modal,:popover-open)";
+
 pub(crate) fn local_insets(css: &mut String, selector: &str, selected: u32, sheets: bool) {
     use std::fmt::Write;
-    write!(css, "{selector}{{").unwrap();
+    write!(css, "{selector},{TOP_LAYER}{{").unwrap();
     for edge in Edge::ALL.map(Edge::name) {
         write!(css, "{LOCAL_PREFIX}{edge}:env(safe-area-inset-{edge});").unwrap();
     }
@@ -237,7 +240,7 @@ fn inline_insets(css: &mut String, root: &str, selected: u32, sheets: bool) {
             write!(boundaries, ",{selector}").unwrap();
         }
     }
-    write!(css, ":where({boundaries}){{").unwrap();
+    write!(css, ":where({boundaries}),{TOP_LAYER}{{").unwrap();
     for source in std::iter::once(InlineInset::SafeArea).chain(Region::ALL.map(InlineInset::Region))
     {
         if selected & inline_bit(source) == 0 {

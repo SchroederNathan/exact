@@ -532,6 +532,7 @@ impl Built {
                         numbers,
                         &last.rows,
                         &core.reader(),
+                        core,
                     )?;
                 }
             }

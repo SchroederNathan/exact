@@ -758,17 +758,17 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           top: min(safe.top, before.top - own.top), left: min(safe.left, before.left - own.left),
           bottom: min(safe.bottom, before.bottom - own.bottom),
           right: min(safe.right, before.right - own.right))
-        // Sibling ports can retain the previous navigation bar's safe area.
-        // An explicit policy divides the owner's band between UIKit and this
-        // writer. Exclude any excess safe share, retaining refresh space.
-        var content = remainder(native, trimExcess: policy != nil)
+        // A sibling can retain a larger safe area from its previous bar.
+        // Only an explicit adjustment mode caps it at the owner's band.
+        let trimExcess = policy?.mode != nil
+        var content = remainder(native, trimExcess: trimExcess)
         var deducted = UIEdgeInsets.zero
         if let measured {
           let paid = measured.credit
           // Document padding already moves the rows. Credit it only against
           // the matching safe area, leaving indicators and refresh space intact.
           func credit(_ value: Float, _ overlap: Float, _ native: CGFloat) -> CGFloat {
-            min(CGFloat(value), policy == nil ? max(CGFloat(overlap), native) : CGFloat(overlap))
+            min(CGFloat(value), trimExcess ? CGFloat(overlap) : max(CGFloat(overlap), native))
           }
           deducted = UIEdgeInsets(
             top: credit(paid.top, overlap.top, native.top),

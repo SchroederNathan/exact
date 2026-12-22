@@ -3706,6 +3706,13 @@ seeded = "cargo test -p exact-windows-form seeded_"
 interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
+  [48, "Keep the folder handle and Markdown names until a choice in a large folder (LLP 1197 D6)."],
+  [7, "Verify the selected note handle before decoding a reopened path (LLP 1197 D6)."],
+  [5, "Keep pending writes and displaced copies out of Notes folder search (LLP 1197 D6)."],
+  [16, "Suggest the selected notes folder in the native New dialog on explicit request (LLP 1197 D2)."],
+  [6, "Let an empty folder selection start a fresh file picker on explicit request (LLP 1197 D2)."],
+  [78, "Choose a local notes folder and load direct Markdown children from the pinned directory on the selection worker (LLP 1197 D2)."],
+  [4, "Reject stale search results before creating an editing lock and verify again under the lease (LLP 1197 D2)."],
   [36, "Apply the Windows app colour scheme to forms and reject stale frames during a switch (LLP 1197 D5)."],
   [219, "Read selected Markdown notes on demand and verify the file before opening it at a search result (LLP 1197 D6)."],
   [305, "Browse headings in a virtual native list and return to the original Markdown field (LLP 1197 D2)."],
@@ -3773,6 +3780,7 @@ seeded = "cargo test -p exact-windows-editor seeded_"
 interface = "host/windows/editor/src/lib.rs"
 ceiling = 4989
 grow = [
+  [6, "Capture the unlocked revision of an editable draft for a field command (LLP 1197 D2)."],
   [72, "Index title offsets and parent headings over a shared Markdown snapshot (LLP 1197 D2)."],
   [55, "Find unquoted headings in either direction using the live Markdown block index (LLP 1197 D2)."],
   [8, "Map paragraph styles to the shared Markdown commands (LLP 1197 D2)."],
@@ -3847,9 +3855,16 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [15, "Admit one root listener for horizontal steps and let Player opt in (LLP 1197 D1)."],
+  [48, "Offer F3 in a single search input while preserving text services, focus and draft revision checks (LLP 1197 D1 and D2)."],
+  [39, "Route an opted-in Ctrl+Enter from a textarea to one presented button after text services and revision checks (LLP 1197 D1 and D2)."],
+  [63, "Review a saved playlist before choosing its media through a separate native picker (LLP 1197 D1)."],
+  [51, "Bind one explicit picker shortcut to its result and route it from the native field after text services (LLP 1197 D1)."],
   [27, "Opt local file previews and thumbnail groups into reduced JPEG decoding while keeping the ordinary limit on embedded pictures (LLP 1197 D1)."],
   [5, "Give Player a window-local seed to shuffle the complete selection in Contract (LLP 1197 D1)."],
   [9, "Share the app colour preference, title bar and native field colours across Windows hosts (LLP 1197 D5)."],
+  [49, "Route unhandled search and dismissal keys from a focused pair of editors after text services finish (LLP 1197 D2)."],
+  [122, "Preserve independent native editors, focus, replacement and close revisions for Find and a cell draft in Sheet (LLP 1197 D1 and D2)."],
   [36, "Return an explicit choice from a packaged picker after its window closes successfully (LLP 1197 D1)."],
   [46, "List names on demand without retiring the current Files page and find the selected name before paging again (LLP 1197 D1)."],
   [9, "Bind grid navigation to one focus target and keep an unpaired key on its original frame (LLP 1197 D1)."],
@@ -3954,6 +3969,8 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [46, "Share the guarded grid loop with horizontal steps that preserve root and focus identity (LLP 1197 D1, LLP 1231 D10)."],
+  [67, "Keep rapid moves on one grid cursor while checking live focus and shortcuts after each keydown (LLP 1197 D1, LLP 1231 D10)."],
   [102, "Filter scaled stills inside the shared picture clip for Files and Chat without allocating another raster (LLP 1231 D9, LLP 1197 D1)."],
   [82, "Move a focused row one position in the shared display after checking the presented handle, list and adjacent gap (LLP 1197 D1, LLP 1215.004 D4)."],
   [28, "Check the grid cursor, shortcuts and pending requests between paired Windows movements in the shared display (LLP 1197 D1)."],

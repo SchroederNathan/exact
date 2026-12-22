@@ -163,6 +163,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         include_str!("../../../apple/list-placement/AppliedPlacement.swift"),
         include_str!("../swift/StripReader.swift"),
         include_str!("../swift/DeferredDisplays.swift"),
+        include_str!("../../../apple/list-placement/SectionPinning.swift"),
         include_str!("../swift/SectionHeaders.swift"),
         include_str!("../swift/Reveal.swift"),
         include_str!("../swift/MacRefresh.swift"),
@@ -189,10 +190,13 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
 #[cfg(target_os = "macos")]
 #[test]
 fn appkit_frame_wakes_follow_the_active_display_link() {
-    run_appkit(&[
-        include_str!("../swift/Wake.swift"),
-        include_str!("FrameWindow.swift"),
-    ]);
+    for worker in [false, true] {
+        run_appkit(&[
+            &format!("let macCoreOffMain = {worker}"),
+            include_str!("../swift/Wake.swift"),
+            include_str!("FrameWindow.swift"),
+        ]);
+    }
 }
 
 #[cfg(target_os = "macos")]

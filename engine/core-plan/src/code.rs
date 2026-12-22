@@ -253,20 +253,7 @@ fn settlement_order<const DATA: bool, const SELECT: u32>(
                 {
                     return
                 }
-                Opcode::LoadResource
-                | Opcode::PendingResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource
-                    if DATA =>
-                {
-                    n + s.args[0] as usize
-                }
+                op if DATA && exact_core_eval::reads_resource(op) => n + s.args[0] as usize,
                 _ => return,
             };
             order.reads(i, source);
@@ -569,52 +556,18 @@ mod domain {
                     op,
                     Opcode::LoadSlot
                         | Opcode::LoadDerive
-                        | Opcode::LoadResource
-                        | Opcode::PendingResource
-                        | Opcode::FailedResource
-                        | Opcode::CurrentResource
-                        | Opcode::HasMoreResource
-                        | Opcode::CappedResource
-                        | Opcode::PendingMoreResource
-                        | Opcode::FailedMoreResource
-                        | Opcode::FailureMoreResource
                         | Opcode::PendingMutation
                         | Opcode::FailedMutation
                         | Opcode::LoadItem
                         | Opcode::LoadIndex
                         | Opcode::LoadBound
                         | Opcode::LoadParam
-                        | Opcode::Field
-                        | Opcode::Str
-                        | Opcode::Number
-                        | Opcode::Bool
-                        | Opcode::Some
-                        | Opcode::None
-                        | Opcode::Add
-                        | Opcode::Sub
-                        | Opcode::Mul
-                        | Opcode::Div
-                        | Opcode::Rem
-                        | Opcode::Neg
-                        | Opcode::Eq
-                        | Opcode::Ne
-                        | Opcode::Lt
-                        | Opcode::Le
-                        | Opcode::Gt
-                        | Opcode::Ge
-                        | Opcode::Not
-                        | Opcode::LoadLocal
-                        | Opcode::BindLocal
-                        | Opcode::DropLocal
-                        | Opcode::Unwrap
-                        | Opcode::Pop
-                        | Opcode::Concat
-                        | Opcode::List
-                        | Opcode::Record
-                ) || (jump
-                    && at < arg
-                    && arg <= *decision
-                    && (arg == *decision || guard.binary_search_by_key(&arg, |s| s.0).is_ok()))
+                ) || exact_core_eval::local_expression(op)
+                    || exact_core_eval::ResourcePart::from_opcode(op).is_some()
+                    || (jump
+                        && at < arg
+                        && arg <= *decision
+                        && (arg == *decision || guard.binary_search_by_key(&arg, |s| s.0).is_ok()))
                     || (p.surface == "terminal"
                         && (jump || op == Opcode::Map)
                         && (arg <= *decision || arg == *other))

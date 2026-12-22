@@ -117,3 +117,14 @@ pub fn plan_uses_select(p: &exact_plan::Plan) -> bool {
             })
     })
 }
+
+/// Android sp samples needed to scale named text styles at the device font scale.
+pub fn material_sp(plan: &Plan) -> Option<String> {
+    let links = crate::dynamic(exact_core_plan::StyleColumn::Web);
+    let named = |binding| exact_core_plan::names_text_style(plan, &binding, links);
+    plan.bindings.iter().any(named).then(|| {
+        exact_core::style_ir::named::MATERIAL_SP
+            .map(|n| n.to_string())
+            .join(",")
+    })
+}

@@ -17,6 +17,9 @@ exact-gpu-device.workspace = true
 exact-gpu-wgpu = { workspace = true, optional = true }
 winit = "0.30.13"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_UI_Input_XboxController", "Win32_System_LibraryLoader"] }
+
 # The Metal screen: `metal::run`, which a binary selects at build, and on a Mac
 # the screen `run` chooses for a game that gave its bundle.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -42,6 +45,8 @@ exact-gpu-bake = { path = "../../gpu/bake", features = ["vulkan"] }
 exact-gpu-manifest.workspace = true
 
 [dev-dependencies]
+# Use the XInput sample layout for hostless tests on every platform.
+windows-sys = { version = "0.61.2", features = ["Win32_UI_Input_XboxController"] }
 exact-game-audio.workspace = true
 exact-game-drift.workspace = true
 exact-game-lantern-field = { path = "../fixtures/lantern-field" }

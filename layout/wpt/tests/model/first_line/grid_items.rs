@@ -1,8 +1,139 @@
 use super::{
     css_whitespace, metrics, parity, regular_serif, Child, Document, Formatted, LineStyle, Resolved,
 };
-use crate::model::{flow, grid_labels};
+use crate::model::{flow, grid_labels, metadata, values};
 use exact_layout::*;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::model) enum NestedGridBox {
+    Outer,
+    Wrapper,
+    Baseline,
+    Item,
+}
+
+impl NestedGridBox {
+    pub(in crate::model) fn from_rules(
+        name: &str,
+        rules: &BTreeMap<String, String>,
+    ) -> Option<Self> {
+        let get = |key: &str| rules.get(key).map(String::as_str);
+        let pixels = |s: &str| matches!(values::dimension(s), Some((n, "px")) if n.fract() == 0.);
+        if name == "div" && get("display") == Some("grid") {
+            if rules.len() == 1 {
+                return Some(Self::Outer);
+            }
+            return (get("align-items") == Some("baseline")
+                && rules.iter().all(|(k, v)| match k.as_str() {
+                    "display" | "align-items" => true,
+                    "grid-template-columns" => v == "auto",
+                    _ => false,
+                }))
+            .then_some(Self::Baseline);
+        }
+        if name == "div" && rules.len() == 1 && get("width").is_some_and(pixels) {
+            return Some(Self::Wrapper);
+        }
+        let minimum = match get("min-width") {
+            None | Some("auto") => name == "input",
+            Some(value) => values::dimension(value) == Some((0., "px")),
+        };
+        (matches!(name, "div" | "input")
+            && minimum
+            && rules.iter().all(|(key, value)| match key.as_str() {
+                "min-width" => true,
+                "padding-left" | "padding-right" => pixels(value),
+                "height" => name == "div" && pixels(value),
+                _ => false,
+            }))
+        .then_some(Self::Item)
+    }
+}
+
+// A sole baseline participant needs no shim. A zero minimum lets the
+// track shrink to the item's edges, while an automatic minimum can use
+// the field's native width (CSS Grid 2 §§6.6, 12.5).
+pub(super) fn nested(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+    body: usize,
+) -> Option<Formatted> {
+    if doc.quirks
+        || !doc.single_static_check()
+        || !styles
+            .iter()
+            .any(|s| s.nested_grid_box == Some(NestedGridBox::Baseline))
+        || !doc.stable_when_logging()
+        || !crate::compare::only_subtree_geometry(
+            doc,
+            |i, axis| {
+                axis == 0
+                    && matches!(
+                        styles[i].nested_grid_box,
+                        Some(NestedGridBox::Baseline | NestedGridBox::Item)
+                    )
+            },
+            |_| false,
+        )
+    {
+        return None;
+    }
+    let mut result = Formatted::default();
+    for child in &doc.elements[body].children {
+        let outer = match child {
+            Child::Element(i) if metadata(&doc.elements[*i].name) => continue,
+            Child::Element(i) => *i,
+            Child::Text(t) if css_whitespace(t) => continue,
+            Child::Text(_) => return None,
+        };
+        let wrapper = flow::only_child(doc, outer)?;
+        let grid = flow::only_child(doc, wrapper)?;
+        let item = flow::only_child(doc, grid)?;
+        for (i, kind) in [
+            (outer, NestedGridBox::Outer),
+            (wrapper, NestedGridBox::Wrapper),
+            (grid, NestedGridBox::Baseline),
+            (item, NestedGridBox::Item),
+        ] {
+            if styles[i].nested_grid_box != Some(kind) || styles[i].writing != Writing::default() {
+                return None;
+            }
+        }
+        let node = &doc.elements[item];
+        match (node.name.as_str(), node.children.as_slice()) {
+            ("input", []) => {
+                result.grid_fields.insert(item);
+            }
+            ("div", []) => (),
+            ("div", [Child::Text(text)]) => {
+                let LengthValue::Px(width) = computed[wrapper].style.size[0] else {
+                    return None;
+                };
+                let [_, LengthValue::Px(right), _, LengthValue::Px(left)] =
+                    computed[item].style.padding
+                else {
+                    return None;
+                };
+                if css_whitespace(text)
+                    || !regular_serif(&styles[item])
+                    || !fits(
+                        text,
+                        parity::unit(width) - parity::unit(left) - parity::unit(right),
+                    )
+                {
+                    return None;
+                }
+                result
+                    .lines
+                    .insert(item, metrics(&styles[item], LineStyle::default()).ok()?);
+            }
+            _ => return None,
+        }
+    }
+    Some(result)
+}
 
 // Bounds for the pinned regular 16 px serif face. Only the line height
 // enters the solver, so the bounds never stand in for glyph advances.

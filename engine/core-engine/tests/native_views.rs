@@ -564,7 +564,41 @@ fn scale_origin_tracks_the_mounted_border_box() {
     assert_eq!(row(&snapshot, panel).tx, -60.);
 }
 
-fn motion_engine(plan: Plan) -> CoreEngine {
+#[test]
+fn uikit_button_advisory_updates_use_the_selected_property() {
+    let (prop, field) = if cfg!(exact_advisory) {
+        ("aria-description", r#"aria-description="Field hint""#)
+    } else {
+        ("title", "")
+    };
+    let plan = contract::compile(&format!(
+        r#"component App:
+  state count = 0
+  action step:
+    count = count + 1
+  view:
+    column:
+      button "Share" {prop}=(count == 0 ? "First" : "Second") press=step
+      input aria-label="Name" {field}
+"#,
+    ))
+    .unwrap();
+    let (mut engine, mut scene, _) = mount(plan, &[]);
+    let rows = &scene.tables().sides.advisory_titles;
+    assert_eq!(rows.len(), 1);
+    let (&key, (_, text)) = rows.iter().next().unwrap();
+    assert_eq!(text, "First");
+    let node = key as u32;
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    apply_next(&mut engine, &mut scene);
+    assert_eq!(
+        scene.row::<exact_scene::AdvisoryTitle>(node).unwrap().1,
+        "Second"
+    );
+}
+
+fn uikit_engine(plan: Plan) -> CoreEngine {
     let host = HostInputs {
         column: StyleColumn::Ios,
         platform: Box::new(FixedMeasure),
@@ -603,7 +637,7 @@ component App:
           transition=(dragging == (name == "badge") ? "scale 450ms ease-in" : "none")
           -exact-layout-transition=(dragging ? "none" : "180ms ease")
 "#).unwrap();
-    let mut engine = motion_engine(plan);
+    let mut engine = uikit_engine(plan);
     let mut scene = Snapshot::default();
     apply_next(&mut engine, &mut scene);
     let mut find = |name: &str| match engine
@@ -658,7 +692,7 @@ fn layout_transition_publishes_the_duration_its_state_selects() {
       button "Step" testId="step" press=step
       view testId="panel" width=(100 + ms) height=80 -exact-layout-transition=(ms > 0 ? (ms <= 100 ? "100ms ease-out" : ms <= 200 ? "200ms ease-out" : "400ms ease-out") : "none")
 "#).unwrap();
-    let mut engine = motion_engine(plan);
+    let mut engine = uikit_engine(plan);
     let mut scene = Snapshot::default();
     apply_next(&mut engine, &mut scene);
     let mut find = |name: &str| match engine
@@ -1383,7 +1417,7 @@ fn mount_voice(source: &str, names: &[&str]) -> (CoreEngine, Snapshot, Vec<u32>)
 }
 
 fn mount(plan: Plan, names: &[&str]) -> (CoreEngine, Snapshot, Vec<u32>) {
-    let mut engine = motion_engine(plan);
+    let mut engine = uikit_engine(plan);
     let mut scene = Snapshot::default();
     apply_next(&mut engine, &mut scene);
     let nodes: Vec<_> = names

@@ -193,11 +193,10 @@ final class SessionView: UIView {
       if let root, let paint = layers[root] ?? views[root]?.layer,
         paint.superlayer === layer, !paint.isHidden, paint.opacity == 1,
         paint.mask == nil, paint.cornerRadius == 0, paint.frame.contains(bounds),
-        let fill = paint.backgroundColor, fill.alpha == 1,
+        let fill = opaqueGroundColor(of: paint, in: host.traitCollection),
         snapshot?.row(root, .paint) as ExactScenePaint? != nil
       {
-        if host.layer.backgroundColor == fill { return }
-        ground = UIColor(cgColor: fill)
+        ground = fill
       }
       if host.backgroundColor != ground { host.backgroundColor = ground }
     }
@@ -624,7 +623,7 @@ final class SessionView: UIView {
   }
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
-    (bodyFont, typographyCache, inkCache) = (nil, nil, [:])
+    (bodyFont, typographyCache) = (nil, nil)
     for (id, view) in views {
       if let label = view as? UILabel {
         label.font = platformFont(id)

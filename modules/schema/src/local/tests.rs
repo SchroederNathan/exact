@@ -126,6 +126,7 @@ module:
         "public let `Protocol`: String",
         "`self` _self_: Double",
         "self.`self` = _self_",
+        "`switch`: Double? = nil, _self: Double",
         "!`await`.isFinite",
         "!self.`self`.isFinite",
         "if let v = `switch`",

@@ -7,6 +7,7 @@ pub fn name(message: u32, key: u16, held: Held) -> Option<&'static str> {
         _ if message == WM_SYSKEYDOWN && !navigation => return None,
         #[cfg(feature = "range-text")]
         VK_F2 => "F2",
+        VK_F3 => "F3",
         VK_F5 => "F5",
         VK_A..=VK_Z if held.control && !held.alt => {
             let index = usize::from(key - VK_A);

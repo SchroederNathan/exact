@@ -288,7 +288,7 @@ fn seeded_passages_reveal_late_hits_and_stay_with_the_selected_message() {
     );
     let messages = serde_json::json!({"messages":[
         {"role":"user","content":body},
-        {"role":"assistant","content":"One mango"},
+        {"role":"assistant","content":"Leave space for the brightest mango"},
         {"role":"user","content":"x".repeat(16384)}
     ]});
     let mut app = open(&messages.to_string());
@@ -323,7 +323,10 @@ fn seeded_passages_reveal_late_hits_and_stay_with_the_selected_message() {
         |f, _| Ok(f),
     )
     .unwrap();
-    assert_eq!(app.host.text("passage").as_deref(), Some("One mango"));
+    assert_eq!(
+        app.host.text("passage").as_deref(),
+        Some("… brightest mango")
+    );
     assert!(app.host.find("next-hit").is_none());
     search(&mut app, "x");
     app.dispatch(Input::Stroke("End", Held::default(), false), |f, _| Ok(f))
@@ -332,6 +335,118 @@ fn seeded_passages_reveal_late_hits_and_stay_with_the_selected_message() {
     assert_eq!(app.host.text("hit-count").as_deref(), Some("2 of 16384"));
     search(&mut app, "");
     assert!(app.host.find("passage").is_none());
+}
+
+#[test]
+fn seeded_find_uses_only_the_focused_search_draft() {
+    let mut app = open(
+        r#"{"messages":[{"role":"user","content":"Tea now"},{"role":"assistant","content":"Tea later"}]}"#,
+    );
+    let (face, shown) = app.input_face().unwrap();
+    let field = face.field;
+    let targets = app.targets();
+    let show = |f, _| Ok(f);
+    app.deliver(targets.field_focus(field, true), show).unwrap();
+    let mut draft = exact_windows_editor::Document::new(field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "tea").unwrap().unwrap();
+    let revision = edit.revision;
+    let early = targets.find_again(field, shown, revision, false);
+    app.deliver(targets.edit(edit), show).unwrap();
+    app.deliver(early, show).unwrap();
+    assert_eq!(app.host.text("passage").as_deref(), Some("Tea later"));
+    assert_eq!(app.host.focus(), Some(field.node));
+    let stale = targets.find_again(field, shown, revision, false);
+    for value in ["Te", "tea"] {
+        let edit = draft.replace(0..draft.units(), value).unwrap().unwrap();
+        app.deliver(targets.edit(edit), show).unwrap();
+    }
+    let rev = revision + 2;
+    let mut replaced = field;
+    replaced.generation += 1;
+    for event in [
+        stale,
+        targets.find_again(field, shown, rev + 1, false),
+        targets.find_again(field, 0, rev, false),
+        targets.find_again(field, u64::MAX, rev, false),
+        targets.find_again(replaced, shown, rev, false),
+        exact_windows::Targets::default().find_again(field, shown, rev, false),
+    ] {
+        app.deliver(event, show).unwrap();
+        assert_eq!(app.host.text("passage").as_deref(), Some("Tea now"));
+    }
+    let back = targets.find_again(field, shown, rev, true);
+    app.deliver(targets.field_focus(field, false), show)
+        .unwrap();
+    app.deliver(back, show).unwrap();
+    assert_eq!(app.host.text("passage").as_deref(), Some("Tea now"));
+    app.deliver(targets.field_focus(field, true), show).unwrap();
+    app.deliver(targets.find_again(field, shown, rev, true), show)
+        .unwrap();
+    assert_eq!(app.host.text("passage").as_deref(), Some("Tea later"));
+    assert_eq!(app.host.field_text(field.node), "tea");
+    assert_eq!(app.host.focus(), Some(field.node));
+}
+
+#[test]
+fn seeded_find_crosses_messages_and_wraps_in_both_directions() {
+    let mut messages = vec![serde_json::json!({"role":"user","content":"Tea"}); 84];
+    messages[0] = serde_json::json!({"role":"assistant","content":"Tea at noon\nTEA at six"});
+    messages[83] =
+        serde_json::json!({"role":"assistant","content":"Tea at dusk\nTea by moonlight"});
+    let mut app = open(&serde_json::json!({"messages":messages}).to_string());
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "tea").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    let stroke = |app: &mut Display<History>, key, held| {
+        app.dispatch(Input::Stroke(key, held, false), |f, _| Ok(f))
+            .unwrap();
+    };
+    let plain = Held::default();
+    let back = Held {
+        shift: true,
+        ..plain
+    };
+    let check = |app: &Display<History>, text: &str, row| {
+        assert_eq!(app.host.text("passage").as_deref(), Some(text));
+        visible(app, row);
+    };
+    stroke(&mut app, "F3", back);
+    check(&app, "Tea by moonlight", 83);
+    stroke(&mut app, "F3", plain);
+    check(&app, "Tea at noon", 0);
+    stroke(&mut app, "F3", plain);
+    check(&app, "TEA at six", 0);
+    stroke(&mut app, "F3", plain);
+    check(&app, "Tea", 1);
+    stroke(&mut app, "F5", plain);
+    stroke(&mut app, "F3", back);
+    check(&app, "Tea by moonlight", 1);
+    assert_eq!(app.host.text("position").as_deref(), Some("84 of 84"));
+    let ctrl = Held {
+        control: true,
+        ..plain
+    };
+    stroke(&mut app, "Enter", ctrl);
+    stroke(&mut app, "F3", plain);
+    assert!(app.host.find("passage").is_none());
+    stroke(&mut app, "Enter", ctrl);
+    check(&app, "Tea by moonlight", 1);
+    for held in [
+        ctrl,
+        Held { alt: true, ..plain },
+        Held {
+            meta: true,
+            ..plain
+        },
+    ] {
+        stroke(&mut app, "F3", held);
+        check(&app, "Tea by moonlight", 1);
+    }
+    stroke(&mut app, "F3", back);
+    check(&app, "Tea at dusk", 1);
+    stroke(&mut app, "F3", back);
+    check(&app, "TEA at six", 0);
 }
 
 #[test]

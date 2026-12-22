@@ -38,6 +38,33 @@ extension ExactMacAppDelegate {
       factor = value
       until(action) { host.pageZoom.factor == value }
     }
+    func checkScroll() {
+      var last = ""
+      until("nested list at \(factor) with child insets \(child.safeAreaInsets)") {
+        guard let port = find("items").flatMap({ host.views[$0] as? SceneScrollView }),
+          port.window === options, let reading = find("clip").flatMap({ host.snapshot?.text($0) })
+        else { return false }
+        let safe = child.safeAreaInsets
+        let clip = port.contentView.contentInsets
+        let row = port.flippedDoc.convert(CGPoint.zero, to: child)
+        let reported = reading.split(separator: ",").compactMap { Double($0) }
+        let expected = [safe.top, safe.right, safe.bottom, safe.left].map { max(0, $0 - 4) }
+        if port.automaticallyAdjustsContentInsets,
+          [clip.top, clip.right, clip.bottom, clip.left] == expected,
+          reported == expected.map({ Double($0) }),
+          abs(row.y - safe.top) < 0.51, abs(row.x - safe.left) < 0.51
+        {
+          return true
+        }
+        let info =
+          "Clip \(clip) read \(reading) row \(row) pane \(safe) frame \(port.frame) auto \(port.automaticallyAdjustsContentInsets)"
+        if last != info {
+          FileHandle.standardError.write(Data((info + "\n").utf8))
+          last = info
+        }
+        return false
+      }
+    }
     func checkChain() {
       var last = ""
       until(
@@ -74,6 +101,7 @@ extension ExactMacAppDelegate {
         }
         return false
       }
+      checkScroll()
     }
     checkChain()
     zoom("larger", 1.25)
@@ -82,6 +110,13 @@ extension ExactMacAppDelegate {
     localTop = 43
     var changed = local
     changed.top = localTop
+    child.additionalSafeAreaInsets = changed
+    options.layoutIfNeeded()
+    checkChain()
+    // Change the three other edges without moving the top of the list.
+    changed.left = 8
+    changed.bottom = 18
+    changed.right = 3
     child.additionalSafeAreaInsets = changed
     options.layoutIfNeeded()
     checkChain()

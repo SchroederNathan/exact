@@ -352,8 +352,8 @@ struct ReorderClearance: Equatable { let edges: UIEdgeInsets }
 final class SessionView: UIView {
   var modals = ProbeSheets()
   var installing = false
+  var postedPops: [ObjectIdentifier: ObjectIdentifier] = [:]
   weak var pendingPushOwner: UIViewController?
-  func isPushing(_: UIViewController) -> Bool { false }
   var observed: CGRect?
   var scrollInsets = ViewportScrollInsets()
   var policy: ViewportScrollInsets.Policy?
@@ -754,6 +754,7 @@ struct FoldHostProbeMain {
     check(probe_owner_calls() == beforeNext + 2 && probe_owner().safe_area.top == 106,
       "expected two owner reports ending at 106, got \(probe_owner_calls() - beforeNext) at \(probe_owner().safe_area.top)")
 
+    returningPage()
     sheetInsets()
 
     let other = SceneContent(frame: CGRect(x:0,y:0,width:220,height:500))

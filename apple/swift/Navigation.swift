@@ -468,7 +468,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         }
       })
   }
-  private func presentedAlone(_ nav: UINavigationController) -> Bool {
+  func presentedAlone(_ nav: UINavigationController) -> Bool {
     nav.presentingViewController != nil && nav.presentedViewController == nil
       && !nav.isBeingPresented && !nav.isBeingDismissed
   }

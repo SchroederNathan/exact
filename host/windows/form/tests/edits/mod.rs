@@ -1,6 +1,25 @@
 use super::*;
 use exact_windows_editor::Document;
 
+#[cfg(feature = "note-search")]
+#[test]
+fn seeded_save_files_stay_out_of_markdown_search() {
+    use std::fs;
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let pending = document::draft(root).unwrap();
+    let previous = document::displaced(pending.path());
+    fs::write(pending.path(), "In progress").unwrap();
+    fs::write(&previous, "Old version").unwrap();
+    for path in [pending.path(), previous.as_path()] {
+        assert_eq!(path.parent(), Some(root));
+        assert!(SelectedNote::read(path).is_err(), "indexed {path:?}");
+    }
+    let real = root.join("Draft-notes.md");
+    fs::write(&real, "Published").unwrap();
+    assert_eq!(SelectedNote::read(&real).unwrap().text(), "Published");
+}
+
 #[test]
 fn seeded_theme_change_keeps_the_mounted_draft_and_recolors_native_text() {
     let src = include_str!("../../letter.contract")

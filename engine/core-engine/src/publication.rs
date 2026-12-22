@@ -44,6 +44,8 @@ pub(super) struct Sites<const SELECT: u32> {
     pub history_policy: bool,
     #[cfg(exact_native)]
     pub dialogs: bool,
+    #[cfg(all(exact_native, exact_invokers))]
+    pub invokers: bool,
     #[cfg(exact_native)]
     pub submit: bool,
     #[cfg(exact_native)]
@@ -179,6 +181,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             portable_symbols: false,
             #[cfg(exact_native)]
             navigation,
+            #[cfg(all(exact_native, exact_invokers))]
+            invokers: exact_core_plan::native_tables::uses_invokers(plan),
             #[cfg(all(exact_native, exact_host_appkit))]
             history_policy: has("prop.navigationHistory"),
             #[cfg(exact_native)]
@@ -455,7 +459,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-            dialogs.publish(&mut tables, native_links, numbers, &rows, &reader)?;
+            dialogs.publish(&mut tables, native_links, numbers, &rows, &reader, core)?;
         }
         #[cfg(exact_native)]
         if self.reorder {
@@ -639,13 +643,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-            next.dialogs.publish(
-                &mut next.tables,
-                self.native.copied(),
-                numbers,
-                &next.rows,
-                &reader,
-            )?;
+            let (tables, rows) = (&mut next.tables, &next.rows);
+            next.dialogs
+                .publish(tables, self.native.copied(), numbers, rows, &reader, core)?;
         }
         Ok(next)
     }
@@ -1323,10 +1323,15 @@ impl<const SELECT: u32> Sites<SELECT> {
         if let Some(keys) = carried::shortcut_prop(&row.properties) {
             insert(sides, exact_scene::Shortcut::new(node), keys);
         }
+        #[cfg(exact_advisory)]
+        if let Some(hint) = carried::button_hint(kind, carried_ref).map_err(fault)? {
+            insert(sides, exact_scene::AdvisoryTitle::new(node), hint);
+        }
         #[cfg(exact_native)]
         if let Some(carried) = carried_ref {
             #[cfg(exact_host_appkit)]
             crate::carried::keyboard_hints(carried, node, sides);
+            #[cfg(not(exact_advisory))]
             if let Some(help) = crate::carried::column_text(carried, PropId::Title) {
                 let help = help.try_string().map_err(fault)?;
                 if !help.is_empty() {

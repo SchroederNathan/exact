@@ -29,6 +29,30 @@ const FIELD: Target = Target {
     node: 2,
     generation: 3,
 };
+
+#[test]
+fn seeded_field_selection_only_invalidates_changed_endpoints() {
+    let mut editor = Editor {
+        target: FIELD,
+        session: 1,
+        sent: 0,
+        value: "aé".into(),
+        anchor: 3,
+        cursor: 3,
+        scroll: Default::default(),
+        mark: None,
+        reset: false,
+        caret: Default::default(),
+    };
+    assert!(!editor.select(3, 3));
+    assert!(editor.select(1, 3));
+    assert!(!editor.select(1, 3));
+    assert!(editor.select(3, 1));
+    assert!(editor.select(3, 3));
+    assert!(!editor.select(3, 3));
+    let (a, c) = key_range(&editor.value, 3, 3, 0xffff, false, false, None);
+    assert!(!editor.select(a, c));
+}
 const REPLACEMENT: Target = Target {
     generation: 4,
     ..FIELD

@@ -110,3 +110,38 @@ fn filled_button_without_effects_omits_visual_style_and_disabled_styled_selects_
     assert!(!crate::selection::visual_effects(&plain));
     assert!(crate::selection::visual_effects(&styled_disabled));
 }
+
+#[test]
+fn invoker_code_is_selected_independently_of_dialogs() {
+    for (button, target, selected) in [
+        ("", "dialog", false),
+        (r#"commandfor="m""#, "dialog", true),
+        (r#"popovertarget="m""#, r#"column popover="auto""#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  view:
+    column:
+      button "Go" {button}
+      {target} id="m":
+        text "Contents"
+"#
+        ))
+        .unwrap();
+        let mut archive = CoreArchivePlan {
+            target: "aarch64-apple-ios".into(),
+            catalogue: "rust-native".into(),
+            piece: "session".into(),
+            ..Default::default()
+        };
+        archive
+            .emit_links(&plan, false, Some(true), false, &mut Vec::new())
+            .unwrap();
+        let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
+        assert_eq!(
+            args.iter().any(|s| s.contains("exact_invokers")),
+            selected,
+            "{button}"
+        );
+    }
+}

@@ -1233,6 +1233,22 @@ pub(crate) fn progress_valued_state(
 #[cfg(all(test, exact_native))]
 mod material_tests;
 
+#[cfg(exact_advisory)]
+pub(super) fn button_hint(
+    kind: exact_scene::Kind,
+    set: Option<&dyn Set>,
+) -> Result<Option<String>, exact_core::CoreFault> {
+    use exact_scene::Kind::{Button, Pressable};
+    if !matches!(kind, Button | Pressable) {
+        return Ok(None);
+    }
+    let hint = set.and_then(|s| column_text(s, PropId::AccessibilityHint));
+    Ok(hint
+        .map(Text::try_string)
+        .transpose()?
+        .filter(|s| !s.is_empty()))
+}
+
 pub(super) fn display_fields(
     row: &exact_core::scene_delta::TextNode,
     kind: exact_scene::Kind,

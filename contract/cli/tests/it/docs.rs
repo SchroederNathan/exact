@@ -283,11 +283,12 @@ fn compile_module_example(doc: &str, package: &str, files: &[&str]) -> exact_pla
         "packages": [format!("local/{package}")],
     });
     app.write("app.json", &manifest.to_string());
-    let examples = blocks();
+    // A guide can show several apps. Read each app.contract after its own module.
+    let mut examples = blocks().into_iter().filter(|b| b.doc.ends_with(doc));
     for &file in files {
         let block = examples
-            .iter()
-            .find(|b| b.doc.ends_with(doc) && b.info == file)
+            .by_ref()
+            .find(|b| b.info == file)
             .unwrap_or_else(|| panic!("missing {file} in {doc}"));
         app.write(file.split_once(' ').unwrap().1, &block.body);
     }
@@ -355,8 +356,8 @@ fn native_editor_recipe_tracks_equal_edits_and_rejects_late_ones() {
         "search",
         &[
             "contract modules/search/module.contract",
-            "swift modules/search/ios/Search.swift",
             "contract app.contract",
+            "swift modules/search/ios/Search.swift",
         ],
     );
     let mut runner =
@@ -384,6 +385,37 @@ fn native_editor_recipe_tracks_equal_edits_and_rejects_late_ones() {
     assert_eq!(runner.slot("query"), Some(&Value::str("")));
     runner.act("accept", edit(2., 1., "new")).unwrap();
     assert_eq!(runner.slot("query"), Some(&Value::str("new")));
+}
+
+#[test]
+fn hosted_page_recipe_rejects_late_failures_after_returning_to_the_same_url() {
+    use crate::exact_runner::{Kernel, Runner};
+    use exact_plan::Value;
+
+    let plan = compile_module_example(
+        "recipes/native-views.md",
+        "hosted-page",
+        &[
+            "contract modules/hosted-page/module.contract",
+            "contract app.contract",
+        ],
+    );
+    let mut app =
+        Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
+    let failure = |id| {
+        vec![Value::record(vec![
+            Value::str("Cancelled"),
+            Value::Number(id),
+        ])]
+    };
+    let first = app.slot("pageURL").unwrap().clone();
+    for url in [Value::str("https://example.com/b"), first] {
+        app.act("openPage", vec![url]).unwrap();
+        app.act("reportFailure", failure(1.)).unwrap();
+        assert_eq!(app.slot("message"), Some(&Value::str("")));
+    }
+    app.act("reportFailure", failure(3.)).unwrap();
+    assert_eq!(app.slot("message"), Some(&Value::str("Cancelled")));
 }
 
 #[test]

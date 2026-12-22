@@ -37,10 +37,11 @@ replay serves the browser only the verified bytes, on loopback, and answers 404
 for any other path. It loads each admitted document at 800 by 600 CSS px and
 checks the window, root client and scroll dimensions at every checker call.
 It then loads the converter's reading of the document. This keeps the same
-elements, attributes, text and scripts. Each `style` attribute holds the
-computed style the converter handed to the engine. The reading drops author
-sheets. It generates rules for supported pseudo-elements and for the grid
-width change described below. For every node each checker call visits,
+elements, attributes, text and scripts. The reading drops author sheets.
+Elements in the markup carry the converter's computed styles inline.
+Generated rules apply those styles to supported pseudo-elements and to
+flex columns the script creates. A rule also replays the grid width change
+described below. For every node each checker call visits,
 the browser must compute the same boxes, client and scroll sizes,
 display, padding and margins in both documents, and must use every declaration
 of the reading. The expected widths and heights of both the border box and
@@ -402,6 +403,21 @@ refuse lost matches by name, and the ordinary replay names new matches.
   layout. Both browser documents keep the text. The harness writes to
   `#log` before measuring, so any existing log must be an empty, unstyled
   `div` directly under the body.
+- **Baseline alignment in a nested grid.** A block grid can contain one
+  wrapper with a definite pixel width. Its only child is a grid with
+  one automatic column and one baseline-aligned item. Check just the
+  inner grid and item border-box widths in a single static call.
+  With a zero inline minimum the item can shrink to its padding and
+  borders. Allow an empty block or a label that fits one line after
+  subtracting the inline padding, using the serif bounds above.
+
+  An empty text input keeps its native measurements. With 20 px and
+  10 px of inline padding and two 2 px borders, its border box can
+  shrink to 34 px with `min-inline-size: 0`. The automatic minimum
+  keeps it at least 179 px wide with the default column count.
+  Both cases stretch to 400 px in a 400 px wrapper.
+  [CSS Grid 2 §6.6](https://www.w3.org/TR/css-grid-2/#min-size-auto)
+  and [§12.5](https://www.w3.org/TR/css-grid-2/#algo-content)
 - **Subgrids.** In a horizontal inline grid with automatic sizes and zero
   gaps, one subgrid and any peer words can span all the automatic columns.
   Only the subgrid’s descendants use the interior lines. Keep the
@@ -906,6 +922,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   labels together and each implicit grid row separately. The bound limits
   admission only. The solvers use the line height without a glyph advance.
 
+  Require one check for these flex items. A later check can observe
+  progress text in the harness log and a taller body.
+
   In a single-line flex column, apply the same bound separately to each
   text item. The column must be a block directly under an unstyled body.
   It fills the available width or has a fixed content width. Each item
@@ -922,6 +941,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   minimum keeps it at 13 px. In an auto-height column, a `stretch` minimum
   lets an item with a zero basis keep a zero client height even when its
   content needs an 18 px line.
+
+  [Nested flex columns](flex-columns.md) can use an intrinsic minimum
+  with a zero basis. Preserve the text baseline of each one-character
+  item and require every row to fit the body. A final body script can
+  construct the columns before one synchronous class check. Replay
+  the script in both browser documents and check every generated rule.
 
   In an auto-sized inline flex row, a single vertical item can supply
   the row's width from its line height. Require automatic sizes, no size

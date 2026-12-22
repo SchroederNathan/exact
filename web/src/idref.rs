@@ -12,6 +12,7 @@ type MountedView = (
 
 #[derive(Default)]
 pub(crate) struct MountedIds {
+    pub(in crate::projection) references: Vec<(String, NodesId, PropId)>,
     pub(in crate::projection) names: Vec<String>,
     pub(super) by_site: std::cell::OnceCell<std::collections::BTreeMap<usize, Vec<MountedView>>>,
 }
@@ -271,6 +272,10 @@ fn conditional(plan: &Plan, site: usize) -> bool {
 // `web_mounted_references` resolves the reference in the browser instead.
 const MOUNTED_FIX: &str =
     "or set \"web_mounted_references\": true in app.json to resolve it after mount";
+
+pub(super) fn nonconstant() -> String {
+    format!("id reference is not constant; use a literal id or the matching id of a target in the same keyed row, {MOUNTED_FIX}")
+}
 
 fn conditional_target(name: &str) -> String {
     format!("id reference {name:?} target is conditional; place the target outside the conditional, {MOUNTED_FIX}")
@@ -634,17 +639,12 @@ pub(super) fn expression(
                         })
                         .count();
                     if matches != 1 {
-                        return Err(format!("id reference is not constant; use a literal id or the matching id of a target in the same keyed row, {MOUNTED_FIX}"));
+                        return Err(nonconstant());
                     }
                     retained()?
                 }
             }
         }
     };
-    let name = if name.contains('-') {
-        format!("'{name}'")
-    } else {
-        name.into()
-    };
-    Ok(format!("{name}:{lowered}"))
+    Ok(super::script_attribute(name, &lowered))
 }

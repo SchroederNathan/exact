@@ -401,7 +401,10 @@ fn emit_scroll_and_recycle_links(selected: &SelectedPlan, header: &mut String, s
 }
 @inline(__always) func applyMacGroupedLines(_ host: SessionView, _ snapshot: Snapshot, _ ids: [UInt32]) {}
 "#);
-    swift_sources!(swift; selected.pinned_headers => [include_str!("../swift/SectionHeaders.swift")]
+    swift_sources!(swift; selected.pinned_headers => [
+        include_str!("../../../apple/list-placement/SectionPinning.swift"),
+        include_str!("../swift/SectionHeaders.swift")
+    ]
         else r#"struct MacHeaderFace: Equatable {
   static func pins(_ node: ExactSceneNode) -> Bool { false }
   var pinned: Bool { false }

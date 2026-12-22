@@ -995,3 +995,94 @@ fn optional_display_and_computed_position_select_independent_readers() {
         }
     }
 }
+
+#[test]
+fn unreadable_paint_names_the_binding_at_open_and_on_a_later_mount() {
+    let source = r#"keyframes wiggle:
+  from rotate="0deg"
+  to rotate="10deg"
+
+component App:
+  state open = false
+  state delay = 1200
+  action show:
+    open = true
+  view:
+    main:
+      if open:
+        view PAINT
+"#;
+    // The product has a dynamic paint reader, but no entry for the computed string.
+    let links = Links {
+        native: Some(
+            &const {
+                let mut tables = native_tables::NativeTables::DYNAMIC;
+                tables.host = Some(AdmissionHost::AndroidCanvas);
+                tables
+            },
+        ),
+        styles: Some(
+            &const {
+                StyleUnit {
+                    parse: parse_scalar_open_with::<false>,
+                    bind: Some(bind_painted_style),
+                    ..*DYNAMIC.styles.unwrap()
+                }
+            },
+        ),
+        ..DYNAMIC
+    };
+    let space = Constraints::new(320 * 64, 640 * 64);
+    let open = |p: &Plan| boot_selected(p, 1, space, "/", 0., links);
+    let no_reader = Links {
+        native: links.native,
+        styles: Some(
+            &const {
+                StyleUnit {
+                    paint: Some(&paint::BOUND),
+                    ..*DYNAMIC.styles.unwrap()
+                }
+            },
+        ),
+        ..DYNAMIC
+    };
+    for (attr, name) in [
+        ("animation=`wiggle 5s ${delay}ms`", "animation"),
+        (
+            "background-image=`linear-gradient(${delay}deg, red, blue)`",
+            "background-image",
+        ),
+        ("z-index=`0.${delay}`", "z-index"),
+        ("border-width=`0.${delay}`", "border-width-top"),
+    ] {
+        let source = source.replace("PAINT", attr);
+        let list = source
+            .replace("state open", "state rows = [1]\n  state open")
+            .replace("view ", "list:\n          for item in rows key=item:\n            row:\n              view ");
+        for source in [source, list] {
+            let hidden = plan(&source);
+            if matches!(name, "animation" | "background-image") {
+                let missing = no_reader.admit(&hidden).unwrap().missing;
+                assert_eq!(
+                    missing.get(&format!("{name}.unreadable")),
+                    Some(&1),
+                    "{missing:?}"
+                );
+            }
+            let prefix = format!("Invalid `{name}` binding ");
+            let visible = plan(&source.replace("open = false", "open = true"));
+            let reason = open(&visible).err().expect("first publication must fail");
+            assert!(reason.starts_with(&prefix), "{name}: {reason}");
+            let mut session = open(&hidden).unwrap();
+            let epoch = session.reader().epoch();
+            for _ in 0..2 {
+                let error = session.action(exact_plan::ActionsId(0), &[]).unwrap_err();
+                let ActionError::MalformedStyle { binding } = error else {
+                    panic!("{name}: {error:?}")
+                };
+                assert!(style_refusal(&hidden, binding).starts_with(&prefix));
+                assert_eq!(session.reader().epoch(), epoch);
+            }
+        }
+    }
+}

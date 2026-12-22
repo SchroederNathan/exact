@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn seeded_fill_translates_four_digit_references_on_both_axes() {
+    let mut rows = vec!["\t\t\t"; 1024];
+    rows[0] = "=b1000+$B1000+C$1024+$B$1024\t\t\t";
+    rows[999] = "\t1\t2\t";
+    rows[1000] = "\t4\t8\t";
+    rows[1023] = "\t16\t32\t64";
+    let (mut app, rx) = open_with_wake(&rows.join("\n"));
+    click(&mut app, "B2");
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    for key in ["ArrowUp", "ArrowLeft"] {
+        app.dispatch(Input::Stroke(key, shift, false), |f, _| Ok(f))
+            .unwrap();
+    }
+    for command in ["fill-right", "fill-down"] {
+        click(&mut app, command);
+        settle(&mut app, &rx);
+    }
+    assert_eq!(app.host.text("value-B2").as_deref(), Some("92"));
+    assert_eq!(
+        export(&mut app).lines().nth(1),
+        Some("=b1001+$B1001+C$1024+$B$1024\t=c1001+$B1001+D$1024+$B$1024\t\t")
+    );
+}
+
+#[test]
 fn seeded_copy_keeps_the_last_blank_when_pasting_a_column() {
     let table = "4\t1\n\t2\n\t3";
     let (mut app, rx) = open_with_wake(table);
@@ -48,6 +76,27 @@ fn seeded_copy_counts_the_last_blank_at_the_byte_limit() {
         click(&mut app, "copy");
         assert_eq!(copied.try_recv().unwrap(), input);
     }
+}
+
+#[test]
+fn seeded_expand_to_four_digit_rows_checks_the_draft_and_preserves_undo() {
+    let (mut app, rx) = open_with_wake("start");
+    let (face, frame) = app.input_face().unwrap();
+    let mut field = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+    let data = format!("{}999\n", "100\n".repeat(1023));
+    for (text, fits) in [("1\n".repeat(1025), false), (data.clone(), true)] {
+        let change = field.replace(0..field.units(), &text).unwrap().unwrap();
+        app.deliver(app.targets().edit(change), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(app.host.find("expand").is_some(), fits);
+    }
+    click(&mut app, "expand");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), data.trim_end());
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), "start");
+    assert_eq!(app.host.field_text(face.field.node), data);
 }
 
 #[test]
@@ -360,6 +409,115 @@ fn pair(app: &mut Display<Table>, first: &'static str, second: Input) -> bool {
         return false;
     }
     true
+}
+
+fn burst(app: &mut Display<Table>, names: &[&'static str]) -> usize {
+    let targets = app.targets();
+    let mut queue = names
+        .iter()
+        .map(|name| targets.capture(Input::Stroke(name, Held::default(), false)))
+        .collect::<std::collections::VecDeque<_>>();
+    let mut pending = None;
+    let event = app
+        .sample(queue.pop_front().unwrap(), &mut pending, || {
+            queue.pop_front()
+        })
+        .unwrap();
+    let count = names.len() - queue.len() - usize::from(pending.is_some());
+    app.deliver(event, |f, _| Ok(f)).unwrap();
+    for stale in pending.into_iter().chain(queue) {
+        app.deliver(stale, |f, _| Ok(f)).unwrap();
+    }
+    count
+}
+
+#[test]
+fn seeded_grid_moves_from_launch_match_separate_presses() {
+    let right = "ArrowRight";
+    let down = "ArrowDown";
+    let data = "1\t2\t3\t4\t5\t6\t7\t8\t9\t10\t4\t=K512*2\n".repeat(512);
+    let mut app = open(&data);
+    let mut separate = open(&data);
+    for (keys, end) in [
+        ([right, right, right, down], "D2"),
+        ([right, right, right, right], "H2"),
+        ([down, down, down, down], "H6"),
+        ([down, down, "ArrowUp", right], "I7"),
+        ([right, right, right, "ArrowLeft"], "K7"),
+        ([down; 4], "K11"),
+        ([down; 4], "K15"),
+        ([down; 4], "K19"),
+        ([down; 4], "K23"),
+        ([down; 4], "K27"),
+        ([down, "ArrowUp", "ArrowUp", "ArrowUp"], "K25"),
+    ] {
+        assert_eq!(burst(&mut app, &keys), 4);
+        for key in keys {
+            separate
+                .dispatch(Input::Stroke(key, Held::default(), false), |f, _| Ok(f))
+                .unwrap();
+        }
+        assert_eq!(app.host.text("address").as_deref(), Some(end));
+        assert_eq!(app.host.focus(), app.host.find("selection"));
+        assert!(
+            app.host.presented().unwrap().frame.pixels
+                == separate.host.presented().unwrap().frame.pixels,
+            "different frame at {end}"
+        );
+    }
+    assert_eq!(burst(&mut app, &[down, down, down, down, "Delete"]), 4);
+    assert_eq!(app.host.text("address").as_deref(), Some("K29"));
+    assert_eq!(burst(&mut app, &[down; 5]), 4);
+    assert_eq!(app.host.text("address").as_deref(), Some("K33"));
+    for key in ["Enter", "Delete", "Home"] {
+        assert_eq!(burst(&mut app, &[down, down, key, down]), 2);
+    }
+    assert_eq!(app.host.text("address").as_deref(), Some("K39"));
+    assert_eq!(app.host.focus(), app.host.find("selection"));
+    assert_eq!(app.host.title(), Some("Sheet"));
+}
+
+#[test]
+fn seeded_grid_stops_when_the_second_move_changes_the_route() {
+    let source = include_str!("../../../../apps/sheet/app.contract");
+    let offset = source
+        .find("              box display=\"flex\" width=52")
+        .unwrap();
+    let selection = &source[offset..source.find("              if bottom > top:").unwrap()];
+    let remounted = selection
+        .lines()
+        .map(|line| format!("  {line}\n"))
+        .collect::<String>();
+    for (reason, plan) in [
+        ("focus", source.replace(
+            "focus(\"selection\")\n      scrollIntoView",
+            "focus(c == 2 ? \"draft\" : \"selection\")\n      scrollIntoView",
+        )),
+        ("remount", source.replace(selection, &format!("              for scope in [activeColumn] key=(scope == 2 ? 1 : 0):\n{remounted}"))),
+        ("request", source.replace(
+            "      activeRow = r\n",
+            "      if c == 2:\n        refresh sheet\n      activeRow = r\n",
+        )),
+        ("default", source.replace(
+            "scrollIntoView(\"grid\", r, block=\"nearest\")\n      preventDefault()",
+            "scrollIntoView(\"grid\", r, block=\"nearest\")\n      if c != 2:\n        preventDefault()",
+        )),
+        ("shortcut", source.replace(
+            "        button (showFormulas ?",
+            "        if activeColumn == 2:\n          button \"Toggle\" press=toggle aria-keyshortcuts=\"ArrowDown\"\n        button (showFormulas ?",
+        )),
+    ] {
+        assert_ne!(source, plan, "{reason}");
+        let (mut app, _) = start(
+            contract::compile(&plan).unwrap_or_else(|error| panic!("{reason}: {error:?}")),
+            Source {
+                text: "1\t2\t3\n4\t5\t6".into(),
+                csv: false,
+            },
+        );
+        assert_eq!(burst(&mut app, &["ArrowRight","ArrowRight","ArrowDown"]), 2, "{reason}");
+        assert_eq!(app.host.text("address").as_deref(), Some("C1"), "{reason}");
+    }
 }
 
 #[test]

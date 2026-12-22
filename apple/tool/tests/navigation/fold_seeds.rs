@@ -13,7 +13,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 87] {
+) -> [(PathBuf, &'static str, bool); 90] {
     [
         (
             "fixed_sheet_presenter",
@@ -96,6 +96,24 @@ pub fn viewport_seeds(
             "rotatingFrom == nil && acknowledgement == nil",
             "rotatingFrom == nil",
             "pending scene replayed an old placement",
+        ),
+        (
+            "indicator_content",
+            "let trimExcess = policy?.mode != nil",
+            "let trimExcess = policy != nil",
+            "indicator changed content",
+        ),
+        (
+            "indicator_credit",
+            "trimExcess ? CGFloat(overlap)",
+            "policy != nil ? CGFloat(overlap)",
+            "indicator changed padding credit",
+        ),
+        (
+            "margin_adjustment",
+            "let trimExcess = policy?.mode != nil",
+            "let trimExcess = policy?.mode != nil || (policy?.content ?? .zero) != .zero",
+            "margin replaced native space",
         ),
         (
             "indicator_keyboard",
@@ -735,6 +753,12 @@ pub fn compile_seeds(
             "page ran ahead of a pending display resize",
         ),
         (
+            "late_back",
+            "!postedPops.isEmpty,",
+            "false,",
+            "Back committed the previous page width",
+        ),
+        (
             "early_sidebar",
             "guard idle else { return }",
             "if layout, resizingWindow { return report.deliver(content) }\n    guard idle else { return }",
@@ -853,6 +877,30 @@ pub fn compile_seeds(
             "presenter === controller || presenter === controller.navigationController",
             "presenter === controller || controller.navigationController == nil",
             "unrelated owner resampled the sheet",
+        ),
+        (
+            "unchanged_held_sheet",
+            "else if resizedSheet, frontSheet(self) === content",
+            "else if frontSheet(self) === content",
+            "unchanged sheet requested another update",
+        ),
+        (
+            "missed_held_sheet",
+            "modals.heldSheetLayout = content",
+            "modals.heldSheetLayout = nil",
+            "acknowledgement postponed the measured sheet",
+        ),
+        (
+            "duplicate_held_sheet",
+            "host.modals.heldSheetLayout = nil",
+            "()",
+            "sheet reused the same measurement twice",
+        ),
+        (
+            "detached_held_sheet",
+            "return frontSheet(host) === content",
+            "return true",
+            "acknowledgement accepted a detached sheet",
         ),
         (
             "window_depth",

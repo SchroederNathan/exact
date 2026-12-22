@@ -537,8 +537,8 @@ fn seeded_ios_templates_admit_only_their_own_executables() {
     }
     let manifest = |other: &str| {
         let record = serde_json::json!({"hosts": [
-            {"bundle_dir":first, "executable_name":"Engine"},
-            {"bundle_dir":other, "executable_name":"Engine"}
+            {"bundle_dir":first, "executable_name":"Engine", "executable_sha256":crate::digest(&binary)},
+            {"bundle_dir":other, "executable_name":"Engine", "executable_sha256":crate::digest(&binary)}
         ]});
         fs::write(root.join("apple/manifest.json"), record.to_string()).unwrap();
     };
@@ -620,7 +620,11 @@ fn seeded_ios_dev_and_sim_hosts_enforce_platform_unsigned_and_cross_host_install
     fs::create_dir_all(dev_stage.join("apple/dev-device/App.app")).unwrap();
     fs::write(
         dev_stage.join("apple/manifest.json"),
-        r#"{"schema_version":1,"hosts":[{"bundle_dir":"apple/dev-device/App.app","executable_name":"App"}]}"#,
+        serde_json::json!({"schema_version":1,"hosts":[{
+            "bundle_dir":"apple/dev-device/App.app", "executable_name":"App",
+            "executable_sha256":crate::digest(&ios_unsigned),
+        }]})
+        .to_string(),
     )
     .unwrap();
     fs::write(dev_stage.join("apple/dev-device/ledger.json"), "{}\n").unwrap();
@@ -667,7 +671,11 @@ fn seeded_ios_dev_and_sim_hosts_enforce_platform_unsigned_and_cross_host_install
     fs::create_dir_all(sim_stage.join("apple/dev-sim/App.app")).unwrap();
     fs::write(
         sim_stage.join("apple/manifest.json"),
-        r#"{"schema_version":1,"hosts":[{"bundle_dir":"apple/dev-sim/App.app","executable_name":"App"}]}"#,
+        serde_json::json!({"schema_version":1,"hosts":[{
+            "bundle_dir":"apple/dev-sim/App.app", "executable_name":"App",
+            "executable_sha256":crate::digest(&sim_unsigned),
+        }]})
+        .to_string(),
     )
     .unwrap();
     fs::write(sim_stage.join("apple/dev-sim/App.app/App"), &sim_unsigned).unwrap();
@@ -891,7 +899,7 @@ fn seeded_ios_module_kit_checks_inventory_and_target_without_replacing_the_host(
         refuse("a complete module kit with no listed template");
         let listed = serde_json::json!({
             "commit": commit, "target": target,
-            "hosts": [{"bundle_dir": "apple/Hello.app", "executable_name": "Hello"}]
+            "hosts": [{"bundle_dir": "apple/Hello.app", "executable_name": "Hello", "executable_sha256": crate::digest(&executable)}]
         });
         fs::write(&manifest, listed.to_string()).unwrap();
         verify().expect("complete SDK kit and host");

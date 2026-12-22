@@ -17,10 +17,13 @@ extension SceneBox {
   func refreshScopedPaint(after previous: UITraitCollection?) {
     let id = UInt32(truncatingIfNeeded: tag)
     guard previous?.userInterfaceStyle != traitCollection.userInterfaceStyle, let host,
-      host.views[id] === self, let layer = host.layers[id] as? ScopedPaintLayer,
-      layer.traitOwner === self
+      host.views[id] === self
     else { return }
-    host.refreshScopedPaint(id, layer, for: self)
+    if let layer = host.layers[id] as? ScopedPaintLayer, layer.traitOwner === self {
+      host.refreshScopedPaint(id, layer, for: self)
+    } else if host.layers[id] == nil {
+      host.refreshDirectPaint(id)
+    }
   }
 }
 
@@ -131,6 +134,11 @@ extension SessionView {
       worked("scope-visit", id)
       if let view = views[id] { refreshGradient(view) }
       guard let layer = layers[id] as? ScopedPaintLayer, layer.traitOwner != nil else {
+        if let box = views[id] as? SceneBox, layers[id] == nil {
+          if #available(iOS 17, *) { box.updateTraitsIfNeeded() }
+          refreshDirectPaint(id)
+          if mountedRoots.first == id { updateViewportGround() }
+        }
         refreshScopedShadow(self, id)
         continue
       }
@@ -140,6 +148,10 @@ extension SessionView {
     }
     refreshScopedHatches(self, ids)
   }
+}
+
+@MainActor func sheetGroundTraits(_ host: SessionView, _ content: UIView) -> UITraitCollection {
+  content.traitCollection
 }
 
 @inline(__always) private func refreshScopedShadow<T: UIView>(_: T, _: UInt32) {}

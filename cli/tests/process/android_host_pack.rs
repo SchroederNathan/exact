@@ -360,10 +360,7 @@ fn build_source_fixture(images: bool) {
     assert_eq!(contains(b"Lexact/android/images/ImageDiskCache;"), images);
     std::fs::write(
         source,
-        hello.replace(
-            "    text ",
-            "    column background-color=\"Canvas\":\n      text ",
-        ),
+        hello.replace("    text ", "    column:\n      if true:\n        text "),
     )
     .unwrap();
     let refused = build();
@@ -475,6 +472,23 @@ pub(super) fn check_source_build(
         command.extend_from_slice(args);
         assert_eq!(run(&command).1["result"]["state"], "blocked");
     }
+    std::fs::write(
+        &source,
+        hello.replace("\"Hello world\"", "\"Hello world\" color=\"CanvasText\""),
+    )
+    .unwrap();
+    let plan = run(&["build", "android", "--plan"]).1;
+    assert_eq!(plan["result"]["state"], "prepared", "{plan}");
+    std::fs::write(
+        &source,
+        hello.replace(
+            "    text ",
+            "    text:\n      text \"Nested \"\n      text ",
+        ),
+    )
+    .unwrap();
+    let plan = run(&["build", "android", "--plan"]).1;
+    assert_eq!(plan["result"]["state"], "prepared", "{plan}");
     write_card(root);
     let plan = run(&["build", "android", "--plan"]).1;
     assert_eq!(plan["result"]["state"], "prepared", "{plan}");
@@ -483,12 +497,17 @@ pub(super) fn check_source_build(
         std::fs::read_to_string(&source).unwrap(),
         hello.replace(
             "    text ",
-            "    text:\n      text \"Nested \"\n      text ",
+            "    text:\n      text \"Nested \" padding=18\n      text ",
         ),
         hello.replace(
             "    text ",
-            "    column background-color=\"Canvas\":\n      text ",
+            "    text:\n      text \"Nested \" background-color=\"#ffff00\"\n      text ",
         ),
+        hello.replace(
+            "    text ",
+            "    text:\n      text \"Nested \" line-height=80\n      text ",
+        ),
+        hello.replace("    text ", "    column:\n      if true:\n        text "),
     ] {
         std::fs::write(&source, invalid).unwrap();
         let plan = run(&["build", "android", "--plan"]).1;

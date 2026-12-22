@@ -84,42 +84,72 @@ struct Field {
     value: String,
 }
 
+// The reader narrows both word offsets and positions within a run to a byte.
+pub(super) const RUN: usize = u8::MAX as usize;
+
 fn selected_bytes(value: &str, run: NodeId, selection: TextSelection) -> Option<(usize, usize)> {
+    let len = value.chars().count();
     let offset = |position: TextPosition| {
-        if position.node != run {
+        let index = usize::try_from(position.node.0.checked_sub(run.0)?).ok()?;
+        if index > len.saturating_sub(1) / RUN || position.character_index > RUN {
             return None;
         }
         value
             .char_indices()
             .map(|(i, _)| i)
             .chain([value.len()])
-            .nth(position.character_index)
+            .nth(index * RUN + position.character_index)
     };
     Some((offset(selection.anchor)?, offset(selection.focus)?))
 }
 
 impl Field {
-    fn expose(&self, node: &mut Node, editor: Option<&Editor>) -> Node {
-        let mut text = Node::new(Role::TextRun);
-        text.set_value(self.value.clone());
-        let lengths: Vec<_> = self.value.chars().map(|c| c.len_utf8() as u8).collect();
-        text.set_word_starts(interaction::word_starts(&self.value, lengths.len()));
-        text.set_character_lengths(lengths);
-        node.push_child(self.run);
+    fn expose(&self, node: &mut Node, editor: Option<&Editor>, out: &mut Vec<(NodeId, Node)>) {
+        let len = self.value.chars().count();
+        let mut starts = interaction::word_starts(&self.value, len);
+        let mut rest = self.value.as_str();
+        for first in (0..len.max(1)).step_by(RUN) {
+            let id = NodeId(self.run.0 + (first / RUN) as u64);
+            let end = (first + RUN).min(len);
+            let bytes = rest.char_indices().nth(RUN).map_or(rest.len(), |(i, _)| i);
+            let (part, tail) = rest.split_at(bytes);
+            rest = tail;
+            let mut text = Node::new(Role::TextRun);
+            text.set_value(part);
+            text.set_character_lengths(
+                part.chars().map(|c| c.len_utf8() as u8).collect::<Vec<_>>(),
+            );
+            let mut words = Vec::new();
+            while starts.last().is_some_and(|&i| i < end) {
+                words.push((starts.pop().unwrap() - first) as u8);
+            }
+            text.set_word_starts(words);
+            if first > 0 {
+                text.set_previous_on_line(NodeId(id.0 - 1));
+            }
+            if end < len {
+                text.set_next_on_line(NodeId(id.0 + 1));
+            }
+            node.push_child(id);
+            out.push((id, text));
+        }
         if !node.is_disabled() {
             node.add_action(Request::SetTextSelection);
         }
         if let Some(editor) = editor {
-            let position = |i| TextPosition {
-                node: self.run,
-                character_index: self.value[..i].chars().count(),
+            let position = |i| {
+                let at = self.value[..i].chars().count();
+                let index = at.min(len.saturating_sub(1)) / RUN;
+                TextPosition {
+                    node: NodeId(self.run.0 + index as u64),
+                    character_index: at - index * RUN,
+                }
             };
             node.set_text_selection(TextSelection {
                 anchor: position(editor.anchor),
                 focus: position(editor.cursor),
             });
         }
-        text
     }
 }
 
@@ -160,35 +190,30 @@ impl Bridge {
         }
     }
     pub fn publish(&mut self, model: &Model, passive: bool) {
-        if !self
-            .updates
-            .publish(passive && !self.seen.is_empty(), Instant::now())
-        {
+        let throttle = passive && !self.seen.is_empty();
+        if !self.updates.publish(throttle, Instant::now()) {
             return;
         }
-        let mut active = false;
+        // Only an active adapter repopulates the current identities.
+        let previous = std::mem::take(&mut self.seen);
+        let mut fields = std::mem::take(&mut self.fields);
         self.adapter.update_if_active(|| {
-            active = true;
             let mut root = Node::new(Role::Window);
             root.set_label(self.name.clone());
             let (w, h) = model.viewport;
             root.set_bounds(accesskit::Rect::new(0., 0., w.into(), h.into()));
             let mut nodes = Vec::new();
-            let mut current = HashMap::new();
-            let mut editors = HashMap::new();
             let mut focus = ROOT;
-            let mut allocate = || {
-                self.last_id += 1;
-                NodeId(self.last_id)
+            let mut allocate = |count: usize| {
+                let first = NodeId(self.last_id + 1);
+                self.last_id += count as u64;
+                first
             };
             let mut add = |hit: Hit, mut node: Node, r: Rect| {
-                let id = self.seen.get(&hit).copied().unwrap_or_else(&mut allocate);
-                node.set_bounds(accesskit::Rect::new(
-                    r.x.into(),
-                    r.y.into(),
-                    (r.x + r.w).into(),
-                    (r.y + r.h).into(),
-                ));
+                let id = previous.get(&hit).copied().unwrap_or_else(|| allocate(1));
+                let origin = (f64::from(r.x), f64::from(r.y));
+                let size = (f64::from(r.w), f64::from(r.h));
+                node.set_bounds(accesskit::Rect::from_origin_size(origin, size));
                 if Some(hit) == model.focused {
                     focus = id;
                 }
@@ -196,24 +221,23 @@ impl Bridge {
                     let editor = model.editor.as_ref().filter(|e| e.target == target);
                     let value = node.value().unwrap_or_default();
                     let session = editor.map(|e| e.session);
-                    let field = self
-                        .fields
+                    let field = fields
                         .remove(&target)
                         .filter(|f| f.session == session && f.value == value)
                         .unwrap_or_else(|| Field {
-                            run: allocate(),
+                            run: allocate(value.chars().count().max(1).div_ceil(RUN)),
                             value: value.to_owned(),
                             session,
                         });
-                    let mut text = field.expose(&mut node, editor);
+                    let start = nodes.len();
+                    field.expose(&mut node, editor, &mut nodes);
                     if editor.is_none_or(|e| e.mark.is_none()) {
-                        model.locate_text(target, &field.value, &mut text);
+                        model.locate_text(target, &field.value, &mut nodes[start..]);
                     }
-                    nodes.push((field.run, text));
-                    editors.insert(target, field);
+                    self.fields.insert(target, field);
                 }
                 root.push_child(id);
-                current.insert(hit, id);
+                self.seen.insert(hit, id);
                 nodes.push((id, node));
             };
             if let Some((hit, rect)) = model.back_button() {
@@ -252,8 +276,6 @@ impl Bridge {
                 }
                 add(Hit::Control(c.target), node, p.clip);
             }
-            self.seen = current;
-            self.fields = editors;
             group_fields(&mut root, &mut nodes, !self.fields.is_empty());
             nodes.insert(0, (ROOT, root));
             TreeUpdate {
@@ -263,10 +285,6 @@ impl Bridge {
                 focus,
             }
         });
-        if !active {
-            self.seen.clear();
-            self.fields.clear();
-        }
     }
 }
 impl Model {
@@ -285,67 +303,48 @@ impl Model {
             .as_ref()
             .and_then(|b| b.requests.try_recv().ok())
         {
-            // Reconcile row identities before resolving a request from a previous
-            // viewport. A button that has scrolled out cannot accept the action.
-            if self.dirty || self.access_deadline().is_some() {
+            // Activation needs the tree for the current frame. Reconcile pending
+            // row changes before resolving an action by its original identity.
+            if request.is_none() || self.dirty || self.access_deadline().is_some() {
                 self.publish_access(false);
             }
-            let Some(r) = request else {
-                self.passive_scroll = false;
-                if self.frame.size != (0, 0) {
-                    self.dirty = true;
-                }
-                continue;
-            };
+            let Some(r) = request else { continue };
             if r.target_tree != TreeId::ROOT {
                 continue;
             }
-            let Some(hit) = self.bridge.as_ref().and_then(|b| {
-                b.seen
-                    .iter()
-                    .find(|(_, id)| **id == r.target_node)
-                    .map(|(h, _)| *h)
-            }) else {
-                continue;
-            };
+            let Some(bridge) = &self.bridge else { return };
+            let target = bridge.seen.iter().find(|(_, id)| **id == r.target_node);
+            let Some((&hit, _)) = target else { continue };
             if let Hit::Control(t) = hit {
-                if !self.frame.controls.iter().any(|c| {
-                    c.target == t
-                        && c.enabled
-                        && !c.hidden
-                        && matches!(c.kind, Kind::Field | Kind::Pressable | Kind::Button)
-                }) {
+                let controls = &self.frame.controls;
+                let enabled = |c: &Control| c.target == t && c.enabled && !c.hidden;
+                if !controls.iter().any(|c| enabled(c) && c.interactive()) {
                     continue;
                 }
             }
-            match r.action {
-                Request::SetTextSelection => {
-                    let (Hit::Control(t), Some(ActionData::SetTextSelection(selection))) =
-                        (hit, r.data)
-                    else {
-                        continue;
-                    };
-                    let Some(field) = self.bridge.as_ref().and_then(|b| b.fields.get(&t)) else {
-                        continue;
-                    };
-                    let Some((anchor, cursor)) = selected_bytes(&field.value, field.run, selection)
-                    else {
+            match (r.action, hit, r.data) {
+                (
+                    Request::SetTextSelection,
+                    Hit::Control(t),
+                    Some(ActionData::SetTextSelection(s)),
+                ) => {
+                    let field = bridge.fields.get(&t);
+                    let range = field.and_then(|f| selected_bytes(&f.value, f.run, s));
+                    let Some((anchor, cursor)) = range else {
                         continue;
                     };
                     self.keyboard_focus = true;
                     self.focus(Some(hit));
                     if let Some(e) = self.editor.as_mut().filter(|e| e.target == t) {
-                        e.cancel_mark();
-                        e.anchor = anchor;
-                        e.cursor = cursor;
-                        self.dirty = true;
+                        self.dirty |= e.cancel_mark();
+                        self.dirty |= e.select(anchor, cursor);
                     }
                 }
-                Request::Focus => {
+                (Request::Focus, _, _) => {
                     self.keyboard_focus = true;
                     self.focus(Some(hit));
                 }
-                Request::Click => {
+                (Request::Click, _, _) => {
                     self.focus(Some(hit));
                     if self.editor.is_none() {
                         self.activate(hit);

@@ -516,7 +516,7 @@ pub(super) fn route_turn(
     plan: &Plan,
     mut runtime: String,
     local: bool,
-    data_module: bool,
+    keep_rows: bool,
 ) -> Checked<String> {
     let (prepare_hook, gates) = if local {
         ("/*route.prepare*/", "")
@@ -557,10 +557,7 @@ pub(super) fn route_turn(
     }
     // History can refuse a write after the new rows are visible. The platform
     // sampler already repaints on refusal unless a field can join the turn.
-    let snapshot = if blur
-        || crate::routes::defers_until_stamp(plan, data_module)
-            && !crate::resource::sources::platforms(plan)
-    {
+    let snapshot = if blur || keep_rows && !crate::resource::sources::platforms(plan) {
         // A refused change must leave the field mounted for the following blur.
         let restore_rows = if blur {
             "if(saved?.rows&&prepared!==saved.rows){prepared=saved.rows;if(!routeBlur.field)patch(r,saved.rows);}"

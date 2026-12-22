@@ -60,6 +60,7 @@ final class ProbeSnapshot {
 // The fold probe uses page views without presenting a navigation controller.
 struct ProbeSheets {
   var resizingSheet = false
+  weak var heldSheetLayout: UIView?
   var boundsUpdatePending = false
   var order: [UInt32] = []
   func group(of nav: UINavigationController) -> UInt32? { nil }
@@ -72,6 +73,8 @@ struct ProbeSheets {
 }
 
 extension SessionView {
+  func isPushing(_: UIViewController) -> Bool { false }
+
   func layoutEntries(containersOnly: Bool) {
     guard containersOnly, let sidebar = controllers[43]?.viewIfLoaded else { return }
     controllers[42]?.viewIfLoaded?.frame =
@@ -79,6 +82,7 @@ extension SessionView {
         atDistance: sidebar.bounds.width, from: .minXEdge
       ).remainder
   }
+
   func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
     fatalError("unexpected sheet dismissal")
   }
@@ -652,6 +656,56 @@ extension FoldHostProbeMain {
 }
 
 extension FoldHostProbeMain {
+  static func returningPage() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let host = SessionView(frame: window.bounds)
+    window.addSubview(host)
+    let root = UIViewController()
+    let page = SceneContent(frame: host.bounds)
+    page.tag = 7
+    root.view = page
+    let nav = UINavigationController(rootViewController: root)
+    host.controllers[42] = root
+    host.addSubview(page)
+    page.host = host
+    let initial = probe_owner_calls()
+    page.setNeedsLayout()
+    page.layoutIfNeeded()
+    drainOwnerReports()
+    check(
+      probe_owner_calls() == initial + 1 && probe_owner().width == 390, "missing initial page width"
+    )
+
+    for width: CGFloat in [390, 510] {
+      let detail = UIViewController()
+      let change = BackTransition(from: detail, to: root, interactive: false)
+      host.controllers[43] = detail
+      page.removeFromSuperview()
+      let calls = probe_owner_calls()
+      let takes = host.takes
+      host.bounds.size.width = width
+      // willShow posts Back. UIKit lays out the destination before the scene removes Detail.
+      host.postedPops[ObjectIdentifier(nav)] = ObjectIdentifier(change)
+      page.frame = host.bounds
+      host.addSubview(page)
+      page.safeAreaInsetsDidChange()
+      check(probe_owner_calls() == calls, "Back sampled before layout")
+      page.setNeedsLayout()
+      page.layoutIfNeeded()
+      let firstWidth = probe_owner().width
+      let firstTakes = host.takes - takes
+      host.controllers[43] = nil
+      drainOwnerReports()
+      check(probe_owner_calls() == calls + 1, "expected one report for the returning page")
+      if width == 390 {
+        check(firstTakes == 0, "Back at a fixed size forced a layout turn")
+      } else {
+        check(firstWidth == 510 && firstTakes == 1, "Back committed the previous page width")
+      }
+      host.postedPops.removeAll()
+    }
+  }
+
   // The first layout enqueues a report. Its take can enqueue a second one.
   static func displayOwner(_ host: SessionView, _ page: SceneContent) {
     host.rotatingFrom = nil
@@ -1041,5 +1095,50 @@ extension FoldHostProbeMain {
         value.x == (axes & 32 == 0 ? 0 : -3.5) && value.y == (axes & 64 == 0 ? 0 : 7)
           && value.height == 440, "wrong content guide axes")
     }
+  }
+}
+
+extension FoldHostProbeMain {
+  static func indicatorOnly(_ host: SessionView, _ port: ProbeScroll, _ band: UIEdgeInsets) {
+    let original = port.collectionViewLayout
+    let layout = UICollectionViewFlowLayout()
+    layout.scrollDirection = .horizontal
+    port.collectionViewLayout = layout
+    port.layoutIfNeeded()
+    host.terms.overlap.right = 12
+    let margin = UIEdgeInsets(top: 5, left: 0, bottom: 0, right: 3)
+    for paid: Float in [0, 24, Float(band.right)] {
+      host.padding.right = paid
+      host.applyReportedInsets()
+      let edge = port.adjustedContentInset.right
+      check(edge == band.right - CGFloat(paid), "missing native side adjustment")
+      port.contentOffset.x = 48
+      let reader = port.contentOffset
+      let writes = port.contentWrites
+      for policy: ViewportScrollInsets.Policy? in [
+        .init(vertical: margin), .init(automaticIndicators: false, horizontal: margin), nil,
+      ] {
+        host.policy = policy
+        host.applyReportedInsets()
+        let credit = host.scrollInsets.applied[11]?.reorder.edges.right ?? 0
+        check(credit == CGFloat(paid), "indicator changed padding credit")
+        check(
+          port.adjustedContentInset.right == edge && port.contentWrites == writes,
+          "indicator changed content from \(edge) to \(port.adjustedContentInset.right)")
+        check(port.contentOffset == reader, "indicator moved the reader")
+        check(
+          port.verticalScrollIndicatorInsets == (policy?.vertical ?? .zero)
+            && port.horizontalScrollIndicatorInsets == (policy?.horizontal ?? .zero),
+          "indicator change did not reach its track")
+      }
+      host.policy = .init(content: margin)
+      host.applyReportedInsets()
+      check(port.adjustedContentInset.right == edge + margin.right, "margin replaced native space")
+      host.policy = nil
+      host.applyReportedInsets()
+    }
+    port.collectionViewLayout = original
+    port.layoutIfNeeded()
+    host.padding.right = 0
   }
 }

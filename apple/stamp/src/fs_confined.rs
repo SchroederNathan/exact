@@ -1,7 +1,9 @@
 //! Safe, confined filesystem helpers (`#![forbid(unsafe_code)]`, `O_NOFOLLOW` on Unix).
 
 use crate::StampError;
-use exact_toolchain_api::macho::{confined, executable_bit, ios_resource};
+use exact_toolchain_api::macho::{
+    confined, executable_bit, ios_resource, ios_signing_name, ios_template_source,
+};
 pub use exact_toolchain_api::macho::{ios_template_entry, reserved_ios_entry};
 use std::fmt::Display;
 use std::fs::{self, OpenOptions};
@@ -128,7 +130,8 @@ pub(crate) fn copy_dir_confined(
             format!("expected real directory at `{}`", from.display()),
         ));
     }
-    if let Some(dir) = to {
+    // Host archives contain files only. Create their parents when writing a file.
+    if let Some(dir) = to.filter(|_| template.is_none()) {
         fs::create_dir_all(dir).map_err(|e| io_err("mkdir", dir, e))?;
     }
     for entry in sorted_entries(from)? {
@@ -140,16 +143,26 @@ pub(crate) fn copy_dir_confined(
             )
         };
         let meta = metadata(&src)?;
-        if let Some(host) = template {
+        let output = if let Some(host) = template {
             let inside = src.strip_prefix(&host.bundle_dir).unwrap_or(&src);
-            if !ios_template_entry(inside, meta.is_dir(), host.device()) {
-                return Err(refuse());
-            }
+            let output = ios_template_source(&src, inside, meta.is_dir(), host.device())
+                .ok_or_else(refuse)?;
             if src == host.executable_path {
                 continue;
             }
-        }
-        let dst = to.map(|dir| dir.join(entry.file_name()));
+            output
+        } else {
+            &src
+        };
+        let dst = to.map(|dir| {
+            let name = output.file_name().unwrap_or_default();
+            // A sibling resource may create the executable's parent first.
+            if !name.is_ascii() && template.is_some_and(|h| h.executable_path.starts_with(&src)) {
+                dir.join(ios_signing_name(name.to_str().unwrap()))
+            } else {
+                dir.join(name)
+            }
+        });
         if meta.is_dir() {
             copy_dir_confined(&src, dst.as_deref(), template)?;
         } else if meta.is_file() {
@@ -157,6 +170,10 @@ pub(crate) fn copy_dir_confined(
             let exec = executable_bit(&meta);
             if template.is_some() && !ios_resource(&bytes, exec) {
                 return Err(refuse());
+            }
+            // Check the template plist like any resource. Assembly writes the app's own copy.
+            if template.is_some() && output == Path::new("Info.plist") {
+                continue;
             }
             if let Some(dst) = dst {
                 write_file_mode(&dst, &bytes, exec)?;

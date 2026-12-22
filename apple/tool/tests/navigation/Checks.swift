@@ -787,13 +787,12 @@ final class NavigationChecks {
         && scroll.automaticallyAdjustsScrollIndicatorInsets,
       "scroll identity or policy")
     check(edge > 0 && abs(y - edge) <= 0.5, "heading at \(y), bar ends at \(edge)")
-    if stage == 6 {
-      finish()
-      return
+    checkHeadingMotion(nav, header, marker, scroll, window, edge) {
+      if self.stage == 9 { return self.finish() }
+      marker.sendActions(for: .touchUpInside)
+      self.stage += 1
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
     }
-    marker.sendActions(for: .touchUpInside)
-    stage += 1
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
   }
   private func nestedSheet(_ host: SessionView) {
     let steps: [(parent: CGFloat, child: CGFloat, root: CGFloat)] = [

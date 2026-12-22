@@ -431,6 +431,19 @@ extension ImageLoader {
     flights.removeValue(forKey: url)
   }
 
+  func acceptHit(_ url: URL, _ flight: Flight, _ entry: ImageDiskCache.CachedEntry, stale: Bool) {
+    guard flights[url] === flight else { return }
+    guard !flight.demands.isEmpty else {
+      // The lookup is over. A later subscriber needs a new lookup, even during cancellation.
+      flights.removeValue(forKey: url)
+      return
+    }
+    flight.fromDisk = true
+    flight.data = entry.data
+    decodeNext(url, flight)
+    if stale { revalidateBackground(url, existing: entry) }
+  }
+
   /// Off-main disk lookup and deadlock-free off-main cache-miss dispatch (`LLP 1240.005` D1).
   func startLookupAndFetch(_ url: URL, _ flight: Flight, inSession: Bool) {
     diskCache.lookupAsync(url) { [weak self, weak flight] disk in
@@ -439,25 +452,13 @@ extension ImageLoader {
       var revalidating: ImageDiskCache.CachedEntry?
       if let disk {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        switch self.diskCache.freshness(disk.meta, nowWallMs: nowMs, inSessionDelivered: inSession)
-        {
-        case .fresh:
-          DispatchQueue.main.async {
-            guard self.flights[url] === flight, !flight.demands.isEmpty else { return }
-            flight.fromDisk = true
-            flight.data = disk.data
-            self.decodeNext(url, flight)
+        let state = self.diskCache.freshness(
+          disk.meta, nowWallMs: nowMs, inSessionDelivered: inSession)
+        switch state {
+        case .fresh, .staleWhileRevalidate:
+          return DispatchQueue.main.async {
+            self.acceptHit(url, flight, disk, stale: state == .staleWhileRevalidate)
           }
-          return
-        case .staleWhileRevalidate:
-          DispatchQueue.main.async {
-            guard self.flights[url] === flight, !flight.demands.isEmpty else { return }
-            flight.fromDisk = true
-            flight.data = disk.data
-            self.decodeNext(url, flight)
-            self.revalidateBackground(url, existing: disk)
-          }
-          return
         case .revalidate:
           revalidating = disk
         case .expired:

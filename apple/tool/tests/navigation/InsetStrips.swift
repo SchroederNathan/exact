@@ -1417,6 +1417,7 @@ extension FoldHostProbeMain {
     port.contentInset.top = 3
     let band = port.safeAreaInsets
     check(band.right >= 84, "missing controller side band")
+    indicatorOnly(host, port, band)
     host.terms.overlap = ExactSafeAreaInsets(
       top: Float(band.top), right: Float(band.right), bottom: Float(band.bottom),
       left: Float(band.left))

@@ -791,9 +791,9 @@ fn main() {
         }
         generate_pair(native, &format!("-{catalogue}"));
     }
-    if env::var_os("CARGO_CFG_EXACT_SHORTCUTS").is_some() {
-        select_shortcuts(&mut table);
-    }
+    select_standalone(&mut table, |name| {
+        !runtime.native && env::var_os(format!("CARGO_CFG_EXACT_{}", name.to_uppercase())).is_some()
+    });
     runtime.filter(&mut table);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android")
         && env::var_os("CARGO_CFG_EXACT_SDUI").is_none()
@@ -980,9 +980,9 @@ fn focus_extension_layouts(table: &Value) {
 
 // The native catalogue already includes these rows. A smaller product
 // can request them independently without selecting the other native rows.
-fn select_shortcuts(table: &mut Value) {
+fn select_standalone(table: &mut Value, selected: impl Fn(&str) -> bool) {
     for row in table["tables"].as_array_mut().unwrap() {
-        if row["standalone"] == "shortcuts" {
+        if row["standalone"].as_str().is_some_and(&selected) {
             row["feature"] = row["standalone"].take();
         }
     }
@@ -990,12 +990,17 @@ fn select_shortcuts(table: &mut Value) {
 
 fn optional_headers(source: &Value, out: &std::path::Path) {
     let mut arms = String::new();
-    for (audio, hatches) in [(true, false), (false, true), (true, true), (false, false)] {
+    let pairs = [(true, false), (false, true), (true, true)];
+    let native = pairs.map(|pair| (pair, (false, false)));
+    let standalone = pairs.map(|pair| ((false, false), pair));
+    for ((audio, hatches), (shortcuts, advisory)) in native.into_iter().chain(standalone) {
         let native = audio || hatches;
         let mut base = source.clone();
-        if !native {
-            select_shortcuts(&mut base);
-        }
+        select_standalone(&mut base, |name| match name {
+            "shortcuts" => shortcuts,
+            "advisory" => advisory,
+            _ => unreachable!(),
+        });
         if !audio {
             omit(&mut base, &["tables"], "audio");
         }
@@ -1027,7 +1032,7 @@ fn optional_headers(source: &Value, out: &std::path::Path) {
             let key = if native {
                 format!("Native({audio},{hatches},{extra},{vectors},{images},{tier2})")
             } else {
-                format!("Shortcuts({extra},{vectors},{images},{tier2})")
+                format!("Standalone({shortcuts},{advisory},{extra},{vectors},{images},{tier2})")
             };
             let suffix = format!("-opt-{}", key.replace([',', '(', ')'], "-"));
             generate(&table, &suffix);
@@ -1136,7 +1141,7 @@ fn generate(table: &Value, suffix: &str) {
 }
 fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let mut version = table["version"].as_u64().unwrap();
-    for feature in ["audio", "hatches", "shortcuts"] {
+    for feature in ["audio", "hatches", "shortcuts", "advisory"] {
         if list(&table["tables"]).iter().any(|row| row["feature"] == feature) {
             version |= table[format!("{feature}_version_bit")].as_u64().unwrap();
         }

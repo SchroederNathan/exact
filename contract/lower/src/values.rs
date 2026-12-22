@@ -460,15 +460,8 @@ fn style_value(
                     span: a.span,
                     written: a.written,
                 };
-                check_style_value(
-                    cx,
-                    &side,
-                    std::slice::from_ref(row),
-                    ty,
-                    fonts,
-                    scope,
-                    shapes,
-                )?;
+                let rows = std::slice::from_ref(row);
+                check_style_value(cx, &side, rows, ty, fonts, scope, shapes)?;
             }
             return Ok(());
         }
@@ -777,6 +770,10 @@ fn style_value(
                         continue;
                     }
                     if let Err(e) = cache.check(*row, &v) {
+                        let span = match a.name.as_str() {
+                            "border-width" | "z-index" => value.span(),
+                            _ => span,
+                        };
                         // @ref LLP 1116.014 D1 — the edit leads when the fix is one.
                         if let Some(edit) = edits::value_edit(&a.name, value, rows, &e) {
                             return err("lower-attr-value", edit, span);

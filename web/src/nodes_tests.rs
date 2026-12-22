@@ -590,11 +590,11 @@ fn image_sources_refuse_unsafe_constant_urls_by_name() {
     ] {
         assert!(
             props::attribute(
+                None,
                 PropId::ImageSource,
                 &PropValue::Str(source.into()),
                 "img",
-                nodes::HTML,
-                &[]
+                nodes::HTML
             )
             .is_err(),
             "{source}"
@@ -608,11 +608,11 @@ fn image_sources_refuse_unsafe_constant_urls_by_name() {
         "HTTP:relative.svg",
     ] {
         props::attribute(
+            None,
             PropId::ImageSource,
             &PropValue::Str(source.into()),
             "img",
             nodes::HTML,
-            &[],
         )
         .unwrap();
     }
@@ -699,7 +699,7 @@ fn href_refuses_unsafe_constant_and_svg_urls_by_name() {
             ("image", nodes::SVG),
         ] {
             assert!(
-                props::attribute(PropId::Href, &PropValue::Str(bad.into()), tag, ns, &[]).is_err(),
+                props::attribute(None, PropId::Href, &PropValue::Str(bad.into()), tag, ns).is_err(),
                 "{tag} should refuse {bad:?}"
             );
         }
@@ -714,7 +714,7 @@ fn href_refuses_unsafe_constant_and_svg_urls_by_name() {
         "relative.html",
     ] {
         for (tag, ns) in [("a", nodes::HTML), ("use", nodes::SVG)] {
-            props::attribute(PropId::Href, &PropValue::Str(ok.into()), tag, ns, &[]).unwrap();
+            props::attribute(None, PropId::Href, &PropValue::Str(ok.into()), tag, ns).unwrap();
         }
     }
 }
@@ -740,11 +740,11 @@ fn chrome_properties_without_a_presenter_refuse_with_the_mechanism_and_fix() {
             "{reason}"
         );
         let result = props::attribute(
+            None,
             id,
             &exact_kernel_style::PropValue::Bool(true),
             "button",
             nodes::HTML,
-            &[],
         );
         assert!(
             result.is_err(),
@@ -758,11 +758,11 @@ fn chrome_properties_without_a_presenter_refuse_with_the_mechanism_and_fix() {
 #[test]
 fn grouped_separator_uses_its_site_presentation() {
     let emission = props::attribute(
+        None,
         P::GroupedRowSeparator,
         &exact_kernel_style::PropValue::Bool(true),
         "div",
         nodes::HTML,
-        &[],
     );
     assert!(
         emission.is_err(),

@@ -443,22 +443,24 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
 
   // Keep the document's toolbar credit independent of authored indicator margins.
   private var scrollPolicy: MacScrollPolicy?
-  private var policyPending = false
+  private enum PolicyChange { case none, tracks, content }
+  private var pendingPolicy = PolicyChange.none
   private var policyCredit: NSEdgeInsets?
   var documentCredit: NSEdgeInsets { policyCredit ?? scrollerInsets }
 
   func setScrollPolicy(_ next: MacScrollPolicy?, placing: Bool = false) {
-    guard next != scrollPolicy || (!placing && policyPending) else { return }
-    // Wait for primary padding so a smaller inset cannot clamp the old document.
-    policyPending =
-      placing && primary
-      && !NSEdgeInsetsEqual(
+    guard next != scrollPolicy || (!placing && pendingPolicy != .none) else { return }
+    // Wait for the matching padding. Only content changes rebase the reader.
+    let contentChanged =
+      pendingPolicy == .content || (scrollPolicy?.manual == true) != (next?.manual == true)
+      || !NSEdgeInsetsEqual(
         scrollPolicy?.content ?? NSEdgeInsets(), next?.content ?? NSEdgeInsets())
     scrollPolicy = next
-    if policyPending { return }
+    pendingPolicy = placing && primary ? (contentChanged ? .content : .tracks) : .none
+    if pendingPolicy != .none { return }
     geometryDepth += 1
     defer { geometryDepth -= 1 }
-    applyNavigationInsets(previous: documentPadding, replacingPolicy: true)
+    applyNavigationInsets(previous: documentPadding, replacingPolicy: contentChanged)
     refreshReportedRange()
   }
 
@@ -552,7 +554,8 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       y: self.creditLimit.top != creditLimit.top || self.creditLimit.bottom != creditLimit.bottom
     )
     guard
-      policyPending || self.primary != primary || self.readsInset != readsInset || creditChanged.x
+      pendingPolicy != .none || self.primary != primary || self.readsInset != readsInset
+        || creditChanged.x
         || creditChanged.y
         || (beforeResize != nil && !automaticallyAdjustsContentInsets)
         || !NSEdgeInsetsEqual(documentPadding, padding)
@@ -563,8 +566,8 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     self.readsInset = readsInset
     self.creditLimit = creditLimit
     documentPadding = padding
-    let replacing = policyPending
-    policyPending = false
+    let replacing = pendingPolicy == .content
+    pendingPolicy = .none
     applyNavigationInsets(
       previous: previous, replacingPolicy: replacing, creditChanged: creditChanged)
     refreshReportedRange()
@@ -593,7 +596,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     geometryDepth += 1
     defer { geometryDepth -= 1 }
     let automatic = primary && automaticallyAdjustsContentInsets
-    let fixed = automatic && !policyPending && scrollPolicy?.automaticIndicators == false
+    let fixed = automatic && pendingPolicy == .none && scrollPolicy?.automaticIndicators == false
     let safe = fixed ? safeAreaInsets : nil
     if automatic, geometryDepth == 1, beforeResize == nil {
       inspectorReader.beforeInsetChange(self, to: safe)
@@ -642,7 +645,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     previous: NSEdgeInsets?, replacingPolicy: Bool = false,
     creditChanged: (x: Bool, y: Bool) = (false, false)
   ) {
-    guard !policyPending else { return }
+    guard pendingPolicy == .none else { return }
     defer { sectionHeaders.position(self) }
     // Keep manual control while padding reads an inset, even at zero.
     let extra = scrollPolicy?.content ?? NSEdgeInsets()

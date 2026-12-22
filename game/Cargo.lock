@@ -1252,6 +1252,7 @@ dependencies = [
  "exact-gpu-wgpu",
  "libc",
  "signal-hook",
+ "windows-sys 0.61.2",
  "winit",
  "x11rb 0.14.0",
 ]

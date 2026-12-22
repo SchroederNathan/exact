@@ -362,10 +362,10 @@ echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profil
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
     --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-scroll-snap --has-layout-motion --has-list-reveals --has-field-commands --has-list-placement "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
-    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-popovers --has-date-picker --has-routes --tier2-text --has-markdown --has-paragraphs --has-wakelock --has-root-settings --has-field-sizing --has-image-events --has-page --has-bundle-version \
+    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-popovers --has-invokers --has-date-picker --has-routes --tier2-text --has-markdown --has-paragraphs --has-wakelock --has-root-settings --has-field-sizing --has-image-events --has-page --has-bundle-version \
     "$stage/assets/app.plan" > "$stage/plan-flags"
 read -r has_images has_clock has_wall_clock has_ibc has_video has_video_controls has_transforms has_gradients has_scroll_snap has_layout_motion has_list_reveals has_field_commands has_placement has_clipboard has_hrefs has_vectors has_fonts \
-    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_popovers has_date_picker has_routes has_tier2 has_markdown has_paragraphs has_wakelock has_root_settings has_field_sizing has_image_events has_page has_bundle_version < "$stage/plan-flags"
+    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_popovers has_invokers has_date_picker has_routes has_tier2 has_markdown has_paragraphs has_wakelock has_root_settings has_field_sizing has_image_events has_page has_bundle_version < "$stage/plan-flags"
 # The installed version travels with the launch sample before the first frame.
 if [ "$has_bundle_version" = "1" ]; then
     has_wall_clock=1
@@ -439,6 +439,9 @@ fi
 if [ "$has_list_reveals" = "1" ]; then
     rustflags="--cfg exact_list_reveals $rustflags"
 fi
+if [ "$has_invokers" = "1" ]; then
+    rustflags="--cfg exact_invokers $rustflags"
+fi
 if [ "$has_dialogs" = "1" ]; then
     rustflags="--cfg exact_dialogs $rustflags"
 fi
@@ -496,6 +499,9 @@ if [ "$has_native_views" = "1" ]; then
 fi
 if [ "$has_local_calls" = 1 ]; then
     rustflags="--cfg exact_local_calls $rustflags"
+fi
+if [ "$profile" = host-dev ]; then
+    rustflags="--cfg exact_android_diagnostics $rustflags"
 fi
 cargo_feature_flags=""
 if [ "$back_to_first_tab" = "1" ]; then
@@ -690,6 +696,9 @@ if [ "$use_core" = 1 ] && {
         { [ -z "$export_kit" ] && [ "$installed" = 0 ]; }
 }; then
     links="$stage/core-links.rs"
+    if [ "$has_ibc" = 1 ] && [ "$profile" != host-dev ]; then
+        host_tool exact-android-tool ibex-links "$stage/assets/app.ibc" >> "$links"
+    fi
     rustflags="--cfg exact_core_product $rustflags"
 fi
 sysroot=""
@@ -738,50 +747,7 @@ fi
 if [ -n "$world_game" ]; then
     echo "[2b/6] Baking Vulkan shaders and building per-app libexact_surface.so for world=$world_game ($world_crate)..."
     require_ndk
-    printf '%s' "$world_game" > "$stage/assets/world.name"
-    if [ -z "${EXACT_SPIRV_VAL:-}" ] && command -v bun >/dev/null 2>&1; then
-        eval "$(bun "$root/gpu/scripts/vulkan-environment.mjs")"
-    fi
-    world_manifest=$(sed -n 's/^world_manifest=//p' "$stage/world-table.meta")
-    world_baker=$(sed -n 's/^world_baker=//p' "$stage/world-table.meta")
-    shaders="$stage/assets/$world_game.shaders"
-    assets="$stage/assets/$world_game.assets"
-    bake_world() {
-        cargo run --offline --manifest-path "$world_manifest" -p "$world_crate" \
-            --example bake_shaders -- "$@" || {
-            echo "Vulkan bake failed for $world_crate ($world_manifest)" >&2
-            exit 1
-        }
-    }
-    case "$world_baker" in
-        shaders|assets)
-            set -- --contract vulkan "$shaders" --meta "$stage/bake.meta"
-            if [ "$world_baker" = assets ]; then
-                bake_world --bake-assets "$assets"
-                set -- "$@" --assets "$assets"
-            fi
-            bake_world "$@"
-            ;;
-        standalone)
-            cargo run --offline --manifest-path "$root/game/Cargo.toml" \
-                -p exact-game-android --example bake_shaders -- \
-                --game "$world_game" --out "$shaders" --meta "$stage/bake.meta"
-            ;;
-        *)
-            echo "Missing shader baker for $world_crate in $stage/world-table.meta" >&2
-            exit 2
-            ;;
-    esac
-    bake_renderer=$(awk -F= '$1=="renderer"{print $2}' "$stage/bake.meta")
-    bundle_sha=$(awk -F= '$1=="bundle_sha256"{print $2}' "$stage/bake.meta")
-    manifest_sha=$(awk -F= '$1=="manifest_sha256"{print $2}' "$stage/bake.meta")
-    if [ "$bake_renderer" != "baked" ] || [ -z "$bundle_sha" ] || [ -z "$manifest_sha" ]; then
-        echo "$world_crate shader bake metadata $stage/bake.meta did not produce a valid baked bundle pin" >&2
-        cat "$stage/bake.meta" >&2 || true
-        exit 1
-    fi
-    export EXACT_VULKAN_BUNDLE_SHA256="$bundle_sha"
-    export EXACT_VULKAN_MANIFEST_SHA256="$manifest_sha"
+    . "$root/android/hybrid/bake-world.sh"
     world_lock="$root/target/android/world-target-$pkg.lock"
     (
         export CARGO_TARGET_DIR="$root/target/android/world-target-$pkg"
