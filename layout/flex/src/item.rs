@@ -143,7 +143,7 @@ impl Item {
             .filter(|_| !measure_cross)
             .map(|v| metrics.clamp(other, v));
         let transfer_cross = cross.or_else(|| {
-            let line = stretch_line(c, stretch, single_line)?;
+            let line = stretch_line(c, stretch && !measure_cross, single_line)?;
             let [start, end] = c.sides(1 - c.main);
             Some(metrics.clamp(other, line - margin[start] - margin[end]))
         });
@@ -211,7 +211,7 @@ impl Item {
                 let can_transfer = ratio_column
                     || keywords.basis().is_none()
                         && (ratio_block || keywords.preferred(axis).is_none());
-                if measure_cross || needs_inline_fit || !can_transfer {
+                if needs_inline_fit || !can_transfer {
                     return None;
                 }
                 let size = metrics.ratio(s, axis, cross)?;
@@ -290,12 +290,12 @@ impl Item {
             if let Some(lower) = self.metrics.ratio(s, a, self.metrics.min[cross]) {
                 suggestion = suggestion.max(lower);
             }
-            // A replaced leaf already fitted its intrinsic width limits.
+            // A replaced leaf already fitted its intrinsic cross limits.
             // Applying a numeric maximum again could undo its minimum.
-            let cross_max_caps_content = if a == 1 {
-                !leaf_fits_bounds(s, 0)
+            let cross_max_caps_content = if replaced {
+                !s.has_intrinsic_bounds(cross)
             } else {
-                replaced || self.cross_size_suggestion.is_none()
+                a != 0 || self.cross_size_suggestion.is_none()
             };
             if let Some(upper) = self.metrics.max[cross]
                 .or(self.fitted_cross_max)

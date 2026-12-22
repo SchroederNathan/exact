@@ -483,6 +483,31 @@ fn a_wrapping_column_collects_replaced_items_at_their_preferred_contribution() {
 }
 
 #[test]
+fn an_intrinsic_cross_minimum_can_outgrow_the_stretch_offer() {
+    let column = "flex-direction:column;width:40px;height:28px";
+    let row = "width:28px;height:40px";
+    let inline = "min-width:min-content;max-width:7px";
+    let block = "min-height:min-content;max-height:7px";
+    for (flow, natural, limit, preferred, width, height) in [
+        (column, [22, 11], inline, "height:5px", 10, 5),
+        (column, [22, 11], inline, "height:31px", 22, 11),
+        (column, [22, 11], inline, "aspect-ratio:1.5", 22, 15),
+        (row, [11, 22], block, "width:5px", 5, 10),
+        (row, [11, 22], block, "width:31px", 11, 22),
+    ] {
+        let [w, h] = natural;
+        let canvas = format!(
+            r#"<canvas width="{w}" height="{h}" data-expected-width="{width}" data-expected-height="{height}"
+                       style="flex:0 1 3px;{preferred};{limit}"></canvas>"#
+        );
+        admit(
+            &format!(r#"<div id="t" style="display:flex;gap:2px;{flow}">{canvas}{canvas}</div>"#),
+            CHECK,
+        );
+    }
+}
+
+#[test]
 fn an_intrinsic_column_fits_width_limits_at_the_preferred_height() {
     let minimum = "height:36px;flex:0 0 content;min-width:min-content;max-width:14px";
     let maximum = "height:36px;flex:0 0 content;max-width:min-content";
