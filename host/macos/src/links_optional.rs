@@ -339,7 +339,14 @@ fn emit_host_init_and_window_links(selected: &SelectedPlan, swift: &mut String) 
     }
     swift_sources!(swift; !selected.workspace => ["@inline(__always) func trimMacWorkspaceCaches(_ host: SessionView) {}\n"]);
     if selected.workspace {
-        let mask = exact_scene::state::SELECTED | exact_scene::state::PRESSED;
+        use exact_scene::state::*;
+        let mask = SELECTED | PRESSED;
+        if selected.archive_plan.mac_table {
+            let ids = serde_json::to_string(&selected.workspace_columns).unwrap();
+            writeln!(swift, "let macTableIDs = {ids}").unwrap();
+            writeln!(swift, "let macAscending: UInt32 = {SORTASCENDING}").unwrap();
+            writeln!(swift, "let macDescending: UInt32 = {SORTDESCENDING}").unwrap();
+        }
         writeln!(swift, "let macTableSelectionMask: UInt32 = {mask}").unwrap();
     }
     let editor = "(host.views[id] as? SceneTextAreaScroll)?.textArea";
@@ -793,7 +800,7 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
 "#);
     hooks! { swift, selected.dialogs && selected.native_hints;
         "appDialogRowsChanged(_ revision: Revision) -> Bool" => ["{ !revision.dialogs.isEmpty }"], "false";
-        "retireAppPopovers(_ host: SessionView)" => "(host.dialogHostStorage as? MacDialogHost)?.retirePopovers()";
+        "retireAppPresentations(_ host: SessionView)" => "(host.dialogHostStorage as? MacDialogHost)?.retirePresentations()";
         "appRemovesDialog(_ row: ExactSceneRemoval) -> Bool" => ["{ row.table == SceneTable.dialog.rawValue }"], "false";
         "isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool" =>
             "(host.dialogHostStorage as? MacDialogHost)?.isExternallyHostedDialog(dialogId) ?? false", "false";
@@ -819,6 +826,19 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
             "(host.dialogHostStorage as? MacDialogHost)?.handleInvokerOrPart(id, snapshot, mouseValue) ?? false", "false";
     }
     swift_sources!(swift; selected.dialogs && selected.native_hints => [
+        if selected.prompt_fields {
+            include_str!("../swift/Prompt.swift")
+        } else {
+            r#"extension MacDialogHost {
+  func promptPresentation(_ spec: MacDialogSpec, _ target: ExactSceneTarget, in scene: Snapshot, visible: Bool) -> MacAlertPresentation? { nil }
+  func hostsPrompt(_ node: UInt32) -> Bool { false }
+  func retirePrompts() {}
+  func missingPrompt(_ id: UInt32, in scene: Snapshot) -> Bool { false }
+  func finishPrompt(_ presentation: MacAlertPresentation) -> Bool { true }
+  func mountPrompt(_ alert: NSAlert, _ opening: MacDialogOpening, _ host: SessionView) {}
+}
+"#
+        },
         if selected.material {
             include_str!("../swift/GlassPanel.swift")
         } else {

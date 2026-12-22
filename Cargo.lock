@@ -3182,6 +3182,7 @@ dependencies = [
  "exact-core-engine",
  "exact-core-link",
  "exact-core-plan",
+ "exact-diag",
  "exact-engine-api",
  "exact-js-api",
  "exact-js-ibex",

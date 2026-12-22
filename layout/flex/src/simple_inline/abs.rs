@@ -267,6 +267,7 @@ pub(super) fn place_simple_abs_children(
                     ineligible: false,
                     measure_unconstrained_block: false,
                     intrinsic_sizes: None,
+                    max_content_only: false,
                 });
             }
             let child_size = LayoutSize {
@@ -455,6 +456,7 @@ pub(super) fn place_simple_abs_children(
                 ineligible: size[0].is_none() && stretch_x.is_none(),
                 measure_unconstrained_block: false,
                 intrinsic_sizes: None,
+                max_content_only: false,
             });
         }
         placed.push_retained(

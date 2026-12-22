@@ -511,6 +511,7 @@ func waitingForDialog(_ host: SessionView) -> Bool { false }
 @MainActor func macInputWindow(_ host: SessionView) -> NSWindow? { host.window }
 func appToolbarBack(_ host: SessionView) -> (id: UInt32, enabled: Bool)? { nil }
 func prepareAppBackEdit(_ host: SessionView) -> Bool { false }
+func saveMacFieldEdit(_ view: NSView) {}
 func finishAppFieldComposition(_ host: SessionView) -> Bool { false }
 func postAppBack(_ session: UnsafeMutableRawPointer) -> Bool { false }
 

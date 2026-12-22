@@ -396,12 +396,20 @@ impl Layout {
                     }
                     self.phase = Phase::Collect;
                 }
-                Phase::BaseFitAnswer(offer, fitted_minimum) => {
+                Phase::BaseFitAnswer(offer, fitted_minimum, max_first) => {
                     let FrameAnswer::Intrinsic(sizes) = child_answer(ctx) else {
                         panic!("expected the flex item's intrinsic inline sizes")
                     };
                     let item = self.items.last_mut().unwrap();
                     let style = ctx.tree.style(item.node);
+                    if max_first && sizes.max_content > offer {
+                        let env = self.space.env;
+                        let (_, question, _) = item
+                            .fit_inline_question(style, &self.c, ctx, env, false)
+                            .expect("the fit question this phase asked");
+                        self.phase = Phase::BaseFitAnswer(offer, fitted_minimum, false);
+                        return Some(FrameStep::Ask(question));
+                    }
                     let inline = item.resolve_inline_fit(
                         style,
                         offer,

@@ -908,7 +908,7 @@ pub fn dialog_sheet(plan: &Plan) -> bool {
     })
 }
 
-pub(crate) fn prompt_fields(plan: &Plan) -> bool {
+pub fn prompt_fields(plan: &Plan) -> bool {
     let mut cache = ComponentCache::default();
     let mounts = Mounts::new(plan, &mut cache);
 

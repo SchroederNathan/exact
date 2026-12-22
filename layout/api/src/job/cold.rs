@@ -64,6 +64,9 @@ pub struct ColdObs {
     /// Intrinsic widths used to size the child along the main axis of a row
     /// or the cross axis of a column.
     pub intrinsic_sizes: Option<MinMaxSizes>,
+    /// The parent read only the max-content width, and `intrinsic_sizes` holds the
+    /// lower bound for min-content that a max-content-only question answers.
+    pub max_content_only: bool,
 }
 
 #[derive(Default)]
@@ -518,6 +521,7 @@ impl<T: LayoutTree> LayoutJob<T> {
                     percent_basis: space.percent_basis,
                     orthogonal_flow: space.orthogonal_flow,
                     epoch: info.epoch,
+                    max_content_only: rec.max_content_only,
                     ..Default::default()
                 }
                 .normalize_for(

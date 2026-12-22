@@ -26,7 +26,7 @@ class LineHeightTest : Instrumentation() {
                 val draw = CanvasPrimitives(density, measurer, ExactVectorRenderer(context.assets), ExactThemeState())
                 val scene = measure(plan, measurer)
                 val nodes = scene.nodes.values.filter { it.kind == KIND_TEXT || it.kind == KIND_FIELD }
-                check(nodes.size == 14)
+                check(nodes.size == 15)
                 for (node in nodes) {
                     val paint = measurer.drawPaintFor(node, if (node.hasTextColor) node.textColor else Color.BLACK)
                     val metrics = paint.fontMetricsInt
@@ -35,13 +35,13 @@ class LineHeightTest : Instrumentation() {
                     check((gap > 0) == (registry != null && node.fontFamily == 8))
                     val frame = (node.height * density).roundToInt()
                     val width = node.width * density
-                    val pitch = (node.lineHeight * density).roundToInt()
+                    val pitch = if (node.lineHeight > 0f) (node.lineHeight * density).roundToInt() else natural
                     val tight = pitch < natural
                     val lines = node.text.count { it == ' ' } + 1
                     if (registry != null && lines == 11 && density == 2f) check(natural == 36 && gap == 0)
                     val field = node.kind == KIND_FIELD
                     val layout = if (field) {
-                        editorLayout(node, paint, density, width.roundToInt(), frame)
+                        editorLayout(node, paint, density, width.roundToInt(), frame, failures)
                     } else {
                         checkLabel(draw, measurer, node, paint, density, frame, tight, failures)
                         checkNotNull(node.cachedLayout)
@@ -50,7 +50,8 @@ class LineHeightTest : Instrumentation() {
                     val correctPitch = (1 until layout.lineCount).all { i ->
                         layout.getLineBaseline(i) - layout.getLineBaseline(i - 1) == advance
                     }
-                    val requested = (ceil(lines * node.lineHeight) * density).roundToInt()
+                    val heightDp = if (node.lineHeight > 0f) lines * node.lineHeight else layout.height / density
+                    val requested = (ceil(heightDp) * density).roundToInt()
                     val expected = if (tight) requested else maxOf(requested, layout.height)
                     if (!correctPitch || layout.lineCount != lines || frame != expected) {
                         failures.add("density=$density gap=$gap kind=${node.kind} lineHeight=${node.lineHeight} " +
@@ -114,7 +115,9 @@ class LineHeightTest : Instrumentation() {
         }
     }
 
-    private fun editorLayout(node: SceneNode, paint: TextPaint, density: Float, width: Int, height: Int): Layout {
+    private fun editorLayout(
+        node: SceneNode, paint: TextPaint, density: Float, width: Int, height: Int, failures: MutableList<String>,
+    ): Layout {
         val edit = GrowingEditText(targetContext)
         edit.setSingleLine(false)
         edit.background = null
@@ -124,11 +127,18 @@ class LineHeightTest : Instrumentation() {
         edit.setText(node.text)
         syncGrowingField(node, edit, density)
         check(edit.contentSized)
+        edit.maxLines = textareaLineLimit(edit, height)
         edit.measure(
             MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY),
         )
         edit.layout(0, 0, width, height)
-        return checkNotNull(edit.layout)
+        val layout = checkNotNull(edit.layout)
+        val visible = height - edit.extendedPaddingTop - edit.extendedPaddingBottom
+        if (visible != height || edit.allowVerticalScroll) {
+            failures.add("density=$density frame=$height lineHeight=${edit.lineHeight} " +
+                "lines=${layout.lineCount} layout=${layout.height} visible=$visible scroll=${edit.allowVerticalScroll}")
+        }
+        return layout
     }
 }

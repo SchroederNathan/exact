@@ -357,6 +357,7 @@ pub(super) fn record_grid_child_obs(
         ineligible,
         measure_unconstrained_block: false,
         intrinsic_sizes: None,
+        max_content_only: false,
     });
 }
 

@@ -161,6 +161,54 @@ fn seeded_retry_restores_the_open_conversation() {
 }
 
 #[test]
+fn seeded_hold_copy_or_save_while_changing_messages() {
+    let mut app = open(
+        r#"{"messages":[{"role":"user","content":"Question"},{"role":"assistant","content":"Answer"}]}"#,
+    );
+    let show = |frame, _| Ok(frame);
+    let (copy, copied) = mpsc::channel();
+    app.host
+        .on_copy(move |body| copy.send(body.to_owned()).unwrap());
+    let (save, saved) = mpsc::channel();
+    app.host.on_text_export(move |name, body| {
+        save.send((name.to_owned(), body.to_owned())).unwrap();
+    });
+    for (id, key, expected) in [
+        ("copy", "ArrowDown", "Answer"),
+        ("note", "Home", "Question"),
+    ] {
+        let node = app.host.find(id).unwrap();
+        let rect = app
+            .host
+            .presented()
+            .unwrap()
+            .controls
+            .iter()
+            .find(|c| c.node == node)
+            .unwrap()
+            .rect;
+        let (x, y) = (rect.x + 8, rect.y + 8);
+        app.dispatch(Input::Down(x, y), show).unwrap();
+        app.dispatch(Input::Stroke(key, Held::default(), false), show)
+            .unwrap();
+        assert_eq!(app.host.text("body").as_deref(), Some(expected));
+        app.dispatch(Input::Up(x, y), show).unwrap();
+        assert!(copied.try_recv().is_err());
+        assert!(saved.try_recv().is_err());
+        app.dispatch(Input::Down(x, y), show).unwrap();
+        app.dispatch(Input::Up(x, y), show).unwrap();
+        if id == "copy" {
+            assert_eq!(copied.try_recv().unwrap(), expected);
+        } else {
+            assert_eq!(
+                saved.try_recv().unwrap(),
+                ("Message 1.md".into(), expected.into())
+            );
+        }
+    }
+}
+
+#[test]
 fn seeded_contract_history_preserves_messages_and_keyboard_selection() {
     let entries = (0..1200)
         .map(|i| {

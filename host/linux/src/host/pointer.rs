@@ -164,7 +164,7 @@ where
             return self.release_slider(x);
         }
         match self.pressed.take() {
-            Some(node) if self.hit(x, y) == Some(node) => {
+            Some(node) if !self.click_canceled && self.hit(x, y) == Some(node) => {
                 let modifiers = held.shift as u8
                     | (held.control as u8) << 1
                     | (held.alt as u8) << 2
@@ -188,6 +188,7 @@ where
             self.stale = true;
         }
         self.pressed = None;
+        self.click_canceled = false;
     }
 
     /// The wheel turned over a point by `dy` pixels, down when positive: the innermost

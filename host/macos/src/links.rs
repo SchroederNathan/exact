@@ -97,6 +97,23 @@ func workerTextFrame(
 "#]);
     }
     updates::emit(&mut swift, delivery, ibex, framed);
+    if delivery && selected.archive_plan.mac_table {
+        header.push_str(
+            "bool exact_mac_table_matches(const uint8_t *, size_t, const uint8_t *, size_t);\n",
+        );
+        swift.push_str(r#"
+func deliverySessionRefusal(_ plan: Data) -> String? {
+  guard let json = Bundle.main.object(forInfoDictionaryKey: "ExactWorkspace") as? String,
+    let options = try? JSONDecoder().decode(MacWorkspace.Options.self, from: Data(json.utf8))
+  else { return "Missing workspace settings" }
+  var ids = ([options.rows] + macTableIDs).joined(separator: "\0")
+  let matches = withDecodedPlanBytes(plan) { bytes in
+    ids.withUTF8 { exact_mac_table_matches(bytes.baseAddress, bytes.count, $0.baseAddress, $0.count) }
+  }
+  return matches == true ? nil : "The update must match the installed workspace table columns"
+}
+"#);
+    }
     crate::launch::emit(&selected.launch, &mut swift);
     let settings = selected.archive_plan.root_settings && !selected.origin;
     swift_sources!(header; settings => ["void exact_mac_prepare_probe_settings(void);\n"]);
@@ -183,6 +200,7 @@ extension SessionView {
     crate::links_optional::emit_optional_host_links(selected, &mut header, &mut swift);
     crate::links_optional::emit_wheel_links(selected, &mut swift);
     crate::links_desktop::emit_desktop_links(selected, &mut header, &mut swift);
+    swift_sources!(&mut swift; !selected.archive_plan.mac_table => ["@inline(__always) func macTableHeaderAction(_ host: SessionView, _ id: UInt32) -> Bool { false }\n"]);
     (header, swift)
 }
 
@@ -628,6 +646,7 @@ fn emit_field_and_tier2_links(selected: &SelectedPlan, swift: &mut String) {
   return (editor as? MacDraftEditor)?.nodeId
 }"#], "nil";
         "deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) -> Bool" => "host.deliverFieldSubmit(nodeId: id)", "false";
+        @MainActor "saveMacFieldEdit(_ view: NSView)" => "(view as? SceneTextField)?.saveInterruptedEdit()";
     }
     let recipient = |source| optional(selected.recipient_fields, source);
     swift_sources!(swift; selected.field => [

@@ -119,20 +119,16 @@ pub struct MacosAppConfig {
 
 // A client_mode list uses the first recognized preference.
 fn launches_documents(manifest: &serde_json::Value) -> bool {
-    let Some(mode) = manifest.pointer("/launch_handler/client_mode") else {
-        return false;
-    };
-    mode.as_array()
-        .map_or(std::slice::from_ref(mode), Vec::as_slice)
-        .iter()
-        .filter_map(serde_json::Value::as_str)
-        .find(|s| {
-            matches!(
-                *s,
-                "auto" | "navigate-new" | "navigate-existing" | "focus-existing"
-            )
-        })
-        == Some("navigate-new")
+    let mode = &manifest["launch_handler"]["client_mode"];
+    let list = mode.as_array().map(Vec::as_slice);
+    for value in list.unwrap_or_else(|| std::slice::from_ref(mode)) {
+        match value.as_str() {
+            Some("navigate-new") => return true,
+            Some("auto" | "navigate-existing" | "focus-existing") => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn default_worker_engine() -> bool {
@@ -207,9 +203,11 @@ impl MacosAppConfig {
         if let Some(start) = value["start_url"].as_str().filter(|s| !s.is_empty()) {
             config.start_url = start.to_owned();
         }
-        if let Some(names) = value.get("launch") {
-            config.launch =
-                Vec::<String>::deserialize(names).map_err(|e| format!("invalid launch: {e}"))?;
+        let names = |value: &serde_json::Value, key: &str| {
+            Vec::<String>::deserialize(value).map_err(|e| format!("invalid {key}: {e}"))
+        };
+        if let Some(launch) = value.get("launch") {
+            config.launch = names(launch, "launch")?;
         }
         if let Some(policy) = macos.get("activationPolicy") {
             let policy = policy.as_str();
@@ -232,18 +230,16 @@ impl MacosAppConfig {
                 })?;
             }
         }
-        if let Some(names) = macos.get("storeSources") {
-            config.store_sources = Vec::<String>::deserialize(names)
-                .map_err(|e| format!("invalid host.macos.storeSources: {e}"))?;
+        if let Some(store) = macos.get("storeSources") {
+            config.store_sources = names(store, "host.macos.storeSources")?;
             reject_if!(config.store_sources.is_empty() =>
                 "List the native sources or omit host.macos.storeSources");
         }
-        if let Some(value) = macos.get("workspace") {
-            config.workspace = Some(
-                WorkspaceConfig::deserialize(value)
-                    .map_err(|e| format!("invalid host.macos.workspace: {e}"))?,
-            );
-        }
+        config.workspace = macos
+            .get("workspace")
+            .map(WorkspaceConfig::deserialize)
+            .transpose()
+            .map_err(|e| format!("invalid host.macos.workspace: {e}"))?;
         if let Some(win) = macos.get("window") {
             let w = &mut config.window;
             let size = |key: &str, fallback| win[key].as_f64().unwrap_or(fallback);

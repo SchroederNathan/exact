@@ -142,6 +142,7 @@ where
             ring: true,
             slop: TOUCH_SLOP,
             pressed: None,
+            click_canceled: false,
             #[cfg(feature = "slider")]
             slider: None,
             contact: None,

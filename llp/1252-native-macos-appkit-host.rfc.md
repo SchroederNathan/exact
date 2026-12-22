@@ -300,7 +300,7 @@ release window and a virtualized list on the worker.
    - **Launch keys.** When a window becomes key or a focusable subtree changes, let the session view take keys if the window is still its own first responder. Preserve any live responder, including a field that received autofocus. A plain field earlier in document order must not capture list keys. A worker window can take keyboard focus before it has a scene. Hold its keystrokes through the first scene and deliver them to the resulting responder (LLP 1258.001 D2.1).
    - **Field blur ordering:** Record the field and generation when AppKit ends editing. Enqueue its blur before the next focus, key, shortcut, press or text input, or on the next main loop turn if idle. Drop the pending blur when the field retires. A window losing key status preserves logical focus. No input waits for an engine round trip (P2, LLP 1253.000 D3).
    - **Field borders.** For a field with `appearance="none"`, use the same widths, colors and corner radii as a box. A uniform border stays on the backing layer. Keep separate edges in place while their paint, scale and bounds are unchanged. Remove them and any corner mask when restoring the native bezel. The field exercises sample a half-point underline on a password field at 2× before and after resize, a one-point underline on a text area and the distinct bottom color and corner mask of a recipient field across editing and reuse.
-   - **Placeholders.** Reuse a styled placeholder while the text bytes, font, color, alignment and line break mode match. Clear the cached style when a recipient field leaves a draft. A text area still updates visibility and placement when the style stays the same.
+   - **Placeholders.** Reuse a styled placeholder while the text bytes, font, color, alignment and line break mode match. Clear the cached style when a recipient field leaves a draft. Prepare the prompt for a populated text area but attach it only when the text first becomes empty. A text area still updates visibility and placement when the style stays the same.
    - **Field fonts.** The field exercises check the subject font before and after focus and the fonts of message, password and address fields. In light and dark appearances, the right-aligned subject’s placeholder must draw the same pixels as text with the same font and translucent color (LLP 1253.000 D3).
    - **Field materials.** Mount the native effect immediately behind the field in the same parent. A child would cover the cell or move with the text. Use the placed field’s frame, transform, stacking order and appearance. Leave hits, selection and scrolling with AppKit. In both field window tests, check the 12-point radius, remove and restore the material, and change the filter’s appearance while editing. Closing the filter must detach its effect. Link this path only for apps using both fields and materials (LLP 1053.000).
    - **Growing editors.** A controlled textarea can use the accepted value to size its frame in the edit revision (LLP 1245.001). Its native document keeps the caret visible at the height limit. A width change reflows the same value without another input event.
@@ -671,6 +671,24 @@ a push within that group. The group root has its own actions.
 On return, measure the revealed page in the current pane. Restore
 the previous focus only if the page and target are still mounted,
 eligible and in the foreground window, and focus is free.
+
+Apply the same rule when a split collapses and two retained pages
+share a column. Before hiding the page, end the focus visit and let
+the field save its selection (LLP 1258.001 D3). AppKit owns marked
+text. A fixed field can receive its last edit while inert and have no
+layout change on return. Include the returning control in the page
+update so its input and accessibility state match the new scene.
+
+In both `mail::retained` windows, narrow the split from 1,000 to 640
+points and widen it again. Restore the selection of `blue` in `red blue`
+and, on a second resize, the caret at offset 1. Keep the detail editor's
+caret and any active composition if it took focus while narrow. A
+change-only sidebar field keeps the draft `red 海` when AppKit ends
+composition and can commit it on return. Check focus, selection and
+accessibility on a field measuring 160 by 28 points after widening,
+going back while narrow and dismissing a full-screen route. Repeat
+the resize with an appearance update while the field is hidden.
+A field disabled on dismissal stays disabled.
 
 Fit the initial page to the presenting content. Let a resizable presenter
 on a screen open resizable sheets. Without a screen AppKit can constrain
@@ -1057,8 +1075,14 @@ original list generation.
 
 Offer Move up and Move down as `NSAccessibilityCustomAction` entries
 where the adjacent move is available. Command+Option+Up or Down on a
-focused grip makes the same move once per key press. Preserve the
-authored button role, name, selection and click action.
+focused grip makes the same move once per key press. Both require part
+of the grip inside its AppKit clip and the window’s content layout
+rectangle when invoked. Preserve the authored button role, name,
+selection and click action.
+
+Scroll one point past the second grip while it still has focus. It must
+decline the shortcut, key repeat and a saved accessibility action. With
+half the grip visible again it must handle the shortcut.
 
 `reorder_virtual_rows_by_key` drives the 12-row example through the worker.
 `reorder_past_recycled_rows` drives 32 rows with the direct session and

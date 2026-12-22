@@ -233,6 +233,22 @@ fn single_when_wrapper(forest: &Forest, p: &Plan, region: u32) -> Option<(usize,
     })
 }
 
+pub(super) fn binding_value(
+    result: Result<Value, Trap>,
+    text: bool,
+    pc: usize,
+) -> Result<Option<Value>, Trap> {
+    match result {
+        Ok(v) if !text => Ok(Some(exact_core_eval::one_nan(v))),
+        Ok(v) if v.is_str() => Ok(Some(v)),
+        Err(e) if text && e.refused() => Ok(None),
+        result => Err(result.err().unwrap_or(Trap::TypeMismatch {
+            pc,
+            op: Opcode::Return,
+        })),
+    }
+}
+
 impl<G: Gate> Walk<'_, G> {
     fn without_row<T>(&mut self, clear: bool, f: impl FnOnce(&mut Self) -> T) -> T {
         let saved = self.row_region;
@@ -340,19 +356,10 @@ impl<G: Gate> Walk<'_, G> {
                 ),
                 None => (super::eval_literal(p, expr), expr.len as usize - 1),
             };
-            let value = match value {
-                Ok(v) if !text => exact_core_eval::one_nan(v),
-                Ok(v) if v.is_str() => v,
-                Err(e) if text && e.refused() => {
-                    return Ok(None);
-                }
-                result => {
-                    let err = result.err().unwrap_or(Trap::TypeMismatch {
-                        pc,
-                        op: Opcode::Return,
-                    });
-                    return Err(err.at(ReadSite::Binding(bid)));
-                }
+            let Some(value) =
+                binding_value(value, text, pc).map_err(|e| e.at(ReadSite::Binding(bid)))?
+            else {
+                return Ok(None);
             };
             run.charge(p, value.text_len(), pc)
                 .map_err(|e| e.at(ReadSite::Binding(bid)))?;

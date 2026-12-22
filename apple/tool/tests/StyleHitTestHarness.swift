@@ -90,7 +90,11 @@ final class Snapshot {
   }
   return true
 }
+@MainActor func resultParent(_ host: SessionView, _ id: UInt32) -> UIView? {
+  host.resultsRoot == id ? host : nil
+}
 final class SessionView: UIView {
+  var resultsRoot: UInt32?
   var prunesHits = true
   var childTests = 0
   var snapshot: Snapshot? = Snapshot()
@@ -181,13 +185,23 @@ struct StyleHitTestMain {
     host.layers[2] = backing
     host.applyPaintOrder(2, scene)
     check(backing.zPosition == 1, "backing layer lost its paint rank")
+    host.resultsRoot = 4
+    host.applyPaintOrder(2, scene)
+    check(
+      lower.layer.zPosition == 0 && backing.zPosition == 0,
+      "the result root covered the system preview")
+    host.resultsRoot = nil
+    host.applyPaintOrder(2, scene)
+    check(lower.layer.zPosition == 1 && backing.zPosition == 1, "the released root lost its rank")
     host.views[3] = UIView()
     host.applyPaintOrder(2, scene)
     check(lower.layer.zPosition == 0 && backing.zPosition == 0, "rank crossed a mounted parent")
     host.views[3] = nil
     scene.ranks[2] = .init(node: 2, rank: -2)
     host.paintOrderNodes.insert(2)
+    host.resultsRoot = 4
     host.style(2)
+    host.resultsRoot = nil
     check(lower.layer.zPosition == -2, "explicit child rank changed")
     scene.ranks = [:]
     host.paintOrderNodes.removeAll()

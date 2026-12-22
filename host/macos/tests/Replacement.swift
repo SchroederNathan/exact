@@ -6,7 +6,12 @@ final class SessionView {
   var generation: UInt32 = 1
   var settled = true
   let isDarkAppearance = false
-  func deliverFieldText(nodeId: UInt32, value: String) { changes.append(value) }
+  @discardableResult func deliverFieldText(nodeId: UInt32, value: String) -> Bool {
+    changes.append(value)
+    return true
+  }
+  func prepareFieldTraversal(_ command: Selector, editor: NSTextView) {}
+  func deliverFieldSubmit(nodeId: UInt32) {}
   func flushPendingFocusOut() {}
   func deliverFieldFocus(nodeId: UInt32, focused: Bool) {}
   func noteFieldBlur(_ node: UInt32) {}

@@ -143,6 +143,7 @@ impl ConstraintSpace {
             ignore_preferred_inline_size: self.ignore_own_size[0],
             ignore_preferred_block_size: self.ignore_own_size[1],
             ignore_inline_bounds: self.ignore_own_bounds[0],
+            max_content_only: false,
         }
     }
 }

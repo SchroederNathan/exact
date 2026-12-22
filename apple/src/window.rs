@@ -654,8 +654,7 @@ macro_rules! window_entries {
             let s = &mut *raw.cast::<$session>();
             #[cfg(not(exact_apple_canvas))]
             {
-                let result = s.engine().map(|loaded| loaded.engine.$method($($value),*));
-                s.record_resize_with_insets(result)
+                s.report_layout(|engine| engine.$method($($value),*))
             }
             #[cfg(exact_apple_canvas)]
             {

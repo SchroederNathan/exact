@@ -15,11 +15,12 @@ use patch::{
     flex_prev_keep_serial, record_flex_child_obs, resolve_flex_child_container, try_patch_prev_flex,
 };
 use support::{
-    all_zero_edges, block_has_only_abs_children, child_layout_space, measure_leaf_cross,
-    prebuilt_info, ratio_transfer, reads_incoming_percent, resolve_border_axis, resolve_line_flex,
-    root_container_is_simple, simple_max_content_width, validate_flex_children, ContainerMetrics,
-    OptU, PrebuiltGuard, SimpleItem, SimpleLine, SmallLines, ALLOW_BLOCK, ALLOW_GRID, ALLOW_LEAF,
-    MAX_INLINE_DEPTH, MAX_INLINE_ITEMS, MAX_VEC_INLINE_ITEMS,
+    all_zero_edges, block_has_only_abs_children, child_layout_space, fill_deferred_minimums,
+    fill_minimum, leaf_widths, measure_leaf_cross, prebuilt_info, ratio_transfer,
+    reads_incoming_percent, resolve_border_axis, resolve_line_flex, root_container_is_simple,
+    simple_max_content_width, validate_flex_children, ContainerMetrics, OptU, PrebuiltGuard,
+    SimpleItem, SimpleLine, SmallLines, ALLOW_BLOCK, ALLOW_GRID, ALLOW_LEAF, MAX_INLINE_DEPTH,
+    MAX_INLINE_ITEMS, MAX_VEC_INLINE_ITEMS,
 };
 
 #[inline]
@@ -757,12 +758,16 @@ fn solve_simple_flex_items(
             it.set_obs_content_main(true);
             if a == 0 {
                 let known_b = cross_known.map(|v| (v - edges[1]).max(ZERO));
-                let (min_w, max_w, nat_h, bl) = measure_leaf_cached(
+                // A line that does not shrink reads no minimum; a shrinking one fills
+                // it before resolving (`fill_deferred_minimums`).
+                let defer = pref_ratio.is_none() && !cs.leaf_sizing.is_replaced();
+                let (min_w, max_w, nat_h, bl) = leaf_widths(
+                    it,
                     tree,
-                    ch,
                     src.as_ref(),
                     space.env,
-                    [None, known_b],
+                    known_b,
+                    defer,
                     cold.leaf_memos,
                 )?;
                 it.set_measured_unconstrained(true);
@@ -801,16 +806,22 @@ fn solve_simple_flex_items(
                 }
                 it.nat_h
             } else if col_max_content || c_inner[0].is_some() {
-                let (min_w, max_w, nat_h, bl) = measure_leaf_cached(
+                let defer = pref_ratio.is_none() && !cs.leaf_sizing.is_replaced();
+                let (mut min_w, max_w, nat_h, bl) = leaf_widths(
+                    it,
                     tree,
-                    ch,
                     src.as_ref(),
                     space.env,
-                    [None, None],
+                    None,
+                    defer,
                     cold.leaf_memos,
                 )?;
                 if let Some(col_inner_w) = c_inner[0] {
                     let offer_border = unit(i64::from(col_inner_w.raw()) - it.margin_sum(0));
+                    // The fit-content width reads min-content only when max-content overflows.
+                    if it.min_deferred() && offer_border < max_w + edges[0] {
+                        min_w = fill_minimum(it, tree, space.env, cold.leaf_memos)?;
+                    }
                     let fit_border =
                         it.clamp(0, offer_border.min(max_w + edges[0]).max(min_w + edges[0]));
                     let fit_w = (fit_border - edges[0]).max(ZERO);
@@ -926,6 +937,10 @@ fn solve_simple_flex_items(
         let capacity = i64::from(used_main.raw()) - line.extras;
         let base_sum = line.hyp_sum - line.extras;
         let free = capacity - base_sum;
+        if free < 0 && line.any_shrink {
+            let items = &mut items[line.start..line.end];
+            fill_deferred_minimums(items, tree, space.env, cold.leaf_memos)?;
+        }
         if free > 0 && line.grow_total > 0. {
             if !line.grow_clamped && line.grow_total >= 1. {
                 let mut shares = PhaseShares::new(free);

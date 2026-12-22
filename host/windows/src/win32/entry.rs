@@ -179,10 +179,10 @@ impl Port {
             && matches!(VIRTUAL_KEY(msg.wParam as u16), VK_F | VK_F3 | VK_ESCAPE);
         #[cfg(feature = "picker-result")]
         let eligible = eligible
-            || self
-                .targets
-                .picker
-                .is_some_and(|(letter, _)| msg.wParam == letter.to_ascii_uppercase() as usize);
+            || self.targets.picker.is_some_and(|(letter, _)| {
+                msg.wParam == usize::from(VK_ESCAPE.0)
+                    || msg.wParam == letter.to_ascii_uppercase() as usize
+            });
         #[cfg(any(feature = "picker-result", feature = "paired-fields"))]
         let shortcut = if msg.message == WM_KEYDOWN && eligible && !field.store().is_composing() {
             let held = super::modifiers();

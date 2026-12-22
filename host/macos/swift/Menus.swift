@@ -18,20 +18,19 @@ struct MacKeyChord: Hashable {
   }()
 
   private init(key: String, modifiers: NSEvent.ModifierFlags) {
-    if modifiers.contains(.shift), key.utf8.count == 1, let b = key.utf8.first,
-      (33...126).contains(b)
-    {
+    let shifted = modifiers.contains(.shift)
+    if shifted, key.utf8.count == 1, let b = key.utf8.first, (33...126).contains(b) {
       self.key = (97...122).contains(b) ? String(UnicodeScalar(b - 32)) : key
-      self.modifiers = modifiers.subtracting(.shift)
-    } else if modifiers.contains(.shift), key.first?.isLowercase == true,
+    } else if shifted, key.first?.isLowercase == true,
       case let upper = key.uppercased(), upper.count == 1
     {
       self.key = upper
-      self.modifiers = modifiers.subtracting(.shift)
     } else {
       self.key = key
       self.modifiers = modifiers
+      return
     }
+    self.modifiers = modifiers.subtracting(.shift)
   }
 
   var belongsToEditor: Bool {
@@ -468,11 +467,8 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     guard refresh || native != editorOwnsKeys || markdown != markdownOwnsKeys else { return }
     editorOwnsKeys = native
     markdownOwnsKeys = markdown
-    if refresh {
-      for chord in keyItems.keys { syncKey(chord) }
-    } else {
-      for chord in editorKeys { syncKey(chord) }
-    }
+    if refresh { return keyItems.keys.forEach(syncKey) }
+    editorKeys.forEach(syncKey)
   }
 
   @MainActor
@@ -536,21 +532,19 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   }
 
   func dispatchShortcut(_ chord: MacKeyChord) -> Bool {
-    guard let nodes = shortcutIndex[chord], let host, let snapshot = host.snapshot else {
-      return false
-    }
+    guard let nodes = shortcutIndex[chord], let host, let snapshot = host.snapshot
+    else { return false }
     if let editor = macInputWindow(host)?.firstResponder as? NSTextView,
       chord.belongsToEditor || (chord.formatsMarkdown && macEditsMarkdown(editor))
     {
       return false
     }
-    for id in nodes {
+    return nodes.contains { id in
       guard let node = snapshot.node(id), !snapshot.inert(id) || macBarShortcut(snapshot, node),
         (node.flags & SceneFlag.disabled) == 0
-      else { continue }
-      if host.performAccessiblePress(id, shortcut: host.isWindowKey) { return true }
+      else { return false }
+      return host.performAccessiblePress(id, shortcut: host.isWindowKey)
     }
-    return false
   }
 
   func requestMenu(for id: UInt32, at point: NSPoint) -> Bool {

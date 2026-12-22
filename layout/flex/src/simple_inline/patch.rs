@@ -226,6 +226,7 @@ pub(super) fn record_flex_child_obs(
         ineligible: !(main_ok && cross_ok),
         measure_unconstrained_block,
         intrinsic_sizes,
+        max_content_only: it.min_deferred(),
     });
 }
 
@@ -857,6 +858,7 @@ fn patch_column_flex(
                 ineligible: false,
                 measure_unconstrained_block: false,
                 intrinsic_sizes: None,
+                max_content_only: false,
             });
         }
         list.replace(
@@ -1195,6 +1197,7 @@ fn patch_row_wrap_flex(
             ineligible: !(di_main_ok && di_cross_ok),
             measure_unconstrained_block: false,
             intrinsic_sizes: None,
+            max_content_only: false,
         });
     }
     list.replace(
@@ -1293,6 +1296,7 @@ fn patch_row_wrap_flex(
                     ineligible: !(j_main_ok && j_cross_ok),
                     measure_unconstrained_block: false,
                     intrinsic_sizes: None,
+                    max_content_only: false,
                 });
             }
             list.replace(

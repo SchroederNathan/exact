@@ -137,7 +137,31 @@ extension FoldHostProbeMain {
     check(port.contentOffset.x > 0, "a wide document lost horizontal reveal")
   }
 
+  private static func barOverWideDocument() {
+    for growth: CGFloat in [160, 0.125] {
+      let list = ResizingStrip(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+      let host = insetHost(list, size: CGSize(width: 640, height: 1000))
+      list.contentOffset = CGPoint(x: 320, y: 580)
+      let prior = ViewportScrollInsets.Position(list)
+      // The inline header leaves before the bar returns. New columns arrive in the same update.
+      list.bounds.size.height += 80
+      list.contentSize.width += growth
+      list.bounds.size.height -= 80
+      check(
+        list.contentOffset == CGPoint(x: 320, y: 520),
+        "expected a vertical clamp, got \(list.contentOffset)")
+      list.requestedX.removeAll()
+      host.restoreBarReader(list, prior)
+      host.restoreBarReader(list, prior)
+      check(list.contentOffset.y == 580, "the returning bar lost the row in a wide document")
+      check(
+        list.requestedX == [320],
+        "the returning bar followed new columns: \(list.requestedX)")
+    }
+  }
+
   static func appendedCards() {
+    barOverWideDocument()
     for growth: CGFloat in [0, 80] {
       for (left, right): (CGFloat, CGFloat) in [(0, 84), (42, 42), (84, 0)] {
         let strip = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 140))

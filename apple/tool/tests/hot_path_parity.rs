@@ -111,6 +111,7 @@ import UIKit
 typealias SceneScrollBase = UIScrollView
 typealias SceneControlBase = UIControl
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
+func isVectorViewHook(_ host: SessionView, _ view: UIView) -> Bool { view is SceneVectorView }
 func hasGestureBridge(_ view: UIView) -> Bool { false }
 extension SceneBox {
   func refreshScopedPaint(after _: UITraitCollection?) {}
@@ -713,7 +714,13 @@ final class MeasuredScroll: UIScrollView {
   host.views[10] = staticView
   var sn = ExactSceneNode()
   sn.kind = SceneKind.svg.rawValue
+  (sn.width, sn.height) = (56 / 3, 56 / 3)
   snap.nodes[10] = sn
+  var clip = ExactSceneClipRect()
+  (clip.width, clip.height) = (18.6875, 18.6875)
+  snap.clips[10] = clip
+  host.style(10)
+  require(staticView.clipsToBounds && staticView.layer.mask == nil, "quantized icon kept a mask")
   var svp = ExactSceneVectorPaint()
   svp.node = 10
   svp.site = 2
@@ -765,6 +772,9 @@ final class MeasuredScroll: UIScrollView {
   require(host.vectorRoots([10, 21]) == Set([10, 20]), "vectorRoots failed")
   host.resetRecycledVector(10, staticView)
   require(staticView.vector == nil, "resetRecycledVector failed")
+  snap.clips[10] = nil
+  host.style(10)
+  require(!staticView.clipsToBounds && staticView.layer.mask == nil, "recycled icon kept its clip")
   host.vectorFace(10)
   require(
     staticView.vector!.textColor.resolvedColor(with: light) == firstTint,

@@ -1,9 +1,13 @@
 component App:
+  state pair = "going going"
+  action editPair(v: string):
+    pair = v
   state draft = "going going going going going going going going going going going going going going going going going going going going"
   action edit(v: string):
     draft = v
   view:
     column font-family="Poppins" font-size=13 width=46:
+      textarea aria-label="Natural draft" field-sizing="content" value=pair input=editPair font-size=14 padding=0 border-width=0
       text draft line-height="20px"
       textarea aria-label="Draft" field-sizing="content" value=draft input=edit line-height="20px" padding=0 border-width=0
       text draft line-height="20.125px"

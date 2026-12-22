@@ -79,17 +79,17 @@ struct MacDialogSpec {
   }
 }
 
-final class MacAlertPresentation {
+class MacAlertPresentation {
   let target: ExactSceneTarget
   let actions: [MacDialogActionSpec]
-  weak var window: NSWindow?
+  final weak var window: NSWindow?
   init(target: ExactSceneTarget, actions: [MacDialogActionSpec]) {
     (self.target, self.actions) = (target, actions)
   }
 }
 
 extension Snapshot {
-  fileprivate func dialogTarget(_ id: UInt32) -> ExactSceneTarget? {
+  func dialogTarget(_ id: UInt32) -> ExactSceneTarget? {
     node(id).map { .init(revision: header.revision, node: id, generation: $0.generation) }
   }
 
@@ -169,9 +169,9 @@ final class MacDialogHost {
     return false
   }
 
-  /// The applier leaves a presented sheet or popover in its own container.
+  /// AppKit owns placement of presented sheets, popovers and prompt fields.
   func isExternallyHostedDialog(_ dialogId: UInt32) -> Bool {
-    openSheets[dialogId] != nil || openPopovers[dialogId] != nil
+    openSheets[dialogId] != nil || openPopovers[dialogId] != nil || hostsPrompt(dialogId)
   }
 
   func applyDialogCommands(_ commands: [MacDialogCommand]) {
@@ -189,7 +189,8 @@ final class MacDialogHost {
     }
   }
 
-  func retirePopovers() {
+  func retirePresentations() {
+    retirePrompts()
     toggles.removeAll()
     for id in Array(openPopovers.keys) { dismissDialog(id, notifyClose: false, retiring: true) }
     lastDismissal = nil
@@ -230,6 +231,10 @@ final class MacDialogHost {
       let id = opening.node
       guard opening.matches(snapshot), let node = snapshot.node(id) else {
         dismissDialog(id, notifyClose: false, retiring: true)
+        continue
+      }
+      if missingPrompt(id, in: snapshot) {
+        dismissDialog(id, notifyClose: false)
         continue
       }
       if opening.kind == 3 {
@@ -342,7 +347,7 @@ final class MacDialogHost {
   }
 
   func finishAlert(_ presentation: MacAlertPresentation, _ response: NSApplication.ModalResponse) {
-    guard ownsAlert(presentation) else { return }
+    guard ownsAlert(presentation), finishPrompt(presentation) else { return }
     presentation.window = nil
     let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
     let id = presentation.target.node
@@ -368,12 +373,15 @@ final class MacDialogHost {
     let presenter = sheet ?? host.routeSheets.front ?? host.window
     let opening = MacDialogOpening(node: dialogId, generation: dTarget.generation, kind: spec.kind)
     if spec.kind == 0 || spec.kind == 2 {
-      let presentation = MacAlertPresentation(target: dTarget, actions: spec.actions)
+      let presentation =
+        promptPresentation(spec, dTarget, in: snapshot, visible: !background && presenter != nil)
+        ?? MacAlertPresentation(target: dTarget, actions: spec.actions)
       openAlerts[dialogId] = presentation
       present(opening)
       // Background probes keep the logical alert open without a modal window.
       guard !background, let window = presenter else { return }
       let alert = spec.makeAlert()
+      mountPrompt(alert, opening, host)
       presentation.window = alert.window
       transitions.enqueue(on: window) { [weak self, weak window] done in
         guard let self, let window, self.ownsAlert(presentation) else { return done() }

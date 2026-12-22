@@ -1024,6 +1024,11 @@ pub(crate) fn verify_hybrid_with(
             );
         }
     }
+    const OVERFLOW_INDEX: &str = "exact.android.SceneOverflowIndex";
+    let overflow = uses_native_views || exact_core_link::plan_uses_android_overflow(&decoded_plan);
+    if overflow && !dex_classes.contains(OVERFLOW_INDEX) {
+        bail!("Scrolling or native views require DEX class {OVERFLOW_INDEX}");
+    }
     let nv_required_classes = [
         NATIVE_VIEW_HOST_CLASS,
         NATIVE_VIEW_MODULE_CLASS,
@@ -1047,11 +1052,6 @@ pub(crate) fn verify_hybrid_with(
             );
         }
     } else {
-        const OVERFLOW_INDEX: &str = "exact.android.SceneOverflowIndex";
-        let overflow = exact_core_link::plan_uses_android_overflow(&decoded_plan);
-        if overflow && !dex_classes.contains(OVERFLOW_INDEX) {
-            bail!("Scrolling requires DEX class {OVERFLOW_INDEX}");
-        }
         let leaked = dex_classes.iter().find(|c| {
             let outer = c.split_once('$').map_or(c.as_str(), |(name, _)| name);
             match outer {

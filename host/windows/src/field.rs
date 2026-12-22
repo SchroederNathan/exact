@@ -115,7 +115,7 @@ pub(crate) struct Entry {
 
 pub(crate) const LIMIT: usize = 1 + cfg!(feature = "paired-fields") as usize;
 
-pub(crate) fn mount<C: Sources>(host: &Host<C>) -> Result<[Option<Entry>; LIMIT], String> {
+pub(crate) fn mount<C: Sources>(host: &mut Host<C>) -> Result<[Option<Entry>; LIMIT], String> {
     let mut entries: [Option<Entry>; LIMIT] = Default::default();
     if C::FIND_KEYS && (C::INPUTS != 1 || C::PICKER_SHORTCUT.is_some()) {
         return Err("FIND_KEYS requires one input without a picker shortcut".into());
@@ -131,6 +131,16 @@ pub(crate) fn mount<C: Sources>(host: &Host<C>) -> Result<[Option<Entry>; LIMIT]
                 .next()
                 .ok_or("the input must be present at startup")?;
             *slot = Some(Entry::mount(host, node)?);
+        }
+        if host.focus().is_none() {
+            if let Some(entry) = entries.iter().flatten().find(|entry| {
+                host.companion().nodes[&entry.node()]
+                    .preferences
+                    .as_ref()
+                    .is_some_and(|p| p.autofocus)
+            }) {
+                host.set_focus(Some(entry.node()));
+            }
         }
     }
     Ok(entries)
@@ -314,7 +324,8 @@ impl Targets {
         #[cfg(feature = "picker-result")]
         if self.picker.is_some() {
             let input = Input::Stroke(key, held, repeat);
-            return self.command(input).map(|_| self.route(field, input));
+            let cancel = key == "Escape" && !repeat && held == crate::Held::default();
+            return (cancel || self.command(input).is_some()).then(|| self.route(field, input));
         }
         if repeat || held.alt || held.meta {
             return None;

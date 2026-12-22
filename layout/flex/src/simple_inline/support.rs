@@ -195,6 +195,9 @@ impl SimpleItem {
     item_flag!(obs_flags, 0, obs_content_main, set_obs_content_main);
     item_flag!(obs_flags, 1, obs_reused_prev, set_obs_reused_prev);
     item_flag!(obs_flags, 2, has_rel_inset, set_has_rel_inset);
+    // The leaf's min-content width is not measured yet: `nat_min_w` is zero and
+    // `min_content_main` holds no automatic minimum until a shrinking line fills it.
+    item_flag!(obs_flags, 3, min_deferred, set_min_deferred);
 
     #[inline(always)]
     pub(super) fn clamp(&self, axis: usize, border: U) -> U {
@@ -281,6 +284,64 @@ impl SmallLines {
             Self::Many(v) => v.push(line),
         }
     }
+}
+
+/// A leaf's min-content and max-content widths, natural block size and baseline.
+/// With `defer`, a leaf that can answer its natural size alone is not asked for
+/// min-content: the item is marked `min_deferred` and the width reads as zero.
+pub(super) fn leaf_widths(
+    it: &mut SimpleItem,
+    tree: &dyn LayoutTree,
+    src: &dyn MeasureLeaf,
+    env: EnvRevision,
+    known_b: Option<U>,
+    defer: bool,
+    memos: &mut Pages<LeafMemo>,
+) -> Option<(U, U, U, Option<U>)> {
+    if defer && known_b.is_none() && src.natural_block_is_final() {
+        // An invalid reply declines to the general path, which refuses it.
+        if let Some((min_w, max_w, h, b)) =
+            measure_leaf_natural(tree, it.node, src, env, memos).ok()?
+        {
+            it.set_min_deferred(min_w.is_none());
+            return Some((min_w.unwrap_or(ZERO), max_w, h, b));
+        }
+    }
+    measure_leaf_cached(tree, it.node, src, env, [None, known_b], memos)
+}
+
+/// Measures the min-content width `leaf_widths` deferred.
+pub(super) fn fill_minimum(
+    it: &mut SimpleItem,
+    tree: &dyn LayoutTree,
+    env: EnvRevision,
+    memos: &mut Pages<LeafMemo>,
+) -> Option<U> {
+    let src = tree.leaf_source(it.node).flatten()?;
+    let (min_w, _, _, _) = measure_leaf_cached(tree, it.node, src.as_ref(), env, [None; 2], memos)?;
+    it.set_min_deferred(false);
+    it.nat_min_w = min_w;
+    Some(min_w)
+}
+
+/// Measures the minimum each deferred leaf of a shrinking line left unread and,
+/// where its minimum is automatic, its content-based minimum (CSS Flexbox 1 §4.5).
+pub(super) fn fill_deferred_minimums(
+    line: &mut [SimpleItem],
+    tree: &dyn LayoutTree,
+    env: EnvRevision,
+    memos: &mut Pages<LeafMemo>,
+) -> Option<()> {
+    for it in line.iter_mut().filter(|it| it.min_deferred()) {
+        let min_w = fill_minimum(it, tree, env, memos)?;
+        if tree.style(it.node).automatic_content_minimum(0) {
+            let sugg = (min_w + it.edges[0])
+                .min(it.size[0].unwrap_or(U::MAX))
+                .min(it.max[0].unwrap_or(U::MAX));
+            it.min_content_main = (sugg - it.edges[0]).max(ZERO);
+        }
+    }
+    Some(())
 }
 
 /// Full CSS Flexbox §9.7 freeze loop matching `distribution::Resolution` bit-for-bit.

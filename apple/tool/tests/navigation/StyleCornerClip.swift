@@ -6,6 +6,7 @@ typealias SceneControlBase = UIControl
 extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
 func hasGestureBridge(_ view: UIView) -> Bool { false }
+func argument(_: String) -> String? { nil }
 
 struct ExactScenePaintOrder {
   var node: UInt32 = 0
@@ -185,8 +186,7 @@ struct StyleCornerClipMain {
       "rounded mask boundingBoxOfPath must still match ClipRect for SceneChecks; got \(scrollPath.boundingBoxOfPath)"
     )
 
-    // 3. SceneBox with ClipRect and border-radius=20:
-    //    applies rounded CAShapeLayer mask excluding outer corner (1, 1) and rejecting hitTest at corner!
+    // The clip must agree with hit testing and development visibility before and after reuse.
     let box = SceneBox(frame: CGRect(x: 0, y: 100, width: 120, height: 80))
     box.host = host
     box.tag = 2
@@ -204,17 +204,9 @@ struct StyleCornerClipMain {
     host.style(2)
     box.frame = frame
 
-    guard let boxMask = box.layer.mask as? CAShapeLayer, let boxPath = boxMask.path else {
-      check(false, "rounded clipped SceneBox must install a CAShapeLayer clip mask")
-      return
-    }
     check(
-      !boxPath.contains(CGPoint(x: 1, y: 1)),
-      "rounded SceneBox clip mask must exclude clipped corner (1,1)"
-    )
-    check(
-      boxPath.contains(CGPoint(x: 60, y: 40)),
-      "rounded SceneBox clip mask must include interior (60,40)"
+      box.layer.mask == nil && box.layer.masksToBounds && box.layer.cornerRadius == 20,
+      "rounded SceneBox kept a shape mask or lost its bounds clip"
     )
     check(
       box.hitTest(CGPoint(x: 1, y: 1), with: nil) == nil,
@@ -224,6 +216,35 @@ struct StyleCornerClipMain {
       box.hitTest(CGPoint(x: 60, y: 40), with: nil) === childBtn,
       "hitTest inside rounded SceneBox interior must hit child control"
     )
+    let window = UIWindow(frame: host.bounds)
+    window.addSubview(host)
+    window.isHidden = false
+    defer { window.isHidden = true }
+    let sample = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
+    box.addSubview(sample)
+    check(visibleCentre(sample) == nil, "visible centre escaped the rounded corner")
+    sample.center = CGPoint(x: 60, y: 40)
+    check(visibleCentre(sample) != nil, "interior centre lost")
+    let cover = CALayer()
+    cover.frame = sample.frame
+    cover.backgroundColor = UIColor.black.cgColor
+    box.layer.addSublayer(cover)
+    check(visibleCentre(sample) == nil, "later sibling left the centre visible")
+    cover.zPosition = -1
+    check(visibleCentre(sample) != nil, "lower sibling hid the centre")
+    box.layer.insertSublayer(cover, below: sample.layer)
+    cover.zPosition = 1
+    check(visibleCentre(sample) == nil, "higher sibling left the centre visible")
+    cover.removeFromSuperlayer()
+    s.clips[2]?.width = 84
+    host.style(2)
+    sample.center = CGPoint(x: 100, y: 40)
+    check(visibleCentre(sample) == nil, "shape mask let the centre through")
+    s.clips[2] = nil
+    host.style(2)
+    sample.center = CGPoint(x: 1, y: 1)
+    check(visibleCentre(sample) != nil, "removed clip still hides the corner")
+    sample.removeFromSuperview()
 
     // A link around an image also receives its clip before its frame.
     host.views[3] = childBtn

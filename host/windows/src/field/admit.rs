@@ -121,6 +121,13 @@ fn inspect(
                 }
                 markdown = true;
             }
+            Some(Autofocus) if field && matches!(surface, Surface::Display) => {
+                if code.first() != Some(&(Opcode::Bool as u8))
+                    || !exact_plan::is_literal(plan, code)
+                {
+                    return Err("use autofocus=true or autofocus=false on a permanent input".into());
+                }
+            }
             Some(Spellcheck) if field => {
                 if !constant_spellcheck(plan, code) {
                     return Err("use a constant spellcheck flag".into());

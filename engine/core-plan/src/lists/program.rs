@@ -3,7 +3,8 @@
 use crate::sites::{node_bindings, BindingKey};
 use exact_plan::{
     bytecode::{instructions_of, Instruction},
-    ArmsId, Code, EventKind, Items, NodesId, Opcode, Plan, RegionKind, Stdlib, StrId, Value,
+    ArmsId, Code, EventKind, Items, NodesId, Opcode, Plan, RegionKind, Stdlib, StrId, TypeKind,
+    TypesId, Value,
 };
 use exact_schema::{NodeType, PropId, StyleId};
 use std::cell::RefCell;
@@ -34,9 +35,18 @@ pub struct Snapshot {
     pub height: i32,
     pub rows: Arc<[Row]>,
     selected: Option<(usize, u32)>,
+    key: Column,
 }
 
 impl Snapshot {
+    /// Copy only the identity across the mount that resolves an offscreen press.
+    pub fn row_key(&self, item: &Value) -> Option<RowKey> {
+        Some(RowKey {
+            column: self.key,
+            value: self.key.read(Input::Live(item))?.to_owned(),
+        })
+    }
+
     /// Rows touching at least one pixel of the given vertical viewport.
     pub fn visible(&self, top: i32, viewport: i32) -> std::ops::Range<usize> {
         if viewport <= 0 {
@@ -189,13 +199,71 @@ fn opening_style(p: &Plan) -> Option<(u32, u32)> {
     (present == (1 << 21) - 1).then_some((size?, ink?))
 }
 
+pub struct RowKey {
+    column: Column,
+    value: String,
+}
+
+impl RowKey {
+    pub fn matches(&self, item: &Value) -> bool {
+        self.column.read(Input::Live(item)) == Some(self.value.as_str())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    Literal(&'a str),
+    Live(&'a Value),
+}
+
+#[derive(Clone, Copy)]
+enum Column {
+    Item,
+    Field(usize),
+}
+
+impl Column {
+    fn read<'a>(self, item: Input<'a>) -> Option<&'a str> {
+        match (self, item) {
+            (Self::Item, Input::Literal(s)) => Some(s),
+            (Self::Item, Input::Live(value)) => value.as_str(),
+            (Self::Field(i), Input::Live(Value::Record(fields))) => fields.get(i)?.as_str(),
+            _ => None,
+        }
+    }
+
+    fn parse(p: &Plan, elem: Option<TypesId>, ops: &[Instruction]) -> Option<Self> {
+        let (item, rest) = ops.split_first()?;
+        if item.op != Opcode::LoadItem || item.args[0] != 0 {
+            return None;
+        }
+        match rest {
+            [] if elem.is_none_or(|t| p.type_(t).kind == TypeKind::String) => Some(Self::Item),
+            [op] if op.op == Opcode::Field => {
+                let ty = p.type_(elem?);
+                let i = op.args[0] as usize;
+                let field = p.field(ty.fields.iter().nth(i)?);
+                (ty.kind == TypeKind::Record && p.type_(field.ty).kind == TypeKind::String)
+                    .then_some(Self::Field(i))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Fill {
+    Constant(u32),
+    Column(Column),
+}
+
 enum Part {
     Text(Box<str>),
-    Item,
+    Column(Column),
     Index(i32),
 }
 
-fn caption(p: &Plan, expr: Code) -> Option<Vec<Part>> {
+fn caption(p: &Plan, expr: Code, elem: Option<TypesId>) -> Option<Vec<Part>> {
     let mut code = instructions_of(p.code_at(expr));
     let mut parts = Vec::new();
     let mut depth = 0;
@@ -203,7 +271,14 @@ fn caption(p: &Plan, expr: Code) -> Option<Vec<Part>> {
         let op = op.ok()?;
         let part = match op.op {
             Opcode::Str => Part::Text(string(p, op)?.into()),
-            Opcode::LoadItem if op.args[0] == 0 => Part::Item,
+            Opcode::LoadItem => {
+                let column = if elem.is_some_and(|t| p.type_(t).kind == TypeKind::Record) {
+                    Column::parse(p, elem, &[op, code.next()?.ok()?])?
+                } else {
+                    Column::parse(p, elem, &[op])?
+                };
+                Part::Column(column)
+            }
             Opcode::LoadIndex if op.args[0] == 0 => {
                 let mut cast = code.next()?.ok()?;
                 let mut offset = 0;
@@ -232,21 +307,20 @@ fn caption(p: &Plan, expr: Code) -> Option<Vec<Part>> {
     None
 }
 
-fn fill(p: &Plan, expr: Code) -> Option<(Option<u32>, Option<(String, u32)>)> {
-    use Opcode::{Eq, Jump, JumpIfFalse, LoadIndex, LoadItem, LoadSlot, Return, Str};
+fn fill(p: &Plan, expr: Code, elem: Option<TypesId>) -> Option<(Fill, Option<(String, u32)>)> {
+    use Opcode::{Eq, Jump, JumpIfFalse, LoadIndex, LoadSlot, Return, Str};
     let ops = instructions_of(p.code_at(expr))
-        .take(9)
+        .take(10)
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
     let (normal, selection) = match ops.as_slice() {
-        [normal, ret] if ret.op == Return => (normal, None),
-        [slot, index, eq, branch, chosen, jump, normal, ret]
+        [slot, index, eq, branch, chosen, jump, normal @ .., ret]
             if slot.op == LoadSlot
                 && index.op == LoadIndex
                 && index.args[0] == 0
                 && eq.op == Eq
                 && branch.op == JumpIfFalse
-                && branch.args[0] == normal.pc as u64
+                && branch.args[0] == normal.first()?.pc as u64
                 && jump.op == Jump
                 && jump.args[0] == ret.pc as u64
                 && ret.op == Return =>
@@ -260,14 +334,14 @@ fn fill(p: &Plan, expr: Code) -> Option<(Option<u32>, Option<(String, u32)>)> {
                 Some((p.str(slot.name).to_owned(), color(string(p, *chosen)?)?)),
             )
         }
+        [normal @ .., ret] if ret.op == Return => (normal, None),
         _ => return None,
     };
-    let fixed = match normal.op {
-        LoadItem if normal.args[0] == 0 => None,
-        Str => Some(color(string(p, *normal)?)?),
-        _ => return None,
+    let fill = match normal {
+        [op] if op.op == Str => Fill::Constant(color(string(p, *op)?)?),
+        _ => Fill::Column(Column::parse(p, elem, normal)?),
     };
-    Some((fixed, selection))
+    Some((fill, selection))
 }
 
 impl Program {
@@ -282,32 +356,24 @@ impl Program {
             return None;
         }
         let region = &p.regions[0];
-        let key = literal(p, region.key)?;
+        if region.kind != RegionKind::Each
+            || region.parent != Some(NodesId(0))
+            || region.arm.is_some()
+        {
+            return None;
+        }
         let slot = match literal(p, region.subject) {
             Some(op) if op.op == Opcode::LoadSlot => {
                 let field = p.slots.get(op.args[0] as usize)?;
                 let ty = p.type_(field.ty);
-                if field.owner.is_some()
-                    || ty.kind != exact_plan::TypeKind::List
-                    || p.type_(ty.elem?).kind != exact_plan::TypeKind::String
-                {
+                if field.owner.is_some() || ty.kind != TypeKind::List {
                     return None;
                 }
-                Some(p.str(field.name).to_owned())
+                Some((p.str(field.name), ty.elem?))
             }
             _ => None,
         };
-        if region.kind != RegionKind::Each
-            || region.parent != Some(NodesId(0))
-            || region.arm.is_some()
-            || !matches!(
-                (key.op, slot.is_some()),
-                (Opcode::LoadItem, true) | (Opcode::LoadIndex, false)
-            )
-            || key.args[0] != 0
-        {
-            return None;
-        }
+        let elem = slot.map(|(_, t)| t);
         let mut virtualized = false;
         let mut estimate = None;
         let mut height = None;
@@ -333,11 +399,11 @@ impl Program {
             }
             for b in node_bindings(p, &node) {
                 if kind == NodeType::Text && b.is_prop(PropId::Text) {
-                    title = Some(caption(p, b.expr)?);
+                    title = Some(caption(p, b.expr, elem)?);
                     continue;
                 }
                 if kind == NodeType::Pressable && b.is_style(StyleId::BackgroundColor) {
-                    background = Some(fill(p, b.expr)?);
+                    background = Some(fill(p, b.expr, elem)?);
                     continue;
                 }
                 let value = crate::literal_value(p, &b)?;
@@ -377,15 +443,28 @@ impl Program {
             return None;
         }
         let template = title?;
-        let (fixed, selection) = background?;
-        let source = if let Some(name) = slot {
+        let (fill, selection) = background?;
+        let source = if let Some((name, _)) = slot {
+            let ops = instructions_of(p.code_at(region.key))
+                .take(4)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            let (ret, body) = ops.split_last()?;
+            if ret.op != Opcode::Return {
+                return None;
+            }
             Source::Slot(Bound {
-                name,
-                fixed,
+                name: name.into(),
+                key: Column::parse(p, elem, body)?,
+                fill,
                 template,
                 cached: RefCell::default(),
             })
         } else {
+            let key = literal(p, region.key)?;
+            if key.op != Opcode::LoadIndex || key.args[0] != 0 {
+                return None;
+            }
             let mut items = Vec::new();
             let mut code = instructions_of(p.code_at(region.subject));
             loop {
@@ -403,9 +482,9 @@ impl Program {
                 if items.len() >= 65536 {
                     return None;
                 }
-                items.push(string(p, op)?);
+                items.push(Some(Input::Literal(string(p, op)?)));
             }
-            Source::Literal(expand(&template, fixed, items.into_iter().map(Some))?)
+            Source::Literal(expand(&template, fill, items.into_iter())?)
         };
         Some(Self {
             source,
@@ -415,9 +494,9 @@ impl Program {
     }
 
     pub fn snapshot<'a>(&self, read: impl Fn(&str) -> Option<&'a Value>) -> Option<Snapshot> {
-        let rows = match &self.source {
-            Source::Literal(rows) => rows.clone(),
-            Source::Slot(slot) => slot.rows(read(&slot.name)?)?,
+        let (rows, key) = match &self.source {
+            Source::Literal(rows) => (rows.clone(), Column::Item),
+            Source::Slot(slot) => (slot.rows(read(&slot.name)?)?, slot.key),
         };
         let selected = if let Some((name, color)) = &self.selection {
             let n = read(name)?.as_number()?;
@@ -428,6 +507,7 @@ impl Program {
         Some(Snapshot {
             live: matches!(self.source, Source::Slot(_)),
             rows,
+            key,
             height: self.height,
             selected,
         })
@@ -459,7 +539,8 @@ enum Source {
 
 struct Bound {
     name: String,
-    fixed: Option<u32>,
+    key: Column,
+    fill: Fill,
     template: Vec<Part>,
     // Retain the immutable backing list on the worker. Its address alone
     // can be reused after a deletion. Only derived rows leave this thread.
@@ -482,12 +563,13 @@ impl Bound {
         }
         let mut seen = std::collections::HashSet::with_capacity(items.len());
         let mut budget = 4usize << 20;
-        let keys = items.iter().map(|value| {
-            let key = value.as_str()?;
+        let inputs = items.iter().map(|value| {
+            let input = Input::Live(value);
+            let key = self.key.read(input)?;
             budget = budget.checked_sub(key.len())?;
-            seen.insert(key).then_some(key)
+            seen.insert(key).then_some(input)
         });
-        let table = expand(&self.template, self.fixed, keys);
+        let table = expand(&self.template, self.fill, inputs);
         *cache = Some((items.clone(), table.clone()));
         table
     }
@@ -495,11 +577,12 @@ impl Bound {
 
 fn expand<'a>(
     template: &[Part],
-    fixed: Option<u32>,
-    items: impl ExactSizeIterator<Item = Option<&'a str>>,
+    fill: Fill,
+    items: impl ExactSizeIterator<Item = Option<Input<'a>>>,
 ) -> Option<Arc<[Row]>> {
     let mut rows = Vec::with_capacity(items.len());
     let mut bytes = 4usize << 20;
+    let mut colors = 4usize << 20;
     let mut name = String::new();
     for item in items {
         let item = item?;
@@ -507,7 +590,7 @@ fn expand<'a>(
         for part in template {
             let text = match part {
                 Part::Text(s) => s.as_ref(),
-                Part::Item => item,
+                Part::Column(column) => column.read(item)?,
                 Part::Index(offset) => {
                     use std::fmt::Write;
                     let start = name.len();
@@ -552,7 +635,14 @@ fn expand<'a>(
             basic_latin,
             original,
             caption,
-            fill: fixed.or_else(|| color(item))?,
+            fill: match fill {
+                Fill::Constant(rgba) => rgba,
+                Fill::Column(column) => {
+                    let text = column.read(item)?;
+                    colors = colors.checked_sub(text.len())?;
+                    color(text)?
+                }
+            },
         });
     }
     Some(rows.into())

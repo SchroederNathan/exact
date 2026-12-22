@@ -1174,6 +1174,10 @@ fn build_macos(
             );
             return refuse(ids::BUILD_ENTITLEMENTS_CONFLICT, error, fix);
         }
+        Err(BuildError::Source(findings)) => {
+            let fix = |d: Diagnostic| d.fix(check_source_fix("macos"));
+            return Outcome::refused(findings.into_iter().map(fix).collect());
+        }
         Err(BuildError::Admission(reason)) => {
             return contract::module_findings(&request.cwd, "macos")
                 .map_or_else(|| source_finding("macos", reason), Outcome::refused);

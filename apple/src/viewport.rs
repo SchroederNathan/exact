@@ -20,25 +20,22 @@ pub fn host_viewport(width: f32, height: f32, font: f32) -> Viewport {
 }
 
 impl<E: Engine> SessionState<E> {
+    /// An idle measurement can still drain a queued input before its callback.
     #[doc(hidden)]
-    pub fn record_resize_with_insets(&mut self, result: Result<Verdict, String>) -> i32 {
-        match result.and_then(|verdict| match verdict {
-            Verdict::Accepted => Ok(1),
-            Verdict::Idle => Ok(0),
-            verdict => Err(format!(
-                "viewport update {verdict:?}; supply finite dimensions and insets and check viewport resources"
-            )),
-        }) {
-            Ok(0) => 0,
-            Ok(status) => {
+    pub fn report_layout(&mut self, report: impl FnOnce(&mut E) -> Verdict) -> i32 {
+        let error = match self.run_recorded(|loaded| report(&mut loaded.engine)) {
+            Ok((Verdict::Idle, false)) => return 0,
+            Ok((Verdict::Accepted | Verdict::Idle, _)) => {
                 self.record(Ok(()));
-                status
+                return 1;
             }
-            Err(error) => {
-                self.record(Err(error));
-                -1
-            }
-        }
+            Ok((verdict, _)) => format!(
+                "viewport update {verdict:?}; supply finite dimensions and insets and check viewport resources"
+            ),
+            Err(error) => error,
+        };
+        self.record(Err(error));
+        -1
     }
 }
 
@@ -119,8 +116,7 @@ macro_rules! appkit_inset_entry {
                 return -1;
             };
             let s = &mut *raw.cast::<$session>();
-            let result = s.engine().map(|e| e.engine.$method(owner, $($arg),+));
-            s.record_resize_with_insets(result)
+            s.report_layout(|engine| engine.$method(owner, $($arg),+))
         }
     )+};
     ($prefix:literal, $session:ty) => {
@@ -167,10 +163,7 @@ macro_rules! appkit_inset_entry {
             window: exact_engine_api::WindowInsets,
         ) -> i32 {
             let s = &mut *raw.cast::<$session>();
-            let result = s
-                .engine()
-                .map(|e| e.engine.resize_with_window_insets(viewport, insets, window));
-            s.record_resize_with_insets(result)
+            s.report_layout(|engine| engine.resize_with_window_insets(viewport, insets, window))
         }
     };
 }
@@ -383,17 +376,15 @@ macro_rules! document_chain_entry {
             reserved: *const $crate::ReservedRegions,
         ) -> i32 {
             let s = &mut *raw.cast::<$session>();
-            let result = if sample.is_null() {
-                None
-            } else {
-                $crate::native_report(chain, count, reserved)
-            }
-            .ok_or_else(|| "supply a viewport sample and its document hierarchy".into())
-            .and_then(|bands| {
-                s.engine()
-                    .map(|e| e.engine.resize_native(*sample, gap, bands))
-            });
-            s.record_resize_with_insets(result)
+            let Some((sample, bands)) = sample.as_ref().and_then(|sample| {
+                $crate::native_report(chain, count, reserved).map(|bands| (sample, bands))
+            }) else {
+                s.record(Err(
+                    "supply a viewport sample and its document hierarchy".into()
+                ));
+                return -1;
+            };
+            s.report_layout(|engine| engine.resize_native(*sample, gap, bands))
         }
     };
 }
@@ -472,8 +463,7 @@ macro_rules! viewport_entries {
         #[$export]
         pub unsafe extern "C" fn $name(raw: *mut c_void, $($arg: $ty),+) -> i32 {
             let s = &mut *raw.cast::<$session>();
-            let result = s.engine().map(|e| e.engine.$method($($value),+));
-            s.record_resize_with_insets(result)
+            s.report_layout(|engine| engine.$method($($value),+))
         }
     };
     ($prefix:literal, $engine:ty) => {
@@ -580,15 +570,14 @@ macro_rules! viewport_entries {
             gap: f32,
         ) -> i32 {
             let s = &mut *raw.cast::<$session>();
-            let result = if sample.is_null() {
-                Err(
+            let Some(sample) = sample.as_ref() else {
+                s.record(Err(
                     "viewport sample pointer must be non-null; pass a valid ExactViewportSample"
                         .into(),
-                )
-            } else {
-                s.engine().map(|e| e.engine.resize_placed(*sample, gap))
+                ));
+                return -1;
             };
-            s.record_resize_with_insets(result)
+            s.report_layout(|engine| engine.resize_placed(*sample, gap))
         }
 
         $crate::viewport_entries!(@update $session,

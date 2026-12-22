@@ -96,13 +96,17 @@ impl core::ops::IndexMut<usize> for SmallLines {
 pub(crate) use crate::geometry::SourceOrder;
 
 enum Phase {
-    CheckText { inline_size: bool },
+    CheckText {
+        inline_size: bool,
+    },
     ResumeCheck,
     InlineSize,
     InlineSizeAnswer,
     Collect,
     Base,
-    BaseFitAnswer(U, bool),
+    /// The offer, whether the fit sizes only the minimum, and whether the question
+    /// asked for max-content alone.
+    BaseFitAnswer(U, bool, bool),
     BaseAnswer(bool),
     Line,
     Minimum,
@@ -483,6 +487,17 @@ impl Layout {
             } else {
                 let mut q =
                     item.content_question(style, &self.c, ctx, self.space.env, fitted_inline);
+                let max_content_only = self.c.main == 0
+                    && item.minimum.is_none()
+                    && fitted_inline.is_none()
+                    && self.space.available[0] != Available::MinContent
+                    && item.max_content_suffices(style, &self.c);
+                if let QuestionKind::Intrinsic(input) = &mut q.kind {
+                    if max_content_only {
+                        input.max_content_only = true;
+                        self.items.last_mut().unwrap().max_content_only = true;
+                    }
+                }
                 if natural_col {
                     let QuestionKind::Measure(mut space) = q.kind else {
                         unreachable!("a block-axis flex basis needs a block measurement")
@@ -1094,9 +1109,16 @@ impl Layout {
                         item.base = item.minimum;
                     }
                     let fit = item.fit_inline_question(s, &self.c, ctx, self.space.env, false);
+                    let max_first = item.fit_reads_max_content_first(s);
                     self.items.push(item);
-                    if let Some((offer, question, fitted_minimum)) = fit {
-                        self.phase = Phase::BaseFitAnswer(offer, fitted_minimum);
+                    if let Some((offer, mut question, fitted_minimum)) = fit {
+                        let max_first = max_first && !fitted_minimum;
+                        if let (true, QuestionKind::Intrinsic(input)) =
+                            (max_first, &mut question.kind)
+                        {
+                            input.max_content_only = true;
+                        }
+                        self.phase = Phase::BaseFitAnswer(offer, fitted_minimum, max_first);
                         finish_return!(FrameStep::Ask(question));
                     } else if let Some(q) = self.measure_base(ctx, parent, s, None) {
                         finish_return!(FrameStep::Ask(q));

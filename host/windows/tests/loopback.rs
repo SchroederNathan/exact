@@ -430,7 +430,16 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     assert!(app.host.find("save-reply").is_none());
     assert_eq!(app.host.title(), Some("Local Chat"));
     assert!(app.host.find("previous").is_none());
-    press(&mut app, "include");
+    for option in ["attention", "attention", "stream", "stream", "include"] {
+        let (x, y) = point(&app, "send");
+        app.dispatch(Input::Down(x, y), show).unwrap();
+        press(&mut app, option);
+        app.dispatch(Input::Up(x, y), show).unwrap();
+        assert!(
+            app.host.find("send").is_some(),
+            "sent after changing {option}"
+        );
+    }
     assert_eq!(app.host.text("previous").as_deref(), Some(question));
     assert_eq!(app.host.text("context").as_deref(), Some("Ocha"));
     press(&mut app, "include");
@@ -624,13 +633,39 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
     press(&mut app, "review");
     assert_eq!(app.host.text("outgoing").unwrap(), prompt);
+    let pane = |app: &Display<Session>| app.host.presented().unwrap().scrollers[0];
+    let stroke = |app: &mut Display<Session>, key| {
+        app.dispatch(Input::Stroke(key, Held::default(), false), show)
+            .unwrap();
+    };
+    let clear_of_focus = |app: &Display<Session>, label| {
+        let id = app.host.find(label).unwrap();
+        let text = app.host.snapshot().item(id).unwrap().node;
+        assert!(
+            text.width + 8. <= pane(app).port.w as f32,
+            "focus covers {label}"
+        );
+    };
+    clear_of_focus(&app, "outgoing");
+    stroke(&mut app, "PageDown");
+    assert!(pane(&app).offset > 0., "cannot read the rest of the draft");
+    stroke(&mut app, "Escape");
+    assert_eq!(app.host.focus(), Some(face.field.node));
+    assert!(app.host.find("send").is_none());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    press(&mut app, "review");
+    assert_eq!(pane(&app).offset, 0.);
+    stroke(&mut app, "End");
+    assert!(pane(&app).offset + pane(&app).port.h as f32 >= pane(&app).content - 1.);
     press(&mut app, "send");
     let (peer, body) = request(&listener, "POST /api/chat HTTP/1.1");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&body).unwrap()["messages"][0]["content"],
         prompt
     );
-    let pane = |app: &Display<Session>| app.host.presented().unwrap().scrollers[0];
     let port = pane(&app).port;
     app.dispatch(Input::Wheel(port.x + 10, port.y + 10, 96.), |f, _| Ok(f))
         .unwrap();
@@ -663,10 +698,35 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     assert_eq!(app.host.text("reply").as_deref(), Some("The newest two."));
     assert_eq!(app.host.field_text(face.field.node), "Third");
 
-    // A reply too long for the offline reader must not strand the earlier pair.
+    preview(&mut app, "save-chat");
+    let transcript = app.host.find("transcript").unwrap();
+    for _ in 0..app.host.presented().unwrap().controls.len() {
+        if app.host.focus() == Some(transcript) {
+            break;
+        }
+        stroke(&mut app, "Tab");
+    }
+    assert_eq!(app.host.focus(), Some(transcript));
+    clear_of_focus(&app, "prompt-0");
+    stroke(&mut app, "PageDown");
+    assert!(pane(&app).offset > 0.);
+    stroke(&mut app, "Escape");
+    assert!(app.host.find("save-chat").is_none());
+    assert!(saved.try_recv().is_err());
+    assert_eq!(app.host.focus(), app.host.find("export-chat"));
+
     press(&mut app, "review");
+    press(&mut app, "include");
+    let review = app.host.find("review-text").unwrap();
+    assert_eq!(app.host.focus(), Some(review));
+    assert_eq!(pane(&app).offset, 0.);
+    stroke(&mut app, "End");
+    assert!(pane(&app).offset > 0.);
+    press(&mut app, "include");
+    assert_eq!(pane(&app).offset, 0.);
     press(&mut app, "send");
     let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
+    // An oversized answer must leave the earlier exchange available for export.
     let answer =
         serde_json::json!({"done":true,"message":{"role":"assistant","content":"a".repeat(16385)}});
     reply(&mut app, peer, &answer.to_string());

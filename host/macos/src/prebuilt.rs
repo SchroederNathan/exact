@@ -55,11 +55,8 @@ pub(super) fn archive(
             .import(&builder()?, dir, stage)
             .map_err(|why| format!("{}{why}", super::HOST_PACK_ERROR));
     }
-    let product = if release.export_host_pack {
-        pack_links(selected, links)
-    } else {
-        Some(links)
-    };
+    let dynamic = release.export_host_pack && pack_links(selected, links).is_none();
+    let product = (!dynamic).then_some(links);
     let archive = super::build_target_core_archive(work, &selected.archive_plan, product)
         .map_err(|e| format!("build macOS Rust staticlib: {e:?}"))?;
     if release.export_host_pack {
@@ -74,13 +71,8 @@ fn recipe(selected: &SelectedPlan, links: &str) -> Result<String, String> {
     let args = core_archive_recipe("target", plan, links.map(|_| "core-links.rs"))
         .map_err(|e| format!("Mac host recipe: {e:?}"))?;
     let store = plan.mac_store.as_deref().map(digest).transpose()?;
-    let inputs = (
-        args,
-        &plan.deployment_target,
-        links,
-        store,
-        &plan.mac_store_sources,
-    );
+    let sources = &plan.mac_store_sources;
+    let inputs = (args, &plan.deployment_target, links, store, sources);
     let bytes = serde_json::to_vec(&inputs).map_err(|e| e.to_string())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }

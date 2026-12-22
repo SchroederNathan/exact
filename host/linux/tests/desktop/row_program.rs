@@ -580,7 +580,10 @@ fn seeded_live_rows_refuse_a_queued_press_from_another_visit() {
 
 #[test]
 fn seeded_live_rows_validate_before_one_publication() {
-    let owner = replies(shifting(), [Action::End])[0].controls[0].target;
+    let frame = replies(shifting(), [Action::End]);
+    let list = &frame[0].controls[0];
+    let owner = list.target;
+    let table = list.port.as_ref().unwrap().program.as_ref().unwrap();
     for (delta, index, key, valid) in [
         (0, 50, "Room 51", false),
         (0, 51, "Room 50", false),
@@ -601,7 +604,7 @@ fn seeded_live_rows_validate_before_one_publication() {
                 owner.generation + delta,
                 [pos(31.), pos(50.)],
                 index,
-                key,
+                &table.row_key(&exact_plan::Value::from(key)).unwrap(),
             )
             .unwrap();
         assert_eq!(target.is_some(), valid, "{delta} {index} {key}");
@@ -621,12 +624,39 @@ fn seeded_live_rows_validate_before_one_publication() {
 
 #[test]
 fn seeded_live_rows_publish_the_completed_action_first_and_drop_its_replay() {
+    assert_replay(shifting);
+}
+
+#[test]
+fn seeded_record_rows_keep_the_key_across_mount_and_drop_replay_after_reorder() {
+    assert_replay(|| {
+        let src = r##"type Room = {
+  title: string,
+  code: string,
+}
+component Board:
+  state rooms: Room[] = range(80).map(i => Room(title=`Room ${i}`, code=`ID${i}`))
+  state picked = -1
+  action choose(n: number):
+    picked = n
+    rooms = rooms.slice(1).concat(rooms.slice(0, 1))
+  view:
+    list virtualized=true listStyle="none" estimated-item-height=48 width="100%" height="100%":
+      for room, i in rooms key=room.code:
+        button display="flex" press=choose(i) width="100%" height=48 flex-shrink=0 appearance="none" align-items="center" justify-content="center" background-color=(picked == i ? "#ff0000" : "#445566"):
+          text `Book ${room.title}` color="#fff" font-size=14 text-align="center"
+"##;
+        Host::boot(contract::compile(src).unwrap(), "/", (), (), (320, 192)).unwrap()
+    });
+}
+
+fn assert_replay(make: fn() -> Host) {
     let (input, events) = mpsc::channel();
     let (frames, mut sent) = unbounded();
     let sender = input.clone();
     let worker = std::thread::spawn(move || {
         drive::<false, _>(
-            shifting(),
+            make(),
             Interactions::default(),
             HashMap::new(),
             api::Images::default(),

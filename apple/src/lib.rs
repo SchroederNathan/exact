@@ -361,6 +361,22 @@ impl<E: Engine> SessionState<E> {
     }
 
     #[doc(hidden)]
+    pub fn run_recorded(
+        &mut self,
+        run: impl FnOnce(&mut SessionLoader<E>) -> Verdict,
+    ) -> Result<(Verdict, bool), String> {
+        let settle = self.settler();
+        let loaded = self.engine()?;
+        let before = loaded.engine.next_turn_index();
+        let verdict = run(loaded);
+        let recorded = loaded.engine.next_turn_index() != before;
+        if recorded {
+            settle(loaded);
+        }
+        Ok((verdict, recorded))
+    }
+
+    #[doc(hidden)]
     pub fn settler(&self) -> impl FnOnce(&mut SessionLoader<E>) + use<E> {
         let (turns, hook) = (self.turns, self.settle);
         move |loaded| turns.settle(loaded, hook)

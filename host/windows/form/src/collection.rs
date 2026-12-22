@@ -4,7 +4,7 @@ use exact_windows_form::SelectedNote;
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{mpsc, Arc},
 };
 
 #[cfg(test)]
@@ -12,9 +12,14 @@ use std::{
 mod tests;
 
 struct Selection {
-    paths: Vec<PathBuf>,
-    folder: bool,
-    picked: mpsc::Sender<Picked>,
+    source: Option<Source>,
+    picked: Arc<mpsc::Sender<Picked>>,
+}
+
+enum Source {
+    Files(Vec<PathBuf>),
+    Folder(PathBuf),
+    Filtered(Names),
 }
 
 struct Picked {
@@ -26,16 +31,37 @@ struct Picked {
 pub(super) struct Names {
     entries: Vec<String>,
     path: PathBuf,
-    open: Box<dyn Fn(&str) -> io::Result<std::fs::File> + Send>,
+    open: Box<dyn Fn(&str) -> io::Result<std::fs::File> + Send + std::panic::UnwindSafe>,
 }
 
 impl Names {
+    fn index(&self, choice: &str) -> Option<usize> {
+        let i = choice.strip_prefix("name:")?.parse().ok()?;
+        (i < self.entries.len() && choice == format!("name:{i}")).then_some(i)
+    }
+
+    fn filter(mut self, choice: &str) -> Option<Self> {
+        if self.entries.len() <= 32 || choice.len() > "inside:".len() + 32 * "name:8191,".len() {
+            return None;
+        }
+        let mut entries = Vec::new();
+        let mut previous = None;
+        for key in choice.strip_prefix("inside:")?.split(',') {
+            let index = self.index(key)?;
+            if entries.len() == 32 || previous.is_some_and(|p| p >= index) {
+                return None;
+            }
+            entries.push(self.entries[index].clone());
+            previous = Some(index);
+        }
+        self.entries = entries;
+        Some(self)
+    }
+
     pub(super) fn choose(&self, choice: &str) -> io::Result<SelectedNote> {
-        let name = choice
-            .strip_prefix("name:")
-            .and_then(|id| id.parse::<usize>().ok())
-            .filter(|i| choice == format!("name:{i}"))
-            .and_then(|i| self.entries.get(i))
+        let name = self
+            .index(choice)
+            .map(|i| &self.entries[i])
             .ok_or_else(|| io::Error::other("Choose a name from this folder."))?;
         SelectedNote::for_edit(&self.path.join(name), (self.open)(name)?)
     }
@@ -59,32 +85,54 @@ pub(super) fn choose(folder: bool) -> Result<Option<crate::files::Document>, Str
     if paths.is_empty() {
         return Ok(None);
     }
-    let plan = exact_plan::Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/search.plan")))
-        .map_err(|e| format!("Cannot load Notes search: {e:?}"))?;
-    let (tx, rx) = mpsc::channel();
-    let directory = folder.then(|| paths[0].clone());
-    let files = Selection {
-        paths,
-        folder,
-        picked: tx,
+    let mut source = if folder {
+        if paths.len() != 1 {
+            return Err("Choose one folder.".into());
+        }
+        Source::Folder(paths[0].clone())
+    } else {
+        Source::Files(paths)
     };
-    let Some(choice) = exact_windows::run_picker(plan, files, "accepted")? else {
-        return Ok(None);
-    };
-    let Ok(picked) = rx.try_recv() else {
-        return Err("The selection is no longer available.".into());
-    };
-    if folder && picked.notes.is_empty() && choice == "files" {
-        return choose(false);
+    loop {
+        let plan =
+            exact_plan::Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/search.plan")))
+                .map_err(|e| format!("Cannot load Notes search: {e:?}"))?;
+        let (tx, rx) = mpsc::channel();
+        let directory = match &source {
+            Source::Folder(dir) => Some(dir.clone()),
+            _ => None,
+        };
+        let files = Selection {
+            source: Some(source),
+            picked: Arc::new(tx),
+        };
+        let Some(choice) = exact_windows::run_picker(plan, files, "accepted")? else {
+            return Ok(None);
+        };
+        let Ok(picked) = rx.try_recv() else {
+            return Err("The selection is no longer available.".into());
+        };
+        if directory.is_some() && choice.starts_with("inside:") {
+            let names = picked
+                .names
+                .and_then(|n| n.filter(&choice))
+                .ok_or("Choose up to 32 names from this folder.")?;
+            source = Source::Filtered(names);
+            continue;
+        }
+        if directory.is_some() && picked.notes.is_empty() && choice == "files" {
+            return choose(false);
+        }
+        if let Some(dir) = directory.filter(|_| picked.can_create && choice == "new") {
+            return crate::files::new_note(Default::default(), Some(&dir));
+        }
+        if let Some(names) = picked.names.filter(|_| choice.starts_with("name:")) {
+            return Ok(Some(Document::Named(names, choice)));
+        }
+        let (note, caret) =
+            resolve(picked.notes, &choice).ok_or("Choose a note from this search.")?;
+        return Ok(Some(Document::Selected(note, caret)));
     }
-    if let Some(dir) = directory.filter(|_| picked.can_create && choice == "new") {
-        return crate::files::new_note(Default::default(), Some(&dir));
-    }
-    if let Some(names) = picked.names.filter(|_| choice.starts_with("name:")) {
-        return Ok(Some(Document::Named(names, choice)));
-    }
-    let (note, caret) = resolve(picked.notes, &choice).ok_or("Choose a note from this search.")?;
-    Ok(Some(Document::Selected(note, caret)))
 }
 
 fn resolve(notes: Vec<SelectedNote>, choice: &str) -> Option<(SelectedNote, usize)> {
@@ -110,18 +158,15 @@ impl Sources for Selection {
 
 impl Calls for Selection {
     fn call(&mut self, name: &str, args: &[Value], answer: Answer) {
-        let paths = std::mem::take(&mut self.paths);
-        let folder = self.folder;
-        if name != "selectedNotes"
-            || !args.is_empty()
-            || paths.is_empty()
-            || (folder && paths.len() != 1)
-            || paths.len() > 32
-            || paths.iter().any(|p| p.parent() != paths[0].parent())
-        {
-            return answer.give(Err("Choose up to 32 notes from one folder.".into()));
-        }
-        let picked = self.picked.clone();
+        let Some(source) = self
+            .source
+            .take()
+            .filter(|_| name == "selectedNotes" && args.is_empty())
+        else {
+            return answer.give(Err("Choose notes first.".into()));
+        };
+        // Closing the picker drops the only strong reference between opens.
+        let picked = Arc::downgrade(&self.picked);
         // Dropping the answer also wakes the window if the thread cannot start.
         let _ = std::thread::Builder::new().spawn(move || {
             let mut notes = Vec::new();
@@ -130,13 +175,51 @@ impl Calls for Selection {
             let row = |id: String, name: &str, body: &str| {
                 Value::record(vec![id.into(), name.into(), body.into()])
             };
-            let count = if folder {
-                let Ok(mut list) = notebook(&paths[0]) else {
-                    return answer.give(Err("Could not list the entire local folder.".into()));
-                };
-                let count = list.entries.len();
+            let folder = matches!(source, Source::Folder(_));
+            let filtered = matches!(source, Source::Filtered(_));
+            let (count, listing) = match source {
+                Source::Folder(path) => {
+                    let Ok(list) = notebook(&path) else {
+                        return answer.give(Err("Could not list the entire local folder.".into()));
+                    };
+                    (list.entries.len(), Some(list))
+                }
+                Source::Filtered(list) => (list.entries.len(), Some(list)),
+                Source::Files(paths) => {
+                    if paths.is_empty()
+                        || paths.len() > 32
+                        || paths.iter().any(|p| p.parent() != paths[0].parent())
+                    {
+                        return answer.give(Err("Choose up to 32 notes from one folder.".into()));
+                    }
+                    for path in &paths {
+                        if picked.strong_count() == 0 {
+                            return;
+                        }
+                        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                            continue;
+                        };
+                        if let Ok(note) = SelectedNote::read(path) {
+                            rows.push(row(notes.len().to_string(), name, note.text()));
+                            notes.push(note);
+                        }
+                    }
+                    (paths.len(), None)
+                }
+            };
+            if let Some(mut list) = listing {
+                if count > 32 && !fits(&list.entries) {
+                    list.entries.clear();
+                }
+                #[cfg(windows)]
+                if folder {
+                    exact_windows::sort_file_names(&mut list.entries);
+                }
                 if count <= 32 {
                     for name in std::mem::take(&mut list.entries) {
+                        if picked.strong_count() == 0 {
+                            return;
+                        }
                         let Ok(file) = (list.open)(&name) else {
                             continue;
                         };
@@ -151,29 +234,15 @@ impl Calls for Selection {
                             list.entries.push(name);
                         }
                     }
-                } else if fits(&list.entries) {
+                } else {
                     for (i, name) in list.entries.iter().enumerate() {
                         rows.push(row(format!("name:{i}"), name, ""));
                     }
-                } else {
-                    list.entries.clear();
                 }
                 if !list.entries.is_empty() {
                     names = Some(list);
                 }
-                count
-            } else {
-                for path in &paths {
-                    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-                        continue;
-                    };
-                    if let Ok(note) = SelectedNote::read(path) {
-                        rows.push(row(notes.len().to_string(), name, note.text()));
-                        notes.push(note);
-                    }
-                }
-                paths.len()
-            };
+            }
             let names_only = count > 32;
             let skipped = if names_only { 0 } else { count - rows.len() };
             let selection = Picked {
@@ -181,12 +250,16 @@ impl Calls for Selection {
                 names,
                 can_create: folder && count < 32,
             };
-            if picked.send(selection).is_ok() {
+            if picked
+                .upgrade()
+                .is_some_and(|tx| tx.send(selection).is_ok())
+            {
                 answer.give(Ok(Value::record(vec![
                     Value::list(rows),
                     Value::Number(skipped as f64),
                     Value::Bool(folder),
                     Value::Bool(names_only),
+                    Value::Bool(filtered),
                 ])));
             }
         });

@@ -154,6 +154,9 @@ impl Folder {
             let needle = term.to_lowercase();
             names.retain(|name| name.to_lowercase().contains(&needle));
         }
+        #[cfg(windows)]
+        exact_windows::sort_file_names(&mut names);
+        #[cfg(not(windows))]
         names.sort_by_cached_key(|s| s.to_lowercase());
         if descending {
             names.reverse();

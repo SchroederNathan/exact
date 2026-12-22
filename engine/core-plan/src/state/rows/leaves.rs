@@ -105,6 +105,128 @@ impl Rows {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn labels(
+        &self,
+        program: &Program<'_>,
+        forest: &Forest,
+        p: &Plan,
+        turn: &mut Turn<'_>,
+        parent: SlotId,
+        scope: &mut dyn Scope,
+        previous: &Instances<Value>,
+    ) -> Result<Option<Patch>, Failure> {
+        let Some(mut label) = forest.retained_label(self.region, p) else {
+            return Ok(None);
+        };
+        if !self.kept.iter().all(|old| {
+            let [id] = old.slots.as_slice() else {
+                return false;
+            };
+            old.nested.is_empty()
+                && !old.first_else
+                && turn.declaration(*id) == Some(label.declaration)
+                && turn.collection(*id).is_none()
+                && same_fields(previous.fields(*id), &label.fields)
+        }) {
+            return Ok(None);
+        }
+        let at_region = |e: Trap| e.at(exact_core_eval::ReadSite::Region(self.region));
+        let mut patch = Patch::default();
+        let mut edits = Vec::new();
+        edits
+            .try_reserve_exact(self.kept.len())
+            .map_err(CoreFault::from)?;
+        let mut empty = BTreeSet::new();
+        let mut total = self.bytes;
+        #[cfg(test)]
+        let mut eager = total;
+        for (index, row) in self.kept.iter().enumerate() {
+            let ((key, text, budget), mut reads) = reading_with(scope, empty, |scope| {
+                label.refresh(
+                    p,
+                    &self.context,
+                    scope,
+                    &row.item,
+                    index,
+                    &self.path,
+                    &row.identity,
+                )
+            })
+            .map_err(at_region)?;
+            let bytes = budget
+                .checked_add(row.key_bytes)
+                .ok_or(CoreFault::IntegerOverflow)?;
+            total = total
+                .checked_sub(row.bytes)
+                .and_then(|t| t.checked_add(bytes))
+                .ok_or(CoreFault::IntegerOverflow)?;
+            #[cfg(test)]
+            if self.eager {
+                eager = eager - row.bytes + bytes;
+                if eager > self.limit {
+                    return Err(at_region(Trap::ValueTooLarge { pc: 0 }).into());
+                }
+            }
+            edits.push((row.slots[0], key, text));
+            if reads != *row.reads {
+                patch
+                    .kept
+                    .push((row.identity.clone(), Some(with_reads(row, reads, bytes))));
+                empty = BTreeSet::new();
+            } else {
+                if bytes != row.bytes {
+                    patch.staged.row_bytes.push((index, bytes));
+                }
+                empty = BTreeSet::new();
+                if reads.len() <= 11 {
+                    while reads.pop_first().is_some() {}
+                    empty = reads;
+                }
+            }
+        }
+        if total > self.limit {
+            return Err(at_region(Trap::ValueTooLarge { pc: 0 }).into());
+        }
+        patch.bytes = total;
+        turn.table_work().count(|c| {
+            c.rows_visited += edits.len() as u64;
+            c.bindings_run += edits.len() as u64;
+        });
+        if exact_core::keyed::tree::update_labels(
+            turn,
+            parent,
+            label.declaration,
+            &mut edits,
+            Value::text,
+        )? {
+            turn.table_work()
+                .count(|c| c.rows_reconciled += edits.len() as u64);
+        } else {
+            // A refused binding can remove the text field. Keep the exact value
+            // and read set from this evaluation on the ordinary placement path.
+            let updates = edits
+                .into_iter()
+                .map(|(id, key, text)| Placed::Update {
+                    id,
+                    node: Node {
+                        row: exact_core::keyed::text::Row {
+                            key,
+                            text,
+                            test_id: None,
+                        },
+                        declaration: label.declaration,
+                        kind: exact_core::layout_seam::LayoutKind::Text,
+                        fields: Vec::new(),
+                        children: Vec::new(),
+                    },
+                })
+                .collect();
+            program.place(turn, parent, updates, previous, &mut patch.live, &[])?;
+        }
+        Ok(Some(patch))
+    }
+
     /// Stage host-only leaf updates across all dirty occurrences before writing to `turn`.
     /// Tracks each distinct expression's byte-length delta, field values, and observed reads
     /// together so a refused turn leaves the prior charge and state intact.

@@ -96,7 +96,8 @@ impl CompactIntrinsicKey {
             | (u16::from(key.percent_basis[1].is_some()) << 6)
             | (u16::from(key.definite_block.is_some()) << 7)
             | (u16::from(key.orthogonal_flow) << 8)
-            | (u16::from(key.ignore_preferred_block_size) << 9);
+            | (u16::from(key.ignore_preferred_block_size) << 9)
+            | (u16::from(key.max_content_only) << 10);
         Self::Inline {
             epoch: key.epoch,
             env: key.env,
@@ -148,6 +149,7 @@ impl CompactIntrinsicKey {
                 ignore_preferred_inline_size: flags & (1 << 3) != 0,
                 ignore_preferred_block_size: flags & (1 << 9) != 0,
                 ignore_inline_bounds: flags & (1 << 4) != 0,
+                max_content_only: flags & (1 << 10) != 0,
             },
         }
     }

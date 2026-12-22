@@ -82,15 +82,11 @@ class MacFormView: NSView, MacFormControl {
   }
 
   private func applyValue(_ snapshot: Snapshot, _ id: UInt32) {
-    if let select = self as? SceneSelectView {
-      select.updateChoices(snapshot)
-      return
-    }
+    if let select = self as? SceneSelectView { return select.updateChoices(snapshot) }
     let row: ExactSceneFormControl? = snapshot.row(id, .formcontrol)
     let flags = row?.flags ?? 0
     if let range = self as? SceneRangeView {
-      range.updateBounds(flags & 4 != 0 ? row : nil)
-      return
+      return range.updateBounds(flags & 4 != 0 ? row : nil)
     }
     let authored: ExactSceneAuthored? = snapshot.row(id, .authored)
     let checked = flags & 1 != 0 || (authored?.state ?? 0) & macFormCheckedMask != 0

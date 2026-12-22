@@ -220,7 +220,12 @@ fn seeded_expanded_photo_keeps_the_snapshot_and_returns_to_the_right_view() {
     assert_eq!(app.host.text("dimensions").as_deref(), Some("145 × 277"));
 
     press(&mut app, "expand");
+    let (x, y) = point(&app, "copy");
+    app.dispatch(Input::Down(x, y), show).unwrap();
     key(&mut app, "Home", plain);
+    assert_eq!(point(&app, "copy"), (x, y));
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    assert!(copy.try_recv().is_err());
     key(&mut app, "ArrowRight", plain);
     key(&mut app, "Escape", plain);
     key(&mut app, "Escape", plain);
@@ -372,6 +377,165 @@ fn seeded_sizes_round_once_after_summing_only_a_complete_file_range() {
     assert_eq!(label(&app, "preview"), "Preview f, 1470 bytes");
     key(&mut app, "ArrowUp", shift);
     assert_eq!(app.host.text("range-size").as_deref(), Some("2.9 KiB"));
+}
+
+#[test]
+fn seeded_largest_keeps_name_pages_and_copies_in_display_order() {
+    let names: Vec<_> = (0..130).map(|n| format!("File {n:03}")).collect();
+    let (root, mut app, receive, wait) = listing(&names);
+    for (i, size) in [(127, 11), (3, 8), (5, 8), (128, 10), (129, 120)] {
+        fs::write(root.path().join(&names[i]), vec![b'x'; size]).unwrap();
+    }
+    press(&mut app, "refresh");
+    settle(&mut app, &wait);
+    press(&mut app, "largest");
+    assert_eq!(app.host.unanswered(), 0);
+    let plain = Held::default();
+    let shift = Held {
+        shift: true,
+        ..plain
+    };
+    let ctrl = Held {
+        control: true,
+        ..plain
+    };
+    key(&mut app, "Home", plain);
+    assert!(app.host.text("detail").unwrap().starts_with("File 127"));
+    press(&mut app, "largest");
+    assert!(app.host.find("open-127").is_some());
+    press(&mut app, "largest");
+    assert!(app.host.find("open-127").is_some());
+    key(&mut app, "ArrowDown", shift);
+    key(&mut app, "ArrowDown", shift);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "File 127\nFile 003\nFile 005");
+    let stale = app.targets().capture(Input::Stroke("c", ctrl, false));
+    press(&mut app, "largest");
+    assert!(app.host.find("range-count").is_none());
+    press(&mut app, "largest");
+    key(&mut app, "Home", plain);
+    key(&mut app, "ArrowDown", shift);
+    app.deliver(stale, |frame, _| Ok(frame)).unwrap();
+    assert!(receive.try_recv().is_err());
+    key(&mut app, "End", plain);
+    assert!(app.host.text("detail").unwrap().starts_with("File 126"));
+    key(&mut app, "ArrowDown", plain);
+    settle(&mut app, &wait);
+    assert!(app.host.text("detail").unwrap().starts_with("File 129"));
+    press(&mut app, "largest");
+    assert!(app.host.text("detail").unwrap().starts_with("File 129"));
+    key(&mut app, "Home", plain);
+    assert!(app.host.text("detail").unwrap().starts_with("File 128"));
+}
+
+#[test]
+fn seeded_largest_keeps_the_open_copy_and_restores_each_folder_order() {
+    let (root, mut app, _, wait) = listing(&["A".into(), "B".into()]);
+    fs::write(root.path().join("B"), "longer").unwrap();
+    let folder = root.path().join("C");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("D"), "").unwrap();
+    fs::write(folder.join("E"), "child").unwrap();
+    press(&mut app, "refresh");
+    settle(&mut app, &wait);
+    let plain = Held::default();
+    key(&mut app, "End", plain);
+    key(&mut app, "ArrowUp", plain);
+    press(&mut app, "preview");
+    settle(&mut app, &wait);
+    fs::write(root.path().join("B"), "replacement").unwrap();
+    press(&mut app, "largest");
+    assert_eq!(app.host.unanswered(), 0);
+    assert_eq!(app.host.text("content").as_deref(), Some("longer"));
+    key(&mut app, "ArrowDown", plain);
+    assert!(app.host.text("detail").unwrap().starts_with("A "));
+    key(&mut app, "ArrowDown", plain);
+    key(&mut app, "Enter", plain);
+    settle(&mut app, &wait);
+    key(&mut app, "Home", plain);
+    assert!(app.host.text("detail").unwrap().starts_with("D "));
+    press(&mut app, "largest");
+    press(&mut app, "back");
+    settle(&mut app, &wait);
+    assert!(app.host.text("detail").unwrap().starts_with("C "));
+    key(&mut app, "Home", plain);
+    assert!(app.host.text("detail").unwrap().starts_with("B "));
+    press(&mut app, "forward");
+    settle(&mut app, &wait);
+    key(&mut app, "Home", plain);
+    assert!(app.host.text("detail").unwrap().starts_with("E "));
+    fs::remove_file(folder.join("E")).unwrap();
+    press(&mut app, "refresh");
+    settle(&mut app, &wait);
+    assert!(app.host.find("detail").is_none());
+    key(&mut app, "Home", plain);
+    assert!(app.host.text("detail").unwrap().starts_with("D "));
+}
+
+#[test]
+fn seeded_largest_filters_without_io_and_requests_pictures_in_view_order() {
+    let temp = tempfile::tempdir().unwrap();
+    for (name, body) in [
+        ("A.png", ""),
+        ("B.png", ""),
+        ("C.png", "large"),
+        ("D", "larger"),
+    ] {
+        fs::write(temp.path().join(name), body).unwrap();
+    }
+    let mut folder = Folder::open(temp.path()).unwrap();
+    let (send, receive) = mpsc::sync_channel(2);
+    let calls = DirectoryCalls(send, PicturePreview::default());
+    let mut app = Display::with_calls(plan().unwrap(), calls, (640, 480), 96, || {}).unwrap();
+    let show = |frame, _| Ok(frame);
+    app.dispatch(Input::Expose, show).unwrap();
+    let (_, answer) = receive.try_recv().unwrap();
+    let mut page = folder.read("", 0, "", false, false, "").unwrap();
+    page.entries[0].file = false;
+    let photos = [page.entries[2].id.clone(), page.entries[1].id.clone()];
+    answer.give(Ok(page.value()));
+    app.dispatch(Input::Tick, show).unwrap();
+    press(&mut app, "largest");
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, ".PNG").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), show).unwrap();
+    key(&mut app, "End", Held::default());
+    assert_eq!(
+        app.host.text("detail").as_deref(),
+        Some("This item is unavailable.")
+    );
+    key(&mut app, "Home", Held::default());
+    assert!(app.host.text("detail").unwrap().starts_with("C.png"));
+    assert!(receive.try_recv().is_err());
+    press(&mut app, "photos");
+    let (request, _) = receive.try_recv().unwrap();
+    let Request::Thumbnails(keys) = request else {
+        panic!("expected pictures");
+    };
+    assert_eq!(keys, photos);
+}
+
+#[test]
+fn seeded_largest_keeps_a_full_row_beside_search_and_preview_controls() {
+    let (root, mut app, _, wait) = listing(&["Trip A.png".into(), "Trip B.png".into()]);
+    fs::write(root.path().join("Trip A.png"), sample(80, 50)).unwrap();
+    press(&mut app, "refresh");
+    settle(&mut app, &wait);
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "Trip").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    press(&mut app, "search-folder");
+    settle(&mut app, &wait);
+    press(&mut app, "largest");
+    key(&mut app, "Home", Held::default());
+    press(&mut app, "preview");
+    settle(&mut app, &wait);
+    assert!(app.host.find("photo").is_some());
+    let list = app.host.find("entries").unwrap();
+    let height = app.host.snapshot().item(list).unwrap().node.height;
+    assert!(height >= 42., "only {height} pixels for files");
 }
 
 fn click_row(app: &mut Display<DirectoryCalls>, row: usize, held: Held) {
@@ -654,6 +818,65 @@ fn seeded_range_copy_refuses_an_oversize_selection_without_truncating() {
     );
     key(&mut app, "c", ctrl);
     assert_eq!(receive.try_recv().unwrap(), names[..PAGE - 1].join("\n"));
+}
+
+#[test]
+fn seeded_single_file_actions_cannot_follow_the_arrow_to_another_file() {
+    let (_root, mut app, receive, wait) = listing(&["First.md".into(), "Last.md".into()]);
+    let show = |frame, _| Ok(frame);
+    let plain = Held::default();
+    let ctrl = Held {
+        control: true,
+        ..plain
+    };
+    key(&mut app, "Home", plain);
+    let old = app.targets().capture(Input::Stroke("c", ctrl, false));
+    for button in ["copy", "preview", "selection"] {
+        let (x, y) = point(&app, button);
+        app.dispatch(Input::Down(x, y), show).unwrap();
+        key(&mut app, "ArrowDown", plain);
+        assert_eq!(point(&app, button), (x, y));
+        app.dispatch(Input::Up(x, y), show).unwrap();
+        assert!(receive.try_recv().is_err(), "{button} copied another name");
+        assert_eq!(app.host.unanswered(), 0, "{button} read another file");
+        assert!(app.host.text("detail").unwrap().starts_with("Last.md"));
+        key(&mut app, "Home", plain);
+    }
+    let (x, y) = point(&app, "copy");
+    app.dispatch(Input::Down(x, y), show).unwrap();
+    key(&mut app, "End", plain);
+    key(&mut app, "Home", plain);
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    app.deliver(old, show).unwrap();
+    assert!(receive.try_recv().is_err());
+    key(&mut app, "End", plain);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "Last.md");
+    key(&mut app, "Enter", plain);
+    settle(&mut app, &wait);
+    assert!(app.host.find("content").is_some());
+}
+
+#[test]
+fn seeded_a_held_open_cannot_enter_another_folder() {
+    let (root, mut app, _, wait) = listing(&[]);
+    for name in ["First", "Last"] {
+        fs::create_dir(root.path().join(name)).unwrap();
+    }
+    press(&mut app, "refresh");
+    settle(&mut app, &wait);
+    let show = |frame, _| Ok(frame);
+    key(&mut app, "Home", Held::default());
+    let (x, y) = point(&app, "selection");
+    app.dispatch(Input::Down(x, y), show).unwrap();
+    key(&mut app, "ArrowDown", Held::default());
+    assert_eq!(point(&app, "selection"), (x, y));
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    assert_eq!(app.host.unanswered(), 0);
+    assert!(app.host.text("detail").unwrap().starts_with("Last"));
+    press(&mut app, "selection");
+    settle(&mut app, &wait);
+    assert!(app.host.title().unwrap().contains("Last"));
 }
 
 #[test]

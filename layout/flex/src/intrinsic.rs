@@ -149,7 +149,8 @@ impl Intrinsic {
                         self.accumulate(item, s, parent, MinMaxSizes::default());
                         return FrameStep::Continue;
                     }
-                    let question = if !orthogonal && self.c.main == 0 && item.minimum.is_none() {
+                    let mut question = if !orthogonal && self.c.main == 0 && item.minimum.is_none()
+                    {
                         item.content_question(s, &self.c, ctx, self.input.env, None)
                     } else {
                         let mut space = item.base_space(s, &self.c, self.input.env);
@@ -165,6 +166,13 @@ impl Intrinsic {
                             kind,
                         }
                     };
+                    // A lower bound for each minimum keeps the minimum sums lower bounds
+                    // and leaves the maximum sums exact. Only keywords read the minimum.
+                    if let QuestionKind::Intrinsic(input) = &mut question.kind {
+                        input.max_content_only = self.input.max_content_only
+                            && !parent.uses_intrinsic_keyword(0)
+                            && item.max_content_suffices(s, &self.c);
+                    }
                     self.pending = Some(item);
                     return FrameStep::Ask(question);
                 }

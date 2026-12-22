@@ -669,7 +669,12 @@ extension ExactMacAppDelegate {
     MacMarkdownEditor.configure(plain, face, .labelColor, enabled: false)
     precondition(inserted.isEqual(to: plain.textStorage!), "plain style replaced inserted runs")
     scratch.applyPlaceholder("Title", colour: nil)
+    precondition(scratch.placeholderField?.superview == nil, "nonempty text attached its prompt")
     scratch.applyControlledValue("")
+    precondition(
+      scratch.placeholderField?.superview === scratch
+        && scratch.placeholderField?.isHidden == false,
+      "clearing text did not reveal the prompt")
     precondition(scratch.placeholderField?.font == face, "prompt inherited a hidden marker's font")
     for literal in [
       "`" + picture + "`", "![bad](data:image/png;base64,AA==)",

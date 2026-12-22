@@ -1,6 +1,6 @@
 use super::*;
 
-use exact_core_plan::lists::program::{Program, Snapshot};
+use exact_core_plan::lists::program::{Program, RowKey, Snapshot};
 
 pub(in crate::desktop) struct Port {
     pub extent: (i32, i32),
@@ -37,8 +37,7 @@ impl Visits {
         match &mut action {
             Action::Jump(request) => {
                 request.key = current(&request.data)
-                    .and_then(|items| items.get(request.index)?.as_str())
-                    .map(str::to_owned);
+                    .and_then(|items| request.data.row_key(items.get(request.index)?));
             }
             Action::RowPress(t, data) if current(data).is_some() => return Action::Press(*t),
             _ => {}
@@ -105,7 +104,7 @@ pub(in crate::desktop) struct Jump {
     pub positions: [Option<exact_engine_api::ScrollPosition>; 2],
     pub data: Snapshot,
     pub index: usize,
-    pub key: Option<String>,
+    pub key: Option<RowKey>,
     pub completion: std::sync::Arc<std::sync::OnceLock<Option<Target>>>,
 }
 

@@ -1215,6 +1215,89 @@ fn seeded_shuffle_uses_the_seed_and_step_on_the_full_queue() {
 }
 
 #[test]
+fn seeded_undo_a_shuffle_keeps_the_live_track_and_retires_a_held_save() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ["Ferry.wav", "Rain.wav", "Ferry.mp3"].map(|name| {
+        let path = root.path().join(name);
+        std::fs::write(&path, [0; 8]).unwrap();
+        path
+    });
+    let queue = Playlist::open(&paths).unwrap();
+    let mut app = Display::with_calls(plan().unwrap(), queue, (640, 480), 96, || {}).unwrap();
+    let show = |frame, _| Ok(frame);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.host
+        .on_text_export(move |_, text| tx.send(text.to_owned()).unwrap());
+    let export = |app: &mut Display<Playlist>| {
+        click(app, "save-playlist");
+        rx.try_recv().unwrap()
+    };
+    let key = |app: &mut Display<Playlist>, key| {
+        let ctrl = Held {
+            control: true,
+            ..Held::default()
+        };
+        app.dispatch(Input::Stroke(key, ctrl, false), show).unwrap();
+    };
+    app.dispatch(Input::Expose, show).unwrap();
+    let original = export(&mut app);
+    let shuffle = center(&app, "shuffle");
+    click(&mut app, "queue-2");
+    assert_eq!(center(&app, "shuffle"), shuffle);
+    let edited = export(&mut app);
+    assert_ne!(edited, original);
+    let (x, y) = center(&app, "save-playlist");
+    app.dispatch(Input::Down(x, y), show).unwrap();
+    key(&mut app, "h");
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    assert!(rx.try_recv().is_err(), "held Save survived shuffle");
+    let shuffled = export(&mut app);
+    assert_ne!(shuffled, edited);
+    click(&mut app, "next");
+    click(&mut app, "toggle");
+    let audio =
+        |app: &Display<Playlist>| app.host.companion().audio.values().next().unwrap().clone();
+    let playing = audio(&app);
+    app.host
+        .audio_event(&playing, AudioEvent::TimeUpdate(45.))
+        .unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+
+    let (x, y) = center(&app, "save-playlist");
+    app.dispatch(Input::Down(x, y), show).unwrap();
+    key(&mut app, "z");
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    assert!(rx.try_recv().is_err(), "held Save survived undo");
+    assert_eq!(export(&mut app), edited);
+    click(&mut app, "undo-order");
+    assert_eq!(export(&mut app), original);
+    key(&mut app, "y");
+    assert_eq!(export(&mut app), edited);
+    click(&mut app, "redo-order");
+    assert_eq!(export(&mut app), shuffled);
+    assert_eq!(audio(&app).source, playing.source);
+    assert!(!audio(&app).paused);
+    assert_eq!(app.host.text("time").as_deref(), Some("0:45 / –:––"));
+    key(&mut app, "z");
+    click(&mut app, "restore-order");
+    key(&mut app, "y");
+    assert_eq!(export(&mut app), original);
+    key(&mut app, "z");
+    assert_eq!(export(&mut app), edited);
+    key(&mut app, "h");
+    let oldest = export(&mut app);
+    for _ in 0..32 {
+        key(&mut app, "h");
+    }
+    for _ in 0..32 {
+        key(&mut app, "z");
+    }
+    assert_eq!(export(&mut app), oldest);
+    key(&mut app, "z");
+    assert_eq!(export(&mut app), oldest);
+}
+
+#[test]
 fn seeded_shuffle_advances_the_same_load_and_restores_the_opening_order_by_id() {
     let root = tempfile::tempdir().unwrap();
     let names = ["Harbor.wav", "Rain.wav", "Harbor.mp3"];

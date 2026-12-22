@@ -44,6 +44,9 @@ pub(crate) struct Item {
     pub basis_definite: bool,
     pub minimum: Option<U>,
     pub deferred: bool,
+    /// The content question asked for the max-content contribution only, so its
+    /// answer supplies the base size and leaves the minimum to a shrinking line.
+    pub max_content_only: bool,
     pub cross: Option<U>, // border box
     cross_size_suggestion: Option<U>,
     fitted_cross_max: Option<U>,
@@ -195,6 +198,7 @@ impl Item {
             minimum: (!automatic && !measure_minimum)
                 .then_some(metrics.min[axis] - metrics.edges[axis]),
             deferred,
+            max_content_only: false,
             cross,
             cross_size_suggestion: transfer_cross,
             fitted_cross_max: None,
@@ -782,6 +786,24 @@ impl Item {
             kind,
         }
     }
+    /// Whether this item's max-content contribution reads nothing of its content but
+    /// its max-content size: no keyword, ratio, table or definite flex basis can raise
+    /// its minimum above it. A max-content-only question then supplies it.
+    pub fn max_content_suffices(&self, s: &BoxStyle, c: &Container) -> bool {
+        (c.main == 1 || self.axis == 0 && self.base.is_none()) && self.reads_sizes_alone(s)
+    }
+    /// Without a ratio, keyword or wrapping-column fit, an inline fit reads
+    /// min-content only where max-content overflows the offer.
+    pub fn fit_reads_max_content_first(&self, s: &BoxStyle) -> bool {
+        !self.needs_inline_fit && self.reads_sizes_alone(s)
+    }
+    fn reads_sizes_alone(&self, s: &BoxStyle) -> bool {
+        !self.metrics.has_ratio()
+            && !self.has_keywords(s, 0)
+            && s.aspect_ratio.is_none()
+            && s.display != Display::Table
+            && !s.leaf_sizing.is_replaced()
+    }
     pub fn has_keywords(&self, s: &BoxStyle, axis: usize) -> bool {
         self.keywords != FlexItemKeywords::default() || s.has_intrinsic_bounds(axis)
     }
@@ -806,6 +828,12 @@ impl Item {
     pub fn read_content(&mut self, ctx: &StepContext<'_>, offer: Available, c: &Container) {
         let s = ctx.tree.style(self.node);
         match child_answer(ctx) {
+            FrameAnswer::Intrinsic(sizes) if core::mem::take(&mut self.max_content_only) => {
+                let edges = self.metrics.edges[self.axis];
+                self.base
+                    .get_or_insert((sizes.max_content - edges).max(ZERO));
+                self.deferred = true;
+            }
             FrameAnswer::Intrinsic(sizes) => {
                 let available = c.inner[c.main].map_or(sizes.max_content, |v| {
                     unit(i64::from(v.raw()) - self.margin_sum(c, c.main))

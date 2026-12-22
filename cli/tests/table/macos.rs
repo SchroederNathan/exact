@@ -292,3 +292,53 @@ fn check_admits_video_controls_and_refuses_audio() {
         refused.findings
     );
 }
+
+#[test]
+fn macos_workspace_refusals_locate_the_authored_declaration() {
+    let source = include_str!("../../../host/macos/tests/words/app.contract");
+    let manifest = include_str!("../../../host/macos/tests/words/app.json");
+    let duplicate = source.replace("id=\"last\"", "id=\"reads\"");
+    let missing = manifest.replace("\"vocabulary\"", "\"absent\"");
+    let wrong = manifest.replace("\"vocabulary\"", "[\"vocabulary\"]");
+    let unknown = manifest.replace(
+        "\"vocabulary\"",
+        "\"vocabulary\", \"sortColumn\": \"absent\"",
+    );
+    let syntax = source.replace(" key=w.id", "");
+    for (code, json, file, token) in [
+        (duplicate.as_str(), manifest, "app.contract", "th"),
+        (source, &missing, "app.json", "\"absent\""),
+        (source, &wrong, "app.json", "[\"vocabulary\"]"),
+        (source, &unknown, "app.json", "\"sortColumn\""),
+        (syntax.as_str(), manifest, "app.contract", ":"),
+    ] {
+        let files: Files = &[
+            ("app.json", json.as_bytes()),
+            ("app.contract", code.as_bytes()),
+        ];
+        let mut expected = None;
+        for cmd in [
+            "exact check macos",
+            "exact build macos --release --unsigned",
+        ] {
+            if cmd.contains("build") && !cfg!(target_os = "macos") {
+                continue;
+            }
+            let (out, dir) = run(cmd, files);
+            assert_eq!(out.exit_code, 1, "{out:?}");
+            let issue = &out.findings[0];
+            let span = issue.range.as_ref().unwrap_or_else(|| panic!("{issue:?}"));
+            assert_eq!(span.file, file);
+            let text = if file == "app.json" { json } else { code };
+            assert_eq!(&text[span.start..span.end], token);
+            if token == "th" {
+                assert_eq!(
+                    span.start,
+                    duplicate.rfind("th scope=\"col\" id=\"reads\"").unwrap()
+                );
+            }
+            assert_eq!(expected.get_or_insert(span.clone()), span);
+            assert!(!dir.0.join(".exact/build/macos").exists());
+        }
+    }
+}

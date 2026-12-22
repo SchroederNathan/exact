@@ -18,6 +18,21 @@ pub fn choose_file(title: &str, filter: (&str, &str)) -> Result<Option<PathBuf>>
     Ok(paths.pop())
 }
 
+/// Sort leaf names for display in Windows shell order. Use exact names for identity.
+/// The shell comparison can change between Windows releases.
+pub fn sort_file_names(names: &mut Vec<String>) {
+    let mut keyed: Vec<_> = names
+        .drain(..)
+        .map(|name| (HSTRING::from(name.as_str()), name))
+        .collect();
+    keyed.sort_unstable_by(|(a, left), (b, right)| {
+        // The strings own terminated UTF-16 buffers throughout the call.
+        let order = unsafe { StrCmpLogicalW(a, b) };
+        order.cmp(&0).then_with(|| left.cmp(right))
+    });
+    names.extend(keyed.into_iter().map(|(_, name)| name));
+}
+
 fn select(title: &str, files: Option<(&str, &str)>, multiple: bool) -> Result<Vec<PathBuf>> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;

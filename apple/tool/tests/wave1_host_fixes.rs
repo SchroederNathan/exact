@@ -203,6 +203,11 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
         assert_ne!(seeded, style_src, "{name} anchor must exist in Style.swift");
         compile(tmp.path(), &seeded, name)
     };
+    let elevated_results = seed(
+        "style_elevated_results",
+        "if resultParent(self, node) != nil { return rank ?? 0 }",
+        "",
+    );
     let no_overflow = seed(
         "style_no_overflow",
         "if view.clipsToBounds { return false }",
@@ -274,6 +279,10 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
             "positioned content obscures the native scroll edge",
         );
     }
+    expect_failure(
+        &elevated_results,
+        "the result root covered the system preview",
+    );
     expect_failure(&no_overflow, "scrolled content lost its tap");
     expect_failure(&shallow, "deep overflow lost its tap");
     expect_failure(&unscrolled, "scrolled content lost its tap");

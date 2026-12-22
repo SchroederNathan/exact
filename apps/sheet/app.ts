@@ -22,6 +22,29 @@ type Summary = {
   count: number, sum: number, min: number, max: number,
 }
 
+// Shift the decimal point in the shortest spelling. Multiplying by a
+// power of ten first can turn 1.005 into a value just below 100.5.
+function round(value: number, precision: number): number {
+  if (!Number.isFinite(value) || !Number.isFinite(precision)) throw "#NUM!"
+  const places = Math.trunc(precision)
+  const parts = String(Math.abs(value)).split("e")
+  const mantissa = parts[0].split(".")
+  const digits = mantissa[0] + (mantissa[1] || "")
+  const keep = mantissa[0].length + Number(parts[1] || 0) + places
+  if (keep >= digits.length) return value
+  if (keep < 0) return 0
+  let prefix = digits.slice(0, keep)
+  if (digits.charAt(keep) >= "5") {
+    let end = keep
+    while (end > 0 && digits.charAt(end - 1) === "9") end--
+    const next = end ? Number(digits.charAt(end - 1)) + 1 : 1
+    prefix = digits.slice(0, Math.max(0, end - 1)) + String(next) + "0".repeat(keep - end)
+  }
+  const result = Number((prefix || "0") + "e" + String(-places))
+  if (!Number.isFinite(result)) throw "#NUM!"
+  return value < 0 ? -result : result
+}
+
 function formula(
   source: string,
   rows: number,
@@ -83,6 +106,13 @@ function formula(
       const second = expression(depth + 1, evaluate && !matches)
       if (!take(")")) throw "#ERROR!"
       return matches ? first : second
+    }
+    if (text.charAt(pos) === "R" && take("ROUND(")) {
+      const value = expression(depth + 1, evaluate)
+      if (!take(",")) throw "#ERROR!"
+      const places = expression(depth + 1, evaluate)
+      if (!take(")")) throw "#ERROR!"
+      return evaluate ? round(value, places) : 0
     }
     const aggregate = aggregates.find(name => take(name + "("))
     if (aggregate) {

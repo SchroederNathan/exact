@@ -1,5 +1,6 @@
 //! Ordinary app calls are owned by one per-session worker (LLP 1252).
 use crate::links::{bindings, hooks};
+use crate::select::SelectedPlan;
 use crate::MacosAppConfig;
 use exact_apple_tool::{build::mac_store::Package, reject_if, swift_sources};
 use exact_js_ts_build::calls;
@@ -69,7 +70,7 @@ pub(crate) fn compile_mapped(
             sources.join(", ")
         ));
     }
-    let declarations = contract::typescript_exporting(plan, None, &config.store_sources)?;
+    let types = contract::typescript_exporting(plan, None, &config.store_sources)?;
     let env = match map {
         Some(map) => exact_js_ts_build::PublicEnv::for_app(
             map.app_settings()?,
@@ -78,22 +79,11 @@ pub(crate) fn compile_mapped(
         None => Default::default(),
     };
     let manifest = contract::Manifest::read(dir)?;
-    let bytes = calls::compile_app(
-        dir,
-        &declarations,
-        &sources,
-        release,
-        &env,
-        manifest.data_actor(),
-    )?;
+    let bytes = calls::compile_app(dir, &types, &sources, release, &env, manifest.data_actor())?;
     Ok((!sources.is_empty()).then_some(bytes))
 }
 
-pub(crate) fn emit(
-    selected: &crate::select::SelectedPlan,
-    header: &mut String,
-    swift: &mut String,
-) {
+pub(crate) fn emit(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
     let archive = &selected.archive_plan;
     let store = archive.mac_store.is_some();
     let calls = archive.ibex_carrier || store;

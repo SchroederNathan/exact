@@ -1408,3 +1408,40 @@ fn translations_use_the_device_place_without_exact_time() {
         "No placeholders"
     );
 }
+
+#[test]
+fn staged_workspace_table_uses_the_installed_declaration() {
+    let words = include_str!("../../host/macos/tests/words/app.contract");
+    let schema = "vocabulary\0café\0cafe\u{301}\0reads\0last";
+    let accepts = |source: &str| {
+        let bytes = contract::compile(source).unwrap().encode();
+        unsafe {
+            core_product::exact_mac_table_matches(
+                bytes.as_ptr(),
+                bytes.len(),
+                schema.as_ptr(),
+                schema.len(),
+            )
+        }
+    };
+    assert!(accepts(&words.replace("Last Read", "Most Recent")));
+    assert!(!accepts(&words.replace("id=\"last\"", "id=\"reads\"")));
+    assert!(!accepts(
+        &words.replace("id=\"cafe\u{301}\"", "id=\"café\"")
+    ));
+    assert!(!accepts(&words.replace("id=\"last\"", "id=\"changed\"")));
+    assert!(!accepts(
+        &words.replace("id=\"last\"", "id=\"last\" colspan=2")
+    ));
+    let fifth = words
+        .replace(
+            "            tbody:",
+            "                th id=\"last\":\n                  text \"Extra\"\n            tbody:",
+        )
+        .replace(
+            "text w.last",
+            "text w.last\n                  td:\n                    text w.last",
+        );
+    assert!(!accepts(&fifth));
+    assert!(!accepts(&words.replace("vocabulary", "other")));
+}

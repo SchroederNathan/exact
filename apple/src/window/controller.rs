@@ -59,8 +59,8 @@ macro_rules! controller_entry {
                 let Some(entries) = $crate::native_report(chain, count, reserved) else {
                     return -1;
                 };
-                let result = s.engine().map(|loaded| {
-                    loaded.engine.update_controller_native(
+                s.report_layout(|engine| {
+                    engine.update_controller_native(
                         owner,
                         report,
                         keyboard.as_ref().copied(),
@@ -68,8 +68,7 @@ macro_rules! controller_entry {
                         regions.as_ref().copied().unwrap_or_default(),
                         entries,
                     )
-                });
-                s.record_resize_with_insets(result)
+                })
             }
             #[cfg(exact_apple_canvas)]
             {

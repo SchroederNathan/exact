@@ -3250,7 +3250,7 @@ grow = [
   [19, "Check that a fixed button supplies the width and local origin of a Tier 2 text caption (LLP 1186)."],
   [111, "Reuse independent block rows on height-only scrollport changes. LLP 1245.000."],
   [262, "Match small sets of displaced fragments before ordering their parents, account for page changes and check bounded storage and live descendants (LLP 1186 E10)."],
-  [-24, "Share intrinsic size checks across flex paths and resolve measured leaves at their used width (3 fewer lines and 21 unused, LLP 1244 D2)."],
+  [-24, "Share intrinsic size checks across flex paths and resolve measured leaves at their used width (3 fewer lines and 21 unused, LLP 1244 D2)."],  [180, "Ask a text's host for its natural size alone when no line reads its minimum, and defer the flex automatic minimum until a line shrinks (LLP 1186)."],
 ]
 
 [[piece]]
@@ -3708,6 +3708,8 @@ seeded = "cargo test -p exact-windows-form seeded_"
 interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
+  [66, "Validate a filtered set of note names before reading any child, reuse the pinned directory and stop on close (LLP 1197 D6)."],
+  [3, "Order Markdown names for display after the folder limits and before assigning selection keys (LLP 1197 D6)."],
   [9, "List long journals beside searchable snapshots and open only the chosen name through the pinned folder (LLP 1197 D6)."],
   [14, "Share the saved text with the initial field while comparing the original signature on disk (LLP 1197 D6)."],
   [16, "Open one selected name at the editor limit on the document worker without raising the text search limit (LLP 1197 D6)."],
@@ -3860,6 +3862,8 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [16, "Honor one initial focus request in a display with permanent inputs and keep Escape available in a focused picker (LLP 1197 D2)."],
+  [14, "Share the Windows shell comparison for numbered names across Files and Notes (LLP 1197 D1)."],
   [634, "Expose named buttons from the last presentation to Windows UI Automation and retire stale commands (LLP 1197 D5)."],
   [63, "Set the window's playback speed after media opens and report acceptance or refusal for the current request (LLP 1197 D1)."],
   [30, "Check button bindings to the root arrow action and opt Files into individual keys on focused rows (LLP 1197 D1)."],
@@ -3979,6 +3983,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [15, "Cancel a held button activation on a new target without losing capture or keyboard focus (LLP 1231 D11, LLP 1197 D1)."],
   [25, "Keep focus with a keyed row until it mounts, cancelling on a later scroll or changed focus (LLP 1197 D1)."],
   [22, "Queue primary releases through the same activation and command checks as a plain press (LLP 1231 D11)."],
   [46, "Share the guarded grid loop with horizontal steps that preserve root and focus identity (LLP 1197 D1, LLP 1231 D10)."],

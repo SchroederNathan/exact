@@ -29,6 +29,10 @@ final class MacControlServer {
     unlink(socketPath)
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { return }
+    func fail(_ message: String) {
+      fputs("exact-macos control server: \(message)\n", stderr)
+      close(fd)
+    }
     setOption(fd, SO_NOSIGPIPE, Int32(1))
     let flags = fcntl(fd, F_GETFL, 0)
     if flags >= 0 { _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK) }
@@ -37,33 +41,20 @@ final class MacControlServer {
     let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
     let length = socketPath.utf8.count
     guard length < maxLen else {
-      fputs(
-        "exact-macos control server: socket path length \(length) exceeds sun_path limit \(maxLen - 1): \(socketPath)\n",
-        stderr)
-      close(fd)
-      return
+      return fail(
+        "socket path length \(length) exceeds sun_path limit \(maxLen - 1): \(socketPath)")
     }
     withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: socketPath.utf8) }
     let len = socklen_t(MemoryLayout<sockaddr_un>.size)
     let bound = withUnsafePointer(to: &addr) {
-      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-        Darwin.bind(fd, $0, len)
-      }
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, len) }
     }
     guard bound == 0, listen(fd, 8) == 0 else {
-      fputs(
-        "exact-macos control server: bind/listen failed for \(socketPath): errno=\(errno)\n",
-        stderr)
-      close(fd)
-      return
+      return fail("bind/listen failed for \(socketPath): errno=\(errno)")
     }
     let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
-    src.setEventHandler { [weak self] in
-      self?.acceptClient(fd)
-    }
-    src.setCancelHandler {
-      close(fd)
-    }
+    src.setEventHandler { [weak self] in self?.acceptClient(fd) }
+    src.setCancelHandler { close(fd) }
     acceptSource = src
     src.resume()
   }
@@ -75,9 +66,7 @@ final class MacControlServer {
   }
 
   private func acceptClient(_ fd: Int32) {
-    while true {
-      let clientFd = accept(fd, nil, nil)
-      if clientFd < 0 { break }
+    while case let clientFd = accept(fd, nil, nil), clientFd >= 0 {
       // On macOS/BSD, `accept()` inherits `O_NONBLOCK` from the listening socket. Clear it so off-main
       // blocking reads honor `SO_RCVTIMEO` instead of failing immediately with `EAGAIN` (`Wave 5d Bug #1`).
       let cflags = fcntl(clientFd, F_GETFL, 0)
@@ -134,9 +123,7 @@ final class MacControlServer {
       guard let base = ptr.baseAddress else { return }
       var written = 0
       while written < ptr.count {
-        let n = retryInterrupted {
-          write(clientFd, base + written, ptr.count - written)
-        }
+        let n = retryInterrupted { write(clientFd, base + written, ptr.count - written) }
         guard n > 0 else { break }
         written += n
       }
@@ -156,10 +143,13 @@ final class MacControlServer {
     func currentURL() -> String { host.session.map { queryAppSessionURL($0) } ?? "/" }
     func show(_ ok: Bool) -> Message {
       let url = currentURL()
-      let texts = (host.snapshot?.all ?? []).compactMap { id -> String? in
-        guard let text = host.snapshot?.text(id), !text.isEmpty else { return nil }
-        return text
-      }
+      let texts =
+        host.snapshot.map { scene in
+          scene.all.compactMap { id in
+            let text = scene.text(id)
+            return text.isEmpty ? nil : text
+          }
+        } ?? []
       return [
         "ok": ok,
         "url": url,
@@ -196,9 +186,8 @@ final class MacControlServer {
       guard let id = target() else { return Self.failure("unknown testId") }
       return show(host.performAccessiblePress(id))
     case "type":
-      guard let value = cmd["text"] as? String, let id = field() else {
-        return Self.failure("unknown field testId")
-      }
+      guard let value = cmd["text"] as? String, let id = field()
+      else { return Self.failure("unknown field testId") }
       return show(host.postScriptText(id, value))
     case "scroll":
       guard let id = target() else { return Self.failure("unknown scroll testId") }
@@ -231,9 +220,8 @@ final class MacControlServer {
       res["items"] = host.lastContextMenuItems.map(\.title)
       return res
     case "select":
-      guard let value = cmd["value"] as? String, let v = control() else {
-        return Self.failure("unknown select testId")
-      }
+      guard let value = cmd["value"] as? String, let v = control()
+      else { return Self.failure("unknown select testId") }
       return show(scriptMacSelectControl(v, value))
     case "toggle":
       guard let v = control() else { return Self.failure("unknown control testId") }
@@ -246,9 +234,7 @@ final class MacControlServer {
     case "back":
       return show(host.performNavigationBack())
     case "close":
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
-        NSApp.terminate(nil)
-      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { NSApp.terminate(nil) }
       return ["ok": true]
     default:
       return Self.failure("unknown op \(op)")

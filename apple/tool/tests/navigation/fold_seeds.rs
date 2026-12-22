@@ -13,7 +13,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 90] {
+) -> [(PathBuf, &'static str, bool); 92] {
     [
         (
             "fixed_sheet_presenter",
@@ -456,6 +456,18 @@ pub fn viewport_seeds(
             "target.bottom = !resized && held.followsEnd",
             "target.bottom = !resized",
             "local clearance 34.0 expected 7.0",
+        ),
+        (
+            "bar_follows_columns",
+            ", keepingX: live.offset.x",
+            "",
+            "the returning bar followed new columns",
+        ),
+        (
+            "bar_snaps_columns",
+            "prior, rebase: true, keepingX: live.offset.x",
+            ".init(horizontal: live, vertical: prior), rebase: true",
+            "the returning bar followed new columns",
         ),
         (
             "pixel_bar",

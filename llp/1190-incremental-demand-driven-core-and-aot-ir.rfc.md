@@ -1381,6 +1381,19 @@ nested changes and window hooks keep their usual selection and release
 order. Without prior frames or input sites, the renderer also skips
 building their removal prefixes. Fields still retire by slot.
 
+When all these occurrences are stateless text leaves with the same
+declaration and fixed numeric styles, evaluate each new text once.
+Compare the mounted styles first. Charge the full path and text, even
+when the slot stays in place. Change the readers if the expression read
+different cells but returned the same string. Validate every slot, key
+and declaration before consuming a key. A missing text binding or a
+different row shape needs ordinary placement with the evaluated values.
+Three such leaves run three bindings. Check a change of reads at equal
+text and a refused byte charge with
+`fixed_label_styles_keep_their_fields_across_changed_reads_and_refusal`.
+Check late failure and rollback with
+`label_receipts_validate_the_whole_batch_before_using_keys`.
+
 With the item and key fixed, a render that keeps the same reads and
 byte charge and has no nested regions before or after can keep the
 occurrence record. Its nodes still publish. In a group of four text

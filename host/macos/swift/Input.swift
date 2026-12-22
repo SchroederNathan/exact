@@ -253,7 +253,7 @@ extension SessionView {
       guard let node = snapshot.node(id), snapshot.acceptsTarget(id, generation: node.generation),
         node.flags & (SceneFlag.pressable | SceneFlag.disabled) == SceneFlag.pressable
       else { return nil }
-      if hasCommandLayout(node, in: snapshot) { return node }
+      if hasCommandLayout(node, in: snapshot) || macTableHeaderAction(self, id) { return node }
       guard MacInlineRuns.enabled, macosHasHrefs, let link = views[id] as? SceneLinkTextView
       else { return nil }
       if let mouse { return contentHit(at: mouse.locationInWindow) === link ? node : nil }

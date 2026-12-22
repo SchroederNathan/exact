@@ -779,16 +779,17 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
     fs::write(&style_path, &style_src).unwrap();
     fs::write(&harness_path, STYLE_CORNER_CLIP_HARNESS).unwrap();
     let modes = &["BOX_PAINT", "NAV_CHROME", "VIEWPORT", "SCROLL"];
-    compile_swift(&[&style_path, &harness_path], modes, &bin);
+    let visibility = repo_root().join("apple/development/Visibility.swift");
+    let compile = |style: &Path, out: &Path| {
+        compile_swift(&[style, &visibility, &harness_path], modes, out);
+    };
+    compile(&style_path, &bin);
 
-    // W1 seed: disabling rounded corner clipping in clip() and clipBoxCorners() must fail!
-    let seeded_style = style_src
-        .replacen(
-            "let rounded = painted.map { hasCornerRadii($0) } ?? false",
-            "let rounded = false",
-            1,
-        )
-        .replacen("clipBoxCorners(id)", "", 1);
+    let seeded_style = style_src.replacen(
+        "let rounded = radii.contains(where: isRounded)",
+        "let rounded = false",
+        1,
+    );
     assert_ne!(
         seeded_style, style_src,
         "W1 Style rounded clip anchor must exist"
@@ -796,7 +797,7 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
     let seeded_path = tmp.path().join("StyleSeed.swift");
     let seeded_bin = tmp.path().join("style_corner_clip_seed");
     fs::write(&seeded_path, &seeded_style).unwrap();
-    compile_swift(&[&seeded_path, &harness_path], modes, &seeded_bin);
+    compile(&seeded_path, &seeded_bin);
 
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
@@ -847,8 +848,8 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
         ),
         (
             "rounded_title",
-            "hasCornerRadii(paint) {",
-            "false {",
+            "paintRadii(paint).contains(where: isRounded)",
+            "false",
             "rounded list lost its boundary",
         ),
         (
@@ -889,7 +890,7 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
         );
         fs::write(&seeded_path, style_src.replace(anchor, replacement)).unwrap();
         let mutant = tmp.path().join(name);
-        compile_swift(&[&seeded_path, &harness_path], modes, &mutant);
+        compile(&seeded_path, &mutant);
         let result = run_on_sim(&sim, &mutant);
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(

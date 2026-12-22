@@ -274,8 +274,10 @@ fn macos_checker<'a>(
             ..Default::default()
         };
         let general = |message| vec![refusal(message, None)];
-        let config = config.as_ref().map_err(|e| general(e.clone()))?;
-        config.validate_workspace(plan).map_err(general)?;
+        let config = config
+            .as_ref()
+            .map_err(|e| vec![keyed("host.macos.manifest", e.clone())])?;
+        config.workspace_columns(plan).map_err(|r| vec![r])?;
 
         let (mut refusals, has_motion_refusal) = preflight
             .get_or_init(|| {
@@ -324,5 +326,24 @@ pub(super) fn link_refusal(raw: String) -> MacosAdmissionRefusal {
         message,
         guidance,
         ..Default::default()
+    }
+}
+
+/// Resolve declarations outside the node tree from the same inputs as admission.
+pub fn declaration_range(map: &contract::SourceMap, key: &str) -> Option<exact_diag::Range> {
+    match key {
+        "host.macos.collection" => exact_apple_tool::build::collection_declaration_range(map),
+        "host.macos.workspace" | "host.macos.workspace.rows" | "host.macos.manifest" => {
+            let (_, bytes) = map.admitted_manifest()?;
+            let mut range =
+                crate::workspace::workspace_range(std::str::from_utf8(bytes).ok()?, key)?;
+            range.file = map
+                .compiled_app_root()
+                .join("app.json")
+                .to_string_lossy()
+                .into_owned();
+            Some(range)
+        }
+        _ => None,
     }
 }

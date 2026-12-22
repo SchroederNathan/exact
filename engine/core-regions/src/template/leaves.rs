@@ -81,7 +81,7 @@ impl Forest {
         })
     }
 
-    pub fn retained_styles(&self, region: u32, p: &Plan) -> Option<Styles<'_>> {
+    fn stateless_leaf(&self, region: u32, p: &Plan) -> Option<u32> {
         let id = self.stateless_row(region, p)?;
         if !self.tree.children(Group::Node(id)).is_empty()
             || !p.node(NodesId(id)).handlers.is_empty()
@@ -89,6 +89,11 @@ impl Forest {
         {
             return None;
         }
+        Some(id)
+    }
+
+    pub fn retained_styles(&self, region: u32, p: &Plan) -> Option<Styles<'_>> {
+        let id = self.stateless_leaf(region, p)?;
         let entry = self.ensure_node(p, id).ok()?;
         let nodes = self.nodes.borrow();
         let raw_fields = nodes.fields(entry);
@@ -115,6 +120,91 @@ impl Forest {
             scratch: exact_core_eval::Scratch::default(),
             _forest: core::marker::PhantomData,
         })
+    }
+}
+
+/// One text expression with only literal numeric style siblings. The caller
+/// checks the mounted fields before reusing them for the whole group.
+pub struct RetainedLabel {
+    region: u32,
+    pub declaration: u32,
+    pub fields: Vec<(Field, Option<Value>)>,
+    text: (BindingsId, ExecBody),
+    scratch: exact_core_eval::Scratch,
+}
+
+impl Forest {
+    pub fn retained_label(&self, region: u32, p: &Plan) -> Option<RetainedLabel> {
+        let id = self.stateless_leaf(region, p)?;
+        let spec = &p.regions[region as usize];
+        if spec.kind != RegionKind::Each || !self.arm_slots(spec.arms.start).is_empty() {
+            return None;
+        }
+        let mut text = None;
+        let node = self
+            .evaluate_node(p, id, String::new(), |field, body| match field.field {
+                Field::Text if text.is_none() => {
+                    text = Some((
+                        field.binding,
+                        body.ok_or(Trap::Malformed { pc: 0 })?.clone(),
+                    ));
+                    Ok(None)
+                }
+                Field::Style(..) if body.is_none() => {
+                    let code = p.code_at(p.binding(field.binding).expr);
+                    if let Some((Opcode::Number, bits)) = store::literal(&code) {
+                        let n = f64::from_bits(bits);
+                        if n.is_finite() {
+                            return Ok(Some(Value::Number(n)));
+                        }
+                    }
+                    Err(Trap::Malformed { pc: 0 })
+                }
+                _ => Err(Trap::Malformed { pc: 0 }),
+            })
+            .ok()?;
+        if node.kind != LayoutKind::Text || node.fields.is_empty() {
+            return None;
+        }
+        Some(RetainedLabel {
+            region,
+            declaration: id,
+            fields: node.fields,
+            text: text?,
+            scratch: Default::default(),
+        })
+    }
+}
+
+impl RetainedLabel {
+    #[allow(clippy::too_many_arguments)]
+    pub fn refresh(
+        &mut self,
+        p: &Plan,
+        context: &Context<Value>,
+        scope: &mut dyn Scope,
+        item: &Value,
+        index: usize,
+        path: &str,
+        identity: &str,
+    ) -> Result<(String, Option<Value>, usize), Trap> {
+        let mut key = address(path, identity);
+        let mut budget = Budget(key.len());
+        key.push_str("/0");
+        budget.charge_pc(key.len(), 0)?;
+        let mut frame = crate::Item {
+            context: context.clone(),
+            ..crate::Item::row(scope, Some(self.region), item, index)
+        };
+        let (id, body) = &self.text;
+        let result = body.run_with(&mut self.scratch, p, &mut frame);
+        let pc = body.return_pc();
+        let site = |e: Trap| e.at(ReadSite::Binding(*id));
+        let text = gated::binding_value(result, true, pc).map_err(site)?;
+        if let Some(value) = &text {
+            budget.charge_pc(value.text_len(), pc).map_err(site)?;
+        }
+        Ok((key, text, budget.0))
     }
 }
 

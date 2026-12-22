@@ -9,6 +9,7 @@ type Batch = {
   skipped: number,
   folder: bool,
   namesOnly: bool,
+  filtered: bool,
 }
 
 fn selected(notes: Note[], index: number) -> Note:
@@ -40,6 +41,7 @@ component SearchNotes:
   derive canCreate = batch.folder && !batch.namesOnly && batch.notes.length + batch.skipped < 32 && !reading
   derive term = query.trim().toLowerCase()
   derive matches = batch.notes.filter(note => term == "" || note.name.toLowerCase().includes(term) || note.body.toLowerCase().includes(term))
+  derive group = batch.namesOnly && matches.length > 0 && matches.length <= 32 ? matches.map(note => note.id).join(",") : ""
   derive current = selected(matches, cursor)
   derive byName = current.id.startsWith("name:")
   derive content = current.body.toLowerCase()
@@ -83,6 +85,10 @@ component SearchNotes:
     if canCreate:
       accepted = "new"
       close()
+  action searchInside:
+    if group != "":
+      accepted = `inside:${group}`
+      close()
   action chooseFiles:
     if batch.folder && (batch.notes.length == 0 || batch.namesOnly):
       accepted = "files"
@@ -101,7 +107,7 @@ component SearchNotes:
       head title="Find in notes"
       row height=32 align-items="center" gap=10:
         column width=6 height=26 border-radius=3 background-color="light-dark(#b65939, #ec956e)"
-        text (batch.folder ? "Notes folder" : "Find in notes") testId="scope" flex=1 font-size=23 font-weight=700 color="light-dark(#283b36, #f4f3ec)"
+        text (batch.filtered ? "Selected notes" : batch.folder ? "Notes folder" : "Find in notes") testId="scope" flex=1 font-size=23 font-weight=700 color="light-dark(#283b36, #f4f3ec)"
         if canCreate:
           button "New note…" press=newNote testId="new-note" aria-keyshortcuts="Control+N" appearance="none" width=122 height=32 border-radius=6 background-color="light-dark(#285e52, #8cdcc4)" color="light-dark(#ffffff, #12392f)" font-size=15 font-weight=600 display="flex" align-items="center" justify-content="center"
         elif batch.namesOnly:
@@ -110,7 +116,7 @@ component SearchNotes:
           button "Back" press=review testId="back" aria-keyshortcuts="Escape" appearance="none" width=86 height=32 border-radius=6 background-color="light-dark(#e5e8e1, #344542)" color="light-dark(#364d48, #edede4)" font-size=15 display="flex" align-items="center" justify-content="center"
         else:
           button "Cancel" press=cancel testId="cancel" aria-keyshortcuts="Escape" appearance="none" width=86 height=32 border-radius=6 background-color="light-dark(#e5e8e1, #344542)" color="light-dark(#364d48, #edede4)" font-size=15 display="flex" align-items="center" justify-content="center"
-      input id="find" testId="find" value=query input=search submit=review inputmode="search" maxlength=128 height=36 placeholder="Find notes" aria-label="Search selected notes"
+      input id="find" testId="find" autofocus=true value=query input=search submit=review inputmode="search" maxlength=128 height=36 placeholder="Find notes  ·  Enter for results" aria-label="Search selected notes"
       if pending(batch):
         text "Reading the selected notes…" font-size=16 color="light-dark(#38544a, #cfdbd6)"
       elif failed(batch):
@@ -146,7 +152,7 @@ component SearchNotes:
           for filter in [term] key=filter:
             list id="names" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=38 background-color="light-dark(#ffffff, #263431)":
               for hit, i in matches key=i:
-                button appearance="none" press=pick(i) width="100%" height=38 aria-label=`Select ${hit.name}` testId=`row-${i}` padding=0:
+                button appearance="none" text-align="start" press=pick(i) width="100%" height=38 aria-label=`Select ${hit.name}` testId=`row-${i}` padding=0:
                   row width="100%" height=38 align-items="center" gap=13 padding-right=14 box-sizing="border-box" background-color=(i == cursor ? "light-dark(#d8ebe3, #364f48)" : "light-dark(#ffffff, #263431)"):
                     column width=4 height=38 background-color=(i == cursor ? "light-dark(#317258, #abdbc7)" : "light-dark(#ffffff, #263431)")
                     text hit.name flex=1 min-width=0 testId=`name-${i}` font-size=16 font-weight=600 color="light-dark(#263e36, #f2f4eb)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -154,7 +160,7 @@ component SearchNotes:
           for filter in [term] key=filter:
             list id="results" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=64 background-color="light-dark(#ffffff, #263431)":
               for hit, i in matches key=i:
-                button appearance="none" press=pick(i) width="100%" height=64 aria-label=`Select ${hit.name}, ${i == cursor && count > 0 ? passage : preview(hit, term)}` testId=`row-${i}` padding=0:
+                button appearance="none" text-align="start" press=pick(i) width="100%" height=64 aria-label=`Select ${hit.name}, ${i == cursor && count > 0 ? passage : preview(hit, term)}` testId=`row-${i}` padding=0:
                   row width="100%" height=64 align-items="center" gap=13 padding-right=14 box-sizing="border-box" background-color=(i == cursor ? "light-dark(#d8ebe3, #364f48)" : "light-dark(#ffffff, #263431)"):
                     column width=4 height=64 background-color=(i == cursor ? "light-dark(#317258, #abdbc7)" : "light-dark(#ffffff, #263431)")
                     column flex=1 min-width=0 gap=3:
@@ -165,7 +171,11 @@ component SearchNotes:
       if !pending(batch) && !failed(batch):
         row height=38 align-items="center" gap=14:
           if batch.namesOnly:
-            text (batch.notes.length == 0 ? "Choose individual files or cancel" : "Choose files to search inside up to 32 notes") font-size=14 color="light-dark(#455c55, #cedbd4)" flex=1
+            if group != "":
+              text "Search text up to 16 KiB per note" flex=1 font-size=14 color="light-dark(#455c55, #cedbd4)"
+              button (matches.length == 1 ? "Search in 1 note" : `Search in ${matches.length} notes`) id=`inside-${group}` press=searchInside testId="inside" width=168 height=36 font-size=15 font-weight=600 border-radius=6 appearance="none" display="flex" align-items="center" justify-content="center" background-color="light-dark(#e5e8e1, #344542)" color="light-dark(#364d48, #edede4)"
+            else:
+              text (batch.notes.length == 0 ? "Choose individual files or cancel" : "Filter to 32 names or fewer to search inside notes") font-size=14 color="light-dark(#455c55, #cedbd4)" flex=1
           elif byName:
             text "Open reads the current file with this name, up to 16 MiB." testId="open-current" flex=1 font-size=14 color="light-dark(#455c55, #cedbd4)"
           elif batch.folder && batch.notes.length == 0:
