@@ -91,12 +91,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && calls;
     let computed = FILTER && ROWS == 2;
-    let (expected, mounted, producer) = match goal {
-        Goal::Choice => (None, FILTER, false),
-        Goal::Input(ty, mounted) => (Some(ty), FILTER && mounted, false),
-        Goal::Positions(mounted) => (None, mounted, computed),
-        Goal::Payload(_) => (None, FILTER, computed),
-        Goal::Producer(ty, mounted) => (Some(ty), mounted, computed),
+    let producer = computed && !matches!(goal, Goal::Choice | Goal::Input(..));
+    let (expected, mounted) = match goal {
+        Goal::Choice | Goal::Payload(_) => (None, FILTER),
+        Goal::Positions(mounted) => (None, mounted),
+        Goal::Input(ty, mounted) | Goal::Producer(ty, mounted) => (Some(ty), FILTER && mounted),
     };
     let scope = checked.scope;
     let inputs = scope.filter(|_| COMPONENTS).and_then(|s| s.inputs.as_ref());
@@ -214,7 +213,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             };
         }
         let mut detail = Plain;
-        let mut operand_kind = |ty| {
+        // Capturing producer here keeps computed list calls in direct row products.
+        let mut operand_kind = |ty, producer: bool| {
             let row = plan.type_(ty);
             match row.kind {
                 String => {
@@ -250,9 +250,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             Op::Number if step.number.is_finite() => Number,
             Op::LoadSlot | Op::LoadDerive => {
                 let ty = checked_input(checked, arm, step.op, arg as u32, producer)?;
-                operand_kind(ty)?
+                operand_kind(ty, producer)?
             }
-            Op::LoadResource if producer => operand_kind(plan.resources.get(arg as usize)?.ty)?,
+            Op::LoadResource if producer => {
+                operand_kind(plan.resources.get(arg as usize)?.ty, true)?
+            }
             Op::FailureResource | Op::FailureMutation | Op::FailureMoreResource if producer => {
                 // Inlined matches need no record in the plan's type table.
                 detail = Failure;
@@ -266,7 +268,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                 if plan.str(resource.source) != "exactViewport" || row.kind != Record {
                     return None;
                 }
-                operand_kind(resource.ty)?
+                operand_kind(resource.ty, false)?
             }
             Op::LoadItem | Op::LoadBound | Op::LoadIndex if ROWS != 0 => {
                 let source =
@@ -309,7 +311,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                     }
                 }
                 let input = |arm, op, id| checked_input(checked, arm, op, id, false);
-                frame_input(plan, source, step.op, input, operand_kind)?
+                frame_input(plan, source, step.op, input, |ty| operand_kind(ty, false))?
             }
             Op::BindLocal if producer || stack.last()?.0 == Bool => {
                 locals.push(stack.pop()?);
@@ -323,7 +325,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             Op::Field if producer || target.is_none() => match stack.pop()? {
                 (Record, Typed(ty)) => {
                     let field = plan.type_(ty).fields.iter().nth(arg as usize)?;
-                    operand_kind(plan.field(field).ty)?
+                    operand_kind(plan.field(field).ty, producer)?
                 }
                 (Record, Failure) if (arg as usize) < Plan::FAILURE_FIELDS.len() => String,
                 _ => return None,
