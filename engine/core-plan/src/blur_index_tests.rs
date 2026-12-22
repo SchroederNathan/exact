@@ -10,6 +10,8 @@ fn an_index_guard_can_count_computed_lists() {
         r#"data.filter(s => s.isEmpty() ? false : s == query).map(s => s.trim())"#,
         "data.slice(0, data.length)",
         "sortBy(data, name => name)",
+        r#"sortBy(sortBy(data, name => name), name => name.isEmpty() ? 0 : name.length, "desc")"#,
+        "data.map(name => sortBy(data, other => other == name ? 1 : 2)).flat()",
         "range(data.length + 1)",
         "range(count + 1)",
         "range(max(1, sum([count, 2])))",
@@ -224,6 +226,87 @@ component App:
         p.code.to_mut()[body.offset as usize + load.pc + 1] = 1;
         check_filter_mount(&p, false);
     }
+}
+
+#[test]
+fn a_row_source_unwraps_only_the_present_option() {
+    let mut p = plan(
+        r#"component App:
+  state maybe: string[]? = none
+  state query = ""
+  derive names = match maybe { case some(xs) => xs, case none => ["Peak"] }
+  view:
+    column:
+      for name, i in names key=i:
+        text name filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")
+"#,
+    );
+    check_filter_mount(&p, true);
+    let mut asm = exact_plan::asm::Asm::new();
+    asm.load_slot(exact_plan::SlotsId(0)).simple(Opcode::Unwrap);
+    replace_row_source(&mut p, asm);
+    check_filter_mount(&p, false);
+    let mut bypass = exact_plan::asm::Asm::new();
+    let unwrap = bypass.label();
+    let missing = bypass.label();
+    let end = bypass.label();
+    bypass
+        .load_slot(exact_plan::SlotsId(0))
+        .bool(false)
+        .jump_if_false(unwrap)
+        .jump_if_none(missing)
+        .place(unwrap)
+        .simple(Opcode::Unwrap)
+        .jump(end)
+        .place(missing)
+        .simple(Opcode::Pop)
+        .list(0)
+        .place(end);
+    replace_row_source(&mut p, bypass);
+    check_filter_mount(&p, false);
+}
+
+fn replace_row_source(p: &mut Plan, asm: exact_plan::asm::Asm) {
+    let bytes = asm.finish();
+    p.derives[0].body = Code {
+        offset: p.code.len() as u32,
+        len: bytes.len() as u32,
+    };
+    p.code.to_mut().extend(bytes);
+}
+
+#[test]
+fn a_row_source_sorts_with_one_key_per_item() {
+    let mut p = plan(
+        r#"component App:
+  state names = ["Lake", "Hill"]
+  state other = ["Peak"]
+  state query = ""
+  derive sorted = sortBy(names, name => name)
+  view:
+    column:
+      for name, i in sorted key=i:
+        text name filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")
+"#,
+    );
+    check_filter_mount(&p, true);
+    let mut asm = exact_plan::asm::Asm::new();
+    let end = asm.label();
+    asm.load_slot(exact_plan::SlotsId(0))
+        .bind_local()
+        .load_slot(exact_plan::SlotsId(1))
+        .bind_local()
+        .load_local(0)
+        .load_local(1)
+        .each_item(Opcode::Map, end)
+        .load_local(2)
+        .place(end)
+        .bool(false)
+        .call(Stdlib::SortBy)
+        .drop_local()
+        .drop_local();
+    replace_row_source(&mut p, asm);
+    check_filter_mount(&p, false);
 }
 
 #[test]

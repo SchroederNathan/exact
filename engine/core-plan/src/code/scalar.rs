@@ -199,6 +199,17 @@ enum Goal {
     Producer(TypesId, bool),
 }
 
+// Lowering tests an option just before unwrapping it. For sortBy it loads
+// the same local twice and maps the second copy to one key per item.
+#[derive(PartialEq)]
+enum Prefix {
+    Present,
+    Local(u64),
+    Copies,
+    Keys,
+    Direction,
+}
+
 pub(crate) fn boolean_choice<const COMPONENTS: bool>(
     p: &Plan,
     arm: Option<ArmsId>,
@@ -336,7 +347,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
     let mut locals = Vec::new();
     let mut falls_through = true;
     let mut skip_to = 0;
-    let mut callbacks = Vec::<(usize, Vec<Operand>, Option<Detail>)>::new();
+    let mut callbacks = Vec::<(usize, Vec<Operand>, Option<Detail>, bool)>::new();
+    let mut prefix = None;
     let join = |pc: u64, level: usize| (level as u128) << 64 | u128::from(pc);
     let mut ops = exact_plan::bytecode::instructions_of(plan.code_at(b.expr)).peekable();
     while let Some(step) = ops.next() {
@@ -359,7 +371,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                 break target;
             }
             let [output] = stack[..] else { return None };
-            let (_, saved, filtered) = callbacks.pop()?;
+            let (_, saved, filtered, keys) = callbacks.pop()?;
+            prefix = keys.then_some(Prefix::Keys);
             stack = saved;
             locals.truncate(locals.len().checked_sub(2)?);
             let item = match filtered {
@@ -373,6 +386,17 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
             Some(combine(plan, &checked.nested, stack.pop()?, stack.pop()?)?.0)
         };
         let arg = step.args[0];
+        // A jump into the sequence bypasses its proof.
+        let prior = prefix.take().filter(|_| target.is_none());
+        if producer {
+            prefix = match step.op {
+                Op::JumpIfNone => Some(Prefix::Present),
+                Op::LoadLocal if prior == Some(Prefix::Local(arg)) => Some(Prefix::Copies),
+                Op::LoadLocal => Some(Prefix::Local(arg)),
+                Op::Bool if prior == Some(Prefix::Keys) => Some(Prefix::Direction),
+                _ => None,
+            };
+        }
         let mut detail = Plain;
         let mut operand_kind = |ty| {
             let row = plan.type_(ty);
@@ -483,7 +507,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                 detail = Empty;
                 Optional
             }
-            Op::Unwrap if producer && stack.last()?.0 == Optional => {
+            Op::Unwrap if producer && prior == Some(Prefix::Present) => {
                 let inner = stack.pop()?.1;
                 stack.push(element(plan, &checked.nested, inner)?);
                 continue;
@@ -515,18 +539,23 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
             }
             Op::Map | Op::Filter if producer && stack.last()?.0 == List => {
                 let end = arg as usize;
+                let keys = step.op == Op::Map && prior == Some(Prefix::Copies);
                 if stack.last()?.1 == Empty {
                     skip_to = end;
+                    prefix = keys.then_some(Prefix::Keys);
                 } else {
                     let input = stack.pop()?.1;
                     locals.extend([element(plan, &checked.nested, input)?, (Number, Plain)]);
                     let filtered = (step.op == Op::Filter).then_some(input);
-                    callbacks.push((end, core::mem::take(&mut stack), filtered));
+                    callbacks.push((end, core::mem::take(&mut stack), filtered, keys));
                 }
                 continue;
             }
             Op::Call if producer => {
                 let call = Stdlib::from_wire(arg as u8)?;
+                if call == Stdlib::SortBy && prior != Some(Prefix::Direction) {
+                    return None;
+                }
                 let operand = producer_call(plan, &checked.nested, &mut stack, call)?;
                 stack.push(operand);
                 continue;
