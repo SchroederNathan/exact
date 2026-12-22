@@ -190,8 +190,9 @@ impl Item {
             let transferred = transfer_cross
                 .filter(|_| !measure_cross && !needs_inline_fit)
                 .filter(|_| {
-                    keywords.basis().is_none()
-                        && (ratio_block || keywords.preferred(axis).is_none())
+                    ratio_column
+                        || keywords.basis().is_none()
+                            && (ratio_block || keywords.preferred(axis).is_none())
                 })
                 .and_then(|v| metrics.ratio(s, axis, v))
                 .map(|v| (v - metrics.edges[axis]).max(ZERO));
@@ -602,6 +603,9 @@ impl Item {
                 inline = inline.min(max).max(min);
             }
             if let Some(content) = self.fit_block_limits(s, inline) {
+                // A ratio can give descendants a definite height even
+                // when the column's own height is automatic.
+                self.basis_definite |= c.main == 1;
                 self.base.get_or_insert(content);
             }
         }
