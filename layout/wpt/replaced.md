@@ -52,8 +52,9 @@ Both browser documents start without `src` and run the original script.
   these names in the pinned browser.
 
 Run layout once with no natural dimensions or ratio. Read the PNG
-dimensions from the verified bytes and update the measured leaf and its
-preferred ratio in one transaction. Revalidate from the root before the
+dimensions from the verified bytes. Refuse dimensions outside the
+`LayoutUnit` range before updating the measured leaf and its preferred
+ratio in one transaction. Revalidate from the root before the
 check. For example, a 120 px wide image with `height:100%` in a block of
 automatic height is 60 px tall for a 2∶1 image and 240 px for a 1∶2 image.
 [CSS 2 §10.5](https://www.w3.org/TR/CSS22/visudet.html#the-height-property) ·

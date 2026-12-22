@@ -25,10 +25,16 @@ pub(crate) const ROW: &str = r#"<style>.row {display:flex}</style>
 fn images() -> crate::Files {
     let mut files = fixture_files();
     // Only IHDR supplies dimensions. The browser replay uses complete PNGs.
-    let header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0";
-    for (name, w, h) in [("wide", 60, 30), ("tall", 30, 60)] {
+    let header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    for (name, w, h) in [
+        ("wide", 60_u32, 30_u32),
+        ("tall", 30, 60),
+        ("too-wide", 1 << 25, 30),
+        ("too-tall", 30, 1 << 25),
+    ] {
         let mut bytes = header.to_vec();
-        bytes.extend([w, 0, 0, 0, h]);
+        bytes.extend(w.to_be_bytes());
+        bytes.extend(h.to_be_bytes());
         files.insert(format!("images/{name}.png"), bytes);
     }
     files
@@ -78,6 +84,35 @@ fn unsupported(page: &str) {
         matches!(result, Outcome::Unsupported(_)),
         "{result:?} for {page}"
     );
+}
+
+#[test]
+fn an_unrepresentable_natural_size_is_refused_before_publication() {
+    for name in ["too-wide.png", "too-tall.png"] {
+        for page in [
+            ROW.replace("wide.png", name),
+            format!(
+                r#"<img id="t" src="images/{name}" data-expected-width="1"><script>checkLayout('#t')</script>"#
+            ),
+        ] {
+            let result = run(&page).outcome;
+            assert!(
+                matches!(&result, Outcome::Unsupported(reason) if reason == "length out of range"),
+                "{page}: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn loaded_images_and_their_flex_rows_exclude_intrinsic_size_keywords() {
+    for keyword in ["min-content", "max-content", "fit-content"] {
+        unsupported(&ROW.replace("<img ", &format!("<img style='width:{keyword}' ")));
+        unsupported(&ROW.replace(
+            r#"class="row" data-expected-width"#,
+            &format!(r#"class="row" style="height:{keyword}" data-expected-width"#),
+        ));
+    }
 }
 
 #[test]

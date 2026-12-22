@@ -967,6 +967,7 @@ fn image_labels(
             .parent
             .is_some_and(|p| computed[p].style.display == Display::Flex);
         if s.writing != Writing::default()
+            || s.flex_item_keywords != exact_layout::FlexItemKeywords::default()
             || !s
                 .size
                 .iter()

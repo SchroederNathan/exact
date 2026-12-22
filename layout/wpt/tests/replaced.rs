@@ -2,7 +2,7 @@ use crate::input::{related, Files};
 use exact_layout::{
     AspectRatio, BoxStyle, Display, FlexDirection, FloatSide, LayoutSession, LayoutTree,
     LayoutUnit, LeafFailure, LeafMetrics, LeafSizing, LengthValue, MeasureLeaf, NodeKey, Position,
-    Writing,
+    Rounding, Writing,
 };
 use std::rc::Rc;
 
@@ -155,7 +155,9 @@ impl ReplacedInfo {
         if vertical {
             size.swap(0, 1);
         }
-        let mut leaf = LeafMetrics::fixed(size.map(crate::parity::unit));
+        let [inline, block] = size
+            .map(|v| LayoutUnit::from_f32(v, Rounding::Trunc).map_err(|_| "length out of range"));
+        let mut leaf = LeafMetrics::fixed([inline?, block?]);
         leaf.has_natural_size = matches!(self.dimensions, Dimensions::Natural(_));
         let natural = self.ratio.filter(|&(w, h)| w > 0. && h > 0.);
         // `LeafMetrics.ratio` is logical inline / logical block.
