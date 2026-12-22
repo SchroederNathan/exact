@@ -50,14 +50,23 @@ impl Intrinsic {
         let c = &self.c;
         let orthogonal = vertical(s.writing) != vertical(c.writing);
         let child_inline_axis = usize::from(orthogonal);
-        let basis = item.base.map(|v| v + item.metrics.edges[item.axis]);
-        if c.main == 0 && !orthogonal && item.has_keywords(s, child_inline_axis) {
-            item.resolve_inline_keywords(s, sizes.max_content, sizes);
+        // A ratio transfer supplies a content basis for distribution. Only a
+        // resolved basis length can clamp the preferred contribution (§9.9.3).
+        let basis = item
+            .base
+            .filter(|_| item.basis_from_length)
+            .map(|v| v + item.metrics.edges[item.axis]);
+        let mut contribution = sizes;
+        if c.main == 0 && !orthogonal {
+            let fitted = item.resolve_inline_keywords(s, sizes.max_content, sizes);
+            if !s.ratio_can_grow_to_content(0) {
+                contribution = fitted;
+            }
         }
         if c.main == 0 {
             item.supply_content(s, sizes.min_content, sizes.max_content, replaced);
         }
-        let sizes = item.wrapped_column_sizes(s, c, sizes);
+        let sizes = item.wrapped_column_sizes(s, c, contribution);
         let pref_kw = item.keywords.preferred(child_inline_axis);
         for (i, contribution) in [sizes.min_content, sizes.max_content]
             .into_iter()

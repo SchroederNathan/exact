@@ -53,6 +53,53 @@ fn a_content_flex_basis_transfers_a_definite_cross_size_before_flexing() {
 }
 
 #[test]
+fn a_transferred_content_basis_does_not_clamp_the_intrinsic_row_width() {
+    for (basis, preferred, row, used) in [
+        ("content", 19, 19, 38),
+        ("content", 75, 75, 38),
+        ("0%", 19, 19, 19),
+        ("48px", 19, 48, 48),
+        ("auto", 19, 19, 19),
+    ] {
+        let rule = format!("flex:0 0 {basis};width:{preferred}px;height:19px");
+        for item in [
+            format!(
+                r#"<canvas width="40" height="20" style="{rule}" data-expected-width="{used}"></canvas>"#
+            ),
+            format!(r#"<div style="aspect-ratio:2;{rule}" data-expected-width="{used}"></div>"#),
+        ] {
+            admit(
+                &format!(
+                    r#"<div id="t" style="display:inline-flex" data-expected-width="{row}">{item}</div>"#
+                ),
+                CHECK,
+            );
+        }
+    }
+}
+
+#[test]
+fn an_intrinsic_row_keeps_the_content_floor_only_for_an_automatic_minimum() {
+    for display in ["flex", "grid", "block"] {
+        for (minimum, row) in [("auto", 43), ("0", 38)] {
+            for width in ["auto", "min-content", "max-content"] {
+                let used = if width == "auto" { row } else { 38 };
+                admit(
+                    &format!(
+                        r#"<div id="t" style="display:inline-flex" data-expected-width="{row}">
+                        <div style="display:{display};flex:0 0 content;aspect-ratio:2;
+                                    width:{width};height:19px;min-width:{minimum}" data-expected-width="{used}">
+                            <div style="width:43px;height:31px;flex:none"></div>
+                        </div></div>"#
+                    ),
+                    CHECK,
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_column_ratio_uses_the_inline_fit_even_with_an_intrinsic_height() {
     for display in ["flex", "grid", "block"] {
         for (basis, height, align, extra, width, used) in [

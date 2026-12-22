@@ -55,6 +55,7 @@ pub(crate) struct Item {
     ratio_inline_bounds: bool,
     needs_inline_fit: bool,
     pub base: Option<U>, // content box
+    pub basis_from_length: bool,
     pub basis_definite: bool,
     pub minimum: Option<U>,
     pub deferred: bool,
@@ -224,6 +225,7 @@ impl Item {
             ratio_inline_bounds,
             needs_inline_fit,
             base,
+            basis_from_length: explicit.is_some(),
             basis_definite: base.is_some(),
             minimum: (!automatic && !measure_minimum)
                 .then_some(metrics.min[axis] - metrics.edges[axis]),
