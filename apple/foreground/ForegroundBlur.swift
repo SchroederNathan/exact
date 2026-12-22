@@ -98,12 +98,8 @@ extension CIContext {
     view.setNeedsDisplay()
   }
 
-  func draw(in view: UIView, text: () -> Void) {
-    let bounds = view.bounds
-    guard radius > 0, let renderer, !bounds.isEmpty else {
-      text()
-      return
-    }
+  func draw(in view: UIView, bounds: CGRect, text: () -> Void) {
+    guard let renderer, !view.bounds.isEmpty else { return text() }
     let format = UIGraphicsImageRendererFormat(for: view.traitCollection)
     format.opaque = false
     let source = UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in text() }
@@ -114,10 +110,7 @@ extension CIContext {
     let scale = source.scale
     let blurred = CIImage(cgImage: pixels).applyingGaussianBlur(sigma: Double(radius * scale))
     let extent = blurred.extent.integral
-    guard let image = renderer.createCGImage(blurred, from: extent) else {
-      layer.contents = nil
-      return
-    }
+    let image = renderer.createCGImage(blurred, from: extent)
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     view.clipsToBounds = false
@@ -142,7 +135,11 @@ private final class BlurredTextLabel: PlatformLabel, ForegroundBlurSurface {
     }
   }
 
-  override func drawText(in rect: CGRect) {
-    foregroundInk.draw(in: self) { super.drawText(in: rect) }
+  // A zero radius keeps this label. UIKit draws the sharp edge strips itself.
+  override func draw(_ rect: CGRect) {
+    guard foregroundInk.renderer != nil else { return super.draw(rect) }
+    foregroundInk.draw(in: self, bounds: prepareBlurBounds(self)) { super.drawText(in: bounds) }
   }
 }
+
+@MainActor private func prepareBlurBounds(_ label: some UIView) -> CGRect { label.bounds }
