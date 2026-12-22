@@ -378,16 +378,6 @@ impl Layout {
                         self.space.available[0] =
                             Available::Definite(width + self.c.metrics.edges[0]);
                     }
-                    if self.c.definite[0] {
-                        self.c.gap[0] = match resolve_length(
-                            parent.gap[0],
-                            self.c.inner[0],
-                            ctx.tree.calc_table(),
-                        ) {
-                            Ok(gap) => gap.unwrap_or(ZERO).max(ZERO),
-                            Err(error) => return Some(error.into()),
-                        };
-                    }
                     self.phase = Phase::Collect;
                 }
                 Phase::BaseFitAnswer(offer, fitted_minimum, max_first) => {

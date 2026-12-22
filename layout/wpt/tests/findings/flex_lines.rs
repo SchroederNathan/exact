@@ -876,6 +876,11 @@ fn balanced_flex_lines_move_the_third_item_before_distributing_space() {
         fixture(&greedy, CHECK, HARNESS).outcome,
         Outcome::Differs(_)
     ));
+    let fitted = BALANCED.replace(
+        "display:flex;width:100px;gap:10px",
+        "display:inline-flex;gap:10px 10%",
+    );
+    admit(&fitted, CHECK);
     let reversed = BALANCED.replace(r#"data-offset-y="20""#, r#"data-offset-y="0""#);
     for rule in [
         "flex-wrap:wrap-reverse balance",

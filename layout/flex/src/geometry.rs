@@ -162,6 +162,19 @@ pub(crate) struct Container {
     pub text_orientation: TextOrientation,
 }
 
+// A cyclic inline gap contributes zero during intrinsic measurement. Once
+// fitted, the inner width resolves it even if the flex basis is indefinite.
+pub(crate) fn gaps(
+    style: &BoxStyle,
+    basis: [Option<U>; 2],
+    calc: &CalcTable,
+) -> Result<[U; 2], UnitDiagnostic> {
+    if style.gap[0].is_zero_px() && style.gap[1].is_zero_px() {
+        return Ok([ZERO; 2]);
+    }
+    Ok(resolve_lengths(style.gap, basis, calc)?.map(|v| v.unwrap_or(ZERO).max(ZERO)))
+}
+
 impl Container {
     #[inline(never)]
     pub fn new(
@@ -252,9 +265,6 @@ impl Container {
             flex_reverse[0] ^ (s.writing.direction == Direction::Rtl),
             flex_reverse[1] ^ (s.writing.mode == WritingMode::VerticalRl),
         ];
-        // The style table indexes gaps by the logical axis in which space is inserted.
-        let gap = resolve_lengths(s.gap, [inner[0].filter(|_| definite[0]), block_basis], calc)?
-            .map(|v| v.unwrap_or(ZERO).max(ZERO));
         Ok(Self {
             metrics,
             content_limits,
@@ -265,7 +275,7 @@ impl Container {
             main,
             reverse,
             flex_reverse,
-            gap,
+            gap: gaps(s, [inner[0], block_basis], calc)?,
             writing: s.writing,
             text_orientation: s.text_orientation,
         })
@@ -340,10 +350,8 @@ impl Container {
             self.inner[1] = Some(block);
             self.block_basis = Some(block);
             self.definite[1] = true;
-            self.gap[1] = resolve_length(style.gap[1], Some(block), calc)?
-                .unwrap_or(ZERO)
-                .max(ZERO);
         }
+        self.gap = gaps(style, self.item_basis(), calc)?;
         Ok(())
     }
     pub fn basis(&self) -> [Option<U>; 2] {

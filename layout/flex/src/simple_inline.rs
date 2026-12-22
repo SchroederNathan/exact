@@ -221,18 +221,8 @@ fn solve_simple_flex(
             return None;
         }
     }
-    let c_gap = if s.gap[0].is_zero_px() && s.gap[1].is_zero_px() {
-        [ZERO; 2]
-    } else {
-        resolve_lengths(
-            s.gap,
-            [0, 1].map(|i| c_inner[i].filter(|_| c_definite[i])),
-            calc,
-        )
-        .ok()?
-        .map(|v| v.unwrap_or(ZERO).max(ZERO))
-    };
     let item_basis = [c_inner[0], c_inner[1].filter(|_| c_definite[1])];
+    let c_gap = gaps(s, item_basis, calc).ok()?;
     if !(c_inner[a].is_some() && c_definite[a] && s.flex_wrap == FlexWrap::Nowrap) {
         sole_flex = None;
     }

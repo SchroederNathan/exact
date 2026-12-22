@@ -63,6 +63,45 @@ fn zero_main_space_gives_each_balanced_item_a_line() {
 }
 
 #[test]
+fn a_percentage_gap_uses_the_fitted_width_when_breaking_lines() {
+    let card = BoxStyle {
+        size: [Px(30.), Px(14.)],
+        flex_shrink: 0.,
+        ..item(30.)
+    };
+    let cards = [card.clone(), card];
+    for (display, fitted) in [
+        (Display::InlineFlex, None),
+        (Display::Flex, Some((px(60.), Definite(false)))),
+    ] {
+        let space = ConstraintSpace {
+            fixed: [fitted, None],
+            ..Default::default()
+        };
+        for wrap in [FlexWrap::Balance, FlexWrap::Wrap] {
+            let style = BoxStyle {
+                display,
+                size: [LengthValue::Auto; 2],
+                flex_wrap: wrap,
+                gap: [LengthValue::Percent(0.1); 2],
+                ..container()
+            };
+            for slice in [1, u32::MAX] {
+                let (tree, root) = flat(style.clone(), &cards);
+                let (laid, _) = run(tree, root, space, flex_factory, slice);
+                let size = laid.fragments[laid.root.0 as usize].size;
+                assert_eq!(
+                    [size.width, size.height],
+                    [60., 28.].map(px),
+                    "{wrap:?} {display:?} {slice}"
+                );
+                assert_eq!(children(&laid)[1].0.y, px(14.));
+            }
+        }
+    }
+}
+
+#[test]
 fn balance_preserves_signed_margins_for_the_freeze_loop() {
     let parent = BoxStyle {
         flex_wrap: FlexWrap::Balance,
