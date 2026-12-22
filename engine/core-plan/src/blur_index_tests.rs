@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn a_filter_keeps_the_item_type_of_a_zero_length_slice() {
+    for end in [0, 1] {
+        for call in ["", " && query.trim().isEmpty()"] {
+            let source = format!(
+                r#"component App:
+  state names = ["Lake"]
+  state query = " "
+  view:
+    column:
+      for name, i in names.slice(0, {end}) key=i:
+        text name filter=(name == ""{call} ? "none" : "blur(2px)")
+"#
+            );
+            check_filter_mount(&plan(&source), true);
+        }
+    }
+}
+
+#[test]
 fn a_blur_guard_compares_numeric_items_with_known_values_or_bounds() {
     for rows in ["[1]", "[[1, 2], [3]].map(xs => xs.length)"] {
         let mut p = plan(&format!(

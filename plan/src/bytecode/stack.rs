@@ -716,7 +716,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
 
     fn limit(&mut self, p: &Plan, value: Operand, maximum: Option<u32>) -> Option<Operand> {
         let (List, item) = value else { return None };
-        if item == Empty || maximum == Some(0) {
+        if item == Empty {
             return Some((List, Empty));
         }
         Some((List, self.wrap(self.element(p, item)?, maximum)))
