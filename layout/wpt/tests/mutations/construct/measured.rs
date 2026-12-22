@@ -243,8 +243,8 @@ pub(super) fn expand(
     if n == 0 || n > (MAX_ACTIONS - 8) / (8 + 3 * count) || nodes > MAX_ACTIONS / count {
         return None;
     }
-    let mut attr = root.value().attrs.first()?.0.clone();
-    attr.local = "class".into();
+    let mut class_attribute = root.value().attrs.first()?.0.clone();
+    class_attribute.local = "class".into();
     // Replacing the element clears scraper's cached class list.
     let add = |node: &mut scraper::Node, tokens: &[&str]| {
         let scraper::Node::Element(element) = node else {
@@ -263,8 +263,8 @@ pub(super) fn expand(
             }
         }
         let names = names.join(" ");
-        updated.attrs.retain(|(k, _)| *k != attr);
-        updated.attrs.push((attr.clone(), names.into()));
+        updated.attrs.retain(|(k, _)| *k != class_attribute);
+        updated.attrs.push((class_attribute.clone(), names.into()));
         updated.attrs.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         *element = updated;
         Some(())
