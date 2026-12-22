@@ -1,12 +1,12 @@
 directory	selected	matched	differs	unsupported	refused	trapped	matched-sha256
 css/CSS2	18	17	0	1	0	0	fcf2bf4bfacb652b3a2ea391f497c954e2944f05ab62c40bf4b3e27a8f697f7b
-css/css-align	107	69	0	38	0	0	09aa54e22e84d0f5ac9724536b34c9f210b85d2c546baabde6b9c8464b1739fb
+css/css-align	107	70	0	37	0	0	8bfa9cd472d1c60a12fd2b28fe734de3c1389d468b85d84c9ad17d2129ffeb1e
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-flexbox	235	168	0	67	0	0	d1f01a4b16236165199e80acb44c791fa8ec546c73e0285535a26bf89ebb17a7
 css/css-grid	574	286	0	288	0	0	40eb895038084fa4a3caf6f8dfab104a8335190a56d99aef902cfc021f7207d1
 css/css-position	4	2	0	2	0	0	5e9eec89eb8762d17e74a38feecf97d82c31a01c9591a5c12cbdeecd328aeb3c
-css/css-sizing	100	70	0	30	0	0	1d1d582646949bedcf267db38cb5a2a274cc4503210585fe72b5669cf59a0637
+css/css-sizing	100	71	0	29	0	0	e556f6fb3f9c2b90b7da87451a5f8accc168acace237198116e9db4e46090b80
 css/css-values	10	10	0	0	0	0	b23db708af6f80c59de0914dd23f4820a591c038caf3e9546cabbf1a2af2d9b8
 # matched files
 css/CSS2/floats/zero-space-between-floats-001.html
@@ -73,6 +73,7 @@ css/css-align/abspos/table-align-self-stretch.html
 css/css-align/abspos/table-justify-self-stretch.html
 css/css-align/baseline-rules/synthesized-baseline-inline-block-001.html
 css/css-align/blocks/align-content-block-float-001.html
+css/css-align/blocks/justify-self-block-in-inline.html
 css/css-align/blocks/justify-self-htb-ltr-htb.html
 css/css-align/blocks/justify-self-htb-ltr-vlr.html
 css/css-align/blocks/justify-self-htb-ltr-vrl.html
@@ -584,6 +585,7 @@ css/css-sizing/replaced-min-width-greater-than-max-width.html
 css/css-sizing/stretch/aspect-ratio-1.html
 css/css-sizing/stretch/auto-margins-1.html
 css/css-sizing/stretch/block-height-005.html
+css/css-sizing/stretch/block-height-011.html
 css/css-sizing/stretch/content-contribution-001.html
 css/css-sizing/stretch/flex-basis-1.html
 css/css-sizing/stretch/flex-item-height-001.html
