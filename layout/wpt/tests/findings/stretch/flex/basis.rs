@@ -213,6 +213,33 @@ fn the_orthogonal_block_offer_is_independent_of_the_main_minimum() {
 }
 
 #[test]
+fn column_stretch_sizes_the_canvas_for_the_basis_and_automatic_minimum() {
+    for (display, align, basis, preferred, column, width, height) in [
+        ("grid", "stretch", "content", 19, 120, 120, 60),
+        ("flex", "stretch", "content", 19, 120, 120, 60),
+        ("flex", "stretch", "auto", 19, 120, 120, 19),
+        ("flex", "stretch", "max-content", 75, 150, 150, 75),
+        ("flex", "stretch", "34px", 75, 150, 150, 75),
+        ("flex", "start", "34px", 75, 150, 68, 34),
+    ] {
+        admit(
+            &format!(
+                r#"<div id="t" style="display:inline-flex;flex-direction:column;align-items:{align}"
+                        data-expected-width="{column}" data-expected-height="{}">
+                    <div style="display:{display};height:{preferred}px;flex:0 0 {basis}"
+                            data-expected-width="{width}" data-expected-height="{height}">
+                        <canvas width="44" height="22" style="display:block;width:100%"></canvas>
+                    </div>
+                    <div style="width:120px;height:10px"></div>
+                </div>"#,
+                height + 10
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
 fn a_fitted_column_width_stretches_the_item_before_ratio_transfer() {
     for (basis, limits, column, width, height, child) in [
         ("auto", "", 120, 120, 60, 30),

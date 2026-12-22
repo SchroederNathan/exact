@@ -53,6 +53,12 @@ pub(crate) struct Item {
     pub final_id: Option<FragmentId>,
 }
 
+// A single column can stretch items to its fitted width before measuring
+// their content. A row needs a definite height and wrapping needs line sizes.
+fn stretch_line(c: &Container, stretch: bool, single_line: bool) -> Option<U> {
+    c.inner[1 - c.main].filter(|_| stretch && single_line && (c.main == 1 || c.definite[1]))
+}
+
 impl Item {
     pub fn shares_baseline(&self, c: &Container) -> bool {
         matches!(self.align, AlignItems::Baseline | AlignItems::LastBaseline)
@@ -135,11 +141,8 @@ impl Item {
         let cross = metrics.size[other]
             .filter(|_| !measure_cross)
             .map(|v| metrics.clamp(other, v));
-        // A column's fitted width is available for stretching before it
-        // supplies a percentage basis. A wrapping line still has to be sized.
-        let stretch_line = stretch && single_line && (c.main == 1 || c.definite[1]);
         let transfer_cross = cross.or_else(|| {
-            let line = c.inner[1 - c.main].filter(|_| stretch_line)?;
+            let line = stretch_line(c, stretch, single_line)?;
             let [start, end] = c.sides(1 - c.main);
             Some(metrics.clamp(other, line - margin[start] - margin[end]))
         });
@@ -367,8 +370,7 @@ impl Item {
             space.stretch_fit[b] = self.cross_offer(c);
         }
         let cross = self.cross.or_else(|| {
-            (self.stretch && self.single_line && c.definite[1 - c.main])
-                .then(|| self.stretched(c, c.inner[1 - c.main].unwrap()))
+            stretch_line(c, self.stretch, self.single_line).map(|line| self.stretched(c, line))
         });
         if let Some(v) = cross {
             space.fixed[b] = Some((v, Definite(true)));
@@ -393,7 +395,7 @@ impl Item {
             return None;
         }
         let fixed =
-            self.cross.is_some() || self.stretch && self.single_line && c.definite[1 - c.main];
+            self.cross.is_some() || stretch_line(c, self.stretch, self.single_line).is_some();
         if fixed && c.main == 0 && self.metrics.size[1].is_some() {
             return None;
         }
@@ -435,9 +437,9 @@ impl Item {
         let measure_minimum = self.metrics.has_ratio() && self.uses_inline_content_minimum(s);
         space.ignore_own_size[0] =
             intrinsic_main || probe || self.needs_inline_fit || measure_minimum;
-        // Descendants cannot use the preferred height to size the content
-        // that supplies a column's flex basis (Flexbox §9.2).
-        space.ignore_own_size[1] = c.main == 1 && self.base.is_none();
+        // The preferred height can cap the automatic minimum, but cannot
+        // size the content used to measure that minimum or the basis.
+        space.ignore_own_size[1] = c.main == 1 && self.needs_base_measurement(s);
         space.ignore_own_bounds[0] = measure_minimum
             || self.needs_inline_fit
                 && !self.ratio_inline_bounds
