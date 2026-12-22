@@ -1,6 +1,8 @@
 //! Pure `#![no_std]` plan bytecode instruction decoding, extent limits,
 //! and shared JS-target lowering tables (LLP 1230 D2).
 
+pub mod stack;
+
 use alloc::format;
 use alloc::string::String;
 
@@ -406,6 +408,10 @@ mod tests {
     #[test]
     fn scalar_calls_consume_wire_arguments_in_stack_order() {
         use crate::TypeKind::{Bool, Number, String};
+        use stack::{Detail::Plain, StackTypes};
+        let types = StackTypes::<32>::default();
+        let builder = PlanBuilder::new(0, 0);
+        let p = builder.plan();
         for (call, args, result) in [
             (Stdlib::PerformanceNow, vec![], Number),
             (Stdlib::Trim, vec![String], String),
@@ -432,22 +438,72 @@ mod tests {
             ),
         ] {
             assert_eq!(args.len(), call.arity());
+            let args: Vec<_> = args.into_iter().map(|k| (k, Plain)).collect();
             let mut stack = args.clone();
-            assert_eq!(call.scalar_result(|| stack.pop()), Some(result));
+            assert_eq!(types.call(p, call, &mut stack), Some((result, Plain)));
             assert!(stack.is_empty());
             for i in 0..args.len() {
-                let mut short = args[i + 1..].iter().rev().copied();
-                assert_eq!(call.scalar_result(|| short.next()), None, "{call:?} {i}");
+                let mut short = args[i + 1..].to_vec();
+                assert_eq!(types.call(p, call, &mut short), None, "{call:?} {i}");
                 let mut invalid = args.clone();
-                invalid[i] = Bool;
-                assert_eq!(call.scalar_result(|| invalid.pop()), None, "{call:?} {i}");
+                invalid[i] = (Bool, Plain);
+                assert_eq!(types.call(p, call, &mut invalid), None, "{call:?} {i}");
             }
         }
-        for call in [Stdlib::At, Stdlib::Stack, Stdlib::Length, Stdlib::Sum] {
+        for call in [Stdlib::At, Stdlib::First, Stdlib::Length, Stdlib::Map] {
             assert_eq!(
-                call.scalar_result(|| panic!("requires a typed input")),
+                call.fixed_result(p, || panic!("requires a polymorphic input")),
                 None
             );
+        }
+    }
+
+    #[test]
+    fn calls_preserve_nested_payloads_and_leave_the_stack_alone_on_failure() {
+        use stack::{Detail::*, StackTypes};
+        use TypeKind::{Bool, List, Number, Option as Optional, String};
+        let builder = PlanBuilder::new(0, 0);
+        let p = builder.plan();
+        let mut types = StackTypes::<32>::default();
+        let numbers = (List, Scalar(Number));
+        let strings = (List, Scalar(String));
+        let rows = (List, types.payload(numbers));
+        let marker = (Bool, Plain);
+        for (call, args, result) in [
+            (Stdlib::Sum, vec![numbers], (Number, Plain)),
+            (Stdlib::Sum, vec![(List, Empty)], (Number, Plain)),
+            (Stdlib::First, vec![rows], (Optional, rows.1)),
+            (
+                Stdlib::At,
+                vec![strings, (Number, Plain)],
+                (Optional, Scalar(String)),
+            ),
+            (Stdlib::Flat, vec![rows], numbers),
+            (Stdlib::Concat, vec![(List, Empty), strings], strings),
+            (
+                Stdlib::T,
+                vec![(String, Plain), (String, Plain), strings],
+                (String, Plain),
+            ),
+        ] {
+            let mut stack = vec![marker];
+            stack.extend(&args);
+            assert_eq!(args.len(), call.arity());
+            assert_eq!(types.call(p, call, &mut stack), Some(result), "{call:?}");
+            assert_eq!(stack, [marker]);
+        }
+        for (call, mut args) in [
+            (Stdlib::Sum, vec![strings]),
+            (Stdlib::Flat, vec![numbers]),
+            (Stdlib::At, vec![strings, marker]),
+            (Stdlib::Concat, vec![numbers, strings]),
+            (Stdlib::T, vec![(String, Plain), (String, Plain), numbers]),
+            (Stdlib::ParseNumber, vec![marker]),
+            (Stdlib::Range, vec![]),
+        ] {
+            let before = args.clone();
+            assert_eq!(types.call(p, call, &mut args), None, "{call:?}");
+            assert_eq!(args, before, "{call:?}");
         }
     }
 

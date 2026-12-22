@@ -1,173 +1,22 @@
 use crate::display_scope::{guard_payload, input_type, reads_at_use, DisplayScope};
 use alloc::vec::Vec;
 use exact_core::vm::KeyTable;
+use exact_plan::bytecode::stack::{declared, item, Detail, Operand, StackTypes};
 use exact_plan::{
     bytecode::instructions, ArmsId, BindingsRow, Opcode as Op, Plan, Stdlib, TypeKind as Kind,
     TypesId,
 };
 
-use Detail::{Empty, Failure, Member, Nested, Plain, Scalar, Typed};
+use Detail::{Empty, Failure, Plain, Typed};
 use Kind::{Bool, List, Number, Option as Optional, Record, String};
+
+type Types = StackTypes<{ super::MAX_CHOICE_DEPTH }>;
 
 #[derive(Default)]
 struct Checked<'a> {
     seen: KeyTable<Option<Operand>>,
-    nested: Vec<Operand>,
+    types: Types,
     scope: Option<&'a DisplayScope<'a>>,
-}
-
-type Operand = (Kind, Detail);
-
-#[derive(Clone, Copy, PartialEq)]
-enum Detail {
-    Plain,
-    // Trim can take a string outside its enum. Only literals and typed reads
-    // prove membership in the expected set.
-    Member,
-    Empty,
-    Failure,
-    Scalar(Kind),
-    Typed(TypesId),
-    Nested(usize),
-}
-
-// A callback or a match can produce nested types absent from the plan's type table.
-fn payload(nested: &mut Vec<Operand>, value: Operand) -> Detail {
-    match value {
-        (List | Optional, _) => {
-            nested.push(value);
-            Nested(nested.len() - 1)
-        }
-        (Record, detail) => detail,
-        (kind, _) => Scalar(kind),
-    }
-}
-
-fn item(p: &Plan, ty: TypesId) -> Detail {
-    match p.type_(ty).kind {
-        kind @ (Bool | Number | String) => Scalar(kind),
-        _ => Typed(ty),
-    }
-}
-
-fn declared(p: &Plan, ty: TypesId) -> Operand {
-    let row = p.type_(ty);
-    let detail = match row.kind {
-        Record => Typed(ty),
-        _ => row.elem.map_or(Plain, |id| item(p, id)),
-    };
-    (row.kind, detail)
-}
-
-fn element(p: &Plan, nested: &[Operand], detail: Detail) -> Option<Operand> {
-    Some(match detail {
-        Nested(i) => nested[i],
-        Failure => (Record, Failure),
-        Typed(ty) => declared(p, ty),
-        Scalar(kind) => (kind, Plain),
-        _ => return None,
-    })
-}
-
-fn combine(p: &Plan, nested: &[Operand], a: Operand, b: Operand) -> Option<Operand> {
-    let (mut x, mut y) = (a, b);
-    for _ in 0..super::MAX_CHOICE_DEPTH {
-        if x == y {
-            return Some(a);
-        }
-        (x.0 == y.0).then_some(())?;
-        match (x.0, x.1, y.1) {
-            (String, _, _) => return Some((String, Plain)),
-            (Record, Failure, Typed(ty)) | (Record, Typed(ty), Failure) => {
-                return p.is_failure_record(ty).then_some(a)
-            }
-            (List | Optional, Empty, _) => return Some(b),
-            (List | Optional, _, Empty) => return Some(a),
-            (List | Optional, ..) => {
-                x = element(p, nested, x.1)?;
-                y = element(p, nested, y.1)?;
-            }
-            _ => return None,
-        }
-    }
-    None
-}
-
-// An index can count the result of a list operation. Check its arguments
-// without linking the standard library's signature strings.
-fn producer_call(
-    p: &Plan,
-    nested: &[Operand],
-    stack: &mut Vec<Operand>,
-    call: Stdlib,
-) -> Option<Operand> {
-    use Stdlib::*;
-    let mut args = stack.iter().rev();
-    if let Some(kind) = call.scalar_result(|| args.next().map(|v| v.0)) {
-        stack.truncate(args.len());
-        return Some((kind, Plain));
-    }
-    let (kind, detail) = stack.pop()?;
-    let mut take = |kind| stack.pop().filter(|v| v.0 == kind).map(|v| v.1);
-    let router = || p.router.map(|id| Typed(p.slot(id).ty));
-    let entry = || {
-        let element = |ty, name| {
-            let index = p.field_index(ty, name)?;
-            let field = p.type_(ty).fields.iter().nth(index)?;
-            p.type_(p.field(field).ty).elem
-        };
-        let tab = element(p.slot(p.router?).ty, "tabs")?;
-        Some(Typed(element(tab, "stack")?))
-    };
-    let result = match (call, kind, detail) {
-        (Stack | Top, Record, _) if detail == router()? => {
-            return Some((if call == Stack { List } else { Record }, entry()?));
-        }
-        (Depth, Record, _) if detail == router()? => Number,
-        (Back, Record, _) if detail == router()? => return Some((Record, detail)),
-        (Params, String, _) if take(Record)? == router()? => return Some((List, Scalar(String))),
-        (Push | Go | Replace | Reset | Open | Select, String, _) if take(Record)? == router()? => {
-            return Some((Record, router()?));
-        }
-        (Fragment, Record, _) if detail == entry()? => String,
-        (SearchParam, String, _) if take(Record)? == entry()? => String,
-        (First, List, _) => return Some((Optional, detail)),
-        (At, Number, _) => return Some((Optional, take(List)?)),
-        (ParseNumber, String, _) => return Some((Optional, Scalar(Number))),
-        (CalendarDiff, String, _) => {
-            take(String)?;
-            take(String)?;
-            return Some((Optional, Scalar(Number)));
-        }
-        (Range, Number, _) => return Some((List, Scalar(Number))),
-        (Split, String, _) if take(String).is_some() => return Some((List, Scalar(String))),
-        (Slice, Number, _) if take(Number).is_some() => {
-            return stack.pop().filter(|v| matches!(v.0, String | List))
-        }
-        (SortBy, Bool, _) if matches!(take(List)?, Scalar(String | Number) | Empty) => {
-            return Some((List, take(List)?))
-        }
-        (Concat, List, right) => return combine(p, nested, (List, take(List)?), (List, right)),
-        (Flat, List, Empty) => return Some((List, Empty)),
-        (Flat, List, _) => return element(p, nested, detail).filter(|v| v.0 == List),
-        (Join, String, _) if matches!(take(List)?, Scalar(_) | Empty) => String,
-        (Sum, List, Empty | Scalar(Number)) => Number,
-        (Length, List | String, _) => Number,
-        (IsEmpty, List | String, _) => Bool,
-        (T, List, Empty | Scalar(String)) => {
-            take(String)?;
-            take(String)?;
-            String
-        }
-        (ToString, Bool | Number | String, _) => String,
-        (IndexOf | Includes, _, _) => match (stack.pop()?.0, kind) {
-            (List, _) | (String, String) if call == Includes => Bool,
-            (List, _) | (String, String) => Number,
-            _ => return None,
-        },
-        _ => return None,
-    };
-    Some((result, Plain))
 }
 
 enum Goal {
@@ -312,10 +161,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
         .map(|ty| plan.type_(ty).elem.unwrap_or(ty))
         .filter(|&ty| FILTER && plan.type_(ty).kind == String && !plan.type_(ty).fields.is_empty());
     let mut stack: Vec<Operand> = Vec::new();
-    let merge = |stack: &mut [Operand], other: &[Operand], nested: &[Operand]| {
+    let merge = |stack: &mut [Operand], other: &[Operand], types: &Types| {
         (stack.len() == other.len()).then_some(())?;
         for (a, &b) in stack.iter_mut().zip(other) {
-            *a = combine(plan, nested, *a, b)?;
+            *a = types.combine(plan, *a, b)?;
         }
         Some(())
     };
@@ -344,7 +193,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                 falls_through = true;
             } else if let Some((other, saved)) = incoming {
                 (saved == locals).then_some(())?;
-                merge(&mut stack, &other, &checked.nested)?;
+                merge(&mut stack, &other, &checked.types)?;
             }
             if !producer || callbacks.last().is_none_or(|&(end, ..)| end != step.pc) {
                 break target;
@@ -357,12 +206,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
             let item = match filtered {
                 Some(input) if output.0 == Bool => input,
                 Some(_) => return None,
-                None => payload(&mut checked.nested, output),
+                None => checked.types.payload(output),
             };
             stack.push((List, item));
         };
         let pair = |stack: &mut Vec<Operand>| {
-            Some(combine(plan, &checked.nested, stack.pop()?, stack.pop()?)?.0)
+            Some(checked.types.combine(plan, stack.pop()?, stack.pop()?)?.0)
         };
         let arg = step.args[0];
         // A jump into the sequence bypasses its proof.
@@ -380,7 +229,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
         let mut operand_kind = |ty| {
             let row = plan.type_(ty);
             match row.kind {
-                String if constraint.is_some_and(|to| enum_fits(plan, ty, to)) => detail = Member,
+                String => {
+                    if let Some(to) = constraint.filter(|&to| enum_fits(plan, ty, to)) {
+                        detail = Typed(to);
+                    }
+                }
                 Optional | List if producer => detail = item(plan, row.elem?),
                 Record
                     if producer
@@ -399,9 +252,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
         let kind = match step.op {
             Op::Bool => Bool,
             Op::Str => {
-                if constraint.is_some_and(|ty| enum_member(plan, ty, exact_plan::StrId(arg as u32)))
+                if let Some(ty) =
+                    constraint.filter(|&ty| enum_member(plan, ty, exact_plan::StrId(arg as u32)))
                 {
-                    detail = Member;
+                    detail = Typed(ty);
                 }
                 String
             }
@@ -498,7 +352,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                 continue;
             }
             Op::Some if producer => {
-                detail = payload(&mut checked.nested, stack.pop()?);
+                detail = checked.types.payload(stack.pop()?);
                 Optional
             }
             Op::None if producer => {
@@ -507,7 +361,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
             }
             Op::Unwrap if producer && prior == Some(Prefix::Present) => {
                 let inner = stack.pop()?.1;
-                stack.push(element(plan, &checked.nested, inner)?);
+                stack.push(checked.types.element(plan, inner)?);
                 continue;
             }
             Op::Pop if producer => {
@@ -521,7 +375,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                 let start = stack.len().checked_sub(record.fields.len as usize)?;
                 for (value, field) in stack.drain(start..).zip(record.fields.iter()) {
                     let expected = declared(plan, plan.field(field).ty);
-                    combine(plan, &checked.nested, value, expected)?;
+                    checked.types.combine(plan, value, expected)?;
                 }
                 detail = Typed(ty);
                 Record
@@ -530,8 +384,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                 let start = stack.len().checked_sub(arg as usize)?;
                 detail = Empty;
                 for value in stack.drain(start..) {
-                    let next = payload(&mut checked.nested, value);
-                    detail = combine(plan, &checked.nested, (List, detail), (List, next))?.1;
+                    let next = checked.types.payload(value);
+                    detail = checked.types.combine(plan, (List, detail), (List, next))?.1;
                 }
                 List
             }
@@ -543,7 +397,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                     prefix = keys.then_some(Prefix::Keys);
                 } else {
                     let input = stack.pop()?.1;
-                    locals.extend([element(plan, &checked.nested, input)?, (Number, Plain)]);
+                    locals.extend([checked.types.element(plan, input)?, (Number, Plain)]);
                     let filtered = (step.op == Op::Filter).then_some(input);
                     callbacks.push((end, core::mem::take(&mut stack), filtered, keys));
                 }
@@ -551,10 +405,14 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
             }
             Op::Call if producer => {
                 let call = Stdlib::from_wire(arg as u8)?;
-                if call == Stdlib::SortBy && prior != Some(Prefix::Direction) {
-                    return None;
+                match call {
+                    Stdlib::SortBy if prior != Some(Prefix::Direction) => return None,
+                    Stdlib::ElementFromPoint
+                    | Stdlib::ElementsFromPoint
+                    | Stdlib::QuerySelectorAll => return None,
+                    _ => {}
                 }
-                let operand = producer_call(plan, &checked.nested, &mut stack, call)?;
+                let operand = checked.types.call(plan, call, &mut stack)?;
                 stack.push(operand);
                 continue;
             }
@@ -573,13 +431,14 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                     (Op::None, Optional) => 0,
                     _ => return None,
                 };
-                let item = plan.type_(row.elem?);
+                let elem = row.elem?;
+                let item = plan.type_(elem);
                 if stack.len() as u64 != count
                     || plan.list_length_violation(ty, stack.len()).is_some()
                     || !matches!(item.kind, Bool | Number | String)
                     || !FILTER && !item.fields.is_empty()
                     || stack.iter().any(|&(kind, value)| {
-                        kind != item.kind || !item.fields.is_empty() && value != Member
+                        kind != item.kind || !item.fields.is_empty() && value != Typed(elem)
                     })
                 {
                     return None;
@@ -618,7 +477,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                 if !fresh {
                     let (other, saved) = joins.by_index_mut(at).as_mut()?;
                     (*saved == locals).then_some(())?;
-                    merge(other, &stack, &checked.nested)?;
+                    merge(other, &stack, &checked.types)?;
                 }
                 continue;
             }
@@ -636,18 +495,20 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                     Goal::Choice => return Some((result, value)),
                     Goal::Payload(kind) => {
                         (result == kind).then_some(())?;
-                        return element(plan, &checked.nested, value);
+                        return checked.types.element(plan, value);
                     }
                     Goal::Positions(_) => return (result == List).then_some((List, value)),
                     Goal::Producer(ty, _) => {
-                        combine(plan, &checked.nested, (result, value), declared(plan, ty))?;
+                        checked
+                            .types
+                            .combine(plan, (result, value), declared(plan, ty))?;
                         return Some((result, value));
                     }
                     Goal::Input(ty, _) => ty,
                 };
                 let row = plan.type_(ty);
                 (row.kind == result).then_some(())?;
-                if result == String && !row.fields.is_empty() && value != Member {
+                if result == String && !row.fields.is_empty() && value != Typed(ty) {
                     // A caller owes the declared enum, even if its slot has no writes.
                     (!FILTER).then_some(())?;
                     super::binding_closed_values_with::<SELECT>(plan, b, true, |v| {

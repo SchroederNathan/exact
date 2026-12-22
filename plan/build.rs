@@ -97,11 +97,21 @@ struct StdlibEntry {
 }
 
 // The schema check limits a literal parameter to strings, a numeric range,
-// or strings followed by a numeric range. Admission needs only their kinds.
-fn scalar_guard(f: &StdlibEntry) -> Option<String> {
-    if !matches!(f.returns.as_str(), "number" | "string" | "bool") {
-        return None;
-    }
+// or strings followed by a numeric range. The stack only needs their kinds.
+fn fixed_signature(f: &StdlibEntry) -> Option<(String, &'static str)> {
+    let result = match f.returns.as_str() {
+        "bool" => "(Bool, Plain)",
+        "number" => "(Number, Plain)",
+        "string" => "(String, Plain)",
+        "Router" => "(Record, router(plan)?)",
+        "Entry" => "(Record, entry(plan)?)",
+        "list<Entry>" => "(List, entry(plan)?)",
+        "list<number>" => "(List, Scalar(Number))",
+        "list<string>" => "(List, Scalar(String))",
+        "option<number>" => "(Optional, Scalar(Number))",
+        "option<string>" => "(Optional, Scalar(String))",
+        _ => return None,
+    };
     let mut guard = String::new();
     let params = f
         .params
@@ -109,18 +119,22 @@ fn scalar_guard(f: &StdlibEntry) -> Option<String> {
         .map(String::as_str)
         .chain(f.locale.then_some("string"));
     for param in params.rev() {
-        let kinds = match param {
-            "bool" => "Bool",
-            "number | string" => "Number | String",
-            _ if param == "string" || param.ends_with('"') => "String",
-            _ if param.starts_with('"') => "Number | String",
-            _ if param == "number" || param.contains("..=") => "Number",
+        let pattern = match param {
+            "bool" => "(Bool, _)",
+            "number | string" => "(Number | String, _)",
+            "Router" => "(Record, ty) if ty == router(plan)?",
+            "Entry" => "(Record, ty) if ty == entry(plan)?",
+            "list<number>" => "(List, Scalar(Number) | Empty)",
+            "list<string>" => "(List, Scalar(String) | Empty)",
+            _ if param == "string" || param.ends_with('"') => "(String, _)",
+            _ if param.starts_with('"') => "(Number | String, _)",
+            _ if param == "number" || param.contains("..=") => "(Number, _)",
             _ => return None,
         };
         guard.push_str(if guard.is_empty() { " if " } else { " && " });
-        let _ = write!(guard, "matches!(pop()?, {kinds})");
+        let _ = write!(guard, "matches!(pop()?, {pattern})");
     }
-    Some(guard)
+    Some((guard, result))
 }
 
 #[derive(Clone)]
@@ -616,16 +630,14 @@ fn main() {
         if name == "Stdlib" {
             let _ = writeln!(
                 w,
-                "    /// Check scalar arguments in reverse order, including the implicit locale.
-    /// Signatures that require payload information consume nothing.
-    pub fn scalar_result(self, mut pop: impl FnMut() -> Option<TypeKind>) -> Option<TypeKind> {{
-        use TypeKind::{{Bool, Number, String}};
+                "    pub(crate) fn fixed_result(self, plan: &Plan, mut pop: impl FnMut() -> Option<crate::bytecode::stack::Operand>) -> Option<crate::bytecode::stack::Operand> {{
+        use crate::bytecode::stack::{{entry, router, Detail::{{Empty, Plain, Scalar}}}};
+        use TypeKind::{{Bool, List, Number, Option as Optional, Record, String}};
         match self {{"
             );
             for f in &schema.stdlib {
-                if let Some(guard) = scalar_guard(f) {
+                if let Some((guard, result)) = fixed_signature(f) {
                     let name = pascal(&f.name);
-                    let result = pascal(&f.returns);
                     let _ = writeln!(w, "            Self::{name}{guard} => Some({result}),");
                 }
             }
