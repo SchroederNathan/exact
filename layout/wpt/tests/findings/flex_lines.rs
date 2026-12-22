@@ -886,22 +886,50 @@ fn balanced_flex_lines_move_the_third_item_before_distributing_space() {
     }
 }
 
+pub(crate) const BALANCED_ITEMS: &str = r#"<style>
+    #t {display:flex;flex-wrap:wrap;flex-wrap:balance;width:100px;gap:10px;margin:100px}
+    #t > div {flex-grow:1;height:10px}
+    </style>
+    <div id="t">
+        <div style="width:150px"></div>
+        <div style="width:0;max-width:10px;margin:0 -50px" data-expected-width="10"></div>
+        <div style="width:0" data-expected-width="120"></div>
+        <div style="max-width:50px" data-expected-width="50"></div>
+    </div>"#;
+
 #[test]
-fn balanced_flex_lines_keep_signed_margins_when_growing() {
-    let row = r#"<style>
-        #t {display:flex;flex-wrap:wrap;flex-wrap:balance;width:100px;gap:10px;margin:100px}
-        #t > div {flex-grow:1;height:10px}
-        </style>
-        <div id="t" data-expected-height="30">
-            <div style="width:150px" data-expected-width="100"></div>
-            <div style="width:0;max-width:10px;margin:0 -50px" data-expected-width="10"></div>
-            <div style="width:0" data-expected-width="120"></div>
-            <div style="max-width:50px" data-expected-width="50"></div>
-        </div>"#;
-    admit(row, CHECK);
-    let clamped = row.replace(r#"width="120""#, r#"width="70""#);
-    assert!(matches!(fixture(&clamped, CHECK, HARNESS).outcome,
-        Outcome::Differs(d) if d.got == "120"));
+fn flex_siblings_share_one_width_check_but_keep_every_target() {
+    let script = "<script>checkLayout('#t > div')</script>";
+    let run = |page: &str| fixture(page, script, HARNESS);
+    let result = run(BALANCED_ITEMS);
+    assert!(
+        matches!(result.outcome, Outcome::Matched),
+        "{:?}",
+        result.outcome
+    );
+    assert_eq!((result.reading.harness_tests, result.reading.calls), (4, 1));
+    assert_eq!(
+        (result.reading.elements, result.reading.expectations),
+        (3, 3)
+    );
+    for width in [10, 120, 50] {
+        let wrong = BALANCED_ITEMS.replace(
+            &format!(r#"data-expected-width="{width}""#),
+            &format!(r#"data-expected-width="{}""#, width + 1),
+        );
+        assert!(matches!(run(&wrong).outcome, Outcome::Differs(d) if d.got == width.to_string()));
+    }
+    let first = BALANCED_ITEMS.replace(
+        r#"style="width:150px""#,
+        r#"style="width:150px" data-expected-width="99""#,
+    );
+    assert!(matches!(run(&first).outcome, Outcome::Differs(d) if d.got == "100"));
+    let full = first
+        .replace(r#""99""#, r#""100""#)
+        .replace(r#"id="t""#, r#"id="t" data-expected-height="30""#);
+    admit(&full, CHECK);
+    let unknown = first.replace("data-expected-width=\"99\"", "data-expected-wdith=\"100\"");
+    refuse(&unknown, script, "expectation data-expected-wdith");
 }
 
 #[test]

@@ -472,6 +472,42 @@ fn relative_inline_top(
             .all(|&i| tree.style(nodes[i]).writing.mode == WritingMode::HorizontalTb)
 }
 
+// check-layout-th.js accumulates checkedLayout across the call. A flex
+// item can take part in sizing its siblings without a size assertion of
+// its own. Require the selector to cover the entire in-flow item list.
+fn complete_flex_group(
+    doc: &Document<'_>,
+    tree: &SimpleTree,
+    nodes: &[NodeKey],
+    hidden: &[bool],
+) -> bool {
+    let Some(&[parent, _]) = doc.checked.first().map(Vec::as_slice) else {
+        return false;
+    };
+    if !doc.single_static_check()
+        || !doc.inline_call
+        || doc.harness_log().is_some()
+        || hidden[parent]
+        || !flex(tree.style(nodes[parent]).display)
+    {
+        return false;
+    }
+    let children = tree.children(nodes[parent]);
+    children.len() == doc.checked.len()
+        && children.iter().zip(&doc.checked).all(|(&child, visits)| {
+            let &[p, target] = visits.as_slice() else {
+                return false;
+            };
+            let style = tree.style(child);
+            p == parent
+                && nodes[target] == child
+                && !hidden[target]
+                && style.display != Display::Contents
+                && matches!(style.position, Position::Static | Position::Relative)
+        })
+        && only_box_sizes(doc, |i, _| doc.elements[i].parent == Some(parent))
+}
+
 impl Checks {
     pub fn new(doc: &Document<'_>, case: &Case) -> Result<Self, String> {
         let empty = std::collections::BTreeMap::new();
@@ -527,6 +563,7 @@ impl Checks {
         progress: Progress<'_>,
     ) -> Result<Self, String> {
         let mut by_element = Vec::new();
+        let group = complete_flex_group(doc, tree, nodes, hidden);
         for visits in visit_lists {
             let before = by_element.len();
             Self::visit(
@@ -550,6 +587,7 @@ impl Checks {
                     [_, grid, ..],
                 ) => grids.contains(grid),
                 (Progress::Static(Some(log)), [_, target]) => *target == log,
+                (Progress::Static(None), _) => group,
                 _ => false,
             };
             if !allowed {
