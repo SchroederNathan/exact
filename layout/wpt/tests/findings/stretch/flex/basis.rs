@@ -530,6 +530,58 @@ fn a_column_transfers_height_limits_before_resolving_width_contributions() {
 }
 
 #[test]
+fn a_column_fits_an_unresolved_height_at_the_item_width() {
+    let check = |outer: &str, align: &str, rule: &str, [column, width, height]: [u32; 3]| {
+        admit(
+            &format!(
+                r#"{AHEM}<div id="t" style="display:inline-flex;flex-direction:column;
+                     width:{outer};align-items:{align};font:10px/1 Ahem" data-expected-width="{column}">
+                    <div style="aspect-ratio:2;{rule}" data-expected-width="{width}"
+                         data-expected-height="{height}">AA BB</div>
+                </div>"#
+            ),
+            READY,
+        );
+    };
+    check(
+        "min-content",
+        "stretch",
+        "height:50%;max-height:14px",
+        [20, 20, 10],
+    );
+    check(
+        "min-content",
+        "stretch",
+        "height:auto;max-height:14px",
+        [20, 20, 14],
+    );
+    check(
+        "max-content",
+        "start",
+        "height:50%;max-height:8px",
+        [16, 20, 8],
+    );
+    check(
+        "max-content",
+        "stretch",
+        "height:50%;max-height:8px",
+        [16, 16, 8],
+    );
+    check(
+        "min-content",
+        "start",
+        "height:50%;min-width:fit-content;max-height:14px",
+        [20, 20, 10],
+    );
+    check(
+        "max-content",
+        "start",
+        "height:50%;width:10px;min-width:min-content;max-height:14px",
+        [20, 20, 10],
+    );
+}
+
+#[test]
 fn a_column_fits_width_limits_between_the_item_margins() {
     for (rule, width, height) in [
         ("width:10px;min-width:fit-content;margin:0 5px", 30, 20),

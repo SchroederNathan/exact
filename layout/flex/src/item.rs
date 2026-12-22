@@ -38,6 +38,7 @@ pub(crate) struct Item {
     pub quirks_bound: bool,
     single_line: bool,
     ratio_inline_bounds: bool,
+    unresolved_height: bool,
     needs_inline_fit: bool,
     pub base: Option<U>, // content box
     pub basis_from_length: bool,
@@ -161,12 +162,12 @@ impl Item {
             });
         let ratio_block = axis == 1 && metrics.has_ratio() && !s.leaf_sizing.is_replaced();
         let ratio_inline_bounds = ratio_block && s.has_intrinsic_bounds(0);
-        // A column ratio transfers its fitted inline size through preferred block limits.
-        // A definite cross size supplies the main limits directly unless
-        // fitting an inline bound can change it.
+        // Like an intrinsic height, a percentage without a basis uses the
+        // fitted width to resolve the automatic minimum through the ratio.
+        let unresolved_height = keywords.preferred(1).is_some()
+            || s.size[1] != LengthValue::Auto && metrics.size[1].is_none();
         let ratio_column = ratio_block && c.main == 1;
-        let transfer_main_limits =
-            ratio_column && (s.has_intrinsic_bounds(1) || keywords.preferred(1).is_some());
+        let transfer_main_limits = ratio_column && (s.has_intrinsic_bounds(1) || unresolved_height);
         let fit_cross =
             cross.is_some() || c.main == 1 && s.max_size[1].is_stretch() && specified.is_some();
         let fit_cross_bounds = c.main == 1 && axis == 1 && no_ratio && s.has_intrinsic_bounds(0);
@@ -191,6 +192,7 @@ impl Item {
             quirks_bound: false,
             single_line,
             ratio_inline_bounds,
+            unresolved_height,
             needs_inline_fit,
             base,
             basis_from_length: explicit.is_some(),
@@ -260,7 +262,7 @@ impl Item {
         let content = block - self.metrics.edges[1];
         if s.min_size[1].is_intrinsic_keyword() {
             self.minimum = Some(content);
-        } else if self.minimum.is_none() && self.keywords.preferred(1).is_some() {
+        } else if self.minimum.is_none() && self.unresolved_height {
             self.minimum = Some(self.metrics.clamp(1, block) - self.metrics.edges[1]);
         }
         if s.max_size[1].is_intrinsic_keyword() {
@@ -514,10 +516,7 @@ impl Item {
     // An unresolved non-auto preference preserves the content floor
     // before the main limits transfer through the ratio.
     fn uses_inline_content_minimum(&self, s: &BoxStyle) -> bool {
-        self.axis == 1
-            && (self.keywords.preferred(1).is_some()
-                || s.size[1] != LengthValue::Auto && self.metrics.size[1].is_none())
-            && s.ratio_can_grow_to_content(0)
+        self.axis == 1 && self.unresolved_height && s.ratio_can_grow_to_content(0)
     }
     fn fits_column_width(&self, s: &BoxStyle, c: &Container) -> bool {
         c.main == 1
@@ -958,14 +957,13 @@ impl Item {
             {
                 return None;
             }
-            let auto_height = height.is_none() && self.keywords.preferred(1).is_none();
+            let auto_height = height.is_none() && !self.unresolved_height;
             let stretch_max = s.max_size[1].is_stretch();
             let intrinsic_min = s.min_size[1].is_intrinsic_keyword();
             let transfer = |h| m.ratio(s, 0, h);
-            let intrinsic_height = self.keywords.preferred(1).is_some()
-                && !self.transfers_inline_minimum(s)
-                && !self.stretch;
-            let inline = if intrinsic_width || intrinsic_height {
+            let fit_height =
+                self.unresolved_height && !self.transfers_inline_minimum(s) && !self.stretch;
+            let inline = if intrinsic_width || fit_height {
                 let size = transfer(main)?;
                 if self.uses_inline_content_minimum(s) {
                     size.max(self.cross_size_suggestion.unwrap_or(ZERO))
@@ -1135,7 +1133,7 @@ impl Item {
     fn transfers_flexed_height(&self, style: &BoxStyle) -> bool {
         // A replaced item resolves intrinsic cross preferences at its used height.
         let automatic = self.keywords.preferred(0).is_none()
-            && (self.keywords.preferred(1).is_none() || self.transfers_inline_minimum(style));
+            && (!self.unresolved_height || self.transfers_inline_minimum(style));
         self.axis == 1
             && self.metrics.has_ratio()
             && self.metrics.size == [None; 2]
