@@ -112,7 +112,7 @@ pub struct Case {
     tree: SimpleTree,
     quirks_percentage_heights: bool,
     buttons: BTreeMap<NodeKey, bool>,
-    pub unverified_rows: Vec<usize>,
+    pub lines: flow::LineChecks,
     pub nodes: Vec<NodeKey>,
     pub hidden: Vec<bool>,
     pub verified_font: Vec<bool>,
@@ -1072,7 +1072,7 @@ pub fn convert_with_overrides(
         tree,
         quirks_percentage_heights: doc.quirks,
         buttons,
-        unverified_rows,
+        lines: flow::line_checks(doc, &styles, generated, unverified_rows),
         nodes,
         hidden,
         verified_font,
@@ -1415,7 +1415,7 @@ impl Build<'_, '_, '_> {
 pub struct LaidOut {
     pub job: LayoutSession,
     pub root: FragmentId,
-    pub unverified_rows: Vec<usize>,
+    pub lines: flow::LineChecks,
 }
 
 impl Case {
@@ -1455,7 +1455,7 @@ impl Case {
         Ok(LaidOut {
             job,
             root: root_frag,
-            unverified_rows: self.unverified_rows,
+            lines: self.lines,
         })
     }
 }

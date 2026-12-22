@@ -87,15 +87,13 @@ pub struct Checks {
     progress_body: Option<NodeKey>,
 }
 
-pub struct StagedGrids {
-    pub pending: BTreeSet<usize>,
-    pub progress_body: Option<NodeKey>,
-}
-
 #[derive(Clone, Copy)]
 pub enum Progress<'a> {
-    FlexLog(usize),
-    Grids(&'a StagedGrids),
+    Static(Option<usize>),
+    Script {
+        pending: Option<&'a BTreeSet<usize>>,
+        after_first: bool,
+    },
 }
 
 pub fn may_check_offset(doc: &Document<'_>, include: impl Fn(usize) -> bool) -> bool {
@@ -484,7 +482,7 @@ impl Checks {
             &case.hidden,
             &doc.checked,
             &empty,
-            case.flex_progress.map(Progress::FlexLog),
+            Progress::Static(case.flex_progress),
         )?;
         checks.check_inline_white_space(doc, case)?;
         Ok(checks)
@@ -526,7 +524,7 @@ impl Checks {
             usize,
             std::collections::BTreeMap<String, String>,
         >,
-        progress: Option<Progress<'_>>,
+        progress: Progress<'_>,
     ) -> Result<Self, String> {
         let mut by_element = Vec::new();
         for visits in visit_lists {
@@ -544,8 +542,14 @@ impl Checks {
                 continue;
             }
             let allowed = match (progress, visits.as_slice()) {
-                (Some(Progress::Grids(series)), [_, grid, ..]) => series.pending.contains(grid),
-                (Some(Progress::FlexLog(log)), [_, target]) => *target == log,
+                (
+                    Progress::Script {
+                        pending: Some(grids),
+                        ..
+                    },
+                    [_, grid, ..],
+                ) => grids.contains(grid),
+                (Progress::Static(Some(log)), [_, target]) => *target == log,
                 _ => false,
             };
             if !allowed {
@@ -555,15 +559,27 @@ impl Checks {
         if by_element.is_empty() {
             return Err("no checked expectations".into());
         }
+        // The browser samples the viewport on entry to each call. Static
+        // calls share one layout, while a script can resize between calls.
+        let log = doc.harness_log();
+        let visible = log.is_some_and(|i| !hidden[i]);
+        let reserve = match progress {
+            Progress::Static(_) => visible && doc.calls > 1,
+            Progress::Script {
+                pending,
+                after_first,
+            } => after_first && (visible || pending.is_some()),
+        };
         let checks = Self {
             by_element,
-            progress_body: match progress {
-                Some(Progress::Grids(series)) => series.progress_body,
-                _ => None,
+            progress_body: if reserve {
+                Some(nodes[ElementRef::Body.resolve(doc).ok_or("harness log")?])
+            } else {
+                None
             },
         };
-        if let Some(log) = doc.harness_log() {
-            let flex_widths = matches!(progress, Some(Progress::FlexLog(i)) if i == log);
+        if let Some(log) = log {
+            let flex_widths = matches!(progress, Progress::Static(Some(i)) if i == log);
             checks.check_log(doc, tree, nodes, log, hidden[log], flex_widths)?;
         }
         Ok(checks)
@@ -804,7 +820,7 @@ impl Checks {
         // A baseline at least one em below the top clears the default
         // serif ascent. Its descent can still change the row's height
         // and the position of every later line.
-        for &i in &laid.unverified_rows {
+        for &i in &laid.lines.unverified_rows {
             let key = nodes[i];
             let em = crate::parity::unit(laid.job.tree().text_style(key).font.size);
             let lines = frames
@@ -819,6 +835,9 @@ impl Checks {
             {
                 return Err("font".into());
             }
+        }
+        if self.progress_body.is_some() && !laid.lines.plain_progress {
+            return Err("harness log".into());
         }
         if unsupported_overflow(laid, &frames, rtl, self.progress_body) {
             return Err("scrollbar geometry".into());
@@ -1064,11 +1083,24 @@ fn unsupported_overflow(
             f.size.height.to_f64().max(o.y.to_f64() + o.height.to_f64()),
         ];
         if progress_body == Some(f.node) {
-            // The pinned status text fits one default serif line in the
-            // unstyled body, even with five digits in both counters.
+            // One em bounds each status character in the default serif face.
+            let extra_digits = crate::document::MAX_VISITS.ilog10() as usize;
+            let chars = "Running, 0 complete, 0 remain".len() + 2 * extra_digits;
+            if f.size.width.to_f64() < chars as f64 * 16. {
+                return true;
+            }
             let m = crate::ahem::line_metrics(crate::ahem::DEFAULT_SERIF);
             let line = f64::from(m.ascent + m.descent + m.line_gap);
-            end[1] = end[1].max(f.size.height.to_f64() + line);
+            // A line can split one collapsed margin. The largest positive
+            // margin bounds the extra space, including through empty blocks.
+            let mut separated = 0_f64;
+            for &node in frames.keys().filter(|&&node| node != f.node) {
+                let margin = laid.job.tree().style(node).margin;
+                for edge in [margin[0], margin[2]] {
+                    separated = separated.max(margin_bound(laid, edge, widest));
+                }
+            }
+            end[1] += line + separated;
         }
         let margin = style.margin;
         let past_end = [0, 1].into_iter().any(|axis| {

@@ -307,6 +307,45 @@ fn replacing_a_hidden_log_can_remove_styles_from_the_document() {
 }
 
 #[test]
+fn later_checks_include_the_visible_progress_line_in_the_viewport() {
+    let page = r#"<style>body{margin:0}</style><div id="log"></div>
+        <div id="t" style="width:100px;height:582px" data-expected-width="100"></div>"#;
+    let twice = "<script>checkLayout('#t',false);checkLayout('#t')</script>";
+    admit(page, twice);
+    let tall = page.replace("582px", "583px");
+    admit(&tall, CHECK);
+    refuse(&tall, twice, "scrollbar geometry");
+    admit(
+        &tall.replace("id=\"log\"", "id=log style=\"display:none\""),
+        twice,
+    );
+    for style in ["#log{font-size:80px}", "body{width:140px}"] {
+        let restyled = page.replace("</style>", &format!("{style}</style>"));
+        refuse(&restyled, twice, "harness log");
+    }
+    let edit = |height| {
+        format!(
+            "<script>checkLayout('#t',false);document.getElementById('t').style.height='{height}px';checkLayout('#t');</script>"
+        )
+    };
+    admit(&tall, &edit(582));
+    refuse(page, &edit(583), "scrollbar geometry");
+}
+
+#[test]
+fn the_progress_line_separates_adjoining_margins_on_later_checks() {
+    let page = r#"<body style="margin:0">
+        <div style="height:1px;margin-bottom:36px"></div>
+        <div id="log"></div>
+        <div><div id="t" style="height:536px;width:120px;margin-top:36px"
+                  data-expected-width="120"></div></div>"#;
+    let twice = "<script>checkLayout('#t',false);checkLayout('#t')</script>";
+    admit(page, CHECK);
+    refuse(page, twice, "scrollbar geometry");
+    admit(&page.replace("536px", "509px"), twice);
+}
+
+#[test]
 fn progress_text_can_resize_or_move_siblings_in_either_order() {
     let log = r#"<div id="log"></div>"#;
     let stretched = r#"<div id="t" style="width:50px" data-expected-height="0"></div>"#;
