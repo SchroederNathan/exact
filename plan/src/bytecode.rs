@@ -566,6 +566,7 @@ mod tests {
         let numbers = (List, Scalar(Number));
         let strings = (List, Scalar(String));
         let rows = (List, types.payload(numbers));
+        let units = (List, types.payload((TypeKind::Unit, Plain)));
         let marker = (Bool, Plain);
         for (call, args, result) in [
             (Stdlib::Sum, vec![numbers], (Number, Plain)),
@@ -578,6 +579,11 @@ mod tests {
             ),
             (Stdlib::Flat, vec![rows], numbers),
             (Stdlib::Concat, vec![(List, Empty), strings], strings),
+            (
+                Stdlib::Join,
+                vec![strings, (String, Plain)],
+                (String, Plain),
+            ),
             (Stdlib::Includes, vec![numbers, (Number, Plain)], marker),
             (Stdlib::Includes, vec![(List, Empty), marker], marker),
             (
@@ -602,6 +608,7 @@ mod tests {
             (Stdlib::Flat, vec![numbers]),
             (Stdlib::At, vec![strings, marker]),
             (Stdlib::Concat, vec![numbers, strings]),
+            (Stdlib::Join, vec![units, (String, Plain)]),
             (Stdlib::IndexOf, vec![numbers, (String, Plain)]),
             (Stdlib::Includes, vec![strings, (Number, Plain)]),
             (Stdlib::Includes, vec![rows, numbers]),
