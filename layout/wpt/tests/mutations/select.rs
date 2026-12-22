@@ -3,8 +3,8 @@
 //! affect a selector in the cascade or the final check.
 
 use super::{
-    css_name, global_variable_name, js_space, stable_targets, Document, Input, ParsedScript,
-    ScriptAction, Selectors, MAX_ACTIONS,
+    css_name, js_space, stable_targets, Document, Input, ParsedScript, ScriptAction, Selectors,
+    MAX_ACTIONS,
 };
 use std::collections::BTreeSet;
 
@@ -15,16 +15,6 @@ pub struct Target {
 }
 
 impl<'a> Input<'a> {
-    fn select_binding(&mut self, names: &mut BTreeSet<&'a str>) -> Option<&'a str> {
-        self.exact_word("const")?;
-        let name = self.fresh_name(names)?;
-        if !global_variable_name(name) {
-            return None;
-        }
-        self.expect("=")?;
-        Some(name)
-    }
-
     fn copy_rows(&mut self, item: &str, reference: &str) -> Option<u16> {
         self.exact_word(reference)?;
         self.expect(".size")?;
@@ -60,7 +50,7 @@ impl<'a> Input<'a> {
 pub(crate) fn measurements(source: &str, doc: &Document<'_>) -> Option<ParsedScript> {
     let mut input = Input(source);
     let mut names = BTreeSet::new();
-    let reference = input.select_binding(&mut names)?;
+    let reference = input.global_binding("const", &mut names)?;
     input.expect("document.getElementById(")?;
     let id = input.literal()?;
     input.expect(");")?;
@@ -70,7 +60,7 @@ pub(crate) fn measurements(source: &str, doc: &Document<'_>) -> Option<ParsedScr
     }
     let mut saved = [None; 2];
     while Input(input.0).word() == Some("const") {
-        let name = input.select_binding(&mut names)?;
+        let name = input.global_binding("const", &mut names)?;
         input.exact_word(reference)?;
         input.expect(".")?;
         let axis = match input.word()? {

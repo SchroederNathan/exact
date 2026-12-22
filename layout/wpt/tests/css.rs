@@ -302,6 +302,14 @@ impl Rule {
         self.0.class_list()
     }
 
+    pub fn scoped_to_classes(&self) -> bool {
+        use scraper::selector::ToCss;
+        !self.reads_attributes()
+            && self.0.parts.iter().all(|(subject, selector, _)| {
+                *subject == Subject::Element && selector.to_css_string().starts_with('.')
+            })
+    }
+
     pub fn styles_first_line(&self) -> bool {
         self.0
             .parts

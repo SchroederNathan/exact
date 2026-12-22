@@ -39,9 +39,9 @@ checks the window, root client and scroll dimensions at every checker call.
 It then loads the converter's reading of the document. This keeps the same
 elements, attributes, text and scripts. The reading drops author sheets.
 Elements in the markup carry the converter's computed styles inline.
-Generated rules apply those styles to supported pseudo-elements and to
-flex columns the script creates. A rule also replays the grid width change
-described below. For every node each checker call visits,
+Generated rules style supported pseudo-elements and
+[script-created flex boxes](flex-columns.md#replaying-constructed-boxes).
+Another rule replays a grid width change. For every node each call visits,
 the browser must compute the same boxes, client and scroll sizes,
 display, padding and margins in both documents, and must use every declaration
 of the reading. The expected widths and heights of both the border box and

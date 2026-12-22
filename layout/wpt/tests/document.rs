@@ -310,8 +310,8 @@ pub struct Document<'a> {
     pub calls: usize,
     pub ahem: AhemLoad,
     pub inline_call: bool,
-    /// The script creates these elements after the original markup ends.
-    pub constructed_from: Option<usize>,
+    /// The script creates this contiguous subtree or list of siblings in preorder.
+    pub constructed: std::ops::Range<usize>,
     html: Cow<'a, Html>,
 }
 
@@ -731,7 +731,7 @@ impl<'a> Document<'a> {
             calls: 0,
             ahem: AhemLoad::Unavailable,
             inline_call: false,
-            constructed_from: None,
+            constructed: 0..0,
             html: Cow::Borrowed(html),
         };
         let mut stack = vec![(html.root_element(), 1)];
@@ -886,7 +886,7 @@ impl<'a> Document<'a> {
             _ if implied_row_starts(html, source) => (),
             _ => return Err("HTML parse error".into()),
         }
-        let columns = match raw_inline_scripts.as_slice() {
+        let constructed = match raw_inline_scripts.as_slice() {
             [(index, true, script)]
                 if !quirks
                     && last_layout_input == Some(*index)
@@ -895,17 +895,16 @@ impl<'a> Document<'a> {
                     && onload_fn.is_none()
                     && !setup
                     && !font_sheet
-                    && !style_change_loaded
-                    && result.rules.is_empty() =>
+                    && !style_change_loaded =>
             {
-                mutations::columns::expand(script, html)
+                mutations::construct::expand(script, html, &result.rules)
             }
             _ => None,
         };
-        if let Some((tree, selectors, start)) = columns {
+        if let Some((tree, selectors, range)) = constructed {
             result.push(tree.root_element(), None);
             result.html = Cow::Owned(tree);
-            result.constructed_from = Some(start);
+            result.constructed = range;
             inline_time = Some(When::Here);
             calls.push(Call {
                 selectors,
