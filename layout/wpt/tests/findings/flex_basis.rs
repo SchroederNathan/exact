@@ -213,6 +213,68 @@ fn the_progress_log_must_not_size_the_flex_containing_block() {
 }
 
 #[test]
+fn progress_text_can_size_a_checked_ancestor_and_move_a_later_box() {
+    let log = r#"<div id="log"></div>"#;
+    for (style, axis, content) in [
+        ("display:inline-flex", "width", log.to_owned()),
+        (
+            "display:flex;flex-direction:column;width:100px",
+            "height",
+            format!("<div>{log}</div>"),
+        ),
+    ] {
+        let page =
+            format!(r#"<div id="t" style="{style}" data-expected-{axis}="0">{content}</div>"#);
+        refuse(&page, CHECK, "harness log");
+        admit(&page.replace("id=\"log\"", "id=\"messages\""), CHECK);
+        admit(
+            &page.replace("id=\"log\"", "id=log style=\"display:none\""),
+            CHECK,
+        );
+    }
+    let target = r#"<div id="t" style="display:flex;height:20px" data-offset-y="8"></div>"#;
+    refuse(&format!("{log}{target}"), CHECK, "harness log");
+    refuse(&format!("{log}<div>{target}</div>"), CHECK, "harness log");
+    let total = target.replace("offset-y", "total-y");
+    refuse(&format!("{log}{total}"), CHECK, "harness log");
+    admit(&format!("{target}{log}"), CHECK);
+    let local = target.replace("offset-y=\"8\"", "offset-y=\"0\"");
+    admit(
+        &format!(r#"{log}<div style="position:relative">{local}</div>"#),
+        CHECK,
+    );
+    let fixed = target.replace("display:flex", "display:flex;position:fixed");
+    refuse(
+        &format!(r#"{log}<div style="position:relative">{fixed}</div>"#),
+        CHECK,
+        "harness log",
+    );
+}
+
+#[test]
+fn a_block_log_preserves_horizontal_offsets_only_in_independent_flow() {
+    let row = r#"<div id="log"></div><div id="t" style="display:flex;width:60px" data-offset-x="8"></div>"#;
+    admit(row, CHECK);
+    refuse(
+        &format!(r#"<div style="display:flex">{row}</div>"#),
+        CHECK,
+        "harness log",
+    );
+    let centered = row.replace("offset-x=\"8\"", "offset-x=\"370\"");
+    refuse(
+        &format!("<style>body {{margin:0 auto;width:max-content}}</style>{centered}"),
+        CHECK,
+        "harness log",
+    );
+    let beside = row.replace("offset-x=\"8\"", "offset-x=\"98\"");
+    refuse(
+        &format!(r#"<div style="float:left;width:90px;height:10px"></div>{beside}"#),
+        CHECK,
+        "harness log",
+    );
+}
+
+#[test]
 fn a_space_can_wrap_a_flex_wrapper_past_the_viewport() {
     let page = r#"<style>
         div {display:inline-block;line-height:0}

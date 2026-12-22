@@ -64,6 +64,24 @@ struct Assertion {
     value: Expected,
 }
 
+fn offset_parent(
+    doc: &Document<'_>,
+    tree: &SimpleTree,
+    nodes: &[NodeKey],
+    index: usize,
+) -> Option<usize> {
+    let position = tree.style(nodes[index]).position;
+    if position == Position::Fixed {
+        return None;
+    }
+    doc.ancestors(index).find(|&parent| {
+        doc.elements[parent].name == "body"
+            || tree.style(nodes[parent]).position != Position::Static
+            || (position == Position::Static
+                && matches!(doc.elements[parent].name.as_str(), "table" | "td"))
+    })
+}
+
 pub struct Checks {
     by_element: Vec<(usize, Vec<Assertion>)>,
     progress_body: Option<NodeKey>,
@@ -537,23 +555,66 @@ impl Checks {
         if by_element.is_empty() {
             return Err("no checked expectations".into());
         }
-        // testharness.js writes progress before the first assertion. The
-        // log can resize and its original children are no longer attached.
-        if let Some(log) = doc.harness_log() {
-            if by_element
-                .iter()
-                .any(|&(i, _)| i == log || doc.ancestors(i).any(|p| p == log))
-            {
-                return Err("harness log".into());
-            }
-        }
-        Ok(Self {
+        let checks = Self {
             by_element,
             progress_body: match progress {
                 Some(Progress::Grids(series)) => series.progress_body,
                 _ => None,
             },
-        })
+        };
+        if let Some(log) = doc.harness_log() {
+            checks.check_log(doc, tree, nodes, log, hidden[log])?;
+        }
+        Ok(checks)
+    }
+
+    fn check_log(
+        &self,
+        doc: &Document<'_>,
+        tree: &SimpleTree,
+        nodes: &[NodeKey],
+        log: usize,
+        hidden: bool,
+    ) -> Result<(), String> {
+        // Extra height can move a later box below a float. An intrinsic
+        // body width can move a centered block horizontally too.
+        let block = |i: usize| {
+            let s = tree.style(nodes[i]);
+            s.display == Display::Block
+                && s.writing == Writing::default()
+                && s.position == Position::Static
+                && s.aspect_ratio.is_none()
+                && !s.uses_intrinsic_keyword(0)
+        };
+        let stable_x = !hidden
+            && doc.elements[log].parent.is_some_and(|body| {
+                doc.elements[body].name == "body" && [0, body, log].into_iter().all(block)
+            })
+            && nodes
+                .iter()
+                .all(|&node| !tree.contains(node) || tree.style(node).float == FloatSide::None);
+        for &(i, ref checks) in &self.by_element {
+            // testharness.js detaches the log's children before the first
+            // assertion. Visible progress text can resize enclosing boxes.
+            if i == log || doc.ancestors(i).any(|p| p == log) {
+                return Err("harness log".into());
+            }
+            if hidden {
+                continue;
+            }
+            if doc.ancestors(log).any(|p| p == i) {
+                return Err("harness log".into());
+            }
+            // In document order a later offset parent moves with its contents.
+            let moved = checks.iter().any(|check| match check.metric {
+                Metric::Offset(a) | Metric::Total(a) => a != 0 || !stable_x,
+                _ => false,
+            });
+            if i > log && moved && offset_parent(doc, tree, nodes, i).is_none_or(|p| p < log) {
+                return Err("harness log".into());
+            }
+        }
+        Ok(())
     }
 
     fn visit(
@@ -1091,15 +1152,7 @@ fn observe(
         if doc.elements[index].name == "body" {
             return Some(0.);
         }
-        if style.position == Position::Fixed {
-            return Some(round(frame.origin[axis]));
-        }
-        let parent = doc.ancestors(index).find(|&parent| {
-            doc.elements[parent].name == "body"
-                || tree.style(nodes[parent]).position != Position::Static
-                || (style.position == Position::Static
-                    && matches!(doc.elements[parent].name.as_str(), "table" | "td"))
-        });
+        let parent = offset_parent(doc, tree, nodes, index);
         let origin = match parent {
             Some(parent)
                 if doc.elements[parent].name == "body"

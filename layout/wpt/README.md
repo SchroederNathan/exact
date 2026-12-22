@@ -1214,12 +1214,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   that create scroll containers. The browser can use their synthesized
   baseline even when the child has no line of text.
 
-  Keep these spaces between fixed-width inline blocks with one flex container
-  each. One static call can check flex border-box widths there and in the body.
-  Require an unstyled root and body. Count a leading empty `div#log` styled
-  only as an inline-block with `line-height: 0` when a block flex container
-  follows. Refuse expectations on the log or its descendants because the
-  harness replaces its contents before checking the first box.
+  Keep these spaces between fixed-width inline blocks containing one flex
+  container each. One static call can check flex widths there and in an
+  unstyled body with an unstyled root. Count a leading empty `div#log`
+  styled only as an inline-block with `line-height: 0` before a block flex
+  container. Reject checks on the log, its detached descendants, ancestors
+  it can resize and offsets its progress text can change.
 
   A 100 px canvas, a space and a 50 px inline-block fit a 154 px line.
   At 153 px the inline-block wraps. Its baseline comes from the last
