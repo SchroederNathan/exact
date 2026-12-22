@@ -404,6 +404,54 @@ mod tests {
     use crate::builder::PlanBuilder;
 
     #[test]
+    fn scalar_calls_consume_wire_arguments_in_stack_order() {
+        use crate::TypeKind::{Bool, Number, String};
+        for (call, args, result) in [
+            (Stdlib::PerformanceNow, vec![], Number),
+            (Stdlib::Trim, vec![String], String),
+            (Stdlib::StartsWith, vec![String, String], Bool),
+            (
+                Stdlib::FormatNumber,
+                vec![Number, String, Number, String],
+                String,
+            ),
+            (
+                Stdlib::FormatNumber,
+                vec![Number, String, String, String],
+                String,
+            ),
+            (
+                Stdlib::FormatDate,
+                vec![String, Number, String, String],
+                String,
+            ),
+            (
+                Stdlib::FormatDate,
+                vec![Number, Number, String, String],
+                String,
+            ),
+        ] {
+            assert_eq!(args.len(), call.arity());
+            let mut stack = args.clone();
+            assert_eq!(call.scalar_result(|| stack.pop()), Some(result));
+            assert!(stack.is_empty());
+            for i in 0..args.len() {
+                let mut short = args[i + 1..].iter().rev().copied();
+                assert_eq!(call.scalar_result(|| short.next()), None, "{call:?} {i}");
+                let mut invalid = args.clone();
+                invalid[i] = Bool;
+                assert_eq!(call.scalar_result(|| invalid.pop()), None, "{call:?} {i}");
+            }
+        }
+        for call in [Stdlib::At, Stdlib::Stack, Stdlib::Length, Stdlib::Sum] {
+            assert_eq!(
+                call.scalar_result(|| panic!("requires a typed input")),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn js_number_formatting_handles_signed_zero_and_non_finite() {
         assert_eq!(js_number_literal(0.0).as_deref(), Some("0"));
         assert_eq!(js_number_literal(-0.0).as_deref(), Some("(-0)"));

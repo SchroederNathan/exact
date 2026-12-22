@@ -96,6 +96,33 @@ struct StdlibEntry {
     returns: String,
 }
 
+// The schema check limits a literal parameter to strings, a numeric range,
+// or strings followed by a numeric range. Admission needs only their kinds.
+fn scalar_guard(f: &StdlibEntry) -> Option<String> {
+    if !matches!(f.returns.as_str(), "number" | "string" | "bool") {
+        return None;
+    }
+    let mut guard = String::new();
+    let params = f
+        .params
+        .iter()
+        .map(String::as_str)
+        .chain(f.locale.then_some("string"));
+    for param in params.rev() {
+        let kinds = match param {
+            "bool" => "Bool",
+            "number | string" => "Number | String",
+            _ if param == "string" || param.ends_with('"') => "String",
+            _ if param.starts_with('"') => "Number | String",
+            _ if param == "number" || param.contains("..=") => "Number",
+            _ => return None,
+        };
+        guard.push_str(if guard.is_empty() { " if " } else { " && " });
+        let _ = write!(guard, "matches!(pop()?, {kinds})");
+    }
+    Some(guard)
+}
+
 #[derive(Clone)]
 enum Codec {
     U8,
@@ -580,6 +607,22 @@ fn main() {
         let _ = writeln!(w, "    /// From the declared name.");
         let _ = writeln!(w, "    pub fn from_name(s: &str) -> Option<Self> {{ Self::ALL.into_iter().find(|v| v.name() == s) }}");
         if name == "Stdlib" {
+            let _ = writeln!(
+                w,
+                "    /// Check scalar arguments in reverse order, including the implicit locale.
+    /// Signatures that require payload information consume nothing.
+    pub fn scalar_result(self, mut pop: impl FnMut() -> Option<TypeKind>) -> Option<TypeKind> {{
+        use TypeKind::{{Bool, Number, String}};
+        match self {{"
+            );
+            for f in &schema.stdlib {
+                if let Some(guard) = scalar_guard(f) {
+                    let name = pascal(&f.name);
+                    let result = pascal(&f.returns);
+                    let _ = writeln!(w, "            Self::{name}{guard} => Some({result}),");
+                }
+            }
+            let _ = writeln!(w, "            _ => None,\n        }}\n    }}");
             let _ = writeln!(
                 w,
                 "    /// The plan's argument count: the declared parameters, then the\n    /// format locale of a [`Stdlib::localized`] entry."

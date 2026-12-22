@@ -102,12 +102,10 @@ fn producer_call(
     call: Stdlib,
 ) -> Option<Operand> {
     use Stdlib::*;
-    if call == PerformanceNow {
-        return Some((Number, Plain));
-    }
-    // Lowering appends the format locale after the authored arguments.
-    if call.localized() && stack.pop()?.0 != String {
-        return None;
+    let mut args = stack.iter().rev();
+    if let Some(kind) = call.scalar_result(|| args.next().map(|v| v.0)) {
+        stack.truncate(args.len());
+        return Some((kind, Plain));
     }
     let (kind, detail) = stack.pop()?;
     let mut take = |kind| stack.pop().filter(|v| v.0 == kind).map(|v| v.1);
@@ -156,36 +154,12 @@ fn producer_call(
         (Sum, List, Empty | Scalar(Number)) => Number,
         (Length, List | String, _) => Number,
         (IsEmpty, List | String, _) => Bool,
-        (
-            Trim | ToLowerCase | ToUpperCase | EscapeHtml | EncodeURIComponent | EncodeRouteSegment,
-            String,
-            _,
-        ) => String,
-        (ToFixed | FormatDecimal, Number, _) if take(Number).is_some() => String,
-        (FormatNumber, Number | String, _) => {
-            take(String)?;
-            take(Number)?;
-            String
-        }
-        (FormatDate | FormatTime | FormatDay, String, _) => {
-            take(Number)?;
-            if call == FormatDay {
-                take(Number)?;
-            }
-            match (call, stack.pop()?.0) {
-                (_, Number) | (FormatDate, String) => String,
-                _ => return None,
-            }
-        }
-        (T, List, Empty | Scalar(String)) | (ReplaceAll, String, _) => {
+        (T, List, Empty | Scalar(String)) => {
             take(String)?;
             take(String)?;
             String
         }
         (ToString, Bool | Number | String, _) => String,
-        (Min | Max, Number, _) if take(Number).is_some() => Number,
-        (Round | Ceil | Floor | Sin | Cos, Number, _) => Number,
-        (StartsWith | EndsWith, String, _) if take(String).is_some() => Bool,
         (IndexOf | Includes, _, _) => match (stack.pop()?.0, kind) {
             (List, _) | (String, String) if call == Includes => Bool,
             (List, _) | (String, String) => Number,
