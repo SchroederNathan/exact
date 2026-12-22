@@ -354,6 +354,18 @@ pub fn hyphenated_name(name: &str) -> bool {
             .all(|word| !word.is_empty() && word.bytes().all(|c| c.is_ascii_lowercase()))
 }
 
+/// Scraper caches the class list on the element. Rebuild it before
+/// editing the attributes so the next selector sees the new classes.
+pub fn element_for_class_edit(node: &mut scraper::Node) -> Option<&mut scraper::node::Element> {
+    let scraper::Node::Element(element) = node else {
+        return None;
+    };
+    let mut updated = scraper::node::Element::new(element.name.clone(), vec![]);
+    updated.attrs = std::mem::take(&mut element.attrs);
+    *element = updated;
+    Some(element)
+}
+
 pub fn default_display(name: &str) -> Option<Display> {
     Some(match name {
         "head" | "style" | "script" | "title" | "meta" | "link" => Display::None,
@@ -733,7 +745,8 @@ impl<'a> Document<'a> {
         }
     }
 
-    /// The reference elements are read by the script, outside checker visits.
+    /// A template sample uses the original rules and call count. The
+    /// checker visits only the copies, so the sample has no checked nodes.
     pub fn measurement_tree<'b>(&self, tree: &'b Html) -> Document<'b> {
         let mut sample = Document::new(tree, self.quirks);
         sample.rules.clone_from(&self.rules);
@@ -1228,12 +1241,7 @@ impl<'a> Document<'a> {
         let mut html = self.html.as_ref().clone();
         let id = original.clone().nth(index)?.id();
         let mut node = html.tree.get_mut(id)?;
-        let scraper::Node::Element(element) = node.value() else {
-            return None;
-        };
-        // Scraper memoizes the list of classes on the element.
-        let mut updated = scraper::node::Element::new(element.name.clone(), vec![]);
-        updated.attrs = std::mem::take(&mut element.attrs);
+        let updated = element_for_class_edit(node.value())?;
         // Both edits select a classed element, even when the body has no
         // attributes yet. Reuse the parser's qualified name for its class.
         let target = original.clone().nth(*targets.first()?)?;
@@ -1248,7 +1256,6 @@ impl<'a> Document<'a> {
             let (_, names) = updated.attrs.iter_mut().find(|(key, _)| key == class)?;
             *names = classes.into();
         }
-        *element = updated;
         let changed = html
             .root_element()
             .descendants()

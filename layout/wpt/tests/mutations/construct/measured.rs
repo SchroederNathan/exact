@@ -14,7 +14,7 @@ pub(crate) struct Measurements {
     pub complete: String,
 }
 
-struct Copy<'a> {
+struct CopyPlan<'a> {
     class: &'a str,
     sources: [Option<usize>; 2],
 }
@@ -25,7 +25,7 @@ struct Plan<'a> {
     reference: &'a str,
     changed: &'a str,
     complete: &'a str,
-    copies: Vec<Copy<'a>>,
+    copies: Vec<CopyPlan<'a>>,
     selectors: Selectors,
 }
 
@@ -79,7 +79,7 @@ fn parse(mut input: Input<'_>) -> Option<Plan<'_>> {
     for name in variables {
         clones.insert(
             name,
-            Copy {
+            CopyPlan {
                 class: input.add_class(name)?,
                 sources: [None; 2],
             },
@@ -245,13 +245,8 @@ pub(super) fn expand(
     }
     let mut class_attribute = root.value().attrs.first()?.0.clone();
     class_attribute.local = "class".into();
-    // Replacing the element clears scraper's cached class list.
     let add = |node: &mut scraper::Node, tokens: &[&str]| {
-        let scraper::Node::Element(element) = node else {
-            return None;
-        };
-        let mut updated = scraper::node::Element::new(element.name.clone(), vec![]);
-        updated.attrs = std::mem::take(&mut element.attrs);
+        let updated = crate::document::element_for_class_edit(node)?;
         let mut names = updated
             .attr("class")
             .unwrap_or("")
@@ -266,7 +261,6 @@ pub(super) fn expand(
         updated.attrs.retain(|(k, _)| *k != class_attribute);
         updated.attrs.push((class_attribute.clone(), names.into()));
         updated.attrs.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        *element = updated;
         Some(())
     };
     let mut tree = html.clone();

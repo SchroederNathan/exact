@@ -445,12 +445,7 @@ fn copy_groups(
     tree.tree.get_mut(root.id())?.insert_id_after(clone);
     for (id, added, value) in [(root.id(), classes[0], original), (clone, classes[1], copy)] {
         let mut node = tree.tree.get_mut(id)?;
-        let scraper::Node::Element(element) = node.value() else {
-            return None;
-        };
-        // Changing a class also invalidates scraper's memoized class list.
-        let mut updated = scraper::node::Element::new(element.name.clone(), vec![]);
-        updated.attrs = std::mem::take(&mut element.attrs);
+        let updated = crate::document::element_for_class_edit(node.value())?;
         let (class_attribute, names) = updated
             .attrs
             .iter_mut()
@@ -458,7 +453,6 @@ fn copy_groups(
         *names = format!("{group} {added}").into();
         let mut height_attribute = class_attribute.clone();
         height_attribute.local = "data-expected-height".into();
-        *element = updated;
         let selected: Vec<_> = tree
             .tree
             .get(id)?
