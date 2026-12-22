@@ -554,15 +554,15 @@ impl Item {
         if intrinsic || self.single_line || self.stretch_bound {
             sizes.constrained(self.metrics.ratio_inline_limits(s), None, None)
         } else {
-            self.fit_to_ratio_limits(s, sizes)
+            self.fit_to_ratio_limits(s, sizes, &self.metrics)
         }
     }
-    fn fit_to_ratio_limits(&self, s: &BoxStyle, sizes: MinMaxSizes) -> MinMaxSizes {
-        let [min, max] = self.metrics.ratio_inline_limits(s);
+    fn fit_to_ratio_limits(&self, s: &BoxStyle, sizes: MinMaxSizes, m: &BoxMetrics) -> MinMaxSizes {
+        let [min, max] = m.ratio_inline_limits(s);
         let floor = if self.uses_inline_content_minimum(s) {
             sizes.min_content
         } else {
-            self.metrics.edges[0]
+            m.edges[0]
         };
         sizes.constrained([min.max(floor), max], None, None)
     }
@@ -575,7 +575,7 @@ impl Item {
         calc: &CalcTable,
     ) -> U {
         if self.orthogonal_main_keyword(s, c) {
-            let fitted = self.fit_to_ratio_limits(s, sizes);
+            let fitted = self.fit_to_ratio_limits(s, sizes, &self.metrics);
             let inline = self
                 .metrics
                 .clamp(0, self.inline_preference(available, fitted));
@@ -586,19 +586,32 @@ impl Item {
             self.cross_size_suggestion = Some(sizes.min_content);
             return self.inline_preference(available, sizes);
         }
-        let sizes = if c.inner[0].is_none() {
-            self.column_sizes(s, c, sizes)
-        } else {
-            sizes
-        };
         if !self.metrics.has_ratio() {
             let width = self.cross_preference(s, available, sizes);
             return self.metrics.clamp(0, width);
         }
         let intrinsic_height = s.min_size[1].is_intrinsic_keyword();
-        let defer = c.main == 1 && self.needs_inline_fit && intrinsic_height;
-        let (sizes, [mut min, mut max]) = self.fit_inline_keywords(s, available, sizes, defer);
+        let dependent = |v: LengthValue| v.is_stretch() || v.reads_basis(calc);
+        let sizes = if c.inner[0].is_none() {
+            self.column_sizes(s, c, sizes)
+        } else if c.main == 1 && !intrinsic_height && !s.leaf_sizing.is_replaced() {
+            // The content basis uses the width fitted without a block
+            // percentage basis. Either height limit can still be definite.
+            let mut m = self.metrics;
+            if dependent(s.min_size[1]) {
+                m.min[1] = m.edges[1];
+            }
+            if dependent(s.max_size[1]) {
+                m.max[1] = None;
+            }
+            self.fit_to_ratio_limits(s, sizes, &m)
+        } else {
+            sizes
+        };
+        let sizes = self.ratio_widths(s, sizes, c.main == 1);
         let m = &self.metrics;
+        let limits = [m.min[0], m.max[0].unwrap_or(U::MAX)];
+        let [mut min, mut max] = sizes.inline_limits(s, limits, Some(available), false);
         let mut inline = m.clamp(0, self.inline_preference(available, sizes));
         let floor = if !self.stretch && s.automatic_content_minimum(0) {
             sizes.min_content
@@ -615,8 +628,7 @@ impl Item {
         // A fitted inline size can supply both the basis and the automatic
         // minimum even when only the maximum is intrinsic.
         if self.needs_inline_fit || m.size[0].is_none() && !s.leaf_sizing.is_replaced() {
-            let limit = s.max_size[1];
-            if intrinsic_height && !limit.is_stretch() && !limit.reads_basis(calc) {
+            if intrinsic_height && !dependent(s.max_size[1]) {
                 // A definite block maximum caps the content measurement
                 // before a wider definite or stretched width is applied.
                 min = m.constrain_ratio_inline(s, min);
@@ -650,53 +662,29 @@ impl Item {
         inline
     }
 
-    /// When the main minimum depends on this width, defer the transfer
-    /// back to the width until the minimum is known.
-    fn fit_inline_keywords(
-        &mut self,
-        s: &BoxStyle,
-        offer: U,
-        sizes: MinMaxSizes,
-        defer_block_limits: bool,
-    ) -> (MinMaxSizes, [U; 2]) {
-        let intrinsic_cross =
-            self.keywords.preferred(0).is_some() && self.metrics.size[1].is_none();
-        let transfer = self.metrics.has_ratio()
-            && !s.leaf_sizing.is_replaced()
-            && (self.axis == 0 || intrinsic_cross && !defer_block_limits);
-        let sizes = if transfer {
+    fn ratio_widths(&self, s: &BoxStyle, mut sizes: MinMaxSizes, column: bool) -> MinMaxSizes {
+        let m = &self.metrics;
+        if !m.has_ratio() || s.leaf_sizing.is_replaced() {
+            return sizes;
+        }
+        let intrinsic = self.keywords.preferred(0).is_some() && m.size[1].is_none();
+        if self.axis == 0 || intrinsic && !column {
             let transferred = self
                 .cross_size_suggestion
                 .filter(|_| self.axis == 0)
-                .and_then(|cross| self.metrics.ratio(s, 0, cross));
-            if let Some(size) = transferred {
-                MinMaxSizes::fixed(size.max(self.metrics.edges[0]))
-            } else {
-                self.fit_to_ratio_limits(s, sizes)
-            }
-        } else {
-            sizes
-        };
+                .and_then(|cross| m.ratio(s, 0, cross));
+            sizes = match transferred {
+                Some(size) => MinMaxSizes::fixed(size.max(m.edges[0])),
+                None => self.fit_to_ratio_limits(s, sizes, m),
+            };
+        }
         // Even when the main limit needs this fit, its border and padding
         // are independent. Apply their transfer before the inline limits.
-        let sizes = if intrinsic_cross && !s.leaf_sizing.is_replaced() {
-            let m = &self.metrics;
+        if intrinsic {
             let floor = m.ratio(s, 0, m.edges[1]).unwrap_or(ZERO);
-            sizes.constrained([floor, U::MAX], None, None)
-        } else {
-            sizes
-        };
-        let limits = [self.metrics.min[0], self.metrics.max[0].unwrap_or(U::MAX)];
-        let [min, max] = sizes.inline_limits(s, limits, Some(offer), false);
-        // A ratio's cross limits constrain the basis and automatic minimum.
-        // The distributed height supplies a fresh fit for layout.
-        if self.axis == 0 {
-            self.metrics.min[0] = min;
-            if s.max_size[0].is_intrinsic_keyword() {
-                self.metrics.max[0] = Some(max);
-            }
+            sizes = sizes.constrained([floor, U::MAX], None, None);
         }
-        (sizes, [min, max])
+        sizes
     }
 
     /// Return the fitted range for the flex basis. The automatic minimum
@@ -711,7 +699,8 @@ impl Item {
         if !self.metrics.has_ratio() && !self.has_keywords(s, 0) {
             return sizes;
         }
-        let (sizes, _) = self.fit_inline_keywords(s, offer, sizes, false);
+        let sizes = self.ratio_widths(s, sizes, false);
+        self.fit_width_limits(s, offer, sizes);
         if s.min_size[0].is_intrinsic_keyword() {
             self.minimum = Some((self.metrics.min[0] - self.metrics.edges[0]).max(ZERO));
         }

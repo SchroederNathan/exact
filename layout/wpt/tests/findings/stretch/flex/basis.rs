@@ -124,6 +124,63 @@ fn a_column_content_basis_measures_descendants_without_the_preferred_height() {
 }
 
 #[test]
+fn a_column_transfers_the_height_minimum_before_sharing_free_space() {
+    for display in ["block", "flex", "grid"] {
+        for wrap in ["nowrap", "wrap"] {
+            for (ratio, child, rule, width, height, rest) in [
+                (1, 1, "min-height:100px", 149.5, 149.5, 50.5),
+                (2, 20, "min-height:40px;max-height:80%", 239., 119.5, 80.5),
+                (2, 20, "min-height:30%;width:min-content", 209., 104.5, 95.5),
+                (
+                    2,
+                    20,
+                    "min-height:40px;height:50%;flex-basis:content",
+                    239.,
+                    119.5,
+                    80.5,
+                ),
+            ] {
+                admit(
+                    &format!(
+                        r#"<div id="t" style="display:flex;flex-flow:column {wrap};align-items:start;
+                                              width:160px;height:200px">
+                            <div style="display:{display};aspect-ratio:{ratio};flex:1 0 auto;{rule}"
+                                 data-expected-bounding-client-rect-width="{width}"
+                                 data-expected-bounding-client-rect-height="{height}">
+                                <div style="width:{child}px"></div>
+                            </div>
+                            <div style="flex:1 0 1px" data-expected-bounding-client-rect-height="{rest}"></div>
+                        </div>"#
+                    ),
+                    CHECK,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_column_shrinks_from_the_width_capped_by_an_independent_height_maximum() {
+    for display in ["block", "flex", "grid"] {
+        for minimum in ["5%", "10px"] {
+            admit(
+                &format!(
+                    r#"<div id="t" style="display:flex;flex-flow:column;align-items:start;width:160px;height:75px">
+                        <div style="display:{display};aspect-ratio:2;min-height:{minimum};max-height:30px"
+                             data-expected-bounding-client-rect-width="47.875"
+                             data-expected-bounding-client-rect-height="23.9375">
+                            <div style="width:120px"></div>
+                        </div>
+                        <div style="flex:0 1 64px" data-expected-bounding-client-rect-height="51.0625"></div>
+                    </div>"#
+                ),
+                CHECK,
+            );
+        }
+    }
+}
+
+#[test]
 fn a_column_refits_the_item_width_at_the_distributed_height() {
     let check = |display: &str, column: &str, flex: &str, width, height, child_height| {
         admit(
