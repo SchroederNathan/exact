@@ -70,9 +70,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("prop.navigationGrabber", "set `navigationGrabber` on a dialog sheet or the keyed root of a sheet route"),
         ("prop.refreshing-target", "attach `refreshing=` only on `<scroll>` or `<list>` nodes"),
     ] {
-        if raw.contains(key) {
-            return (Some(key.into()), Some(hint.into()));
-        }
+        return_if!(raw.contains(key) => (Some(key.into()), Some(hint.into())));
     }
     (None, None)
 }
@@ -101,9 +99,7 @@ pub(crate) fn paint_failure(
     gaps: &[exact_core_plan::AdmissionSite],
     reason: &str,
 ) -> Option<crate::Failure> {
-    if gaps.is_empty() {
-        return None;
-    }
+    return_if!(gaps.is_empty() => None);
     let sources: BTreeMap<_, _> = map.compiled_sources().collect();
     let findings: Vec<_> = paint_sites(plan, gaps)
         .into_iter()
@@ -161,9 +157,7 @@ pub(crate) fn canvas_conflict(name: &str) -> String {
 }
 
 pub(crate) fn canvas_refusals(plan: &Plan, has_canvas: bool) -> Vec<String> {
-    if !has_canvas {
-        return Vec::new();
-    }
+    return_if!(!has_canvas => Vec::new());
     exact_apple_stamp::vectors::needed(plan)
         .then(|| CANVAS_SVG.to_owned())
         .into_iter()
@@ -191,12 +185,8 @@ pub(crate) fn fresh_entry(
     plan: &Plan,
     manifest: &serde_json::Value,
 ) -> Result<Option<String>, String> {
-    let Some(raw) = manifest["start_url"].as_str() else {
-        return Ok(None);
-    };
-    if plan.router.is_none() || matches!(raw, "" | "/") {
-        return Ok(None);
-    }
+    let_or_return!(Some(raw) = manifest["start_url"].as_str() => Ok(None));
+    return_if!(plan.router.is_none() || matches!(raw, "" | "/") => Ok(None));
     reject_if!(!raw.starts_with('/')
         || raw.starts_with("//")
         || raw.contains('\\')
@@ -212,9 +202,8 @@ pub(crate) fn audio(
     manifest: &serde_json::Value,
     standalone: bool,
 ) -> Result<bool, &'static str> {
-    let Some((_, unlinked)) = exact_apple_stamp::classify::unlinked_audio(plan) else {
-        return Ok(false);
-    };
+    let_or_return!(Some((_, unlinked)) = exact_apple_stamp::classify::unlinked_audio(plan) =>
+        Ok(false));
     reject_if!(!standalone => unlinked);
     if manifest["host"]["ios"]["backgroundModes"]
         .as_array()
@@ -432,9 +421,7 @@ pub fn check_ios_plan(
     {
         refusals.push(app_error(None, message, None));
     }
-    if is_origin || !check_links {
-        return refusals.is_empty().then_some(omitted).ok_or(refusals);
-    }
+    return_if!(is_origin || !check_links => refusals.is_empty().then_some(omitted).ok_or(refusals));
     let vectors = selection::native(plan, "Svg");
     let images = selection::native(plan, "Image") || vectors;
     let scene_admission = selection::native(plan, "Head")
@@ -488,9 +475,7 @@ pub fn check_ios_plan(
                     binding: Some(id),
                 });
             }
-            if refusals.len() > before {
-                return Err(refusals);
-            }
+            reject_if!(refusals.len() > before => refusals);
         }
         let raw = err.to_string();
         let (key, guidance) = format_refusal_guidance(&raw);
@@ -548,9 +533,7 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
         let node_id = NodesId(idx as u32);
         let role_binding = last_prop(plan, &node, PropId::AccessibilityRole);
         let mut refuse = |key: String, message: String, guidance: &str| {
-            if inactive_site(plan, node_id) {
-                return;
-            }
+            return_if!(inactive_site(plan, node_id));
             if let Some(r) = refusals
                 .iter_mut()
                 .find(|r| r.key.as_ref() == Some(&key) && r.guidance.as_deref() == Some(guidance))

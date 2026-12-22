@@ -53,6 +53,8 @@ pub struct OwnerBlock {
     pub minimum_margins: Option<[i32; 2]>,
     /// Opening gap before the first headerless grouped card, in layout units.
     pub first_section_top: i32,
+    /// The route's named title scroller. Without one, follow the first child at each level.
+    pub title_scroll: Option<SlotId>,
     /// A local list margin lets the list consume the distance to the controller edge.
     pub grouped_card_floor: Option<i32>,
     /// Physical regions for this allocation, in the document region order.
@@ -60,6 +62,20 @@ pub struct OwnerBlock {
 }
 
 impl OwnerBlock {
+    pub fn with_title_scroll(mut self, scroll: Option<SlotId>) -> Self {
+        self.title_scroll = scroll.filter(|_| self.first_section_top == 0);
+        self
+    }
+
+    /// Only the title scroller omits the ordinary grouped section gap (LLP 1263 R115).
+    pub fn section_top(&self, port: SlotId, automatic: bool) -> i32 {
+        if self.first_section_top == 0 && !self.title_scroll.map_or(automatic, |id| id == port) {
+            35 * 64
+        } else {
+            self.first_section_top
+        }
+    }
+
     /// Safe edges and a docked keyboard can cover the same bottom band.
     pub fn clearance(&self) -> [i32; 4] {
         let mut edges = core::array::from_fn(|i| {

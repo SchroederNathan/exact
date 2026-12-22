@@ -964,6 +964,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     its value or update an aggregate from it. Fill translates
     references in all three arguments. [Check skipped errors,
     active cycles, a 512-row fill and reopening the edited order](../host/windows/tests/sheet/conditions.rs).
+  - In a single cell with an empty draft, offer **Add row** and
+    **Add column** at the end of the table. Hide these commands during
+    a search visit and when the corresponding growth exceeds a grid
+    limit. Bind each press to the selected cell and the new edge.
+    Keep the same column or row and reveal the new cell. Use one
+    expansion edit so undo removes the whole blank line and returns
+    to the previous edge. [Check keyboard focus, stale presses and
+    reopening](../host/windows/tests/sheet/find.rs).
   - Offer to sum two or more selected cells in one column or row.
     Name the destination immediately below or to the right. Require
     an empty draft. Within the table, require an empty destination.
@@ -6393,6 +6401,15 @@ saved Markdown source in a virtual list without taking a lease.
 Keep the chosen occurrence when returning to results. Reset it when
 the query or selection changes. Retire a pending press when the
 view, note, occurrence or search term changes.
+
+In Preview, Ctrl+R switches between source lines and **Reading view**.
+Use the [Markdown label](../apps/notes/document/search.contract) over
+the whole saved body so the reader resolves code fences across lines.
+Use the shared displayed text for measurement and paint (LLP 1186.005
+D1). Keep one style in this step. Do not follow links or fetch images.
+Keep matches and the editing location in source coordinates. Changing
+the match returns to source. [Check a hidden match, a fenced example
+and 4,095 list items](../host/windows/form/tests/desktop/collection.rs).
 
 On **Open note**, resolve the key in this selection.
 Reopen the chosen path and compare file identity before reading

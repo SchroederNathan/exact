@@ -738,6 +738,12 @@ more. Scrolling elsewhere or moving focus cancels the request.
 ## Calculate a table
 
 [Sheet](../../apps/sheet/app.contract) opens a local TSV or CSV file.
+To start without a file, run Sheet and choose **New blank table**.
+Select one cell with an empty draft. **Add row** takes you to a new
+row at the bottom in the same column. **Add column** takes you to the
+right edge in the same row. Press Ctrl+Z in the grid to undo either
+change. Choose **Save a copy** to keep the expanded table.
+
 [TypeScript](../../apps/sheet/app.ts) calculates numeric cells,
 references such as `=B2*C2`, and sums such as `=SUM(D2:D7)`. Arithmetic
 supports parentheses, addition, subtraction, multiplication and division.
@@ -1550,8 +1556,14 @@ name match. Ctrl+F returns to the field. Escape in the field
 cancels the search.
 
 In text search, choose **Preview** or press Ctrl+R
-from the results. Left and Right visit matches in this note. Page Up
-and Page Down scroll the text without changing the chosen match.
+from the results. The first view shows the saved Markdown source.
+Press Ctrl+R again for **Reading view**. This uses one Contract
+`text` with `markup="markdown"` for the whole note. Lists and
+checkboxes become text. Links show their labels and stay inactive.
+This version uses one font style. Choose **Source** to see the
+punctuation again. Left and Right visit matches in the source,
+including text hidden in Reading view. Page Up and Page Down scroll
+without changing the chosen match.
 Press Escape to return to the results with that line selected.
 Editing the search starts over at the first result.
 

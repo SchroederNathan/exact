@@ -59,7 +59,12 @@ pub fn inset_readers(plan: &exact_plan::Plan) -> InsetReaders {
         let local =
             region || reads_local_safe_area(text) || text.contains("--exact-keyboard-inset-bottom");
         result.regions |= region;
-        result.controller |= local;
+        result.controller |= local
+            || result.routed
+                && matches!(
+                    text,
+                    "-exact-grouped-section-top-first" | "-exact-grouped-card-inset"
+                );
         if local || reads_window_safe_area(text) {
             result.padding = true;
             if matches!(

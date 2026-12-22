@@ -1,5 +1,9 @@
 //! SDK build operations for the walking skeleton (LLP 1177 §5).
 
+#[macro_use]
+#[path = "../../src/guards.rs"]
+mod guards;
+
 /// Format the diagnostic only on failure. Plain build errors stay strings in
 /// the leaf checks and become internal failures at the operation boundary.
 /// An error expression keeps the check's own error type and class.
@@ -118,9 +122,7 @@ pub fn run_in(directory: &Path, program: &str, args: &[String]) -> Result<String
 
 fn checked_output<T: Borrow<str>>(program: &str, args: &[T], output: Output) -> Result<String> {
     let stdout = String::from_utf8_lossy(&output.stdout);
-    if output.status.success() {
-        return Ok(stdout.trim().into());
-    }
+    return_if!(output.status.success() => Ok(stdout.trim().into()));
     let stderr = String::from_utf8_lossy(&output.stderr);
     let args = args.join(" ");
     let status = output.status;

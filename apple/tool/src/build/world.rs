@@ -62,9 +62,7 @@ fn contact_surfaces(
     manifest: &serde_json::Value,
     worlds: &BTreeMap<String, String>,
 ) -> std::result::Result<Vec<String>, (usize, String)> {
-    let Some(value) = manifest.pointer("/apple/twoFingerWorlds") else {
-        return Ok(vec![]);
-    };
+    let_or_return!(Some(value) = manifest.pointer("/apple/twoFingerWorlds") => Ok(vec![]));
     let names = value.as_array().ok_or_else(|| {
         (
             0,
@@ -122,9 +120,7 @@ pub(super) fn link_if_selected(
     out: &Path,
     args: &mut Vec<String>,
 ) -> Result<()> {
-    if worlds.is_empty() {
-        return Ok(());
-    }
+    return_if!(worlds.is_empty() => Ok(()));
     let rust_target = catalogue::target(simulator);
     let world_archive = build_archive(root, app_dir, worlds, rust_target, out)?;
     args.push(world_archive.display().to_string());
@@ -461,9 +457,7 @@ fn table_crate_with_dirs(
             let candidate = game_dir.join(rel);
             let text = fs::read_to_string(candidate.join("Cargo.toml")).ok()?;
             let doc: toml::Value = toml::from_str(&text).ok()?;
-            if package_name(&doc) == Some(package) {
-                return Some(candidate);
-            }
+            return_if!(package_name(&doc) == Some(package) => Some(candidate));
         }
         None
     };
@@ -611,9 +605,8 @@ fn xcrun(args: &[impl AsRef<std::ffi::OsStr>], paths: &[&Path]) -> Result<String
 
 #[cfg(target_os = "macos")]
 fn prelink(archive: &Path, target: &str, out_dir: &Path) -> Result<(PathBuf, BTreeSet<String>)> {
-    let Some((arch, platform, min_version, sdk_name)) = darwin_platform(target) else {
-        return Err(format!("unsupported Darwin platform target: {target}").into());
-    };
+    let_or_return!(Some((arch, platform, min_version, sdk_name)) = darwin_platform(target) =>
+        Err(format!("unsupported Darwin platform target: {target}").into()));
     let sdk_version = xcrun(&["--sdk", sdk_name, "--show-sdk-version"], &[])
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -806,9 +799,7 @@ pub fn link_swift_product(
     executable: &Path,
     worlds: bool,
 ) -> Result<()> {
-    if cfg!(target_os = "macos") || !worlds {
-        return run_swift(args, out).map(drop);
-    }
+    return_if!(cfg!(target_os = "macos") || !worlds => run_swift(args, out).map(drop));
     args.extend(world_link_flags());
     run_swift(args, out)?;
     let globals = xcrun(&["llvm-nm", "-gU", "-j"], &[executable])?;

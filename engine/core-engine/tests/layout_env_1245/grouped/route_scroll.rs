@@ -358,3 +358,93 @@ component App:
         .unwrap();
     assert_eq!([p.padding.right, p.credit.right], [0.; 2]);
 }
+
+#[test]
+fn only_the_primary_grouped_list_takes_the_title_gap() {
+    for (binding, lead, initial, toggled) in [
+        ("", "", [0., 35.], [0., 35.]),
+        ("", "view height=12", [35., 35.], [35., 35.]),
+        #[cfg(exact_native)]
+        (
+            "",
+            "header:\n            text \"Places\" role=\"heading\" aria-level=1",
+            [0., 35.],
+            [0., 35.],
+        ),
+        #[cfg(exact_native)]
+        (
+            r#"navigationScroll=(custom ? "left" : "right")"#,
+            "",
+            [35., 0.],
+            [0., 35.],
+        ),
+    ] {
+        let source = r#"
+routes nav:
+  home "/"
+component App:
+  state custom = false
+  action toggle:
+    custom = !custom
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` BIND position="absolute" inset=0 testId="owner":
+          LEAD
+          column height=220:
+            list id="left" listStyle="inset-grouped" height=200 testId="left":
+              section testId="a":
+                row height=52
+          list id="right" listStyle="grouped" height=200 testId="right":
+            section testId="b":
+              row height=52
+          button "Toggle" testId="toggle" press=toggle
+"#;
+        let plan = compile(&source.replace("BIND", binding).replace("LEAD", lead));
+        let mut engine = uikit(&plan, host(sample_at(400., 669.).viewport()));
+        engine.set_grouped_card_floor(8.).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let owner = mounted(&mut engine, &scene, "owner");
+        let report = OwnerSample {
+            width: 400.,
+            height: 669.,
+            cover: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            engine.update_controller(owner, report, None, [20., 20.]),
+            Verdict::Accepted
+        );
+        for (step, expected) in [initial, toggled, initial].into_iter().enumerate() {
+            if step != 0 {
+                press_toggle(&mut engine);
+            }
+            sync_snapshot(&mut engine, &mut scene);
+            #[cfg(exact_native)]
+            if !binding.is_empty() {
+                let name = if step == 1 { "left" } else { "right" };
+                assert_eq!(
+                    scene
+                        .row::<exact_scene::Chrome>(owner.node)
+                        .unwrap()
+                        .0
+                        .scroll,
+                    node_id(&mut engine, name)
+                );
+            }
+            let gaps = [("left", "a"), ("right", "b")].map(|(list, section)| {
+                scene.window_frame(node_id(&mut engine, section)).unwrap().1
+                    - scene.window_frame(node_id(&mut engine, list)).unwrap().1
+            });
+            assert_eq!(gaps, expected, "{binding} {lead} step {step}");
+            let pass = engine.viewport_layout_pass();
+            assert_eq!(
+                engine.update_controller(owner, report, None, [20., 20.]),
+                Verdict::Idle
+            );
+            assert_eq!(engine.viewport_layout_pass(), pass);
+        }
+    }
+}

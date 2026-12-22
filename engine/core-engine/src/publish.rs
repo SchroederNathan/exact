@@ -4,6 +4,17 @@ use super::publication::Projection;
 use super::*;
 use exact_core::SlotId;
 
+#[cfg(exact_native)]
+pub(super) fn scroll_binding(
+    reader: &exact_core::scene_delta::ReaderProjection,
+    bar: Option<&exact_scene::Chrome>,
+) -> (Option<bool>, Option<SlotId>) {
+    let scroll = bar
+        .filter(|b| b.scroll != 0)
+        .and_then(|b| reader.resolve(b.scroll));
+    (bar.and_then(crate::native::content_scroll_bar), scroll)
+}
+
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
@@ -370,11 +381,9 @@ where
             // The projection has already resolved each scroll selector within its visit.
             let bars = sides.entries.values().filter_map(|(entry, _)| {
                 let slot = numbers.resolve(&reader, entry.node)?;
-                let bar = sides
-                    .chrome
-                    .get(&u64::from(entry.node))
-                    .and_then(|(bar, _)| crate::native::content_scroll_bar(bar));
-                Some((slot, bar))
+                let bar = sides.chrome.get(&u64::from(entry.node)).map(|(bar, _)| bar);
+                let (transparent, scroll) = scroll_binding(&reader, bar);
+                Some((slot, transparent, scroll))
             });
             let next_covered: alloc::collections::BTreeSet<exact_core::SlotId> = sides
                 .covered

@@ -133,9 +133,7 @@ pub fn build_target_origin_archive_with_options(
         cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);
     }
     let archive_path = core_product::run_archive(cargo, &args, library)?;
-    if account {
-        return Ok((archive_path, String::new(), String::new()));
-    }
+    return_if!(account => Ok((archive_path, String::new(), String::new())));
     let ((reg_h, reg_swift), _) = crate::selection::swift_origin_registry(envelope)?;
     let reg_swift = reg_swift
         .replace("import UIKit\n", "import AppKit\n")

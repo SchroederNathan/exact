@@ -155,9 +155,7 @@ pub(super) fn select_for(
     ios: bool,
 ) -> std::result::Result<Option<Account>, String> {
     let name = &plan.declaration().name;
-    if plan.account_partition().is_none() {
-        return Ok(None);
-    }
+    return_if!(plan.account_partition().is_none() => Ok(None));
     let partition = format!("The collection `{name}` declares `partition account keep-sealed`");
     let manifest = contract::Manifest::read(dir)
         .map_err(|why| format!("{partition}, but app.json does not read: {why}. Fix app.json."))?;
@@ -179,12 +177,8 @@ pub(super) fn select_for(
 pub fn selected(dir: &Path) -> std::result::Result<Option<String>, String> {
     let compiled = contract::compile_path_ported_for_target(&dir.join("app.contract"), "ios")
         .map_err(|errors| format!("{errors:?}"))?;
-    let contract::PortCompiled::Collection(compiled) = compiled else {
-        return Ok(None);
-    };
-    if compiled.plan.account_partition().is_none() {
-        return Ok(None);
-    }
+    let_or_return!(contract::PortCompiled::Collection(compiled) = compiled => Ok(None));
+    return_if!(compiled.plan.account_partition().is_none() => Ok(None));
     origin::select_collection(
         &dir.join("app.contract"),
         origin::Target::Standalone(dir, false),
@@ -254,9 +248,8 @@ pub(super) fn link(
     origin: Option<&origin::Origin>,
     simulator: bool,
 ) -> Result<()> {
-    if origin.is_none_or(|origin| origin.account.is_none()) {
-        return super::auth::link(args, auth, simulator);
-    }
+    return_if!(origin.is_none_or(|origin| origin.account.is_none()) =>
+        super::auth::link(args, auth, simulator));
     args.extend(strings(&["-framework", "Security"]));
     args.extend(strings(&["-Xlinker", "-u", "-Xlinker", super::auth::START]));
     Ok(())

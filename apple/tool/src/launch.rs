@@ -210,9 +210,7 @@ pub fn distribution(values: &[f64; ROUNDS]) -> Value {
 pub fn not_slower(reading: &Value) -> std::result::Result<(), String> {
     let median = reading["difference"]["medianMs"].as_f64().unwrap();
     let spread = reading["difference"]["spreadMs"].as_f64().unwrap();
-    if median <= spread {
-        return Ok(());
-    }
+    return_if!(median <= spread => Ok(()));
     Err(format!(
         "the core launches {median} ms later at the median of pairs spread {spread} ms"
     ))
@@ -391,12 +389,9 @@ impl Command {
             ))
         };
         let words = &template[6..];
-        if args.len() < words.len() {
-            return usage(ids::CLI_MISSING_ARGUMENT);
-        }
-        if args.len() > words.len() || args[..3] != words[..3] {
-            return usage(ids::CLI_UNEXPECTED_ARGUMENT);
-        }
+        return_if!(args.len() < words.len() => usage(ids::CLI_MISSING_ARGUMENT));
+        return_if!(args.len() > words.len() || args[..3] != words[..3] =>
+            usage(ids::CLI_UNEXPECTED_ARGUMENT));
         match self {
             Self::Stage => stage(Path::new(&args[3])),
             Self::Launch => device_core(&args[3], &args[4]),
@@ -520,12 +515,9 @@ fn destination(directory: &Path) -> Result<PathBuf> {
             .is_some_and(|kind| kind.eq_ignore_ascii_case("app"))
             || at.join("Info.plist").exists()
     };
-    if to.ancestors().any(bundle) {
-        return refuse("is inside an application bundle");
-    }
-    if to.exists() && !fs::read_dir(&to).is_ok_and(|mut held| held.next().is_none()) {
-        return refuse("holds something");
-    }
+    return_if!(to.ancestors().any(bundle) => refuse("is inside an application bundle"));
+    return_if!(to.exists() && !fs::read_dir(&to).is_ok_and(|mut held| held.next().is_none()) =>
+        refuse("holds something"));
     Ok(to)
 }
 

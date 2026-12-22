@@ -31,9 +31,7 @@ pub(super) fn declared_build_environment(name: &str) -> bool {
 }
 
 pub(super) fn build_environment(name: &std::ffi::OsStr) -> bool {
-    let Some(name) = name.to_str() else {
-        return false;
-    };
+    let_or_return!(Some(name) = name.to_str() => false);
     declared_build_environment(name)
         || [
             "CARGO_PROFILE_",

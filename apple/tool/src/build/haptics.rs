@@ -16,9 +16,7 @@ pub(super) fn action_prefix(
     inputs: Option<super::CapturedInputs>,
     worker: bool,
 ) -> &'static str {
-    if worker {
-        return "exact_worker_";
-    }
+    return_if!(worker => "exact_worker_");
     origin
         .map(super::origin::Origin::view_prefix)
         .or_else(|| inputs.map(super::CapturedInputs::prefix))
@@ -45,9 +43,7 @@ impl Patterns {
 
     fn read(app: &Path, manifest: &Value) -> Result<Self, String> {
         let mut patterns = Self::default();
-        let Some(bindings) = manifest.pointer("/apple/haptics") else {
-            return Ok(patterns);
-        };
+        let_or_return!(Some(bindings) = manifest.pointer("/apple/haptics") => Ok(patterns));
         for (kind, path) in bindings
             .as_object()
             .ok_or("apple.haptics must map cues to AHAP paths")?
@@ -132,9 +128,7 @@ impl Patterns {
         sources: &mut Vec<std::path::PathBuf>,
     ) {
         use std::fmt::Write;
-        if actions.is_none() && !native_cues {
-            return;
-        }
+        return_if!(actions.is_none() && !native_cues);
         let dir = crate::root().join("apple/haptics");
         sources.push(dir.join("HapticFeedback.swift"));
         if let Some(prefix) = actions {

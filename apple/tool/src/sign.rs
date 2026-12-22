@@ -62,9 +62,7 @@ pub fn check_inputs(request: &Request) -> Result<(), &'static str> {
     let identity = arg("sign-identity");
     let profile = arg("provisioning-profile");
     let ios_only = profile.is_some() || arg("device").is_some();
-    if !ios_only && (identity.is_none() || request.host == Some("macos")) {
-        return Ok(());
-    }
+    return_if!(!ios_only && (identity.is_none() || request.host == Some("macos")) => Ok(()));
     let incompatible = ["release", "plan", "unsigned", "allow-unpinned-host-pack"];
     if request.host != Some("ios")
         || SdkTarget::parse(arg("sdk").unwrap_or("device")) != Ok(SdkTarget::Device)
@@ -75,12 +73,10 @@ pub fn check_inputs(request: &Request) -> Result<(), &'static str> {
     {
         return Err("Use development signing only with exact build ios --sdk device --profile direct. Omit --unsigned, --release, --plan, unpinned hosts and store inputs.");
     }
-    if identity.is_none_or(|id| matches!(id.trim(), "" | "-")) {
-        return Err("Supply --sign-identity with the development certificate fingerprint.");
-    }
-    if profile.is_none_or(str::is_empty) {
-        return Err("Supply --provisioning-profile with the development profile path.");
-    }
+    return_if!(identity.is_none_or(|id| matches!(id.trim(), "" | "-")) =>
+        Err("Supply --sign-identity with the development certificate fingerprint."));
+    return_if!(profile.is_none_or(str::is_empty) =>
+        Err("Supply --provisioning-profile with the development profile path."));
     Ok(())
 }
 

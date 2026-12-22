@@ -1,6 +1,10 @@
 //! UIKit popover admission for source checks, per-app builds and prebuilt hosts.
 //! Only the per-app compiler can exclude sites using fixed data answers.
 
+#[macro_use]
+#[path = "src/guards.rs"]
+mod guards;
+
 use crate::classify::{node_props, node_styles, uses_any_prop};
 use exact_core_plan::native_tables::{
     is_alertdialog_role, is_popover_command, is_popover_hide_action, panel_commands,
@@ -57,9 +61,7 @@ pub fn node_scope(plan: &Plan, node: NodesId) -> Option<TargetScope> {
             (parent, arm) = (row.parent, row.arm);
             continue;
         }
-        let Some(a) = arm.take() else {
-            return Some((top, arms));
-        };
+        let_or_return!(Some(a) = arm.take() => Some((top, arms)));
         arms.push(a);
         let region = plan.region(plan.arm(a).region);
         (parent, arm) = (region.parent, region.arm);
@@ -193,20 +195,14 @@ fn open_id_pattern(plan: &Plan, binding: &BindingsRow) -> Vec<IdPiece> {
 fn pattern_may_match(pieces: &[IdPiece], mut word: &str) -> bool {
     let mut slice = pieces;
     if let Some((IdPiece::Lit(first), rest)) = slice.split_first() {
-        let Some(tail) = word.strip_prefix(first.as_str()) else {
-            return false;
-        };
+        let_or_return!(Some(tail) = word.strip_prefix(first.as_str()) => false);
         (word, slice) = (tail, rest);
     }
     if let Some((IdPiece::Lit(last), rest)) = slice.split_last() {
-        let Some(head) = word.strip_suffix(last.as_str()) else {
-            return false;
-        };
+        let_or_return!(Some(head) = word.strip_suffix(last.as_str()) => false);
         (word, slice) = (head, rest);
     }
-    if slice.is_empty() {
-        return word.is_empty();
-    }
+    return_if!(slice.is_empty() => word.is_empty());
     slice.iter().all(|piece| match piece {
         IdPiece::Any => true,
         IdPiece::Lit(lit) => word.find(lit.as_str()).is_some_and(|pos| {
@@ -244,26 +240,20 @@ fn unique_arm_owner(plan: &Plan, arm: ArmsId) -> Option<ArmOwner<'_>> {
 
 fn single_outlet(plan: &Plan, comp_regions: &[bool], def: ComponentDefsId) -> bool {
     let def_arm = plan.component_def(def).arm;
-    if !matches!(unique_arm_owner(plan, def_arm), Some(ArmOwner::Def(d)) if d == def) {
-        return false;
-    }
-    let Some(s) = exactly_one(plan.component_slots.iter().filter(|s| s.def == def)) else {
-        return false;
-    };
+    return_if!(!matches!(unique_arm_owner(plan, def_arm), Some(ArmOwner::Def(d)) if d == def) =>
+        false);
+    let_or_return!(Some(s) = exactly_one(plan.component_slots.iter().filter(|s| s.def == def)) =>
+        false);
     let (mut parent, mut arm) = (s.parent, s.arm);
     for _ in 0..=plan.nodes.len() + plan.arms.len() {
         if let Some(n) = parent.take() {
             let row = plan.node(n);
             (parent, arm) = (row.parent, row.arm);
         } else if let Some(a) = arm.take() {
-            if a == def_arm {
-                return true;
-            }
+            return_if!(a == def_arm => true);
             let r_id = plan.arm(a).region;
             let r = plan.region(r_id);
-            if r.kind == RegionKind::Each || comp_regions[r_id.0 as usize] {
-                return false;
-            }
+            return_if!(r.kind == RegionKind::Each || comp_regions[r_id.0 as usize] => false);
             (parent, arm) = (r.parent, r.arm);
         } else {
             return false;
@@ -284,14 +274,10 @@ fn single_mount_scope(plan: &Plan, comp_regions: &[bool], node: NodesId) -> Opti
             (parent, arm) = (row.parent, row.arm);
             continue;
         }
-        let Some(a) = arm.take() else {
-            return Some((top, out_arms));
-        };
+        let_or_return!(Some(a) = arm.take() => Some((top, out_arms)));
         let r_id = plan.arm(a).region;
         let r = plan.region(r_id);
-        if !visited.insert(a) || r.kind == RegionKind::Each {
-            return None;
-        }
+        return_if!(!visited.insert(a) || r.kind == RegionKind::Each => None);
         if !comp_regions[r_id.0 as usize] {
             out_arms.push(a);
             (parent, arm) = (r.parent, r.arm);
@@ -417,9 +403,7 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
     use PropId::*;
     let plan = mounts.plan();
     let mut accepted = BTreeSet::new();
-    if !uses_any_prop(plan, &[Popover]) {
-        return accepted;
-    }
+    return_if!(!uses_any_prop(plan, &[Popover]) => accepted);
     let prop = |n, key| last_prop(plan, &plan.node(n), key);
     let word = |n, key| prop(n, key).and_then(|b| single_constant_word(plan, &b));
     let has = |n, key| prop(n, key).is_some();
@@ -479,18 +463,12 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
     let points_to = |id, prop, root| -> Option<bool> {
         let (_, invoker) = node_scope(plan, id)?;
         let (_, owner) = node_scope(plan, root)?;
-        if !invoker.ends_with(&owner) {
-            return Some(false);
-        }
+        return_if!(!invoker.ends_with(&owner) => Some(false));
         let distance = (invoker.len() - owner.len()) as u64;
         let from = expr(id, prop)?;
         let to = expr(root, Id)?;
-        if from == to {
-            return Some(true);
-        }
-        if from.len() != to.len() {
-            return Some(false);
-        }
+        return_if!(from == to => Some(true));
+        return_if!(from.len() != to.len() => Some(false));
         use exact_plan::bytecode::instructions_of;
         for (a, b) in instructions_of(from).zip(instructions_of(to)) {
             let mut a = a.ok()?;
@@ -498,9 +476,7 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
             if a.op == exact_plan::Opcode::LoadItem {
                 a.args[0] = a.args[0].checked_sub(distance)?;
             }
-            if a != b {
-                return Some(false);
-            }
+            return_if!(a != b => Some(false));
         }
         Some(true)
     };
@@ -509,12 +485,8 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
     let same_guard = |id: NodesId, root: NodesId| {
         let a = plan.node(id).arm;
         let b = plan.node(root).arm;
-        if a == b {
-            return true;
-        }
-        let (Some(a), Some(b)) = (a, b) else {
-            return false;
-        };
+        return_if!(a == b => true);
+        let_or_return!((Some(a), Some(b)) = (a, b) => false);
         let left = plan.region(plan.arm(a).region);
         let right = plan.region(plan.arm(b).region);
         left.kind == exact_plan::RegionKind::When
@@ -525,9 +497,7 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
     };
     let names = |id, root| same_guard(id, root) && expr(id, Popovertarget) == expr(root, Id);
     let choice = |id: NodesId, root| {
-        let &[label] = child_ids(id) else {
-            return false;
-        };
+        let_or_return!(&[label] = child_ids(id) => false);
         button(id)
             && match word(id, AccessibilityRole).as_deref() {
                 Some("menuitemradio") => has(id, AccessibilityChecked),
@@ -614,14 +584,10 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
                 let mut labels = children(id);
                 let mut label = labels.next()?;
                 if plan.node(label).node_type == NodeType::Image as u8 {
-                    if plan.node(label).parent != Some(id) {
-                        return None;
-                    }
+                    return_if!(plan.node(label).parent != Some(id) => None);
                     label = labels.next()?;
                 }
-                if !text_label(id, label) || labels.next().is_some() {
-                    return None;
-                }
+                return_if!(!text_label(id, label) || labels.next().is_some() => None);
                 let n = plan.node(id);
                 if n.handlers.len == 0 {
                     if opened
@@ -643,9 +609,7 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
                 items.push(id);
                 count += 1;
             }
-            if count == 0 {
-                return None;
-            }
+            return_if!(count == 0 => None);
         }
         opened.then_some(items)
     };
@@ -662,9 +626,8 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
         // mount it. A nested call can revisit the same declaration.
         type Node = Option<NodesId>;
         fn children(&self, node: Self::Node) -> Vec<Self::Node> {
-            if node.is_some_and(|id| id == self.route || self.shared.contains(&id)) {
-                return Vec::new();
-            }
+            return_if!(node.is_some_and(|id| id == self.route || self.shared.contains(&id)) =>
+                Vec::new());
             self.tree[node.unwrap_or(self.route).0 as usize]
                 .iter()
                 .copied()
@@ -679,9 +642,8 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
     let leaf = crate::classify::leaf_test(plan);
     let read = |n| {
         let node = plan.node(n);
-        if exact_core_plan::visibility::passive_hidden_text(plan, &node) && leaf(n) {
-            return fact::HIDDEN;
-        }
+        return_if!(exact_core_plan::visibility::passive_hidden_text(plan, &node) && leaf(n) =>
+            fact::HIDDEN);
         fact::from_attrs(BarAttrs {
             node_type: NodeType::from_wire(node.node_type),
             role: word(n, AccessibilityRole).as_deref(),
@@ -850,23 +812,14 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
         let mut groups = BTreeSet::new();
         if !children(root).all(|id| {
             actions.push(id);
-            if choice(id, root) {
-                return true;
-            }
-            if !group_opener(id) || plan.node(id).arm != node.arm {
-                return false;
-            }
+            return_if!(choice(id, root) => true);
+            return_if!(!group_opener(id) || plan.node(id).arm != node.arm => false);
             let mut targets = children(route).filter(|&n| menu(n) && names(id, n));
-            let Some(group) = targets.next() else {
-                return false;
-            };
-            if group == root
+            let_or_return!(Some(group) = targets.next() => false);
+            return_if!(group == root
                 || targets.next().is_some()
                 || !groups.insert(group)
-                || child_ids(group).is_empty()
-            {
-                return false;
-            }
+                || child_ids(group).is_empty() => false);
             actions.push(group);
             children(group).all(|child| {
                 actions.push(child);

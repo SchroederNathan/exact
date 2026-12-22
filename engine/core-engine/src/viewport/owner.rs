@@ -424,14 +424,16 @@ where
         );
         // A transparent bar releases only the top edge of a bound scroller.
         #[cfg(exact_native)]
-        let scroll_bar = minimum.and_then(|_| {
-            let (bar, _) = snapshot.row::<exact_scene::Chrome>(owner.node)?;
-            crate::native::content_scroll_bar(bar)
-        });
+        let binding = crate::publish::scroll_binding(
+            &reader,
+            minimum
+                .and_then(|_| snapshot.row::<exact_scene::Chrome>(owner.node))
+                .map(|(bar, _)| bar),
+        );
         #[cfg(not(exact_native))]
-        let scroll_bar = None;
+        let binding = (None, None);
         let Ok(changed) =
-            session.update_owner(slot, next, modal_route, resize_content, scroll_bar, dialog)
+            session.update_owner(slot, next, modal_route, resize_content, binding, dialog)
         else {
             return Verdict::CommitRefused;
         };

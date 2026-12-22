@@ -98,17 +98,12 @@ fn stage_file_with(
     out_dir: &Path,
     selection: SeedSelection<'_>,
 ) -> Result<PathBuf> {
-    let Some(file_name) = source.file_name().and_then(|n| n.to_str()) else {
-        return Ok(source.to_path_buf());
-    };
-    if !reg.patches.iter().any(|p| p.file == file_name) {
-        return Ok(source.to_path_buf());
-    }
+    let_or_return!(Some(file_name) = source.file_name().and_then(|n| n.to_str()) =>
+        Ok(source.to_path_buf()));
+    return_if!(!reg.patches.iter().any(|p| p.file == file_name) => Ok(source.to_path_buf()));
     let clean = fs::read_to_string(source).map_err(|e| e.to_string())?;
     let patched = reg.apply_to_source(file_name, &clean, selection)?;
-    if patched == clean {
-        return Ok(source.to_path_buf());
-    }
+    return_if!(patched == clean => Ok(source.to_path_buf()));
     fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let staged = out_dir.join(file_name);
     fs::write(&staged, patched).map_err(|e| e.to_string())?;
@@ -137,16 +132,12 @@ pub fn stage_development_sources(
     sources: &mut [PathBuf],
     out: &Path,
 ) -> Result<()> {
-    if !development {
-        return Ok(());
-    }
+    return_if!(!development => Ok(()));
     stage_sources(sources, &out.join("seeded_swift"), SeedSelection::All)
 }
 
 pub(super) fn emit_release_session_stubs(out: &mut String, emit: bool) {
-    if !emit {
-        return;
-    }
+    return_if!(!emit);
     out.push_str(
         "  @inline(__always) func seeded(_ name: String) -> Bool { false }\n\
          \x20 @inline(__always) var seed: String { \"\" }\n\
@@ -155,9 +146,7 @@ pub(super) fn emit_release_session_stubs(out: &mut String, emit: bool) {
 }
 
 pub(super) fn emit_release_image_stub(out: &mut String, emit: bool) {
-    if !emit {
-        return;
-    }
+    return_if!(!emit);
     out.push_str(
         "  @inline(__always) func configure(source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String, loader: ImageLoader, seed: String, initialSize: CGSize? = nil, onNatural: ((CGSize?) -> Void)? = nil) { configure(source: source, kind: kind, fit: fit, tint: tint, label: label, loader: loader, initialSize: initialSize, onNatural: onNatural) }\n",
     );

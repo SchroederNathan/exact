@@ -82,9 +82,7 @@ pub(crate) fn markdown_menu(plan: &Plan) -> bool {
         let prop = |id| crate::admit::last_prop(plan, &node, id);
         let literal = |b| exact_core_plan::literal_value(plan, &b);
         let blocked = |id| prop(id).and_then(literal) == Some(Value::Bool(true));
-        if blocked(PropId::Disabled) || blocked(PropId::Inert) {
-            return false;
-        }
+        return_if!(blocked(PropId::Disabled) || blocked(PropId::Inert) => false);
         if let Some(b) = prop(PropId::Editable) {
             // Contract lowers readonly to editable = !readonly.
             let readonly = [Op::Bool as u8, 1, Op::Not as u8, Op::Return as u8];

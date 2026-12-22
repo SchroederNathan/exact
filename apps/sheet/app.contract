@@ -229,6 +229,9 @@ component SheetApp:
   derive tooLarge = selectedBytes - 1 + copyEnd.length > 65536
   derive canClear = canFill && selectedBytes > (bottom - top + 1) * (right - left + 1)
   derive canSum = canFill && lineSelected && draft == "" && totalFits && destination.source == "" && !confirming && !growsDown && !growsRight && !tooLarge
+  derive canAppend = canFill && !multiple && !visiting && draft == "" && !confirming
+  derive canAddRow = canAppend && fitsTable(tableRows.length + 1, sheet.columns.length)
+  derive canAddColumn = canAppend && fitsTable(tableRows.length, sheet.columns.length + 1)
   derive canSort = canFill && bottom > top && left == right && sheet.formulas == 0 && !confirming
   resource orders = sortRows(tableRows.slice(top, bottom + 1).map(row => readCell(tableRows, row.index, left).source)) when sorting && canSort as shape RowOrder else empty()
   derive canAscend = orders.ascending != "" && orders.ascending.length <= historyRoom
@@ -352,16 +355,21 @@ component SheetApp:
     record(change)
     firstColumn = reveal(firstColumn, activeColumn, visibleCount)
     focus("selection")
+  action place(r: number, c: number, source: string, kind: string):
+    record(Edit(row=r, column=c, text=source, fill=kind, height=1, width=1))
+    firstColumn = reveal(firstColumn, c, visibleCount)
+    if kind == "":
+      scrollIntoView("grid", r, block="nearest")
+    choose(r, c)
   action addTotal:
     if canSum:
-      let r = totalRow
-      let c = totalColumn
-      let kind = growth
-      record(Edit(row=r, column=c, text=`=SUM(${rangeAddress})`, fill=kind, height=1, width=1))
-      firstColumn = reveal(firstColumn, c, visibleCount)
-      if kind == "":
-        scrollIntoView("grid", r, block="nearest")
-      choose(r, c)
+      place(totalRow, totalColumn, `=SUM(${rangeAddress})`, growth)
+  action addRow:
+    if canAddRow:
+      place(tableRows.length, activeColumn, "", "expandDown")
+  action addColumn:
+    if canAddColumn:
+      place(activeRow, sheet.columns.length, "", "expandRight")
   action apply:
     if canApply:
       commit(Edit(row=top, column=left, text=replacement, fill="", height=height, width=width))
@@ -624,4 +632,9 @@ component SheetApp:
                   elif keepDraft:
                     text "Apply or clear the draft before loading a different cell." testId="keep-draft" height=22 font-size=14 color="light-dark(#445a78, #b7cbe5)"
                   else:
-                    text `${tableRows.length} ${tableRows.length == 1 ? "row" : "rows"}    /    ${sheet.columns.length} ${sheet.columns.length == 1 ? "column" : "columns"}    /    ${sheet.formulas} ${sheet.formulas == 1 ? "formula" : "formulas"}    /    ${applied == 0 ? "Local preview" : "Unsaved · Save a copy"}` font-size=14 height=22 color="light-dark(#445a78, #b7cbe5)" testId="count" flex-shrink=0
+                    row height=22 align-items="center" gap=8 flex-shrink=0:
+                      text `${tableRows.length} ${tableRows.length == 1 ? "row" : "rows"}    /    ${sheet.columns.length} ${sheet.columns.length == 1 ? "column" : "columns"}    /    ${sheet.formulas} ${sheet.formulas == 1 ? "formula" : "formulas"}    /    ${applied == 0 ? "Local preview" : "Unsaved · Save a copy"}` font-size=14 height=22 color="light-dark(#445a78, #b7cbe5)" testId="count" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                      if canAddRow:
+                        button "Add row" id=`append-row-${active.address}-${tableRows.length}` press=addRow testId="add-row" aria-label=`Add row ${tableRows.length + 1} at the end` appearance="none" display="flex" justify-content="center" align-items="center" height=22 width=80 border-radius=4 font-size=14 font-weight=600 color="light-dark(#254d92, #c5dcff)" background-color="light-dark(#dfe9ff, #30456a)"
+                      if canAddColumn:
+                        button "Add column" id=`append-column-${active.address}-${sheet.columns.length}` press=addColumn testId="add-column" aria-label=`Add column ${"ABCDEFGHIJKLMNOPQRSTUVWXYZ".slice(sheet.columns.length, sheet.columns.length + 1)} at the end` appearance="none" display="flex" justify-content="center" align-items="center" height=22 width=106 border-radius=4 font-size=14 font-weight=600 color="light-dark(#254d92, #c5dcff)" background-color="light-dark(#dfe9ff, #30456a)"

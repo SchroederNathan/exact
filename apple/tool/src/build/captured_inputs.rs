@@ -230,9 +230,7 @@ impl DialogEntries {
         resident: bool,
         companion: bool,
     ) -> Option<Self> {
-        if canvas {
-            return None;
-        }
+        return_if!(canvas => None);
         // The resident executable is shared by stamped plans. Its constructor selects
         // the carrier from the delivered plan before the first open.
         let commands = resident || exact_core_plan::dialog_commands_required(plan);
@@ -498,9 +496,7 @@ extension SessionView {
 "
     };
     emit_unposted_field_capture(swift, symbol.is_some() && submit);
-    if !shown {
-        return;
-    }
+    return_if!(!shown);
     *swift += "@inline(__always) func postFieldText(
   _ session: UnsafeMutableRawPointer, _ target: UnsafePointer<ExactSceneTarget>,
   _ identity: OpaquePointer, _ bytes: UnsafePointer<UInt8>?, _ count: Int,

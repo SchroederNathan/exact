@@ -300,6 +300,83 @@ fn seeded_sum_requires_a_new_press_to_grow_the_table() {
 }
 
 #[test]
+fn seeded_append_extends_the_table_once_and_reopens_with_the_new_dimensions() {
+    for (button, target, edge, saved) in [
+        ("add-row", "B3", "B2", "2\t=A1+1\n4\t\n\t"),
+        ("add-column", "C2", "B2", "2\t=A1+1\t\n4\t\t"),
+    ] {
+        let source = "2\t=A1+1\n4\t";
+        let (mut app, rx) = open_with_wake(source);
+        click(&mut app, "B2");
+        key(&mut app, "Tab", false);
+        key(&mut app, "Tab", false);
+        if button == "add-column" {
+            key(&mut app, "Tab", false);
+        }
+        assert_eq!(app.host.focus(), Some(app.host.find(button).unwrap()));
+        key(&mut app, "Enter", false);
+        settle(&mut app, &rx);
+        at(&app, target, "Values");
+        assert_eq!(app.host.title(), Some("Sheet — Unsaved changes"));
+        assert_eq!(export(&mut app), saved);
+        click(&mut app, "undo");
+        settle(&mut app, &rx);
+        at(&app, edge, "Values");
+        assert_eq!(export(&mut app), source);
+        click(&mut app, "redo");
+        settle(&mut app, &rx);
+        assert_eq!(export(&mut app), saved);
+        let mut reopened = open(saved);
+        assert!(reopened.host.find(target).is_some());
+        assert_eq!(reopened.host.text("value-B1").as_deref(), Some("3"));
+        assert_eq!(export(&mut reopened), saved);
+    }
+}
+
+#[test]
+fn seeded_append_reveals_the_far_edge_and_stops_at_each_limit() {
+    for (source, button, cell) in [
+        ("7\n".repeat(1023), "add-row", "A1024"),
+        ("7\t".repeat(24) + "7", "add-column", "Z1"),
+    ] {
+        let (mut app, rx) = open_with_wake(&source);
+        click(&mut app, button);
+        settle(&mut app, &rx);
+        if let Some(deadline) = app.host.deadline() {
+            app.host.wake(deadline).unwrap();
+            app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+        }
+        at(&app, cell, "Values");
+        assert!(app.host.find(button).is_none());
+        let saved = export(&mut app);
+        assert_eq!(saved, source + if cell == "A1024" { "\n" } else { "\t" });
+        assert!(open(&saved).host.find(button).is_none());
+    }
+    let full = open(&("7\t".repeat(11) + "7\n").repeat(512));
+    assert!(full.host.find("add-row").is_none());
+    assert!(full.host.find("add-column").is_none());
+}
+
+#[test]
+fn seeded_append_never_redirects_a_press_or_a_draft() {
+    let (mut app, rx) = open_with_wake("1\t2");
+    click(&mut app, "A1");
+    let [down, up] = pointer(&app, "add-row");
+    app.dispatch(down, |f, _| Ok(f)).unwrap();
+    key(&mut app, "ArrowRight", false);
+    app.dispatch(up, |f, _| Ok(f)).unwrap();
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("address").as_deref(), Some("B1"));
+    assert_eq!(app.host.title(), Some("Sheet"));
+    let (face, shown) = app.input_face().unwrap();
+    let mut doc = Document::new(face.field, shown, "").unwrap();
+    let edit = doc.replace(0..0, "2").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    assert!(app.host.find("add-column").is_none());
+    assert!(app.host.find("add-row").is_none());
+}
+
+#[test]
 fn seeded_total_reveals_an_added_edge_and_respects_all_three_limits() {
     for (data, header, target, sum) in [
         ("2\n".repeat(1023), "column-A", "A1024", "2046"),

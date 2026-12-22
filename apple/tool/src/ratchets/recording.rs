@@ -68,9 +68,7 @@ fn add_row(recorded: &str, after: &str, app: &str, row: &str) -> Result<String> 
     if let Some(current) = rows.get(app) {
         let proposed: BTreeMap<String, toml::Table> =
             toml::from_str(row).map_err(|error| error.to_string())?;
-        if proposed.get(app) == Some(current.get_ref()) {
-            return Ok(recorded.to_owned());
-        }
+        return_if!(proposed.get(app) == Some(current.get_ref()) => Ok(recorded.to_owned()));
         let span = find_section(app).unwrap_or_else(|| current.span());
         eprintln!(
             "Device ledger {header} ceilings changed.\nOld:\n{}\nNew:\n{row}",

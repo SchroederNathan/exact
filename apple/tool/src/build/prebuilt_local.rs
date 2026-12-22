@@ -39,9 +39,7 @@ impl BuilderIdentity {
             .envs(PROCESS_START_ENV)
             .output()
             .map_err(|e| format!("cannot inspect the host builder: {e}; restore ps"))?;
-        if output.status.code() == Some(1) {
-            return Ok(false);
-        }
+        return_if!(output.status.code() == Some(1) => Ok(false));
         let unreadable = "cannot inspect the host builder; check ps";
         reject_if!(!output.status.success() => unreadable.into());
         let record = std::str::from_utf8(&output.stdout).map_err(|_| unreadable)?;
@@ -155,9 +153,7 @@ fn claim_host_build_with(
         std::thread::sleep(remaining.min(Duration::from_millis(100)));
     }
     let lock = BuilderLock(lock);
-    if host.exists() {
-        return Ok(None);
-    }
+    return_if!(host.exists() => Ok(None));
     let holder = pending.join(BUILDER_HOLDER);
     match fs::read(&holder) {
         Ok(record) => {
