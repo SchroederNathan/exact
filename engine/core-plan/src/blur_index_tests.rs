@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn a_blur_choice_can_return_an_inlined_enum_argument() {
+    for effect in [r#""blur(4px)""#, r#"(query == "" ? "blur(4px)" : "none")"#] {
+        let mut p = plan(&format!(
+            r#"component App:
+  state query = " "
+  state other: enum<"none", "blur(6px)"> = "none"
+  view:
+    Card(query=query, effect={effect})
+component Card(query: string, effect: enum<"none", "blur(4px)">):
+  view:
+    text "Lake" filter=(query.trim().isEmpty() ? "none" : effect)
+"#
+        ));
+        assert!(p.component_defs.is_empty());
+        let arg = p
+            .derives
+            .iter()
+            .position(|row| !p.type_(row.ty).fields.is_empty())
+            .unwrap();
+        check_filter_mount(&p, true);
+        p.derives[arg].ty = p.slots[1].ty;
+        check_filter_mount(&p, false);
+    }
+}
+
+#[test]
 fn a_filter_keeps_the_item_type_of_a_zero_length_slice() {
     for end in [0, 1] {
         for call in ["", " && query.trim().isEmpty()"] {

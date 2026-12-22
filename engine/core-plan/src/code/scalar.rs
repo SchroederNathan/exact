@@ -117,8 +117,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     // A closure over const parameters lets the compiler omit producer checks for direct rows.
     let computed = || FILTER && ROWS == 2;
     let guard = guard_calls && matches!(goal, Goal::Choice | Goal::Input(..));
-    // A call in a typed input selects the reader. It does not restrict the
-    // arithmetic a condition can use on the result.
+    // Direct calls use the guard table. A call inside a typed input still
+    // lets a call-free condition use arithmetic on the result.
     let code = plan.code_at(b.expr);
     let direct_call =
         computed() && guard && super::Scan::instructions(&code).any(|s| s.op == Op::Call);
@@ -313,7 +313,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             return types.element(plan, value);
         }
         Goal::Positions => return (result == List).then_some((List, value)),
-        Goal::Producer(ty, _) if computed() => {
+        Goal::Producer(ty, _) | Goal::Input(ty, _) if producer() => {
             types.assign(plan, (result, value), ty)?;
             return Some((result, value));
         }
