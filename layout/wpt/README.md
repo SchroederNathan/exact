@@ -252,10 +252,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   together. On in-flow items, `content` measures the content even when
   `auto` would use a preferred size. With `stretch`, fit the margin box
   to the container's inner main size.
-- **[Size containment](containment.md).** Use intrinsic inner sizes on
-  contained blocks, controls, columns, flex items and replaced elements.
-  A box with `content-visibility: hidden` skips its generated contents.
-  With `contain: size` the same contents can still contribute to overflow.
+- **Size containment.** A horizontal inline block directly under an
+  unstyled body can use `contain: size`. Its generated contents can still
+  overflow. With `content-visibility: hidden` the box skips those contents.
+  See [intrinsic sizing](containment.md) for blocks, controls, columns,
+  flex items and replaced elements.
 - **Empty controls.** A default text `input`, `textarea` or `button` can be
   measured alone in a fixed-size, top-aligned inline block directly inside
   an unstyled body. Both sizes and their limits must use pixels or `stretch`,
