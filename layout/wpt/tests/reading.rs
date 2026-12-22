@@ -84,8 +84,8 @@ impl Styles {
             for i in path.into_iter().rev() {
                 write!(selector, ">:nth-child({})", positions[i]).unwrap();
             }
-            // The unchanged script writes inline declarations. Reset them
-            // before applying the solver's style so an omission is visible.
+            // Reset any declarations written by the script so an omitted
+            // property stays visible when replaying the computed styles.
             if doc.constructed.range.contains(&index) {
                 write!(css, "{selector}{{all:revert!important;").unwrap();
                 for declaration in self.elements[index].split(';').filter(|s| !s.is_empty()) {
@@ -122,6 +122,20 @@ impl Styles {
                     && other_declarations(&self.elements[i])
                         .eq(other_declarations(&updated.elements[i]))))
     }
+}
+
+// Both groups get their computed styles by position. A raw shorthand
+// overridden by a longhand can read back as empty in the CSSOM.
+pub fn group_template(root: scraper::ElementRef<'_>) -> Option<String> {
+    let mut tree = root.tree().clone();
+    for node in tree.values_mut() {
+        if let scraper::Node::Element(element) = node {
+            element
+                .attrs
+                .retain(|(key, _)| key.local.as_str() != "style");
+        }
+    }
+    Some(scraper::ElementRef::wrap(tree.get(root.id())?)?.html())
 }
 
 pub fn html(doc: &Document<'_>, styles: &Styles) -> String {

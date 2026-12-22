@@ -97,8 +97,11 @@ one class, add a different class to each group and write a literal
 right after the original and check the same class once. Count every
 cloned node and write toward the 256-action limit. Require a single
 template of `div` and `span` elements without IDs, earlier expectations
-or important inline styles. Both browser documents start with that
-template. Apply positional rules to the original and the copy.
+or important inline styles. Both browser documents start with one group.
+Use the template's inline declarations in both cascades. Omit the raw
+`style` attributes from the reading and apply the computed declarations
+to each group by position. This preserves a 1 px left border overriding
+a 3 px border shorthand even when the CSSOM returns an empty shorthand.
 
 The replay captures the reading's stylesheets at `DOMContentLoaded`,
 before the harness appends its results stylesheet. It checks the number

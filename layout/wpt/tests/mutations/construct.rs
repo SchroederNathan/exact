@@ -246,9 +246,8 @@ pub(crate) fn expand(
     ))
 }
 
-// The first group is already in the document. Both groups get positional
-// style rules, but the reading must start with just the untouched template
-// so the original script performs the copy and both sets of writes.
+// Both groups get positional style rules. The reading starts with a
+// single template so the original script makes the copy and both writes.
 #[derive(Default)]
 pub struct Construction {
     pub range: Range<usize>,
@@ -434,6 +433,7 @@ fn copy_groups(
     input.expect(");")?;
     let selectors = final_check(&mut input, target)?;
     let (range, root) = template(html, group, &selectors, classes)?;
+    let template = crate::reading::group_template(root)?;
 
     let mut tree = html.clone();
     let clone = tree.tree.get_mut(root.id())?.clone_subtree().id();
@@ -471,12 +471,5 @@ fn copy_groups(
             target.attrs.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         }
     }
-    Some((
-        tree,
-        selectors,
-        Construction {
-            range,
-            template: root.html(),
-        },
-    ))
+    Some((tree, selectors, Construction { range, template }))
 }

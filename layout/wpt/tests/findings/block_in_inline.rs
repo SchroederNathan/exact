@@ -145,7 +145,7 @@ pub(crate) const TEMPLATE: &str = r#"<style>
     </style><div id="log"></div>
     <div class="sheet">
       <div class="box"><div class="item"></div></div>
-      <div class="box"><span style="border:3px solid">
+      <div class="box"><span style="border:3px solid;border-left-width:1px">
         <div class="item"></div></span></div>
     </div>"#;
 
