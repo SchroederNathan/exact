@@ -381,6 +381,8 @@ impl Item {
         if let Some(v) = cross {
             space.fixed[b] = Some((v, Definite(true)));
             space.available[b] = Available::Definite(v);
+            // A numeric maximum cannot undo the fitted intrinsic minimum.
+            space.ignore_own_bounds[b] = self.needs_inline_fit && !self.metrics.has_ratio();
         } else if let Some(v) = c.inner[1 - c.main] {
             space.ignore_own_size[b] = b == 0 && !s.leaf_sizing.is_replaced();
             space.available[b] =
@@ -465,7 +467,7 @@ impl Item {
             probe,
         ))
     }
-    pub fn inline_preference(&self, available: U, sizes: MinMaxSizes) -> U {
+    fn inline_preference(&self, available: U, sizes: MinMaxSizes) -> U {
         keyword_size(
             self.keywords
                 .preferred(0)
@@ -473,6 +475,24 @@ impl Item {
             available,
             sizes,
         )
+    }
+    pub fn cross_preference(&mut self, s: &BoxStyle, offer: U, sizes: MinMaxSizes) -> U {
+        if self.needs_inline_fit && !self.metrics.has_ratio() {
+            // A descendant can change either bound when the item flexes.
+            // Start each fit with the edges, keeping numeric limits intact.
+            let m = &mut self.metrics;
+            let [min, max] = sizes.inline_limits(s, [m.edges[0], U::MAX], Some(offer), false);
+            if s.min_size[0].is_intrinsic_keyword() {
+                m.min[0] = min;
+            }
+            if s.max_size[0].is_intrinsic_keyword() {
+                m.max[0] = Some(max);
+            }
+            if let Some(width) = self.cross_size_suggestion {
+                return width;
+            }
+        }
+        self.inline_preference(offer, sizes)
     }
     fn orthogonal_main_keyword(&self, s: &BoxStyle, c: &Container) -> bool {
         self.axis == 1
@@ -557,16 +577,15 @@ impl Item {
         } else {
             sizes
         };
+        if !self.metrics.has_ratio() {
+            let width = self.cross_preference(s, available, sizes);
+            return self.metrics.clamp(0, width);
+        }
         let intrinsic_height = s.min_size[1].is_intrinsic_keyword();
         let defer = c.main == 1 && self.needs_inline_fit && intrinsic_height;
         let (sizes, [mut min, mut max]) = self.fit_inline_keywords(s, available, sizes, defer);
         let m = &self.metrics;
         let mut inline = m.clamp(0, self.inline_preference(available, sizes));
-        if self.needs_inline_fit && !m.has_ratio() {
-            // In a wrapping column an automatic width sizes the line
-            // before stretch alignment can supply a definite target.
-            return self.cross_size_suggestion.map_or(inline, |v| m.clamp(0, v));
-        }
         let floor = if !self.stretch && s.automatic_content_minimum(0) {
             sizes.min_content
         } else {
@@ -581,9 +600,7 @@ impl Item {
         let m = &self.metrics;
         // A fitted inline size can supply both the basis and the automatic
         // minimum even when only the maximum is intrinsic.
-        if self.needs_inline_fit
-            || m.size[0].is_none() && m.has_ratio() && !s.leaf_sizing.is_replaced()
-        {
+        if self.needs_inline_fit || m.size[0].is_none() && !s.leaf_sizing.is_replaced() {
             let limit = s.max_size[1];
             if intrinsic_height && !limit.is_stretch() && !limit.reads_basis(calc) {
                 // A definite block maximum caps the content measurement
@@ -659,7 +676,7 @@ impl Item {
         let [min, max] = sizes.inline_limits(s, limits, Some(offer), false);
         // A ratio's cross limits constrain the basis and automatic minimum.
         // The distributed height supplies a fresh fit for layout.
-        if self.axis == 0 || self.needs_inline_fit && !self.metrics.has_ratio() {
+        if self.axis == 0 {
             self.metrics.min[0] = min;
             if s.max_size[0].is_intrinsic_keyword() {
                 self.metrics.max[0] = Some(max);
@@ -806,15 +823,14 @@ impl Item {
         c.definite[c.main] || self.basis_definite
     }
 
-    // A single line has a known width, but an unstretched item's width
-    // can still depend on its distributed height through a descendant.
+    // Descendants can size an automatic width or constrain a stretched
+    // or definite width once the distributed height is definite.
     pub fn refits_column_width(&self, c: &Container, tree: &dyn LayoutTree) -> bool {
         c.main == 1
             && self.axis == 1
-            && !self.stretch
             && self.cross.is_some()
             && self.definite_main(c)
-            && self.metrics.size[0].is_none()
+            && (self.needs_inline_fit || !self.stretch && self.metrics.size[0].is_none())
             && !self.metrics.has_ratio()
             && (tree.deps(self.node).available_block != 0
                 || tree.hints(self.node).intrinsic_depends_on_block != 0)
@@ -850,12 +866,12 @@ impl Item {
             space.fixed[1] = None;
             space.ignore_own_size[0] = false;
             Available::MaxContent
-        } else if !self.stretch
-            && style.aspect_ratio.is_none()
-            && style.size[0] == LengthValue::Auto
+        } else if style.aspect_ratio.is_none()
+            && (self.needs_inline_fit || !self.stretch && style.size[0] == LengthValue::Auto)
         {
             let offer = self.cross_offer(c)?;
             space.ignore_own_size[0] = true;
+            space.ignore_own_bounds[0] |= self.needs_inline_fit;
             Available::Definite(offer)
         } else if measure_stretch
             && space.fixed[0].is_none()
@@ -1025,7 +1041,7 @@ impl Item {
                 .map(|v| (self.metrics.clamp(b, v), Definite(true)))
         };
         if let Some((size, _)) = &mut space.fixed[b] {
-            space.ignore_own_bounds[b] = transfer_bounds || fitted.is_some();
+            space.ignore_own_bounds[b] |= transfer_bounds || fitted.is_some();
             // The used main size can differ from the flex basis even with
             // two definite preferences. Keep the line’s percentage definiteness.
             if b == 1 && s.has_intrinsic_bounds(b) && !s.leaf_sizing.is_replaced() {

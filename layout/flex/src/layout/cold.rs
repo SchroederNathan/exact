@@ -478,7 +478,8 @@ impl Layout {
                     let item = &mut self.items[self.i];
                     let style = ctx.tree.style(item.node);
                     let sizes = item.column_sizes(style, &self.c, sizes);
-                    let preferred = item.inline_preference(
+                    let preferred = item.cross_preference(
+                        style,
                         match offer {
                             Available::Definite(width) => width,
                             Available::MaxContent => sizes.max_content,
