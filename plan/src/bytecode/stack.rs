@@ -179,9 +179,10 @@ pub fn declared(p: &Plan, ty: TypesId) -> Operand {
 }
 
 /// A callback or a match can produce nested types absent from the plan's
-/// type table. The reader bounds how many layers it compares at a join.
+/// type table. These use the VM's value depth limit. The guard limit only
+/// bounds the operands and locals saved across a scalar branch.
 #[derive(Default)]
-pub struct StackTypes<const DEPTH: usize> {
+pub struct StackTypes<const GUARD_DEPTH: usize> {
     nested: Vec<Payload>,
     choices: Vec<(Detail, Detail)>,
 }
@@ -240,7 +241,7 @@ struct Callback {
     keys: bool,
 }
 
-impl<const DEPTH: usize> StackTypes<DEPTH> {
+impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
     /// Check operands, locals and branches in one validated expression.
     /// Scalar expressions can construct a primitive list or option only
     /// as the declared result. Producers also support calls and callbacks.
@@ -326,6 +327,7 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
             }
             let value = match step.op {
                 Op::Bool => (Bool, Plain),
+                Op::Unit if producer => (Kind::Unit, Plain),
                 Op::Str if producer => (String, Literal(StrId(arg as u32))),
                 Op::Number if step.number.is_finite() => {
                     let n = step.number as u32;
@@ -438,7 +440,7 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
                     falls_through = step.op != Op::Jump;
                     if step.op == Op::JumpIfFalse && stack.pop()?.0 != Bool
                         || step.op == Op::JumpIfNone && (!producer || stack.last()?.0 != Optional)
-                        || !producer && stack.len() + locals.len() > DEPTH
+                        || !producer && stack.len() + locals.len() > GUARD_DEPTH
                     {
                         return None;
                     }
@@ -568,7 +570,7 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
     /// Assignment is directional. A join that can widen a string or list
     /// would lose the guarantee the receiving slot needs.
     pub fn assign(&self, p: &Plan, mut value: Operand, mut ty: TypesId) -> Option<()> {
-        for _ in 0..DEPTH {
+        for _ in 0..=super::MAX_VALUE_DEPTH {
             let row = p.type_(ty);
             let (kind, detail) = value;
             (kind == row.kind).then_some(())?;
@@ -622,14 +624,13 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
 
     /// Find a common shape for two results, retaining nominal record types.
     pub fn combine(&mut self, p: &Plan, a: Operand, b: Operand) -> Option<Operand> {
-        self.merge(p, a, b, DEPTH)
+        self.merge(p, a, b, super::MAX_VALUE_DEPTH)
     }
 
-    fn merge(&mut self, p: &Plan, a: Operand, b: Operand, depth: usize) -> Option<Operand> {
+    fn merge(&mut self, p: &Plan, a: Operand, b: Operand, depth: u32) -> Option<Operand> {
         if a == b {
             return Some(a);
         }
-        let depth = depth.checked_sub(1)?;
         (a.0 == b.0).then_some(())?;
         match (a.0, a.1, b.1) {
             (Number, ..) => Some((Number, Plain)),
@@ -644,6 +645,7 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
             (List | Optional, Empty, _) => Some(b),
             (List | Optional, _, Empty) => Some(a),
             (kind @ (List | Optional), x, y) => {
+                let depth = depth.checked_sub(1)?;
                 let max = self
                     .maximum(p, x)
                     .zip(self.maximum(p, y))

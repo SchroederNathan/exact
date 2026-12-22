@@ -19,6 +19,53 @@ fn a_blur_guard_compares_numeric_items_with_known_values_or_bounds() {
     }
 }
 
+fn counted_rows(declarations: &str, rows: &str) -> Plan {
+    plan(&format!(
+        r#"{declarations}
+component App:
+  state query = " "
+  derive rows = {rows}
+  view:
+    column:
+      for item, i in rows key=i:
+        text "Lake" filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")
+"#
+    ))
+}
+
+#[test]
+fn an_index_guard_counts_tagged_rows_with_an_inactive_unit_payload() {
+    let mut p = counted_rows("enum Item = Ready | Pending(token: unit)", "[Item.Ready]");
+    check_filter_mount(&p, true);
+    let rows = &p.derives[0];
+    let tag = exact_plan::bytecode::instructions_of(p.code_at(rows.body))
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(tag.op, Opcode::Str);
+    let mut wrong = exact_plan::asm::Asm::new();
+    wrong
+        .str(exact_plan::StrId(tag.args[0] as u32))
+        .number(0.)
+        .record(p.type_(rows.ty).elem.unwrap())
+        .list(1);
+    replace_row_source(&mut p, wrong);
+    check_filter_mount(&p, false);
+}
+
+#[test]
+fn an_index_guard_does_not_limit_the_depth_of_the_values_it_counts() {
+    for depth in [31, 32, 62] {
+        let rows = |n| format!("{}{n}{}", "[".repeat(depth), "]".repeat(depth));
+        for subject in [
+            rows(1),
+            format!("query.isEmpty() ? {} : {}", rows(1), rows(2)),
+        ] {
+            check_filter_mount(&counted_rows("", &subject), true);
+        }
+    }
+}
+
 #[test]
 fn an_index_guard_can_count_computed_lists() {
     let numbers = vec!["0"; 33].join(", ");
