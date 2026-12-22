@@ -70,6 +70,27 @@ fn a_split_edge_can_wrap_away_from_an_atomic_neighbor() {
 }
 
 #[test]
+fn viewport_includes_both_the_margin_edge_and_the_overflowing_inline() {
+    let page = |height, margin| {
+        format!(
+            r#"<div style="display:inline-block;vertical-align:top;height:554px;margin-bottom:{margin}px">
+            <span style="border:3px solid"><div id="t" style="height:{height}px"
+            data-expected-height="{height}"></div></span></div>"#
+        )
+    };
+    // The body's bottom margin and the closing inline both end at 600 px.
+    admit(&page(554, 30), CHECK);
+    refuse(&page(554, 31), CHECK, "scrollbar geometry");
+    refuse(&page(555, 30), CHECK, "scrollbar geometry");
+
+    let wide = r#"<div style="width:732px;margin-right:25px">
+        <span><div id="t" style="width:792px;height:10px"
+        data-expected-width="792"></div></span></div>"#;
+    admit(wide, CHECK);
+    refuse(&wide.replace("792", "793"), CHECK, "scrollbar geometry");
+}
+
+#[test]
 fn fixed_width_atoms_dominate_short_labels_in_a_shrink_to_fit_block() {
     let page = r#"<div style="justify-self:start;border:1px solid">
         <span style="display:inline-block;width:200px;height:50px">wide inline-block</span>

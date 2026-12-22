@@ -1461,10 +1461,10 @@ pass the viewport checks at every call.
 
 The layout viewport is 800 by 600 CSS px. Root overflow, or body overflow
 when the root is visible on both axes, propagates to the viewport. The
-source box then has used overflow visible. The bounds that reach the viewport
-must fit on both axes, including end margins. A percentage or `calc()` margin
-is bounded by the widest box or the viewport. When the root or the body is
-right-to-left, the check also covers the left edge.
+source box then has used overflow visible. Both the margin edge and visible
+descendant overflow must fit. Measure the end margin from the border edge.
+Bound percentage and `calc()` margins by the widest box or the viewport.
+Check the left edge too when the root or body is right-to-left.
 
 An inner scroll container clips its contents at the scrollport. Its border
 box and end margins still count toward viewport overflow. A live replay
