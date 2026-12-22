@@ -252,6 +252,41 @@ fn progress_text_can_size_a_checked_ancestor_and_move_a_later_box() {
 }
 
 #[test]
+fn progress_text_can_resize_or_move_siblings_in_either_order() {
+    let log = r#"<div id="log"></div>"#;
+    let stretched = r#"<div id="t" style="width:50px" data-expected-height="0"></div>"#;
+    let growing = r#"<div id="t" style="flex:1" data-expected-width="400"></div>"#;
+    let earlier = r#"<div id="t" style="height:20px;width:20px" data-offset-y="8"></div>"#;
+    let absolute = r#"<div id="t" style="position:absolute;top:0;height:100%;width:20px"
+                           data-expected-height="0"></div>"#;
+    for page in [
+        format!(r#"<div style="display:flex">{log}{stretched}</div>"#),
+        format!(r#"<div style="display:grid;grid-auto-flow:column">{stretched}{log}</div>"#),
+        format!(r#"<div style="display:flex;width:400px">{log}{growing}</div>"#),
+        format!(r#"<div style="display:flex;flex-direction:column-reverse">{earlier}{log}</div>"#),
+        format!(r#"<div style="position:relative">{absolute}{log}</div>"#),
+        format!("<style>body {{position:relative}}</style>{absolute}{log}"),
+        format!(
+            r#"<div style="float:left;width:90px;height:10px"></div>{log}
+                   <div id="t" style="display:flex" data-expected-width="694"></div>"#
+        ),
+        r#"<style>body {text-align:center}</style>
+           <div id="t" style="display:inline-block;width:20px;height:20px"
+                data-offset-x="390"></div><div id="log" style="display:inline-block"></div>"#
+            .into(),
+    ] {
+        admit(&page.replace("id=\"log\"", "id=\"messages\""), CHECK);
+        refuse(&page, CHECK, "harness log");
+    }
+    admit(
+        &format!(
+            r#"<div style="display:flex"><div id="log" style="display:none"></div>{stretched}</div>"#
+        ),
+        CHECK,
+    );
+}
+
+#[test]
 fn a_block_log_preserves_horizontal_offsets_only_in_independent_flow() {
     let row = r#"<div id="log"></div><div id="t" style="display:flex;width:60px" data-offset-x="8"></div>"#;
     admit(row, CHECK);
@@ -272,6 +307,23 @@ fn a_block_log_preserves_horizontal_offsets_only_in_independent_flow() {
         CHECK,
         "harness log",
     );
+}
+
+#[test]
+fn progress_text_changes_block_alignment_and_replaces_floats() {
+    let log = r#"<div id="log"></div>"#;
+    for (box_name, alignment, y) in [("body", "center", 98), ("html", "end", 172)] {
+        let page = format!(
+            r#"<style>{box_name} {{height:200px;align-content:{alignment}}}</style>
+               <div id="t" style="width:50px;height:20px" data-offset-y="{y}"></div>{log}"#
+        );
+        admit(&page.replace("id=\"log\"", "id=\"messages\""), CHECK);
+        refuse(&page, CHECK, "harness log");
+    }
+    let page = r#"<div id="log"><div style="float:left;width:90px;height:100px"></div></div>
+                  <div id="t" style="display:flex" data-expected-width="694"></div>"#;
+    admit(&page.replace("id=\"log\"", "id=\"messages\""), CHECK);
+    refuse(page, CHECK, "harness log");
 }
 
 #[test]

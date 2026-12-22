@@ -1218,8 +1218,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   container each. One static call can check flex widths there and in an
   unstyled body with an unstyled root. Count a leading empty `div#log`
   styled only as an inline-block with `line-height: 0` before a block flex
-  container. Reject checks on the log, its detached descendants, ancestors
-  it can resize and offsets its progress text can change.
+  container. Keep a visible log in independent body flow. Reject checks on
+  the log, its detached contents and boxes its progress can resize or move.
 
   A 100 px canvas, a space and a 50 px inline-block fit a 154 px line.
   At 153 px the inline-block wraps. Its baseline comes from the last

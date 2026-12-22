@@ -563,7 +563,8 @@ impl Checks {
             },
         };
         if let Some(log) = doc.harness_log() {
-            checks.check_log(doc, tree, nodes, log, hidden[log])?;
+            let flex_widths = matches!(progress, Some(Progress::FlexLog(i)) if i == log);
+            checks.check_log(doc, tree, nodes, log, hidden[log], flex_widths)?;
         }
         Ok(checks)
     }
@@ -575,34 +576,67 @@ impl Checks {
         nodes: &[NodeKey],
         log: usize,
         hidden: bool,
+        flex_widths: bool,
     ) -> Result<(), String> {
-        // Extra height can move a later box below a float. An intrinsic
-        // body width can move a centered block horizontally too.
+        // testharness.js detaches the log's children before the first assertion.
+        if self
+            .by_element
+            .iter()
+            .any(|&(i, _)| i == log || doc.ancestors(i).any(|p| p == log))
+        {
+            return Err("harness log".into());
+        }
+        if hidden || flex_widths {
+            return Ok(());
+        }
+        // Progress text can change the containing block or the sizes and
+        // positions of siblings on either side of a flex or grid item.
         let block = |i: usize| {
             let s = tree.style(nodes[i]);
             s.display == Display::Block
                 && s.writing == Writing::default()
                 && s.position == Position::Static
                 && s.aspect_ratio.is_none()
+                && s.align_content == AlignContent::Normal
+                && !s.establishes_columns()
                 && !s.uses_intrinsic_keyword(0)
         };
-        let stable_x = !hidden
-            && doc.elements[log].parent.is_some_and(|body| {
-                doc.elements[body].name == "body" && [0, body, log].into_iter().all(block)
-            })
-            && nodes
-                .iter()
-                .all(|&node| !tree.contains(node) || tree.style(node).float == FloatSide::None);
-        for &(i, ref checks) in &self.by_element {
-            // testharness.js detaches the log's children before the first
-            // assertion. Visible progress text can resize enclosing boxes.
-            if i == log || doc.ancestors(i).any(|p| p == log) {
+        let Some(body) = doc.elements[log]
+            .parent
+            .filter(|&p| doc.elements[p].name == "body")
+        else {
+            return Err("harness log".into());
+        };
+        if !tree.contains(nodes[log]) || !block(0) || !block(body) {
+            return Err("harness log".into());
+        }
+        // A later block can gain width when the log pushes it past a
+        // float or the harness removes a float from the log itself.
+        let mut stable_x = true;
+        for (i, &node) in nodes.iter().enumerate() {
+            if tree.contains(node) && tree.style(node).float != FloatSide::None {
+                if i <= log || doc.ancestors(i).any(|p| p == log) {
+                    return Err("harness log".into());
+                }
+                stable_x = false;
+            }
+        }
+        if !block(log) {
+            // A block flex sibling takes its width from the body even if
+            // progress changes the line containing an inline-block log.
+            let direct = stable_x
+                && tree.style(nodes[log]).display == Display::InlineBlock
+                && only_item_widths(doc, body)
+                && self.by_element.iter().all(|&(i, _)| {
+                    let s = tree.style(nodes[i]);
+                    s.display == Display::Flex && s.position == Position::Static
+                });
+            if !direct {
                 return Err("harness log".into());
             }
-            if hidden {
-                continue;
-            }
-            if doc.ancestors(log).any(|p| p == i) {
+        }
+        for &(i, ref checks) in &self.by_element {
+            if i == 0 || i == body {
                 return Err("harness log".into());
             }
             // In document order a later offset parent moves with its contents.
