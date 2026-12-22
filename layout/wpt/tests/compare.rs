@@ -141,8 +141,12 @@ pub fn only_item_offsets(doc: &Document<'_>, accepts: impl Fn(usize, usize) -> b
 }
 
 pub fn only_item_client_sizes(doc: &Document<'_>, accepts: impl Fn(usize) -> bool) -> bool {
-    only_item_metrics(doc, |parent, metric| {
-        matches!(metric, Metric::Client(_)) && accepts(parent)
+    only_client_sizes(doc, |i| doc.elements[i].parent.is_some_and(&accepts))
+}
+
+pub fn only_client_sizes(doc: &Document<'_>, accepts: impl Fn(usize) -> bool) -> bool {
+    only_metrics(doc, |i, metric| {
+        matches!(metric, Metric::Client(_)) && accepts(i)
     })
 }
 

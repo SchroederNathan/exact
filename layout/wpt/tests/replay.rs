@@ -379,6 +379,17 @@ mod seeds {
                 edit: Some(("host.removeChild(item);", "")),
                 ..same("retained-grid-item", empty_grid, "reading-differs")
             },
+            same("skipped-contents", simple("", crate::findings::containment::HIDDEN), "pass"),
+            Seed {
+                edit: Some(("content-visibility:hidden;", "contain:size;")),
+                ..same(
+                    "laid-out-contents",
+                    simple("", r#"<style>#t::before{content:'';display:block;width:73px;height:40px}</style>
+                        <div id="t" style="content-visibility:hidden;width:max-content;height:max-content;
+                            contain-intrinsic-size:15px" data-expected-client-width="15"></div>"#),
+                    "reading-differs",
+                )
+            },
             same("select-rows", lists.clone(), "pass"),
             Seed {
                 edit: Some(("= across;", "= across + 1;")),

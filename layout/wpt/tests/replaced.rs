@@ -132,7 +132,8 @@ impl ReplacedInfo {
         // `LeafMetrics.ratio` is logical inline / logical block.
         leaf.ratio = natural.map(|(w, h)| if vertical { h / w } else { w / h });
 
-        let ratio_from_host = leaf.ratio.is_some()
+        let ratio_from_host = style.size_containment().is_none()
+            && leaf.ratio.is_some()
             && authored_aspect_ratio.is_none_or(|v| {
                 v.split_whitespace().any(|word| word == "auto") || style.aspect_ratio.is_none()
             });
@@ -153,7 +154,7 @@ impl ReplacedInfo {
 }
 
 pub fn is_replaced_tag(name: &str) -> bool {
-    matches!(name, "img" | "canvas" | "svg" | "video")
+    matches!(name, "img" | "canvas" | "svg" | "video" | "iframe")
 }
 
 /// Parse non-negative integer attribute (HTML unsigned integer rules for canvas width/height).
@@ -401,7 +402,7 @@ pub fn resolve_replaced(
         })
     };
     match name {
-        "video" => Ok(ReplacedInfo {
+        "video" | "iframe" => Ok(ReplacedInfo {
             dimensions: Dimensions::DefaultObject,
             ratio: None,
             presentational_size: [None, None],
