@@ -166,6 +166,7 @@ fn a_filter_refusal_preserves_other_missing_paint_readers() {
     column:
       text "Lake" filter=(query.trim())
       text "Peak" color-scheme=(query.trim()) opacity=(x / 2)
+      view background-image=(query == "day" ? "radial-gradient(red, green)" : "none")
       text "Sky" color-scheme=(query == "day" ? "light" : "dark")
 "#,
     )
@@ -175,12 +176,12 @@ fn a_filter_refusal_preserves_other_missing_paint_readers() {
     assert!(gaps.other.is_empty());
     let sites = gaps.paint;
     assert!(
-        err.contains("paint reader for color-scheme, filter."),
+        err.contains("paint reader for background-image, color-scheme, filter."),
         "{err}"
     );
-    assert_eq!(sites.len(), 2, "{sites:?}");
+    assert_eq!(sites.len(), 3, "{sites:?}");
     let sites = sites.iter().map(|(_, site)| site);
-    assert!(exact_core_link::uikit_filter_repair(&p, 2, sites).is_none());
+    assert!(exact_core_link::uikit_filter_repair(&p, 3, sites).is_none());
 }
 
 #[test]

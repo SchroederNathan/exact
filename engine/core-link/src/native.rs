@@ -449,6 +449,8 @@ impl ProductGaps {
             }
         }
         self.paint.extend(unlinked_uikit_paint(plan, missing));
+        self.paint.sort_unstable();
+        self.paint.dedup();
     }
 }
 
