@@ -213,6 +213,27 @@ fn the_progress_log_must_not_size_the_flex_containing_block() {
 }
 
 #[test]
+fn an_inline_log_can_wrap_its_neighbors_without_changing_their_widths() {
+    let page = r#"<style>div {display:inline-block;line-height:0}</style>
+        <body style="width:320px" onload="checkLayout('[data-expected-width]')">
+        <div id="log"></div><div data-expected-width="0"></div><div
+             style="width:50%" data-expected-width="160"></div>
+        <div style="display:flex" data-expected-width="320"></div>"#;
+    admit(page, "");
+    let wider = page.replace("width:50%", "width:75%");
+    assert!(matches!(
+        fixture(&wider, "", HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "240"
+    ));
+    let offset = page.replace(r#"data-expected-width="160""#, r#"data-offset-y="8""#);
+    refuse(
+        &offset.replace("[data-expected-width]", "[data-offset-y]"),
+        "",
+        "harness log",
+    );
+}
+
+#[test]
 fn progress_text_can_size_a_checked_ancestor_and_move_a_later_box() {
     let log = r#"<div id="log"></div>"#;
     for (style, axis, content) in [

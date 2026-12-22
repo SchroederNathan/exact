@@ -622,14 +622,15 @@ impl Checks {
             }
         }
         if !block(log) {
-            // A block flex sibling takes its width from the body even if
-            // progress changes the line containing an inline-block log.
+            // Moving a sibling to the next line preserves the body's width
+            // offer, including the offer for a shrink-to-fit inline block.
             let direct = stable_x
                 && tree.style(nodes[log]).display == Display::InlineBlock
                 && only_item_widths(doc, body)
                 && self.by_element.iter().all(|&(i, _)| {
                     let s = tree.style(nodes[i]);
-                    s.display == Display::Flex && s.position == Position::Static
+                    matches!(s.display, Display::Flex | Display::InlineBlock)
+                        && s.position == Position::Static
                 });
             if !direct {
                 return Err("harness log".into());
