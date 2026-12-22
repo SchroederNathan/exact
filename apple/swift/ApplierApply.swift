@@ -327,6 +327,7 @@ extension SessionView {
         guard mounted != next || (view.map { hatchBindingLost(self, id, $0) } ?? false) else {
           continue
         }
+        if mounted == .view { noteGlassContainerMove(snapshot, id, &moving) }
         touched.insert(id)
         replaced.append(id)
         geometry.append(id)
@@ -987,11 +988,6 @@ extension SessionView {
         type = progressType(n) ?? type
         if recreatesOnState(id) { remove(id) }
       #endif
-      #if HREFS
-        if n.kind == SceneKind.text.rawValue, snapshot.row(id, .href) as ExactSceneHref? != nil {
-          type = LinkTextControl.self
-        }
-      #endif
       #if TYPOGRAPHY
         if n.kind == SceneKind.text.rawValue && type == PlatformLabel.self
           && !needsTypographyDraw(id) && !paragraphOwner(self, id)
@@ -1307,7 +1303,7 @@ extension SessionView {
       if object is UIScrollView { locateScrollInset(id, under: target) }
     }
     #if APPEARANCE
-      if let layer = layers[id] {
+      if let layer = layers[id], !groupedPaint(self, id) {
         if let view {
           if moved || layer.superlayer !== target.layer {
             placeLayer(layer, below: view.layer, in: target.layer)
@@ -1351,6 +1347,7 @@ extension SessionView {
 private func orderMaterialMounts(
   _: some UIView, _: Revision, _: inout [UInt32: [UInt32]], _: inout Bool
 ) -> Set<Int64> { [] }
+private func noteGlassContainerMove<T>(_: T, _: UInt32, _: inout Bool) {}
 private func noteMountMove(_: some UIView, _: UInt32, _: Int64, _: inout Bool) {}
 private func movingMountRoots(_: some UIView, _ ids: [UInt32], _: Bool, _: Bool) -> [UInt32] {
   ids

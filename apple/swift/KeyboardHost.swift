@@ -91,13 +91,52 @@ final class KeyboardHost: NSObject {
       return input
     }
 
-    static func revealCaret(
+    fileprivate enum CaretPosition {
+      case hidden, visible, lowerEdge
+    }
+
+    fileprivate static func caretPosition(
+      _ input: UIView & UITextInput, in scroll: UIScrollView, owner: SessionView,
+      resizing: Bool = false
+    ) -> CaretPosition {
+      let clip = scroll.bounds.inset(by: scroll.adjustedContentInset)
+        .inset(by: credit(scroll, in: owner))
+      let field = input.convert(input.bounds, to: scroll)
+      guard !clip.isEmpty, !field.isEmpty else { return .hidden }
+      if resizing, field.height <= clip.height, field.minX >= clip.minX, field.maxX <= clip.maxX {
+        let tolerance = 0.5 / max(1, scroll.traitCollection.displayScale)
+        if abs(field.maxY - clip.maxY) <= tolerance,
+          let id = UInt32(exactly: scroll.tag), owner.scrollInsets.applied[id]?.keyboard == true
+        {
+          return .lowerEdge
+        }
+        if #available(iOS 17.4, *), field.maxY > clip.maxY,
+          let port = scroll as? ViewportScroll, port.isScrollAnimating, port.animatedReveal == field
+        {
+          return .lowerEdge
+        }
+      }
+      // Only a partially clipped editor needs a text layout query.
+      guard clip.intersects(field) else { return .hidden }
+      if clip.contains(field) { return .visible }
+      guard let end = input.selectedTextRange?.end else { return .hidden }
+      let caret = input.convert(input.caretRect(for: end), to: scroll)
+      return !caret.isEmpty && clip.contains(caret) ? .visible : .hidden
+    }
+
+    static func prepareCaretReveal(
       in scroll: UIScrollView, owner: SessionView, previous: CGFloat?, clearance: CGFloat
-    ) {
-      guard previous != clearance, let input = inlineEditor(in: owner, search: true),
-        input.isDescendant(of: scroll)
-      else { return }
-      reveal(input, in: scroll, owner: owner)
+    ) -> (() -> Void)? {
+      guard previous != clearance, scroll.isScrollEnabled,
+        let input = inlineEditor(in: owner, search: true),
+        input.isDescendant(of: scroll),
+        caretPosition(input, in: scroll, owner: owner) != .hidden
+      else { return nil }
+      return {
+        guard inlineEditor(in: owner, search: false) === input, input.isDescendant(of: scroll)
+        else { return }
+        reveal(input, in: scroll, owner: owner)
+      }
     }
 
     static func revealInsertionPoint(
@@ -281,7 +320,8 @@ final class KeyboardHost: NSObject {
     {
       pendingWindow = window
     }
-    if minY != laidOutMinY {
+    let resized = minY != laidOutMinY
+    if resized {
       root.setNeedsLayout()
       guard root.window != nil else { return }
       // A zero-duration dismissal would add the unfinished motion to the restored frame.
@@ -311,7 +351,7 @@ final class KeyboardHost: NSObject {
         root.layoutIfNeeded()
       }
     }
-    if moved { keyboardGuideMoved(controller) }
+    if moved || resized { keyboardGuideMoved(controller) }
     #if FIELD && SCROLL
       if moved, minY == nil, !rect.isEmpty, let window = root.window {
         revealActive(in: window)
@@ -429,32 +469,35 @@ final class KeyboardHost: NSObject {
     guard let window = view.window, let screen = window.rootViewController as? ScreenController,
       let root = screen.viewIfLoaded, let host = attached(to: screen)
     else { return nil }
-    let docked = dockedKeyboardFrame(in: root)
-    let local: CGRect
-    if host.observedFrame == .zero { return (1, .zero) }
+    var local: CGRect
+    let docked: Bool
     if let reported = host.observedFrame {
-      // The guide can move while notifications still report a line at the bottom.
-      let live = root.keyboardLayoutGuide.layoutFrame
-      if docked == nil, !live.isEmpty, live.width < root.bounds.width,
-        live.minY < root.safeAreaLayoutGuide.layoutFrame.maxY
-      {
-        local = live
-      } else {
-        let frame = host.undockedFrame ?? reported
-        guard !frame.isEmpty else { return (1, .zero) }
-        local = root.convert(frame, from: window.screen.coordinateSpace)
+      guard reported != .zero else { return (1, .zero) }
+      (local, docked) = host.resolve(reported, in: root)
+      if !docked {
+        // The guide can move while notifications still report a line at the bottom.
+        let live = root.keyboardLayoutGuide.layoutFrame
+        if !live.isEmpty, live.width < root.bounds.width,
+          live.minY < root.safeAreaLayoutGuide.layoutFrame.maxY
+        {
+          local = live
+        } else if let floating = host.undockedFrame {
+          local = root.convert(floating, from: window.screen.coordinateSpace)
+        }
       }
-    } else if let docked {
-      local = docked
+    } else if let frame = dockedKeyboardFrame(in: root) {
+      docked = true
+      local = frame
     } else {
+      docked = false
       let guide = root.keyboardLayoutGuide.layoutFrame
       guard guide.minY < root.safeAreaLayoutGuide.layoutFrame.maxY else { return (1, .zero) }
       local = guide
     }
-    guard !local.isEmpty, local.intersects(root.bounds) else { return (1, .zero) }
+    guard !local.intersection(root.bounds).isEmpty else { return (1, .zero) }
     let rect = view.convert(local, from: root).offsetBy(
       dx: -view.bounds.minX, dy: -view.bounds.minY)
-    return (docked == nil ? 3 : 2, rect)
+    return (docked ? 2 : 3, rect)
   }
 
   private static func observer(for host: UIView) -> KeyboardHost? {
@@ -472,19 +515,40 @@ final class KeyboardHost: NSObject {
     guard let source = observer(for: host), let screenRect = source.observedFrame,
       let root = source.controller?.viewIfLoaded
     else { return nil }
-    guard !screenRect.isEmpty else { return .zero }
+    let sample = source.resolve(screenRect, in: root)
+    guard sample.docked else { return .zero }
+    let frame = root === host ? sample.frame : host.convert(sample.frame, from: root)
+    let overlap = host.bounds.intersection(frame)
+    return overlap.isEmpty ? .zero : overlap
+  }
+
+  private func resolve(_ screenRect: CGRect, in root: UIView) -> (frame: CGRect, docked: Bool) {
+    guard !screenRect.isEmpty else { return (.zero, false) }
     let local =
       root.window.map { root.convert(screenRect, from: $0.screen.coordinateSpace) }
       ?? root.convert(screenRect, from: nil)
     // A floating keyboard can span a child without docking in the window.
-    let safe = root.bounds.inset(by: root.safeAreaInsets)
+    let bounds = root.bounds
+    let safe = bounds.inset(by: root.safeAreaInsets)
     guard (local.origin.x + local.origin.y + local.size.width + local.size.height).isFinite,
       local.minX <= safe.minX + 1, local.maxX >= safe.maxX - 1,
-      local.maxY >= root.bounds.maxY - 1
-    else { return .zero }
-    let frame = root === host ? local : host.convert(local, from: root)
-    let overlap = host.bounds.intersection(frame)
-    return overlap.isNull || overlap.isEmpty ? .zero : overlap
+      local.minY < bounds.maxY, local.maxY >= bounds.maxY - 1
+    else { return (local, false) }
+
+    // During a back swipe the docked guide can travel sideways with the
+    // outgoing page. Its height still follows the returning editor.
+    guard local.minX <= bounds.minX + 0.5, local.maxX >= bounds.maxX - 0.5
+    else { return (local, true) }
+    let guide = root.keyboardLayoutGuide.layoutFrame
+    guard guide.minX >= bounds.maxX || guide.maxX <= bounds.minX, guide.maxY.isFinite,
+      guide.width >= bounds.width - 1, guide.maxY >= bounds.maxY - 1,
+      guide.minY < safe.maxY - 0.5, guide.minY >= bounds.minY
+    else { return (local, true) }
+    guard let window = root.window, window.isKeyWindow, !window.isHidden,
+      let input = activeEditor(in: window), input is UITextField || input is UITextView,
+      controller?.sessions.contains(where: { Self.owns(input, in: $0) }) == true
+    else { return (.zero, false) }
+    return (CGRect(x: bounds.minX, y: guide.minY, width: bounds.width, height: guide.height), true)
   }
 }
 
@@ -528,27 +592,36 @@ final class KeyboardHost: NSObject {
   @MainActor func followVisibleCaret(in owner: SessionView, framing: Set<UInt32>) -> (() -> Void)? {
     guard !framing.isEmpty, let input = KeyboardHost.inlineEditor(in: owner, search: false)
     else { return nil }
-    var ports: [(UInt32, UIScrollView, CGFloat)] = []
+    var ports: [(UInt32, UIScrollView, CGSize, Bool)] = []
     forEditorScroll(input, in: owner) { scroll, id in
-      guard framing.contains(id), !(scroll is UITextView) else { return }
-      let clip = scroll.bounds.inset(by: scroll.adjustedContentInset)
-        .inset(by: reorderCredit(owner, id))
-      // Only a partially clipped editor needs a text layout query.
-      let field = input.convert(input.bounds, to: scroll)
-      guard !clip.isEmpty, !field.isEmpty, clip.intersects(field) else { return }
-      if !clip.contains(field) {
-        guard let end = input.selectedTextRange?.end else { return }
-        let caret = input.convert(input.caretRect(for: end), to: scroll)
-        guard !caret.isEmpty, clip.contains(caret) else { return }
-      }
-      ports.append((id, scroll, scroll.bounds.height))
+      guard framing.contains(id), scroll.isScrollEnabled, !(scroll is UITextView) else { return }
+      let position = KeyboardHost.caretPosition(input, in: scroll, owner: owner, resizing: true)
+      guard position != .hidden else { return }
+      ports.append((id, scroll, scroll.bounds.size, position == .lowerEdge))
     }
     guard !ports.isEmpty else { return nil }
     return {
       guard KeyboardHost.inlineEditor(in: owner, search: false) === input else { return }
-      for (id, scroll, height) in ports where scroll.bounds.height < height {
+      for (id, scroll, size, atEdge) in ports {
         guard owner.views[id] === scroll, input.isDescendant(of: scroll)
         else { continue }
+        // The old animation can still be heading for a row below the
+        // new document end. Finish the same reveal at its new position.
+        if atEdge, scroll.isScrollEnabled, size.width != scroll.bounds.width,
+          owner.scrollInsets.applied[id]?.keyboard == true
+        {
+          let inset = scroll.adjustedContentInset
+          let opening = scroll.bounds.inset(by: inset).inset(by: reorderCredit(owner, id))
+          let field = input.convert(input.bounds, to: scroll)
+          if field.height <= opening.height {
+            var target = scroll.contentOffset
+            let end = scroll.contentSize.height + inset.bottom - scroll.bounds.height
+            target.y = max(-inset.top, min(end, target.y + field.maxY - opening.maxY))
+            scroll.setContentOffset(target, animated: false)
+            continue
+          }
+        }
+        guard scroll.bounds.height < size.height else { continue }
         KeyboardHost.reveal(input, in: scroll, owner: owner)
       }
     }

@@ -327,6 +327,11 @@ component Files:
       copyText(selected.name)
   action copyPreview:
     copyText(content)
+  action readPreview:
+    if readingText:
+      focus("reader")
+    else:
+      toggleReader()
   action copyRange:
     if multiple && namesFit:
       copyText(copiedNames)
@@ -620,6 +625,11 @@ component Files:
                   text (readingText ? selected.name : searchCopy ? positionText : "Text preview") testId="preview-match" flex=1 font-weight=600 font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" color="light-dark(#147563, #79d7c0)"
                   if !pending(content) && !failed(content):
                     if content != "":
+                      link href="#reader" id=`drag-text-${reading}` testId="drag-text" press=readPreview draggable=true dataTransfer=DataTransfer(text=content) aria-label=`Drag text of ${selected.name} or open the reader` display="flex" align-items="center" justify-content="center" gap=6 width=92 height=28:
+                        row height=12 gap=2:
+                          box width=2 height=12 background-color="light-dark(#688982, #95b8ae)"
+                          box width=2 height=12 background-color="light-dark(#688982, #95b8ae)"
+                        text "Drag text" font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)"
                       button "Copy text" id=`copy-text-${reading}` press=copyPreview aria-label=`Copy text of ${selected.name}` aria-keyshortcuts="Control+Shift+C" testId="copy-text" width=96 height=28 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)"
                     button (readingText ? "Back to list" : "Expand") press=toggleReader aria-keyshortcuts="Control+Enter" testId="expand" width=108 height=28 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)"
                 if pending(content):

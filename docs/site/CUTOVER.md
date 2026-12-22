@@ -26,7 +26,7 @@ bun run --cwd docs/site snapshot-version exact3 --from-git --next exact4
 `--from-git` uses the last commit with the outgoing package name, including `HEAD` if it still matches. If the guides changed before the package name, replace `--from-git` with `--from-ref <commit>` to select the recorded revision. Without either flag, the command copies the working tree and records `HEAD` for repository links. Use `--label "Exact 3"` to supply a display label if needed. `--next` sets `CURRENT_DOCS_VERSION`. The generator checks that value against the root package name even if the old version is archived.
 
 - Verify the full commit in `constants/versions.ts`. Check that the frozen `navigation.ts` includes `/docs/start`. Under `docs/versions/<old>/`, compare the `@main/` guides, `site/pages/` docs and their local images with the outgoing files. Landing pages, hidden pages, fixtures and `site/pages/agents.md` stay with Latest.
-- Check the copies of `docs/recipes/`, `docs/site/prompts/` and top-level `docs/*.md` when present. The snapshot skips `diary.md` and `issues.md`.
+- Check the copies of `contract/reference/docs/recipes/`, `docs/recipes/`, `docs/site/prompts/` and top-level `docs/*.md` when present. The snapshot skips `diary.md` and `issues.md`.
 
 ## 3. Update the guides and navigation
 
@@ -47,7 +47,7 @@ Check for route collisions, invalid redirect sources and targets, and broken lin
 
 - Verify that the switcher label, accessible name, menu options and archive banner link name the current release. The generator derives the label from `CURRENT_DOCS_VERSION`. The switcher appears when `archivedVersions` has entries.
 - Keep the archived page groups in `tools/gen.ts` aligned with the lookups in `app.contract`. Check the `docsExact2Learn`, `docsExact2Recipes`, `exact2Recipe` and `docsExact2Reference` prefixes and the fallback for other archives. Load a page from each group to catch an empty article.
-- Update `ARCHIVED_VERSIONS` in `assets/webmcp.source.js` and check the archive notice returned by `get_page_markdown`. Match the feedback command in `agentInstructions()` in `tools/postbuild.ts` and its check in `tools/markdown-check.ts` to each version. Exact 2 uses `bun exact.mjs feedback` and Exact 3 uses `exact feedback`.
+- Check that `get_page_markdown` returns the archive notice from `constants/versions.ts` through both MCP and WebMCP. Match the feedback command in `agentInstructions()` in `tools/postbuild.ts` and its check in `tools/markdown-check.ts` to each version. Exact 2 uses `bun exact.mjs feedback` and Exact 3 uses `exact feedback`.
 - Check representative queries in `tools/postbuild.ts` for `/.well-known/ard.json` and `/.well-known/ai-catalog.json`. Refresh `INSTRUCTIONS`, example paths and error messages in `worker/mcp.ts`.
 - Update [AGENTS.md](AGENTS.md) and the affected tests. Check that `tests/versioning.mjs` and `tests/pages.test.ts` exercise each archive. Review `tests/browser.test.mjs` and the last Home page's navigation in `tests/article-layout.mjs`.
 
