@@ -250,6 +250,22 @@ fn a_column_ratio_uses_the_inline_fit_even_with_an_intrinsic_height() {
             ("content", "min-content", "stretch", "", 164, 82),
             ("auto", "min-content", "start", "min-height:auto", 43, 22),
             ("content", "min-content", "start", "flex-grow:1", 240, 120),
+            (
+                "auto",
+                "min-content",
+                "start",
+                "max-width:min-content;flex-grow:1",
+                240,
+                120,
+            ),
+            (
+                "content",
+                "max-content",
+                "start",
+                "min-width:auto;max-width:fit-content;max-height:16px",
+                32,
+                16,
+            ),
             ("content", "min-content", "start", "max-height:19px", 38, 19),
             ("content", "auto", "start", "min-height:auto", 62, 31),
             (

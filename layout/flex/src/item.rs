@@ -883,11 +883,11 @@ impl Item {
             let intrinsic_min = s.min_size[1].is_intrinsic_keyword();
             let transfer = |h| m.ratio(s, 0, h);
             let inline = if self.keywords.preferred(1).is_some()
-                && !self.ratio_inline_bounds
+                && !self.transfers_inline_minimum(s)
                 && !self.stretch
             {
                 let size = transfer(main)?;
-                if s.automatic_content_minimum(0) {
+                if s.ratio_can_grow_to_content(0) {
                     size.max(self.cross_size_suggestion.unwrap_or(ZERO))
                 } else {
                     size

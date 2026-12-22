@@ -232,12 +232,12 @@ impl Intrinsic {
                 max_content: self.c.metrics.clamp(0, max.max(min)),
             }));
         }
-        // A preferred block size can determine both inline limits. With only
-        // a parent-assigned height, the ratio is a floor on the content range.
+        // A parent-assigned height sets a floor on the content range.
+        // With a definite inline preference it supplies both intrinsic limits.
         let limit = transferred.filter(|_| {
             self.input.ignore_preferred_inline_size
                 && parent.has_intrinsic_bounds(0)
-                && (self.input.definite_block.is_none() || self.c.metrics.size[0].is_some())
+                && self.c.metrics.size[0].is_some()
         });
         let metrics = self.c.metrics;
         // With automatic height the block limits still constrain the range
