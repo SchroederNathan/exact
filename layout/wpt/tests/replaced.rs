@@ -9,6 +9,7 @@ use std::rc::Rc;
 enum Dimensions {
     Natural([f32; 2]),
     DefaultObject,
+    Pending,
     CssOnly { missing_src: bool },
 }
 
@@ -97,6 +98,18 @@ pub struct ReplacedInfo {
 }
 
 impl ReplacedInfo {
+    pub fn loaded_png(src: &str, path: &str, files: &Files) -> Result<Self, String> {
+        let (w, h) = related(files, path, src)
+            .and_then(parse_png_size)
+            .ok_or("img png")?;
+        Ok(Self {
+            dimensions: Dimensions::Natural([w as f32, h as f32]),
+            ratio: Some((w.into(), h.into())),
+            presentational_size: [None, None],
+            presentational_ratio: None,
+        })
+    }
+
     pub fn css_sized_without_src(&self) -> bool {
         matches!(self.dimensions, Dimensions::CssOnly { missing_src: true })
     }
@@ -110,6 +123,7 @@ impl ReplacedInfo {
         let mut size = match self.dimensions {
             Dimensions::Natural(size) => size,
             Dimensions::DefaultObject => [300., 150.],
+            Dimensions::Pending => [0., 0.],
             Dimensions::CssOnly { missing_src } => {
                 if missing_src && authored_aspect_ratio.is_some()
                     || !definite_image(style, ancestors, missing_src)
@@ -381,11 +395,13 @@ fn resolve_img_data(
 }
 
 pub fn resolve_replaced(
-    name: &str,
-    attrs: &std::collections::BTreeMap<String, String>,
+    doc: &crate::Document<'_>,
+    index: usize,
     doc_path: &str,
     files: &Files,
 ) -> Result<ReplacedInfo, String> {
+    let name = doc.elements[index].name.as_str();
+    let attrs = &doc.elements[index].attrs;
     let dimension = |name: &str| {
         attrs
             .get(name)
@@ -444,6 +460,8 @@ pub fn resolve_replaced(
                     size.map_or(Dimensions::DefaultObject, Dimensions::Natural),
                     ratio,
                 )
+            } else if doc.loading_image() == Some(index) {
+                (Dimensions::Pending, None)
             } else if let (Some((w, false)), Some((h, false))) = (attr_w, attr_h) {
                 (Dimensions::Natural([w, h]), presentational_ratio)
             } else if !["alt", "width", "height"]

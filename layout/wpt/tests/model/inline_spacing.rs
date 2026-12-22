@@ -129,6 +129,10 @@ impl Build<'_, '_, '_> {
         // its inline containers to geometry unaffected by line placement.
         if (self.doc.quirks && self.independent_text.contains(&index))
             || node.name == "body"
+            || self
+                .doc
+                .loading_image()
+                .is_some_and(|image| self.doc.elements[image].parent == Some(index))
             || (inline(style.display)
                 && node
                     .parent

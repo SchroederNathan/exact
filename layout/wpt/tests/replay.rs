@@ -106,6 +106,8 @@ mod seeds {
         r#"<script src="/resources/testharnessreport.js"></script>"#,
         r#"<script src="/resources/check-layout-th.js"></script>"#,
     );
+    const WIDE: &str = "css/css-flexbox/support/40x20-green.png";
+    const SQUARE: &str = "css/support/60x60-green.png";
     const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
     const READY: &str = "document.fonts.ready.then(()=>checkLayout('#t'))";
 
@@ -135,6 +137,10 @@ mod seeds {
             edit: None,
             status,
         };
+        let percentage = format!(
+            "<!doctype html>{HARNESS}{}",
+            crate::findings::image_load::PERCENTAGE.replace("images/wide.png", WIDE)
+        );
         let control = simple(
             "",
             r#"<div id="t" style="width:20px;height:10px" data-expected-width="20"></div>"#,
@@ -279,6 +285,11 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            same("loaded-ratio", percentage.clone(), "pass"),
+            Seed {
+                edit: Some((WIDE, SQUARE)),
+                ..same("changed-natural-ratio", percentage, "reading-differs")
+            },
             same("flex-minimums", minimums.clone(), "pass"),
             Seed {
                 edit: Some(("width:32px;", "width:40px;")),
@@ -903,7 +914,11 @@ mod seeds {
         let verified = input::load().unwrap_or_else(|reason| panic!("{reason}"));
         let mut files: Files = verified
             .into_iter()
-            .filter(|(path, _)| path.starts_with("resources/") || path.starts_with("fonts/"))
+            .filter(|(path, _)| {
+                path.starts_with("resources/")
+                    || path.starts_with("fonts/")
+                    || matches!(path.as_str(), WIDE | SQUARE)
+            })
             .collect();
         let face = files["fonts/Ahem.ttf"].clone();
         let font = Font::read(Some(&face)).unwrap();

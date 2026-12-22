@@ -1,0 +1,74 @@
+# Replaced elements in the layout WPT reader
+
+[The dimension reader](tests/replaced.rs) supplies
+natural sizes and ratios for supported `img`, `canvas` and `svg` elements.
+
+## Images without a resource
+
+An `img` with an empty `src` and no `alt`, `width` or `height` attributes
+can take both sizes from CSS. Require pixel lengths or percentages in
+a horizontal block or flow root with pixel dimensions. Keep the image
+in flow with static positioning, no ratio and no intrinsic limits.
+A percentage in the image's preferred, minimum or maximum size needs
+a basis on that axis. Refuse it when the parent has intrinsic limits
+or participates as a flex item in main-axis sizing. The solver can ask
+for the image's size before the parent establishes that basis.
+The measurement fails if the solver asks for either natural dimension.
+
+An inline `img` can also omit `src` when it has no alternate text,
+dimension attributes or authored ratio. Keep the attribute absent in
+the reading. Require static in-flow images whose sizes and any limits
+resolve to pixels. Their horizontal block or flow root must have a
+pixel width with no intrinsic width limits. Its height may be automatic.
+On a 40 px line, a 50 px image and a 10 px image with a −20 px start
+margin fit together. At −19 px the second image wraps.
+[CSS 2 §10.3.2](https://www.w3.org/TR/CSS22/visudet.html#inline-replaced-width)
+
+Check these lines in standards mode without scripted edits. Use
+normal wrapping and spacing, uniform Ahem at a multiple of 5 px up to
+10,000 px and whole-pixel line heights. Allow ASCII letters, digits
+and collapsible spaces, tabs and line breaks. A text inline must
+immediately follow an image and contain one run without leading or
+trailing whitespace. Exclude generated boxes, decorated end edges
+and a space before an image with a negative horizontal margin. Each
+can change the first available break.
+
+## Images that acquire a source
+
+A final body script can assign a verified PNG to one image with no
+source, alternate text or dimension hints. The [script reader](tests/mutations/image.rs)
+follows the assignment by the image's unique ID. A lowercase name must
+be free on the pinned window and harness. A random query after a literal
+`?` leaves the resource path unchanged. The script reads `offsetTop`
+before the body checks layout at load.
+
+Run layout once with no natural dimensions or ratio. Read the PNG
+dimensions from the verified bytes and update the measured leaf and its
+preferred ratio in one transaction. Revalidate from the root before the
+check. For example, a 120 px wide image with `height:100%` in a block of
+automatic height is 60 px tall for a 2∶1 image and 240 px for a 1∶2 image.
+[CSS 2 §10.5](https://www.w3.org/TR/CSS22/visudet.html#the-height-property) ·
+[CSS 2 §10.6.2](https://www.w3.org/TR/CSS22/visudet.html#inline-replaced-height)
+
+Require an unstyled root and body and a chain of horizontal blocks.
+Only display and physical sizes may vary. Admit automatic sizes, pixel
+lengths and percentages. A plain paragraph or an empty harness log may
+move the image. Check only the image's sizes. Refuse generated content
+and selectors that can change when the source is set or the log appears.
+Both browser documents start without `src` and run the original script.
+
+## Video and SVG
+
+A `video` without a source, poster, controls, dimension attributes or
+child elements uses a 300 × 150 px fallback. Only CSS can supply a ratio,
+so a 72 px height limit alone leaves the width at 300 px.
+[CSS Sizing 3 §5.1](https://www.w3.org/TR/css-sizing-3/#intrinsic-sizes)
+Two positive absolute SVG dimensions supply the ratio ahead of `viewBox`.
+A `viewBox` alone supplies a ratio with no natural dimensions. The layout
+solver resolves the used size from the available space and CSS constraints.
+Static SVG shapes with geometry and paint attributes remain in the
+browser reading. The outer SVG is one measured leaf. Refuse nested SVGs,
+style declarations, scripted edits and expectations on the shapes.
+Allow only text inside `title` and `desc` because the HTML parser can
+create HTML elements there.
+[SVG 2 §8.12](https://www.w3.org/TR/SVG2/coords.html#IntrinsicSizing)
