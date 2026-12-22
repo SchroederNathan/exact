@@ -150,6 +150,7 @@ fn the_origin_registry_selects_geometry_used_only_by_a_write_argument() -> Resul
     );
     let source = app.source();
     let ((plan, _), selected) = origin::compile_for_build(
+        None,
         &source,
         origin::Target::Standalone(&app.0, false),
         true,
@@ -182,6 +183,7 @@ fn the_origin_registry_selects_a_clock_used_only_by_a_write_argument() -> Result
     ] {
         let app = App::new(name, source);
         let (_, selected) = origin::compile_for_build(
+            None,
             &app.source(),
             origin::Target::Standalone(&app.0, false),
             true,

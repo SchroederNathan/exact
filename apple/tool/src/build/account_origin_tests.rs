@@ -157,6 +157,7 @@ fn an_account_partition_without_a_sign_in_is_refused_at_build() {
     // Through the build's own admission, which the compiler's manifest check answers first.
     let app = account_app(false);
     let refused = origin::compile_for_build(
+        None,
         &app.path().join("app.contract"),
         origin::Target::Standalone(app.path(), false),
         false,
@@ -266,6 +267,7 @@ fn account_sources_require_the_selected_account_archive() {
     let source = app.path().join("app.contract");
     let compile = || {
         origin::compile_for_build(
+            None,
             &source,
             origin::Target::Standalone(app.path(), false),
             false,
@@ -328,6 +330,7 @@ fn a_pkce_manifest_alone_explains_the_account_partition_requirement() {
 fn account_build() -> (exact_plan::Plan, contract::SourceMap, origin::Origin) {
     let app = root().join("contract/tests/fixtures/account");
     let ((plan, map), origin) = origin::compile_for_build(
+        None,
         &app.join("app.contract"),
         origin::Target::Standalone(&app, false),
         false,
@@ -534,6 +537,7 @@ fn an_account_app_using_what_the_account_archive_lacks_is_refused_at_build() {
             .err()
             .expect(named);
         let built = origin::compile_for_build(
+            None,
             &source,
             origin::Target::Standalone(app.path(), false),
             false,
