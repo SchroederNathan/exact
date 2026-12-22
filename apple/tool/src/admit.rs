@@ -400,8 +400,7 @@ pub fn check_ios_plan(
             ..Default::default()
         });
     }
-    let scene = inspect_scene(plan, canvas, has_world);
-    refusals.extend(scene.refusals);
+    refusals.extend(inspect_scene(plan, canvas, has_world).refusals);
     if selection::has_node(plan, NodeType::Svg) {
         let (_, vector_refusals) = exact_vector::lower::lower_plan(plan, None);
         refusals.extend(
@@ -456,7 +455,6 @@ pub fn check_ios_plan(
         .as_object()
         .map(|entries| entries.keys().cloned().collect::<Vec<_>>())
         .unwrap_or_default();
-    let mut has_hatches = false;
     let mut requests = local::legacy_requests(plan, exact_module_schema::Target::Ios);
     if is_origin {
         requests.uses.clear();
@@ -472,8 +470,7 @@ pub fn check_ios_plan(
         {
             Ok(packages) => {
                 omitted.retain(|key| !packages.purposes.contains_key(key));
-                has_hatches = packages.has_hatches();
-                if has_hatches && !standalone {
+                if packages.has_hatches() && !standalone {
                     refusals.push(app_error(
                         Some("host.ios.hatches.standalone".into()),
                         "UIKit element hatches require a standalone UIKit app".into(),
@@ -498,30 +495,9 @@ pub fn check_ios_plan(
         || selection::landmarks(plan)
         || selection::colour_scopes(plan)
         || link::plan_uses_set_scheme(plan);
-    let native_hints = selection::native_hints(plan)
-        || scene.native_hints
-        || plan
-            .bindings
-            .iter()
-            .any(|b| exact_core_plan::presentation::resolves_policy(&b))
-        || scene_admission
-        || selection::alerts(plan)
-        || link::dialog_commands_required(plan)
-        || selection::appearance_effects(plan)
-        || selection::navigation_chrome(plan)
-        || selection::hrefs(plan)
-        || link::plan_uses_material(plan)
-        || link::plan_uses_box_shadow(plan)
-        || selection::uses_box_transforms(plan)
-        || link::plan_uses_scroll_edge(plan)
-        || link::plan_uses_press_feedback(plan)
-        || link::plan_uses_animations(plan)
-        || exact_core_plan::native_tables::uses_audio(plan)
-        || link::plan_uses_video(plan)
-        || link::plan_uses_native_views(plan)
-        || has_hatches
-        || link::plan_uses_refresh(plan)
-        || selection::viewport(plan);
+    // Preflight discards the generated tables. The shared selector covers
+    // every presenter that the linker requires on UIKit.
+    let native_hints = scene_admission || selection::native_hints(plan);
 
     let mut paint_gaps = link::ProductGaps::default();
     if let Err(raw) = link::emit_apple_with_sites(
@@ -547,7 +523,6 @@ pub fn check_ios_plan(
 
 struct SceneAdmission {
     refusals: Vec<IosAdmissionRefusal>,
-    native_hints: bool,
     bar_menus: bool,
 }
 
@@ -732,12 +707,6 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     }
     SceneAdmission {
         refusals,
-        native_hints: bridge
-            || select_control
-            || slider
-            || switch_control
-            || file_picker
-            || date_picker,
         bar_menus: !popovers.menus.is_empty(),
     }
 }

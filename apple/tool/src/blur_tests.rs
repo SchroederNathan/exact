@@ -1,5 +1,49 @@
 use super::*;
 
+#[test]
+fn a_clear_filter_leaves_presenter_selection_to_its_sibling() {
+    for (sibling, required) in [
+        ("view", None),
+        (r#"text "Read" user-select="text""#, Some("text presenter")),
+        (r#"view rotate="12deg""#, Some("transform presenter")),
+        (
+            r#"view background-image="linear-gradient(white, black)""#,
+            Some("LinearGradient"),
+        ),
+        (
+            "scroll height=100 scrolldragstart=grab",
+            Some("scroll delegate"),
+        ),
+    ] {
+        let source = format!(
+            r#"component App:
+  state query = " "
+  action grab:
+    query = "Lake"
+  view:
+    column:
+      {sibling}
+      text "Clear" filter=(query.trim().isEmpty() ? "none" : "blur(0px)")
+"#
+        );
+        let (app, plan) = compile_ios_plan(&source);
+        assert!(!link::plan_uses_foreground_blur(&plan));
+        assert_eq!(
+            selection::native_hints(&plan),
+            required.is_some(),
+            "{sibling}"
+        );
+        check_ios_plan(&plan, app.path(), false, true).unwrap();
+        let plain = ios_links(&plan, false, false, false, false);
+        if let Some(name) = required {
+            let reason = plain.unwrap_err();
+            assert!(reason.contains(name), "{sibling}: {reason}");
+        } else {
+            plain.unwrap();
+        }
+    }
+}
+
 fn refused_release(path: &Path) -> Vec<exact_diag::Diagnostic> {
     let options = build::Options {
         simulator: true,
