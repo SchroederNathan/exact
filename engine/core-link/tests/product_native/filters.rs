@@ -485,6 +485,7 @@ fn a_filter_can_read_a_scalar_computed_from_a_list() {
     for (expr, test) in [
         ("names.isEmpty()", "value"),
         ("names.length", "value == 0"),
+        ("names.length", "value + 1 > 2"),
         (r#"names.join(",")"#, r#"value == """#),
         (r#"names.join(",")"#, r#"(shown ? value : "") == """#),
     ] {
@@ -494,6 +495,7 @@ fn a_filter_can_read_a_scalar_computed_from_a_list() {
         let generated = emit(&app).unwrap();
         assert!(generated.contains("style_in_scope::<false, false, 2>"));
     }
+    assert!(emit(&source.replace("value ?", "names.length + 1 > 2 ?")).is_err());
     let choice = r#"names.isEmpty() ? "none" : "blur(2px)""#;
     let effect = source
         .replace("names.isEmpty()", choice)

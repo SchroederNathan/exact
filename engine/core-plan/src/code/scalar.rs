@@ -91,8 +91,13 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && checked.calls;
     // A closure over const parameters lets the compiler omit producer checks for direct rows.
     let computed = || FILTER && ROWS == 2;
-    let producer =
-        || computed() && (!guard_calls || !matches!(goal, Goal::Choice | Goal::Input(..)));
+    let guard = guard_calls && matches!(goal, Goal::Choice | Goal::Input(..));
+    // A call in a typed input selects the reader. It does not restrict the
+    // arithmetic a condition can use on the result.
+    let code = plan.code_at(b.expr);
+    let direct_call =
+        computed() && guard && super::Scan::instructions(&code).any(|s| s.op == Op::Call);
+    let producer = || computed() && !direct_call;
     let (expected, mounted) = match goal {
         Goal::Choice | Goal::Payload(_) | Goal::Positions => (None, FILTER),
         Goal::Input(ty, mounted) | Goal::Producer(ty, mounted) => (Some(ty), FILTER && mounted),
@@ -110,7 +115,6 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         let key = ((index as u128) << 64) | ((depth as u128) << 2) | mode;
         checked.seen.get_or_insert_with(key, || None)
     };
-    let code = plan.code_at(b.expr);
     let checked_input = |types: &mut Types, checked: &mut Checked<'_>, reader, op, id, next| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
         let slot = op == Op::LoadSlot;
@@ -120,10 +124,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         // A derive that supplies the paint itself still has to obey the
         // guard table. Its typed inputs can use ordinary expressions.
         let in_producer = computed()
-            && (producer()
-                || slot
-                || plan.type_(ty).kind != String
-                || !returns_value(&code, next)?);
+            && (!guard || slot || plan.type_(ty).kind != String || !returns_value(&code, next)?);
         let index = id as usize + if slot { plan.derives.len() } else { 0 };
         let (_, fresh) = visit(checked, index, mounted, in_producer);
         if !fresh {
