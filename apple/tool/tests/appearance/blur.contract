@@ -5,9 +5,14 @@ component App:
   task reveal when !switched:
     after(1, swap)
   view:
-    column height="100%" justify-content="center" background-color="#ffffff":
+    column height="100%" justify-content="center" gap=44 background-color="#ffffff":
       row width="100%":
         column width="50%" align-items="center":
           text "Meal" text-align="justify" font-size=32 color="#000000" filter=(switched ? "blur(2px)" : "")
         column width="50%" align-items="center":
           text "Meal" text-align="justify" font-size=32 color="#000000" filter=(switched ? "unset" : "blur(2px)")
+      row width="100%":
+        column width="50%" align-items="center":
+          text (switched ? "Meal" : "") width=104 height=44 text-align="justify" font-size=32 color="#000000" filter="blur(2px)"
+        column width="50%" align-items="center":
+          text (switched ? "" : "Meal") width=104 height=44 text-align="justify" font-size=32 color="#000000" filter="blur(2px)"

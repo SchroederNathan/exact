@@ -406,7 +406,6 @@ extension SessionView {
       // Raster preparation can change the mount list after the scene moves are known.
       let reparented = appliesScopes ? movedChildren : nil
     #endif
-    prepareBlurSwaps(self, revision, &gates, &geometry, &replaced)
     prepareRowRasterApply(
       self, snapshot, &touched, &gates, &geometry, &replaced, &reordered, &movedChildren, removed)
     var readoutRoutes = Set<UInt32>()
@@ -423,7 +422,12 @@ extension SessionView {
         if stableTree && !gated && translated.contains(id) { continue }
       #endif
       let prev = trackViews ? views[id] : nil
-      update(id, skipAccess: gated)
+      update(id, skipAccess: gated) {
+        guard !whole else { return }
+        gates.insert(id)
+        geometry.append(id)
+        replaced.append(id)
+      }
       guard trackViews, views[id] !== prev else { continue }
       finishFieldSwap(self, prev, id, &gates, &geometry, &replaced)
       #if COLOUR_SCOPES
@@ -944,7 +948,7 @@ extension SessionView {
       return n.tier
     #endif
   }
-  func update(_ id: UInt32, skipAccess: Bool = false) {
+  func update(_ id: UInt32, skipAccess: Bool = false, onBlurSwap: () -> Void = {}) {
     guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
     if let editor = views[id], nativeSearchField(editor) {
       editor.accessibilityLabel = snapshot.name(id)
@@ -1000,6 +1004,8 @@ extension SessionView {
       if n.kind == SceneKind.text.rawValue { type = selectableParagraphType(self, id, type) }
       type = foregroundTextType(self, id, type)
       if let held = views[id], Swift.type(of: held) != type || hatchBindingLost(self, id, held) {
+        // Empty text can change the label class while both the frame and blur stay fixed.
+        if replacesBlurLabel(self, held, type) { onBlurSwap() }
         remove(id)
       }
       #if APPEARANCE
@@ -1450,9 +1456,7 @@ private func retireTextSelection(_: some UIView, _: UIView) {}
 private func refreshTextSelection(_: some UIView) {}
 private func isSystemPicker(_: some UIView, _: UIView) -> Bool { false }
 private func tracksFieldSwaps(_: some UIView) -> Bool { false }
-private func prepareBlurSwaps(
-  _: some UIView, _: Revision, _: inout Set<UInt32>, _: inout [UInt32], _: inout [UInt32]
-) {}
+private func replacesBlurLabel(_: some UIView, _: UIView, _: UIView.Type) -> Bool { false }
 private func finishFieldSwap(
   _: some UIView, _: UIView?, _: UInt32, _: inout Set<UInt32>, _: inout [UInt32], _: inout [UInt32]
 ) {}
