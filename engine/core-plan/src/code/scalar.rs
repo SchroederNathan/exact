@@ -307,6 +307,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         Some(())
     };
     let mut joins = KeyTable::<Option<(Vec<Operand>, Vec<Operand>)>>::new();
+    let mut saved_values = exact_plan::bytecode::MAX_VALUE_NODES as usize;
     // Short-circuit guards save their left Boolean until the deciding arm
     // uses or drops it. Both paths must return to the same local scope.
     let mut locals = Vec::new();
@@ -412,8 +413,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 stack.push(*locals.get(arg as usize)?);
                 continue;
             }
-            // A jump into a projection could supply a different record.
-            Op::Field if target.is_none() => {
+            // A producer merges only records with the same declared type.
+            Op::Field if producer || target.is_none() => {
                 let (Record, Typed(ty)) = stack.pop()? else {
                     return None;
                 };
@@ -516,14 +517,17 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 Bool
             }
             Op::JumpIfFalse | Op::JumpIfNone | Op::Jump => {
-                // A short-circuit expression on the right of a comparison
-                // leaves its left operand on the stack across both jumps.
+                // List literals leave earlier items on the stack. Bound the
+                // total work of saving branches independently of guard depth.
                 falls_through = step.op != Op::Jump;
                 if step.op == Op::JumpIfFalse && stack.pop()?.0 != Bool
                     || step.op == Op::JumpIfNone && (!producer || stack.last()?.0 != Optional)
-                    || stack.len() + locals.len() > super::MAX_CHOICE_DEPTH
+                    || !producer && stack.len() + locals.len() > super::MAX_CHOICE_DEPTH
                 {
                     return None;
+                }
+                if producer {
+                    saved_values = saved_values.checked_sub(stack.len() + locals.len())?;
                 }
                 let save = || Some((stack.clone(), locals.clone()));
                 let (at, fresh) = joins.get_or_insert_with(join(arg, maps.len()), save);

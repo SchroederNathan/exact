@@ -2,7 +2,10 @@ use super::*;
 
 #[test]
 fn an_index_guard_can_count_computed_lists() {
+    let numbers = vec!["0"; 33].join(", ");
     for subject in [
+        format!("[{numbers}, query.isEmpty() ? 1 : 2]").as_str(),
+        format!("[query.isEmpty() ? 1 : 2, {numbers}]").as_str(),
         r#"data.filter(name => name != "")"#,
         "data.slice(0, data.length)",
         "sortBy(data, name => name)",
@@ -144,6 +147,11 @@ fn an_index_source_can_only_compare_compatible_lists_for_equality() {
 #[test]
 fn an_index_source_checks_the_inputs_to_list_calls() {
     for (initial, invalid, derive) in [
+        (
+            r#"Entry(names=["Lake"])"#,
+            "Other(count=1)",
+            r#"(query.isEmpty() ? source : Entry(names=["Hill"])).names"#,
+        ),
         ("2", r#""no""#, "range(source)"),
         ("2", "false", r#"[formatTime(source, 0, "short")]"#),
         ("2", "false", r#"[formatNumber(source, "decimal")]"#),
@@ -190,7 +198,9 @@ fn an_index_source_checks_the_inputs_to_list_calls() {
         ),
     ] {
         let mut p = plan(&format!(
-            r#"component App:
+            r#"type Entry = {{ names: string[] }}
+type Other = {{ count: number }}
+component App:
   state source = {initial}
   state wrong = {invalid}
   state query = ""
