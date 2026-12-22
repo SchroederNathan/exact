@@ -456,6 +456,37 @@ mod tests {
     use crate::builder::PlanBuilder;
 
     #[test]
+    fn invalid_operator_inputs_do_not_fall_through_to_the_resolver() {
+        let builder = PlanBuilder::new(0, 0);
+        for op in [
+            Opcode::Neg,
+            Opcode::Not,
+            Opcode::Eq,
+            Opcode::Lt,
+            Opcode::Add,
+            Opcode::Concat,
+        ] {
+            let mut body = Asm::new();
+            match op {
+                Opcode::Neg => body.bool(true),
+                Opcode::Not => body.number(0.),
+                Opcode::Eq => body.bool(true).number(0.),
+                Opcode::Lt | Opcode::Add => body.bool(true).bool(false),
+                _ => body.number(1.).number(2.),
+            };
+            body.simple(op);
+            let value = stack::StackTypes::<32>::default().expression(
+                builder.plan(),
+                &body.finish(),
+                true,
+                None,
+                |_, step, _, _| panic!("delegated an invalid {:?}", step.op),
+            );
+            assert_eq!(value, None, "{op:?}");
+        }
+    }
+
+    #[test]
     fn only_a_forward_exit_preserves_the_value() {
         let mut body = Asm::new();
         let end = body.label();

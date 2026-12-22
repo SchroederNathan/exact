@@ -420,19 +420,20 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     }
                     self.call(plan, call, &mut stack)?
                 }
-                Op::Concat if producer && pair(&mut stack, producer)? == String => (String, Plain),
-                Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem
-                    if producer && pair(&mut stack, producer)? == Number =>
-                {
-                    (Number, Plain)
+                Op::Concat | Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem if producer => {
+                    let kind = if step.op == Op::Concat {
+                        String
+                    } else {
+                        Number
+                    };
+                    (pair(&mut stack, producer)? == kind).then_some((kind, Plain))?
                 }
-                Op::Neg if stack.pop()?.0 == Number => (Number, Plain),
-                Op::Not if stack.last()?.0 == Bool => continue,
-                Op::Eq | Op::Ne if pair(&mut stack, producer).is_some() => (Bool, Plain),
-                Op::Lt | Op::Le | Op::Gt | Op::Ge
-                    if matches!(pair(&mut stack, producer)?, Number | String) =>
-                {
-                    (Bool, Plain)
+                Op::Neg => (stack.pop()?.0 == Number).then_some((Number, Plain))?,
+                Op::Not => stack.pop().filter(|v| v.0 == Bool)?,
+                Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
+                    let kind = pair(&mut stack, producer)?;
+                    (matches!(step.op, Op::Eq | Op::Ne) || matches!(kind, Number | String))
+                        .then_some((Bool, Plain))?
                 }
                 Op::JumpIfFalse | Op::JumpIfNone | Op::Jump => {
                     // List literals leave earlier items on the stack. Bound the
