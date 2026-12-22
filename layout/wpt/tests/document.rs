@@ -716,12 +716,8 @@ impl<'a> Document<'a> {
         !self.rules.iter().any(Rule::reads_later_siblings) && self.harness_log().is_none()
     }
 
-    pub fn parse(html: &'a Html, source: &str, path: &str, files: &Files) -> Result<Self, String> {
-        let quirks = html.quirks_mode != Html::new_document().quirks_mode;
-        if quirks && !only_doctype_error(html, source) {
-            return Err("quirks mode".into());
-        }
-        let mut result = Self {
+    fn new(html: &'a Html, quirks: bool) -> Self {
+        Self {
             quirks,
             rules: vec![],
             elements: vec![],
@@ -734,7 +730,24 @@ impl<'a> Document<'a> {
             inline_call: false,
             constructed: Default::default(),
             html: Cow::Borrowed(html),
-        };
+        }
+    }
+
+    /// The reference elements are read by the script, outside checker visits.
+    pub fn measurement_tree<'b>(&self, tree: &'b Html) -> Document<'b> {
+        let mut sample = Document::new(tree, self.quirks);
+        sample.rules.clone_from(&self.rules);
+        sample.calls = self.calls;
+        sample.push(tree.root_element(), None);
+        sample
+    }
+
+    pub fn parse(html: &'a Html, source: &str, path: &str, files: &Files) -> Result<Self, String> {
+        let quirks = html.quirks_mode != Html::new_document().quirks_mode;
+        if quirks && !only_doctype_error(html, source) {
+            return Err("quirks mode".into());
+        }
+        let mut result = Self::new(html, quirks);
         let mut stack = vec![(html.root_element(), 1)];
         while let Some((element, depth)) = stack.pop() {
             if depth > 128 {
@@ -905,12 +918,17 @@ impl<'a> Document<'a> {
         if let Some((tree, selectors, construction)) = constructed {
             result.push(tree.root_element(), None);
             result.html = Cow::Owned(tree);
-            result.constructed = construction;
-            inline_time = Some(When::Here);
-            calls.push(Call {
+            let call = Call {
                 selectors,
                 done: true,
-            });
+            };
+            if construction.measurements.is_some() {
+                load_calls.push((When::Load, vec![call]));
+            } else {
+                inline_time = Some(When::Here);
+                calls.push(call);
+            }
+            result.constructed = construction;
         } else if !raw_inline_scripts.is_empty() {
             if quirks || !calls.is_empty() || raw_inline_scripts.len() != 1 {
                 return Err("script".into());

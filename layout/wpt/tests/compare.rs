@@ -9,7 +9,7 @@ use crate::{
 use exact_layout::*;
 use regex::Regex;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
     sync::LazyLock,
 };
@@ -81,6 +81,8 @@ fn offset_parent(
                 && matches!(doc.elements[parent].name.as_str(), "table" | "td"))
     })
 }
+
+pub type AttributeWrites = BTreeMap<usize, BTreeMap<String, String>>;
 
 pub struct Checks {
     by_element: Vec<(usize, Vec<Assertion>)>,
@@ -477,15 +479,14 @@ fn relative_inline_top(
 }
 
 impl Checks {
-    pub fn new(doc: &Document<'_>, case: &Case) -> Result<Self, String> {
-        let empty = std::collections::BTreeMap::new();
+    pub fn new(doc: &Document<'_>, case: &Case, writes: &AttributeWrites) -> Result<Self, String> {
         let checks = Self::from_visits_with_overrides(
             doc,
             case.tree(),
             &case.nodes,
             &case.hidden,
             &doc.checked,
-            &empty,
+            writes,
             Progress::Static(case.flex_progress),
         )?;
         checks.check_inline_white_space(doc, case)?;
@@ -524,10 +525,7 @@ impl Checks {
         nodes: &[NodeKey],
         hidden: &[bool],
         visit_lists: &[Vec<usize>],
-        attr_overrides: &std::collections::BTreeMap<
-            usize,
-            std::collections::BTreeMap<String, String>,
-        >,
+        attr_overrides: &AttributeWrites,
         progress: Progress<'_>,
     ) -> Result<Self, String> {
         let mut by_element = Vec::new();
@@ -700,10 +698,7 @@ impl Checks {
         nodes: &[NodeKey],
         hidden: &[bool],
         visits: &[usize],
-        attr_overrides: &std::collections::BTreeMap<
-            usize,
-            std::collections::BTreeMap<String, String>,
-        >,
+        attr_overrides: &AttributeWrites,
         by_element: &mut Vec<(usize, Vec<Assertion>)>,
     ) -> Result<(), String> {
         for &index in visits {

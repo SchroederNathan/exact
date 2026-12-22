@@ -79,3 +79,37 @@ no natural size or ratio for layout. Require a verified image source
 and exclude dimension hints. The HTML attributes on a 72 by 36 canvas
 can still supply a ratio. In the pinned browser an 11 px intrinsic
 width then gives a 5.5 px height.
+
+## Comparing templates with their copies
+
+A load listener can take two sets of client measurements on each
+size-contained child of one unstyled wrapper. It first adds the common
+class and makes up to 16 [deep copies](https://dom.spec.whatwg.org/#dom-node-clonenode).
+It measures the template after adding one class, then adds a second
+class and measures again. Only the intrinsic overrides can change
+between reads. Require both sizes to be `max-content`. A rule can
+select a class, optionally below another class, or the selected
+element’s `::before`. No sibling can affect a measured size.
+
+Lay out the templates once, save both client dimensions, then apply
+the second class’s overrides in one layout transaction. Read the
+new dimensions from the published fragments. Each copy takes its
+width and height expectations from its own template. For example,
+a button with a 43 px intrinsic width and no height override takes
+its 55 px client width from the second read and its 2 px client
+height from the first.
+
+Keep the copies in fragment append order. The script replaces the
+templates with the fragment, adds a class to the wrapper and checks
+all copies once after an animation frame. Count the wrapper lookup,
+fragment creation, child collection, three final writes, frame and
+check as eight actions. Each template uses four client reads, three
+class changes and one append. Each copy adds one class change and
+two expectation writes. Limit the script to 256 actions and the
+copied subtrees to 256 nodes, including text and comments.
+
+Both browser documents start with the original templates and run
+the original script. The reading uses child positions and the class
+changes to apply the computed styles at each read and at the check.
+Changing only the template’s 43 px width to 41 px must fail replay
+even when every copy keeps its size.
