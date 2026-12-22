@@ -424,7 +424,8 @@ impl Layout {
                         return Some(FrameStep::Ask(q));
                     }
                 }
-                Phase::Balance(ref mut balance) => {
+                Phase::Balance => {
+                    let balance = self.balance.as_mut().unwrap();
                     if !balance.step(|i| self.items[i].outer(&self.c, &self.targets[i])) {
                         continue;
                     }

@@ -18,6 +18,7 @@ struct Search {
     candidate: usize,
 }
 
+#[derive(Default)]
 pub(super) struct Balance {
     boundaries: Vec<Boundary>,
     limit: i64,
@@ -28,19 +29,20 @@ pub(super) struct Balance {
 }
 
 impl Balance {
-    pub(super) fn new(count: usize, limit: U, gap: U) -> Self {
-        let mut boundaries = Vec::with_capacity(count + 1);
-        boundaries.push(Boundary::default());
-        let gap = i64::from(gap.raw());
-        Self {
-            boundaries,
-            // Prefix differences include a gap after the last item.
-            limit: i64::from(limit.raw()) + gap,
-            gap,
-            group: count..count + 1,
-            start: count,
-            pending: Vec::new(),
-        }
+    pub(super) fn reset(&mut self, count: usize, limit: U, gap: U) {
+        self.pending.clear();
+        self.boundaries.clear();
+        self.boundaries.reserve_exact(count + 1);
+        self.boundaries.push(Boundary::default());
+        // Prefix differences include a gap after the last item.
+        self.gap = i64::from(gap.raw());
+        self.limit = i64::from(limit.raw()) + self.gap;
+        self.group = count..count + 1;
+        self.start = count;
+    }
+
+    pub(super) fn fits_scratch(&self) -> bool {
+        self.boundaries.capacity() <= super::MAX_SCRATCH_CAP + 1
     }
 
     pub(super) fn end(&self, start: usize) -> usize {

@@ -46,7 +46,7 @@ impl Line {
     }
 }
 
-/// Both flex paths keep a single line in the frame. A second line moves
+/// Both flex paths keep a single line inline. A second line moves
 /// the first to the reusable buffer so all lines form one slice.
 #[derive(Default)]
 pub(crate) struct SmallLines<T> {
@@ -101,7 +101,7 @@ enum Phase {
     /// asked for max-content alone.
     BaseFitAnswer(U, bool, bool),
     BaseAnswer(bool),
-    Balance(Box<balance::Balance>),
+    Balance,
     Line,
     Minimum,
     MinimumFitAnswer(U),
@@ -148,6 +148,7 @@ pub(crate) struct Layout {
     items: Vec<Item>,
     targets: Vec<Target>,
     lines: SmallLines<Line>,
+    balance: Option<Box<balance::Balance>>,
     line: usize,
     i: usize,
     natural_main: U,
@@ -182,6 +183,7 @@ pub(crate) struct FlexScratch {
     pub targets: Vec<Target>,
     pub source_order: Vec<NodeKey>,
     lines: Vec<Line>,
+    balance: Option<Box<balance::Balance>>,
 }
 
 /// A frame holds a fragment for each unplaced item it laid out: if the frame is
@@ -222,6 +224,7 @@ impl Layout {
             items: recycle(&mut self.items, MAX_SCRATCH_CAP),
             targets: recycle(&mut self.targets, MAX_SCRATCH_CAP),
             lines: recycle(&mut self.lines.buffer, 16),
+            balance: self.balance.take().filter(|b| b.fits_scratch()),
             source_order: self.in_source_order.take_scratch(MAX_SCRATCH_CAP),
         }
     }
@@ -311,6 +314,7 @@ impl Layout {
                 single: None,
                 buffer: scratch.lines,
             },
+            balance: scratch.balance,
             line: 0,
             i: 0,
             natural_main: ZERO,
@@ -373,6 +377,7 @@ impl Layout {
         let i = self.targets.len();
         self.targets.push(Target::new(self.items[i].target(s)));
         let limit = self.wrap_limit();
+        // Balancing needs every hypothetical size before choosing a break.
         if parent.flex_wrap.is_balanced() && limit.is_some() {
             return;
         }
@@ -1012,7 +1017,6 @@ impl Layout {
             }
         }
 
-        // 1. Collect items -> falls straight into Base.
         if matches!(self.phase, Phase::Collect) {
             loop {
                 charge!();
@@ -1068,7 +1072,6 @@ impl Layout {
             }
         }
 
-        // Balanced wrapping needs every hypothetical size before fixing a break.
         if matches!(self.phase, Phase::Base) {
             loop {
                 charge!();
@@ -1155,11 +1158,13 @@ impl Layout {
                         .wrap_limit()
                         .filter(|_| parent.flex_wrap.is_balanced() && !self.items.is_empty())
                     {
-                        self.phase = Phase::Balance(Box::new(balance::Balance::new(
+                        self.balance.get_or_insert_with(Box::default).reset(
                             self.items.len(),
                             limit,
                             self.c.gap[a],
-                        )));
+                        );
+                        self.i = 0;
+                        self.phase = Phase::Balance;
                         cold!(step_cold_loop);
                     } else {
                         self.finish_lines();
@@ -1169,7 +1174,6 @@ impl Layout {
             }
         }
 
-        // 3. Line -> Resolve -> Cross.
         while matches!(self.phase, Phase::Line | Phase::Resolve | Phase::Cross) {
             if matches!(self.phase, Phase::Line) {
                 charge!();
@@ -1310,7 +1314,6 @@ impl Layout {
             }
         }
 
-        // 4. Pack -> Place.
         while matches!(self.phase, Phase::Pack | Phase::Place) {
             if matches!(self.phase, Phase::Pack) {
                 charge!();
@@ -1354,7 +1357,6 @@ impl Layout {
             }
         }
 
-        // 5. Trailing positioned / out-of-flow phases before Finish.
         if matches!(
             self.phase,
             Phase::Positioned | Phase::ResolvePositioned | Phase::PositionedDescendants
@@ -1362,7 +1364,6 @@ impl Layout {
             cold!(step_cold_loop);
         }
 
-        // 6. Finish.
         if matches!(self.phase, Phase::Finish) {
             if self.resume.is_some() {
                 cold!(finish_resume);

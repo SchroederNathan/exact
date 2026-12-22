@@ -79,6 +79,52 @@ fn simple_flex_medium_counts_match_general() {
 }
 
 #[test]
+fn warm_balance_reuses_its_break_search() {
+    fn allocations(wrap: FlexWrap) -> usize {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                display: Display::Flex,
+                flex_wrap: wrap,
+                ..Default::default()
+            },
+        );
+        for _ in 0..24 {
+            tree.insert(
+                Some(root),
+                BoxStyle {
+                    size: [LengthValue::Px(20.), LengthValue::Px(10.)],
+                    ..Default::default()
+                },
+            );
+        }
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, make_registry(true));
+        let mut layout = |width| {
+            let space = ConstraintSpace {
+                available: [Available::Definite(px(width)), Available::MaxContent],
+                ..Default::default()
+            };
+            job.start(root, space, Solver::Flex).unwrap();
+            let Poll::Done(result) = job.step(&mut Budget::new(u32::MAX)) else {
+                panic!("incomplete layout");
+            };
+            assert_eq!(job.arena().get(result.root).size.height, px(40));
+        };
+        // Each width fits six items per line, so the fragments and line
+        // storage are identical for ordinary and balanced wrapping.
+        layout(120);
+        measure(|| (121..140).for_each(layout)).1
+    }
+    let ordinary = allocations(FlexWrap::WrapReverse);
+    let balanced = allocations(FlexWrap::BalanceReverse);
+    assert!(
+        balanced <= ordinary,
+        "balanced {balanced}, ordinary {ordinary}"
+    );
+}
+
+#[test]
 #[ignore = "release measurement"]
 fn bench_simple_flex_medium_allocs() {
     for (label, count, column, iters, limit) in [
