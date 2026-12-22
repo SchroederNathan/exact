@@ -547,16 +547,8 @@ mod domain {
         let ((decision, _, other), yes) = tail.split_first()?;
         // A predicate may compute local values and branch within itself. Every branch
         // must finish at the final decision before either literal arm can be read.
-        let plain_filter = SELECT & crate::GUARD_CALLS == 0 && row.is_style(StyleId::Filter);
         if guard.is_empty()
             || !guard.iter().all(|&(at, op, arg)| {
-                if plain_filter && op == Opcode::LoadDerive {
-                    return p.derives.get(arg as usize).is_some_and(|derive| {
-                        use exact_plan::bytecode::instructions_with_derives;
-                        instructions_with_derives::<true>(p, &p.code_at(derive.body))
-                            .all(|step| step.is_ok_and(|s| s.op != Opcode::Call))
-                    });
-                }
                 let jump = matches!(
                     op,
                     Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Filter
@@ -645,7 +637,16 @@ mod domain {
         let expr = value_expr(p, b)?;
         let slot = nested_slot.or_else(|| direct(&p.code_at(expr), Opcode::LoadSlot).map(SlotsId));
         let Some(slot) = slot else {
-            let (steps, ret) = decode(&p.code_at(expr))?;
+            let code = p.code_at(expr);
+            let filter_call = || {
+                b.is_style(StyleId::Filter)
+                    && exact_plan::bytecode::input_instructions(p, &code)
+                        .any(|step| step.is_ok_and(|s| s.op == Opcode::Call))
+            };
+            if SELECT & crate::GUARD_CALLS == 0 && filter_call() {
+                return None;
+            }
+            let (steps, ret) = decode(&code)?;
             if const { SELECT & crate::OPTIONAL_DISPLAY != 0 } && expr == b.expr && display(b) {
                 if let Some(pair) = optional_display(p, b, &steps, ret) {
                     return pair.into_iter().try_for_each(add);
@@ -661,13 +662,11 @@ mod domain {
                 || b.is_style(StyleId::PressHaptic);
             // Identical blur alternatives still need the text reader when the
             // guard calls a function. Keep the ordinary choice rule otherwise.
-            let filter_call = || {
-                SELECT & crate::GUARD_CALLS != 0
-                    && b.is_style(StyleId::Filter)
-                    && branch::<0>(p, b, &steps, ret, &mut Vec::new(), &mut BTreeSet::new(), 0)
-                        .is_none()
-            };
-            if values.len() < 2 && !single && !repeated_policy && !filter_call() {
+            if values.len() < 2
+                && !single
+                && !repeated_policy
+                && (SELECT & crate::GUARD_CALLS == 0 || !filter_call())
+            {
                 return None;
             }
             return values.into_iter().try_for_each(add);

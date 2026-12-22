@@ -289,20 +289,11 @@ component Panel:
         contract::ComponentTier::Frames,
     )
     .unwrap();
-    let mut links = DYNAMIC.in_column(StyleColumn::Ios);
-    links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
-    links.property_mask |= COMPONENTS;
-    assert!(links.admit(&p).unwrap().missing.is_empty());
+    check_filter_mount(&p, true);
     assert_eq!(p.derives.len(), 1);
     p.derives[0].owner = Some(p.component_defs[0].arm);
     p.derives[0].unsettled = true;
-    let decoded = Plan::decode(&p.encode()).unwrap();
-    let missing = links.admit(&decoded).unwrap().missing;
-    assert_eq!(
-        missing.get("style-binding.computed"),
-        Some(&1),
-        "{missing:?}"
-    );
+    check_filter_mount(&p, false);
 }
 
 #[test]
@@ -411,13 +402,17 @@ component Panel(value: {ty}, query: string):
 
 #[test]
 fn a_factored_blur_predicate_checks_every_caller() {
-    check_blur_caller(
-        "string",
-        [r#""Lake""#, r#"" ""#, "false"],
-        r#"derive empty = value.trim().isEmpty()
+    for declaration in ["derive", "state"] {
+        check_blur_caller(
+            "string",
+            [r#""Lake""#, r#"" ""#, "false"],
+            &format!(
+                r#"{declaration} empty = value.trim().isEmpty()
   view:
-    text query filter=(empty ? "none" : "blur(2px)")"#,
-    );
+    text query filter=(empty ? "none" : "blur(2px)")"#
+            ),
+        );
+    }
     for test in [
         "let empty = value.trim().isEmpty()",
         "let clean = value.trim()\n      let empty = clean.isEmpty()",
@@ -432,6 +427,33 @@ fn a_factored_blur_predicate_checks_every_caller() {
             ),
         );
     }
+}
+
+#[test]
+fn a_caller_can_supply_the_whole_blur_condition() {
+    let p = contract::compile_at_tier(
+        r#"component App:
+  state query = "Lake"
+  state show = false
+  view:
+    column:
+      Panel(empty=false)
+      if show:
+        Panel(empty=query.trim().isEmpty())
+component Panel(empty: bool):
+  view:
+    text "Lake" filter=(empty ? "none" : "blur(2px)")
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    check_filter_mount(&p, true);
+    let mut wrong = p.clone();
+    let hidden = p.component_uses[1].args.start as usize;
+    let expr = p.args[hidden].expr;
+    assert_eq!(p.code(expr)[..2], [Opcode::LoadSlot as u8, 0]);
+    wrong.code.to_mut()[expr.offset as usize + 1] = 1;
+    check_filter_mount(&wrong, false);
 }
 
 #[test]

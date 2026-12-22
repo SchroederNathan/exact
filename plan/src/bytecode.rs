@@ -180,12 +180,19 @@ pub fn transitive_instructions<'a>(
     plan: &'a Plan,
     code: &'a [u8],
 ) -> impl Iterator<Item = Result<Instruction, DecodeError>> + 'a {
-    instructions_with_derives::<false>(plan, code)
+    dependencies::<false>(plan, code)
 }
 
-/// Include settled derives when the consumer needs to check the calculation
-/// that supplied an input as well as the instructions run at the read.
-pub fn instructions_with_derives<'a, const SETTLED: bool>(
+/// Follow the calculations that supply an expression, including settled
+/// derives, each component caller's arguments and captured initializers.
+pub fn input_instructions<'a>(
+    plan: &'a Plan,
+    code: &'a [u8],
+) -> impl Iterator<Item = Result<Instruction, DecodeError>> + 'a {
+    dependencies::<true>(plan, code)
+}
+
+fn dependencies<'a, const INPUTS: bool>(
     plan: &'a Plan,
     code: &'a [u8],
 ) -> impl Iterator<Item = Result<Instruction, DecodeError>> + 'a {
@@ -198,13 +205,28 @@ pub fn instructions_with_derives<'a, const SETTLED: bool>(
             current = instructions_of(plan.code_at(bodies.pop()?));
             continue;
         };
-        if let Ok(ins) = &next {
-            if ins.op == Opcode::LoadDerive {
-                let id = ins.args[0] as u32;
-                if let Some(row) = plan.derives.get(id as usize) {
-                    if (SETTLED || row.unsettled) && seen.insert(id) {
-                        bodies.push(row.body);
+        let Ok(ins) = &next else { return Some(next) };
+        let id = ins.args[0] as u32;
+        if INPUTS && ins.op == Opcode::LoadSlot {
+            if let Some(slot) = plan.slots.get(id as usize) {
+                if slot.owner.is_some() && seen.insert(plan.derives.len() as u32 + id) {
+                    bodies.push(slot.init);
+                }
+            }
+        } else if ins.op == Opcode::LoadDerive {
+            let row = plan.derives.get(id as usize);
+            if let Some(row) = row.filter(|r| (INPUTS || r.unsettled) && seen.insert(id)) {
+                let prop = (INPUTS && row.unsettled)
+                    .then(|| plan.component_prop(id))
+                    .flatten();
+                if let Some((def, index)) = prop {
+                    for site in plan.component_uses.iter().filter(|site| site.def == def) {
+                        if let Some(arg) = site.args.iter().nth(index as usize) {
+                            bodies.push(plan.arg(arg).expr);
+                        }
                     }
+                } else {
+                    bodies.push(row.body);
                 }
             }
         }
