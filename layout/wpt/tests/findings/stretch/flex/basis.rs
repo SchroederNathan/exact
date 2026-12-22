@@ -131,6 +131,8 @@ fn a_column_transfers_the_height_minimum_before_sharing_free_space() {
                 (1, 1, "min-height:100px", 149.5, 149.5, 50.5),
                 (2, 20, "min-height:40px;max-height:80%", 239., 119.5, 80.5),
                 (2, 20, "min-height:30%;width:min-content", 209., 104.5, 95.5),
+                (2, 20, "min-height:calc(20px + 20%)", 219., 109.5, 90.5),
+                (2, 20, "min-height:calc(20px + 60%)", 280., 140., 60.),
                 (
                     2,
                     20,

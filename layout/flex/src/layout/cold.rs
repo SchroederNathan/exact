@@ -410,13 +410,11 @@ impl Layout {
                         self.phase = Phase::BaseFitAnswer(offer, fitted_minimum, false);
                         return Some(FrameStep::Ask(question));
                     }
-                    let inline = item.resolve_inline_fit(
-                        style,
-                        offer,
-                        sizes,
-                        &self.c,
-                        ctx.tree.calc_table(),
-                    );
+                    let calc = ctx.tree.calc_table();
+                    let inline = match item.resolve_inline_fit(style, offer, sizes, &self.c, calc) {
+                        Ok(inline) => inline,
+                        Err(error) => return Some(error.into()),
+                    };
                     if !fitted_minimum {
                         item.cross = Some(inline);
                     }
@@ -458,13 +456,11 @@ impl Layout {
                     };
                     let item = &mut self.items[self.i];
                     let style = ctx.tree.style(item.node);
-                    let inline = item.resolve_inline_fit(
-                        style,
-                        offer,
-                        sizes,
-                        &self.c,
-                        ctx.tree.calc_table(),
-                    );
+                    let calc = ctx.tree.calc_table();
+                    let inline = match item.resolve_inline_fit(style, offer, sizes, &self.c, calc) {
+                        Ok(inline) => inline,
+                        Err(error) => return Some(error.into()),
+                    };
                     self.phase = Phase::MinimumAnswer;
                     return Some(FrameStep::Ask(item.content_question(
                         style,

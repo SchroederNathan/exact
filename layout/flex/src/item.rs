@@ -579,7 +579,7 @@ impl Item {
         sizes: MinMaxSizes,
         c: &Container,
         calc: &CalcTable,
-    ) -> U {
+    ) -> Result<U, UnitDiagnostic> {
         if self.orthogonal_main_keyword(s, c) {
             let fitted = self.fit_to_ratio_limits(s, sizes, &self.metrics);
             let inline = self
@@ -590,22 +590,23 @@ impl Item {
             }
             // Distribution can change the transfer. Keep the original content floor.
             self.cross_size_suggestion = Some(sizes.min_content);
-            return self.inline_preference(available, sizes);
+            return Ok(self.inline_preference(available, sizes));
         }
         if !self.metrics.has_ratio() {
             let width = self.cross_preference(s, available, sizes);
-            return self.metrics.clamp(0, width);
+            return Ok(self.metrics.clamp(0, width));
         }
         let intrinsic_height = s.min_size[1].is_intrinsic_keyword();
         let dependent = |v: LengthValue| v.is_stretch() || v.reads_basis(calc);
         let sizes = if c.inner[0].is_none() {
             self.column_sizes(s, c, sizes)
         } else if c.main == 1 && !intrinsic_height && !s.leaf_sizing.is_replaced() {
-            // The content basis uses the width fitted without a block
-            // percentage basis. Either height limit can still be definite.
+            // For the content basis, a cyclic percentage resolves against
+            // zero in a minimum and cancels the whole maximum (Sizing 3 §5.2.1).
             let mut m = self.metrics;
             if dependent(s.min_size[1]) {
-                m.min[1] = m.edges[1];
+                let min = resolve_length(s.min_size[1], Some(ZERO), calc)?.unwrap_or(ZERO);
+                m.min[1] = s.box_sizing.border_size(min, m.edges[1]);
             }
             if dependent(s.max_size[1]) {
                 m.max[1] = None;
@@ -628,7 +629,7 @@ impl Item {
             // Transfer the fitted cross size for the basis. Measure the automatic
             // minimum at the content's own fit.
             self.base.get_or_insert(content);
-            return inline;
+            return Ok(inline);
         }
         let m = &self.metrics;
         // A fitted inline size can supply both the basis and the automatic
@@ -665,7 +666,7 @@ impl Item {
                 self.base.get_or_insert(content);
             }
         }
-        inline
+        Ok(inline)
     }
 
     fn ratio_widths(&self, s: &BoxStyle, mut sizes: MinMaxSizes, column: bool) -> MinMaxSizes {
