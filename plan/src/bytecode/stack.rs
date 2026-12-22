@@ -1,8 +1,8 @@
 //! Static bytecode operands for checking calls and joining expression results.
 //! No signature strings or evaluated values are needed at run time.
 
-use crate::{Opcode, Plan, Stdlib, StrId, TypeKind as Kind, TypesId};
-use alloc::vec::Vec;
+use crate::{Opcode as Op, Plan, Stdlib, StrId, TypeKind as Kind, TypesId};
+use alloc::{collections::BTreeMap, vec::Vec};
 use Detail::{
     Bounded, Choice, Constant, Empty, Failure, Literal, Nested, Plain, Scalar, Typed, Upper,
 };
@@ -112,7 +112,261 @@ struct Payload {
     flattened: Option<u32>,
 }
 
+// Lowering tests an option just before unwrapping it. For sortBy it loads
+// the same local twice and maps the second copy to one key per item.
+#[derive(PartialEq)]
+enum Prefix {
+    Present,
+    Local(u64),
+    Copies,
+    Keys,
+    Direction,
+}
+
+struct Callback {
+    end: usize,
+    stack: Vec<Operand>,
+    locals: usize,
+    input: Detail,
+    filter: bool,
+    keys: bool,
+}
+
 impl<const DEPTH: usize> StackTypes<DEPTH> {
+    /// Check operands, locals and branches in one validated expression.
+    /// Scalar expressions can construct a primitive list or option only
+    /// as the declared result. Producers also support calls and callbacks.
+    /// The resolver receives the receiver of a field or scalar call, and
+    /// whether the next instruction projects a field of the result.
+    pub fn expression(
+        &mut self,
+        plan: &Plan,
+        code: &[u8],
+        producer: bool,
+        expected: Option<TypesId>,
+        mut resolve: impl FnMut(&mut Self, super::Instruction, Option<Operand>, bool) -> Option<Operand>,
+    ) -> Option<Operand> {
+        let mut stack: Vec<Operand> = Vec::new();
+        let mut joins = BTreeMap::<_, (Vec<Operand>, Vec<Operand>)>::new();
+        let mut saved_values = super::MAX_VALUE_NODES as usize;
+        // Short-circuit guards save their left Boolean until the deciding arm
+        // uses or drops it. Both paths must return to the same local scope.
+        let mut locals = Vec::new();
+        let mut falls_through = true;
+        let mut skip_to = 0;
+        let mut callbacks = Vec::<Callback>::new();
+        let mut prefix = None;
+        let mut ops = super::instructions(code).peekable();
+        while let Some(step) = ops.next() {
+            let step = step.ok()?;
+            if step.pc < skip_to {
+                continue;
+            }
+            // A callback and its caller can both branch to the same end offset.
+            let target = loop {
+                let incoming = joins.remove(&(step.pc, callbacks.len()));
+                let target = incoming.is_some();
+                if !falls_through {
+                    (stack, locals) = incoming?;
+                    falls_through = true;
+                } else if let Some((other, saved)) = incoming {
+                    (saved == locals).then_some(())?;
+                    self.join(plan, &mut stack, &other, producer)?;
+                }
+                if !producer || callbacks.last().is_none_or(|cb| cb.end != step.pc) {
+                    break target;
+                }
+                let [output] = stack[..] else { return None };
+                let cb = callbacks.pop()?;
+                (locals.len() == cb.locals + 2).then_some(())?;
+                locals.truncate(cb.locals);
+                prefix = cb.keys.then_some(Prefix::Keys);
+                stack = cb.stack;
+                let item = if cb.filter {
+                    (output.0 == Bool).then_some(())?;
+                    cb.input
+                } else {
+                    self.mapped(plan, cb.input, output)
+                };
+                stack.push((List, item));
+            };
+            let mut pair = |stack: &mut Vec<Operand>| {
+                let (a, b) = (stack.pop()?, stack.pop()?);
+                Some(self.common(plan, a, b, producer)?.0)
+            };
+            let arg = step.args[0];
+            // A jump into the sequence bypasses its proof.
+            let prior = prefix.take().filter(|_| !target);
+            if producer {
+                prefix = match step.op {
+                    Op::JumpIfNone => Some(Prefix::Present),
+                    Op::LoadLocal if prior == Some(Prefix::Local(arg)) => Some(Prefix::Copies),
+                    Op::LoadLocal => Some(Prefix::Local(arg)),
+                    Op::Bool if prior == Some(Prefix::Keys) => Some(Prefix::Direction),
+                    _ => None,
+                };
+            }
+            let value = match step.op {
+                Op::Bool => (Bool, Plain),
+                Op::Str if producer => (String, Literal(StrId(arg as u32))),
+                Op::Number if step.number.is_finite() => {
+                    let n = step.number as u32;
+                    let detail = if producer && f64::from(n) == step.number {
+                        Constant(n)
+                    } else {
+                        Plain
+                    };
+                    (Number, detail)
+                }
+                Op::BindLocal if producer || stack.last()?.0 == Bool => {
+                    locals.push(stack.pop()?);
+                    continue;
+                }
+                Op::LoadLocal => *locals.get(arg as usize)?,
+                Op::DropLocal => {
+                    if producer
+                        && callbacks
+                            .last()
+                            .is_some_and(|cb| locals.len() <= cb.locals + 2)
+                    {
+                        return None;
+                    }
+                    locals.pop()?;
+                    continue;
+                }
+                Op::Some | Op::None | Op::List | Op::Record if producer => {
+                    self.construct(plan, step.op, arg, &mut stack)?
+                }
+                Op::List | Op::Some | Op::None => {
+                    let ty = expected?;
+                    let row = plan.type_(ty);
+                    let count = match (step.op, row.kind) {
+                        (Op::List, List) => arg,
+                        (Op::Some, Optional) => 1,
+                        (Op::None, Optional) => 0,
+                        _ => return None,
+                    };
+                    let elem = row.elem?;
+                    let item = plan.type_(elem);
+                    if stack.len() as u64 != count
+                        || plan.list_length_violation(ty, stack.len()).is_some()
+                        || !matches!(item.kind, Bool | Number | String)
+                        || stack.iter().any(|&(kind, value)| {
+                            kind != item.kind || !item.fields.is_empty() && value != Typed(elem)
+                        })
+                    {
+                        return None;
+                    }
+                    stack.clear();
+                    (row.kind, Plain)
+                }
+                Op::Unwrap if producer && prior == Some(Prefix::Present) => {
+                    let inner = stack.pop()?.1;
+                    self.element(plan, inner)?
+                }
+                Op::Pop if producer => {
+                    stack.pop()?;
+                    continue;
+                }
+                Op::Map | Op::Filter if producer && stack.last()?.0 == List => {
+                    let end = arg as usize;
+                    let keys = step.op == Op::Map && prior == Some(Prefix::Copies);
+                    if stack.last()?.1 == Empty {
+                        skip_to = end;
+                        prefix = keys.then_some(Prefix::Keys);
+                    } else {
+                        let input = stack.pop()?.1;
+                        locals.extend([self.element(plan, input)?, (Number, Plain)]);
+                        callbacks.push(Callback {
+                            end,
+                            stack: core::mem::take(&mut stack),
+                            locals: locals.len() - 2,
+                            input,
+                            filter: step.op == Op::Filter,
+                            keys,
+                        });
+                    }
+                    continue;
+                }
+                Op::Call if producer => {
+                    let call = Stdlib::from_wire(arg as u8)?;
+                    match call {
+                        Stdlib::SortBy if prior != Some(Prefix::Direction) => return None,
+                        Stdlib::ElementFromPoint
+                        | Stdlib::ElementsFromPoint
+                        | Stdlib::QuerySelectorAll => return None,
+                        _ => {}
+                    }
+                    self.call(plan, call, &mut stack)?
+                }
+                Op::Concat if producer && pair(&mut stack)? == String => (String, Plain),
+                Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem
+                    if producer && pair(&mut stack)? == Number =>
+                {
+                    (Number, Plain)
+                }
+                Op::Neg if stack.pop()?.0 == Number => (Number, Plain),
+                Op::Not if stack.last()?.0 == Bool => continue,
+                Op::Eq | Op::Ne if pair(&mut stack).is_some() => (Bool, Plain),
+                Op::Lt | Op::Le | Op::Gt | Op::Ge
+                    if matches!(pair(&mut stack)?, Number | String) =>
+                {
+                    (Bool, Plain)
+                }
+                Op::JumpIfFalse | Op::JumpIfNone | Op::Jump => {
+                    // List literals leave earlier items on the stack. Bound the
+                    // total work of saving branches independently of guard depth.
+                    falls_through = step.op != Op::Jump;
+                    if step.op == Op::JumpIfFalse && stack.pop()?.0 != Bool
+                        || step.op == Op::JumpIfNone && (!producer || stack.last()?.0 != Optional)
+                        || !producer && stack.len() + locals.len() > DEPTH
+                    {
+                        return None;
+                    }
+                    if producer {
+                        saved_values = saved_values.checked_sub(stack.len() + locals.len())?;
+                    }
+
+                    let key = (arg as usize, callbacks.len());
+                    if let Some((other, saved)) = joins.get_mut(&key) {
+                        (*saved == locals).then_some(())?;
+                        self.join(plan, other, &stack, producer)?;
+                    } else {
+                        joins.insert(key, (stack.clone(), locals.clone()));
+                    }
+                    continue;
+                }
+                Op::Return => {
+                    let [value] = stack[..] else { return None };
+                    return (locals.is_empty()
+                        && callbacks.is_empty()
+                        && joins.is_empty()
+                        && ops.next().is_none())
+                    .then_some(value);
+                }
+                Op::Field if !producer && target => return None,
+                _ => {
+                    let field = ops
+                        .peek()
+                        .is_some_and(|i| matches!(i, Ok(next) if next.op == Op::Field));
+                    let receiver = match step.op {
+                        Op::Field | Op::Call => Some(stack.pop()?),
+                        _ => None,
+                    };
+                    resolve(self, step, receiver, field)?
+                }
+            };
+            if !producer
+                && !stack.is_empty()
+                && matches!(value, (List | Optional, _) | (Record, Plain))
+            {
+                return None;
+            }
+            stack.push(value);
+        }
+        None
+    }
+
     /// Capture an operand as the payload of a computed list or option.
     pub fn payload(&mut self, value: Operand) -> Detail {
         self.wrap(value, None)
@@ -156,7 +410,7 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
     }
 
     /// A map preserves the source count. A filter can only reduce it.
-    pub fn mapped(&mut self, p: &Plan, source: Detail, result: Operand) -> Detail {
+    fn mapped(&mut self, p: &Plan, source: Detail, result: Operand) -> Detail {
         self.wrap(result, self.maximum(p, source))
     }
 
@@ -219,7 +473,7 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
 
     /// Only a list producer needs computed containers and string domains.
     #[inline]
-    pub fn common(&mut self, p: &Plan, a: Operand, b: Operand, producer: bool) -> Option<Operand> {
+    fn common(&mut self, p: &Plan, a: Operand, b: Operand, producer: bool) -> Option<Operand> {
         if producer {
             self.combine(p, a, b)
         } else if a == b {
@@ -231,7 +485,7 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
 
     /// Both arms must supply the same stack shape at a branch target.
     #[inline]
-    pub fn join(
+    fn join(
         &mut self,
         p: &Plan,
         stack: &mut [Operand],
@@ -281,18 +535,18 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
     }
 
     /// Check a list, record or option constructor before consuming its operands.
-    pub fn construct(
+    pub(super) fn construct(
         &mut self,
         p: &Plan,
-        op: Opcode,
+        op: Op,
         arg: u64,
         stack: &mut Vec<Operand>,
     ) -> Option<Operand> {
         let inputs = |count| stack.get(stack.len().checked_sub(count)?..);
         let (count, value) = match op {
-            Opcode::None => (0, (Optional, Empty)),
-            Opcode::Some => (1, (Optional, self.payload(*stack.last()?))),
-            Opcode::Record => {
+            Op::None => (0, (Optional, Empty)),
+            Op::Some => (1, (Optional, self.payload(*stack.last()?))),
+            Op::Record => {
                 let ty = TypesId(u32::try_from(arg).ok()?);
                 let row = p.types.get(ty.0 as usize)?;
                 (row.kind == Record).then_some(())?;
@@ -302,7 +556,7 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
                 }
                 (n, (Record, Typed(ty)))
             }
-            Opcode::List => {
+            Op::List => {
                 let n = usize::try_from(arg).ok()?;
                 let mut items = inputs(n)?.iter().copied();
                 let detail = match items.next() {
@@ -346,7 +600,12 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
 
     /// Check argument shapes in wire order. Only a successful call consumes
     /// stack entries. The evaluator checks value constraints such as lengths.
-    pub fn call(&mut self, p: &Plan, call: Stdlib, stack: &mut Vec<Operand>) -> Option<Operand> {
+    pub(super) fn call(
+        &mut self,
+        p: &Plan,
+        call: Stdlib,
+        stack: &mut Vec<Operand>,
+    ) -> Option<Operand> {
         use Stdlib::*;
         let mut args = stack.iter().rev().copied();
         let mut take = |kind| args.next().filter(|v| v.0 == kind).map(|v| v.1);

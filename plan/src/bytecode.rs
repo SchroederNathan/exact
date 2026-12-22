@@ -437,6 +437,58 @@ mod tests {
     use crate::builder::PlanBuilder;
 
     #[test]
+    fn a_callback_and_its_caller_can_join_at_the_same_offset() {
+        use stack::{Detail::Plain, StackTypes};
+        let builder = PlanBuilder::new(0, 0);
+        let p = builder.plan();
+        for damage in [None, Some(Opcode::BindLocal), Some(Opcode::DropLocal)] {
+            let mut body = Asm::new();
+            let other = body.label();
+            let fallback = body.label();
+            let end = body.label();
+            body.bool(true)
+                .jump_if_false(other)
+                .number(1.)
+                .list(1)
+                .jump(end)
+                .place(other)
+                .number(2.)
+                .list(1)
+                .each_item(Opcode::Map, end);
+            match damage {
+                Some(Opcode::BindLocal) => {
+                    body.bool(true).bind_local();
+                }
+                Some(Opcode::DropLocal) => {
+                    body.drop_local().number(0.).bind_local();
+                }
+                _ => {}
+            }
+            body.bool(false)
+                .jump_if_false(fallback)
+                .load_local(0)
+                .jump(end)
+                .place(fallback)
+                .number(3.)
+                .place(end);
+            let mut types = StackTypes::<32>::default();
+            let code = body.finish();
+            let value = types.expression(p, &code, true, None, |_, _, _, _| None);
+            if damage.is_none() {
+                let (kind, items) = value.unwrap();
+                assert_eq!(kind, TypeKind::List);
+                assert_eq!(types.element(p, items), Some((TypeKind::Number, Plain)));
+            } else {
+                assert_eq!(value, None);
+            }
+            assert_eq!(
+                types.expression(p, &code, false, None, |_, _, _, _| None),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn scalar_calls_consume_wire_arguments_in_stack_order() {
         use crate::TypeKind::{Bool, Number, String};
         use stack::{Detail::Plain, StackTypes};
