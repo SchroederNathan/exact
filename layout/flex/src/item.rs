@@ -535,8 +535,8 @@ impl Item {
             space.ignore_own_bounds[0] = raw;
         }
     }
-    // The column asks for raw content when it must fit an intrinsic width
-    // bound. Transfer height limits before fitting either contribution.
+    // A single line takes the largest outer contribution. Transfer height
+    // limits before fitting the width, even for a nested flex or grid.
     pub fn column_sizes(&self, s: &BoxStyle, c: &Container, mut sizes: MinMaxSizes) -> MinMaxSizes {
         if !self.fits_column_width(s, c) || s.leaf_sizing.is_replaced() {
             return sizes;
@@ -548,13 +548,10 @@ impl Item {
                 sizes = MinMaxSizes::fixed(width.max(floor));
             }
         }
-        if !self.metrics.has_ratio()
-            || self.metrics.size[1].is_some()
-            || self.single_line && !s.has_intrinsic_bounds(0)
-        {
+        if !self.metrics.has_ratio() || self.metrics.size[1].is_some() {
             return sizes;
         }
-        if self.stretch_bound {
+        if self.single_line || self.stretch_bound {
             sizes.constrained(self.metrics.ratio_inline_limits(s), None, None)
         } else {
             self.fit_to_ratio_limits(s, sizes)

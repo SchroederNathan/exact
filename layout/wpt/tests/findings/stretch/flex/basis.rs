@@ -456,9 +456,19 @@ fn a_column_fits_each_intrinsic_contribution_to_its_own_offer() {
 }
 
 #[test]
-fn a_column_transfers_height_limits_before_resolving_intrinsic_width_bounds() {
+fn a_column_transfers_height_limits_before_resolving_width_contributions() {
     for display in ["block", "grid", "flex"] {
         for (outer, rule, column, width, height) in [
+            (
+                "max-content",
+                "height:fit-content;max-height:8px",
+                16,
+                16,
+                8,
+            ),
+            ("min-content", "min-height:30px", 60, 60, 30),
+            ("auto", "max-height:14px;max-width:35px", 28, 28, 14),
+            ("max-content", "max-height:8px;min-width:30px", 30, 30, 8),
             (
                 "max-content",
                 "max-height:10px;min-width:fit-content",
