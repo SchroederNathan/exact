@@ -125,8 +125,9 @@ impl Build<'_, '_, '_> {
     pub(super) fn check_unverified_row(&mut self, index: usize) -> Result<(), String> {
         let node = &self.doc.elements[index];
         let style = &self.styles[index];
-        // independent_text already limits measurements in the body and
-        // its inline containers to geometry unaffected by line placement.
+        // Body labels can move an inline without changing its measured sizes.
+        // At image load, only the image and its flex rows have size checks.
+        // No assertion reads the height of the line containing the image.
         if (self.doc.quirks && self.independent_text.contains(&index))
             || node.name == "body"
             || self

@@ -991,10 +991,7 @@ pub fn convert_with_overrides(
         labels.extend(containment::labels(doc, &styles, &computed, &before_boxes)?);
         labels
     };
-    if let Some(image) = doc.loading_image() {
-        independent_text = flow::image_labels(doc, &styles, &computed, generated, image)
-            .ok_or("image load context")?;
-    } else if let Some(labels) = flow::scroll_labels(doc, &styles, &computed, generated) {
+    if let Some(labels) = flow::scroll_labels(doc, &styles, &computed, generated) {
         independent_text.extend(labels);
     } else if doc.elements.iter().any(|node| node.name == "em") {
         // The browser supplies the italic face. Its advances must be unobserved.

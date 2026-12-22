@@ -114,6 +114,10 @@ pub(super) fn labels(
     computed: &[parity::Computed],
     has_generated_boxes: bool,
 ) -> Result<BTreeSet<usize>, String> {
+    if let Some(image) = doc.loading_image() {
+        return image_labels(doc, styles, computed, has_generated_boxes, image)
+            .ok_or_else(|| "image load context".into());
+    }
     if let Some(ScriptAction::SetMeasuredSizes { probe, targets, .. }) = doc.actions.first() {
         return measured_flex_sizes(doc, styles, computed, has_generated_boxes, *probe, targets)
             .ok_or_else(|| "script".into());
@@ -925,7 +929,7 @@ fn local_floats(doc: &Document<'_>, computed: &[parity::Computed], group: usize)
 
 // Paragraphs and harness progress can move the image. Check only sizes
 // that do not depend on their text or the position of the image line.
-pub(super) fn image_labels(
+fn image_labels(
     doc: &Document<'_>,
     styles: &[Resolved],
     computed: &[parity::Computed],

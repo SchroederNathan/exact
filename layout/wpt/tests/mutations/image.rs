@@ -55,6 +55,7 @@ fn check(input: &mut Input<'_>) -> Option<Selectors> {
     let selector = input.literal()?;
     input.expect(")")?;
     input.eat(";");
+    // The harness can append a log div. It never appends another image.
     if selector == "img" {
         Selectors::parse(selector).ok()
     } else {
