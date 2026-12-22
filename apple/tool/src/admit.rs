@@ -92,9 +92,7 @@ pub fn collect_paint_refusals(
     refusals: &mut Vec<IosAdmissionRefusal>,
 ) -> bool {
     let gaps: BTreeSet<_> = gaps.into_iter().collect();
-    if gaps.is_empty() {
-        return false;
-    }
+    return_if!(gaps.is_empty() => false);
     // A literal choice cannot repair a declaration the host cannot present.
     let covered: BTreeSet<_> = refusals
         .iter()
@@ -328,10 +326,8 @@ pub fn check_ios_plan(
         error.range = finding.range;
         refusals.push(error);
     }
-    let has_world = manifest
-        .json
-        .get("worlds")
-        .and_then(|v| v.as_object())
+    let has_world = manifest.json["worlds"]
+        .as_object()
         .is_some_and(|worlds| !worlds.is_empty());
     let canvas = !has_world && selection::app_drawers_requested(plan, app_dir, false);
     let standalone = !is_origin && !canvas && !has_world;
@@ -470,8 +466,7 @@ pub fn check_ios_plan(
         refusals.push(app_error(None, message, None));
     }
     return_if!(is_origin || !check_links => refusals.is_empty().then_some(omitted).ok_or(refusals));
-    let vectors = selection::native(plan, "Svg");
-    let images = selection::native(plan, "Image") || vectors;
+    let images = selection::native(plan, "Image") || selection::native(plan, "Svg");
     let scene_admission = selection::native(plan, "Head")
         || selection::landmarks(plan)
         || selection::colour_scopes(plan)
