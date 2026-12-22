@@ -243,56 +243,6 @@ pub(super) struct SimpleLine {
     pub(super) offset: i64,
 }
 
-pub(super) enum SmallLines {
-    One([SimpleLine; 1]),
-    Many(Vec<SimpleLine>),
-}
-
-impl SmallLines {
-    #[inline]
-    pub(super) fn new_one() -> Self {
-        Self::One([SimpleLine::default()])
-    }
-
-    #[inline]
-    pub(super) fn as_slice(&self) -> &[SimpleLine] {
-        match self {
-            Self::One(arr) => arr,
-            Self::Many(v) => v,
-        }
-    }
-
-    #[inline]
-    pub(super) fn as_mut_slice(&mut self) -> &mut [SimpleLine] {
-        match self {
-            Self::One(arr) => arr,
-            Self::Many(v) => v,
-        }
-    }
-
-    #[inline]
-    pub(super) fn last_mut(&mut self) -> &mut SimpleLine {
-        match self {
-            Self::One(arr) => &mut arr[0],
-            Self::Many(v) => v.last_mut().unwrap(),
-        }
-    }
-
-    #[inline]
-    pub(super) fn push(&mut self, line: SimpleLine) {
-        match self {
-            Self::One(arr) => {
-                let first = arr[0];
-                let mut v = Vec::with_capacity(8);
-                v.push(first);
-                v.push(line);
-                *self = Self::Many(v);
-            }
-            Self::Many(v) => v.push(line),
-        }
-    }
-}
-
 /// A leaf's min-content and max-content widths, natural block size and baseline.
 /// With `defer`, a leaf that can answer its natural size alone is not asked for
 /// min-content: the item is marked `min_deferred` and the width reads as zero.

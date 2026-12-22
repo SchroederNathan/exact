@@ -574,48 +574,19 @@ impl Layout {
                 return Some(FrameStep::Continue);
             }
             *steps += 1;
-            let resume = self.resume.as_mut().unwrap();
             if !self.independent {
-                #[cfg(debug_assertions)]
-                {
-                    budget.layout_work.scroll_rectangles +=
-                        self.scroll_visits().saturating_sub(*before_scroll);
-                    *before_scroll = 0;
-                }
-                return match self.restart(ctx, parent) {
-                    Ok(()) => None,
-                    Err(e) => Some(e.into()),
-                };
+                break;
             }
+            let resume = self.resume.as_mut().unwrap();
             match resume.place(ctx, &self.c, &self.placed) {
-                None => {
-                    #[cfg(debug_assertions)]
-                    {
-                        budget.layout_work.scroll_rectangles +=
-                            self.scroll_visits().saturating_sub(*before_scroll);
-                        *before_scroll = 0;
-                    }
-                    return match self.restart(ctx, parent) {
-                        Ok(()) => None,
-                        Err(e) => Some(e.into()),
-                    };
-                }
+                None => break,
                 Some(false) => continue,
                 Some(true) => (),
             }
             let Some((joined, height, baselines)) =
                 self.resume.take().unwrap().finish(ctx, &self.c)
             else {
-                #[cfg(debug_assertions)]
-                {
-                    budget.layout_work.scroll_rectangles +=
-                        self.scroll_visits().saturating_sub(*before_scroll);
-                    *before_scroll = 0;
-                }
-                return match self.restart(ctx, parent) {
-                    Ok(()) => None,
-                    Err(e) => Some(e.into()),
-                };
+                break;
             };
             self.main = height;
             self.cross = self.c.inner[0].unwrap();
@@ -624,6 +595,13 @@ impl Layout {
             self.placed = joined;
             return Some(self.finish_fragment(ctx, parent));
         }
+        #[cfg(debug_assertions)]
+        {
+            budget.layout_work.scroll_rectangles +=
+                self.scroll_visits().saturating_sub(*before_scroll);
+            *before_scroll = 0;
+        }
+        self.restart(ctx, parent).err().map(FrameStep::from)
     }
 
     fn restart(&mut self, ctx: &StepContext<'_>, parent: &BoxStyle) -> Result<(), UnitDiagnostic> {

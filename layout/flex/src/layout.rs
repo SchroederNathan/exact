@@ -33,62 +33,42 @@ impl Line {
     }
 }
 
+/// Both flex paths keep a single line in the frame. A second line moves
+/// the first to the reusable buffer so all lines form one slice.
 #[derive(Default)]
-struct SmallLines {
-    first: Option<Line>,
-    rest: Vec<Line>,
+pub(crate) struct SmallLines<T> {
+    single: Option<T>,
+    buffer: Vec<T>,
 }
 
-impl SmallLines {
-    #[inline]
-    fn len(&self) -> usize {
-        usize::from(self.first.is_some()) + self.rest.len()
-    }
-    #[inline]
-    fn is_empty(&self) -> bool {
-        self.first.is_none()
-    }
-    #[inline]
-    fn push(&mut self, line: Line) {
-        if self.first.is_none() {
-            self.first = Some(line);
-        } else {
-            self.rest.push(line);
+impl<T> SmallLines<T> {
+    pub(crate) fn push(&mut self, line: T) {
+        if let Some(first) = self.single.take() {
+            self.buffer.push(first);
+        } else if self.buffer.is_empty() {
+            self.single = Some(line);
+            return;
         }
+        self.buffer.push(line);
     }
-    #[inline]
-    fn last(&self) -> Option<&Line> {
-        self.rest.last().or(self.first.as_ref())
-    }
-    #[inline]
-    fn last_mut(&mut self) -> Option<&mut Line> {
-        if !self.rest.is_empty() {
-            self.rest.last_mut()
-        } else {
-            self.first.as_mut()
+}
+
+impl<T> core::ops::Deref for SmallLines<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        match &self.single {
+            Some(line) => core::slice::from_ref(line),
+            None => &self.buffer,
         }
     }
 }
 
-impl core::ops::Index<usize> for SmallLines {
-    type Output = Line;
-    #[inline]
-    fn index(&self, idx: usize) -> &Line {
-        if idx == 0 {
-            self.first.as_ref().expect("line 0")
-        } else {
-            &self.rest[idx - 1]
-        }
-    }
-}
-
-impl core::ops::IndexMut<usize> for SmallLines {
-    #[inline]
-    fn index_mut(&mut self, idx: usize) -> &mut Line {
-        if idx == 0 {
-            self.first.as_mut().expect("line 0")
-        } else {
-            &mut self.rest[idx - 1]
+impl<T> core::ops::DerefMut for SmallLines<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        match &mut self.single {
+            Some(line) => core::slice::from_mut(line),
+            None => &mut self.buffer,
         }
     }
 }
@@ -153,7 +133,7 @@ pub(crate) struct Layout {
     mode: FlexMode,
     items: Vec<Item>,
     targets: Vec<Target>,
-    lines: SmallLines,
+    lines: SmallLines<Line>,
     line: usize,
     i: usize,
     natural_main: U,
@@ -187,7 +167,7 @@ pub(crate) struct FlexScratch {
     pub items: Vec<Item>,
     pub targets: Vec<Target>,
     pub source_order: Vec<NodeKey>,
-    lines_rest: Vec<Line>,
+    lines: Vec<Line>,
 }
 
 /// A frame holds a fragment for each unplaced item it laid out: if the frame is
@@ -216,27 +196,19 @@ impl Layout {
         if self.held_count != 0 {
             return FlexScratch::default();
         }
-        let mut items = core::mem::take(&mut self.items);
-        let mut targets = core::mem::take(&mut self.targets);
-        let mut lines_rest = core::mem::take(&mut self.lines.rest);
-        items.clear();
-        targets.clear();
-        lines_rest.clear();
-        if items.capacity() > MAX_SCRATCH_CAP {
-            items = Vec::new();
+        fn recycle<T>(buf: &mut Vec<T>, cap: usize) -> Vec<T> {
+            let mut v = core::mem::take(buf);
+            if v.capacity() > cap {
+                return Vec::new();
+            }
+            v.clear();
+            v
         }
-        if targets.capacity() > MAX_SCRATCH_CAP {
-            targets = Vec::new();
-        }
-        if lines_rest.capacity() > 16 {
-            lines_rest = Vec::new();
-        }
-        let source_order = self.in_source_order.take_scratch(MAX_SCRATCH_CAP);
         FlexScratch {
-            items,
-            targets,
-            source_order,
-            lines_rest,
+            items: recycle(&mut self.items, MAX_SCRATCH_CAP),
+            targets: recycle(&mut self.targets, MAX_SCRATCH_CAP),
+            lines: recycle(&mut self.lines.buffer, 16),
+            source_order: self.in_source_order.take_scratch(MAX_SCRATCH_CAP),
         }
     }
 
@@ -322,8 +294,8 @@ impl Layout {
             items: scratch.items,
             targets: scratch.targets,
             lines: SmallLines {
-                first: None,
-                rest: scratch.lines_rest,
+                single: None,
+                buffer: scratch.lines,
             },
             line: 0,
             i: 0,
@@ -591,6 +563,16 @@ impl Layout {
         self.i += 1;
         self.phase = Phase::Cross;
     }
+    fn next_line(&mut self) {
+        self.i = 0;
+        self.phase = match self.extras.as_deref() {
+            _ if self.line < self.lines.len() => Phase::Pack,
+            Some(e) if !e.positioned.is_empty() => Phase::Positioned,
+            Some(e) if !e.pending_oof.is_empty() => Phase::ResolvePositioned,
+            _ => Phase::Finish,
+        };
+    }
+
     fn pack(&mut self, s: &BoxStyle) {
         let c = &self.c;
         let b = 1 - c.main;
@@ -907,6 +889,22 @@ impl Layout {
             };
         }
 
+        macro_rules! cold {
+            ($method:ident) => {
+                if let Some(step) = self.$method(
+                    ctx,
+                    parent,
+                    budget,
+                    &mut steps,
+                    limit,
+                    #[cfg(debug_assertions)]
+                    &mut before_scroll,
+                ) {
+                    finish_return!(step);
+                }
+            };
+        }
+
         // Handle resuming from a child answer or a cold phase without a full jump table.
         match self.phase {
             Phase::BaseAnswer(natural) => {
@@ -959,17 +957,7 @@ impl Layout {
                     finish_return!(error.into());
                 }
                 if !matches!(self.phase, Phase::Place) {
-                    if let Some(step) = self.step_cold_loop(
-                        ctx,
-                        parent,
-                        budget,
-                        &mut steps,
-                        limit,
-                        #[cfg(debug_assertions)]
-                        &mut before_scroll,
-                    ) {
-                        finish_return!(step);
-                    }
+                    cold!(step_cold_loop);
                 }
             }
             Phase::Collect
@@ -981,17 +969,7 @@ impl Layout {
             | Phase::Place
             | Phase::Finish => {}
             _ => {
-                if let Some(step) = self.step_cold_loop(
-                    ctx,
-                    parent,
-                    budget,
-                    &mut steps,
-                    limit,
-                    #[cfg(debug_assertions)]
-                    &mut before_scroll,
-                ) {
-                    finish_return!(step);
-                }
+                cold!(step_cold_loop);
             }
         }
 
@@ -1167,24 +1145,7 @@ impl Layout {
                         }
                     }
                     self.line = 0;
-                    self.i = 0;
-                    let has_pos = self
-                        .extras
-                        .as_deref()
-                        .is_some_and(|e| !e.positioned.is_empty());
-                    let has_oof = self
-                        .extras
-                        .as_deref()
-                        .is_some_and(|e| !e.pending_oof.is_empty());
-                    self.phase = if !self.lines.is_empty() {
-                        Phase::Pack
-                    } else if has_pos {
-                        Phase::Positioned
-                    } else if has_oof {
-                        Phase::ResolvePositioned
-                    } else {
-                        Phase::Finish
-                    };
+                    self.next_line();
                     break;
                 }
                 let l = &self.lines[self.line];
@@ -1217,17 +1178,7 @@ impl Layout {
                     && l.hypothetical.raw() > i64::from(self.main.raw())
                 {
                     self.phase = Phase::Minimum;
-                    if let Some(step) = self.step_cold_loop(
-                        ctx,
-                        parent,
-                        budget,
-                        &mut steps,
-                        limit,
-                        #[cfg(debug_assertions)]
-                        &mut before_scroll,
-                    ) {
-                        finish_return!(step);
-                    }
+                    cold!(step_cold_loop);
                     continue;
                 }
                 self.phase = Phase::Resolve;
@@ -1332,26 +1283,7 @@ impl Layout {
                     };
                     if self.i == end {
                         self.line += 1;
-                        if self.line == self.lines.len() {
-                            let has_pos = self
-                                .extras
-                                .as_deref()
-                                .is_some_and(|e| !e.positioned.is_empty());
-                            let has_oof = self
-                                .extras
-                                .as_deref()
-                                .is_some_and(|e| !e.pending_oof.is_empty());
-                            if has_pos {
-                                self.i = 0;
-                                self.phase = Phase::Positioned;
-                            } else if has_oof {
-                                self.phase = Phase::ResolvePositioned;
-                            } else {
-                                self.phase = Phase::Finish;
-                            }
-                        } else {
-                            self.phase = Phase::Pack;
-                        }
+                        self.next_line();
                         break;
                     }
                     if self.items[self.i].natural_cross {
@@ -1371,17 +1303,7 @@ impl Layout {
                             finish_return!(error.into());
                         }
                         if !matches!(self.phase, Phase::Place) {
-                            if let Some(step) = self.step_cold_loop(
-                                ctx,
-                                parent,
-                                budget,
-                                &mut steps,
-                                limit,
-                                #[cfg(debug_assertions)]
-                                &mut before_scroll,
-                            ) {
-                                finish_return!(step);
-                            }
+                            cold!(step_cold_loop);
                         }
                     } else {
                         finish_return!(self.ask_place(ctx, parent, line_cross));
@@ -1395,33 +1317,13 @@ impl Layout {
             self.phase,
             Phase::Positioned | Phase::ResolvePositioned | Phase::PositionedDescendants
         ) {
-            if let Some(step) = self.step_cold_loop(
-                ctx,
-                parent,
-                budget,
-                &mut steps,
-                limit,
-                #[cfg(debug_assertions)]
-                &mut before_scroll,
-            ) {
-                finish_return!(step);
-            }
+            cold!(step_cold_loop);
         }
 
         // 6. Finish.
         if matches!(self.phase, Phase::Finish) {
             if self.resume.is_some() {
-                if let Some(step) = self.finish_resume(
-                    ctx,
-                    parent,
-                    budget,
-                    &mut steps,
-                    limit,
-                    #[cfg(debug_assertions)]
-                    &mut before_scroll,
-                ) {
-                    finish_return!(step);
-                }
+                cold!(finish_resume);
                 #[cfg(debug_assertions)]
                 {
                     budget.layout_work.scroll_rectangles +=
