@@ -79,6 +79,25 @@ pub(crate) fn direct(plan: &RawPlan, code: Code) -> Option<Instruction> {
     (ops.next()?.ok()?.op == Opcode::Return && ops.next().is_none()).then_some(op)
 }
 
+/// Follow direct aliases until the first expression that does work.
+pub(crate) fn direct_source(
+    plan: &RawPlan,
+    mut code: Code,
+    mut scope: Option<ArmsId>,
+) -> Option<Instruction> {
+    for _ in 0..=plan.derives.len() {
+        let op = direct(plan, code)?;
+        if op.op != Opcode::LoadDerive {
+            return Some(op);
+        }
+        let derive = plan.derives.get(op.args[0] as usize)?;
+        plan.frame_cut(scope, derive.owner)?;
+        scope = derive.owner;
+        code = derive.body;
+    }
+    None
+}
+
 /// Match two instructions followed by Return, with no trailing bytecode.
 pub(crate) fn pair(plan: &RawPlan, code: Code) -> Option<[Instruction; 2]> {
     let mut ops = exact_plan::bytecode::instructions(plan.code(code));
@@ -295,8 +314,7 @@ pub(crate) struct Facts {
     pub(crate) route_encode: Cell<bool>,
     pub(crate) embed_non_doc: Cell<bool>,
     pub(crate) href_writes: OnceCell<BTreeMap<u32, Vec<exact_plan::Code>>>,
-    /// Slots the page reads or writes, in id order (`resource::slots`).
-    pub(crate) slots: OnceCell<Vec<u32>>,
+    pub(crate) reached: OnceCell<crate::active::Reached>,
     local_slots: OnceCell<HashMap<exact_plan::ArmsId, Vec<(usize, u32)>>>,
     /// Slots a handler's action writes (`active::writable`).
     pub(crate) writable: OnceCell<BTreeSet<u32>>,
@@ -480,6 +498,13 @@ pub(crate) struct ColdRegion {
 }
 
 impl<'p> Plan<'p> {
+    pub(crate) fn route_entry_type(&self) -> Option<TypesId> {
+        self.types
+            .iter()
+            .position(|ty| self.str(ty.name) == "Entry")
+            .map(|id| TypesId(id as u32))
+    }
+
     /// A Field operand is a position within the record's own field range.
     pub(crate) fn field_type(&self, ty: TypesId, position: usize) -> Option<TypesId> {
         let row = self.types.get(ty.0 as usize)?;

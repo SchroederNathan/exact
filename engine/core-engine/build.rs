@@ -1,7 +1,9 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_invokers)");
     println!("cargo:rustc-check-cfg=cfg(exact_android_canvas)");
+    println!("cargo:rustc-check-cfg=cfg(exact_popovers)");
     println!("cargo:rustc-check-cfg=cfg(exact_selection_events)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
@@ -18,6 +20,9 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_markdown_runs)");
     if enabled("APPLE_MARKDOWN") || (general && enabled("TIER2_TEXT")) {
         println!("cargo:rustc-cfg=exact_markdown_runs");
+    }
+    if !product || enabled("CORE_DYNAMIC") {
+        println!("cargo:rustc-cfg=exact_invokers");
     }
     if general && development {
         println!("cargo:rustc-cfg=exact_engine_development");

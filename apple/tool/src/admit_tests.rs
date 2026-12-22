@@ -1440,3 +1440,26 @@ component Wrapper:
         "alert inside duplicated slot outlet must be refused: {dup_out_errs:?}"
     );
 }
+
+#[test]
+fn popover_commands_use_the_panel_opener_rules() {
+    let source = r#"component App
+  view
+    column
+      button "Show" commandfor="m" command="show-popover"
+      button "Toggle" commandfor="m" command="toggle-popover"
+      column id="m" popover="auto"
+        button "Done" commandfor="m" command="hide-popover"
+"#;
+    let (dir, plan) = compile_ios_plan(source);
+    admit_ios_plan(&plan, dir.path(), false).unwrap();
+    for bad in [
+        source
+            .replace("show-popover", "hide-popover")
+            .replace("toggle-popover", "hide-popover"),
+        source.replace("commandfor=\"m\"", "commandfor=\"missing\""),
+    ] {
+        let (dir, plan) = compile_ios_plan(&bad);
+        assert!(admit_ios_plan(&plan, dir.path(), false).is_err());
+    }
+}

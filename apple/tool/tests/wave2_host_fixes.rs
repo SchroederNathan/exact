@@ -901,8 +901,11 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
 
 #[path = "navigation/bar_item_seeds.rs"]
 mod bar_item_seeds;
+#[path = "navigation/shortcuts.rs"]
+mod shortcuts;
 
 const CHROME_BAR_ITEMS_HARNESS: &str = concat!(
+    include_str!("../../glass/ButtonConfiguration.swift"),
     include_str!("navigation/BarItemScene.swift"),
     include_str!("navigation/BarTitles.swift"),
 );
@@ -914,8 +917,9 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let start = navigation.find("  func layoutEntries(").unwrap();
     let end = start + navigation[start..].find("\n  }").unwrap() + 4;
     let chrome_src = format!(
-        "{}\nextension SessionView {{\n{}\n}}\n",
+        "{}\n{}\nextension SessionView {{\n{}\n}}\n",
         fs::read_to_string(swift.join("Chrome.swift")).unwrap(),
+        include_str!("../../swift/ChromeProminence.swift"),
         &navigation[start..end]
     );
     let tmp = tempfile::tempdir().unwrap();
@@ -924,26 +928,24 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let harness_path = tmp.path().join("Harness.swift");
     let bin = tmp.path().join("chrome_bar_items");
 
-    fs::write(&harness_path, CHROME_BAR_ITEMS_HARNESS).unwrap();
-    let badge_path = repo_root().join("apple/swift/ChromeBadge.swift");
-    let arr_bar_path = repo_root().join("apple/swift/ArrangementBar.swift");
-    let readout_path = repo_root().join("apple/swift/ChromeReadout.swift");
-    let control_path = repo_root().join("apple/swift/Control.swift");
-    let identifiers = repo_root().join("apple/swift/NoTestIdentifiers.swift");
+    let style = exact_core_plan::measured_button_style("bordered-prominent").unwrap();
+    let harness =
+        format!("let borderedProminentStyle: UInt32 = {style}\n{CHROME_BAR_ITEMS_HARNESS}");
+    fs::write(&harness_path, &harness).unwrap();
+    let badge_path = swift.join("ChromeBadge.swift");
+    let support = [
+        "Shortcuts.swift",
+        "ArrangementBar.swift",
+        "ChromeReadout.swift",
+        "Control.swift",
+        "NoTestIdentifiers.swift",
+    ]
+    .map(|file| swift.join(file));
     let compile_chrome = |a: &Path, b: &Path, out: &Path| {
-        compile_swift(
-            &[
-                a,
-                b,
-                &arr_bar_path,
-                &readout_path,
-                &control_path,
-                &identifiers,
-                &harness_path,
-            ],
-            &["TEXT_STYLES", "BUTTON"],
-            out,
-        );
+        let mut files = vec![a, b];
+        files.extend(support.iter().map(PathBuf::as_path));
+        files.push(&harness_path);
+        compile_swift(&files, &["TEXT_STYLES", "BUTTON"], out);
     };
     compile_chrome(&chrome_path, &badge_path, &bin);
 
@@ -990,19 +992,13 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         compile_chrome,
         |bin| run_on_sim(&sim, bin),
     );
-    let sources = [
-        chrome_path.as_path(),
-        badge_path.as_path(),
-        arr_bar_path.as_path(),
-        readout_path.as_path(),
-        control_path.as_path(),
-        identifiers.as_path(),
-    ];
+    let mut sources = vec![chrome_path.as_path(), badge_path.as_path()];
+    sources.extend(support.iter().map(PathBuf::as_path));
     bar_title_arrangement::verify(
         &repo_root(),
         tmp.path(),
         &stdout,
-        CHROME_BAR_ITEMS_HARNESS,
+        &harness,
         &sources,
         &mutant,
         compile_swift,
@@ -1018,6 +1014,9 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("detail_search");
     let header = root.join("apple/swift/HeaderSearch.swift");
+    let field = include_str!("../../swift/Field.swift");
+    let offsets = &field[field.find("extension TextInputView {").unwrap()
+        ..field.find("extension Snapshot {").unwrap()];
     let navigation = fs::read_to_string(root.join("apple/swift/Navigation.swift")).unwrap();
     let start = navigation
         .find("  private func isInteractiveTransition(")
@@ -1029,6 +1028,9 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
     let after = search + applier[search..].find("\n    var ancestors").unwrap();
     let text = format!(
         r#"{}
+typealias TextInputView = UITextField
+{offsets}
+{}
 extension SessionView {{
 {}
   func applySearchRemoval(_ snapshot: Snapshot) {{
@@ -1043,6 +1045,7 @@ extension SessionView {{
 @inline(__always) private func isRefreshControlHook<T: UIView>(_: T, _: UIView) -> Bool {{ false }}
 "#,
         fs::read_to_string(&source).unwrap(),
+        exact_apple_tool::build::HEADER_SELECTION,
         &navigation[start..end],
         &applier[search..after]
     );
@@ -1127,7 +1130,7 @@ extension SessionView {{
             "{error}"
         );
     }
-    let attached = "nav.navigationBar.window != nil";
+    let attached = "bar.window != nil";
     for (from, to, failure) in [
         (
             "self.mounted(host, self.root) === self.view",
@@ -1214,10 +1217,25 @@ extension SessionView {{
             "nav.setNavigationBarHidden(false, animated: false)",
             "dismissal changed the covered page",
         ),
+        (
+            " && !modals.resizingSheet",
+            "",
+            "bar geometry blocked a resizing sheet",
+        ),
+        (
+            "!keys.isEmpty && !modals.resizingSheet",
+            "false",
+            "ordinary layout ignored moving bar geometry",
+        ),
+        (
+            "if p.opacity != l.opacity ||",
+            "if (!modals.resizingSheet && p.opacity != l.opacity) ||",
+            "sheet resize released an outgoing item",
+        ),
         (attached, "true", "detached bar held publication"),
         (
             attached,
-            "nav.navigationBar.window == nil",
+            "bar.window == nil",
             "visible bar released publication",
         ),
         (

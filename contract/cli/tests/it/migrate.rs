@@ -595,3 +595,67 @@ fn press_feedback_keeps_block_children_and_trailing_attributes() {
         assert_eq!(contract::compile(&after).unwrap().encode(), expected);
     }
 }
+
+#[test]
+fn migration_reports_each_inset_capture_at_its_original_declaration() {
+    let source = r#"shape Place
+  title: string
+
+component App
+  view
+    main --top="var(--exact-safe-area-inset-top, 0px)"
+      Child()
+      column --top="var(--exact-safe-area-inset-top)" --right="var(--exact-safe-area-inset-right)"
+        --left="var(--exact-safe-area-inset-left)" --bottom="max(0px, var(--exact-safe-area-inset-bottom))"
+        --ink="red" --resolved="var(--ink, var(--exact-safe-area-inset-top))"
+        text "Corner" top="var(--top)" color="var(--resolved)"
+
+component Child
+  view
+    text "Title"
+"#;
+    let errors = contract::migrate_source(source).unwrap_err();
+    let expected = [
+        (6, "top"),
+        (8, "top"),
+        (8, "right"),
+        (9, "left"),
+        (9, "bottom"),
+    ];
+    assert_eq!(errors.len(), expected.len(), "{errors:?}");
+    for (issue, (line, edge)) in errors.iter().zip(expected) {
+        let row = source.lines().nth(line - 1).unwrap();
+        let col = row.find(&format!("--{edge}=")).unwrap() + 1;
+        assert_eq!(issue.id, "migrate-scoped-property");
+        assert!(issue.message.contains(&format!("--{edge}")));
+        assert_eq!(
+            (issue.span.line as usize, issue.span.col as usize),
+            (line, col)
+        );
+        assert!(issue
+            .message
+            .contains(&format!("env(safe-area-inset-{edge})")));
+    }
+}
+
+#[test]
+fn migration_limits_inset_diagnostics_and_keeps_the_original_file() {
+    let app = App::new("inset-captures");
+    let mut source = String::from("component App\n  view\n    column --ink=\"red\"\n");
+    for _ in 0..=contract::MAX_DIAGNOSTICS {
+        source.push_str("      column --gap=\"var(--exact-safe-area-inset-bottom)\"\n");
+    }
+    let path = app.write("app.contract", &source);
+    let output = Command::new(env!("CARGO_BIN_EXE_contract"))
+        .arg("migrate")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        errors.matches("[migrate-scoped-property]").count(),
+        contract::MAX_DIAGNOSTICS
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+}

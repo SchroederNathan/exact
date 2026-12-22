@@ -310,14 +310,29 @@ fn scroll_only(plan: &Plan, action: exact_plan::ActionsId) -> bool {
     false
 }
 
-pub(crate) fn single(plan: &Plan) -> Result<(), String> {
-    let mut fields = plan
-        .nodes
-        .iter()
-        .filter(|n| n.node_type == NodeType::TextInput as u8);
-    let node = fields.next().ok_or("include one input or textarea")?;
-    if fields.next().is_some() || node.arm.is_some() {
-        return Err("use one permanent input".into());
+pub(crate) fn permanent(plan: &Plan, count: usize) -> Result<(), String> {
+    let fields = || {
+        plan.nodes
+            .iter()
+            .filter(|n| n.node_type == NodeType::TextInput as u8)
+    };
+    if count > super::LIMIT {
+        return Err("use one input or enable paired-fields for two permanent inputs".into());
+    }
+    if fields().count() != count {
+        let expected = if count == 1 {
+            "one permanent input"
+        } else {
+            "two permanent inputs"
+        };
+        return Err(format!("use {expected} in this display"));
+    }
+    fields().try_for_each(|node| check_field(plan, node))
+}
+
+fn check_field(plan: &Plan, node: NodesRow) -> Result<(), String> {
+    if node.arm.is_some() {
+        return Err("use a permanent input".into());
     }
     let mut parent = node.parent;
     while let Some(id) = parent {

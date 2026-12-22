@@ -176,11 +176,10 @@ final class ImageLoader {
   }
   @discardableResult func load(
     _ url: URL, pixels: CGSize, fit: UInt32, scale: CGFloat = 1,
-    priority: ImagePriority = .visible,
+    priority: ImagePriority = .visible, ticket: UUID = UUID(),
     done: @escaping (Result<LoadedImage, Error>) -> Void
   ) -> UUID {
     dispatchPrecondition(condition: .onQueue(.main))
-    let ticket = UUID()
     let demand = Demand(pixels: pixels, fit: fit, scale: scale, priority: priority, done: done)
     let cacheKey = key(url, demand)
     if let cached = lookupDecoded(cacheKey) {

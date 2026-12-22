@@ -1,5 +1,6 @@
 use super::*;
 use crate::windows_host as android;
+use std::cell::RefCell;
 use std::process::Command;
 
 fn prepare_stage(sdk: &Sdk, stage: &Path) {
@@ -60,20 +61,23 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
         fs::write(stage.join(name), [42; 4096]).unwrap();
     }
     let dir = tempfile::tempdir_in(&stage).unwrap();
-    fs::write(
-        stage.join("app.json"),
-        r#"{"app":{"id":"com.exact.test","name":"Test"}}"#,
-    )
-    .unwrap();
+    let config =
+        r#"{"app":{"id":"com.exact.test","name":"Test"},"host":{"android":{"minSdkVersion":30}}}"#;
+    fs::write(stage.join("app.json"), config).unwrap();
     check_resource_plan(Some(&stage), &Plan::decode(bytes).unwrap()).unwrap();
     let jar = std::mem::replace(&mut sdk.jar, stage.join("missing.jar"));
-    let error = link(&sdk, &stage, dir.path()).unwrap_err();
+    let expected = resolve_expectations(&HybridVerifyOptions {
+        app_dir: Some(stage.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let error = link(&sdk, &stage, dir.path(), &expected).unwrap_err();
     assert!(
         error.starts_with("link Android resources failed"),
         "{error}"
     );
     sdk.jar = jar;
-    link(&sdk, &stage, dir.path()).unwrap();
+    link(&sdk, &stage, dir.path(), &expected).unwrap();
     let resources = stage.join("resources");
     let images = ["icons", "_shared", "CVS"].map(|dir| format!("assets/app_assets/{dir}/card.png"));
     for image in &images {
@@ -82,8 +86,25 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
         fs::write(path, b"replacement").unwrap();
     }
     fs::write(resources.join(HYBRID_PLAN), bytes).unwrap();
-    assert!(!assemble(&sdk, Some(&stage), dir.path(), Some(&resources), None).unwrap());
+    assert!(!assemble(
+        &sdk,
+        Some(&stage),
+        dir.path(),
+        Some(&resources),
+        None,
+        expected.min_sdk
+    )
+    .unwrap());
     let apk = dir.path().join("aligned.apk");
+    let badge = run(
+        sdk.command(&sdk.aapt2).args(["dump", "badging"]).arg(&apk),
+        "inspect SDK levels",
+    )
+    .unwrap();
+    assert!(
+        badge.contains("minSdkVersion:'30'") && badge.contains("targetSdkVersion:'36'"),
+        "{badge}"
+    );
     let list = Command::new(&sdk.zip)
         .args(["list", "-v"])
         .arg(&apk)
@@ -119,6 +140,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
     let error = package_hybrid_to(Some(&stage), &stage, &signed, None, None).unwrap_err();
     assert!(error.contains("app.json"), "{error}");
     assert_eq!(fs::read(&signed).unwrap(), b"last good build");
+    fs::write(stage.join("app.json"), config).unwrap();
     // Updating an archive can retain old code, even if the staged files have changed.
     for entry in ["classes.dex", "classes3.dex", lib] {
         let path = stage.join(entry);
@@ -173,6 +195,21 @@ const CARD: &str = r##"column display="flex" padding=8:
       text "Card" color="#123456"
       image "assets/sample.png" width=96 height=48"##;
 
+const TITLE: &str = r#"text "Title" font="-exact-title1""#;
+const ROLE: &str = r#"text "Role" color="CanvasText""#;
+
+const PARAGRAPH: &str = r##"column padding=24 background-color="#ffffff":
+      text background-color="#ffff00":
+        text "Red " color="#d02020" font-size=24 font-weight=700
+        text "Blue" color="#2040d0" font-size=36 font-style="italic""##;
+
+const THEME: &str = r##"column background-color="Canvas" padding=16:
+      text "System" font="-exact-title1" color="CanvasText"
+      view background-color="AccentColor" height=64
+      column accent-color="light-dark(#a92d21, #ff9b90)":
+        view background-color="AccentColor" height=64
+      text "123456" font-family="monospace" font-size=24 font-weight=700 font-style="italic" letter-spacing=2 color="CanvasText""##;
+
 #[test]
 fn seeded_source_build_admits_static_views_and_refuses_optional_features() {
     let dir = tempfile::tempdir().unwrap();
@@ -180,16 +217,32 @@ fn seeded_source_build_admits_static_views_and_refuses_optional_features() {
     check(r#"text "Edited""#).unwrap();
     check(r#"text "Edited" width=80"#).unwrap();
     check(CARD).unwrap();
+    check(THEME).unwrap();
+    check(PARAGRAPH).unwrap();
+    for run in [
+        r##"text "Highlighted" background-color="#ffff00""##,
+        r#"text "Padded" padding=18"#,
+        r#"text "Wide" width=120"#,
+        r#"text "Tall" line-height="80px""#,
+        r#"image "assets/sample.png" width=20 height=20"#,
+    ] {
+        let body = format!("text:\n      text \"Normal \"\n      {run}");
+        assert!(
+            check(&body).unwrap_err().contains("inline text run"),
+            "{run}"
+        );
+    }
+    check(r#"text "Label" color="CanvasText" color-scheme="dark""#).unwrap();
+    check(r#"text "Body" line-height=24 font-size=16 font-weight=500"#).unwrap();
     for body in [
         r#"column:
       if true:
         text "Conditional""#,
         r#"image "https://example.com/card.png" width=96 height=48"#,
-        r#"column background-color="Canvas":
-      text "Edited""#,
-        r##"text:
-      text "Hello "
-      text "world" color="#123456""##,
+        r#"text line-height=80:
+      text "One "
+      text "Two""#,
+        r#"text "$129.00" text-decoration-line="line-through""#,
     ] {
         assert!(check(body).unwrap_err().contains("host-pack"), "{body}");
     }
@@ -209,13 +262,24 @@ fn source_build_packages_card_from_checkout() {
     build_source_fixture(CARD, "EXACT_ANDROID_CARD_APK");
 }
 
-#[cfg(unix)]
+#[test]
+#[ignore = "requires Android SDK, JDK, Kotlin, pinned Android Rust target and offline Cargo dependencies"]
+fn source_build_packages_theme_from_checkout() {
+    build_source_fixture(THEME, "EXACT_ANDROID_THEME_APK");
+}
+
+#[test]
+#[ignore = "requires Android SDK, JDK, Kotlin, pinned Android Rust target and offline Cargo dependencies"]
+fn source_build_packages_paragraph_from_checkout() {
+    build_source_fixture(PARAGRAPH, "EXACT_ANDROID_PARAGRAPH_APK");
+}
+
 fn build_source_fixture(body: &str, export: &str) {
     let (sdk, root) = crate::hybrid_sdk(true).unwrap();
-    crate::windows_host::check_source(&root.unwrap(), &sdk).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     write_app(app, body);
+    crate::windows_host::check_source(&root.unwrap(), &sdk, Some(app)).unwrap();
     fs::create_dir(app.join("assets")).unwrap();
     fs::write(
         app.join("assets/sample.png"),
@@ -228,6 +292,22 @@ fn build_source_fixture(body: &str, export: &str) {
     let sizes = package_hybrid_to(None, app, &apk, Some(&plan), Some(&assets)).unwrap();
     assert_eq!(sizes.plan, plan.encode().len() as u64);
     let bytes = fs::read(&apk).unwrap();
+    let zip = verify::zip_directory(Cursor::new(&bytes)).unwrap();
+    let lib = zip
+        .entries(&bytes, None, INVALID_ZIP)
+        .map(|entry| entry.unwrap())
+        .find(|entry| entry.name == HYBRID_LIB)
+        .unwrap();
+    let signature = b"(Ljava/lang/String;FIIZFFZFI[F[B)V\0";
+    assert_eq!(
+        lib.data.windows(signature.len()).any(|w| w == signature),
+        body == PARAGRAPH
+    );
+    let span = b"Lexact/android/InlineStyle;";
+    assert_eq!(
+        bytes.windows(span.len()).any(|w| w == span),
+        body == PARAGRAPH
+    );
     for key in [
         b"assets/app_assets/sample.png".as_slice(),
         b"Lexact/android/images/ImageDiskCache;",
@@ -379,7 +459,7 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
     }
     let assemble_stage = |dir: &Path| {
         fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk")).unwrap();
-        assemble(&sdk, Some(&stage), &tool_path(dir)?, None, None)
+        assemble(&sdk, Some(&stage), &tool_path(dir)?, None, None, 30)
     };
     let scratch = tempfile::tempdir_in(&home).unwrap();
     assert!(assemble_stage(scratch.path()).unwrap());
@@ -393,7 +473,7 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
             serde_json::from_slice::<serde_json::Value>(&s[start + 4..]).ok()
         })
         .expect("D8 compiler marker");
-    assert_eq!(marker["min-api"], 29);
+    assert_eq!(marker["min-api"], 30);
     for name in [b"LActivity;".as_slice(), b"LRuntime;"] {
         assert!(bytes.windows(name.len()).any(|w| w == name));
     }
@@ -497,7 +577,7 @@ fn windows_compiles_selected_kotlin_in_private_storage() {
     let scratch = tempfile::tempdir().unwrap();
     let compile = |dir: &Path| {
         fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk")).unwrap();
-        assemble(&sdk, Some(&stage), &tool_path(dir)?, None, None)
+        assemble(&sdk, Some(&stage), &tool_path(dir)?, None, None, 30)
     };
     assert!(compile(scratch.path()).unwrap());
     let dex = scratch.path().join("payload");
@@ -597,13 +677,70 @@ fn android_images_keep_nested_paths_and_skip_private_files() {
 }
 
 #[test]
-fn seeded_source_selects_the_kotlin_image_host_only_for_an_image_plan() {
+fn seeded_source_selects_link_flags_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    for (body, typography, scene, colours) in [
+        (r#"text "Hello""#, false, false, false),
+        (CARD, true, false, false),
+        (
+            r#"text:
+      text "Plain "
+      text "runs""#,
+            true,
+            false,
+            false,
+        ),
+        (TITLE, true, false, false),
+        (r#"text "Code" font-family="monospace""#, true, false, false),
+        (ROLE, false, false, true),
+        (r#"text "Scheme" color-scheme="dark""#, false, true, false),
+        (THEME, true, true, true),
+    ] {
+        let plan = hello_plan(dir.path(), body);
+        check_resource_plan(None, &plan).unwrap();
+        let flags = Features::for_plan(&plan).link_flags;
+        assert_eq!(
+            flags.contains(&"--cfg=exact_typography"),
+            typography,
+            "{body}"
+        );
+        assert_eq!(
+            flags.contains(&"--cfg=exact_scene_admission"),
+            scene,
+            "{body}"
+        );
+        assert_eq!(
+            flags.contains(&"--cfg=exact_no_scene_colours"),
+            !colours,
+            "{body}"
+        );
+        assert_eq!(flags.contains(&"--cfg=exact_canvas_images"), body == CARD);
+    }
+}
+
+#[test]
+fn seeded_source_selects_kotlin_sources_by_plan() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);
-    for (body, images) in [(r#"text "Card""#, false), (CARD, true)] {
+    let mixed = format!("{PARAGRAPH}\n      image \"assets/sample.png\" width=96 height=48");
+    for body in [
+        r#"text "Card""#,
+        CARD,
+        THEME,
+        TITLE,
+        ROLE,
+        PARAGRAPH,
+        &mixed,
+    ] {
+        let images = body == CARD || body == mixed;
+        let paragraphs = body == PARAGRAPH || body == mixed;
+        let colours = matches!(body, THEME | ROLE);
+        let named = matches!(body, THEME | TITLE);
         let plan = hello_plan(dir.path(), body);
-        let sources = kotlin_sources(&root, exact_core_link::plan_uses_images(&plan)).unwrap();
+        let sources = kotlin_sources(&root, dir.path(), &Features::for_plan(&plan)).unwrap();
         let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("Paragraph.kt"), paragraphs);
+        assert_eq!(has("ParagraphStub.kt"), !paragraphs);
         for name in [
             "ImageStore.kt",
             "AppFiles.kt",
@@ -615,6 +752,16 @@ fn seeded_source_selects_the_kotlin_image_host_only_for_an_image_plan() {
         }
         for name in ["ImageStoreStub.kt", "ExactSymbolStub.kt"] {
             assert_eq!(has(name), !images, "{name}");
+        }
+        assert_eq!(has("ExactDynamicPalette.kt"), colours);
+        assert_eq!(has("ExactDynamicPaletteStub.kt"), !colours);
+        let generated = dir.path().join("WindowFont.kt");
+        assert_eq!(sources.contains(&generated), named);
+        assert_eq!(sources.contains(&root.join("WindowFont.kt")), !named);
+        if named {
+            let font = fs::read_to_string(generated).unwrap();
+            let samples = exact_core_link::material_sp(&plan).unwrap();
+            assert!(font.contains(&format!("intArrayOf({samples})")));
         }
         assert!(!has("ImageEvents.kt") && !has("ImageResults.kt"));
         assert!(sources.iter().all(|p| p.is_file()));
@@ -661,4 +808,62 @@ fn seeded_source_and_relink_require_exact_nonempty_paths_at_staging() {
             assert!(reason.contains(&format!("assets/icons/{name}")), "{reason}");
         }
     }
+}
+
+thread_local! {
+    static SIGNING: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn development_key(sdk: &Sdk, key: &Path, days: &str) -> Result<()> {
+    SIGNING.with_borrow_mut(|calls| calls.push("keytool"));
+    crate::build::development_key(sdk, key, days)
+}
+
+pub(super) fn sign_aligned(sdk: &Sdk, dir: &Path, key: &Path) -> Result<PathBuf> {
+    SIGNING.with_borrow_mut(|calls| calls.push("apksigner"));
+    crate::build::sign_aligned(sdk, dir, key)
+}
+
+#[test]
+#[ignore = "requires the SDK, JDK and Hello packs at API 29 and 30"]
+fn relinking_hello_requires_restage_when_the_minimum_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("Hello app");
+    fs::create_dir(&app).unwrap();
+    write_app(&app, r#"text "Hello world""#);
+    let config = app.join("app.json");
+    let default: serde_json::Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    let output = app.join("signed.apk");
+    let mut stale_calls = Vec::new();
+    SIGNING.take();
+    for (api, name) in [
+        (29, "EXACT_ANDROID_HELLO_STAGE"),
+        (30, "EXACT_ANDROID_HELLO_STAGE_30"),
+    ] {
+        let pack = PathBuf::from(std::env::var_os(name).expect(name));
+        crate::check_stage(&pack).unwrap();
+        let build = |selected: u32| {
+            let mut manifest = default.clone();
+            if selected != 29 {
+                manifest["host"]["android"]["minSdkVersion"] = selected.into();
+            }
+            fs::write(&config, manifest.to_string()).unwrap();
+            let plan = android::compile(&app, Some(&pack), true).unwrap();
+            let dir = tempfile::tempdir_in(&app).unwrap();
+            let assets = android::stage(&app, dir.path(), &plan).unwrap();
+            package_hybrid_to(Some(&pack), &app, &output, Some(&plan), Some(&assets))
+        };
+        build(api).unwrap();
+        assert_eq!(SIGNING.take(), ["keytool", "apksigner"]);
+        let original = fs::read(&output).unwrap();
+        let changed = if api == 29 { 30 } else { 29 };
+        let error = build(changed).unwrap_err();
+        stale_calls.extend(SIGNING.take().into_iter().map(|tool| (api, changed, tool)));
+        assert!(
+            error.contains("Restage") && error.contains(&format!("API {changed}")),
+            "{error}"
+        );
+        assert_eq!(fs::read(&output).unwrap(), original);
+    }
+    assert!(stale_calls.is_empty(), "{stale_calls:?}");
 }

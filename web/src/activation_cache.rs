@@ -404,6 +404,7 @@ mod tests {
                 ColdEntries::Automatic,
                 drawing::Transport::Worker,
                 None,
+                None,
                 &mut std::path::Path::canonicalize,
             )
             .unwrap()

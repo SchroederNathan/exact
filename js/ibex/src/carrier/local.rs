@@ -7,6 +7,7 @@ use crate::{
     call_with_rooted_args, decode_plan_bytes_args_to_vm, encode_js_reply_to_plan_bytes, exc_facts,
     exc_fault, is_callable, turn_host, unwrap_promise, JsValue, PumpStop, ReplyDecodeErr, TurnHost,
 };
+use exact_engine_api::{valid_call_failure_code, CallFailure, CallFailureKind};
 use exact_js_api::JsEngine;
 use exact_js_value::{from_json_text, to_json, PlanShapes, Shape};
 use exact_plan::{Plan, Value};
@@ -193,6 +194,14 @@ impl LocalCall {
     }
 
     pub fn complete(&mut self, id: u64, result: Result<Vec<u8>, String>) -> Result<(), String> {
+        self.complete_reply(id, result.map_err(Host::unavailable))
+    }
+
+    pub fn complete_reply(
+        &mut self,
+        id: u64,
+        result: Result<Vec<u8>, CallFailure>,
+    ) -> Result<(), String> {
         let state = self.running.as_ref().ok_or("app call is no longer live")?;
         state.host.borrow_mut().complete(id, result)?;
         self.resume();
@@ -232,22 +241,30 @@ impl IbexAppCarrier {
 }
 
 impl Host {
+    pub(crate) fn unavailable(message: String) -> CallFailure {
+        CallFailure::new(CallFailureKind::Unavailable, message)
+    }
+
     pub(crate) fn complete(
         &mut self,
         id: u64,
-        result: Result<Vec<u8>, String>,
+        result: Result<Vec<u8>, CallFailure>,
     ) -> Result<(), String> {
         let shape = self
             .pending
             .remove(&id)
             .ok_or("unknown or duplicate provider completion")?;
         let payload = result.and_then(|bytes| {
-            let v = Value::from_bytes(&bytes).map_err(|e| e.to_string())?;
-            to_json(&v, &shape).map(|j| j.to_string())
+            let v = Value::from_bytes(&bytes).map_err(|e| Self::unavailable(e.to_string()))?;
+            to_json(&v, &shape).map_err(Self::unavailable)
         });
         self.response = Some(match payload {
             Ok(json) => format!("{id}:+{json}"),
-            Err(msg) => format!("{id}:-{msg}"),
+            // The generated pump splits at the first space, which a validated code cannot contain.
+            Err(err) => match err.source_code.as_deref().and_then(valid_call_failure_code) {
+                Some(code) => format!("{id}:!{code} {}", err.message),
+                None => format!("{id}:-{}", err.message),
+            },
         });
         Ok(())
     }
@@ -418,7 +435,7 @@ mod immediate {
             let mut host = self.host.borrow_mut();
             if op == "poll" {
                 if let Some((id, answer)) = self.ready.pop_front() {
-                    host.complete(id, answer)?;
+                    host.complete(id, answer.map_err(Host::unavailable))?;
                 }
             }
             let reply = host.request(op, text)?;

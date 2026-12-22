@@ -53,6 +53,60 @@ fn write_hello_app(dir: &Path, app_json: serde_json::Value) {
     .unwrap();
 }
 
+#[test]
+fn seeded_world_and_canvas_block_stamping_independently() {
+    let app = TempDir::new().unwrap();
+    for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
+        let host = HostPackManifest::default_for(sdk);
+        let request = ClassifyRequest {
+            app_dir: app.path(),
+            overrides: Default::default(),
+            sdk,
+            host_target: Target::LinuxX64,
+            host_env: HostEnvironment::default(),
+            development_host: Some(DevelopmentHost {
+                manifest: &host,
+                part_pin: None,
+            }),
+        };
+        for (worlds, declared) in [
+            (serde_json::json!({}), false),
+            (serde_json::json!({"world": "chronobounce"}), true),
+            (serde_json::json!({"world": "exact-game-plant-life"}), true),
+        ] {
+            write_hello_app(
+                app.path(),
+                serde_json::json!({
+                    "app": {"id": "org.example.game", "name": "Game"}, "worlds": worlds
+                }),
+            );
+            let plain = classify(&request).unwrap();
+            assert_eq!(plain.stampable, !declared, "{sdk:?} {worlds}");
+            assert!(!plain.module_link);
+            fs::write(
+                app.path().join("app.contract"),
+                "component Game:\n  view:\n    canvas surface=world() width=100 height=100\n",
+            )
+            .unwrap();
+            let canvas = classify(&request).unwrap();
+            assert!(!canvas.stampable && !canvas.module_link);
+            for (plan, has_canvas) in [(plain, false), (canvas, true)] {
+                let reasons = plan.native_reasons;
+                assert_eq!(
+                    reasons.iter().any(|r| r.kind == "canvas_surface"),
+                    has_canvas
+                );
+                let world = reasons.iter().find(|r| r.key.as_deref() == Some("/worlds"));
+                assert_eq!(
+                    world.map(|r| (r.kind.as_str(), r.path.as_deref())),
+                    declared.then_some(("world_unlinked", Some("app.json"))),
+                    "{sdk:?} {worlds} {reasons:?}"
+                );
+            }
+        }
+    }
+}
+
 fn build_host_pack(dir: &Path, sdk: SdkTarget, commit: &str, engine: &str) -> HostPackManifest {
     let host_id = match sdk {
         SdkTarget::Device => "dev-device",

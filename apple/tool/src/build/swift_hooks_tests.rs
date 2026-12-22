@@ -461,7 +461,7 @@ fn textarea_hooks_are_absent_by_default_and_selected_only_for_textarea_plans_124
     for editor in [&plain, &wired] {
         assert!(!editor.contains("func retireTextArea("));
         assert!(!editor.contains("func disposeTextArea("));
-        assert!(editor.contains(super::TEXT_INPUT_HINTS));
+        assert!(editor.contains(&super::text_input_hints(false)));
         assert!(editor.contains(super::TEXT_INPUT_ALIGNMENT));
         assert!(editor.contains(super::TEXT_INPUT_DIRECTION));
     }
@@ -518,7 +518,7 @@ fn modal_sheet_layout_hook_is_emitted_only_for_sheet_products() {
     let mut sheet_out = String::new();
     sheet_hooks.emit(&mut sheet_out);
     assert!(sheet_out
-        .contains("func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView)"));
+        .contains("func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView, layout: Bool = false)"));
     assert!(sheet_out.contains("func scheduleModalBoundsSyncHook(_ view: SessionView)"));
 }
 

@@ -1279,16 +1279,7 @@ fn subject_reads(
                 Opcode::LoadSlot => {
                     out.extend(plan.slots.get(at).map(|s| plan.str(s.name).to_string()))
                 }
-                Opcode::LoadResource
-                | Opcode::PendingResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource => {
+                op if exact_core_eval::reads_resource(op) => {
                     out.extend(plan.resources.get(at).map(|r| plan.str(r.name).to_string()))
                 }
                 Opcode::PendingMutation | Opcode::FailedMutation | Opcode::FailureMutation => {

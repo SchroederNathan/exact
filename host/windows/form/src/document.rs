@@ -28,25 +28,109 @@ fn read(path: &Path) -> io::Result<Option<String>> {
             "Choose a regular Markdown file up to 16 MiB.",
         ));
     }
+    body(File::open(path)?, LIMIT).map(Some)
+}
+
+fn body(file: impl Read, limit: u64) -> io::Result<String> {
     let mut text = String::new();
-    File::open(path)?
-        .take(LIMIT + 1)
-        .read_to_string(&mut text)?;
-    if text.len() as u64 > LIMIT || text.contains('\0') {
+    file.take(limit + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > limit || text.contains('\0') {
         return Err(io::Error::other(
-            "Use UTF-8 text up to 16 MiB without nulls.",
+            "Use UTF-8 text without nulls within the file size limit.",
         ));
     }
-    Ok(Some(text))
+    Ok(text)
+}
+
+/// A read-only disk snapshot. Keep the handle so a replacement cannot
+/// reuse the same file identifier while the reader considers the results.
+#[cfg(feature = "note-search")]
+pub struct SelectedNote {
+    path: PathBuf,
+    file: File,
+    source: String,
+}
+
+#[cfg(feature = "note-search")]
+impl SelectedNote {
+    pub fn read(path: &Path) -> io::Result<Self> {
+        if !markdown(path) {
+            return Err(io::Error::other("Choose an existing Markdown file."));
+        }
+        #[cfg(windows)]
+        let file = exact_fs::documents::open_local_file(path)?;
+        #[cfg(not(windows))]
+        let file = File::open(path)?;
+        Self::snapshot(path, file)
+    }
+
+    pub fn snapshot(path: &Path, file: File) -> io::Result<Self> {
+        let source = body(&file, 16 * 1024)?;
+        Ok(Self {
+            path: path.into(),
+            file,
+            source,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn text(&self) -> &str {
+        self.source.strip_prefix(BOM).unwrap_or(&self.source)
+    }
+
+    fn verified_source(&self) -> io::Result<String> {
+        let current = Self::read(&self.path)?;
+        #[cfg(windows)]
+        let same = exact_fs::documents::same_local_file(&self.file, &current.file)?;
+        #[cfg(unix)]
+        let same = {
+            use std::os::unix::fs::MetadataExt;
+            let a = self.file.metadata()?;
+            let b = current.file.metadata()?;
+            (a.dev(), a.ino()) == (b.dev(), b.ino())
+        };
+        if !same || current.source != self.source {
+            return Err(io::Error::other(
+                "The note changed. Search again before editing.",
+            ));
+        }
+        Ok(current.source)
+    }
+
+    fn reopen(&self) -> io::Result<FileSession> {
+        // A stale choice must fail before creating a sidecar. Check again under the lease.
+        self.verified_source()?;
+        let mut session = FileSession::acquire(&self.path)?;
+        session.original = Some(self.verified_source()?);
+        Ok(session)
+    }
+}
+
+fn markdown(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("md"))
+}
+
+// Both siblings can be visible to a folder search during a save.
+pub(super) fn draft(parent: &Path) -> io::Result<tempfile::NamedTempFile> {
+    tempfile::Builder::new()
+        .prefix("Draft-")
+        .suffix(".md.pending")
+        .tempfile_in(parent)
+}
+
+#[cfg(any(windows, all(test, feature = "note-search")))]
+pub(super) fn displaced(stage: &Path) -> PathBuf {
+    stage.with_extension("previous")
 }
 
 impl FileSession {
     fn acquire(path: &Path) -> io::Result<Self> {
         let path = std::path::absolute(path)?;
-        if !path
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("md"))
-        {
+        if !markdown(&path) {
             return Err(io::Error::other("Choose a Markdown file ending in .md."));
         }
         let mut lock = path.as_os_str().to_owned();
@@ -102,10 +186,7 @@ impl FileSession {
             ));
         }
         let parent = self.path.parent().unwrap();
-        let mut stage = tempfile::Builder::new()
-            .prefix("Draft-")
-            .suffix(".md")
-            .tempfile_in(parent)?;
+        let mut stage = draft(parent)?;
         stage.write_all(prefix.as_bytes())?;
         stage.write_all(text.as_bytes())?;
         stage.as_file().sync_all()?;
@@ -130,7 +211,7 @@ impl FileSession {
 fn replace(stage: tempfile::TempPath, path: &Path, previous: &str) -> io::Result<()> {
     use windows::Win32::Storage::FileSystem::ReplaceFileW;
     use windows_core::HSTRING;
-    let backup = stage.with_extension("previous.md");
+    let backup = displaced(&stage);
     unsafe {
         ReplaceFileW(
             &HSTRING::from(path),
@@ -143,7 +224,7 @@ fn replace(stage: tempfile::TempPath, path: &Path, previous: &str) -> io::Result
     }
     if read(&backup)?.as_deref() != Some(previous) {
         return Err(io::Error::other(format!(
-            "Another edit is preserved in {}.",
+            "Another edit is preserved in {}. Copy it to a new .md name to read it.",
             backup.display()
         )));
     }
@@ -155,18 +236,30 @@ fn replace(stage: tempfile::TempPath, path: &Path, _: &str) -> io::Result<()> {
     stage.persist(path).map_err(|e| e.error)
 }
 
+enum Source<'a> {
+    Open(&'a Path),
+    New(&'a Path),
+    #[cfg(feature = "note-search")]
+    Selected(&'a SelectedNote),
+}
+
 impl Form {
     /// Bind before presentation so no open text store can lose an edit.
     pub fn bind_document(&mut self, path: &Path) -> Result<(), String> {
-        self.start_document(path, false)
+        self.start_document(Source::Open(path))
     }
 
     /// Publish an empty file under an unused name and retain its lease for editing.
     pub fn create_document(&mut self, path: &Path) -> Result<(), String> {
-        self.start_document(path, true)
+        self.start_document(Source::New(path))
     }
 
-    fn start_document(&mut self, path: &Path, create: bool) -> Result<(), String> {
+    #[cfg(feature = "note-search")]
+    pub fn bind_selected(&mut self, note: &SelectedNote) -> Result<(), String> {
+        self.start_document(Source::Selected(note))
+    }
+
+    fn start_document(&mut self, source: Source<'_>) -> Result<(), String> {
         let [field] = self.fields.as_mut_slice() else {
             return Err("Give the document one editable textarea.".into());
         };
@@ -186,13 +279,23 @@ impl Form {
                 "Open a fixed document with one unrestricted textarea before drawing.".into(),
             );
         }
+        let path = match source {
+            Source::Open(path) | Source::New(path) => path,
+            #[cfg(feature = "note-search")]
+            Source::Selected(note) => note.path(),
+        };
         let explain = |e: io::Error| format!("{}: {e}", path.display());
-        let mut file = if create {
-            FileSession::create(path, "", field.accepted, false).map_err(explain)?
-        } else {
-            let mut file = FileSession::acquire(path).map_err(explain)?;
-            file.original = read(&file.path).map_err(explain)?;
-            file
+        let mut file = match source {
+            Source::New(_) => {
+                FileSession::create(path, "", field.accepted, false).map_err(explain)?
+            }
+            Source::Open(_) => {
+                let mut file = FileSession::acquire(path).map_err(explain)?;
+                file.original = read(&file.path).map_err(explain)?;
+                file
+            }
+            #[cfg(feature = "note-search")]
+            Source::Selected(note) => note.reopen().map_err(explain)?,
         };
         let body = file.original.as_deref().unwrap_or_default();
         file.signature = body.starts_with(BOM);

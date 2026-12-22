@@ -148,7 +148,7 @@ pub struct Command {
     pub scale: Option<f32>,
     pub seconds: Option<f64>,
     pub offscreen: bool,
-    /// A held run presented to a window.
+    /// Present a held run in a window. The Windows runner also sets this on live window starts.
     pub window: bool,
     #[doc(hidden)]
     pub seed: Option<Seed>,
@@ -642,6 +642,10 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
                 println!("script view --size {width}x{height} --scale {scale}");
             }
             world.script = script;
+            #[cfg(windows)]
+            if command.window && !command.offscreen {
+                world.enable_gamepad();
+            }
             if let Some(make) = options.start.consumes() {
                 let reader = world.reader();
                 let mut consumer = world.session.read(|_| make(Run::Live, reader.clone()))?;

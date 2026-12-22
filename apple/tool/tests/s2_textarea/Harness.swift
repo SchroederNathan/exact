@@ -96,8 +96,8 @@ func searchKeyboardDefaults(
   _ field: UITextField, _ keyboard: inout UIKeyboardType,
   _ correction: inout UITextAutocorrectionType
 ) {}
-func searchFieldOwner(_ field: UITextField) -> SessionView? { nil }
 final class Snapshot {
+  var hintReads = 0
   var raw: Snapshot { self }
   var header = ExactSceneHeader()
   var nodes: [UInt32: ExactSceneNode] = [:]
@@ -153,7 +153,10 @@ final class Snapshot {
   }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
-    case .fieldhints: return hints[id] as? T
+    case .chromeitem: return ExactSceneChromeItem() as? T
+    case .fieldhints:
+      hintReads += 1
+      return hints[id] as? T
     case .textcolour: return colours[id] as? T
     case .fieldinsets: return insets[id] as? T
     case .textstyle: return styles[id] as? T
@@ -238,7 +241,8 @@ final class SessionView: UIView {
   func worked(_ kind: String, _ id: UInt32) {
     if kind == "field-write" { writes[id, default: 0] += 1 }
   }
-  func listensToFieldEdits() -> Bool { true }
+  var listenEdits = true
+  func listensToFieldEdits() -> Bool { listenEdits }
   func refuse(_ msg: String) {}
   func rememberFloatingSearch(_ field: UITextField) {}
   func nativeSearchField(_ view: UIView?) -> Bool { false }
@@ -888,11 +892,12 @@ struct TextAreaProbeMain {
     }
     check(single.delegate == nil && area.delegate == nil, "an editor kept its delegate")
     _ = window
+    checkInputSelection()
     print("S2_TEXTAREA_SIM_PASSED")
     exit(0)
   }
 
-  private static func settleSelection() {
+  static func settleSelection() {
     var drained = false
     DispatchQueue.main.async { drained = true }
     let deadline = Date().addingTimeInterval(2)
@@ -1180,6 +1185,7 @@ struct TextAreaProbeMain {
     s.hints[singleID]!.capitalization = 0
     s.hints[singleID]!.correction_off = 1
     s.hints[singleID]!.secure = 1
+    s.hints[singleID]!.selection_change = 1
     _ = host.applyTextInputHints(singleID, single)
     check(single.isSecureTextEntry, "the secure hint did not reach the field")
     check(single.becomeFirstResponder(), "secure field did not focus")
@@ -1189,6 +1195,14 @@ struct TextAreaProbeMain {
     check(
       single.autocapitalizationType == .none && single.autocorrectionType == .no
         && single.spellCheckingType == .no, "a refresh restored suggestions on a secure field")
+    single.text = "abc"
+    single.selectAll(nil)
+    host.textFieldDidChangeSelection(single)
+    settleSelection()
+    check(
+      host.selections.last?.2 == "0 3 none change\n",
+      "secure selection exposed text or lost its range")
+    s.hints[singleID]!.selection_change = 0
     s.hints[singleID]!.returnkey = 0
     check(
       host.applyTextInputHints(singleID, single) && single.returnKeyType == .default,
@@ -1312,6 +1326,7 @@ struct TextAreaProbeMain {
   private static func checkMixedField(_ host: SessionView, _ s: Snapshot, _ single: UITextField) {
     s.setDirection(1, rtl: true)
     s.texts[1] = "א😀ז"
+    s.hints[1]!.selection_change = 1
     host.fieldFace(1)
     func checkAppearance(_ suffix: String = "") {
       check(
@@ -1343,15 +1358,15 @@ struct TextAreaProbeMain {
     single.selectedTextRange = range
     let beforeSingle = host.posts.count
     let singleWrites = host.writes[1]
-    single.setMarkedText("abc", selectedRange: NSRange(location: 1, length: 1))
+    single.setMarkedText("a中c", selectedRange: NSRange(location: 1, length: 1))
     host.edit(single)
     func checkSingle(_ step: String) {
       checkAppearance(" \(step)")
       check(
         host.posts.count == beforeSingle + 1 && host.posts.last?.0.node == 1
-          && host.posts.last?.1 == "א😀abcז", "expected one mixed single-line edit \(step)")
+          && host.posts.last?.1 == "א😀a中cז", "expected one mixed single-line edit \(step)")
       check(
-        single.text == "א😀abcז" && single.markedTextRange.flatMap { single.text(in: $0) } == "abc",
+        single.text == "א😀a中cז" && single.markedTextRange.flatMap { single.text(in: $0) } == "a中c",
         "single-line text or mark changed \(step)")
       check(
         singleSelection() == NSRange(location: 4, length: 1),
@@ -1363,6 +1378,9 @@ struct TextAreaProbeMain {
     host.fieldFace(1)
     host.settleFields()
     checkSingle("after echo")
+    host.textFieldDidChangeSelection(single)
+    settleSelection()
+    check(host.selections.isEmpty, "single-line selection exposed marked text")
     single.unmarkText()
     host.textFieldDidChangeSelection(single)
     host.edit(single)
@@ -1370,7 +1388,7 @@ struct TextAreaProbeMain {
     checkAppearance(" on commit")
     check(host.writes[1] == singleWrites, "rewrote the mixed single-line value on commit")
     check(
-      single.markedTextRange == nil && single.text == "א😀abcז",
+      single.markedTextRange == nil && single.text == "א😀a中cז",
       "single-line commit changed the text or mark")
     guard let caret = singleSelection() else {
       check(false, "single-line commit lost the selection")
@@ -1380,6 +1398,27 @@ struct TextAreaProbeMain {
       caret == NSRange(location: 4, length: 0),
       "single-line commit expected caret {4, 0}, got \(caret)")
     check(host.posts.count == beforeSingle + 1, "commit repeated the mixed single-line edit")
+
+    settleSelection()
+    check(
+      host.selections.count == 1 && host.selections.last?.0 == 1
+        && host.selections.last?.2 == "4 4 none change\nא😀a中cז",
+      "missing single-line selection after composition")
+    let start = single.beginningOfDocument
+    for (a, b) in [(0, 1), (1, 3), (3, 4), (4, 5)] {
+      let left = single.position(from: start, offset: a)!
+      let right = single.position(from: start, offset: b)!
+      single.selectedTextRange = single.textRange(from: left, to: right)
+      host.textFieldDidChangeSelection(single)
+      settleSelection()
+      check(
+        host.selections.last?.2 == "\(a) \(b) none change\nא😀a中cז",
+        "wrong UTF-16 selection at \(a)..<\(b) in a right-to-left field")
+    }
+    s.hints[1]!.selection_change = 0
+    _ = host.applyTextInputHints(1, single)
+    host.selections.removeAll()
+    single.selectedTextRange = single.textRange(from: middle, to: middle)
 
     // A later assignment differs from the live mark. The equal echo above cannot expose an overwrite.
     single.setMarkedText("xyz", selectedRange: NSRange(location: 1, length: 1))

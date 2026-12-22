@@ -11,6 +11,7 @@ use std::{
     sync::LazyLock,
 };
 
+pub(crate) mod columns;
 pub(crate) mod flex;
 mod grid;
 mod scroll;

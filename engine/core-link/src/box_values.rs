@@ -3,24 +3,12 @@ use exact_core::style_ir::{literal, CalcExpr, StylePropId as P, StyleValue as V}
 use exact_kernel_style::{Dimension, RowValue, StyleId, StyleProps};
 
 pub(super) fn supports(p: P) -> bool {
-    p.limit().is_some()
-        || p.scroll_spacing()
-        || p.padding_side().is_some()
-        || p.margin_side().is_some()
+    (p.font_relative_length() && p != P::LETTER_SPACING)
         || p.border_style_side().is_some()
         || p.border_width_side().is_some()
         || matches!(
             p,
-            P::WIDTH
-                | P::HEIGHT
-                | P::ROW_GAP
-                | P::COLUMN_GAP
-                | P::TOP
-                | P::RIGHT
-                | P::BOTTOM
-                | P::LEFT
-                | P::FLEX_BASIS
-                | P::SHRINK
+            P::SHRINK
                 | P::FLEX_GROW
                 | P::BOX_SIZING
                 | P::APPEARANCE

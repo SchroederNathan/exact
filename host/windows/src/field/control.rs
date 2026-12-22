@@ -938,6 +938,13 @@ impl Control {
                 return Ok(true);
             }
         }
+        let ctrl_enter = key == VK_RETURN
+            && self.multiline
+            && self.submit
+            && ctrl
+            && !shift
+            && GetKeyState(VK_LWIN.0.into()) >= 0
+            && GetKeyState(VK_RWIN.0.into()) >= 0;
         match key {
             #[cfg(feature = "field-markdown")]
             VK_S if ctrl && !shift && self.multiline && self.private.is_none() => {
@@ -970,11 +977,16 @@ impl Control {
             VK_RETURN if self.multiline && first_enter && !shift && !ctrl && count == 1 => {
                 self.edit_key(window, EditKey::Enter, count)?;
             }
-            VK_RETURN if self.multiline => {
+            VK_RETURN if self.multiline && !ctrl_enter => {
                 self.edit_key(window, EditKey::Break, count)?;
             }
             VK_RETURN if self.submit => {
-                if !first_enter || ctrl || shift {
+                let valid = if self.multiline {
+                    count == 1
+                } else {
+                    !ctrl && !shift
+                };
+                if !first_enter || !valid {
                     return Ok(true);
                 }
                 self.flush(window)?;
@@ -983,7 +995,7 @@ impl Control {
                     return Ok(true);
                 }
                 let store = self.store();
-                if let Some((field, revision)) = store.submit_target() {
+                if let Some((field, revision)) = store.command_target() {
                     store.stop_group();
                     window.submit(field, displayed, revision)?;
                 }

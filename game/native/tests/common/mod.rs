@@ -642,7 +642,9 @@ pub fn example(name: &str) -> PathBuf {
     } else {
         deps.parent().unwrap()
     };
-    let path = profile.join("examples").join(name);
+    let path = profile
+        .join("examples")
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     assert!(
         path.exists(),
         "{} is not built; fix: run `cargo test -p exact-game-native`, which builds the examples",

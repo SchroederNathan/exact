@@ -288,6 +288,7 @@ final class Snapshot {
   func apply(_ rev: SceneRevision) throws {
     header = rev.header
     if rev.header.whole != 0 {
+      entries.removeAll()
       nodes.removeAll()
       kids.removeAll()
       parents.removeAll()
@@ -411,7 +412,10 @@ final class SessionView: UIView {
   var navigation: [UInt32: UINavigationController] = [:]
   var modals = ModalState()
   var mountedRoots: [UInt32] = []
-  var entryByNode: [UInt32: ExactSceneEntry] = [:]
+  var routeWrites = 0
+  var entryByNode: [UInt32: ExactSceneEntry] = [:] {
+    didSet { routeWrites += 1 }
+  }
   var accessCustom: Set<UInt32> = []
   var accessObjects: [UInt32: (UInt32, UIAccessibilityElement)] = [:]
   var presentedStates: [UInt32: UInt32] = [:]
@@ -608,7 +612,10 @@ struct ReadoutApplierProbeMain {
       nav.setViewControllers([vc], animated: false)
       host.refreshChromeTitles(nil, restored: nav)
     }
+    let writes = host.routeWrites
     _ = try! host.apply(r2)
+    check(host.routeWrites == writes, "a header update rewrote the route index")
+    check(host.entryByNode[20]?.visit == 1, "a header update lost its route")
     host.onAppearance = nil
     host.onProjection = nil
     check(observations == [true], "search restoration must notify once after layout")
@@ -695,6 +702,7 @@ struct ReadoutApplierProbeMain {
     r4a.nextText = [28: "HiddenWhileCovered."]
     r4a.nextCoveredRoutes = [20]
     _ = try! host.apply(r4a)
+    check(host.entryByNode[30]?.visit == 2, "missing covering route")
     check(
       progressView.accessibilityElementsHidden && statusLabel.accessibilityElementsHidden,
       "covered route must mark passive readout accessibilityElementsHidden")
@@ -709,6 +717,7 @@ struct ReadoutApplierProbeMain {
     r4b.removals = [ExactSceneRemoval(table: SceneTable.entry.rawValue, key: 2)]
     r4b.nextCoveredRoutes = []
     _ = try! host.apply(r4b)
+    check(host.entryByNode[30] == nil, "retained a retired covering route")
     check(!progressView.isUserInteractionEnabled, "uncovered readout took touch input")
     check(
       !progressView.accessibilityElementsHidden && !statusLabel.accessibilityElementsHidden,
@@ -946,6 +955,12 @@ struct ReadoutApplierProbeMain {
       vc3.navigationItem.rightBarButtonItems?.contains(where: { $0.customView === progressView })
         == true && chromeOwnsReadoutView(host, 27, progressView),
       "replacement controller claiming surviving readout must keep it in the bar")
+
+    check(host.entryByNode[20]?.visit == 3, "the index kept a replaced visit")
+    let empty = SceneRevision()
+    empty.header = ExactSceneHeader(revision: 14, whole: 1, roots: 0)
+    _ = try! host.apply(empty)
+    check(host.entryByNode.isEmpty, "a full scene kept the previous routes")
 
     if failures.isEmpty {
       print("READOUT_APPLIER_PASSED")

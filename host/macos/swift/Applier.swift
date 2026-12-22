@@ -114,7 +114,8 @@ func includeMacOwners(
       if view.alphaValue != 1 { view.alphaValue = 1 }
       if view.isHidden { view.isHidden = false }
       if view.bounds.origin != .zero { view.setBoundsOrigin(.zero) }
-      if view.frame != .zero { view.frame = .zero }
+      // A static label clears its image on retirement and gets its next frame before attachment.
+      if !(view is SceneTextView), view.frame != .zero { view.frame = .zero }
       if layer.animationKeys() != nil { layer.removeAllAnimations() }
       if !CATransform3DIsIdentity(layer.transform) { layer.transform = CATransform3DIdentity }
       if layer.contents != nil { layer.contents = nil }
@@ -273,6 +274,8 @@ extension SessionView {
     var placementOnly = Set<UInt32>()
     var movedParents = Set<UInt32>()
     var changedColumns: [UInt32] = []
+    let tables = revision.tableMask
+    var listInputsChanged = tables & (1 << SceneTable.paint.rawValue) != 0
     var motion = MacDocumentMotion()
     var extentTriggers = Set<UInt32>()
     var scrollExtentDirty = Set<UInt32>()
@@ -374,6 +377,11 @@ extension SessionView {
             }
           }
         }
+        if !sameChildren || row.children_count == 0,
+          row.kind == SceneKind.scroll.rawValue || row.flags & SceneFlag.scrolls != 0
+        {
+          listInputsChanged = true
+        }
         guard let before else { continue }
         if before.generation != row.generation { transitions.placing(self, snapshot, row.node) }
         if !newScale, sameChildren, before.x != row.x || before.y != row.y,
@@ -399,7 +407,7 @@ extension SessionView {
     let positions = ScrollPositionWrites(revision, snapshot)
     accessibilityRoots += try snapshot.apply(revision)
     // A delta can leave rows from any earlier revision in the snapshot.
-    snapshot.seenTables = (whole ? 0 : snapshot.seenTables) | revision.tableMask
+    snapshot.seenTables = (whole ? 0 : snapshot.seenTables) | tables
     fades.retire(self, snapshot, removed, whole) { appRowRecycleContainsOld(recyclePlan, $0) }
     let changedRoots = routeRoots.update(self, snapshot, revision)
     refreshShownAuthority(session!, snapshot)
@@ -487,6 +495,7 @@ extension SessionView {
       for r in revision.removals
       where r.table != SceneTable.node.rawValue && r.table != SceneTable.entry.rawValue {
         let id = UInt32(truncatingIfNeeded: r.key)
+        if r.table == SceneTable.paint.rawValue { listInputsChanged = true }
         if r.table == SceneTable.authored.rawValue { placementOnly.removeAll() }
         placementOnly.remove(id)
         set.insert(id)
@@ -718,8 +727,11 @@ extension SessionView {
     if (whole && !firstMount) || snapshot.hasTable(.site) {
       applyMacGroupedLines(self, snapshot, placementIds)
     }
+    // List height alone leaves the section slots and the inherited background intact.
+    // A placed section or header still invalidates its own list.
+    let changedLists = listInputsChanged ? touched : []
     applyMacSectionHeaders(
-      self, snapshot, placementIds, changed: whole || newScale ? nil : touched)
+      self, snapshot, placementIds, changed: whole || newScale ? nil : changedLists)
     lastApplyPlacementCount = placedCount
 
     // Keyed siblings can trade places without changing their frames, superview or z-index.
@@ -957,6 +969,7 @@ extension SessionView {
       retireView(id)
       if !wantGlyph, let pooled = reusePooled(2) { return pooled }
       if let saved = wantGlyph ? retiredViews.glyphs.popLast() : retiredViews.labels.popLast() {
+        if !wantGlyph, macScaleCollapsed(snapshot, id) { saved.frame = .zero }
         return install(saved, reused: true)
       }
       return install(wantGlyph ? makeMacGlyphTextView() : SceneTextView(frame: .zero))

@@ -1,4 +1,4 @@
-use super::{Background, Model, Rect, ONE};
+use super::{paint::Ground, Model, Rect, ONE};
 use wayland_client::{globals::GlobalList, EventQueue};
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3, zwp_text_input_v3,
@@ -11,6 +11,8 @@ use wayland_protocols::wp::{
 #[path = "../../wayland/wire.rs"]
 mod wire;
 use wire::*;
+#[cfg(feature = "wayland-fields")]
+mod clipboard;
 
 // Only combine focus with activation when the entire click arrived together.
 fn defer_focus(click: bool, waiting: usize, immediate: bool, reply: bool) -> bool {
@@ -29,7 +31,12 @@ pub(super) enum Input {
     Compose(Box<zwp_text_input_v3::Event>),
     Modifiers(u32, u32, u32, u32),
     WindowFocus(bool),
-    KeyDown(u32),
+    KeyDown(u32, #[cfg(feature = "wayland-fields")] u32),
+    #[cfg(feature = "wayland-fields")]
+    Selection(
+        Option<wayland_client::protocol::wl_data_offer::WlDataOffer>,
+        Option<String>,
+    ),
     PointerDown(f32, f32),
     PointerUp(f32, f32),
     PointerLeave,
@@ -69,13 +76,12 @@ fn redraw(last: Option<Footprint>, next: Option<Footprint>) -> Option<Rect> {
 impl Model {
     // Every control, including focus and scroll indicators, paints inside its clip.
     fn footprint(&self, page: usize) -> Option<Footprint> {
-        if self.first.is_some() || self.scale != ONE {
+        if self.first.is_some() || self.scale != ONE || self.bar_height() != 0 {
             return None;
         }
-        let Background::Pixels(p) = self.ground.as_ref()? else {
+        let Ground::Solid(color) = self.ground else {
             return None;
         };
-        let color = p[..].try_into().ok()?;
         let area = self
             .placed
             .iter()
@@ -87,6 +93,8 @@ impl Model {
 }
 
 struct Output {
+    #[cfg(feature = "wayland-fields")]
+    clipboard: Option<Box<clipboard::Clipboard>>,
     viewport: Option<wp_viewport::WpViewport>,
     /// A frame is with the compositor, which has not yet asked for the next.
     waiting: usize,
@@ -118,7 +126,7 @@ pub(in crate::desktop) fn prepare(connection: Connection) -> Option<Display> {
 pub(super) fn run(
     display: Display,
     host: &mut Model,
-    name: &str,
+    app_id: &str,
     text_input: bool,
 ) -> Result<(), String> {
     let Display {
@@ -134,6 +142,11 @@ pub(super) fn run(
     let seat: Option<wl_seat::WlSeat> = globals.bind(&handle, 3..=5, ()).ok();
     // Some compositors send enter only at surface focus. Bind before mapping,
     // but enable only for the lifetime of a focused editor.
+    #[cfg(feature = "wayland-fields")]
+    let clipboard = seat
+        .as_ref()
+        .filter(|_| text_input)
+        .and_then(|s| clipboard::Clipboard::bind(&globals, s, &handle));
     let mut method = seat.filter(|_| text_input).and_then(|seat| {
         let manager: zwp_text_input_manager_v3::ZwpTextInputManagerV3 =
             globals.bind(&handle, 1..=1, ()).ok()?;
@@ -153,15 +166,25 @@ pub(super) fn run(
         (views.get_viewport(&surface, &handle, ()), density)
     });
     let output = Output {
+        #[cfg(feature = "wayland-fields")]
+        clipboard,
         viewport: units.map(|(view, _)| view),
         waiting: 0,
         urgent: false,
     };
-    let mut state = Surface::open(name, surface, shm, base, shapes, output, &handle);
+    let identity = Identity {
+        title: &host.name,
+        app_id,
+    };
+    let mut state = Surface::open(identity, surface, shm, base, shapes, output, &handle);
 
     let mut focus_until = None;
     loop {
         host.receive()?;
+        #[cfg(feature = "wayland-fields")]
+        if let Some(c) = &mut state.output.clipboard {
+            c.pump(host)
+        }
         focus_until = focus_until.filter(|&at| at > Instant::now());
         if state.configured
             && (state.pending_configure
@@ -190,6 +213,11 @@ pub(super) fn run(
             .into_iter()
             .chain(host.access_deadline())
             .chain(focus_until)
+            .min();
+        #[cfg(feature = "wayland-fields")]
+        let deadline = deadline
+            .into_iter()
+            .chain(state.output.clipboard.as_ref().and_then(|c| c.deadline()))
             .min();
         let wait = deadline.map(|at| {
             let left = at.saturating_duration_since(Instant::now());
@@ -244,7 +272,25 @@ pub(super) fn run(
                         host.point_field(x, true);
                     }
                 }
-                Input::KeyDown(code) => host.key(code),
+                #[cfg(not(feature = "wayland-fields"))]
+                Input::KeyDown(code) => host.key(code, false),
+                #[cfg(feature = "wayland-fields")]
+                Input::KeyDown(code, serial) => {
+                    if !state
+                        .output
+                        .clipboard
+                        .as_mut()
+                        .is_some_and(|c| c.shortcut(host, code, serial, &handle))
+                    {
+                        host.key(code, false);
+                    }
+                }
+                #[cfg(feature = "wayland-fields")]
+                Input::Selection(offer, mime) => {
+                    if let Some(c) = &mut state.output.clipboard {
+                        c.select(offer, mime)
+                    }
+                }
                 Input::Compose(event) => {
                     if let Some(m) = &mut method {
                         m.receive(host, *event);
@@ -256,7 +302,13 @@ pub(super) fn run(
                         map.masks(d, l, k, g)
                     }
                 }
-                Input::WindowFocus(active) => host.window_focus(active),
+                Input::WindowFocus(active) => {
+                    #[cfg(feature = "wayland-fields")]
+                    if let Some(c) = state.output.clipboard.as_mut().filter(|_| !active) {
+                        c.select(None, None)
+                    }
+                    host.window_focus(active);
+                }
                 Input::TouchDown(id, x, y) if host.touch.is_none() => {
                     host.touch = Some((id, x, y));
                     host.press(x, y, true);
@@ -293,13 +345,15 @@ pub(super) fn run(
         }
         if let (Some((code, at)), Some((_, period))) = (state.held, state.repeat) {
             if Instant::now() >= at {
-                host.key(code);
+                host.key(code, true);
                 state.held = Some((code, Instant::now() + period));
             }
         }
     }
 }
 impl Input {
+    #[cfg(feature = "wayland-fields")]
+    const KEY_DOWN: fn(u32, u32) -> Self = Self::KeyDown;
     const RESIZE: Option<fn(u32, u32) -> Self> = Some(Self::Resize);
     const KEY_UP: Option<fn(u32) -> Self> = None;
     fn repeats(code: u32) -> bool {

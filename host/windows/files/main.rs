@@ -298,7 +298,7 @@ impl Folder {
 
     fn worker(mut self) -> Result<DirectoryCalls, String> {
         let (send, recv) = mpsc::sync_channel::<(Request, Answer)>(2);
-        let calls = DirectoryCalls(send, PicturePreview::default());
+        let calls = DirectoryCalls(send, PicturePreview::local_files());
         let preview = calls.1.clone();
         std::thread::Builder::new()
             .name("Directory".into())

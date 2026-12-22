@@ -1152,17 +1152,61 @@ fn check_picker(
 }
 
 #[test]
-fn file_picker_publishes_filters_and_preserves_order_across_both_events() {
-    use exact_engine_api::{ShownInput, ShownInputs};
-    let plan=contract::compile(r#"component App:
+fn file_cancel_needs_no_carried_properties() {
+    let plan = contract::compile(
+        r#"component App:
+  state cancelled = false
+  action stop:
+    cancelled = true
+  view:
+    input type="file" cancel=stop aria-label="Import"
+"#,
+    )
+    .unwrap();
+    let column = StyleColumn::Ios;
+    let mut links = exact_core_link::dynamic(column);
+    links.columns = None;
+    let host = HostInputs {
+        viewport: exact_engine_api::DEFAULT_VIEWPORT,
+        platform: Box::new(FixedMeasure),
+        column,
+    };
+    type Product = CoreEngine<true, true, true, { !exact_core_plan::CARRIED }>;
+    let mut engine = Product::product(plan, 1, host, links).unwrap();
+    engine.open("/").unwrap();
+    let revision = engine.take_revision().unwrap().unwrap();
+    let mut scene = Snapshot::default();
+    scene.apply(&revision).unwrap();
+    let input = scene.roots()[0];
+    assert_eq!(scene.item(input).unwrap().node.kind, Kind::File as u32);
+    assert_eq!(
+        scene
+            .row::<exact_scene::FormControl>(input)
+            .map(|r| r.0.flags),
+        Some(64)
+    );
+}
+
+#[test]
+fn file_picker_cancels_only_on_the_original_mount_and_preserves_selection_order() {
+    use exact_engine_api::ShownInputs;
+    let plan = contract::compile(r#"component App:
   state log = ""
+  state replaced = false
+  action cancelled:
+    log = log + "cancel "
   action preview(files: Picked[]):
-    log = files.map(f => f.name).join(",")
+    log = log + files.map(f => f.name).join(",")
   action picked(files: Picked[]):
     log = log + " " + files.map(f => f.path + " " + f.type + " " + f.size.toString()).join(",")
+    replaced = true
   view:
     column:
-      input type="file" accept="image/*" multiple input=preview change=picked aria-label="Choose Photos" testId="files"
+      input type="file" multiple change=picked aria-label="Upload" testId="plain"
+      if replaced:
+        input type="file" cancel=cancelled aria-label="New draft" testId="replacement"
+      else:
+        input type="file" accept="image/*" multiple input=preview change=picked cancel=cancelled aria-label="Choose Photos" testId="files"
       text log testId="log"
 "#).unwrap();
     let mut engine = CoreEngine::new(
@@ -1193,11 +1237,35 @@ fn file_picker_publishes_filters_and_preserves_order_across_both_events() {
 
     assert_eq!(node.kind, Kind::File as u32);
     assert_eq!(scene.row::<exact_scene::Text>(file).unwrap().1, "image/*");
-    assert_eq!(
-        scene.row::<exact_scene::FormControl>(file).unwrap().0.flags,
-        32
-    );
+    let flags = |id| scene.row::<exact_scene::FormControl>(id).unwrap().0.flags;
+    assert_eq!(flags(find("plain")), 32);
+    assert_eq!(flags(file), 32 | 64);
     let target = Target::new(scene.header.revision, file, node.generation);
+    let post = |engine: &mut CoreEngine, target: Target, kind, value: &str| {
+        let event = Event::Native {
+            target,
+            kind,
+            value: value.into(),
+            request: 0,
+        };
+        assert_eq!(
+            engine.post_shown(identity, target.revision, target.generation, event),
+            Verdict::Queued
+        );
+    };
+    let other = Target::new(
+        scene.header.revision,
+        log,
+        scene.item(log).unwrap().node.generation,
+    );
+    post(&mut engine, other, NativeEvent::FileCancel, "");
+    assert_eq!(engine.run(), Verdict::Dropped);
+    post(&mut engine, target, NativeEvent::FileCancel, "unexpected");
+    assert_eq!(engine.run(), Verdict::AppRefused);
+    post(&mut engine, target, NativeEvent::FileCancel, "");
+    assert_eq!(engine.run(), Verdict::Accepted);
+    apply_next(&mut engine, &mut scene);
+    assert_eq!(scene.row::<exact_scene::Text>(log).unwrap().1, "cancel ");
     let wire = [
         "app:/tmp/picked/a/0",
         "one.png",
@@ -1210,29 +1278,18 @@ fn file_picker_publishes_filters_and_preserves_order_across_both_events() {
     ]
     .join("\0");
     for kind in [NativeEvent::ControlInput, NativeEvent::ControlChange] {
-        let event = Event::Native {
-            target,
-            kind,
-            value: wire.clone(),
-            request: 0,
-        };
-        assert_eq!(
-            engine.post_shown(
-                identity,
-                target.revision,
-                target.generation,
-                ShownInput::from(event)
-            ),
-            Verdict::Queued
-        );
+        post(&mut engine, target, kind, &wire);
     }
     for _ in 0..2 {
         assert_eq!(engine.run(), Verdict::Accepted);
         apply_next(&mut engine, &mut scene);
     }
+    post(&mut engine, target, NativeEvent::FileCancel, "");
+    assert_eq!(engine.run(), Verdict::Dropped);
+    assert!(engine.take_revision().unwrap().is_none());
     assert_eq!(
         scene.row::<exact_scene::Text>(log).unwrap().1,
-        "one.png,two.jpg app:/tmp/picked/a/0 image/png 15,app:/tmp/picked/a/1 image/jpeg 24"
+        "cancel one.png,two.jpg app:/tmp/picked/a/0 image/png 15,app:/tmp/picked/a/1 image/jpeg 24"
     );
 }
 

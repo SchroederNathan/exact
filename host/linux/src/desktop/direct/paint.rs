@@ -1,5 +1,5 @@
 use super::*;
-use cairo::Context as Canvas;
+use cairo::{Context as Canvas, Format::Rgb24, ImageSurface};
 use exact_core_plan::lists::program::Snapshot;
 use pango::{shape_with_flags, ShapeFlags};
 use pangocairo::functions::{create_layout, show_layout};
@@ -22,6 +22,17 @@ fn ring(ctx: &Canvas, r: Rect) -> Result<(), String> {
     path(ctx, Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2));
     ctx.stroke().map_err(|e| e.to_string())
 }
+// Balance the opposite inset when there is room to keep the title centered.
+#[cfg(feature = "wayland-routes")]
+fn header_title(bar: Rect, back: i32) -> Rect {
+    let width = if bar.w >= 3 * back {
+        bar.w - 2 * back
+    } else {
+        bar.w - back
+    };
+    Rect::new(back, 0, width, bar.h)
+}
+
 fn layout(ctx: &Canvas) -> pango::Layout {
     let layout = create_layout(ctx);
     layout.set_font_description(Some(&pango::FontDescription::from_string("Sans 10")));
@@ -78,37 +89,26 @@ fn committed_hit(
     })
 }
 
+type TextRuns = [(accesskit::NodeId, accesskit::Node)];
+
 // Walk the shaped line once in visual order. A single accessible run
 // can describe either direction, but cannot describe a direction change.
-fn locate(run: &mut accesskit::Node, value: &str, layout: &pango::Layout, x: i32, y: i32) {
-    use accesskit::TextDirection;
+fn locate(runs: &mut TextRuns, value: &str, layout: &pango::Layout, x: i32, y: i32) {
+    use accesskit::TextDirection::{LeftToRight, RightToLeft};
     if value.is_empty() || layout.text().as_str() != value {
         return;
     }
     let rtl = layout.direction(0) == pango::Direction::Rtl;
-    let (_, r) = layout.extents();
-    let px = |i: i32| f64::from(i) / f64::from(pango::SCALE);
-    let x0 = f64::from(x) + px(r.x());
-    let y0 = f64::from(y) + px(r.y());
-    let mut positions = Vec::with_capacity(run.character_lengths().len());
-    let mut widths = Vec::with_capacity(run.character_lengths().len());
     let mut bytes = value.char_indices();
     let mut iter = layout.iter();
+    let mut boxes = Vec::with_capacity(value.chars().count());
     loop {
         let next = if rtl { bytes.next_back() } else { bytes.next() };
         if next.map(|(i, _)| i) != Some(iter.index() as usize) {
             return;
         }
         let b = iter.char_extents();
-        let left = px(b.x()) - px(r.x());
-        let width = px(b.width());
-        let offset = if rtl {
-            px(r.width()) - left - width
-        } else {
-            left
-        };
-        positions.push(offset as f32);
-        widths.push(width as f32);
+        boxes.push((b.x(), b.width()));
         if !iter.next_char() {
             break;
         }
@@ -117,28 +117,41 @@ fn locate(run: &mut accesskit::Node, value: &str, layout: &pango::Layout, x: i32
         return;
     }
     if rtl {
-        positions.reverse();
-        widths.reverse();
+        boxes.reverse();
     }
-    run.set_bounds(accesskit::Rect::new(
-        x0,
-        y0,
-        x0 + px(r.width()),
-        y0 + px(r.height()),
-    ));
-    run.set_text_direction(if rtl {
-        TextDirection::RightToLeft
-    } else {
-        TextDirection::LeftToRight
-    });
-    run.set_character_positions(positions);
-    run.set_character_widths(widths);
+    let (_, r) = layout.extents();
+    let px = |i: i32| f64::from(i) / f64::from(pango::SCALE);
+    let top = f64::from(y) + px(r.y());
+    let bottom = top + px(r.height());
+    let screen = |i| f64::from(x) + px(i);
+    for ((_, run), chars) in runs.iter_mut().zip(boxes.chunks(access::RUN)) {
+        let last = chars.len() - 1;
+        let (a, b) = if rtl { (last, 0) } else { (0, last) };
+        let left = chars[a].0;
+        let right = chars[b].0 + chars[b].1;
+        let mut positions = Vec::with_capacity(chars.len());
+        let mut widths = Vec::with_capacity(chars.len());
+        for &(start, width) in chars {
+            let offset = if rtl {
+                right - start - width
+            } else {
+                start - left
+            };
+            positions.push(px(offset) as f32);
+            widths.push(px(width) as f32);
+        }
+        let bounds = accesskit::Rect::new(screen(left), top, screen(right), bottom);
+        run.set_bounds(bounds);
+        run.set_text_direction(if rtl { RightToLeft } else { LeftToRight });
+        run.set_character_positions(positions);
+        run.set_character_widths(widths);
+    }
 }
 
 impl Model {
-    pub(super) fn locate_text(&self, target: Target, value: &str, run: &mut accesskit::Node) {
+    pub(super) fn locate_text(&self, target: Target, value: &str, runs: &mut TextRuns) {
         if let Some(field) = self.fields.borrow().get(&target) {
-            locate(run, value, &field.layout, field.x, field.y);
+            locate(runs, value, &field.layout, field.x, field.y);
         }
     }
 }
@@ -175,11 +188,7 @@ impl Model {
             .and_then(|field| field.hit(e, x));
         self.dirty |= e.cancel_mark();
         if let Some(i) = hit {
-            self.dirty |= i != e.cursor || (!extend && i != e.anchor);
-            e.cursor = i;
-            if !extend {
-                e.anchor = i;
-            }
+            self.dirty |= e.select(if extend { e.anchor } else { i }, i);
         }
     }
 
@@ -362,6 +371,37 @@ fn retained(overlap: Option<(i32, i32)>, row: Rect) -> bool {
     overlap.is_some_and(|(start, end)| row.y >= start && row.y + row.h <= end)
 }
 
+pub(super) enum Ground {
+    Solid([u8; 4]),
+    Image(ImageSurface),
+}
+
+impl Ground {
+    pub(super) fn new(background: Background, (w, h): (u32, u32)) -> Result<Self, String> {
+        let data = match background {
+            Background::Pixels(p) => {
+                if let Ok(color) = p[..].try_into() {
+                    return Ok(Self::Solid(color));
+                }
+                p
+            }
+            Background::Fills(fills) => {
+                let mut dest = crate::Frame::new(w, h, 0xffffffff);
+                for q in fills {
+                    q.rasterize(&mut dest);
+                }
+                dest.pixels.iter().flat_map(|p| p.to_ne_bytes()).collect()
+            }
+        };
+        if data.len() != (w as usize) * (h as usize) * 4 {
+            return Err("ground size mismatch".into());
+        }
+        ImageSurface::create_for_data(data, Rgb24, w as i32, h as i32, w as i32 * 4)
+            .map(Self::Image)
+            .map_err(|e| e.to_string())
+    }
+}
+
 impl Model {
     fn rows(
         &self,
@@ -443,41 +483,45 @@ impl Model {
         .then_some((top, data.height))
     }
     fn base(&self, ctx: &Canvas) -> Result<(), String> {
-        let (w, h) = self.frame.size;
-        let data = match &self.ground {
-            Some(Background::Pixels(p)) if p.len() == 4 => {
-                let rgb = u32::from_ne_bytes(p[..].try_into().unwrap());
-                color(ctx, rgb << 8 | 255);
-                return ctx.paint().map_err(|e| e.to_string());
-            }
-            Some(Background::Pixels(p)) => p.clone(),
-            Some(Background::Fills(f)) => {
-                let mut dest = crate::Frame::new(w, h, 0xffffffff);
-                for q in f {
-                    q.rasterize(&mut dest);
-                }
-                dest.pixels.iter().flat_map(|p| p.to_ne_bytes()).collect()
-            }
-            None => {
-                color(ctx, 0xffffffff);
-                return ctx.paint().map_err(|e| e.to_string());
-            }
-        };
-        if data.len() != (w as usize) * (h as usize) * 4 {
-            return Err("ground size mismatch".into());
+        match &self.ground {
+            Ground::Solid(pixel) => color(ctx, u32::from_ne_bytes(*pixel) << 8 | 255),
+            Ground::Image(image) => ctx
+                .set_source_surface(image, 0., f64::from(self.bar_height()))
+                .map_err(|e| e.to_string())?,
         }
-        let image = cairo::ImageSurface::create_for_data(
-            data,
-            cairo::Format::Rgb24,
-            w as i32,
-            h as i32,
-            w as i32 * 4,
-        )
-        .map_err(|e| e.to_string())?;
-        ctx.set_source_surface(image, 0., 0.)
-            .map_err(|e| e.to_string())?;
         ctx.paint().map_err(|e| e.to_string())
     }
+    #[cfg(feature = "wayland-routes")]
+    fn draw_header(&self, ctx: &Canvas) -> Result<(), String> {
+        let w = self.viewport.0 as i32;
+        let h = self.bar_height();
+        let bar = Rect::new(0, 0, w, h);
+        fill(ctx, bar, 0xf1f2f4ff)?;
+        let label = layout(ctx);
+        let draw = |text: &str, r: Rect| {
+            ctx.save().map_err(|e| e.to_string())?;
+            path(ctx, r);
+            ctx.clip();
+            label.set_width(r.w.saturating_mul(pango::SCALE));
+            label.set_text(text);
+            caption(ctx, &label, r);
+            ctx.restore().map_err(|e| e.to_string())
+        };
+        let mut title = bar;
+        if let Some((hit, rect)) = self.back_button() {
+            fill(ctx, rect, 0xe0e6efff)?;
+            draw("Back", rect)?;
+            if self.focused == Some(hit) {
+                ring(ctx, rect)?;
+            }
+            title = header_title(bar, rect.w);
+        }
+        if !title.is_empty() {
+            draw(self.frame.title.as_deref().unwrap_or(&self.name), title)?;
+        }
+        Ok(())
+    }
+
     fn draw(&self, ctx: &Canvas, covered: bool, overlap: Option<(i32, i32)>) -> Result<(), String> {
         if let Some(first) = &self.first {
             color(ctx, 0xffffffff);
@@ -497,6 +541,10 @@ impl Model {
         }
         if !covered {
             self.base(ctx)?;
+        }
+        #[cfg(feature = "wayland-routes")]
+        if self.routed {
+            self.draw_header(ctx)?;
         }
         self.fields.borrow_mut().clear();
         for p in &self.placed {
@@ -583,9 +631,9 @@ impl Model {
         // SAFETY: the image and canvas stay local and drop before commit. Cached
         // Pango layouts retain text and font data only.
         let surface = unsafe {
-            cairo::ImageSurface::create_for_data_unsafe(
+            ImageSurface::create_for_data_unsafe(
                 page.as_mut_ptr(),
-                cairo::Format::Rgb24,
+                Rgb24,
                 w as i32,
                 h as i32,
                 w as i32 * 4,

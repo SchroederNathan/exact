@@ -1337,3 +1337,67 @@ fn optional_display_and_computed_position_select_independent_readers() {
         }
     }
 }
+
+#[test]
+fn unreadable_animation_names_the_binding_at_open_and_on_a_later_mount() {
+    let source = r#"keyframes wiggle:
+  from rotate="0deg"
+  to rotate="10deg"
+
+component App:
+  state open = false
+  state delay = 1200
+  action show:
+    open = true
+  view:
+    main:
+      if open:
+        view animation=`wiggle 5s ${delay}ms`
+"#;
+    // The product has a dynamic paint reader, but no entry for the computed string.
+    let links = Links {
+        styles: Some(
+            &const {
+                StyleUnit {
+                    parse: |p, b, value| {
+                        if b.is_style(StyleId::Animation) {
+                            return None;
+                        }
+                        (DYNAMIC.styles.unwrap().parse)(p, b, value)
+                    },
+                    ..*DYNAMIC.styles.unwrap()
+                }
+            },
+        ),
+        ..DYNAMIC
+    };
+    let space = Constraints::new(320 * 64, 640 * 64);
+    let open = |p: &Plan| boot_selected(p, 1, space, "/", 0., links);
+    let hidden = plan(source);
+    let no_reader = Links {
+        styles: Some(
+            &const {
+                StyleUnit {
+                    paint: Some(&paint::BOUND),
+                    ..*DYNAMIC.styles.unwrap()
+                }
+            },
+        ),
+        ..DYNAMIC
+    };
+    let admission = no_reader.admit(&hidden).unwrap();
+    assert_eq!(admission.missing.get("animation.unreadable"), Some(&1));
+    let visible = plan(&source.replace("open = false", "open = true"));
+    let reason = open(&visible).err().expect("first publication must fail");
+    assert!(reason.starts_with("Invalid `animation` binding "));
+    let mut session = open(&hidden).unwrap();
+    let epoch = session.reader().epoch();
+    for _ in 0..2 {
+        let error = session.action(exact_plan::ActionsId(0), &[]).unwrap_err();
+        let ActionError::MalformedStyle { binding } = error else {
+            panic!("{error:?}")
+        };
+        assert!(style_refusal(&hidden, binding).starts_with("Invalid `animation` binding "));
+        assert_eq!(session.reader().epoch(), epoch);
+    }
+}

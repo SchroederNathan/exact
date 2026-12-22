@@ -1229,7 +1229,7 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a [u32] {
     if let Some(cold) = &plan.facts.cold_region {
         &cold.slots
     } else {
-        plan.facts.slots.get_or_init(|| active::reached(plan))
+        &active::reached(plan).slots
     }
 }
 pub(crate) const RUNTIME: &str = include_str!("resource.js");

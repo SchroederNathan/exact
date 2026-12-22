@@ -1,11 +1,12 @@
 //! Capability-described prebuilt host manifest (`apple/manifest.json`) and
 //! fail-closed ABI, commit, and executable-digest verification (`LLP 1242` D2–D3).
 
-use crate::fs_confined::{join_confined, read_no_follow};
+use crate::fs_confined::{manifest_entry, read_no_follow};
 use crate::manifest_impact::CORE_ADMISSION_DIGEST;
 use crate::{SdkTarget, StampError};
 use exact_core_plan::StyleColumn;
 use exact_module_schema::closure::{ArtifactKind, ArtifactSurfaceSet};
+use exact_toolchain_api::macho::{self, MachoPolicy};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -238,6 +239,7 @@ pub struct VerifiedHost {
     pub template: HostTemplate,
     pub bundle_dir: PathBuf,
     pub executable_path: PathBuf,
+    pub(crate) stamped_executable: String,
     pub(crate) executable: Vec<u8>,
     pub ledger: BTreeMap<String, u64>,
     pub unpinned_host_pack: bool,
@@ -252,46 +254,6 @@ impl VerifiedHost {
     pub(crate) fn device(&self) -> bool {
         self.manifest.target == SdkTarget::Device.artifact_target()
     }
-}
-
-// Only a per-app link can supply Simulator entitlements. Inspect Mach-O
-// load commands, since an unsigned executable can still carry both sections.
-fn unsigned_slice(cpu: u32, bytes: &[u8]) -> Option<()> {
-    fn word(data: &[u8], at: usize) -> Option<u32> {
-        Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?))
-    }
-    if word(bytes, 0)? != 0xfeed_facf || word(bytes, 4)? != cpu || word(bytes, 12)? != 2 {
-        return None;
-    }
-    let mut commands = bytes.get(32..)?.get(..word(bytes, 20)? as usize)?;
-    let count = word(bytes, 16)?;
-    for _ in 0..count {
-        let size = word(commands, 4)? as usize;
-        if size < 8 || !size.is_multiple_of(8) {
-            return None;
-        }
-        let (command, rest) = commands.split_at_checked(size)?;
-        commands = rest;
-        match word(command, 0)? {
-            0x1d => return None, // LC_CODE_SIGNATURE
-            0x19 => {
-                // LC_SEGMENT_64
-                let sections = command.get(72..)?;
-                if sections.len() != word(command, 64)?.checked_mul(80)? as usize {
-                    return None;
-                }
-                for section in sections.chunks_exact(80) {
-                    if section.starts_with(b"__entitlements\0")
-                        || section.starts_with(b"__ents_der\0")
-                    {
-                        return None;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    (count > 0 && commands.is_empty()).then_some(())
 }
 
 impl HostPackManifest {
@@ -386,7 +348,7 @@ impl HostPackManifest {
         allow_unpinned_host_pack: bool,
         sdk: SdkTarget,
     ) -> Result<VerifiedHost, StampError> {
-        let path = join_confined(host_pack_dir, HOST_MANIFEST_REL_PATH)?;
+        let path = manifest_entry(host_pack_dir, HOST_MANIFEST_REL_PATH)?;
         let mut manifest = Self::load_metadata_only(&path)?;
         let core = expected_commit.unwrap_or(&manifest.commit);
         let unpinned_host_pack = manifest.commit != core;
@@ -398,8 +360,14 @@ impl HostPackManifest {
         );
         let (template, bundle_dir, executable_path, executable) = loop {
             let template = manifest.select_template(sdk)?.clone();
-            let bundle_dir = join_confined(host_pack_dir, &template.bundle_dir)?;
-            let executable_path = join_confined(&bundle_dir, &template.executable_name)?;
+            check!(
+                macho::names_file(Path::new(&template.executable_name)),
+                "stamp.invalid-path",
+                "Expected an executable file name, got {:?}",
+                template.executable_name
+            );
+            let bundle_dir = manifest_entry(host_pack_dir, &template.bundle_dir)?;
+            let executable_path = manifest_entry(&bundle_dir, &template.executable_name)?;
             let executable = read_no_follow(&executable_path)?;
             let actual_sha = sha256_hex(&executable);
             check!(
@@ -408,10 +376,13 @@ impl HostPackManifest {
                 "host executable sha256 {actual_sha} != manifest {}",
                 template.executable_sha256
             );
-            if exact_toolchain_api::macho::visit_slices(
+            if macho::visit_slices(
                 &executable,
                 |_| (),
-                |cpu, bytes| unsigned_slice(cpu, bytes).ok_or(()),
+                |cpu, bytes| {
+                    macho::verify_slice(cpu, bytes, &template.executable_name, MachoPolicy::Stamp)
+                        .map_err(|_| ())
+                },
             )
             .is_ok()
             {
@@ -425,9 +396,12 @@ impl HostPackManifest {
                 sdk.as_str()
             );
         };
+        let inside = executable_path.strip_prefix(&bundle_dir).unwrap();
+        let stamped_executable = macho::ios_executable_path(inside, &template.executable_name)
+            .map_err(|e| StampError::new("stamp.invalid-path", e.to_string()))?;
         let ledger = match &template.ledger_path {
             Some(rel) => {
-                let p = join_confined(host_pack_dir, rel)?;
+                let p = manifest_entry(host_pack_dir, rel)?;
                 serde_json::from_slice(&read_no_follow(&p)?).map_err(|e| {
                     StampError::new("stamp.ledger-invalid", format!("invalid ledger: {e}"))
                 })?
@@ -439,6 +413,7 @@ impl HostPackManifest {
             template,
             bundle_dir,
             executable_path,
+            stamped_executable,
             executable,
             ledger,
             unpinned_host_pack,

@@ -19,12 +19,21 @@ fn plan() -> Result<Plan, String> {
 struct Playlist {
     files: MediaFiles,
     names: Option<PlaylistNames>,
+    seed: u32,
     rows: Vec<(String, String, &'static str)>,
 }
 
 impl Playlist {
-    fn choose(paths: &[PathBuf], confirm: impl FnOnce() -> bool) -> Result<Option<Self>, String> {
-        let paths = selected_tracks(paths)?;
+    fn select(
+        paths: &[PathBuf],
+        review: impl FnOnce(PlaylistNames) -> Result<Vec<PathBuf>, String>,
+        confirm: impl FnOnce() -> bool,
+    ) -> Result<Option<Self>, String> {
+        let selected = selected_tracks(paths, review)?;
+        if selected.is_empty() {
+            return Ok(None);
+        }
+        let paths: Vec<_> = selected.iter().map(PathBuf::as_path).collect();
         let prefix = getrandom::u64().map_err(|e| e.to_string())?;
         let mut rows = Vec::new();
         let mut tracks = Vec::new();
@@ -54,6 +63,7 @@ impl Playlist {
         Ok(Some(Self {
             files,
             names: PlaylistNames::new(&paths),
+            seed: getrandom::u32().map_err(|e| e.to_string())?,
             rows,
         }))
     }
@@ -105,7 +115,13 @@ fn selected_files(_: &[Track]) -> Result<MediaFiles, String> {
 }
 
 // Playlist text can reorder a grant. It never becomes a path.
-fn selected_tracks(paths: &[PathBuf]) -> Result<Vec<&std::path::Path>, String> {
+fn selected_tracks(
+    paths: &[PathBuf],
+    review: impl FnOnce(PlaylistNames) -> Result<Vec<PathBuf>, String>,
+) -> Result<Vec<PathBuf>, String> {
+    if paths.is_empty() {
+        return Err("Choose media files or a playlist.".into());
+    }
     let mut media = Vec::new();
     let mut list = None;
     for path in paths {
@@ -120,20 +136,58 @@ fn selected_tracks(paths: &[PathBuf]) -> Result<Vec<&std::path::Path>, String> {
             if media.len() == MAX_TRACKS {
                 return Err("Choose at most 32 media files.".into());
             }
-            media.push(path.as_path());
+            media.push(path.clone());
         }
-    }
-    if media.is_empty() {
-        return Err("Choose media files. For a playlist, select it with all its tracks.".into());
     }
     let Some(list) = list else { return Ok(media) };
     let bytes = exact_windows::snapshot(list, 65536, "Choose a playlist up to 64 KiB.")?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "Save the playlist in UTF-8.")?;
-    let names = PlaylistNames::new(&media).ok_or("Choose unique, plain media filenames.")?;
+    if media.is_empty() {
+        let shown = PlaylistNames::parse(text)
+            .ok_or("List 1 to 32 unique WAV, MP3 or MP4 filenames, one per line, without paths.")?;
+        media = review(shown)?;
+        if media.is_empty() {
+            return Ok(media);
+        }
+    }
+    let paths: Vec<_> = media.iter().map(PathBuf::as_path).collect();
+    let names = PlaylistNames::new(&paths).ok_or("Choose unique, plain media filenames.")?;
     let order = names
         .order(text)
         .ok_or("Use one exact filename per line and select all and only the listed tracks.")?;
-    Ok(order.into_iter().map(|i| media[i]).collect())
+    Ok(order.into_iter().map(|i| media[i].clone()).collect())
+}
+
+struct Review(PlaylistNames);
+
+impl Sources for Review {
+    const NAMES: &'static [&'static str] = &["playlistNames"];
+    const PICKER_SHORTCUT: Option<&'static (char, &'static str)> = Some(&('o', "choose"));
+}
+
+impl Calls for Review {
+    fn call(&mut self, _: &str, _: &[Value], answer: Answer) {
+        let names = self.0.names().iter().map(|name| Value::str(name)).collect();
+        answer.give(Ok(Value::list(names)));
+    }
+}
+
+fn review_plan() -> Result<Plan, String> {
+    Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/review.plan")))
+        .map_err(|e| format!("Cannot load playlist review: {e:?}"))
+}
+
+#[cfg(windows)]
+fn review(names: PlaylistNames) -> Result<Vec<PathBuf>, String> {
+    let choice = exact_windows::run_picker(review_plan()?, Review(names), "accepted")?;
+    if choice.as_deref() != Some("choose") {
+        return Ok(Vec::new());
+    }
+    exact_windows::choose(
+        "Choose the tracks listed in your playlist",
+        Some(("Tracks", "*.wav;*.mp3;*.mp4")),
+    )
+    .map_err(|e| e.to_string())
 }
 
 impl Sources for Playlist {
@@ -176,7 +230,10 @@ impl Calls for Playlist {
                 ])
             })
             .collect();
-        answer.give(Ok(Value::record(vec![Value::list(tracks)])));
+        answer.give(Ok(Value::record(vec![
+            Value::list(tracks),
+            Value::Number(self.seed.into()),
+        ])));
     }
 }
 
@@ -198,7 +255,7 @@ fn launch() -> Result<(), String> {
             return Ok(());
         }
     }
-    let selection = Playlist::choose(&paths, || {
+    let selection = Playlist::select(&paths, review, || {
         use windows::core::w;
         use windows::Win32::UI::WindowsAndMessaging::*;
         unsafe {

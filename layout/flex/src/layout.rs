@@ -169,8 +169,6 @@ pub(crate) struct Layout {
     arena: FragmentArena,
     bounds: ScrollContent,
     baselines: Baselines,
-    first_aligned: bool,
-    last_aligned: bool,
     proved: bool,
     pub independent: bool,
     sole_flex: Option<NodeKey>,
@@ -340,8 +338,6 @@ impl Layout {
             arena: ctx.arena.clone(),
             bounds: ScrollContent::default(),
             baselines: Baselines::default(),
-            first_aligned: false,
-            last_aligned: false,
             proved: true,
             independent,
             sole_flex: None,
@@ -753,7 +749,7 @@ impl Layout {
                 self.border_size().width - point.x - width
             }
         };
-        let reverse_lines = a == 0 && c.flex_reverse[1];
+        let reverse_lines = c.flex_reverse[b];
         let last = self.lines.len() - 1;
         let (first_line, last_line) = if reverse_lines { (last, 0) } else { (0, last) };
         if a == 0 && l.has_baseline {
@@ -773,27 +769,21 @@ impl Layout {
             }
             self.baselines = baselines;
         } else {
+            // A column's sharing groups align across its inline axis. Its
+            // block baselines come from the items at the two logical edges.
+            let (first_item, last_item) = if c.flex_reverse[a] {
+                (l.end - 1, l.start)
+            } else {
+                (l.start, l.end - 1)
+            };
             let block_start = from_start(flow_offset, f_size.width);
-            let aligned = shares && item.align == AlignItems::Baseline;
             let [first, last] =
                 f_baselines.for_export(c.writing.mode, c.text_orientation, item.mode, size[1]);
-            // A reversed row visits the item at its inline start last.
-            let reverse_row = a == 0 && c.flex_reverse[0];
-            if self.line == first_line
-                && (self.baselines.first.is_none()
-                    || !self.first_aligned && (aligned || reverse_row))
-            {
+            if self.line == first_line && self.i == first_item {
                 self.baselines.first = Some(block_start + first);
-                self.first_aligned = aligned;
             }
-            let last_fallback = if reverse_row {
-                self.baselines.last.is_none()
-            } else {
-                !self.last_aligned
-            };
-            if self.line == last_line && (last_fallback || aligned) {
+            if self.line == last_line && self.i == last_item {
                 self.baselines.last = Some(block_start + last);
-                self.last_aligned = aligned;
             }
         }
         self.proved &= f_proof != HeightProof::Unproved;

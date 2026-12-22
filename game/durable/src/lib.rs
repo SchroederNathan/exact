@@ -1,9 +1,10 @@
 //! Whole-blob durable storage shared by the page and window hosts (LLP 1183.008.013 J1).
 //!
 //! Both hosts write a whole save and the player's settings in one blob.
-//! A page appends a JSON record with the settings, held actions and pointer
-//! contacts (`game/web/store.mjs`). The save itself records each player's held
-//! actions without naming the controls that hold them (LLP 1183.000 F5).
+//! A page appends a JSON record with the settings, the game's own record and,
+//! where the away clock is on, the wall time (`game/web/store.mjs`). The save
+//! itself records each player's held actions without naming the controls that
+//! hold them (LLP 1183.000 F5).
 //!
 //! A keep replaces the world and preserves the settings. A settings change
 //! preserves the saved world byte for byte. A forget removes the world and

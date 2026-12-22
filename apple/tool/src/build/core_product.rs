@@ -209,14 +209,8 @@ impl Selected {
         standalone: bool,
     ) -> std::result::Result<(), String> {
         self.config.timer_delays = plan.has_timer_delays();
-        if standalone && self.config.timer_delays && self.own.is_none() {
-            self.own = Some(Own::Core);
-        }
         let per_app = standalone && !matches!(self.own, Some(Own::Seed | Own::DynamicCore));
         self.config.button_metrics = per_app && super::button_metrics::sized(plan);
-        if self.config.button_metrics && self.own.is_none() {
-            self.own = Some(Own::Core);
-        }
         self.config.audio = crate::admit::audio(plan, manifest, per_app)?;
         let local = (!self.account_files && super::native_views::local::has_calls(plan))
             || super::native_views::local::has_views(plan);
@@ -247,6 +241,7 @@ impl Selected {
             && !hatches
             && !(standalone && self.config.clipboard_writer)
             && !screen
+            && !(per_app && self.config.timer_delays)
             && !self.config.button_metrics
         {
             return Ok(());
@@ -385,9 +380,9 @@ impl Selected {
         }
     }
 
-    pub(super) fn select_plan_updates(&mut self, updates: bool) {
-        if let (true, Some(links)) = (updates, &mut self.links) {
-            exact_core_link::enable_plan_updates(links);
+    pub(super) fn select_plan_updates(&mut self, updates: bool, ibc: Option<&[u8]>) {
+        if let Some(links) = &mut self.links {
+            select_code(links, updates, ibc);
         }
     }
 
@@ -628,6 +623,15 @@ fn admit(_development: bool, catalogue: &str, piece: &str) -> Result<(&'static s
     })
 }
 
+/// A host that accepts replacement bytecode needs the full native prelude.
+pub fn select_code(links: &mut String, updates: bool, ibc: Option<&[u8]>) {
+    if updates {
+        exact_core_link::enable_plan_updates(links);
+    } else if let Some(ibc) = ibc {
+        links.push_str(exact_js_ibex::links::for_module(ibc));
+    }
+}
+
 /// Bind the wall clock refresh entry to the object that owns this session's engine.
 pub fn link_wall_clock(header: &mut String, swift: &mut String, worker: bool, origin: bool) {
     let owner = match (origin, worker) {
@@ -744,9 +748,12 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
             (plan.sheet_return, "exact_sheet_return"),
             (plan.key_routes, "exact_key_routes"),
             (plan.bar_menus, "exact_bar_menus"),
+            (plan.shortcut_rows, "exact_shortcuts"),
+            (plan.invokers, "exact_invokers"),
             (plan.arrangement, "exact_arrangement"),
             (plan.hatches, "exact_hatches"),
             (plan.file_picker, "exact_file_input"),
+            (plan.file_cancel, "exact_file_cancel"),
             (plan.bound_path, "exact_bound_path"),
             (plan.date_picker, "exact_date_input"),
             (plan.orientationlock, "exact_orientationlock"),
@@ -790,6 +797,7 @@ fn dynamic_recipe(
         (ios, IOS_DEVELOPMENT),
         (ios, "exact_key_routes"),
         (ios, "exact_file_input"),
+        (ios, "exact_file_cancel"),
         (ios, "exact_switch_control"),
         (ios, "exact_grouped_rows"),
         (true, "exact_select_control"),
@@ -889,10 +897,13 @@ pub struct CoreArchivePlan {
     pub orientationlock: bool,
     pub audio: bool,
     pub bar_menus: bool,
+    pub shortcut_rows: bool,
+    pub invokers: bool,
     pub arrangement: bool,
     pub hatches: bool,
     pub key_routes: bool,
     pub file_picker: bool,
+    pub file_cancel: bool,
     pub bound_path: bool,
     pub date_picker: bool,
     pub select_control: bool,
@@ -933,6 +944,7 @@ impl CoreArchivePlan {
             development,
             gaps,
         )?;
+        self.invokers = exact_core_plan::native_tables::uses_invokers(plan);
         self.paint_order = mask & exact_core_plan::PAINT_ORDER != 0;
         Ok(links)
     }
@@ -967,8 +979,9 @@ pub fn core_archive_recipe(
     links_path: Option<&str>,
 ) -> Result<Vec<String>> {
     admit(plan.development, &plan.catalogue, &plan.piece)?;
-    reject_if!(links_path.is_none() && (plan.audio || plan.hatches || plan.wakelock || plan.orientationlock) =>
-        "Generate per-app links for audio, hatches, wakelock or orientationlock.".into());
+    let screen = plan.wakelock || plan.orientationlock;
+    reject_if!(links_path.is_none() && (plan.audio || plan.hatches || screen || plan.shortcut_rows) =>
+        "Generate per-app links for audio, hatches, shortcuts, wakelock or orientationlock.".into());
     let mut args = recipe_for_plan(directory, plan, links_path);
     if plan.debug_info {
         args.extend(strings(&[

@@ -8,6 +8,7 @@ use exact_layout::Display;
 use regex::Regex;
 use scraper::{ElementRef, Html};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     sync::LazyLock,
 };
@@ -312,7 +313,9 @@ pub struct Document<'a> {
     pub calls: usize,
     pub ahem: AhemLoad,
     pub inline_call: bool,
-    html: &'a Html,
+    /// The script creates these elements after the original markup ends.
+    pub constructed_from: Option<usize>,
+    html: Cow<'a, Html>,
 }
 
 pub struct DomNode {
@@ -481,6 +484,7 @@ fn tag(element: ElementRef<'_>, markers: &mut BTreeSet<String>) -> Result<(), St
             ("input", "size")
             | ("select", "multiple" | "size")
             | ("textarea", "cols")
+            | ("td", "rowspan")
             | ("img", "src" | "width" | "height" | "alt")
             | ("canvas" | "div", "width" | "height")
             | ("a", "href")
@@ -728,7 +732,8 @@ impl<'a> Document<'a> {
             calls: 0,
             ahem: AhemLoad::Unavailable,
             inline_call: false,
-            html,
+            constructed_from: None,
+            html: Cow::Borrowed(html),
         };
         let mut stack = vec![(html.root_element(), 1)];
         while let Some((element, depth)) = stack.pop() {
@@ -855,7 +860,6 @@ impl<'a> Document<'a> {
                                     return Err("script before document is ready".into());
                                 }
                                 inline_time = Some(when);
-                                result.inline_call = true;
                             }
                             calls.extend(found);
                         }
@@ -883,8 +887,32 @@ impl<'a> Document<'a> {
             _ if implied_row_starts(html, source) => (),
             _ => return Err("HTML parse error".into()),
         }
-        // An inline mutation may prepare expectations for the body load handler.
-        if !raw_inline_scripts.is_empty() {
+        let columns = match raw_inline_scripts.as_slice() {
+            [(index, true, script)]
+                if !quirks
+                    && last_layout_input == Some(*index)
+                    && calls.is_empty()
+                    && load_calls.is_empty()
+                    && onload_fn.is_none()
+                    && !setup
+                    && !font_sheet
+                    && !style_change_loaded
+                    && result.rules.is_empty() =>
+            {
+                mutations::columns::expand(script, html)
+            }
+            _ => None,
+        };
+        if let Some((tree, selectors, start)) = columns {
+            result.push(tree.root_element(), None);
+            result.html = Cow::Owned(tree);
+            result.constructed_from = Some(start);
+            inline_time = Some(When::Here);
+            calls.push(Call {
+                selectors,
+                done: true,
+            });
+        } else if !raw_inline_scripts.is_empty() {
             if quirks || !calls.is_empty() || raw_inline_scripts.len() != 1 {
                 return Err("script".into());
             }
@@ -937,6 +965,7 @@ impl<'a> Document<'a> {
                     result.harness_tests = 1;
                     parsed
                 } else if let Some(parsed) = mutations::flex::auto_height(&source, &result)
+                    .or_else(|| mutations::flex::border_recheck(&source, &result))
                     .or_else(|| mutations::select::measurements(&source, &result))
                     .filter(|_| when == When::Here && !setup && !style_change_loaded)
                 {
@@ -1003,6 +1032,8 @@ impl<'a> Document<'a> {
             result.actions = parsed.actions;
             result.grid_resize = parsed.grid_resize;
             return Ok(result);
+        } else {
+            result.push(html.root_element(), None);
         }
         if let Some(name) = markers.first() {
             return Err(format!("attribute div.{name}"));
@@ -1010,6 +1041,7 @@ impl<'a> Document<'a> {
         if onload_fn.is_some() {
             return Err("script".into());
         }
+        result.inline_call = inline_time.is_some();
         if let Some((when, found)) = load_calls.pop() {
             if !calls.is_empty() || !load_calls.is_empty() {
                 return Err("script order".into());
@@ -1025,7 +1057,6 @@ impl<'a> Document<'a> {
         {
             return Err("checkLayout sequence".into());
         }
-        result.push(html.root_element(), None);
         if quirks
             && (calls.len() != 1
                 || !calls[0].selectors.quirks_safe()
@@ -1177,7 +1208,7 @@ impl<'a> Document<'a> {
             .root_element()
             .descendants()
             .filter_map(ElementRef::wrap);
-        let mut html = self.html.clone();
+        let mut html = self.html.as_ref().clone();
         let id = original.clone().nth(index)?.id();
         let mut node = html.tree.get_mut(id)?;
         let scraper::Node::Element(element) = node.value() else {

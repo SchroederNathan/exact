@@ -20,6 +20,15 @@ type SheetRow = {
   cells: Cell[],
 }
 
+type CellSelection = {
+  row: number,
+  column: number,
+  anchorRow: number,
+  anchorColumn: number,
+  whole: string,
+  protectDraft: bool,
+}
+
 type Edit = {
   row: number,
   column: number,
@@ -62,6 +71,9 @@ fn readCell(rows: SheetRow[], r: number, c: number) -> Cell:
 fn displayed(cell: Cell) -> string:
   cell.result == "" ? cell.source : cell.result
 
+fn matchingCells(rows: SheetRow[], columns: number, formulas: bool, term: string) -> number[]:
+  rows.map(line => line.cells.map((cell, i) => (formulas ? cell.source : displayed(cell)).toLowerCase().includes(term) ? line.index * columns + i : -1).filter(n => n >= 0)).flat()
+
 fn sortLabel(value: string) -> string:
   value.trim() == "" ? "(blank)" : value
 
@@ -102,6 +114,12 @@ component SheetApp:
   state whole = ""
   state showFormulas = false
   state draft = ""
+  state query = ""
+  state hits: number[] = []
+  state searched = false
+  state hit = 0
+  state visiting = false
+  state origin = CellSelection(row=0, column=0, anchorRow=0, anchorColumn=0, whole="", protectDraft=false)
   state appliedDraft = false
   state loadedDraft = ""
   state confirming = false
@@ -114,6 +132,12 @@ component SheetApp:
   resource sheet = calculate(input.text, revisions.slice(0, applied), input.csv, retained.slice(max(0, resume - 1), resume)) when !pending(input) && !failed(input) as shape Sheet else empty()
   derive tableRows = sheet.start == 0 ? sheet.rows : retained.slice(0, sheet.start).concat(sheet.rows)
   derive active = readCell(tableRows, activeRow, activeColumn)
+  derive canFind = query != "" && active.address != "" && !interrupted && !pending(sheet)
+  derive matchCount = hits.length == 0 ? "No matches" : hits.length == 1 ? "1 match" : `${hits.length} matches`
+  derive findStatus = !searched ? (showFormulas ? "Formulas" : "Values") : !visiting || hits.length == 0 ? matchCount : `${hit + 1} of ${hits.length}`
+  derive protectedDraft = visiting && origin.protectDraft
+  derive showReturn = visiting && (protectedDraft || draft == "" || appliedDraft)
+  derive returnAddress = readCell(tableRows, origin.row, origin.column).address
   derive visible = sheet.columns.slice(firstColumn, firstColumn + visibleCount)
   derive outside = activeColumn < firstColumn || activeColumn >= firstColumn + visibleCount
   derive top = whole == "column" ? 0 : min(activeRow, anchorRow)
@@ -125,7 +149,7 @@ component SheetApp:
   derive block = draft.endsWith("\n") ? lines.slice(0, lines.length - 1) : lines
   derive width = match block.at(0) { case some(first) => first.split("\t").length, case none => 0 }
   derive height = block.length
-  derive withinGrid = height <= 512 && width <= 26 && height * width <= 6144
+  derive withinGrid = height <= 1024 && width <= 26 && height * width <= 6144
   derive rectangular = withinGrid && block.every(line => line.split("\t").length == width)
   derive longCell = rectangular && block.some(line => line.length > 256 && line.split("\t").some(value => value.length > 256))
   derive last = readCell(tableRows, top + height - 1, left + width - 1)
@@ -133,10 +157,10 @@ component SheetApp:
   derive historyRoom = 32768 + 256 * (applied + 1) - revisions.slice(0, applied).map(edit => edit.text).join("").length
   derive fits = rectangular && !longCell && last.address != "" && (!multiple || (height == bottom - top + 1 && width == right - left + 1))
   derive alreadyMatches = fits && (width * height == 1 ? active.source == replacement : tableRows.slice(top, top + height).every((line, i) => line.cells.slice(left, left + width).map(cell => cell.source).join("\t") == textAt(block, i)))
-  derive pasteLimit = !withinGrid ? "Paste up to 512 rows, 26 columns and 6,144 cells." : longCell ? "Keep each cell within 256 UTF-16 units." : !alreadyMatches && replacement.length > historyRoom ? `Paste up to ${historyRoom} UTF-16 units or save a copy and reopen.` : ""
+  derive pasteLimit = !withinGrid ? "Paste up to 1,024 rows, 26 columns and 6,144 cells." : longCell ? "Keep each cell within 256 UTF-16 units." : !alreadyMatches && replacement.length > historyRoom ? `Paste up to ${historyRoom} UTF-16 units or save a copy and reopen.` : ""
   derive interrupted = failed(input) || failed(sheet)
   derive keepDraft = draft != "" && draft != active.source && !appliedDraft
-  derive canEdit = active.address != "" && !multiple && !interrupted && !pending(sheet) && applied < 128 && !keepDraft
+  derive canEdit = !protectedDraft && active.address != "" && !multiple && !interrupted && !pending(sheet) && applied < 128 && !keepDraft
   derive growsDown = bottom > top && sheet.limits.some(cell => cell.row == top && cell.column >= left && cell.column <= right && cell.lastRow < bottom)
   derive growsRight = right > left && sheet.limits.some(cell => cell.column == left && cell.row >= top && cell.row <= bottom && cell.lastColumn < right)
   derive recent = match revisions.at(applied - 1) {
@@ -153,10 +177,11 @@ component SheetApp:
   derive lineSelected = (bottom > top && left == right) || (left < right && top == bottom)
   derive newRows = max(tableRows.length, top + height)
   derive newColumns = max(sheet.columns.length, left + width)
-  derive canExpand = canFill && !multiple && rectangular && pasteLimit == "" && !fits && newRows <= 512 && newColumns <= 26 && newRows * newColumns <= 6144
+  derive canExpand = !showReturn && canFill && !multiple && rectangular && pasteLimit == "" && !fits && newRows <= 1024 && newColumns <= 26 && newRows * newColumns <= 6144
   derive canFillDown = canFill && bottom > top && !growsDown && filled != "down"
   derive canFillRight = canFill && right > left && !growsRight && filled != "right"
-  derive canApply = active.address != "" && !interrupted && !pending(sheet) && applied < 128 && fits && !alreadyMatches && pasteLimit == ""
+  derive canApply = !showReturn && active.address != "" && !interrupted && !pending(sheet) && applied < 128 && fits && !alreadyMatches && pasteLimit == ""
+  derive quickApply = canApply && replacement.trim() != ""
   derive applyLabel = !fits ? "Apply" : width * height > 1 ? `Apply ${width * height} cells` : replacement == "" ? `Clear ${active.address}` : `Apply to ${active.address}`
   derive bytesThroughBottom = bytesAt(tableRows, bottom, right, showFormulas) - bytesAt(tableRows, bottom, left - 1, showFormulas)
   derive bytesAboveTop = bytesAt(tableRows, top - 1, right, showFormulas) - bytesAt(tableRows, top - 1, left - 1, showFormulas)
@@ -191,6 +216,43 @@ component SheetApp:
   action discard:
     if confirming:
       close()
+  action typeQuery(value: string):
+    query = value
+    searched = false
+  action findCell(back: bool):
+    if canFind:
+      let matches = searched ? hits : matchingCells(tableRows, sheet.columns.length, showFormulas, query.toLowerCase())
+      let count = matches.length
+      let index = back ? (!searched || hit == 0 ? count - 1 : hit - 1) : (!searched || hit + 1 >= count ? 0 : hit + 1)
+      if count > 0:
+        let offset = match matches.at(index) { case some(n) => n, case none => 0 }
+        let r = floor(offset / sheet.columns.length)
+        let c = offset - r * sheet.columns.length
+        if !visiting:
+          origin = CellSelection(row=activeRow, column=activeColumn, anchorRow=anchorRow, anchorColumn=anchorColumn, whole=whole, protectDraft=draft != "" && !appliedDraft)
+        choose(r, c)
+        visiting = true
+        firstColumn = reveal(firstColumn, c, visibleCount)
+        scrollIntoView("grid", r, block="nearest")
+      else:
+        focus("find")
+      hits = matches
+      searched = true
+      hit = index
+    else:
+      focus("find")
+  action findNext:
+    findCell(false)
+  action returnToSelection:
+    activeRow = origin.row
+    activeColumn = origin.column
+    anchorRow = origin.anchorRow
+    anchorColumn = origin.anchorColumn
+    whole = origin.whole
+    visiting = false
+    firstColumn = reveal(firstColumn, origin.column, visibleCount)
+    scrollIntoView("grid", origin.row, block="nearest")
+    focus("selection")
   action typeValue(value: string):
     draft = value
     sorting = false
@@ -214,11 +276,14 @@ component SheetApp:
     scrollIntoView("grid", activeRow, block="nearest")
     focus("selection")
   action retry:
+    searched = false
     if failed(input):
       refresh input
     else:
       refresh sheet
   action prepare(change: Edit):
+    visiting = false
+    searched = false
     let limit = min(change.row, sheet.firstFormula)
     let first = interrupted || sheet.error != "" || change.fill == "expand" || limit <= 1 ? 0 : limit
     retained = tableRows.slice(0, max(sheet.start, first))
@@ -271,6 +336,7 @@ component SheetApp:
       applied = applied + 1
       focus("selection")
   action choose(r: number, c: number):
+    visiting = false
     sorting = false
     whole = ""
     activeRow = r
@@ -282,8 +348,10 @@ component SheetApp:
     choose(r, c)
     whole = kind
   action toggle:
+    searched = false
     showFormulas = !showFormulas
   action selectAll:
+    visiting = false
     sorting = false
     whole = ""
     firstColumn = 0
@@ -301,6 +369,12 @@ component SheetApp:
     if !interrupted && !pending(sheet) && sheet.tsv != "":
       saveFile("export", text=sheet.tsv, suggestedName="Table.tsv")
   action move(key: string, event: KeyboardEvent):
+    if key == "f" && event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey:
+      focus("find")
+      preventDefault()
+    if key == "F3" && !event.ctrlKey && !event.altKey && !event.metaKey:
+      findCell(event.shiftKey)
+      preventDefault()
     if key == " " && event.ctrlKey != event.shiftKey && !event.altKey && !event.metaKey && active.address != "":
       selectLine(event.ctrlKey ? "column" : "row", activeRow, activeColumn)
       preventDefault()
@@ -310,6 +384,9 @@ component SheetApp:
     elif key == "Escape" && confirming:
       keepEditing()
       preventDefault()
+    elif key == "Escape" && visiting:
+      returnToSelection()
+      preventDefault()
     elif key == "Escape" && active.address != "":
       whole = ""
       showActive()
@@ -318,6 +395,7 @@ component SheetApp:
     if tableRows.length > 0 && (key == "Home" || key == "End" || key == "ArrowRight" || key == "ArrowLeft" || key == "ArrowDown" || key == "ArrowUp"):
       sorting = false
       whole = ""
+      visiting = false
       let jumping = event.ctrlKey && !event.altKey && !event.metaKey
       let vertical = jumping && (key == "ArrowUp" || key == "ArrowDown")
       let horizontal = jumping && (key == "ArrowLeft" || key == "ArrowRight")
@@ -366,10 +444,18 @@ component SheetApp:
           button (multiple ? "Copy range" : "Copy cell") press=copyCell disabled=(tooLarge || pending(sheet)) aria-keyshortcuts="Control+C" testId="copy" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#ffffff, #283447)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=108 height=32 font-size=14 font-weight=600
         button (showFormulas ? "Show values" : "Show formulas") press=toggle aria-keyshortcuts="F5" testId="toggle" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=136 height=32 font-size=14 font-weight=600
       row height=56 align-items="center" gap=8 flex-shrink=0:
-        textarea id="draft" value=draft input=typeValue placeholder="Type a value or paste cells" aria-label="New value or formula" maxlength=4096 height=56 flex=1 min-width=0 testId="draft"
-        button applyLabel press=apply disabled=(!canApply) testId="apply" appearance="none" display="flex" align-items="center" justify-content="center" width=118 height=34 border-radius=5 font-size=14 font-weight=600 background-color=(canApply ? "light-dark(#244996, #b3d1ff)" : "light-dark(#e4ebf6, #283447)") color=(canApply ? "light-dark(#ffffff, #142540)" : "light-dark(#526384, #a3b1ca)")
+        textarea id="draft" value=draft input=typeValue placeholder="Type or paste cells  ·  Ctrl+Enter to apply" aria-label="New value or formula" maxlength=4096 height=56 flex=1 min-width=0 testId="draft"
+        if showReturn:
+          button `Back to ${returnAddress}` press=returnToSelection testId="return-cell" aria-keyshortcuts="Escape" appearance="none" display="flex" align-items="center" justify-content="center" width=118 height=34 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#244996, #b3d1ff)" color="light-dark(#ffffff, #142540)"
+        else:
+          button applyLabel id=(quickApply ? "commit" : "manual") aria-label=(quickApply ? `${applyLabel}, Ctrl+Enter in the draft` : applyLabel) press=apply disabled=(!canApply) testId="apply" appearance="none" display="flex" align-items="center" justify-content="center" width=118 height=34 border-radius=5 font-size=14 font-weight=600 background-color=(canApply ? "light-dark(#244996, #b3d1ff)" : "light-dark(#e4ebf6, #283447)") color=(canApply ? "light-dark(#ffffff, #142540)" : "light-dark(#526384, #a3b1ca)")
         button "Undo" press=undo disabled=(applied == 0 || pending(sheet)) testId="undo" aria-keyshortcuts="Control+Z" appearance="none" display="flex" align-items="center" justify-content="center" width=64 height=34 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)"
         button "Redo" press=redo disabled=(applied == revisions.length || pending(sheet)) testId="redo" aria-keyshortcuts="Control+Y" appearance="none" display="flex" align-items="center" justify-content="center" width=64 height=34 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)"
+      row height=32 align-items="center" gap=8 flex-shrink=0:
+        input value=query input=typeQuery submit=findNext inputmode="search" maxlength=256 placeholder="Find in sheet  ·  Ctrl+F" aria-label="Find in sheet" testId="find" height=32 flex=1 min-width=0
+        text findStatus testId="matches" width=120 font-size=14 text-align="center" color="light-dark(#254d92, #c5dcff)"
+        button "Previous" press=findCell(true) disabled=(!canFind) testId="previous-match" aria-label="Previous match" appearance="none" display="flex" align-items="center" justify-content="center" width=96 height=32 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)"
+        button "Next" press=findNext disabled=(!canFind) testId="next-match" aria-label="Next match" appearance="none" display="flex" align-items="center" justify-content="center" width=96 height=32 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)"
       if interrupted:
         text "Could not calculate the table." testId="failed" color="light-dark(#a33025, #ffafa9)"
         if applied > 0:
@@ -417,7 +503,9 @@ component SheetApp:
             if pending(sheet):
               text "Recalculating…" height=22 font-size=14 color="light-dark(#445a78, #b7cbe5)"
             else:
-              if pasteLimit != "":
+              if protectedDraft:
+                text `Draft kept for ${returnAddress}. Press Escape to return or select a cell to move it.` testId="draft-origin" height=22 font-size=14 color="light-dark(#254d92, #c5dcff)"
+              elif pasteLimit != "":
                 text pasteLimit testId="paste-limit" height=22 font-size=14 color="light-dark(#a33025, #ffafa9)"
               elif multiple:
                 row height=22 flex-shrink=0 align-items="center" gap=16:

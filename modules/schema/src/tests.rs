@@ -11,7 +11,7 @@ use crate::support::{DeclaredSupportStatus, HostSupportTable};
 use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn all_targets(supported: &[Target]) -> Vec<TargetSupport> {
+pub(crate) fn all_targets(supported: &[Target]) -> Vec<TargetSupport> {
     Target::ALL
         .into_iter()
         .map(|t| {

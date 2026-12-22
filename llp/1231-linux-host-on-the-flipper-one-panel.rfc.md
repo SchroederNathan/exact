@@ -188,6 +188,15 @@ These are the system interface's own rules, from its guide to writing an app (`d
   picture so cropping keeps the same samples. When the widths match,
   each visible column maps directly to its source column.
 
+  Nearest sampling is the default. With `smooth-pictures`, a session
+  can register a still provider through `Host::smooth_pictures_with`.
+  For resized pictures, map destination centres to source centres and
+  clamp at the edges. Interpolate alpha and premultiplied colour
+  bilinearly before applying opacity. Draw directly into the clipped
+  rows. Keep pixel-for-pixel copies, `Frame::picture` and providers
+  registered through `pictures_with` on the nearest path.
+  [Check both axes, coverage and clipping](../host/linux/tests/pictures.rs).
+
 - **D10. A keyboard to type on.**
   - Recognize `BrowserBack` in button shortcuts. Keep that key distinct from `Alt+ArrowLeft`. Both navigate back if no menu or handler takes the key.
   - Match `BrowserForward` in button shortcuts. A button can also declare `Alt+ArrowRight`. Neither key has a default navigation action.

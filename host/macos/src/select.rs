@@ -127,10 +127,13 @@ selection_flags! {
         audio: false,
         clipboard_writer: false,
         bar_menus: false,
+        shortcut_rows: false,
+        invokers: true,
         arrangement: false,
         hatches: false,
         key_routes: false,
         file_picker: false,
+        file_cancel: false,
         bound_path: true,
         date_picker: true,
         select_control: true,
@@ -210,6 +213,7 @@ selection_flags! {
         dialog_sheets: true,
         toggle_events: true => "macosHasToggleEvents",
         shortcuts: true,
+        menu_shortcuts: true,
         opening_keys: false,
         ordered_keys: false,
         prepare_editor: false,
@@ -525,7 +529,6 @@ pub(crate) fn select_with_modules(
         s.typography,
         images,
     );
-    let development = !release;
     let ibex_carrier = (!config.store || !config.store_sources.is_empty())
         && exact_core_plan::has_app_sources(plan);
     let bound_path = s.vectors
@@ -534,7 +537,7 @@ pub(crate) fn select_with_modules(
     s.archive_plan = CoreArchivePlan {
         target: macos_target_triple().to_owned(),
         deployment_target: Some(config.minimum_os.clone()),
-        development,
+        development: !release,
         catalogue,
         piece: piece.to_owned(),
         images,
@@ -668,6 +671,19 @@ pub(crate) fn select_with_modules(
     s.window_commands = exact_core_link::plan_uses_window_commands(plan);
     s.navigation_scroll =
         s.nav_chrome && s.scroll && (s.viewport || has_prop(PropId::NavigationScroll));
+    let command_arrow = |keys: &str| {
+        let keys = keys.to_ascii_lowercase();
+        let modifiers = ["meta+", "cmd+", "command+"];
+        let arrow = keys.contains("arrow")
+            || keys.contains(['\u{f700}', '\u{f701}', '\u{f702}', '\u{f703}']);
+        arrow && modifiers.iter().any(|m| keys.contains(m))
+    };
+    s.menu_shortcuts = s.shortcuts
+        && ((s.nav_chrome && selection::header_shortcuts(plan))
+            || plan.bindings.iter().any(|b| {
+                b.is_prop(PropId::AccessibilityKeyShortcuts)
+                    && b.direct_text(plan).is_none_or(command_arrow)
+            }));
     s.header_search = s.nav_chrome && s.field && selection::header_search(plan);
     s.drag_links = selection::drag_links(plan);
     s.local_drops = selection::local_drops(plan);

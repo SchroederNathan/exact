@@ -28,7 +28,8 @@ private class ProjectedBarButton: UIBarButtonItem {
 
   #if BUTTON
     private var foreground: UInt64?
-    func applyTint(_ id: UInt32, in scene: Snapshot, host: SessionView) {
+    func applyFace(_ id: UInt32, in scene: Snapshot, host: SessionView) {
+      applyBarProminence(self, scene, id)
       let ink: ExactSceneTextColour? = scene.row(id, .textcolour)
       let next = ink.map { UInt64($0.light) << 32 | UInt64($0.dark) }
       guard next != foreground else { return }
@@ -335,6 +336,7 @@ private func decodeChromeItemSpec(_ raw: String) -> (String, String, String) {
   return (readField(), readField(), readField())
 }
 
+private func resizingColumns(_: some UIView) -> Bool { false }
 @MainActor func hidesNavigationBar(_ host: SessionView, _ entries: [ExactSceneEntry]) -> Bool {
   host.barHidden(entries.last, depth: entries.count)
 }
@@ -383,7 +385,13 @@ extension SessionView {
       let c = controllers[e.visit]
     else { return nil }
     let content = chromeRect(e)
-    let whole = c.view.bounds
+    var whole = c.view.bounds
+    if e.column != 0, resizingColumns(self) {
+      // UIKit can clip the old detail to a shrinking window. Only the part
+      // of each inset inside the session can reduce the new viewport.
+      let window = c.view.convert(bounds, from: self)
+      whole = whole.intersection(window.union(content))
+    }
     // The viewport pays only the platform's insets. An authored outlet may occupy
     // part of the session; feeding its height back into layout shrinks it each turn.
     return bounds.inset(
@@ -597,7 +605,7 @@ extension SessionView {
           barButton.accessibilityLabel = a11yLabel
         }
         #if BUTTON
-          barButton.applyTint(id, in: s, host: self)
+          barButton.applyFace(id, in: s, host: self)
         #endif
         projectChromeBadge(self, id, barButton)
       }
@@ -792,7 +800,7 @@ extension SessionView {
     if !touched.isEmpty || !ancestors.isEmpty {
       #if BUTTON
         for (id, item) in projectedBarItems where touched.contains(id) {
-          (item as? ProjectedBarButton)?.applyTint(id, in: s, host: self)
+          (item as? ProjectedBarButton)?.applyFace(id, in: s, host: self)
         }
       #endif
       refreshChromeBadges(self, touched, ancestors)

@@ -1007,15 +1007,9 @@ impl<S: Scope> Scope for FailureObserver<'_, S> {
         }
         self.inner.component_prop(plan, derive, pc, _depth)
     }
-    fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
-        self.inner.routes()
-    }
-    fn clock(&mut self) -> Option<f64> {
-        self.inner.clock()
-    }
-    fn slot(&mut self, slot: SlotsId, pc: usize) -> Result<Value, Trap> {
-        self.inner.slot(slot, pc)
-    }
+    exact_core_eval::forward_scope!(inner;
+        routes, clock, slot, executable, cut, param, index, bound, item,
+    );
     fn derive(&mut self, index: u32, pc: usize) -> Result<Value, Trap> {
         if self.depth == 64 {
             return Err(Trap::CallDepth { pc });
@@ -1064,24 +1058,6 @@ impl<S: Scope> Scope for FailureObserver<'_, S> {
     fn mutation_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
         self.hit |= self.target == FailureTarget::Mutation(index);
         self.inner.mutation_failure(index, pc)
-    }
-    fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-        self.inner.executable(id)
-    }
-    fn cut(&self, region: Option<u32>) -> Option<u16> {
-        self.inner.cut(region)
-    }
-    fn param(&self, index: u16, pc: usize) -> Result<Value, Trap> {
-        self.inner.param(index, pc)
-    }
-    fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.inner.index(depth, pc)
-    }
-    fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.inner.bound(depth, pc)
-    }
-    fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.inner.item(depth, pc)
     }
 }
 

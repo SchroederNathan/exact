@@ -556,6 +556,7 @@ fn declarative_modal_and_reset_routes_publish_and_toggle_inert_entries() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn android_pack_must_match_the_link_recipe_and_native_library() {
     let script = include_str!("../build.sh");
@@ -571,6 +572,7 @@ printf api > "$stage/jni.map"
 printf original > "$stage/core-links.rs"
 printf library > "$stage/libexact_android.so"
 profile=host-dev
+api_level=29
 rustflags="--cfg exact_native"
 cargo_feature_flags=app-modules
 links="$stage/core-links.rs"
@@ -579,6 +581,7 @@ expected=$(rec)
 test -n "$expected"
 test "$expected" = "$(rec)"
 test "$expected" != "$(profile=release rec)"
+test "$expected" != "$(api_level=30 rec)"
 test "$expected" != "$(rustflags=other rec)"
 test "$expected" != "$(cargo_feature_flags=other rec)"
 portable=$(links="" rec)
@@ -623,6 +626,7 @@ fn apk_contract_build_selects_android_package_admission() {
     assert!(args.windows(2).any(|pair| pair == ["--target", "android"]));
 }
 
+#[cfg(unix)]
 #[test]
 fn hybrid_link_keeps_the_version_script_path_in_one_argument() {
     let script = include_str!("../build.sh");
@@ -713,6 +717,7 @@ world_game=plant-life
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn hybrid_build_script_handles_relative_out_paths_and_isolates_rustflags() {
     use std::process::Command;
@@ -837,6 +842,7 @@ printf '%s' "$out_apk"
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn development_compilers_keep_release_and_unsupported_jvms_unchanged() {
     let script = include_str!("../build.sh");
@@ -877,6 +883,7 @@ for profile in release web; do test "$(args)" = "$plain"; done
         .success());
 }
 
+#[cfg(unix)]
 #[test]
 fn missing_android_tools_are_refused_with_their_install_command() {
     let script = include_str!("../build.sh");
@@ -904,6 +911,7 @@ refused() {{
 }}
 refused require_build_tools "sdkmanager 'build-tools;37.0.0'"
 refused require_ndk "sdkmanager 'ndk;27.1.12297006'"
+api_level=36 refused require_ndk "host.android.minSdkVersion"
 refused require_kotlin "put kotlinc on PATH"
 mkdir tools
 for tool in aapt2 clang kotlinc; do printf '#!/bin/sh\n' > "tools/$tool"; chmod +x "tools/$tool"; done
@@ -943,6 +951,7 @@ require_kotlin
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn seeded_hybrid_host_classes_reject_stale_or_damaged_products() {
     let script = include_str!("../build.sh");
@@ -969,7 +978,8 @@ kotlin_compiler_cp="$root/compiler.jar"
 kotlinc=""
 android_jar="$root/android.jar"
 kotlin_stdlib="$root/kotlin.jar"
-r8_jar=""
+r8_jar="$root/r8.jar"
+api_level=29
 touch Host.kt compiler.jar android.jar kotlin.jar
 printf '%s\0' "$root/Host.kt" > "$stage/kt-sources.list"
 printf host > "$stage/app-classes.jar"
@@ -980,6 +990,14 @@ miss() {{
 }}
 miss cold
 host_product classes save
+mkdir -p "$stage/dex" android/hybrid/app
+touch r8.jar android/hybrid/app/proguard-rules.pro android/hybrid/app/proguard-ibex.pro android/hybrid/app/proguard-hrefs.pro
+printf dex > "$stage/dex/classes.dex"
+if host_product dex load; then exit 1; fi
+host_product dex save
+host_product dex load
+if api_level=30 host_product dex load; then echo "reused API 29 DEX" >&2; exit 1; fi
+api_level=30 host_product classes load
 printf modified > "$nv_stage/provider.kt"
 printf shifted > "$nv_stage/R.jar"
 printf old > "$stage/app-classes.jar"

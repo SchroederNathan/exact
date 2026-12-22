@@ -6,7 +6,8 @@ pub(crate) use exact_apple_stamp::kinds::kind_refusals;
 pub use exact_apple_stamp::kinds::{control_kind, literal_string};
 use exact_apple_stamp::kinds::{native_kind, scene_table};
 use exact_core_plan::{
-    node_bindings, presentation, AdmissionHost, BindingKey, ComponentCache, Mounts, StyleOptOuts,
+    handles, node_bindings, presentation, AdmissionHost, BindingKey, ComponentCache, Mounts,
+    StyleOptOuts,
 };
 use exact_engine_origin::{notebook_write_stamps, ClockEntries, CollectionLinks};
 use exact_plan::bytecode::instructions_of;
@@ -402,15 +403,16 @@ pub fn native_hints(plan: &Plan) -> bool {
     shared_native_hints(plan) || exact_core_link::plan_paints_accent(plan)
 }
 
+pub(crate) fn shortcuts(plan: &Plan) -> bool {
+    native_property(plan, &[PropId::AccessibilityKeyShortcuts])
+}
+
 pub fn shared_native_hints(plan: &Plan) -> bool {
-    plan.routes
-        .iter()
-        .filter(|route| route.tab)
-        .nth(1)
-        .is_some()
+    let mut tabs = plan.routes.iter().filter(|route| route.tab);
+    tabs.nth(1).is_some()
         || field_insets(plan)
         || markdown_labels(plan)
-        || textarea_selection(plan)
+        || field_selection(plan)
         || fields::search_field(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
@@ -524,11 +526,11 @@ pub use fields::{
     date_picker, field_submit, growing_textarea, markdown_editor, search_field, textarea,
 };
 pub(crate) use fields::{
-    field_completion, field_handles, field_insets, field_policy, handles, markdown_menu,
-    secure_field_text, DatePickers,
+    field_completion, field_handles, field_insets, field_policy, markdown_menu, secure_field_text,
+    DatePickers,
 };
 
-pub(crate) fn textarea_selection(plan: &Plan) -> bool {
+pub(crate) fn field_selection(plan: &Plan) -> bool {
     field_handles(plan, EventKind::Selectionchange)
 }
 
@@ -755,16 +757,18 @@ pub fn status_role(plan: &Plan) -> bool {
     property_values(plan, PropId::AccessibilityRole).any(|code| names_role(plan, code, &["status"]))
 }
 
+fn appearance_none(plan: &Plan, node: &NodesRow) -> bool {
+    node_styles(plan, node)
+        .any(|b| b.is_style(StyleId::Appearance) && literal_string(plan, b.expr) == Some("none"))
+}
+
 pub(crate) fn radio_segments(plan: &Plan) -> bool {
     use exact_scene::Role;
     let has = |role: Role| {
         plan.nodes.iter().any(|node| {
             crate::admit::last_prop(plan, &node, PropId::AccessibilityRole)
                 .is_some_and(|b| names_role(plan, b.expr, &[role.name()]))
-                && !node_styles(plan, &node).any(|b| {
-                    b.id == StyleId::Appearance as u16
-                        && literal_string(plan, b.expr) == Some("none")
-                })
+                && !appearance_none(plan, &node)
                 && (role == Role::Radiogroup
                     || native_kind(plan, &node) == Some(exact_scene_images::Kind::Button))
         })
@@ -949,21 +953,75 @@ pub fn pinned_headers(plan: &Plan) -> bool {
     })
 }
 
-pub fn header_search(plan: &Plan) -> bool {
-    let mut cache = ComponentCache::default();
-    let mounts = Mounts::new(plan, &mut cache);
-    plan.router.is_some()
-        && fields::inputs(plan).any(|node| {
-            node_props(plan, &node).any(|b| {
-                b.id == PropId::Type as u16
-                    && literal_string(plan, b.expr).is_none_or(|value| value == "search")
-            }) && mounts.ancestors(&node).into_iter().any(|parent| {
-                node_props(plan, &plan.node(parent)).any(|b| {
-                    b.id == PropId::SemanticTag as u16
-                        && literal_string(plan, b.expr) == Some("header")
-                })
+pub(crate) fn may_return_word(plan: &Plan, binding: &exact_plan::BindingsRow, word: &str) -> bool {
+    use exact_apple_stamp::popovers::all_closed_words;
+    use exact_plan::{Opcode::*, StrId};
+
+    // A literal replaces any condition value. A jump carries the arm's
+    // result to its join, and dropping match locals leaves the result intact.
+    let mut incoming = std::collections::BTreeSet::new();
+    let mut possible = true;
+    for step in instructions_of(plan.code_at(binding.expr)) {
+        let Ok(i) = step else { return true };
+        possible |= incoming.remove(&i.pc);
+        if matches!(i.op, JumpIfFalse | JumpIfNone) || (i.op == Jump && possible) {
+            incoming.insert(i.args[0] as usize);
+        }
+        possible = match i.op {
+            Str => plan.str(StrId(i.args[0] as u32)) == word,
+            DropLocal | Return => possible,
+            _ => true,
+        };
+    }
+    // A slot or derive can itself have a closed set of values.
+    possible && !all_closed_words(plan, binding, |s| s != word)
+}
+
+pub(crate) fn prominent_header_button(plan: &Plan) -> bool {
+    use exact_apple_stamp::popovers::last_prop;
+
+    let styled = plan.nodes.iter().filter(|node| {
+        last_prop(plan, node, PropId::ButtonStyle)
+            .is_some_and(|style| may_return_word(plan, &style, "bordered-prominent"))
+    });
+    in_header(plan, styled, false)
+}
+
+fn projects_bar(plan: &Plan, header: &NodesRow) -> bool {
+    !appearance_none(plan, header)
+        && !header.parent.is_some_and(|route| {
+            node_props(plan, &plan.node(route)).any(|b| {
+                b.is_prop(PropId::NavigationBar) && literal_string(plan, b.expr) == Some("none")
             })
         })
+}
+
+fn in_header(plan: &Plan, mut nodes: impl Iterator<Item = NodesRow>, bar: bool) -> bool {
+    let mut cache = ComponentCache::default();
+    let mounts = Mounts::new(plan, &mut cache);
+    nodes.any(|node| {
+        mounts.ancestors(&node).into_iter().any(|parent| {
+            let header = plan.node(parent);
+            node_props(plan, &header).any(|b| {
+                b.is_prop(PropId::SemanticTag) && literal_string(plan, b.expr) == Some("header")
+            }) && (!bar || projects_bar(plan, &header))
+        })
+    })
+}
+
+pub fn header_search(plan: &Plan) -> bool {
+    let search = fields::inputs(plan).filter(|node| {
+        node_props(plan, node).any(|b| {
+            b.id == PropId::Type as u16
+                && literal_string(plan, b.expr).is_none_or(|value| value == "search")
+        })
+    });
+    plan.router.is_some() && in_header(plan, search, false)
+}
+
+pub fn header_shortcuts(plan: &Plan) -> bool {
+    let bound = |node: &NodesRow| has_prop(plan, node, PropId::AccessibilityKeyShortcuts);
+    plan.router.is_some() && in_header(plan, plan.nodes.iter().filter(bound), true)
 }
 
 pub fn navigation_chrome(plan: &Plan) -> bool {

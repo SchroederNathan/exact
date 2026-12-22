@@ -1126,3 +1126,48 @@ fn appkit_uses_the_last_reported_face_until_the_next_measurement() {
         .unwrap();
     check(&s, 132, 38);
 }
+
+#[test]
+fn reported_button_face_skips_the_fallback_floor() {
+    let (mut icon_s, icon_btn, icon_img) = symbol_button(false, false, 0., 12.);
+    icon_s
+        .turn(|t| t.set_intrinsic_size(icon_img, Some((24., 24.))))
+        .unwrap();
+    let icon_rect = icon_s.layout_output(icon_btn).unwrap().rect;
+    assert_eq!(
+        (icon_rect.width, icon_rect.height),
+        (24 * 64, 24 * 64),
+        "icon-only button with reported platform face must not inflate to default fallback floor"
+    );
+
+    let (mut titled_s, titled_btn, titled_img) = symbol_button(false, true, 4., 12.);
+    titled_s
+        .turn(|t| t.set_intrinsic_size(titled_img, Some((185., 28.))))
+        .unwrap();
+    let titled_rect = titled_s.layout_output(titled_btn).unwrap().rect;
+    assert_eq!(
+        (titled_rect.width, titled_rect.height),
+        (185 * 64, 28 * 64),
+        "titled symbol button must take reported platform face width and compact height"
+    );
+
+    // Clearing a removed or failed symbol's face reverts layout to the title-only estimate.
+    use exact_core::scene_delta::StringProperty::ImageSource;
+    titled_s
+        .turn(|t| {
+            t.set_string_property(titled_img, ImageSource, "")?;
+            t.set_intrinsic_size(titled_img, None)
+        })
+        .unwrap();
+    let cleared_rect = titled_s.layout_output(titled_btn).unwrap().rect;
+    let (mut control_s, control_btn, control_img) = symbol_button(false, true, 4., 12.);
+    control_s
+        .turn(|t| t.set_string_property(control_img, ImageSource, ""))
+        .unwrap();
+    let control_rect = control_s.layout_output(control_btn).unwrap().rect;
+    assert_eq!(
+        (cleared_rect.width, cleared_rect.height),
+        (control_rect.width, control_rect.height),
+        "clearing the symbol face must revert to the exact title-only estimate"
+    );
+}

@@ -1329,7 +1329,22 @@ fn build_window_fixture(
         };
         compile.arg(path);
     }
-    compile.args([work.join("Links.swift"), work.join("Scene.swift")]);
+    let mut links = work.join("Links.swift");
+    if name == "ListHeaders" {
+        let source = fs::read_to_string(&links).unwrap();
+        let counted = source
+            .replace(
+                "final class MacSectionHeaders {",
+                "final class MacSectionHeaders {\n  var bindings = 0",
+            )
+            .replace(
+                "mounted.removeAll(keepingCapacity: true)",
+                "bindings += 1\n    mounted.removeAll(keepingCapacity: true)",
+            );
+        links = root.join("Links.swift");
+        fs::write(&links, counted).unwrap();
+    }
+    compile.args([links, work.join("Scene.swift")]);
     let menus = selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus;
     let chrome = selected.nav_chrome
         || selected.material
@@ -1346,6 +1361,7 @@ fn build_window_fixture(
         (selected.scroll, "ScrollReports"),
         (selected.scroll, "RowRecycle"),
         (menus, "Menus"),
+        (menus && !selected.menu_shortcuts, "NoMenuShortcuts"),
         (selected.field, "DragDrop"),
         (selected.field, "Field"),
         (selected.recipient_fields, "Recipients"),

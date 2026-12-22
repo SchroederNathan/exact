@@ -72,6 +72,14 @@ component Save:
 - Android accepts keyframes, exit animations and press feedback (`:active` or `-exact-press-opacity`) in checks and builds. It shows the resting styles and runs the press action without playing those effects.
 - The web prints CSS `@keyframes` that the browser runs, so a page with only constant animations can ship no JavaScript. iOS animates `opacity`, `translate`, `scale`, `rotate` and `background-color` tracks. macOS plays `opacity`, `translate` and planar `rotate` tracks. Linux refuses an app that declares any `keyframes`.
 
+### Computed animations on Android
+
+A computed `animation` can return only strings the app also spells out as literal `animation` values or as arms of a closed choice, like the two strings in the Save example. To fix an interpolated delay on one line, write `animation="wiggle 5000ms ease-in-out 1200ms infinite"`.
+
+The check and build can both pass. If Android cannot load the binding, the app crashes at launch even when the view is hidden. If Android can load the binding but cannot read its value, the app crashes when the view mounts at launch. A later press that produces an unreadable value is refused and the screen stays unchanged.
+
+In a development build, `adb logcat -s Exact:W` shows one warning per refusal. It names `launch` or the action, identifies `animation` and suggests the literal or closed choice.
+
 ## Exit and layout animations
 
 `-exact-exit-animation` names a `keyframes` rule to play when an `if` branch or a `for` row is removed. The element leaves the layout at once and takes no more input. The animation must end: `infinite` or `paused` is refused with `lower-exit-endless`. `-exact-layout-transition` takes a duration and an easing, or a spring. When a state change moves a box or changes its size, the box animates to its new place and size, and its children take their final layout at once.

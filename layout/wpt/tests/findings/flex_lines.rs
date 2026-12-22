@@ -1,6 +1,301 @@
 use super::*;
 use crate::seeds::HARNESS;
 
+pub(crate) const COLUMNS: &str = r#"for (let direction of ["column", "column-reverse"]) {
+    for (let minimum of ["min-content", "max-content"]) {
+        const stack = document.createElement("div");
+        stack.className = "stack";
+        stack.style.display = "inline-flex";
+        stack.style.flexDirection = direction;
+        stack.dataset.expectedClientHeight = "46";
+
+        const group = document.createElement("div");
+        group.style.display = "flex";
+        group.style.flexDirection = "column";
+        group.style.flexBasis = "0px";
+        group.style.minHeight = minimum;
+        group.style.border = "1px solid";
+        group.dataset.expectedClientHeight = "44";
+
+        const first = document.createElement("div");
+        first.style.flex = "0 0 20px";
+        first.style.border = "1px solid";
+        first.dataset.expectedHeight = "22";
+        const last = first.cloneNode();
+        first.textContent = "A";
+        last.textContent = "B";
+        group.appendChild(first);
+        group.appendChild(last);
+        stack.appendChild(group);
+        document.body.appendChild(stack);
+    }
+    document.body.appendChild(document.createElement("br"));
+}
+checkLayout(".stack");"#;
+
+#[test]
+fn every_column_created_before_the_check_contributes_its_own_boxes() {
+    let run = |code: &str| {
+        fixture(
+            r#"<div id="log"></div>"#,
+            &format!("<script>{code}</script>"),
+            HARNESS,
+        )
+    };
+    let result = run(COLUMNS);
+    assert!(
+        matches!(result.outcome, Outcome::Matched),
+        "{:?}",
+        result.outcome
+    );
+    assert_eq!((result.reading.harness_tests, result.reading.calls), (4, 1));
+    assert_eq!(
+        (result.reading.elements, result.reading.expectations),
+        (16, 16)
+    );
+    let html = result.html.unwrap();
+    assert!(html.contains(COLUMNS));
+    assert!(!html.contains(r#"<div class="stack""#));
+    assert_eq!(
+        html.matches("flex-direction:column-reverse!important")
+            .count(),
+        2
+    );
+    let wrong = COLUMNS.replace("expectedHeight = \"22\"", "expectedHeight = \"23\"");
+    assert!(matches!(run(&wrong).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "22"));
+}
+
+#[test]
+fn constructed_columns_require_a_complete_template_and_one_final_check() {
+    let page = r#"<div id="log"></div>"#;
+    let script = |source: &str| format!("<script>{source}</script>");
+    for change in [
+        COLUMNS.replace("let minimum", "let direction"),
+        COLUMNS.replace("let direction", "let document"),
+        COLUMNS.replace("= minimum;", "= unknown;"),
+        COLUMNS.replace("= direction;", "= direction + '';"),
+        COLUMNS.replace("column-reverse", "row"),
+        COLUMNS.replace("first.cloneNode()", "first.cloneNode(true)"),
+        COLUMNS.replace("last.textContent = \"B\";", ""),
+        COLUMNS.replace("first.style.border", "first.style.flexBasis"),
+        COLUMNS.replace("first.style.border", "first.style.color"),
+        COLUMNS.replace("expectedHeight", "expectedWidth"),
+        COLUMNS.replace("1px solid", "1px solid;padding:1px"),
+        COLUMNS.replace("appendChild(last)", "appendChild(first)"),
+        COLUMNS.replace("stack.appendChild(group)", "group.appendChild(stack)"),
+        COLUMNS.replace(
+            "stack.appendChild(group)",
+            "first.offsetHeight; stack.appendChild(group)",
+        ),
+        COLUMNS.replace("createElement(\"br\")", "createElement(\"hr\")"),
+        COLUMNS.replace(".stack", ".other"),
+        format!("{COLUMNS} checkLayout('.stack');"),
+    ] {
+        refuse(page, &script(&change), "script");
+    }
+    for other in [
+        r#"<div class="stack"></div>"#,
+        r#"<div id="log">Text</div>"#,
+        "<body>Label",
+        "<style>.stack {height:0}</style>",
+    ] {
+        refuse(other, &script(COLUMNS), "script");
+    }
+    refuse(page, &format!("{}<div></div>", script(COLUMNS)), "script");
+}
+
+#[test]
+fn bound_the_product_before_expanding_column_lists() {
+    let cases = |rows, count| {
+        let code = COLUMNS
+            .replace(
+                r#""column", "column-reverse""#,
+                &vec!["'column'"; rows].join(","),
+            )
+            .replace(
+                r#""min-content", "max-content""#,
+                &vec!["'auto'"; count].join(","),
+            );
+        format!("<script>{code}</script>")
+    };
+    refuse("", &cases(2, 1), "script");
+    let run = fixture("<body>", &cases(8, 32), HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!(run.reading.harness_tests, 256);
+    refuse("<body>", &cases(2, 129), "script");
+
+    let five = |rows, count| {
+        cases(rows, count)
+            .replace("46", "68")
+            .replace("44", "66")
+            .replace("\"A\"", "\"1\"")
+            .replace("\"B\"", "\"2\"")
+            .replace(
+                "const last",
+                r#"const extra = first.cloneNode();
+            extra.textContent = "3";
+            group.appendChild(extra);
+            const last"#,
+            )
+    };
+    // Five rows of 51 columns and one break each make 1,280 elements.
+    let full = fixture("<body>", &five(5, 51), HARNESS);
+    assert!(
+        matches!(full.outcome, Outcome::Matched),
+        "{:?}",
+        full.outcome
+    );
+    assert_eq!(full.reading.harness_tests, 255);
+    refuse("<body>", &five(2, 128), "script");
+}
+
+#[test]
+fn a_second_flex_check_can_see_the_harness_log_grow() {
+    let column = r#"<div id="t" style="display:inline-flex;flex-direction:column;min-height:567px"
+        data-expected-height="567"><div style="display:flex;flex-direction:column"><div>1</div></div></div>"#;
+    let existing = format!(r#"<div id="log"></div>{column}"#);
+    let twice = "checkLayout('#t', false); checkLayout('#t')";
+    admit(&existing, CHECK);
+    refuse(&existing, &format!("<script>{twice}</script>"), "font");
+
+    let appended = format!(
+        r#"<style>div {{border:10px solid}}</style><body onload="{twice}">
+        <div id="t" style="display:flex;flex-direction:column" data-expected-height="58">
+          <div>1</div>
+        </div>"#
+    );
+    let scoped = appended.replace("div {", "#t, #t > div {");
+    admit(&scoped.replace(twice, "checkLayout('#t')"), "");
+    refuse(&scoped, "", "font");
+    refuse(&appended, "", "font");
+}
+
+#[test]
+fn inline_columns_need_room_for_their_widest_item_and_each_border() {
+    let check = "<script>checkLayout('.stack')</script>";
+    let column = r#"<div class="stack" style="display:inline-flex;flex-direction:column;min-height:310px"
+        data-expected-height="310"><div style="display:flex;flex-direction:column"><div>0</div></div></div>"#;
+    admit(&column.repeat(98), check);
+    refuse(&column.repeat(99), check, "font");
+    refuse(&format!("{column} ").repeat(98), check, "font");
+    let wide = column.replace(">0<", ">W<");
+    refuse(&wide.repeat(60), check, "font");
+    let borders = wide
+        .replace(
+            "flex-direction:column",
+            "flex-direction:column;border-inline:128px solid",
+        )
+        .replace("<div>W", r#"<div style="border-inline:128px solid">W"#);
+    admit(&borders, check);
+    let wider = borders.replacen("128px", "129px", 1);
+    refuse(&wider, check, "font");
+    refuse(&wider.replace(">W<", ">W</div><div>0<"), check, "font");
+}
+
+#[test]
+fn a_shrunken_flex_item_keeps_its_text_baseline_on_the_body_line() {
+    let page = |height, basis, placement| {
+        format!(
+            r#"<div id="t" style="display:inline-flex;flex-direction:column"
+            data-expected-height="{height}">
+          <div style="display:flex;min-height:{height}px;{placement}">
+            <div style="flex:0 0 {basis}px;min-height:0">1</div>
+          </div>
+        </div>"#
+        )
+    };
+    for (basis, placement) in [
+        (0, "flex-direction:column-reverse"),
+        (6, "flex-direction:column;place-content:end"),
+    ] {
+        let limit = 600 - 2 * 8 - (18 - basis);
+        admit(&page(limit, basis, placement), CHECK);
+        refuse(
+            &page(limit + 1, basis, placement),
+            CHECK,
+            "scrollbar geometry",
+        );
+    }
+}
+
+#[test]
+fn adjacent_columns_can_supply_opposite_extents_of_the_same_line() {
+    // The second column sets the baseline at 490 px. Increasing the first
+    // line's descent from 94 to 95 px takes the row past the available 584.
+    let row = r#"<div id="t" style="display:inline-flex;flex-direction:column" data-expected-height="199">
+        <div style="display:flex;flex-direction:column"><div style="line-height:199px">1</div></div>
+        </div><div style="display:inline-flex;flex-direction:column">
+        <div style="display:flex;flex-direction:column;min-height:494px;place-content:end"><div>2</div></div>
+        </div>"#;
+    admit(row, CHECK);
+    refuse(&row.replace("199", "200"), CHECK, "scrollbar geometry");
+}
+
+#[test]
+fn a_reversed_column_shares_its_top_items_baseline_with_the_next_column() {
+    let row = r#"<div id="t" style="display:inline-flex;flex-direction:column" data-expected-height="310">
+          <div style="display:flex;flex-direction:column-reverse">
+            <div style="flex:0 0 155px">1</div><div style="flex:0 0 155px">2</div>
+          </div>
+        </div><div style="display:inline-flex;flex-direction:column">
+          <div style="display:flex;flex-direction:column;min-height:292px;place-content:end"><div>3</div></div>
+        </div>"#;
+    admit(row, CHECK);
+    refuse(&row.replace("292px", "293px"), CHECK, "scrollbar geometry");
+}
+
+#[test]
+fn a_break_requires_a_preceding_inline_column_on_the_same_line() {
+    let column = r#"<div id="t" style="display:inline-flex;flex-direction:column;min-height:575px"
+        data-expected-height="575"><div style="display:flex;flex-direction:column"><div>W</div></div></div>"#;
+    admit(&format!("{column}<br>"), CHECK);
+    refuse(&format!("<br>{column}"), CHECK, "font");
+    refuse(&format!("{column}<br><br>"), CHECK, "font");
+    let block = r#"<div id="t" style="display:flex;flex-direction:column;min-height:575px"
+        data-expected-height="575"><div>W</div></div>"#;
+    admit(block, CHECK);
+    refuse(&format!("{block}<br>"), CHECK, "font");
+    let stacked = COLUMNS.replace(
+        "document.body.appendChild(stack);",
+        r#"document.body.appendChild(stack);
+           document.body.appendChild(document.createElement("br"));"#,
+    );
+    refuse("<body>", &format!("<script>{stacked}</script>"), "script");
+}
+
+#[test]
+fn a_zero_basis_column_keeps_its_intrinsic_minimum_inside_an_inline_column() {
+    let page = r#"<div id="log"></div>
+        <div id="t" style="display:inline-flex;flex-direction:column-reverse;border:1px solid"
+            data-expected-client-height="53">
+          <div style="display:flex;flex-direction:column;flex-basis:0px;min-height:min-content;
+              border:2px solid" data-expected-client-height="49">
+            <div style="flex:0 0 6px;border:1px solid" data-expected-height="20">3</div>
+            <div style="flex:1 1 27px;border:1px solid" data-expected-height="29">4</div>
+          </div>
+        </div><br>"#;
+    for minimum in ["auto", "min-content", "max-content"] {
+        admit(&page.replace("min-content", minimum), CHECK);
+    }
+    let zero = page.replace("min-height:min-content", "min-height:0");
+    assert!(matches!(fixture(&zero, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-client-height" && d.got == "4"));
+    for dependent in [
+        page.replace("column-reverse", "row"),
+        page.replace("column;", "column;flex-wrap:wrap;"),
+        page.replace(">3<", ">3 4<"),
+        page.replace("6px;", "6px;aspect-ratio:1;"),
+        page.replace("6px;", "6px;font-weight:bold;"),
+        page.replace("6px;", "6px;writing-mode:vertical-lr;"),
+        page.replace("6px;", "6px;padding-top:10%;"),
+        page.replace("client-height", "client-width"),
+        page.replace("expected-height", "offset-y"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+}
+
 #[test]
 fn a_percentage_minimum_lets_a_column_item_shrink_past_its_line() {
     let page = r#"<div id="log"></div>

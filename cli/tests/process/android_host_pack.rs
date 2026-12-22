@@ -1,6 +1,70 @@
 use std::process::Command;
 
 #[test]
+fn checks_locate_the_android_minimum_and_respect_the_installed_ndk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let sdk = app.join("Android SDK");
+    std::fs::write(
+        app.join("app.contract"),
+        "component App:\n  view:\n    text \"Hi\"\n",
+    )
+    .unwrap();
+    let check = |value: &str, world, bounds: &[&str]| {
+        let worlds = if world {
+            r#","worlds":{"world":"exact-game-plant-life"}"#
+        } else {
+            ""
+        };
+        let text = format!(
+            r#"{{"app":{{"id":"org.sample","name":"λ 30.0"}},
+            "host":{{"android":{{"minSdkVersion": {value}}}}}{worlds}}}"#
+        );
+        std::fs::write(app.join("app.json"), &text).unwrap();
+        for args in [&["check"][..], &["check", "android"]] {
+            let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+                .current_dir(app)
+                .env("ANDROID_HOME", &sdk)
+                .args(args)
+                .arg("--json")
+                .output()
+                .unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                output.status.success(),
+                bounds.is_empty(),
+                "{args:?} {text} {json}"
+            );
+            if !bounds.is_empty() {
+                let finding = &json["findings"][0];
+                let message = finding["message"].as_str().unwrap();
+                for part in bounds.iter().copied().chain(["host.android.minSdkVersion"]) {
+                    assert!(message.contains(part), "{message}");
+                }
+                let range = &finding["range"];
+                assert_eq!(range["file"], "app.json", "{finding}");
+                let start = range["start"].as_u64().unwrap() as usize;
+                let end = range["end"].as_u64().unwrap() as usize;
+                assert_eq!(&text[start..end], value);
+            }
+        }
+    };
+    check("36", false, &[]);
+    check("33", true, &[]);
+    for value in ["30.0", "28", "37", r#""30""#, "null", "false", "30.5"] {
+        check(value, false, &["29", "36", "integer"]);
+    }
+    for value in ["30", "34", "33.0"] {
+        check(value, true, &["33", "world"]);
+    }
+    let meta = sdk.join("ndk/27.1.12297006/meta");
+    std::fs::create_dir_all(&meta).unwrap();
+    std::fs::write(meta.join("platforms.json"), r#"{"min":21,"max":35}"#).unwrap();
+    check("35", false, &[]);
+    check("36", false, &["29", "35", "NDK"]);
+}
+
+#[test]
 fn refuses_unsupported_inputs_before_packaging() {
     let app = tempfile::tempdir().unwrap();
     let refuse = |args: &[&str], reason: &str| {
@@ -296,10 +360,7 @@ fn build_source_fixture(images: bool) {
     assert_eq!(contains(b"Lexact/android/images/ImageDiskCache;"), images);
     std::fs::write(
         source,
-        hello.replace(
-            "    text ",
-            "    column background-color=\"Canvas\":\n      text ",
-        ),
+        hello.replace("    text ", "    column:\n      if true:\n        text "),
     )
     .unwrap();
     let refused = build();
@@ -370,6 +431,24 @@ pub(super) fn check_source_build(
     let manifest = root.join("app.json");
     let original = std::fs::read(&manifest).unwrap();
     let mut app: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let selected = clang.with_file_name("aarch64-linux-android30-clang.cmd");
+    let mut raised = app.clone();
+    raised["host"]["android"]["minSdkVersion"] = 30.into();
+    std::fs::write(&manifest, raised.to_string()).unwrap();
+    let missing = run(&["build", "android", "--plan"]).1;
+    assert_eq!(missing["result"]["state"], "blocked", "{missing}");
+    assert!(
+        missing["result"]["blockers"][0]
+            .as_str()
+            .unwrap()
+            .contains("android30-clang.cmd"),
+        "{missing}"
+    );
+    std::fs::rename(&clang, &selected).unwrap();
+    let present = run(&["build", "android", "--plan"]).1;
+    assert_eq!(present["result"]["state"], "prepared", "{present}");
+    std::fs::rename(&selected, &clang).unwrap();
+    std::fs::write(&manifest, &original).unwrap();
     app["worlds"] = serde_json::json!({"world": "exact-game-plant-life"});
     for (name, contents, reason) in [
         ("app.ts", String::new(), "TypeScript"),
@@ -393,6 +472,23 @@ pub(super) fn check_source_build(
         command.extend_from_slice(args);
         assert_eq!(run(&command).1["result"]["state"], "blocked");
     }
+    std::fs::write(
+        &source,
+        hello.replace("\"Hello world\"", "\"Hello world\" color=\"CanvasText\""),
+    )
+    .unwrap();
+    let plan = run(&["build", "android", "--plan"]).1;
+    assert_eq!(plan["result"]["state"], "prepared", "{plan}");
+    std::fs::write(
+        &source,
+        hello.replace(
+            "    text ",
+            "    text:\n      text \"Nested \"\n      text ",
+        ),
+    )
+    .unwrap();
+    let plan = run(&["build", "android", "--plan"]).1;
+    assert_eq!(plan["result"]["state"], "prepared", "{plan}");
     write_card(root);
     let plan = run(&["build", "android", "--plan"]).1;
     assert_eq!(plan["result"]["state"], "prepared", "{plan}");
@@ -401,12 +497,17 @@ pub(super) fn check_source_build(
         std::fs::read_to_string(&source).unwrap(),
         hello.replace(
             "    text ",
-            "    text:\n      text \"Nested \"\n      text ",
+            "    text:\n      text \"Nested \" padding=18\n      text ",
         ),
         hello.replace(
             "    text ",
-            "    column background-color=\"Canvas\":\n      text ",
+            "    text:\n      text \"Nested \" background-color=\"#ffff00\"\n      text ",
         ),
+        hello.replace(
+            "    text ",
+            "    text:\n      text \"Nested \" line-height=80\n      text ",
+        ),
+        hello.replace("    text ", "    column:\n      if true:\n        text "),
     ] {
         std::fs::write(&source, invalid).unwrap();
         let plan = run(&["build", "android", "--plan"]).1;

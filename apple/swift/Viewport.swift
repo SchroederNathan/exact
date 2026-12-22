@@ -273,10 +273,12 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       var vertical = UIEdgeInsets.zero
       var horizontal = UIEdgeInsets.zero
     }
-    static func add(_ a: UIEdgeInsets, _ b: UIEdgeInsets) -> UIEdgeInsets {
+    static func add(_ a: UIEdgeInsets, _ b: UIEdgeInsets, replacing old: UIEdgeInsets = .zero)
+      -> UIEdgeInsets
+    {
       UIEdgeInsets(
-        top: a.top + b.top, left: a.left + b.left, bottom: a.bottom + b.bottom,
-        right: a.right + b.right)
+        top: a.top + (b.top - old.top), left: a.left + (b.left - old.left),
+        bottom: a.bottom + (b.bottom - old.bottom), right: a.right + (b.right - old.right))
     }
     struct Contribution: Equatable {
       var policy: Policy?
@@ -297,29 +299,21 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       }
 
       @MainActor func replace(_ old: Contribution, on scroll: UIScrollView) {
-        func changed(_ value: UIEdgeInsets, _ next: UIEdgeInsets, _ before: UIEdgeInsets)
-          -> UIEdgeInsets
-        {
-          UIEdgeInsets(
-            top: value.top + (next.top - before.top),
-            left: value.left + (next.left - before.left),
-            bottom: value.bottom + (next.bottom - before.bottom),
-            right: value.right + (next.right - before.right))
-        }
         if content != old.content {
-          scroll.contentInset = changed(scroll.contentInset, content, old.content)
+          scroll.contentInset = ViewportScrollInsets.add(
+            scroll.contentInset, content, replacing: old.content)
         }
         let vertical = track(policy?.vertical)
         let horizontal = track(policy?.horizontal)
         let priorVertical = old.track(old.policy?.vertical)
         let priorHorizontal = old.track(old.policy?.horizontal)
         if vertical != priorVertical {
-          scroll.verticalScrollIndicatorInsets = changed(
-            scroll.verticalScrollIndicatorInsets, vertical, priorVertical)
+          scroll.verticalScrollIndicatorInsets = ViewportScrollInsets.add(
+            scroll.verticalScrollIndicatorInsets, vertical, replacing: priorVertical)
         }
         if horizontal != priorHorizontal {
-          scroll.horizontalScrollIndicatorInsets = changed(
-            scroll.horizontalScrollIndicatorInsets, horizontal, priorHorizontal)
+          scroll.horizontalScrollIndicatorInsets = ViewportScrollInsets.add(
+            scroll.horizontalScrollIndicatorInsets, horizontal, replacing: priorHorizontal)
         }
       }
     }
@@ -764,17 +758,17 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           top: min(safe.top, before.top - own.top), left: min(safe.left, before.left - own.left),
           bottom: min(safe.bottom, before.bottom - own.bottom),
           right: min(safe.right, before.right - own.right))
-        // Sibling ports can retain the previous navigation bar's safe area.
-        // An explicit policy divides the owner's band between UIKit and this
-        // writer. Exclude any excess safe share, retaining refresh space.
-        var content = remainder(native, trimExcess: policy != nil)
+        // A sibling can retain a larger safe area from its previous bar.
+        // Only an explicit adjustment mode caps it at the owner's band.
+        let trimExcess = policy?.mode != nil
+        var content = remainder(native, trimExcess: trimExcess)
         var deducted = UIEdgeInsets.zero
         if let measured {
           let paid = measured.credit
           // Document padding already moves the rows. Credit it only against
           // the matching safe area, leaving indicators and refresh space intact.
           func credit(_ value: Float, _ overlap: Float, _ native: CGFloat) -> CGFloat {
-            min(CGFloat(value), policy == nil ? max(CGFloat(overlap), native) : CGFloat(overlap))
+            min(CGFloat(value), trimExcess ? CGFloat(overlap) : max(CGFloat(overlap), native))
           }
           deducted = UIEdgeInsets(
             top: credit(paid.top, overlap.top, native.top),
@@ -904,8 +898,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       // A cover viewport owns safe-area placement even on hosts that also
       // report scroll terms. Avoid applying UIKit's automatic inset twice.
       if usesScrollTerms(self) && !cover && !scrollInsets.cover {
-        applyReportedInsets(positions)
-        return
+        return applyReportedInsets(positions)
       }
       var affected = Set(scrollInsets.mounted.keys)
       if cover != scrollInsets.cover {
@@ -921,8 +914,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         usesScrollTerms(self)
           || (usesScrollPadding(self) && (cover || !scrollInsets.applied.isEmpty))
       {
-        applyReportedInsets(positions, policies: affected)
-        return
+        return applyReportedInsets(positions, policies: affected)
       }
       #if NAV_CHROME
         // A moved ancestor can leave a list outside the mount and bar sets.
@@ -1018,16 +1010,31 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     }
   }
 #endif
+@MainActor func setViewportAck(_ host: SessionView, _ handler: SceneAckHandler?) {
+  host.acknowledgeViewport = handler
+}
+
+private func flushResizedPages(_: some UIView) {}
+@MainActor func resizingColumns(_ view: SessionView) -> Bool { view.resizingWindow }
+
 extension SessionView {
+  func flushWindowResize() {
+    guard viewportUpdatePending, !applyingFieldRevision else { return }
+    // The hinge can still hold a revision. Moving bars and dialogs can defer it.
+    acknowledgeViewport?(acknowledgement, .beforeWaiting)
+    guard acknowledgement == nil, session != nil else { return }
+    resizingWindow = true
+    defer { resizingWindow = false }
+    publishPendingViewport()
+    flushResizedPages(self)
+  }
+
   var viewportCover: Bool {
     session.map(exact_session_viewport_cover) ?? false
   }
   func fitViewport(cover: Bool) {
-    var at: UIResponder? = self
-    while let responder = at, !(responder is ScreenController) {
-      at = responder.next
-    }
-    (at as? ScreenController)?.fitViewport(self, cover: cover)
+    let chain = sequence(first: self as UIResponder, next: \.next)
+    (chain.first { $0 is ScreenController } as? ScreenController)?.fitViewport(self, cover: cover)
   }
 
   func prepareOpeningViewport() -> String? {
@@ -1094,19 +1101,20 @@ extension SessionView {
     let sample = ExactSafeAreaInsets(
       top: Float(insets.top), right: Float(insets.right),
       bottom: Float(insets.bottom), left: Float(insets.left))
-    func send() -> Int32? {
-      #if DEVELOPMENT
-        if changed { operationWork["viewport-updates", default: 0] += 1 }
-      #endif
-      return sendViewportSample(self, session, size, font, sample, changed)
-    }
-    guard let result = send() else { return nil }
+    #if DEVELOPMENT
+      if changed { operationWork["viewport-updates", default: 0] += 1 }
+    #endif
+    let response = sendViewportSample(self, session, size, font, sample, changed)
+    guard let result = response else { return nil }
     guard result >= 0 else { return sessionError() }
     let previous = viewport
     viewport = size
     self.font = font
     viewportInsets = insets
-    if publish && result > 0 { take() }
+    if publish && result > 0 {
+      if previous != size { sampleSheetPresenter(self) }
+      take()
+    }
     if publish && previous != size && rotatingFrom == nil && acknowledgement == nil {
       settleWindowPlacement(self, from: previous)
     }
@@ -1118,6 +1126,7 @@ extension SessionView {
 // Default zero-cost viewport sample hooks when `FoldHost.swift` is not linked (`P9`).
 // Plans that select fold/env/regions emit concrete `SessionView` overrides in `Links.swift`.
 private func prepareFoldHost(_: some UIView) {}
+private func sampleSheetPresenter(_: some UIView) {}
 private func settleWindowPlacement(_: some UIView, from _: CGSize) {}
 
 @inline(__always)

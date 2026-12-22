@@ -331,6 +331,53 @@ pub struct Picture {
     pub pixels: Vec<u32>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Sampling {
+    #[default]
+    Nearest,
+    #[cfg(feature = "smooth-pictures")]
+    Linear,
+}
+
+/// Map destination pixel centres to source centres, clamping both taps at
+/// the edges. Keep 32 fractional bits in the step, then round to eight
+/// for the weights. Clipping only changes the first destination index.
+#[cfg(feature = "smooth-pictures")]
+fn axis(source: usize, dest: i32) -> impl Fn(usize) -> (usize, usize, u32) {
+    let step = ((source as u64) << 32) / dest as u64;
+    move |i| {
+        let centre = step * i as u64 + step / 2;
+        let position = (centre.saturating_sub(1 << 31) + (1 << 23)) >> 24;
+        let left = (position >> 8) as usize;
+        (left, (left + 1).min(source - 1), position as u32 & 255)
+    }
+}
+
+#[cfg(feature = "smooth-pictures")]
+fn filtered([a, b, c, d]: [u32; 4], x: u32, y: u32) -> u32 {
+    if a == b && a == c && a == d {
+        return a;
+    }
+    // The four weights add to 65,536. Even with both alpha and
+    // colour at 255 the weighted sum plus rounding fits in u32.
+    let wa = (256 - x) * (256 - y) * (a & 255);
+    let wb = x * (256 - y) * (b & 255);
+    let wc = (256 - x) * y * (c & 255);
+    let wd = x * y * (d & 255);
+    let coverage = wa + wb + wc + wd;
+    if coverage == 0 {
+        return 0;
+    }
+    let channel = |shift: u32| {
+        let sum = wa * ((a >> shift) & 255)
+            + wb * ((b >> shift) & 255)
+            + wc * ((c >> shift) & 255)
+            + wd * ((d >> shift) & 255);
+        ((sum + coverage / 2) / coverage) << shift
+    };
+    channel(24) | channel(16) | channel(8) | ((coverage + 32768) >> 16)
+}
+
 /// Centre the fitted picture in its box, before snapping to display pixels.
 pub(crate) fn image_box(fit: u32, w: i32, h: i32, iw: f64, ih: f64) -> [f64; 4] {
     let (w, h) = (f64::from(w), f64::from(h));
@@ -532,15 +579,45 @@ impl Frame {
     /// Draw `picture` over `rect`, each of the rectangle's pixels taking the picture's
     /// pixel nearest it: a picture the size of its box is drawn pixel for pixel.
     pub fn picture(&mut self, picture: &Picture, rect: Rect, clip: Clip) {
-        self.blit(picture, rect, &[], clip, 255);
+        self.blit(picture, rect, &[], clip, 255, Sampling::Nearest);
     }
 
-    pub(crate) fn blit(&mut self, src: &Picture, dest: Rect, mask: &Mask, clip: Clip, alpha: u32) {
+    pub(crate) fn blit(
+        &mut self,
+        src: &Picture,
+        dest: Rect,
+        mask: &Mask,
+        clip: Clip,
+        alpha: u32,
+        sampling: Sampling,
+    ) {
         let (w, h) = (src.width as usize, src.height as usize);
         if w == 0 || h == 0 || w.checked_mul(h) != Some(src.pixels.len()) {
             return;
         }
         let width = dest.w as usize;
+        match sampling {
+            #[cfg(feature = "smooth-pictures")]
+            Sampling::Linear if w != width || h != dest.h as usize => {
+                if dest.is_empty() {
+                    return;
+                }
+                let column = axis(w, dest.w);
+                let line = axis(h, dest.h);
+                self.rows(mask, clip.within(dest), |x, y, row| {
+                    let (top, bottom, fy) = line((y - dest.y) as usize);
+                    let upper = &src.pixels[top * w..][..w];
+                    let lower = &src.pixels[bottom * w..][..w];
+                    for (dx, pixel) in ((x - dest.x) as usize..).zip(row) {
+                        let (l, r, fx) = column(dx);
+                        let rgba = filtered([upper[l], upper[r], lower[l], lower[r]], fx, fy);
+                        blend(pixel, faded(rgba, alpha));
+                    }
+                });
+                return;
+            }
+            _ => {}
+        }
         self.rows(mask, clip.within(dest), |x, y, row| {
             let src_y = (y - dest.y) as usize * h / dest.h as usize;
             let samples = &src.pixels[src_y * w..][..w];

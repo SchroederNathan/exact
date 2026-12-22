@@ -82,16 +82,38 @@ fn headers_match_the_active_tables_for_all_64_catalogues() {
     }
 }
 
+fn version(swift: &str) -> u32 {
+    swift
+        .lines()
+        .find_map(|line| line.strip_prefix("let sceneSchema: UInt32 = "))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn shortcuts_add_only_the_command_row_to_a_non_native_scene() {
+    for flags in catalogues() {
+        let [false, vectors, false, typography, images, tier2] = flags else {
+            continue;
+        };
+        let mode = if tier2 { Own::Tier2 } else { Own::Core };
+        let mut own = Selected::of(&BuildAction::LinkOwn(mode));
+        let [plain, keys] = [false, true].map(|enabled| {
+            own.config.shortcut_rows = enabled;
+            let (header, swift) = own.scene_headers(false, vectors, false, typography, images);
+            assert_eq!(header.contains("ExactSceneShortcut"), enabled, "{flags:?}");
+            assert_eq!(swift.contains("case `shortcut`"), enabled, "{flags:?}");
+            assert!(!header.contains("ExactSceneMenuCommand"), "{flags:?}");
+            assert!(!header.contains("ExactSceneChromeItem"), "{flags:?}");
+            version(swift)
+        });
+        assert_eq!(plain ^ keys, 1 << 18, "{flags:?}");
+    }
+}
+
 #[test]
 fn audio_changes_only_the_audio_bit_of_each_native_schema_version() {
-    let version = |swift: &str| {
-        swift
-            .lines()
-            .find_map(|line| line.strip_prefix("let sceneSchema: UInt32 = "))
-            .unwrap()
-            .parse::<u32>()
-            .unwrap()
-    };
     for flags in catalogues() {
         let [admission, vectors, true, true, images, tier2] = flags else {
             continue;
@@ -115,14 +137,6 @@ fn audio_changes_only_the_audio_bit_of_each_native_schema_version() {
 
 #[test]
 fn hatches_changes_only_the_hatches_bit_of_each_native_schema_version() {
-    let version = |swift: &str| {
-        swift
-            .lines()
-            .find_map(|line| line.strip_prefix("let sceneSchema: UInt32 = "))
-            .unwrap()
-            .parse::<u32>()
-            .unwrap()
-    };
     for flags in catalogues() {
         let [admission, vectors, true, true, images, tier2] = flags else {
             continue;

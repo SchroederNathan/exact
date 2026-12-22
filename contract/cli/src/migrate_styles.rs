@@ -18,12 +18,17 @@ pub fn migrate_source(source: &str) -> Result<String, Vec<SyntaxError>> {
     {
         return Ok(migrated);
     }
-    match inline(&migrated) {
-        Ok(Some(out)) => Ok(out),
-        Ok(None) => Ok(migrated),
-        Err(error) if migrated == source => Err(vec![error]),
-        Err(error) => Err(vec![original_location(source, &migrated, error)]),
+    let mut errors = Vec::new();
+    match inline(&migrated, &mut errors) {
+        Ok(after) if errors.is_empty() => return Ok(after.unwrap_or(migrated)),
+        Err(error) if errors.len() < crate::MAX_DIAGNOSTICS => errors.push(error),
+        _ => {}
     }
+    errors.sort_by_key(|e| (e.span.line, e.span.col));
+    if migrated != source {
+        original_locations(source, &migrated, &mut errors);
+    }
+    Err(errors)
 }
 
 impl crate::CompileSession {
@@ -109,7 +114,11 @@ impl crate::CompileSession {
                     let mut warning =
                         task_warning(app.declared_name(), child.declared_name(), task);
                     if let Some(before) = originals.get(path) {
-                        warning = original_location(before, &sources.texts[id], warning);
+                        original_locations(
+                            before,
+                            &sources.texts[id],
+                            std::slice::from_mut(&mut warning),
+                        );
                     }
                     let file = relative.to_string_lossy().replace('\\', "/");
                     warnings.push(format!(
@@ -185,7 +194,7 @@ fn task_warning(root: &str, child: &str, task: &contract_syntax::Task) -> Syntax
     }
 }
 
-fn inline(migrated: &str) -> Result<Option<String>, SyntaxError> {
+fn inline(migrated: &str, errors: &mut Vec<SyntaxError>) -> Result<Option<String>, SyntaxError> {
     let file = contract_syntax::parse_source_partial_raw(migrated, 0)
         .map_err(|mut p| p.errors.remove(0))?;
     for style in &file.styles {
@@ -198,11 +207,11 @@ fn inline(migrated: &str) -> Result<Option<String>, SyntaxError> {
     let mut editor = Editor::new(migrated, &file);
     for component in file.components.iter().chain(&file.members) {
         for node in &component.view {
-            editor.node(node, &mut Vec::new())?;
+            editor.node(node, &mut Vec::new(), errors)?;
         }
     }
     let mut edits = editor.edits;
-    if edits.is_empty() {
+    if !errors.is_empty() || edits.is_empty() {
         return Ok(None);
     }
     edits.sort_by_key(|(range, _)| range.start);
@@ -227,41 +236,42 @@ fn inline(migrated: &str) -> Result<Option<String>, SyntaxError> {
 // The Slate conversion may have inserted whole lines. Retain an exact
 // authored location when the token is unique or a repeated declaration
 // kept its position among declarations. Otherwise label the converted site.
-fn original_location(before: &str, after: &str, mut error: SyntaxError) -> SyntaxError {
-    let at = error.span;
+fn original_locations(before: &str, after: &str, errors: &mut [SyntaxError]) {
     let old = scan_raw(before);
     let new = scan_raw(after);
-    if let Some(token) = new.iter().find(|t| t.line == at.line && t.col == at.col) {
-        let spelling = token.text(after);
-        let matches = |t: &contract_syntax::lex_raw::RawToken, text: &str| {
-            t.kind == token.kind && t.text(text) == spelling
-        };
-        let mut candidates = old.iter().filter(|t| matches(t, before));
-        let indices: Vec<_> = new.iter().filter(|t| matches(t, after)).collect();
-        let original = if indices.len() == 1 && candidates.clone().count() == 1 {
-            candidates.next()
-        } else if token.kind == RawKind::Ident
-            && (spelling.starts_with("--") || spelling == "task")
-            && candidates.clone().count() == indices.len()
-        {
-            indices
-                .iter()
-                .position(|t| t.start == token.start)
-                .and_then(|i| candidates.nth(i))
-        } else {
-            None
-        };
-        if let Some(t) = original {
-            error.span = Span::at(t.line, t.col, t.col + (at.end_col - at.col), 0);
-            return error;
+    for error in errors {
+        let at = error.span;
+        if let Some(token) = new.iter().find(|t| t.line == at.line && t.col == at.col) {
+            let spelling = token.text(after);
+            let matches = |t: &contract_syntax::lex_raw::RawToken, text: &str| {
+                t.kind == token.kind && t.text(text) == spelling
+            };
+            let mut candidates = old.iter().filter(|t| matches(t, before));
+            let indices: Vec<_> = new.iter().filter(|t| matches(t, after)).collect();
+            let original = if indices.len() == 1 && candidates.clone().count() == 1 {
+                candidates.next()
+            } else if token.kind == RawKind::Ident
+                && (spelling.starts_with("--") || spelling == "task")
+                && candidates.clone().count() == indices.len()
+            {
+                indices
+                    .iter()
+                    .position(|t| t.start == token.start)
+                    .and_then(|i| candidates.nth(i))
+            } else {
+                None
+            };
+            if let Some(t) = original {
+                error.span = Span::at(t.line, t.col, t.col + (at.end_col - at.col), 0);
+                continue;
+            }
         }
+        error.message = format!(
+            "At line {}, column {} after the syntax conversion, {}",
+            at.line, at.col, error.message
+        );
+        error.span = Span::point(1, 1);
     }
-    error.message = format!(
-        "At line {}, column {} after the syntax conversion, {}",
-        at.line, at.col, error.message
-    );
-    error.span = Span::point(1, 1);
-    error
 }
 
 fn manual(span: Span, reason: impl AsRef<str>) -> SyntaxError {
@@ -354,12 +364,22 @@ impl<'a> Editor<'a> {
         Ok(())
     }
 
-    fn node(&mut self, node: &'a Node, scopes: &mut Vec<Scope<'a>>) -> Result<(), SyntaxError> {
+    fn node(
+        &mut self,
+        node: &'a Node,
+        scopes: &mut Vec<Scope<'a>>,
+        errors: &mut Vec<SyntaxError>,
+    ) -> Result<(), SyntaxError> {
+        if errors.len() >= crate::MAX_DIAGNOSTICS {
+            return Ok(());
+        }
         let attrs = match node {
             Node::Element { attrs, .. }
             | Node::WithStyle { attrs, .. }
             | Node::Section { attrs, .. } => attrs.as_slice(),
-            Node::Use { .. } | Node::Slot { .. } | Node::Children { .. } if !scopes.is_empty() => {
+            Node::Use { .. } | Node::Slot { .. } | Node::Children { .. }
+                if errors.is_empty() && !scopes.is_empty() =>
+            {
                 return Err(manual(
                     node.span(),
                     "pass the inherited value to this component or slot explicitly",
@@ -385,12 +405,14 @@ impl<'a> Editor<'a> {
                 ));
             }
             scopes.push(Scope::new());
-            define(&declarations, scopes, &mut self.remaining)?;
-            for declaration in declarations {
-                self.remove(declaration)?;
+            define(&declarations, scopes, &mut self.remaining, errors)?;
+            if errors.is_empty() {
+                for declaration in declarations {
+                    self.remove(declaration)?;
+                }
             }
         }
-        if !scopes.is_empty() {
+        if errors.is_empty() && !scopes.is_empty() {
             if matches!(node, Node::Element { tag, .. } if tag == "outlet") {
                 return Err(manual(
                     node.span(),
@@ -411,7 +433,7 @@ impl<'a> Editor<'a> {
             }
         }
         for child in node.children() {
-            self.node(child, scopes)?;
+            self.node(child, scopes, errors)?;
         }
         if local {
             scopes.pop();
@@ -451,6 +473,7 @@ fn define<'a>(
     attrs: &[&'a Attr],
     scopes: &mut [Scope<'a>],
     remaining: &mut usize,
+    errors: &mut Vec<SyntaxError>,
 ) -> Result<(), SyntaxError> {
     let mut pending = BTreeMap::new();
     for a in attrs {
@@ -484,8 +507,18 @@ fn define<'a>(
     }
     while let Some(name) = ready.pop() {
         let (span, text, _) = pending.remove(name).unwrap();
-        let value =
-            css::resolve(&text, scopes, true, remaining).map_err(|why| manual(span, why))?;
+        let value = match css::resolve(&text, scopes, true, remaining) {
+            Ok(value) => value,
+            Err(why) => {
+                // Keep this name shadowed while checking independent declarations.
+                // No edits are applied when any declaration needs a decision.
+                errors.push(manual(span, format!("`{name}` — {why}")));
+                if errors.len() >= crate::MAX_DIAGNOSTICS {
+                    return Ok(());
+                }
+                css::Value::default()
+            }
+        };
         scopes.last_mut().unwrap().insert(name, value);
         for user in dependents.remove(name).unwrap_or_default() {
             let (_, _, reads) = pending.get_mut(user).unwrap();

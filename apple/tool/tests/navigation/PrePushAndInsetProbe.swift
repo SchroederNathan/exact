@@ -77,7 +77,9 @@ struct ExactSceneNode {
 @MainActor func refreshChromeBadges(_: SessionView, _: Set<UInt32>?, _: Set<UInt32>?) {}
 @MainActor func projectChromeBadge(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) {}
 @MainActor func allowZeroScrollSeed() -> Bool { false }
-@MainActor func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView) {}
+@MainActor func sceneContentDidLayoutHook(
+  _ view: SessionView, _ content: UIView, layout: Bool = false
+) {}
 @MainActor func scheduleModalBoundsSyncHook(_ view: SessionView) {}
 @MainActor func layoutSearchPanes(_ view: SessionView) {}
 @MainActor func searchSidebar(_ view: SessionView, _ outlet: UInt32, _ frame: CGRect) -> CGRect {
@@ -127,7 +129,15 @@ final class Snapshot {
   var raw: UnsafeMutableRawPointer? { Unmanaged.passUnretained(sideTexts).toOpaque() }
   var header = ExactSceneHeader()
   var all: [UInt32] = []
-  var entries: [ExactSceneEntry] = []
+  private var routes: [ExactSceneEntry] = []
+  var entryReads = 0
+  var entries: [ExactSceneEntry] {
+    get {
+      entryReads += 1
+      return routes
+    }
+    set { routes = newValue }
+  }
   var chromes: [UInt32: ExactSceneChrome] = [:]
   var chromeItems: [UInt32: ExactSceneChromeItem] = [:]
   var nodes: [UInt32: ExactSceneNode] = [:]
@@ -149,6 +159,7 @@ final class Snapshot {
   }
 }
 
+@MainActor func resizingColumns(_ view: SessionView) -> Bool { view.resizingWindow }
 @MainActor func chromeReadoutCacheEnabled(_ cache: ChromeBarCache) -> Bool { true }
 @MainActor func chromeReadoutRoute(_ host: SessionView, _ id: UInt32, _ scene: Snapshot) -> UInt32?
 {
@@ -165,6 +176,8 @@ func projectNativeNavigationItem(_ host: SessionView, _ controller: UIViewContro
 @MainActor func usesOwnerViewport(_ host: SessionView) -> Bool { host.ownerViewport }
 
 final class SessionView: UIView {
+  var resizingWindow = false
+  func routeSplitWidths() -> [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] { [:] }
   var ownerViewport = false
   var viewport = CGSize.zero
   var menu: UIBarButtonItem?
@@ -197,7 +210,11 @@ final class SessionView: UIView {
   var rotatingFrom: CGSize?
   var viewportCover = true
   var placed: (UIView, CGRect)?
-  func placement(_ id: UInt32) -> (UIView, CGRect)? { id == 100 ? placed : nil }
+  var placementReads = 0
+  func placement(_ id: UInt32) -> (UIView, CGRect)? {
+    placementReads += 1
+    return id == 100 ? placed : nil
+  }
   func mountOrder(_ ids: [UInt32]) -> [UInt32] { ids }
   func accessibleContent(_ root: UInt32?) -> [Any] { [] }
   func declaredRouteDetents(_ route: UInt32, visit: UInt64) -> [UISheetPresentationController
@@ -223,47 +240,6 @@ final class SessionView: UIView {
 }
 
 func gestureScrollAxes(_: UIScrollView) -> UInt32 { 0 }
-
-private final class BackTransition: NSObject, UIViewControllerTransitionCoordinator {
-  typealias Callback = (UIViewControllerTransitionCoordinatorContext) -> Void
-  let from, to: UIViewController
-  let initiallyInteractive: Bool
-  let isAnimated = true
-  let isInterruptible = true
-  let presentationStyle = UIModalPresentationStyle.none
-  let completionCurve = UIView.AnimationCurve.easeInOut
-  let completionVelocity: CGFloat = 1
-  let percentComplete: CGFloat = 0.25
-  let transitionDuration: TimeInterval = 0.3
-  let targetTransform = CGAffineTransform.identity
-  let containerView = UIView()
-  var isCancelled = false
-  var isInteractive: Bool { initiallyInteractive && !isCancelled }
-  var changes: [Callback] = []
-  var completions: [Callback] = []
-  init(from: UIViewController, to: UIViewController, interactive: Bool) {
-    self.from = from
-    self.to = to
-    initiallyInteractive = interactive
-  }
-  func viewController(forKey key: UITransitionContextViewControllerKey) -> UIViewController? {
-    key == .from ? from : to
-  }
-  func view(forKey key: UITransitionContextViewKey) -> UIView? { nil }
-  func animate(alongsideTransition animation: Callback?, completion: Callback?) -> Bool {
-    if let completion { completions.append(completion) }
-    return true
-  }
-  func animateAlongsideTransition(in view: UIView?, animation: Callback?, completion: Callback?)
-    -> Bool
-  {
-    animate(alongsideTransition: animation, completion: completion)
-  }
-  func notifyWhenInteractionEnds(_ handler: @escaping Callback) {}
-  func notifyWhenInteractionChanges(_ handler: @escaping Callback) {
-    changes.append(handler)
-  }
-}
 
 @MainActor func restoreBarEdge(_ nav: UINavigationController) {
   (nav as? PopNav)?.edgeRestored = true
@@ -333,6 +309,67 @@ struct PrePushAndInsetProbeMain {
     snap.names[10] = "Home"
     snap.names[20] = "Detail"
     host.snapshot = snap
+
+    if #available(iOS 17, *) {
+      // The initial push uses UIKit's guide before the host binds the hidden bar.
+      final class SplitWindow: UIWindow {
+        override var safeAreaInsets: UIEdgeInsets { .init(top: 24, left: 0, bottom: 20, right: 0) }
+      }
+      for resizing in [false, true] {
+        let window = SplitWindow(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        window.traitOverrides.horizontalSizeClass = .regular
+        let session = SessionView(frame: CGRect(x: 0, y: 24, width: 1024, height: 724))
+        session.traitOverrides.horizontalSizeClass = .regular
+        session.resizingWindow = resizing
+        window.addSubview(session)
+        session.viewportCover = false
+        session.snapshot = Snapshot()
+        session.snapshot?.chromes[20] = ExactSceneChrome(node: 20, bar: 2)
+        let primary = UINavigationController()
+        session.navigation[100] = primary
+        session.addSubview(primary.view)
+        primary.setViewControllers([session.modalEntryController(home)], animated: false)
+        var secondary = detail
+        secondary.column = 1
+        let split = SplitHost()
+        _ = split.syncColumns(
+          session, outlet: 100, entries: [home, secondary],
+          buildController: session.modalEntryController,
+          makeNavController: session.makeNavigationController)
+        let rect = session.entryContent(secondary)
+        if resizing {
+          check(rect.minY == 0 && rect.height == 724, "resized detail kept the empty stack's bar")
+        } else {
+          check(
+            rect.width == 704 && rect.minY == 64 && rect.height == 660,
+            "fixed split push changed detail placement: \(rect)")
+        }
+      }
+    }
+
+    // The old detail still extends 75 points past the resized session.
+    do {
+      final class DetailGuide: UILayoutGuide {
+        override var layoutFrame: CGRect { CGRect(x: 0, y: 20, width: 274, height: 412) }
+      }
+      final class DetailView: UIView {
+        override var safeAreaLayoutGuide: UILayoutGuide { DetailGuide() }
+      }
+      let session = SessionView(frame: CGRect(x: 0, y: 0, width: 594, height: 432))
+      let scene = Snapshot()
+      scene.entries = [home, ExactSceneEntry(visit: 2, node: 20, outlet: 100, column: 1)]
+      session.snapshot = scene
+      session.viewportCover = false
+      session.navigation[100] = UINavigationController()
+      let page = UIViewController()
+      page.view = DetailView(frame: CGRect(x: 320, y: 0, width: 349, height: 432))
+      session.addSubview(page.view)
+      session.controllers[2] = page
+      check(session.nativeContentRect?.width == 519, "fixed detail lost its trailing inset")
+      session.resizingWindow = true
+      check(session.nativeContentRect?.width == 594, "detail clipping reduced the window width")
+      check(session.nativeContentRect?.minY == 20, "window lost the bar inset")
+    }
 
     // 1. pushAnimated projects destination chrome bar items AND disabled Back item before
     //    pushViewController starts, preserving item identity across settled reconciliation (B4).
@@ -699,6 +736,28 @@ struct PrePushAndInsetProbeMain {
     check(
       altNav.view.frame == host.bounds,
       "full layoutEntries must still resize outlet nav to bounds")
+
+    // A route can itself be the outlet. Its frame already belongs to the controller.
+    let saved = snap.entries
+    let root = ExactSceneEntry(visit: 20, node: 100, outlet: 100)
+    snap.entries = [root]
+    host.entryByNode[100] = root
+    host.placed = (host, sentinel)
+    snap.header.whole = 1
+    let reads = snap.entryReads
+    let placements = host.placementReads
+    host.layoutEntries()
+    check(altNav.view.frame == host.bounds, "outlet applied its own route placement")
+    check(snap.entryReads == reads, "outlet layout copied the route table")
+    host.ownerViewport = true
+    settleWindowPlacement(host, from: host.bounds.size)
+    host.ownerViewport = false
+    check(host.placementReads == placements, "resize measured a route as its own outlet")
+    snap.header.whole = 0
+    host.entryByNode[100] = nil
+    snap.entries = saved
+    host.layoutEntries()
+    check(altNav.view.frame == sentinel, "outlet kept a retired route placement")
 
     // UIKit has the new bounds before the scene receives the window sample.
     let portrait = CGRect(x: 0, y: 0, width: 390, height: 844)

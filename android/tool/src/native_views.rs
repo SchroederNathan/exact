@@ -244,6 +244,14 @@ pub fn stage_android_native_views(
     app: &Path,
     out: &Path,
 ) -> Result<usize> {
+    stage_hybrid(plan, app, out).map(|(count, _)| count)
+}
+
+/// Return the API used to admit providers so the remaining build steps use the same minimum.
+pub fn stage_hybrid(plan: &exact_plan::Plan, app: &Path, out: &Path) -> Result<(usize, u32)> {
+    let config = crate::hybrid_verify::app_config(app)?;
+    let world = crate::world_table::parse_worlds_value(&config)?;
+    let min_sdk = crate::hybrid_verify::minimum_sdk(&config, world.is_some())?;
     let packages = plan.package_extensions();
     let mut providers = String::new();
     let mut views = String::new();
@@ -262,7 +270,7 @@ pub fn stage_android_native_views(
     let folds = needs_window_extensions(plan);
     let needs_activity = orientation.is_some() || open_url.is_some() || folds;
     if !has_account && !has_views && !has_local && routes.is_empty() && !needs_activity {
-        return Ok(0);
+        return Ok((0, min_sdk));
     }
     let root = app.canonicalize().map_err(|e| e.to_string())?;
     let parent = out
@@ -302,7 +310,7 @@ pub fn stage_android_native_views(
             write(dir, &format!("provider_{idx}_{sources}.kt"), &src)?;
             sources += 1;
         }
-        let approved = match libraries.stage(&root, &module, dir, &mut schema) {
+        let approved = match libraries.stage(&root, &module, dir, &mut schema, min_sdk) {
             Ok(names) => names,
             Err(error) => {
                 libraries.refusals.push(error);
@@ -385,9 +393,9 @@ pub fn stage_android_native_views(
             xml: include_str!("native_views/window-extensions.xml").into(),
         });
     }
-    let base = include_str!("../../hybrid/app/src/main/AndroidManifest.xml");
+    let base = crate::hybrid_verify::hybrid_manifest(min_sdk);
     let mut manifest =
-        exact_module_schema::android::assemble_android_manifest(base, &contributions)?;
+        exact_module_schema::android::assemble_android_manifest(&base, &contributions)?;
     if let Some((name, _)) = orientation {
         let launch = r#"android:name="exact.android.ExactActivity""#;
         let (before, after) = manifest
@@ -431,7 +439,7 @@ pub fn stage_android_native_views(
         fs::write(dir.join("ExactModules.json"), release).map_err(|e| e.to_string())?;
     }
     fs::rename(dir, out).map_err(|e| format!("cannot publish Android sources: {e}"))?;
-    Ok(sources)
+    Ok((sources, min_sdk))
 }
 
 // The APK must contain the carrier compiled for these native inputs, even when a

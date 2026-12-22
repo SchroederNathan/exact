@@ -311,6 +311,8 @@ impl Session {
             None => engine.open(url),
         };
         open_res.map_err(|r| {
+            #[cfg(exact_android_diagnostics)]
+            crate::warn_animation("launch", &r.detail);
             format!(
                 "the window refused to open {}: {:?} ({})",
                 url_named(url),
@@ -499,7 +501,6 @@ mod tests {
         Viewport, WindowIntent,
     };
     use exact_plan::Plan;
-    use exact_route::PLACEHOLDER_VISIT_BIT;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -674,6 +675,21 @@ component App
 
     #[test]
     fn android_entries_delta_foldable_occlusion_and_selected_tab_predictive_back_1212_003() {
+        fn open_entries(
+            engine: &mut CoreEngine,
+            snap: &mut exact_scene::Snapshot,
+            url: &str,
+        ) -> Vec<EntryDeltaRow> {
+            engine.open(url).expect("open route");
+            take_and_apply(engine, snap);
+            extract_entries(
+                snap,
+                &engine.column_rects(),
+                engine.selected_tab_orders(),
+                engine.back_top_visit(),
+            )
+        }
+
         // Unrouted empty entries serialize to 0 bytes (P9).
         let mut empty_buf = Vec::new();
         encode_entries_tail(&mut empty_buf, &[]);
@@ -686,21 +702,13 @@ component App
         let mut engine = CoreEngine::new(app.plan(), 10, host(832.0)).expect("engine");
         engine.attach_app(app.clone(), true, || {});
         engine.set_fold_geometry(true, 400, 32);
-        engine.open("/").expect("open split root");
         let mut snap = exact_scene::Snapshot::default();
-        take_and_apply(&mut engine, &mut snap);
-
+        let entries = open_entries(&mut engine, &mut snap, "/");
         let rects = engine.column_rects();
         assert_eq!(rects.len(), 2);
         assert_eq!((rects[0].x_px, rects[0].width_px), (0, 400));
         assert_eq!((rects[1].x_px, rects[1].width_px), (432, 400));
 
-        let entries = extract_entries(
-            &snap,
-            &rects,
-            engine.selected_tab_orders(),
-            engine.back_top_visit(),
-        );
         // Roundtrip binary delta tail encoding.
         let mut tail = Vec::new();
         encode_entries_tail(&mut tail, &entries);
@@ -729,14 +737,7 @@ component App
         );
 
         // Navigating to `/inbox/42` pushes depth 2 -> Predictive Back enables!
-        engine.open("/inbox/42").expect("open /inbox/42");
-        take_and_apply(&mut engine, &mut snap);
-        let deep_entries = extract_entries(
-            &snap,
-            &engine.column_rects(),
-            engine.selected_tab_orders(),
-            engine.back_top_visit(),
-        );
+        let deep_entries = open_entries(&mut engine, &mut snap, "/inbox/42");
         assert!(
             predictive_back_enabled(&deep_entries),
             "Predictive Back must enable at depth > 1"
@@ -746,77 +747,26 @@ component App
         let tab_plan = contract::compile(ANDROID_TABBED_APP).expect("tabbed compiles");
         let tab_app = ExactApp::new(Plan::decode(&tab_plan.encode()).expect("tabbed decodes"));
         let mut tab_engine = CoreEngine::new(tab_app.plan(), 11, host(412.0)).expect("tab engine");
-        tab_engine.open("/").expect("open tabbed root");
         let mut tab_snap = exact_scene::Snapshot::default();
-        take_and_apply(&mut tab_engine, &mut tab_snap);
-        let tab_entries = extract_entries(
-            &tab_snap,
-            &tab_engine.column_rects(),
-            tab_engine.selected_tab_orders(),
-            tab_engine.back_top_visit(),
-        );
+        let tab_entries = open_entries(&mut tab_engine, &mut tab_snap, "/");
         assert!(
             !predictive_back_enabled(&tab_entries),
             "API 33+ Predictive Back must ignore inactive tabs at root depth 1"
         );
-        tab_engine.open("/inbox/7").expect("open tabbed child");
-        take_and_apply(&mut tab_engine, &mut tab_snap);
-        let tab_deep = extract_entries(
-            &tab_snap,
-            &tab_engine.column_rects(),
-            tab_engine.selected_tab_orders(),
-            tab_engine.back_top_visit(),
-        );
+        let tab_deep = open_entries(&mut tab_engine, &mut tab_snap, "/inbox/7");
         assert!(predictive_back_enabled(&tab_deep));
 
         // Seeded check: a placeholder entry (even if marked is_back_top) never enables Predictive Back.
-        let only_root_and_ph = vec![
-            EntryDeltaRow {
-                visit: 1,
-                node_id: 10,
-                outlet: 2,
-                col_x: 0.0,
-                col_w: 400.0,
-                order: 0,
-                modal_group: 0,
-                column: 0,
-                presentation: 0,
-                selected: true,
-                back_guarded: false,
-                is_back_top: false,
-                is_back_incoming: false,
-            },
-            EntryDeltaRow {
-                visit: PLACEHOLDER_VISIT_BIT | 1,
-                node_id: 11,
-                outlet: 2,
-                col_x: 432.0,
-                col_w: 400.0,
-                order: 0,
-                modal_group: 0,
-                column: 1,
-                presentation: 0,
-                selected: true,
-                back_guarded: false,
-                is_back_top: true,
-                is_back_incoming: false,
-            },
-            EntryDeltaRow {
-                visit: 2,
-                node_id: 12,
-                outlet: 2,
-                col_x: 0.0,
-                col_w: 400.0,
-                order: 0,
-                modal_group: 0,
-                column: 0,
-                presentation: 0,
-                selected: false,
-                back_guarded: false,
-                is_back_top: false,
-                is_back_incoming: false,
-            },
-        ];
-        assert!(!predictive_back_enabled(&only_root_and_ph));
+        let mut root = *col0;
+        let mut placeholder = *col1_ph;
+        let mut inactive = *deep_entries.iter().find(|e| e.is_back_top).unwrap();
+        inactive.selected = false;
+        inactive.is_back_top = false;
+        root.is_back_top = true;
+        placeholder.is_back_top = false;
+        assert!(predictive_back_enabled(&[root, placeholder, inactive]));
+        root.is_back_top = false;
+        placeholder.is_back_top = true;
+        assert!(!predictive_back_enabled(&[root, placeholder, inactive]));
     }
 }

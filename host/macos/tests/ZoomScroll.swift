@@ -547,3 +547,52 @@ MainActor.assumeIsolated {
     clip.scrollToPosition(.zero)
   }
 }
+
+// The scroller policy arrives before the document's new toolbar padding.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 400, 300)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: frame)
+  window.contentView = pane
+  let fixed = MacScrollPolicy(
+    manual: false, automaticIndicators: false, content: NSEdgeInsets(),
+    track: NSEdgeInsets(top: 7, left: 5, bottom: 3, right: 2))
+  for cap: CGFloat in [14, 90] {
+    for changed in [false, true] {
+      let list = SceneScrollView(nodeId: 1, frame: pane.bounds)
+      pane.addSubview(list)
+      defer { list.removeFromSuperview() }
+      let clip = list.contentView
+      @MainActor func place(_ depth: CGFloat, _ policy: MacScrollPolicy?) {
+        let amount = min(cap, depth)
+        let paid = NSEdgeInsets(top: amount, left: amount, bottom: 0, right: 0)
+        pane.additionalSafeAreaInsets = NSEdgeInsets(top: depth, left: depth, bottom: 0, right: 0)
+        let writes = list.insetWrites
+        list.setScrollPolicy(policy, placing: true)
+        if changed && list.primary {
+          list.layout()
+          precondition(list.insetWrites == writes, "applied a track with the previous padding")
+        }
+        updateAppScrollExtent(list, CGSize(width: 900 + amount, height: 800 + amount))
+        list.setNavigationInsets(primary: true, creditLimit: paid, padding: paid, readsInset: true)
+        pane.layoutSubtreeIfNeeded()
+        let remaining = depth - amount
+        precondition(clip.contentInsets.top == remaining && clip.contentInsets.left == remaining)
+        let tracks = list.scrollerInsets
+        precondition(tracks.top + remaining == (policy?.track.top ?? depth))
+        precondition(tracks.left + remaining == (policy?.track.left ?? depth))
+      }
+      place(50, nil)
+      let start = min(cap, 50)
+      clip.scroll(to: CGPoint(x: 100 + start, y: 120 + start))
+      for depth: CGFloat in [90, 50] {
+        place(depth, changed && depth == 90 ? fixed : nil)
+        let amount = min(cap, depth)
+        let expected = CGPoint(x: 100 + amount, y: 120 + amount)
+        precondition(
+          clip.bounds.origin == expected,
+          "scroller change \(changed) moved the row to \(clip.bounds.origin), expected \(expected)")
+      }
+    }
+  }
+}

@@ -10,7 +10,9 @@ On a Mac with Apple silicon, follow [Install Exact](../start.md#install-exact), 
 rustup target add aarch64-apple-ios-sim
 ```
 
-`exact setup` reports `ios ready` when it finds `/Applications/Xcode.app`. It does not check the Simulator runtime. Run `xcrun simctl list devices available` to see which simulators you can use.
+`exact setup` reports `ios ready` when it finds the iOS SDK in the selected developer directory. If it reports `ios unavailable` and Xcode is installed, [select Xcode](macos.md#install-the-tools). `exact dev ios` needs the same selection.
+
+`exact setup` does not check the Simulator runtime. Run `xcrun simctl list devices available` to see which simulators you can use.
 
 ## Run the app in the Simulator
 
@@ -56,7 +58,7 @@ If `apple.environment` reports a missing catalogue or a stale stamp, rerun the p
 | `short_name`, then `name` | The name under the icon | The app's name |
 | `app.version` | The version | `1.0.0` |
 | `host.ios.buildNumber`, then `app.buildNumber` | The build number | `1` |
-| `host.ios.minimumOS` | The oldest iOS the app supports | `17.0` |
+| `host.ios.minimumOS` | The oldest iOS version the app supports | `"16.0"` for linked apps, the [host's minimum](../../../@main/contract/reference/APP-JSON.md#identity-and-install) for stamped apps |
 | `host.ios.deviceFamily` | Array of `iphone`, `ipad` or both (for example `["iphone"]`) | `["iphone", "ipad"]` |
 
 The build derives the app's privacy manifest (`PrivacyInfo.xcprivacy`) from the compiled Contract plan and host APIs. It refuses raw `host.ios.infoPlist` and `host.ios.entitlements` dictionaries: an app asks for access through grants and [packages](../../../@main/modules/AUTHORING.md#ask-for-access) instead.
@@ -101,6 +103,47 @@ cargo run --locked -p exact-apple-tool -- build simulator --app ../my-app/app.co
 ```
 
 To package the app for phones, the App Store or EAS Submit, follow [Export a mobile package](../../../@main/toolchain/guides/store.md#prepare-on-a-mac).
+
+## Export a prepared file
+
+`exact check ios` and `exact check macos` both refuse `saveFile` and `showSaveFilePicker`. Contract recognizes `saveFile("export", "app:/data/prepared.zip", "Vocabulary.zip")` as a request to copy an existing file. `showSaveFilePicker` asks only for a destination. Neither command opens a panel or sends a completion event on these hosts. The iOS [file input](../controls.md#which-control-each-host-draws) imports files.
+
+For **Save As**, let an [app-owned module](../../../@main/modules/AUTHORING.md#choose-the-public-interface) keep the prepared ZIP and present the picker. Run `exact module new deck` in the app directory and replace `modules/deck/module.contract` with this declaration.
+
+```contract modules/deck/module.contract
+module:
+  present exportDeck(suggestedName: string) -> bool
+```
+
+Implement `exportDeck` in `modules/deck/ios/Deck.swift` and [build a standalone app](#build-the-app) to include your Swift code. To suggest `Vocabulary.zip`, prepare the file under that name or stage a copy with that name. Pass its local URL to `UIDocumentPickerViewController(forExporting: [url], asCopy: true)`.
+
+Present the picker with [`self.context.present`](../../../@main/modules/AUTHORING.md#build-a-widget) and return its `Bool` result. Keep the delegate alive until the picker replies.
+
+- When [the delegate receives the exported copy’s URL](https://developer.apple.com/documentation/uikit/uidocumentpickerdelegate/documentpicker%28_%3Adidpickdocumentsat%3A%29), call `reply.send(true)`. Only then can you release the prepared file.
+- In `documentPickerWasCancelled`, call `reply.send(false)` and keep the ZIP for another try.
+- If the provider catches a write error, throw it or call `reply.fail(error)`. Keep the ZIP. UIKit has no separate delegate callback for write errors it handles in the picker.
+
+Use the same `app.contract` on iOS and [macOS](macos.md#export-a-prepared-file). Before the first press, `copied` is `none`. A reply of `false` means the user cancelled. A thrown error sets `failed(copied)`. Both leave the button available for another try.
+
+```contract app.contract
+use exportDeck from "local/deck"
+
+component App:
+  mutation copied as shape bool
+  action save:
+    send copied = exportDeck(suggestedName="Vocabulary.zip")
+  view:
+    column padding=24 gap=12:
+      button "Export" press=save disabled=(pending(copied) || (copied ?? false)) testId="export"
+      if pending(copied):
+        text "Saving…"
+      elif failed(copied):
+        text "Export failed. Try again."
+      elif copied ?? false:
+        text "Saved"
+      elif copied != none:
+        text "Cancelled. Try again."
+```
 
 ## Foldable layouts
 

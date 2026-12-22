@@ -82,6 +82,50 @@ fn uikit_release_links_stacking_only_when_the_plan_needs_paint_order() {
 }
 
 #[test]
+fn file_picker_links_cancellation_only_for_file_listeners_or_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    for listener in ["", "cancel=reset"] {
+        let app = contract::compile(&format!(
+            r#"component App:
+  state count = 0
+  action reset:
+    count = 0
+  view:
+    column:
+      input type="file" aria-label="Upload" {listener}
+      dialog id="draft" aria-label="Draft" cancel=reset:
+        text "Draft"
+"#
+        ))
+        .unwrap();
+        for reload in [false, true] {
+            let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+            let hooks = swift_link::select_opt_in_hosts(
+                &app,
+                dir.path(),
+                false,
+                reload,
+                false,
+                &mut Vec::new(),
+                &own,
+            )
+            .unwrap();
+            let expected = reload || !listener.is_empty();
+            assert!(hooks.file_picker);
+            assert_eq!(hooks.file_cancel, expected);
+            own.config.file_picker = hooks.file_picker;
+            own.config.file_cancel = hooks.file_cancel;
+            let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
+            let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+            assert_eq!(
+                args.iter().any(|a| a.contains("exact_file_cancel")),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
 fn only_computed_after_selects_the_delay_reader() {
     for simulator in [false, true] {
         assert!(archive_recipes(simulator)

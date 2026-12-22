@@ -2,7 +2,7 @@
 use crate::{position, Display, Input, Message};
 
 impl<C: crate::Sources> Display<C> {
-    /// Consume at most 64 wheel turns, eight plain edits or two moves. Keep the first
+    /// Consume up to 64 wheel turns, eight plain edits or four grid moves. Keep the first
     /// different message with the identity it had at receipt.
     pub fn sample(
         &mut self,
@@ -19,19 +19,15 @@ impl<C: crate::Sources> Display<C> {
         if let Some(Input::Stroke(key, held, false)) = input {
             if (C::ROOT_ARROWS || C::ROOT_GRID.is_some()) && held == Default::default() {
                 let next = || {
-                    let next = poll()?;
-                    let candidate = match self.view.accept(&next) {
+                    *pending = poll();
+                    match self.view.accept(pending.as_ref()?) {
                         Some(Input::Stroke(name, modifiers, false)) if modifiers == held => {
                             Some(name)
                         }
                         _ => None,
-                    };
-                    *pending = Some(next);
-                    candidate
+                    }
                 };
-                if let Some((after, consumed)) =
-                    self.host.sample_navigation(key, C::ROOT_GRID, next)?
-                {
+                if let Some((after, consumed)) = self.host.sample_moves(key, C::ROOT_GRID, next)? {
                     if consumed {
                         *pending = None;
                     }

@@ -12,9 +12,22 @@ struct Pending {
 /// A window's serial worker publishes one preview and a separate group of
 /// thumbnails. Only a resource reply can mount their keys in the painter.
 #[derive(Clone, Default)]
-pub struct PicturePreview(Arc<Mutex<Pending>>);
+pub struct PicturePreview {
+    pending: Arc<Mutex<Pending>>,
+    #[cfg(feature = "local-photos")]
+    reduce_jpeg: bool,
+}
 
 impl PicturePreview {
+    /// Allow reduced decoding of large sequential JPEGs from local file grants.
+    #[cfg(feature = "local-photos")]
+    pub fn local_files() -> Self {
+        Self {
+            reduce_jpeg: true,
+            ..Self::default()
+        }
+    }
+
     /// The Contract record shared by file and embedded image resources.
     pub fn record(&self, bytes: &[u8]) -> Result<Value, String> {
         let (key, width, height) = self.publish(bytes)?;
@@ -34,15 +47,23 @@ impl PicturePreview {
         let bytes = STANDARD
             .decode(encoded)
             .map_err(|_| "Invalid base64 image")?;
+        #[cfg(feature = "local-photos")]
+        if self.reduce_jpeg {
+            return Self {
+                pending: self.pending.clone(),
+                reduce_jpeg: false,
+            }
+            .record(&bytes);
+        }
         self.record(&bytes)
     }
 
     /// Decode authorized bytes on a serial worker. Return the opaque image
     /// source and the oriented dimensions before scaling.
     pub fn publish(&self, bytes: &[u8]) -> Result<(String, u32, u32), String> {
-        let (picture, width, height) = Self::decode(bytes, 1024)?;
+        let (picture, width, height) = self.decode(bytes, 1024)?;
         let key = Self::key()?;
-        self.0.lock().unwrap().preview = Some((key.clone(), picture));
+        self.pending.lock().unwrap().preview = Some((key.clone(), picture));
         Ok((key, width, height))
     }
 
@@ -53,17 +74,25 @@ impl PicturePreview {
         ))
     }
 
-    fn decode(bytes: &[u8], limit: u32) -> Result<(Picture, u32, u32), String> {
-        let exact_linux_api::Raster {
-            width,
-            height,
-            rgba,
-        } = exact_linux_api::raster(bytes)?;
-        let image = image::RgbaImage::from_raw(width, height, rgba).ok_or("Invalid raster")?;
-        let edge = width.max(height);
+    fn decode(&self, bytes: &[u8], limit: u16) -> Result<(Picture, u32, u32), String> {
+        let (raster, width, height) = match exact_linux_api::raster(bytes) {
+            Ok(r) => {
+                let (width, height) = (r.width, r.height);
+                (r, width, height)
+            }
+            #[cfg(feature = "local-photos")]
+            Err(error) if self.reduce_jpeg => {
+                exact_linux_api::Raster::reduced_jpeg(bytes, limit).ok_or(error)?
+            }
+            Err(error) => return Err(error),
+        };
+        let limit = u32::from(limit);
+        let (w, h) = (raster.width, raster.height);
+        let image = image::RgbaImage::from_raw(w, h, raster.rgba).ok_or("Invalid raster")?;
+        let edge = w.max(h);
         let image = if edge > limit {
             let fit = |n: u32| ((n * limit + edge / 2) / edge).max(1);
-            image::imageops::thumbnail(&image, fit(width), fit(height))
+            image::imageops::thumbnail(&image, fit(w), fit(h))
         } else {
             image
         };
@@ -77,14 +106,14 @@ impl PicturePreview {
 
     /// Replace the window's pending thumbnails before queueing a call.
     pub fn begin_thumbnails(&self, key: u64) {
-        let mut pending = self.0.lock().unwrap();
+        let mut pending = self.pending.lock().unwrap();
         pending.owner = Some(key);
         pending.thumbnails.clear();
     }
 
     /// Pass the retired call key, or None when closing the window.
     pub fn cancel_thumbnails(&self, key: Option<u64>) {
-        let mut pending = self.0.lock().unwrap();
+        let mut pending = self.pending.lock().unwrap();
         if key.is_none() || key == pending.owner {
             pending.owner = None;
             pending.thumbnails.clear();
@@ -105,7 +134,7 @@ impl PicturePreview {
             return Err("Choose one to four distinct pictures.".into());
         }
         let current = || {
-            let pending = self.0.lock().unwrap();
+            let pending = self.pending.lock().unwrap();
             (pending.owner == Some(key))
                 .then_some(pending)
                 .ok_or("Retired thumbnails")
@@ -114,7 +143,7 @@ impl PicturePreview {
         let mut pictures = Vec::new();
         for id in ids {
             drop(current()?);
-            let source = match read(id).and_then(|bytes| Self::decode(&bytes, 192)) {
+            let source = match read(id).and_then(|bytes| self.decode(&bytes, 192)) {
                 Ok((picture, ..)) => {
                     let source = Self::key()?;
                     pictures.push((source.clone(), picture));
@@ -129,7 +158,7 @@ impl PicturePreview {
     }
 
     pub(crate) fn take(&self, source: &str) -> Option<Picture> {
-        let mut pending = self.0.lock().unwrap();
+        let mut pending = self.pending.lock().unwrap();
         if pending
             .preview
             .as_ref()

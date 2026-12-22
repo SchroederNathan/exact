@@ -274,6 +274,46 @@ fn a_title_selects_tooltips_independently_of_menus() {
 }
 
 #[test]
+fn menu_shortcut_hooks_follow_projected_buttons_and_command_arrows() {
+    use exact_macos::{build::select_for_plan, links::emit_links, MacosAppConfig};
+    let config = MacosAppConfig::defaults_for("Links");
+    let keys = r#"aria-keyshortcuts="Meta+Shift+S""#;
+    let arrow = r#"aria-keyshortcuts="Meta+Shift+ArrowDown""#;
+    for (header, body, style, bar, needed) in [
+        ("", arrow, "", "auto", true),
+        (keys, "", "", "auto", true),
+        ("", keys, "", "auto", false),
+        ("", "", "", "auto", false),
+        (keys, "", r#"appearance="none""#, "auto", false),
+        (keys, "", "", "none", false),
+    ] {
+        let source = format!(
+            r#"routes nav:
+  home "/"
+
+component App:
+  state n = 0
+  action share:
+    n = n + 1
+  view:
+    main navigationKey=`${{top(nav).id}}`:
+      column navigationKey=`${{top(nav).id}}` navigationBar="{bar}":
+        header {style}:
+          h1 "Notes"
+          button "Share" {header} press=share
+        button "Body" -exact-menu="file" {body} press=share
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert!(selected.menus && selected.nav_chrome);
+        let (_, links) = emit_links(&selected);
+        assert_eq!(links.contains("func macBarShortcut("), needed);
+        assert_eq!(links.contains("func macEditorArrow("), needed);
+    }
+}
+
+#[test]
 fn links_select_window_support_only_when_the_target_can_open_a_window() {
     use exact_macos::{build::select_for_plan, MacosAppConfig};
     let app = include_str!("links/app.contract");

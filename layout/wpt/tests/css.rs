@@ -542,6 +542,16 @@ impl Cascade {
         let Some(overrides) = overrides else {
             return Ok(self.physical(writing));
         };
+        // CSSOM can move a physical shorthand past a logical longhand.
+        // The reading has already resolved the logical edges.
+        if overrides.contains_key("border-width")
+            && self.winners.keys().any(|name| {
+                (name.starts_with("border-block-") || name.starts_with("border-inline-"))
+                    && name.ends_with("-width")
+            })
+        {
+            return Err("script".into());
+        }
         let mut winners = self.physical_winners(writing);
         let mut rules = BTreeMap::new();
         for (prop, value) in overrides {

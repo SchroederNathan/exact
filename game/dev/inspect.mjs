@@ -482,7 +482,7 @@ function copyExecutable(built) {
 }
 
 /** Keep a failed shot's cause and fix together on the CLI's single refusal line. */
-export function heldRefusal(stderr, stdout, code) {
+export function heldRefusal(stderr, stdout, code, shot) {
   const lines = (stderr.trim() || stdout.trim()).split(/[\r\n\u2028\u2029]+/).map(line => line.trim());
   // The native host announces its screen before it reads the input script.
   if (lines.length > 1 && (lines[0].startsWith('the host runs on the ') || lines[0].includes(': the host stays on wgpu'))) {
@@ -492,22 +492,29 @@ export function heldRefusal(stderr, stdout, code) {
   const last = lines.at(-1);
   const marker = '; fix: ';
   const at = last.lastIndexOf(marker);
-  const fix = at < 0 ? 'run the binary with --held directly to inspect the error' : last.slice(at + marker.length);
+  let fix = at < 0 ? 'run the binary with --held directly to inspect the error' : last.slice(at + marker.length);
   if (at >= 0) lines[lines.length - 1] = last.slice(0, at);
+  // A shot takes a run length. Its script uses absolute world ticks, even after loading a save.
+  const late = shot && /^script tick \d+ is past the run's end at (\d+); fix: raise --ticks to (\d+)$/.exec(last);
+  if (late) {
+    const [, end, ticks] = late;
+    fix = `end its script by tick ${end}`;
+    if (Number.isSafeInteger(Number(ticks))) fix = `capture shot ${shot} at tick ${ticks} or later, or ${fix}`;
+  }
   const cause = lines.slice(Math.max(0, start)).filter(Boolean).join(' | ') || `exit ${code}`;
   const clip = text => text.length <= 4096 ? text : `${text.slice(0, 2048)} … ${text.slice(-2048)}`;
   return new Refusal(`held inspect shot failed (${clip(cause)})`, clip(fix));
 }
 
 /** Runs one `--held` capture shot against the built native binary. */
-async function defaultRunShot(executable, args, cwd, env) {
+async function defaultRunShot(executable, args, cwd, env, shot) {
   const proc = Bun.spawn([executable, ...args], { cwd, stdout: 'pipe', stderr: 'pipe', env });
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
     proc.exited,
   ]);
-  if (code !== 0) throw heldRefusal(stderr, stdout, code);
+  if (code !== 0) throw heldRefusal(stderr, stdout, code, shot);
   const hash = stdout.trim().split('\n').find(l => /^[0-9a-f]{16}$/i.test(l.trim()))?.trim() ?? null;
   return { hash, stdout, stderr };
 }
@@ -571,7 +578,7 @@ async function captureGroup(shots, opts, stage, run) {
     writeFileSync(save, first.save, { flag: 'wx', mode: 0o600 });
     args.push('--load', save);
   }
-  const { hash, stdout = '' } = await run(args);
+  const { hash, stdout = '' } = await run(args, grouped ? null : first.name);
   if (first.save) rmSync(save, { force: true });
   const last = targets.pop();
   const hashes = new Map([[last, hash]]);
@@ -628,10 +635,9 @@ export async function inspect(game, argv = [], seams = {}) {
     }
     using copy = groups.size > 1 ? copyExecutable(built) : null;
     const executable = copy?.path ?? built;
+    const run = (args, name) => runShot(executable, args, game.dir, env, name);
     for (const shot of opts.shots) {
-      if (!shot.capture) {
-        await captureGroup(groups.get(key(shot)), opts, stage.path, args => runShot(executable, args, game.dir, env));
-      }
+      if (!shot.capture) await captureGroup(groups.get(key(shot)), opts, stage.path, run);
       // Playtest saves and expected hashes stay out of the published summary.
       const { name, ticks, input, png, capture } = shot;
       const { hash } = capture;

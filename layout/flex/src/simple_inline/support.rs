@@ -229,8 +229,6 @@ pub(super) struct SimpleLine {
     pub(super) any_shrink: bool,
     pub(super) auto_main_margins: usize,
     pub(super) cross: U,
-    pub(super) ascent: Option<U>,
-    pub(super) descent: U,
     pub(super) main_used: i64,
     pub(super) offset: i64,
 }

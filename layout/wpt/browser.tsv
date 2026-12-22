@@ -175,6 +175,7 @@ css/css-flexbox/change-column-flex-width.html	pass	1	1
 css/css-flexbox/column-flex-child-with-overflow-scroll.html	pass	2	1
 css/css-flexbox/column-reverse-gap.html	pass	1	1
 css/css-flexbox/columns-height-set-via-top-bottom.html	pass	2	1
+css/css-flexbox/dynamic-grid-flex-abspos.html	pass	8	2
 css/css-flexbox/flex-aspect-ratio-img-column-011.html	pass	10	1
 css/css-flexbox/flex-base-size-ignores-min-max-width-001.html	pass	4	1
 css/css-flexbox/flex-base-size-ignores-min-max-width-002.html	pass	4	1
@@ -190,6 +191,7 @@ css/css-flexbox/flex-minimum-height-flex-items-009.html	pass	2	1
 css/css-flexbox/flex-minimum-height-flex-items-010.html	pass	2	1
 css/css-flexbox/flex-minimum-height-flex-items-012.html	pass	1	1
 css/css-flexbox/flex-minimum-height-flex-items-025.html	pass	4	1
+css/css-flexbox/flex-minimum-height-flex-items-031.html	pass	72	1
 css/css-flexbox/flex-minimum-size-001.html	pass	6	1
 css/css-flexbox/flex-minimum-size-002.html	pass	1	1
 css/css-flexbox/flex-minimum-size-single-axis-scroll-container.html	pass	4	1
@@ -281,6 +283,7 @@ css/css-grid/alignment/grid-align-baseline-004.html	pass	2	1
 css/css-grid/alignment/grid-align-baseline-fieldset-001.html	pass	4	1
 css/css-grid/alignment/grid-align-baseline-fieldset-002.html	pass	4	1
 css/css-grid/alignment/grid-align-baseline-fieldset-003.html	pass	4	1
+css/css-grid/alignment/grid-align-baseline-nested-intrinsic-sizing-001.html	pass	3	1
 css/css-grid/alignment/grid-align-baseline-table-001.html	pass	8	1
 css/css-grid/alignment/grid-align-baseline-table-002.html	pass	4	1
 css/css-grid/alignment/grid-align-baseline-table-003.html	pass	4	1
@@ -609,6 +612,7 @@ css/css-sizing/stretch/stretch-max-block-size-001.html	pass	45	2
 css/css-sizing/stretch/stretch-max-inline-size-001.html	pass	45	2
 css/css-sizing/stretch/stretch-min-block-size-001.html	pass	46	2
 css/css-sizing/stretch/stretch-min-inline-size-001.html	pass	46	2
+css/css-sizing/stretch/stretch-table-001.html	pass	7	1
 css/css-sizing/svg-intrinsic-size-001.html	pass	5	1
 css/css-sizing/svg-intrinsic-size-002.html	pass	5	1
 css/css-sizing/svg-intrinsic-size-003.html	pass	5	1

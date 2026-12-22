@@ -382,6 +382,19 @@ where
         Accepted
     }
 
+    #[cfg(any(
+        exact_engine_development,
+        all(exact_native, any(not(exact_core_product), exact_file_cancel))
+    ))]
+    pub(super) fn cancel_file_pick(&mut self, id: SlotId, writes: &mut Vec<Write>) -> Verdict {
+        let session = self.session.as_ref().expect("mounted target");
+        if session.handler(id, EventKind::Cancel).is_some() {
+            self.deliver_action(id, EventKind::Cancel, None, writes)
+        } else {
+            Verdict::Accepted
+        }
+    }
+
     #[cfg(exact_engine_development)]
     pub(super) fn authored_pick(
         &mut self,
@@ -389,7 +402,6 @@ where
         wire: Option<&str>,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        use EventKind::Cancel;
         use Verdict::{Accepted, AppRefused, Dropped};
         if !self.authored_test() {
             return AppRefused;
@@ -407,11 +419,7 @@ where
             return Dropped;
         }
         let Some(wire) = wire else {
-            return if session.handler(id, Cancel).is_some() {
-                self.deliver_action(id, Cancel, None, writes)
-            } else {
-                Accepted
-            };
+            return self.cancel_file_pick(id, writes);
         };
         let multiple = props.flag(PropId::Multiple as u16) == Some(true);
         let Some(files) = picked_files(wire, multiple) else {
@@ -434,6 +442,18 @@ where
         )
     }
 
+    /// Check a displayed picker before posting to an asynchronous session. The scene
+    /// carries whole days or minutes, in the same units as the dispatch check.
+    #[cfg(all(exact_native, any(not(exact_core_product), exact_date_input)))]
+    pub fn picker_accepts(kind: Kind, text: &str, bounds: &exact_scene::FormControl) -> bool {
+        matches!(kind, Kind::Date | Kind::Time)
+            && accepts_time(kind, text, |id| match id {
+                PropId::Min if bounds.flags & (1 << 3) != 0 => Some(bounds.min as i64),
+                PropId::Max if bounds.flags & (1 << 4) != 0 => Some(bounds.max as i64),
+                _ => None,
+            })
+    }
+
     /// Deliver `Event::Text` to a `date` or `time` control, matching UIKit's `input` then
     /// `change` order while enforcing canonical syntax, `min`/`max` bounds, and `readonly`.
     #[cfg(any(not(exact_core_product), exact_date_input))]
@@ -453,6 +473,12 @@ where
             return Verdict::Dropped;
         }
         if !valid_date_or_time(kind, text, props.as_ref()) {
+            // Earlier work can narrow the bounds after AppKit checks the displayed picker.
+            // Drop the stale edit before calling a handler. A handler refusal stays fatal.
+            #[cfg(exact_host_appkit)]
+            if self.receiver.captured {
+                return Verdict::Dropped;
+            }
             return Verdict::CommitRefused;
         }
         let value = Value::str(text);

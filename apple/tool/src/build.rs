@@ -100,7 +100,7 @@ pub use core_product::{
     build_app_core, build_app_core_from, build_app_core_seed, build_core, build_core_seed,
     build_dev_device, build_observed_pair, build_path, build_simulator_app,
     build_target_core_archive, build_target_dynamic_core_archive, build_tier2, core_archive_recipe,
-    link_wall_clock, CoreArchivePlan,
+    link_wall_clock, select_code, CoreArchivePlan,
 };
 pub mod dev_host;
 pub(crate) mod images;
@@ -146,8 +146,8 @@ pub(crate) use swift_hooks::is_gesture_commit;
 pub use swift_hooks::window_hooks::{emit_fold_hooks, SCROLL_EDGE_HOOKS};
 pub use swift_hooks::{
     emit_image_loader_hooks, emit_row_raster_list_links, scene_catalogue, standalone_search_hooks,
-    TEXT_INPUT_ALIGNMENT, TEXT_INPUT_DIRECTION, TEXT_INPUT_HINTS, TIER2_TEXT_C_HEADER,
-    TRANSFORM_FRAME_VIEW_HOOK, WORKER_ENGINE_C_HEADER,
+    text_input_hints, HEADER_SELECTION, TEXT_INPUT_ALIGNMENT, TEXT_INPUT_DIRECTION,
+    TIER2_TEXT_C_HEADER, TRANSFORM_FRAME_VIEW_HOOK, WORKER_ENGINE_C_HEADER,
 };
 pub use swift_link::compile_macos_release;
 pub mod resident;
@@ -576,6 +576,7 @@ fn build_at(
         hooks.alerts_acceptance = (development || simulator) && app == "apple-alerts";
         hooks.sdui = selection::sdui(&plan);
         own.config.file_picker = hooks.file_picker;
+        own.config.file_cancel = hooks.file_cancel;
         own.config.bound_path = plan
             .nodes
             .iter()
@@ -648,20 +649,17 @@ fn build_at(
         hooks.padded_fields = hooks.field && enabled(selection::field_insets);
         let textarea = hooks.field && enabled(selection::textarea);
         hooks.growing_textarea = textarea && enabled(selection::growing_textarea);
-        hooks.textarea_selection = textarea && enabled(selection::textarea_selection);
-        own.config.selection_events = hooks.textarea_selection;
+        hooks.field_selection = hooks.field && enabled(selection::field_selection);
+        own.config.selection_events = hooks.field_selection;
         flags.field_policy = enabled(selection::field_policy);
         let resident_submit = is_resident && !canvas;
-        let field_submit = resident_submit
-            || canvas_config.map_or_else(
-                || selection::field_submit(&plan),
-                |canvas| canvas.field_submit,
-            );
+        let field_submit;
         if let Some(canvas) = canvas_config {
             flags.accessibility_hidden = canvas.accessibility_hidden;
             flags.status_announcements = canvas.status_announcements;
             flags.authored_inert = canvas.authored_inert;
             flags.prompt_fields = canvas.prompt_fields;
+            field_submit = canvas.field_submit;
             flags.field_change = canvas.field_change;
             hooks.field_keys = canvas.field_keys;
             hooks.hover = canvas.hover;
@@ -670,6 +668,7 @@ fn build_at(
             flags.status_announcements = selection::status_announcements(&plan);
             flags.authored_inert = prebuilt::authored_inert(&plan);
             flags.prompt_fields = hooks.alerts && hooks.field && selection::prompt_fields(&plan);
+            field_submit = resident_submit || selection::field_submit(&plan);
             flags.field_change = is_resident || selection::field_handles(&plan, EventKind::Change);
             hooks.field_keys = is_resident || selection::window_keys(&plan);
             hooks.hover = is_resident || selection::listens(&plan, EventKind::Hover);
@@ -699,7 +698,7 @@ fn build_at(
             hooks.field && origin.is_none(),
             reloadable || canvas_field_events,
             native_interactions
-                || hooks.textarea_selection
+                || hooks.field_selection
                 || hooks.growing_textarea
                 || canvas_field_events
                 || hooks.native_views
@@ -726,6 +725,7 @@ fn build_at(
             || hooks.motion
             || hooks.native_tab_bar
             || image_events.any();
+        let shortcuts = selection::shortcuts(&plan);
         native_hints |= main_thread_host
             || selection::native_hints(&plan)
             || markdown
@@ -735,7 +735,9 @@ fn build_at(
             || hooks.native_views
             || hooks.hatches
             || hooks.material
-            || hooks.transform;
+            || hooks.transform
+            || (dedicated && !own.is_core() && shortcuts);
+        own.config.shortcut_rows = !native_hints && shortcuts;
         if hooks.alerts {
             sources.push(root().join("apple/swift/Dialogs.swift"));
             hooks.dialog_access_fixture = simulator_checks && products::is_dialog_fixture(source);
@@ -1176,7 +1178,10 @@ fn build_at(
         hooks.attach_optional_bridges(app_dir, simulator, &mut header, &mut sources);
         own.config.ibex_carrier = ibex_carrier;
         header += &delivery_header;
-        own.select_plan_updates(own.config.delivery_check || is_resident);
+        own.select_plan_updates(
+            own.config.delivery_check || is_resident,
+            app_bytecode.as_deref(),
+        );
         auth = auth::prepare(&manifest, &mut header, &mut sources)?;
         sources.swift(hooks.test_identifiers, "swift/TestIdentifiers");
         let ordinary_resident = resident.is_some_and(|(_, _, kind)| !kind.draws());

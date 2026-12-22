@@ -452,8 +452,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             (key, rule, 0, [0u16; 4])
         });
         rules.by_index_mut(rule_idx).2 += 1;
-        let (key, rule, _, _) = rules.by_index(rule_idx);
-        let rule = *rule;
+        let &(ref key, rule, _, _) = rules.by_index(rule_idx);
         if styled
             && b.is_style(StyleId::SafeArea)
             && code::binding_values::<SELECT>(p, &b, None, true, false, |value| {
@@ -704,16 +703,17 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         && !(matches!(rule, Lower::ControlType) && theme::contextual(links))
                         && exact_core_eval::supported_opcode(op)
                     {
-                        if matches!(rule, Lower::ControlType) {
-                            emit(&format!("value.{key}"));
-                        } else {
-                            emit(if edge_missing {
+                        match rule {
+                            Lower::ControlType => emit(&format!("value.{key}")),
+                            #[cfg(any(test, exact_android_diagnostics))]
+                            _ if b.is_style(StyleId::Animation) => emit("animation.unreadable"),
+                            _ => emit(if edge_missing {
                                 "style.border-binding-unlinked"
                             } else if paint || style.is_some() {
                                 binding_gap(paint, closed)
                             } else {
                                 "style-binding.computed"
-                            });
+                            }),
                         }
                     }
                 }
@@ -1023,7 +1023,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 E::Drop if !node_bindings(p, &n).any(|b| b.is_prop(PropId::DropAccept)) => {
                     Some("handlers.drop-target")
                 }
-                E::Selectionchange if uikit && !native_tables::is_textarea(p, &n) => {
+                E::Selectionchange if uikit && !native_tables::editor(p, &n, Site::SELECTION) => {
                     Some("handlers.selectionchange-target")
                 }
                 E::Submit
@@ -1471,9 +1471,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     if let Some(native) = links.native.filter(|_| native_required != 0) {
         native.admit(p, sheet_host, &mut a);
     }
-    #[cfg(not(any(exact_native, exact_core_no_std)))]
+    #[cfg(not(any(exact_core_no_std, all(exact_native, exact_core_product))))]
     if words {
-        native_tables::check_sheet_bindings(p, sheet_host, &mut a);
+        native_tables::check_dialog_bindings(p, sheet_host, &mut a, &mut site);
     }
     if DATA
         && !p.fetches.is_empty()

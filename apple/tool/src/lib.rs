@@ -17,6 +17,7 @@ macro_rules! reject_if {
 
 pub mod admit;
 pub mod build;
+pub mod developer_dir;
 pub mod failure;
 pub mod interactive;
 pub mod launch;

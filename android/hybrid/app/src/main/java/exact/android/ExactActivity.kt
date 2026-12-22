@@ -411,7 +411,7 @@ class ExactActivity : PageActivity() {
             },
             onSheetLocalScroll = { syncSceneImages() },
             onCaptureHostFieldFocus = { if (::fieldHost.isInitialized) fieldHost.focusedField() else null },
-            onCaptureHostAxFocus = { canvasView.focusedAccessibilityTarget() },
+            hostCanvas = { canvasView },
             onRestoreHostFocus = { savedField, savedAx ->
                 if (!activityDestroyed) {
                     if (::fieldHost.isInitialized) {

@@ -16,9 +16,10 @@ use crate::{plist::render_plan_plist, select, MacosAppConfig, MacosBuildOptions,
 use exact_apple_tool::{
     build::{
         account_origin::{Account, ACCOUNT_SIGNING_REMEDY},
-        build_target_core_archive, build_target_dynamic_core_archive,
-        build_target_origin_archive_with_options, build_target_world_archive_with_options,
-        compile_macos_release, core_archive_recipe, delivery, link_swift_product,
+        build_target_core_archive, build_target_dynamic_core_archive as build_dynamic,
+        build_target_origin_archive_with_options as build_origin,
+        build_target_world_archive_with_options as build_world, clipboard, compile_macos_release,
+        core_archive_recipe, delivery, link_swift_product,
         native_views::{local, reuse, sign_frameworks},
         prebuilt::compile_clock_object,
         scene_headers,
@@ -105,6 +106,13 @@ pub fn compile_app_plan(app_dir: &Path) -> Result<(Plan, Vec<u8>), String> {
     Ok((plan, bytes))
 }
 
+// Keep the operation in errors from the shared Apple tool, including its full diagnostic.
+macro_rules! apple_tool {
+    ($action:literal => $call:expr) => {
+        $call.map_err(|e| format!("{}: {e:?}", $action))?
+    };
+}
+
 fn resolve(path: &Path) -> Result<PathBuf, String> {
     path.canonicalize()
         .map_err(|e| format!("resolve {}: {e}", path.display()))
@@ -126,12 +134,16 @@ fn compile_clock(
     minimum_os: &str,
     reuse_host: bool,
 ) -> Result<(String, String, PathBuf), String> {
-    let sdk = sdk_tool("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"]))
-        .map_err(|e| format!("locate macOS SDK: {e:?}"))?;
+    let sdk = apple_tool!("locate macOS SDK" =>
+        sdk_tool("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"])));
     let swift_triple = swift_target_triple(minimum_os);
-    let clock_o = compile_clock_object("macosx", &swift_triple, &sdk, work_dir, reuse_host)
-        .map_err(|e| format!("compile macOS Clock.c: {e:?}"))?;
+    let clock_o = apple_tool!("compile macOS Clock.c" =>
+        compile_clock_object("macosx", &swift_triple, &sdk, work_dir, reuse_host));
     Ok((sdk, swift_triple, clock_o))
+}
+
+fn path_args(paths: impl IntoIterator<Item = PathBuf>) -> impl Iterator<Item = String> {
+    paths.into_iter().map(|p| p.display().to_string())
 }
 
 fn swift_driver(triple: &str, sdk: &str) -> Vec<String> {
@@ -188,6 +200,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         (s.router, "Router"),
         (s.dialogs, "Dialogs"),
         (s.has_menu_host(), "Menus"),
+        (s.has_menu_host() && !s.menu_shortcuts, "NoMenuShortcuts"),
         (s.form_controls && s.native_hints, "FormControls"),
         (shadow, "BoxShadow"),
         (chrome, "Chrome"),
@@ -230,12 +243,8 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
             sources.push(ws.join(path));
         }
     }
-    if shadow {
-        sources.push(work.join("ShadowWire.swift"));
-    }
-    if s.tier2 {
-        sources.push(work.join("ExglWire.swift"));
-    }
+    sources.extend(shadow.then(|| work.join("ShadowWire.swift")));
+    sources.extend(s.tier2.then(|| work.join("ExglWire.swift")));
     sources
 }
 
@@ -418,19 +427,18 @@ struct PresentedApp {
 }
 
 impl PresentedApp {
+    fn select_modules(&self, config: &MacosAppConfig, release: bool) -> SelectedPlan {
+        let views = self.packages.local_views();
+        select::select_with_modules(&self.plan, config, release, views, self.packages.calls)
+    }
+
     fn select(&self, config: &mut MacosAppConfig, release: bool) -> SelectedPlan {
         config.url_schemes = self.packages.url_schemes();
         if let Some(account) = &self.account {
             config.worker_engine = false;
             config.url_schemes.push(account.callback_scheme().into());
         }
-        let mut selected = select::select_with_modules(
-            &self.plan,
-            config,
-            release,
-            self.packages.local_views(),
-            self.packages.calls,
-        );
+        let mut selected = self.select_modules(config, release);
         if self.origin_envelope.is_some() {
             selected.origin = true;
             selected.archive_plan.ibex_carrier = false;
@@ -673,31 +681,20 @@ fn build_compiled(
     };
     let mut delivery_header = String::new();
     let mut delivery_sources = Vec::new();
-    let delivery_json = delivery::prepare(
-        app_dir,
-        &mut delivery_header,
-        &mut delivery_sources,
-        packages,
-    )
-    .map_err(|e| format!("configure Mac updates: {e:?}"))?;
+    let delivery_json = apple_tool!("configure Mac updates" =>
+        delivery::prepare(app_dir, &mut delivery_header, &mut delivery_sources, packages));
     reject_if!(delivery_json.is_some() && selected.origin =>
         "macOS signed updates require an ordinary plan. Remove delivery.json from this Origin build.");
     reject_if!(use_pack && (selected.origin || delivery_json.is_some() || app_has_worlds(app_dir)?) =>
         "macOS host packs need a single Core archive. Omit host-pack flags for Origin, delivery or Metal world builds.");
     let pack_dir = stage_root.join(prebuilt::DIRECTORY);
-    let world_build = if !selected.origin {
-        build_target_world_archive_with_options(
-            app_dir,
-            macos_target_triple(),
-            &work_dir,
-            options.release,
-            !options.release,
-        )
-        .map_err(|e| format!("build macOS Metal world archive: {e:?}"))?
-    } else {
+    let world_archive = if selected.origin {
         None
+    } else {
+        let world = apple_tool!("build macOS Metal world archive" =>
+            build_world(app_dir, macos_target_triple(), &work_dir, options.release, !options.release));
+        world.map(|(archive, _)| archive)
     };
-    let world_archive = world_build.map(|(archive, _)| archive);
     if world_archive.is_some() {
         selected.worlds = true;
         selected.archive_plan.worlds = true;
@@ -734,13 +731,8 @@ fn build_compiled(
     };
     let mut layers = None;
     let archive = if let Some(envelope) = origin {
-        let (archive, header, swift) = build_target_origin_archive_with_options(
-            &work_dir,
-            envelope,
-            selected.clock,
-            &selected.archive_plan,
-        )
-        .map_err(|e| format!("build macOS Origin staticlib: {e:?}"))?;
+        let (archive, header, swift) = apple_tool!("build macOS Origin staticlib" =>
+            build_origin(&work_dir, envelope, selected.clock, &selected.archive_plan));
         links_h.push_str(&header);
         links_swift.push_str("\n// Origin link registry\n");
         links_swift.push_str(&swift.replace("import AppKit\n", ""));
@@ -749,9 +741,8 @@ fn build_compiled(
         let mut links_source = selected
             .core_links(plan, reuse_host || share)
             .map_err(|raw| crate::admit::link_refusal(raw).message)?;
-        if delivery_json.is_some() {
-            exact_core_link::enable_plan_updates(&mut links_source);
-        }
+        let fixed_ibc = ibc.as_deref().filter(|_| options.release && !use_pack);
+        exact_apple_tool::build::select_code(&mut links_source, delivery_json.is_some(), fixed_ibc);
         if share {
             layers = decision
                 .as_ref()
@@ -771,10 +762,7 @@ fn build_compiled(
     };
 
     let local_work = work_dir;
-    let work_dir = layers
-        .as_ref()
-        .map_or(&local_work, |(_, swift, _)| swift)
-        .clone();
+    let work_dir = layers.as_ref().map_or(&local_work, |(_, swift, _)| swift);
     if let Some((_, report)) = &mut decision {
         report["native_cache"] = match &layers {
             Some((core, _, _)) => serde_json::json!({
@@ -786,15 +774,14 @@ fn build_compiled(
 
     // 2. Write matching Scene.h / Scene.swift, Links.h / Links.swift, and Bridge.h.
     let ws = root();
-    let update_archive = delivery_json
+    let update = delivery_json
         .as_ref()
-        .map(|_| delivery::target_archive(&selected.archive_plan))
-        .transpose()
-        .map_err(|e| format!("build Mac update archive: {e:?}"))?;
-    write_host_headers(&work_dir, &selected, (links_h, links_swift), false)?;
+        .map(|_| delivery::target_archive(&selected.archive_plan));
+    let update_archive = apple_tool!("build Mac update archive" => update.transpose());
+    write_host_headers(work_dir, &selected, (links_h, links_swift), false)?;
 
     // 3. Compile Clock.c and link the Swift AppKit presenter against the single Rust archive.
-    let (sdk, swift_triple, clock_o) = compile_clock(&work_dir, &config.minimum_os, reuse_host)?;
+    let (sdk, swift_triple, clock_o) = compile_clock(work_dir, &config.minimum_os, reuse_host)?;
 
     let contents_dir = stage_bundle.join("Contents");
     let macos_dir = contents_dir.join("MacOS");
@@ -806,45 +793,31 @@ fn build_compiled(
     if selected.webview {
         crate::reader::bundle(&documents, &resources_dir)?;
     }
-    let mut swift_sources = host_sources(&selected, &work_dir, ibc.is_some() || config.store);
+    let mut swift_sources = host_sources(&selected, work_dir, ibc.is_some() || config.store);
     swift_sources.extend(launch_sources);
     swift_sources.extend(delivery_sources);
     let driver = swift_driver(&swift_triple, &sdk);
-    let help = sdk_tool(
-        "xcrun",
-        &strings(&["--sdk", "macosx", "swiftc", "-help-hidden"]),
-    )
-    .map_err(|e| format!("query macOS Swift compiler: {e:?}"))?;
+    let help = apple_tool!("query macOS Swift compiler" =>
+        sdk_tool("xcrun", &strings(&["--sdk", "macosx", "swiftc", "-help-hidden"])));
     let mut clipboard_args = Vec::new();
     let mut clipboard_links = Vec::new();
     if selected.archive_plan.clipboard_writer {
-        exact_apple_tool::build::clipboard::attach(
-            &work_dir,
-            &sdk,
-            &swift_triple,
-            &work_dir,
-            &mut clipboard_args,
-            reuse_host.then_some(&mut clipboard_links),
-        )
-        .map_err(|e| format!("compile macOS clipboard adapter: {e:?}"))?;
+        apple_tool!("compile macOS clipboard adapter" =>
+            clipboard::attach(work_dir, &sdk, &swift_triple, work_dir,
+                &mut clipboard_args, reuse_host.then_some(&mut clipboard_links)));
         swift_sources.push(ws.join("apple/clipboard/ClipboardCommands.swift"));
     }
     let ctx = local::Build {
-        out: &work_dir,
-        cache: &work_dir,
+        out: work_dir,
+        cache: work_dir,
         resources: &resources_dir,
         sdk: &sdk,
         sdk_name: "macosx",
         triple: &swift_triple,
         has_exact_modules: selected.archive_plan.clipboard_writer,
     };
-    let mut attach = || {
-        packages.attach_swift(
-            &ctx,
-            &mut swift_sources,
-            reuse_host.then_some(help.as_str()),
-        )
-    };
+    let cache_help = reuse_host.then_some(help.as_str());
+    let mut attach = || packages.attach_swift(&ctx, &mut swift_sources, cache_help);
     let (archive, package_links) = match archive {
         Archive::Built(path) => (path, attach()?),
         Archive::Shared { core, links } => std::thread::scope(|scope| {
@@ -856,15 +829,15 @@ fn build_compiled(
     };
     let mut swift_args = driver.clone();
     swift_args.extend_from_slice(&clipboard_args);
-    swift_args.extend(swift_imports(&work_dir));
-    swift_args.extend(swift_job_flags(&work_dir, options.release, &help));
+    swift_args.extend(swift_imports(work_dir));
+    swift_args.extend(swift_job_flags(work_dir, options.release, &help));
     if selected.captured.is_some_and(|c| c.shown) {
         swift_args.extend(strings(&["-D", "CAPTURED_SHOWN"]));
     }
     if reuse_host {
         swift_args.extend(strings(&["-module-name", "ExactHost"]));
-        let object = reuse::host_object(&work_dir, &swift_args, &swift_sources)
-            .map_err(|e| format!("compile macOS Swift development host: {e:?}"))?;
+        let object = apple_tool!("compile macOS Swift development host" =>
+            reuse::host_object(work_dir, &swift_args, &swift_sources));
         if layers.is_some() {
             let copy = tempfile::NamedTempFile::new_in(&local_work).map_err(|e| e.to_string())?;
             fs::copy(&object, copy.path()).map_err(|e| e.to_string())?;
@@ -874,7 +847,7 @@ fn build_compiled(
         swift_args = driver.clone();
         swift_args.push(object.display().to_string());
     } else {
-        swift_args.extend(swift_sources.iter().map(|src| src.display().to_string()));
+        swift_args.extend(path_args(swift_sources));
     }
     if options.release {
         // The separate object build must resolve each provider's imported SDKs.
@@ -883,14 +856,9 @@ fn build_compiled(
                 swift_args.extend_from_slice(pair);
             }
         }
-        let link = compile_macos_release(
-            packages,
-            !config.launch.is_empty(),
-            options.unsigned,
-            &work_dir,
-            swift_args,
-        )
-        .map_err(|e| format!("compile macOS Swift release object: {e:?}"))?;
+        let link = apple_tool!("compile macOS Swift release object" =>
+            compile_macos_release(packages, !config.launch.is_empty(), options.unsigned,
+                work_dir, swift_args));
         swift_args = driver;
         swift_args.extend(clipboard_args);
         swift_args.extend(link);
@@ -910,14 +878,11 @@ fn build_compiled(
     }
     swift_args.extend(clipboard_links);
     swift_args.extend(package_links);
-    swift_args.push(clock_o.display().to_string());
-    swift_args.push(archive.display().to_string());
-    for path in update_archive.iter().chain(&world_archive) {
-        swift_args.push(path.display().to_string());
-    }
+    swift_args.extend(path_args([clock_o, archive]));
+    swift_args.extend(path_args(update_archive.into_iter().chain(world_archive)));
     swift_args.extend(strings(&["-o", stage_exec.to_str().unwrap()]));
-    link_swift_product(&mut swift_args, &work_dir, &stage_exec, selected.worlds)
-        .map_err(|e| format!("compile/link macOS Swift host: {e:?}"))?;
+    apple_tool!("compile/link macOS Swift host" =>
+        link_swift_product(&mut swift_args, work_dir, &stage_exec, selected.worlds));
 
     drop(layers);
     let dsym_archive = if options.release {
@@ -949,15 +914,9 @@ fn build_compiled(
     compiled.stage(app_dir, &contents_dir, &config, selected.vectors)?;
     let delivery_json =
         crate::links::updates::record_host(delivery_json, &selected, (plan, &compiled.plan_bytes))?;
-    delivery::record(
-        &resources_dir,
-        delivery_json.as_deref(),
-        "plan.bin",
-        &compiled.plan_bytes,
-        ibc.as_deref(),
-        None,
-    )
-    .map_err(|e| format!("write Mac update manifest: {e:?}"))?;
+    apple_tool!("write Mac update manifest" =>
+        delivery::record(&resources_dir, delivery_json.as_deref(), "plan.bin",
+            &compiled.plan_bytes, ibc.as_deref(), None));
     if let Some(bytes) = &ibc {
         fs::write(resources_dir.join("app.ibc"), bytes).map_err(|e| e.to_string())?;
     }
@@ -1205,12 +1164,8 @@ pub fn build_dev_generation_observing(
             let native = scope.spawn(|| compatibility::manifest(&host_key, &report));
             #[cfg(target_os = "macos")]
             compatibility::prepare_archive(&work_dir, &current, &ws)?;
-            let archive = build_target_dynamic_core_archive(
-                &work_dir,
-                macos_target_triple(),
-                Some(&config.minimum_os),
-            )
-            .map_err(|e| format!("build dynamic macOS core archive: {e:?}"))?;
+            let archive = apple_tool!("build dynamic macOS core archive" =>
+                build_dynamic(&work_dir, macos_target_triple(), Some(&config.minimum_os)));
             let mut manifest = native
                 .join()
                 .map_err(|_| "macOS toolchain check panicked")??;
@@ -1238,15 +1193,11 @@ pub fn build_dev_generation_observing(
             args.extend(development_flags());
             args.extend(strings(&["-D", "CAPTURED_SHOWN"]));
             args.extend(frameworks(&dynamic_selected));
-            args.extend(
-                host_sources(&dynamic_selected, &work_dir, false)
-                    .iter()
-                    .map(|p| p.display().to_string()),
-            );
-            args.push(clock_o.display().to_string());
-            args.push(archive.display().to_string());
+            let sources = host_sources(&dynamic_selected, &work_dir, false);
+            args.extend(path_args(sources));
+            args.extend(path_args([clock_o, archive]));
             args.extend(strings(&["-o", stage_exec.to_str().unwrap()]));
-            run_swift(&args, &work_dir).map_err(|e| format!("compile macOS dev host: {e:?}"))?;
+            apple_tool!("compile macOS dev host" => run_swift(&args, &work_dir));
 
             compatibility::seal(&staged, &stage_exec, &manifest)?;
             publish::publish(stage, &[(&staged, &templates)]).map_err(|e| e.to_string())?;

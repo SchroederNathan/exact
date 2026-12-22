@@ -361,3 +361,66 @@ fn check_accepts_initial_end_only_on_the_standalone_host() {
         refused.findings
     );
 }
+
+#[test]
+fn show_modal_needs_a_dialog_even_beside_a_valid_panel_opener() {
+    for role in ["", r#" role="dialog""#] {
+        let app = format!(
+            r#"component App
+  action open
+    showModal("m")
+  view
+    column
+      button "Open" press=open
+      button "Panel" popovertarget="m"
+      column id="m" popover="auto"{role} aria-label="Choices"
+        text "Item"
+"#
+        );
+        for host in ["android", "ios", "macos"] {
+            let (out, _) = run(
+                &format!("exact check {host}"),
+                &[("app.contract", app.as_bytes())],
+            );
+            let key = "command.showModal.target";
+            assert_eq!(
+                finding_sites(&out, key),
+                [("app.contract", 8)],
+                "{host} {role}: {:?}",
+                out.findings
+            );
+            assert!(finding(&out, key)
+                .unwrap()
+                .expected
+                .as_deref()
+                .unwrap()
+                .contains("dialog"));
+        }
+    }
+}
+
+#[test]
+fn inactive_dialog_cannot_mask_an_ordinary_popover() {
+    let source = br#"component App:
+  action go:
+    showModal("m")
+  state show = false
+  view:
+    main:
+      button "Go" press=go
+      if show:
+        dialog id="m":
+          text "Dialog"
+      else:
+        column id="m" popover="auto":
+          text "X"
+"#;
+    for host in ["android", "macos", "ios"] {
+        let (out, _) = run(&format!("exact check {host}"), &[("app.contract", source)]);
+        assert_eq!(
+            finding_sites(&out, "command.showModal.target"),
+            [("app.contract", 12)],
+            "{host}"
+        );
+    }
+}

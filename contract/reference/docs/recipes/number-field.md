@@ -1,10 +1,11 @@
 # Recipe: a number field
 
-`inputmode="decimal"` is the iPhone's number pad with a decimal point, `"numeric"` digits only;
-without one, the full keyboard. `type="number"` gets the number pad when its `step` and `min`
-are whole or unsaid (else the decimal pad), and the platform's stepper, which adds `step`: for a
-count, or a value in a unit (`step=50` ml). A typed amount is `inputmode` alone, as `Bill` is.
-The field holds raw text; a derive parses it.
+On iOS and macOS, `input type="number"` is an editable field without a stepper.
+To change a count without typing, add buttons beside the field as in `contract vocab stepper`.
+
+On iPhone, request the decimal pad with `inputmode="decimal"` for Bill and the
+number pad with `inputmode="numeric"` for People. The field holds the text as
+typed. A derive parses it.
 
 ```contract
 fn amount(s: string) -> number = match parseNumber(s) { case some(n) => n, case none => -1 }

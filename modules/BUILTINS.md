@@ -165,11 +165,17 @@ On Android, use the one-argument form in a standalone hybrid app.
 collection, uses a `canvas` element or has a nonempty `worlds` object in
 `app.json`. Use `openURL("app-settings:")` to open the app's settings.
 
-`share(title=, text=, url=, files=)` opens the system share sheet. Each
-value that you pass is a separate item in the sheet. On iOS and macOS,
-`files` accepts `#id` references to elements in the view. On the web,
-`share` does not accept `files`. The example uses both commands and runs
-on the web, iOS and macOS.
+`share(title=, text=, url=, files=)` opens the system share sheet. Use
+`text=` for a message or `url=` for a link. On iOS and macOS, you can
+also share a picture of a visible element. Give it `id="card"` and pass
+`files=["#card"]`. The web rejects any `files=` argument.
+
+On iOS and macOS, `exactPage().canShareFiles` is false even with an
+`fs.read` grant. The host check rejects a literal `app:/` path in
+`files=`. If a computed value produces a path at run time, the host
+refuses the whole request, including any text or pictures.
+
+This example runs on the web, iOS and macOS.
 
 ```contract
 component App:

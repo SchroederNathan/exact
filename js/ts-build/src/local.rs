@@ -61,9 +61,10 @@ pub(super) fn stage(app: &Path, stage: &Path, id: &str, runtime: bool) -> Result
             let body = codec.reply(&op.result, format!("$invoke('{id}#{name}',{options})"));
             writeln!(
                 text,
-                "export function {name}({args}): Promise<{reply}> {{ return {body}; }}"
+                "function _{name}({args}): Promise<{reply}> {{ return {body}; }}"
             )
             .unwrap();
+            writeln!(text, "export {{ _{name} as {name} }};").unwrap();
         }
         codec.emit(&schema, &mut text);
     }
@@ -117,8 +118,14 @@ export function __exactLocalPump():boolean {
     const pair=pending.get(id)!;
     pending.delete(id);
     const payload=result.slice(split+2);
-    if(result.charAt(split+1)=="+") pair[0](JSON.parse(payload));
-    else pair[1](new Error(payload));
+    const kind=result.charAt(split+1);
+    if(kind=="+") pair[0](JSON.parse(payload));
+    else if(kind=="!") {
+        const space=payload.indexOf(" ");
+        const error:Error & {code?:string}=new Error(payload.slice(space+1));
+        error.code=payload.slice(0,space);
+        pair[1](error);
+    } else pair[1](new Error(payload));
     return true;
 }
 "#;

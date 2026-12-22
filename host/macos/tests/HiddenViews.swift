@@ -306,7 +306,12 @@ func checkInertTabs(_ host: SessionView, _ number: inout UInt64) {
       defer { rounded.removeFromSuperview() }
       host.window!.layoutIfNeeded()
       precondition(mounted.role == .valueSelection && mounted.font == rounded.font, "\(labels)")
-      precondition(mounted.intrinsicContentSize.width == CGFloat(widths.reduce(0, +)))
+      for i in widths.indices {
+        precondition(mounted.width(forSegment: i) == CGFloat(widths[i]), "segment width changed")
+      }
+      precondition(mounted.frame.width == CGFloat(widths.reduce(0, +)))
+      precondition(
+        mounted.intrinsicContentSize == rounded.intrinsicContentSize, "rounded size changed")
       precondition(
         mounted.frame == mounted.superview!.bounds && mounted.selectedSegment == selected)
       let pixels = captureRGBA(mounted)

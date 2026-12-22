@@ -5,9 +5,18 @@ type Track = {
   name: string,
 }
 
+type Cue = {
+  id: string,
+  seconds: number,
+}
+
 type Queue = {
   tracks: Track[],
+  seed: number,
 }
+
+fn turn(x: number) -> number = (x % 65536) * 32768 + floor(x / 65536)
+fn stir(x: number) -> number = turn((x * (16807 + floor(x / 65536))) % 2147483647)
 
 fn trackAt(tracks: Track[], index: number) -> Track:
   match tracks.at(index) {
@@ -22,6 +31,8 @@ fn clock(seconds: number) -> string:
 
 component Player:
   state ordered: Track[] = []
+  state marks: Cue[] = []
+  state shuffles = 0
   state position = 0
   state mode = "off"
   state expanded = false
@@ -37,6 +48,10 @@ component Player:
   resource queue = playlist() as shape Queue else empty()
   derive tracks = ordered.length == 0 ? queue.tracks : ordered
   derive track = trackAt(tracks, position)
+  derive marked = match marks.filter(point => point.id == track.id).at(0) {
+    case some(point) => point.seconds,
+    case none => -1
+  }
   derive total = duration > 0 ? clock(duration) : "–:––"
   derive cursor = requested >= 0 ? requested : elapsed
   derive time = `${clock(duration > 0 ? min(cursor, duration) : cursor)} / ${total}`
@@ -66,6 +81,13 @@ component Player:
       requested = target
       if seeking < 0:
         sendSeek(target)
+  action remember:
+    if seekable:
+      let point = Cue(id=track.id, seconds=min(cursor, duration - 1))
+      marks = marks.filter(item => item.id != track.id).concat([point])
+  action returnToMark:
+    if marked >= 0:
+      jump(marked)
   action skip(delta: number):
     if seeking >= 0:
       jump(cursor + delta)
@@ -101,12 +123,22 @@ component Player:
   action choose(index: number):
     moveTo(index)
     paused = false
-  action place(picked: Track, rest: Track[], index: number):
+  action arrange(updated: Track[], reveal: string):
     let current = track.id
-    let updated = rest.slice(0, index).concat([picked]).concat(rest.slice(index))
     ordered = updated
     position = updated.map(song => song.id).indexOf(current)
-    scrollIntoView("tracks", picked.id, block="nearest")
+    scrollIntoView("tracks", reveal, block="nearest")
+  action place(picked: Track, rest: Track[], index: number):
+    arrange(rest.slice(0, index).concat([picked]).concat(rest.slice(index)), picked.id)
+  action shuffle:
+    if tracks.length >= 3:
+      let rest = tracks.filter(item => item.id != track.id)
+      let seed = stir(stir(1 + queue.seed % 2147483646)) + tracks.length * shuffles
+      let mixed = sortBy(rest, (item, i) => stir(stir(stir(1 + (seed + i) % 2147483646))))
+      let unchanged = position == 0 && mixed.every((item, i) => item.id == trackAt(rest, i).id)
+      let following = unchanged ? rest.slice(1).concat(rest.slice(0, 1)) : mixed
+      shuffles = (shuffles + 1) % 65536
+      arrange([track].concat(following), track.id)
   action playNext(index: number):
     if index != position && index != position + 1:
       let picked = trackAt(tracks, index)
@@ -195,24 +227,28 @@ component Player:
           button (muted ? "Unmute" : "Mute") press=toggleMute aria-keyshortcuts="Control+M" testId="mute" width=74 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=6 color=(muted ? "light-dark(#ffffff, #132e29)" : "light-dark(#193e39, #cdf7ea)") background-color=(muted ? "light-dark(#066755, #8ce2c7)" : "light-dark(#e1ebe7, #29433f)")
           input type="range" min=0 max=100 step=1 value=level change=setLevel aria-label="Volume percent" testId="volume" width=104 height=28
           text `${level}%` testId="percent" width=42 text-align="right" color="light-dark(#193e39, #cdf7ea)" font-size=14
-        row align-items="center" justify-content="center" gap=12 height=44 flex-shrink=0:
+        row align-items="center" justify-content="center" gap=(seekable ? 6 : 12) height=44 flex-shrink=0:
           if seekable:
-            button "−10 s" press=skip(-10) aria-label="Back ten seconds" aria-keyshortcuts="ArrowLeft" testId="back10" width=72 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
-          button "Previous" press=previous aria-keyshortcuts="Control+ArrowLeft MediaTrackPrevious" testId="previous" width=96 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
-          button (paused ? "Play" : "Pause") press=toggle aria-keyshortcuts="Space MediaPlayPause" testId="toggle" width=110 height=44 appearance="none" display="flex" justify-content="center" align-items="center" font-size=16 font-weight=700 border-radius=22 color="light-dark(#ffffff, #102b28)" background-color="light-dark(#066755, #8ce2c7)"
-          button "Next" press=next aria-keyshortcuts="Control+ArrowRight MediaTrackNext" testId="next" width=96 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
+            button (marked < 0 ? "Mark" : "Replace mark") press=remember aria-keyshortcuts="Control+B" testId="mark" aria-label=(marked < 0 ? "Mark this position" : `Replace mark at ${clock(marked)}`) width=106 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=7 color="light-dark(#155746, #a7efda)" background-color="light-dark(#d9ede6, #1e423b)"
+            button "−10 s" press=skip(-10) aria-label="Back ten seconds" aria-keyshortcuts="ArrowLeft" testId="back10" width=54 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
+          button "Previous" press=previous aria-keyshortcuts="Control+ArrowLeft MediaTrackPrevious" testId="previous" width=(seekable ? 74 : 96) height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
+          button (paused ? "Play" : "Pause") press=toggle aria-keyshortcuts="Space MediaPlayPause" testId="toggle" width=(seekable ? 86 : 110) height=44 appearance="none" display="flex" justify-content="center" align-items="center" font-size=16 font-weight=700 border-radius=22 color="light-dark(#ffffff, #102b28)" background-color="light-dark(#066755, #8ce2c7)"
+          button "Next" press=next aria-keyshortcuts="Control+ArrowRight MediaTrackNext" testId="next" width=(seekable ? 74 : 96) height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
           if seekable:
-            button "+10 s" press=skip(10) aria-label="Forward ten seconds" aria-keyshortcuts="ArrowRight" testId="ahead10" width=72 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
+            button "+10 s" press=skip(10) aria-label="Forward ten seconds" aria-keyshortcuts="ArrowRight" testId="ahead10" width=54 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
+            button (marked < 0 ? "Go to mark" : `Go to ${clock(marked)}`) press=returnToMark disabled=(marked < 0) aria-keyshortcuts="Control+J" testId="go-to-mark" aria-label=(marked < 0 ? "Go to mark" : `Go to mark at ${clock(marked)}`) width=112 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=7 color=(marked < 0 ? "light-dark(#63716e, #a2adab)" : "light-dark(#155746, #a7efda)") background-color=(marked < 0 ? "light-dark(#e8edeb, #293434)" : "light-dark(#d9ede6, #1e423b)")
         row align-items="center" height=28 flex-shrink=0 gap=10:
           text (expanded ? `Track ${position + 1} of ${tracks.length}` : "Play queue") font-weight=700 font-size=19 color="light-dark(#202f31, #ecf3f2)" flex=1
           button `Repeat ${mode}` press=changeRepeat testId="repeat" aria-keyshortcuts="Control+R" width=110 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=6 background-color=(mode == "off" ? "light-dark(#e3eeeb, #283c39)" : "light-dark(#066755, #8ce2c7)") color=(mode == "off" ? "light-dark(#185f52, #b9e5da)" : "light-dark(#ffffff, #132e29)")
           if !expanded:
+            if tracks.length >= 3:
+              button "Shuffle" press=shuffle testId="shuffle" aria-keyshortcuts="Control+H" aria-label="Shuffle the queue after the current track" width=82 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=6 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
             if ordered.length > 0:
               button "Restore order" press=restore testId="restore-order" width=120 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=5 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
             if track.name != "":
               button "Save playlist…" press=savePlaylist testId="save-playlist" width=132 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=5 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
             else:
-              text "Use unique, plain filenames to save" testId="save-limit" font-size=13 color="light-dark(#4d605f, #b1bebb)"
+              text "Use unique, plain filenames to save" testId="save-limit" width=132 font-size=12 color="light-dark(#4d605f, #b1bebb)"
         if !expanded:
           list id="tracks" virtualized=true reorderdrop=moveTrack flex=1 min-height=0 width="100%" estimated-item-height=48 background-color="light-dark(#ffffff, #22282c)" testId="queue":
             for item, i in tracks key=item.id:

@@ -947,6 +947,29 @@ fn pinned_heading_tracks_native_clearance() -> Result<()> {
                     "{row}"
                 );
             }
+            // Compare the first commit and the settled position at each inset.
+            let credited = stages[5]["motion"]
+                .as_array()
+                .ok_or("missing padded motion")?;
+            let native = stages[6]["motion"]
+                .as_array()
+                .ok_or("missing automatic motion")?;
+            assert_eq!((credited.len(), native.len()), (10, 10), "{row}");
+            for (padded, auto) in credited.iter().zip(native) {
+                let value = |sample: &serde_json::Value, key: &str| sample[key].as_f64().unwrap();
+                assert_eq!(padded["extra"], auto["extra"]);
+                assert!(value(padded, "inset").abs() <= 0.5, "{padded}");
+                assert!(
+                    (value(auto, "inset") - value(auto, "safe")).abs() <= 0.5,
+                    "{auto}"
+                );
+                for key in ["top", "marker"] {
+                    assert!(
+                        (value(padded, key) - value(auto, key)).abs() <= 0.5,
+                        "{padded} {auto}"
+                    );
+                }
+            }
             Ok(())
         },
     )

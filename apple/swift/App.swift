@@ -354,7 +354,14 @@ class ScreenController: LaunchScreen {
       super.viewWillTransition(to: size, with: coordinator)
       guard
         rotatesViewport(from: view.bounds.size, to: size, transform: coordinator.targetTransform)
-      else { return }
+      else {
+        if size != view.bounds.size {
+          coordinator.animate(alongsideTransition: { [weak self] _ in
+            self?.sessions.forEach { $0.flushWindowResize() }
+          })
+        }
+        return
+      }
       for session in sessions where usesOwnerViewport(session) {
         let prior = session.bounds.size
         session.rotatingFrom = prior
@@ -432,14 +439,13 @@ class ScreenController: LaunchScreen {
       #if NAVIGATION
         // A sheet can leave its presenter interactive. Use the mounted visit's
         // published state, including any blocking sheet below an undimmed one.
-        lazy var entries = self.snapshot?.entries
         var sheets = [UIView]()
         for (group, nav) in modals.navigation where !nav.isBeingDismissed {
           guard nav.presentingViewController?.presentedViewController === nav else { continue }
           guard let root = nav.viewControllers.first, let sheet = nav.viewIfLoaded,
-            entries?.first(where: {
-              $0.modal_group == group && controllers[$0.visit] === root
-            })?.presenterLive == true
+            let tag = root.viewIfLoaded?.tag, let node = UInt32(exactly: tag),
+            let entry = entryByNode[node], entry.modal_group == group,
+            controllers[entry.visit] === root, entry.presenterLive
           else { return nil }
           sheets.append(sheet)
         }
@@ -618,7 +624,7 @@ class ScreenController: LaunchScreen {
 
       override func layoutSubviews() {
         super.layoutSubviews()
-        if let host { sceneContentDidLayoutHook(host, self) }
+        if let host { sceneContentDidLayoutHook(host, self, layout: true) }
       }
       override func layoutMarginsDidChange() {
         super.layoutMarginsDidChange()
@@ -667,7 +673,7 @@ private func rowAccessElement<T: UIView, N>(_: T, _: N, _ parent: UIView) -> UIA
   UIAccessibilityElement(accessibilityContainer: parent)
 }
 private func applyWindowAccent(_: some UIView) {}
-private func sceneContentDidLayoutHook(_: some UIView, _: UIView) {}
+private func sceneContentDidLayoutHook(_: some UIView, _: UIView, layout: Bool = false) {}
 private func keepsViewportHeight(_: some UIView) -> Bool { false }
 private func installIbexCarrier<S: UIViewController, V: UIView>(_: S, _: V) {}
 private func flushWindowOwner(_: some UIView) {}

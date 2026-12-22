@@ -2,6 +2,9 @@ use exact_windows::{Display, Frame, Held, Input::*};
 
 #[path = "window/close.rs"]
 mod close;
+#[cfg(feature = "sheet")]
+#[path = "window/fields.rs"]
+mod fields;
 #[path = "window/slider.rs"]
 mod slider;
 
@@ -1453,22 +1456,26 @@ mod keys;
 
 #[cfg(windows)]
 #[test]
-fn seeded_delete_reaches_the_display_as_a_keyboard_event() {
+fn seeded_display_keys_reach_the_app_outside_an_editor() {
     use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
-    assert_eq!(
-        keys::name(WM_KEYDOWN, VK_DELETE, Held::default()),
-        Some("Delete")
-    );
-    assert_eq!(keys::name(WM_SYSKEYDOWN, VK_DELETE, Held::default()), None);
+    let plain = Held::default();
+    for (key, name) in [(VK_DELETE, "Delete"), (VK_F3, "F3")] {
+        for shift in [false, true] {
+            let held = Held { shift, ..plain };
+            assert_eq!(keys::name(WM_KEYDOWN, key, held), Some(name));
+            assert_eq!(keys::name(WM_SYSKEYDOWN, key, held), None);
+        }
+    }
 }
 
 #[cfg(windows)]
 #[test]
 fn seeded_control_shortcuts_forward_every_letter_on_the_display() {
     use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+    let plain = Held::default();
     let ctrl = Held {
         control: true,
-        ..Held::default()
+        ..plain
     };
     for key in VK_A..=VK_Z {
         let letter = char::from(key as u8).to_ascii_lowercase().to_string();
@@ -1476,15 +1483,12 @@ fn seeded_control_shortcuts_forward_every_letter_on_the_display() {
             let held = Held { shift, ..ctrl };
             assert_eq!(keys::name(WM_KEYDOWN, key, held), Some(letter.as_str()));
         }
-        assert_eq!(keys::name(WM_KEYDOWN, key, Held::default()), None);
+        assert_eq!(keys::name(WM_KEYDOWN, key, plain), None);
         let alt_gr = Held { alt: true, ..ctrl };
         assert_eq!(keys::name(WM_KEYDOWN, key, alt_gr), None);
         assert_eq!(keys::name(WM_SYSKEYDOWN, key, alt_gr), None);
     }
-    let alt = Held {
-        alt: true,
-        ..Held::default()
-    };
+    let alt = Held { alt: true, ..plain };
     assert_eq!(keys::name(WM_SYSKEYDOWN, VK_LEFT, alt), Some("ArrowLeft"));
     assert_eq!(keys::name(WM_SYSKEYDOWN, VK_RIGHT, alt), Some("ArrowRight"));
     for (key, name) in [

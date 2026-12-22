@@ -1119,6 +1119,37 @@ fn length_template<'a>(
     })
 }
 
+/// A computed colour can return a system role through an optional argument
+/// or its fallback. Resolve those names before the product's sRGB reader runs.
+pub(super) fn open_roles(
+    plan: &Plan,
+    binding: &BindingsRow,
+    parse: exact_core_plan::StyleLink,
+    arm: &mut impl FnMut(&Value, Declaration) -> Option<()>,
+) -> Option<()> {
+    use exact_plan::{bytecode, Opcode, StrId};
+    let mut word = None;
+    for step in bytecode::transitive_instructions(plan, &plan.code_at(binding.expr)) {
+        let step = step.ok()?;
+        if let Some(id) = word.take() {
+            if matches!(
+                step.op,
+                Opcode::Return | Opcode::Jump | Opcode::DropLocal | Opcode::Some
+            ) {
+                let name = plan.str(id);
+                if roles::role(name).is_some() {
+                    let value = Value::str(name);
+                    arm(&value, parse(plan, binding, &value)?)?;
+                }
+            }
+        }
+        if step.op == Opcode::Str {
+            word = Some(StrId(step.args[0] as u32));
+        }
+    }
+    Some(())
+}
+
 /// A class choice can return a literal inset on one arm and compute a
 /// number on the other. The scalar fallback cannot parse the literal.
 /// Emit only strings returned directly, never operands of a predicate.

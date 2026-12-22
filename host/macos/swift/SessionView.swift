@@ -840,7 +840,8 @@ final class SessionView: SessionViewBase {
     guard let session, let snapshot, let node = snapshot.node(nodeId),
       node.kind == SceneKind.field.rawValue || node.kind == SceneKind.date.rawValue
         || node.kind == SceneKind.time.rawValue,
-      macFieldAllowsEditing(node.flags), acceptsMacEditor(node, snapshot)
+      macFieldAllowsEditing(node.flags), acceptsMacEditor(node, snapshot),
+      node.kind == SceneKind.field.rawValue || macPickerAccepts(node, snapshot, value)
     else { return false }
     let target = ExactSceneTarget(
       revision: snapshot.header.revision, node: nodeId, generation: node.generation)

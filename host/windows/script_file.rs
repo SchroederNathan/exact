@@ -61,7 +61,9 @@ impl Sources for Document {
     #[cfg(feature = "paired-arrows")]
     const ROOT_GRID: Option<&'static str> = super::ROOT_GRID;
     const TEXT_EXPORT: bool = true;
-    const SINGLE_INPUT: bool = true;
+    const INPUTS: usize = super::INPUTS;
+    const FIND_KEYS: bool = super::FIND_KEYS;
+    const CTRL_ENTER: Option<(&'static str, &'static str)> = super::CTRL_ENTER;
     const NAMES: &'static [&'static str] = super::SOURCES;
     const MANIFEST: Option<&'static str> = Some(super::MANIFEST);
     #[cfg(feature = "embedded-pictures")]

@@ -299,9 +299,11 @@ extension SessionView {
       return []
     }
     mountedRoots = newRoots
-    entryByNode.removeAll(keepingCapacity: true)
-    for entry in snapshot.entries where entry.node != 0 { entryByNode[entry.node] = entry }
     #if NAVIGATION
+      if whole || !revision.entries.isEmpty || !removedEntries.isEmpty {
+        entryByNode.removeAll(keepingCapacity: true)
+        for entry in snapshot.entries where entry.node != 0 { entryByNode[entry.node] = entry }
+      }
       retainDepartingLayers(
         removedEntries, replacing: whole ? oldEntries : [], with: snapshot,
         animated: prevAnim && !whole)

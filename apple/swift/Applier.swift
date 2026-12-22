@@ -193,11 +193,10 @@ final class SessionView: UIView {
       if let root, let paint = layers[root] ?? views[root]?.layer,
         paint.superlayer === layer, !paint.isHidden, paint.opacity == 1,
         paint.mask == nil, paint.cornerRadius == 0, paint.frame.contains(bounds),
-        let fill = paint.backgroundColor, fill.alpha == 1,
+        let fill = opaqueGroundColor(of: paint, in: host.traitCollection),
         snapshot?.row(root, .paint) as ExactScenePaint? != nil
       {
-        if host.layer.backgroundColor == fill { return }
-        ground = UIColor(cgColor: fill)
+        ground = fill
       }
       if host.backgroundColor != ground { host.backgroundColor = ground }
     }
@@ -358,6 +357,8 @@ final class SessionView: UIView {
     @inline(__always) func keepsDepartingAttachment(_ layer: CALayer) -> Bool { false }
   #endif
   #if VIEWPORT
+    var acknowledgeViewport: SceneAckHandler?
+    var resizingWindow = false
     var rotatingFrom: CGSize?
     var viewportInsets = UIEdgeInsets.zero, viewportUpdatePending = false
 
@@ -432,7 +433,7 @@ final class SessionView: UIView {
   #if IMAGES
     let imageLoader = ImageLoader()
     var pendingImageSizes: [UInt32: (ExactSceneNaturalImageSize, String)] = [:],
-      imageSizePosted = false
+      imageSizePosted = false, buttonFaceSizePending = false, flushingButtonFaceSizes = false
     #if RESIDENT
       var heldImageReport: (ExactSceneNaturalImageSize, String)?
     #endif
@@ -579,9 +580,7 @@ final class SessionView: UIView {
       #endif
       if snapshot?.header.revision != 0 { presentDocumentTitle() }
       #if NAVIGATION
-        var responder: UIResponder? = next
-        while responder != nil && !(responder is UIViewController) { responder = responder?.next }
-        if let owner = responder as? UIViewController {
+        if let owner = hostViewController() {
           for nav in navigation.values where nav.parent == nil {
             owner.addChild(nav)
             nav.didMove(toParent: owner)
@@ -624,7 +623,7 @@ final class SessionView: UIView {
   }
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
-    (bodyFont, typographyCache, inkCache) = (nil, nil, [:])
+    (bodyFont, typographyCache) = (nil, nil)
     for (id, view) in views {
       if let label = view as? UILabel {
         label.font = platformFont(id)
@@ -812,6 +811,7 @@ final class SessionView: UIView {
     radioGroups.dispose()
     acknowledgement.map(CFRunLoopObserverInvalidate)
     (acknowledgement, snapshot) = (nil, nil)
+    setViewportAck(self, nil)
     settleBarSelection(self, false)
     fieldCompletionAcknowledged(false)
     #if DIALOG_COMMANDS
@@ -839,6 +839,8 @@ final class SessionView: UIView {
       for view in views.values { (view as? SceneImageView)?.cancelImage() }
       pendingImageSizes.removeAll()
       imageSizePosted = false
+      buttonFaceSizePending = false
+      flushingButtonFaceSizes = false
     #endif
     #if ALERTS
       dialogues.dispose()
@@ -909,9 +911,7 @@ final class SessionView: UIView {
       windowHost = nil
       navigation.values.forEach {
         $0.delegate = nil
-        $0.willMove(toParent: nil)
-        $0.view.removeFromSuperview()
-        $0.removeFromParent()
+        detachStack($0)
       }
       (navigation, controllers, pendingPops, pendingModalPops) = ([:], [:], [:], [])
       (pendingBarHidden, pendingModalBarHidden) = ([:], [:])
@@ -1054,6 +1054,8 @@ private func closeWorkerHost(_: some UIView) {}
 private func closeHapticCommands(_: some UIView) {}
 private func updateHapticWindow(_: some UIView) {}
 private func closeFoldHost(_: some UIView) {}
+typealias SceneAckHandler = (CFRunLoopObserver?, CFRunLoopActivity) -> Void
+func setViewportAck(_: some UIView, _: SceneAckHandler?) {}
 private func disposeAccess(_: some UIView) {}
 private func disposeVideoViews(_: some UIView) {}
 private func beginHatchDispose(_: some UIView) -> Bool { true }

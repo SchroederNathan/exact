@@ -8,11 +8,19 @@ enum SceneTable: UInt32 {
   case covered = 3
   case paint = 4
   case textcolour = 5
+  case shortcut = 7
 }
 
 struct ExactSceneTextColour {
   var light: UInt32
   var dark: UInt32
+}
+
+struct ExactSceneTextStyle { var weight: UInt32 }
+
+func sceneButtonFace(_ scene: Snapshot, _ id: UInt32) -> ButtonFaceOverride? {
+  scene.faceReads += 1
+  return scene.faces[id]
 }
 
 struct ExactScenePaint {
@@ -65,13 +73,18 @@ struct ExactSceneCovered {
 enum SceneRole { case none, group }
 enum SceneKind: UInt32 { case button, field, box, image, text }
 
-enum SceneFlag { static let authoredInert: UInt32 = 1 << 9 }
+enum SceneFlag {
+  static let authoredInert: UInt32 = 1 << 9
+  static let pressable: UInt32 = 1
+}
 
 struct ExactSceneNode {
   var kind = SceneKind.button.rawValue
   var node: UInt32
   var generation: UInt32
   var flags: UInt32 = 0
+  var width: Float = 0
+  var height: Float = 0
 }
 
 @MainActor func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? {
@@ -111,6 +124,7 @@ func exact_snapshot_side_text(
 }
 
 final class Snapshot {
+  func name(_ id: UInt32) -> String { id == 23 ? "Restore" : "" }
   var subtitles: [UInt32: String] = [:]
   func text(_ id: UInt32) -> String { subtitles[id] ?? "" }
   let store = FakeSideStore()
@@ -122,6 +136,8 @@ final class Snapshot {
   var chromeItems: [UInt32: ExactSceneChromeItem] = [:]
   var kinds: [UInt32: SceneKind] = [:]
   var colours: [UInt32: ExactSceneTextColour] = [:]
+  var faceReads = 0
+  var faces: [UInt32: ButtonFaceOverride] = [:]
   var paints: [UInt32: ExactScenePaint] = [:]
   var covered: [UInt32: ExactSceneCovered] = [:]
   var entries: [ExactSceneEntry] = []
@@ -139,7 +155,7 @@ final class Snapshot {
   func node(_ id: UInt32) -> ExactSceneNode? {
     ExactSceneNode(
       kind: (kinds[id] ?? .button).rawValue, node: id, generation: generations[id] ?? 7,
-      flags: authoredInertNodes.contains(id) ? SceneFlag.authoredInert : 0)
+      flags: authoredInertNodes.contains(id) ? SceneFlag.authoredInert : SceneFlag.pressable)
   }
   func parent(_ id: UInt32) -> Int64 {
     kids.first { $0.value.contains(id) }.map { Int64($0.key) } ?? -1
@@ -155,8 +171,19 @@ final class Snapshot {
     case .covered: return covered[id] as? T
     case .textcolour: return colours[id] as? T
     case .paint: return paints[id] as? T
+    case .shortcut: return nil
     }
   }
+}
+
+func shortcutBarItem(_ scene: Snapshot, _ id: UInt32) -> Bool {
+  scene.row(id, .chromeitem) as ExactSceneChromeItem? != nil
+}
+
+@MainActor func shortcutEditor(_ host: SessionView) -> UITextInput? { host.editor }
+
+class ScreenController: UIViewController {
+  var soleSession: SessionView?
 }
 
 final class FakeModals {
@@ -164,6 +191,7 @@ final class FakeModals {
 }
 
 final class SessionView: UIView {
+  let editor = UITextField()
   var snapshot: Snapshot?
   var mountedRoots: [UInt32] = []
   func mount(
@@ -285,6 +313,7 @@ struct ChromeBarItemsMain {
       "0:9:gearshape8:Settings"
 
     snap.colours[24] = ExactSceneTextColour(light: 0xff00_00ff, dark: 0x0000_ffff)
+    snap.faces[24] = ButtonFaceOverride(style: borderedProminentStyle)
     session.applyNavigationChrome(changed: true, coverage: [21])
     check(headerView.isHidden, "authored header view must be hidden when covered by native bar")
     check(detailVC.title == "Detail", "native title must match header heading")
@@ -299,6 +328,39 @@ struct ChromeBarItemsMain {
       "expected 1 leading item 'Edit', got \(leftItems.count)")
 
     checkTitles(session, nav.navigationBar, detailVC.navigationItem)
+
+    let screen = ScreenController()
+    screen.soleSession = session
+    let shortcut = (UInt64(SceneTable.shortcut.rawValue) << 32) | 23
+    snap.store.texts[shortcut] = "Meta+Shift+S Control+Enter Cmd+Shift+s Meta++ Bad+S"
+    let commands = screen.keyCommands ?? []
+    let matches = commands.filter { $0.input == "s" }
+    guard let restore = matches.first else {
+      check(false, "missing header key command")
+      return
+    }
+    check(matches.count == 1, "duplicate shortcut")
+    check(
+      restore.modifierFlags == [.command, .shift] && restore.title == "Restore", "header chord")
+    check(commands.contains { $0.input == "+" && $0.modifierFlags == .command }, "plus shortcut")
+    check(commands.contains { $0.input == "\r" && $0.modifierFlags == .control }, "second chord")
+    session.editor.setMarkedText("draft", selectedRange: NSRange(location: 5, length: 0))
+    check(session.editor.markedTextRange != nil, "missing composition")
+    _ = screen.perform(restore.action, with: restore)
+    check(
+      session.editor.markedTextRange == nil && session.editor.text == "draft", "marked shortcut")
+    check(session.pressed.count == 1 && session.pressed.first?.0 == 23, "shortcut press")
+    session.pressed.removeAll()
+    snap.blockedTargets.insert(23)
+    check(screen.keyCommands?.contains { $0.input == "s" } != true, "disabled shortcut")
+    _ = screen.perform(restore.action, with: restore)
+    snap.blockedTargets.remove(23)
+    snap.generations[23] = 8
+    _ = screen.perform(restore.action, with: restore)
+    snap.generations[23] = nil
+    snap.store.texts[shortcut] = nil
+    _ = screen.perform(restore.action, with: restore)
+    check(session.pressed.isEmpty, "disabled, rebound or removed shortcut fired")
 
     let sheet = UIViewController()
     session.controllers[3] = sheet
@@ -334,6 +396,9 @@ struct ChromeBarItemsMain {
         && gear.tintColor?.resolvedColor(with: dark) == UIColor.blue,
       "symbol item lost its authored foreground")
     check(rightItems[1].tintColor == nil, "unstyled item must inherit UIKit tint")
+    if #available(iOS 26, *) {
+      check(gear.style == .prominent && rightItems[1].style == .plain, "missing bar prominence")
+    }
 
     // Re-applying with unchanged spec keeps exact UIBarButtonItem instances (P1).
     session.applyNavigationChrome(changed: true, coverage: [])
@@ -392,6 +457,15 @@ struct ChromeBarItemsMain {
         && session.pressed.count == 2 && session.pressed.last?.0 == 24,
       "sibling edit interrupted the Settings action")
     session.pressed.removeLast()
+    if #available(iOS 26, *) {
+      check(gear.style == .prominent, "sibling edit removed bar prominence")
+      snap.faces[24] = nil
+      session.applyNavigationChrome(changed: false, coverage: [], touched: [24])
+      check(
+        gear.style == .plain && gear.primaryAction === pendingSettings
+          && detailVC.navigationItem.rightBarButtonItem === gear,
+        "removing prominence must restore the same button to plain")
+    }
 
     // An outstanding action cannot acquire a new target when the same face is rebound.
     snap.blockedTargets.remove(23)
@@ -615,8 +689,10 @@ struct ChromeBarItemsMain {
         "refreshChromeBadges must preserve passive readout hidesSharedBackground")
     }
     // Live text changes inside a status readout must not rebuild its UIBarButtonItem.
+    let reads = snap.faceReads
     snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 28] = "4:Sync0:0:"
-    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20], touched: [28])
+    check(snap.faceReads == reads, "status update read a button face")
     let afterTextUpdate = (bar.leftBarButtonItems ?? []).first { $0.customView === leadingStatus }
     check(
       afterTextUpdate === leadingReadout,

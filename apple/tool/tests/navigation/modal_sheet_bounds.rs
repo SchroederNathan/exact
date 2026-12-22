@@ -12,7 +12,7 @@
 //! 4. `.fullScreen` modals do NOT call `exact_session_set_modal_bounds`.
 //! 5. Dismissing the modal clears `modals.reportedBounds` so re-presenting reports fresh bounds.
 //! 6. Paired W1 negative controls (disabling `scheduleModalBoundsSync()` and disabling
-//!    `sceneContentDidLayoutHook(host, self)` in `SceneContent.layoutSubviews`) MUST fail.
+//!    the layout, margin and safe area callbacks on `SceneContent`) MUST fail.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -388,9 +388,14 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         .find("func accessibilityContainerView(")
         .unwrap();
     let lookup = identifiers[start..].split_once("\n}").unwrap().0;
+    let style_src = fs::read_to_string(swift_dir.join("Style.swift")).unwrap();
+    let ground_start = style_src
+        .find("@MainActor func opaqueGroundColor(")
+        .unwrap();
+    let ground_helper = style_src[ground_start..].split_once("\n}").unwrap().0;
     let inspector = fs::read_to_string(swift_dir.join("Inspector.swift")).unwrap();
     let paint = fs::read_to_string(swift_dir.join("InspectorPaint.swift")).unwrap();
-    let inspector = format!("@MainActor\n{lookup}\n}}\n{inspector}\n{paint}");
+    let inspector = format!("@MainActor\n{lookup}\n}}\n{ground_helper}\n}}\n{inspector}\n{paint}");
     fs::write(
         &harness_path,
         format!("{MODAL_BOUNDS_HARNESS}\n{inspector}"),
@@ -448,11 +453,7 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         "let flags = row?.implicit_backgrounds ?? 0",
         "let flags: UInt32 = 0",
     )?;
-    let band_seed = collapse_seed(
-        "band-seed",
-        "color = UIColor(cgColor: fill)",
-        "color = .systemBackground",
-    )?;
+    let band_seed = collapse_seed("band-seed", "color = fill", "color = .systemBackground")?;
     let release_seed = collapse_seed(
         "release-seed",
         "refreshInspectorPaint(host, panel, nil)",
@@ -513,10 +514,15 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         ],
     )?;
 
-    // W1 seed 2: disabling `sceneContentDidLayoutHook(host, self)` in `SceneContent.layoutSubviews`
-    // MUST fail live detent/container resize check.
-    let layout_seed_src = scene_content_src.replace("sceneContentDidLayoutHook(host, self)", "()");
-    assert_ne!(layout_seed_src, scene_content_src);
+    // UIKit can deliver the same resize through layout, margins or safe area changes.
+    // Remove all three notifications so a second callback cannot mask the missing report.
+    let layout_hook = "sceneContentDidLayoutHook(host, self, layout: true)";
+    let inset_hook = "sceneContentDidLayoutHook(host, self)";
+    assert_eq!(scene_content_src.matches(layout_hook).count(), 1);
+    assert_eq!(scene_content_src.matches(inset_hook).count(), 2);
+    let layout_seed_src = scene_content_src
+        .replace(layout_hook, "()")
+        .replace(inset_hook, "()");
     let layout_seed_path = tmp.path().join("SceneContentSeed.swift");
     fs::write(&layout_seed_path, &layout_seed_src).unwrap();
     let layout_seed = build_probe_app(

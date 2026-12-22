@@ -1,6 +1,78 @@
 use super::{admit, fixture, refuse, Outcome, AHEM, CHECK, READY};
 use crate::seeds::HARNESS;
 
+fn nested_grid(item: &str, width: u16) -> String {
+    format!(
+        r#"<style>.item {{min-inline-size:0;padding-inline:20px 10px}}</style>
+        <div style="display:grid"><div style="inline-size:{width}px">
+        <div id="t" style="display:grid;grid-template-columns:auto;align-items:baseline"
+            data-expected-width="{width}">{item}</div></div></div>"#
+    )
+}
+
+#[test]
+fn a_baseline_aligned_label_fills_the_nested_auto_track() {
+    let item = r#"<div class="item" data-expected-width="130">Label</div>"#;
+    let page = nested_grid(item, 130);
+    admit(&page, CHECK);
+    let wider = nested_grid(item, 165);
+    assert!(matches!(fixture(&wider, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "165"));
+}
+
+#[test]
+fn a_baseline_aligned_field_can_shrink_to_its_padding_and_borders() {
+    for (width, expected) in [(17, 34), (34, 34), (95, 95), (240, 240)] {
+        let item = format!(r#"<input class="item" data-expected-width="{expected}">"#);
+        admit(&nested_grid(&item, width), CHECK);
+    }
+}
+
+#[test]
+fn an_automatic_grid_minimum_keeps_the_native_column_count() {
+    for (columns, expected) in [(1, 95), (9, 102), (20, 179)] {
+        let item =
+            format!(r#"<input class="item" size="{columns}" data-expected-width="{expected}">"#);
+        let page = nested_grid(&item, 95).replace("min-inline-size:0", "min-inline-size:auto");
+        admit(&page, CHECK);
+        admit(&page.replace("min-inline-size:auto;", ""), CHECK);
+    }
+}
+
+#[test]
+fn a_nested_grid_width_needs_one_item_and_a_definite_wrapper() {
+    for (item, reason) in [
+        (
+            r#"<div class="item" data-expected-width="130">Label</div>"#,
+            "font",
+        ),
+        (
+            r#"<input class="item" data-expected-width="130">"#,
+            "form control",
+        ),
+    ] {
+        let page = nested_grid(item, 130);
+        for invalid in [
+            page.replace(item, &format!("{item}<div></div>")),
+            page.replace("inline-size:130px", "inline-size:100%"),
+            page.replace("columns:auto", "columns:min-content"),
+            page.replace("20px 10px", "20% 10px"),
+            page.replace("data-expected-width", "data-expected-height"),
+            page.replace("data-expected-width", "data-offset-x"),
+        ] {
+            refuse(&invalid, CHECK, reason);
+        }
+        refuse(
+            &page,
+            "<script>t.style.width='70px';checkLayout('#t')</script>",
+            reason,
+        );
+    }
+    let label = nested_grid(r#"<div class="item">WWWWW</div>"#, 110);
+    admit(&label, CHECK);
+    refuse(&label.replace("WWWWW", "WWWWWW"), CHECK, "font");
+}
+
 pub(crate) const AREA: &str = r#"<div style="display:inline-grid;position:relative;
         grid-template:26px 42px / 60px 32px;column-gap:8px">
     <div style="grid-area:2/2/3/3">

@@ -105,7 +105,7 @@ fn library(sdk: SdkTarget, sections: &[&str]) -> Vec<u8> {
     bytes
 }
 
-enum Input {
+enum Input<'a> {
     /// The pack as built.
     Clean,
     /// These bytes with mode 0644.
@@ -114,6 +114,8 @@ enum Input {
     Runnable(&'static [u8]),
     /// Bytes made for the row's SDK, with mode 0644.
     Made(fn(SdkTarget) -> Vec<u8>),
+    /// Executable as listed in the pack and as sealed by the signer.
+    Executable(&'a str, &'a str),
     Directory,
     /// A link to the template's executable.
     Link,
@@ -127,8 +129,8 @@ enum Mark {
     /// Every check accepted this pack before the template rule (commit 30e7872fb8).
     /// Neither check may refuse it.
     Worked,
-    /// The two checks still differ here, for this reason.
-    Known(&'static str),
+    /// The catalogue checks more than stamping one selected template requires.
+    Stricter(&'static str),
 }
 use Mark::*;
 
@@ -155,11 +157,18 @@ fn prefix(manifest: &mut Value, field: &str, with: &str) {
     *value = format!("{with}{}", value.as_str().unwrap()).into();
 }
 
+fn ledger(root: &Path, manifest: &mut Value, host: usize, file: &str, listed: &str) {
+    write(&root.join("apple").join(file), b"{}", 0o644);
+    manifest["hosts"][0]["ledger_path"] = format!("apple/{file}").into();
+    spare(root, manifest, Some("apple/spare/Spare.app"), "Hello");
+    manifest["hosts"][host]["ledger_path"] = format!("apple/{listed}").into();
+}
+
 /// Name, place, input, both answers on device and then on Simulator, and a mark.
 /// A place is a path inside the template, or after `@/` beside it. Without a
 /// place the input replaces the executable. An answer pair gives the catalogue
 /// first and the stamper second.
-const ROWS: &[(&str, &str, Input, &str, Mark)] = &[
+const ROWS: &[(&str, &str, Input<'static>, &str, Mark)] = &[
     ("clean", "", Clean, "YY YY", Worked),
     (
         "granted",
@@ -190,6 +199,7 @@ const ROWS: &[(&str, &str, Input, &str, Mark)] = &[
         "NN NN",
         Plain,
     ),
+    ("plist_code", "Info.plist", Made(plain), "NN NN", Plain),
     ("disguised", "Data/Info.plist", Made(plain), "NN NN", Plain),
     (
         "signed",
@@ -284,7 +294,43 @@ const ROWS: &[(&str, &str, Input, &str, Mark)] = &[
         Plain,
     ),
     ("bundle", "Art.bundle/a.txt", Data(b"abc"), "YY YY", Worked),
-    // Ad hoc signing refuses a top-level `Resources` directory. Neither check signs.
+    // A top-level Resources directory changes how codesign interprets the bundle.
+    (
+        "resources_file",
+        "Resources",
+        Data(b"file"),
+        "YY YY",
+        Worked,
+    ),
+    ("empty_resources", "Resources/a", Directory, "YY YY", Plain),
+    (
+        "resource_collision",
+        "Resources/Hello",
+        Data(b"x"),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "resource_case",
+        "Resources/hello",
+        Data(b"x"),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "resource_plan",
+        "Resources/hello.plan",
+        Data(b"x"),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "resource_nested",
+        "Resources/Resources/x",
+        Data(b"x"),
+        "NN NN",
+        Plain,
+    ),
     (
         "resources",
         "Resources/Art.bundle/a.txt",
@@ -353,7 +399,7 @@ const ROWS: &[(&str, &str, Input, &str, Mark)] = &[
         "Data/Doc.swiftinterface",
         Data(b"foo"),
         "NY NY",
-        Known("The catalogue keeps Swift interfaces in the module kit."),
+        Stricter("The catalogue keeps Swift interfaces in the module kit."),
     ),
     // A device build signs each entry of `Frameworks` as a framework.
     (
@@ -416,18 +462,223 @@ const ROWS: &[(&str, &str, Input, &str, Mark)] = &[
         Worked,
     ),
     (
+        "main_signed_intel",
+        "",
+        Made(|sdk| universal(executable(sdk, &[], true), &plain(sdk), false, false)),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "main_der_intel",
+        "",
+        Made(|sdk| {
+            universal(
+                executable(sdk, &["__ents_der"], false),
+                &plain(sdk),
+                true,
+                false,
+            )
+        }),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "main_der",
+        "",
+        Made(|sdk| executable(sdk, &["__ents_der"], false)),
+        "NN NN",
+        Plain,
+    ),
+    (
         "main_entitlements",
         "",
         Made(|sdk| executable(sdk, &["__text", "__entitlements"], false)),
-        "YN YN",
-        Known("The catalogue reads no sections. The stamper tries the next template."),
+        "NN NN",
+        Plain,
     ),
     (
         "main_dylib",
         "",
         Made(|sdk| library(sdk, &["__text"])),
-        "YN YN",
-        Known("The catalogue reads no file type. The stamper requires an executable."),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "wrong_platform",
+        "",
+        Made(|sdk| {
+            plain(match sdk {
+                SdkTarget::Device => SdkTarget::Simulator,
+                SdkTarget::Simulator => SdkTarget::Device,
+            })
+        }),
+        "NY NY",
+        Stricter("The catalogue verifies the ARM64 platform for the published SDK."),
+    ),
+    (
+        "bundle_case",
+        "",
+        Edit(|_, manifest| {
+            let path = &mut manifest["hosts"][0]["bundle_dir"];
+            *path = path
+                .as_str()
+                .unwrap()
+                .replace("Hello.app", "hello.app")
+                .into();
+        }),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "parent_case",
+        "",
+        Edit(|_, manifest| {
+            let path = &mut manifest["hosts"][0]["bundle_dir"];
+            *path = path.as_str().unwrap().replace("apple/", "Apple/").into();
+        }),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "ledger_missing",
+        "",
+        Edit(|_, m| m["hosts"][0]["ledger_path"] = "apple/missing.json".into()),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "ledger_digest",
+        "",
+        Edit(|root, m| {
+            let path = "apple/ledger.json";
+            m["hosts"][0]["ledger_path"] = path.into();
+            let stale = serde_json::json!({"executable_sha256": "0".repeat(64)});
+            fs::write(root.join(path), stale.to_string()).unwrap();
+        }),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "stale_digest",
+        "",
+        Edit(|_, m| m["hosts"][0]["executable_sha256"] = "0".repeat(64).into()),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "shared_digest",
+        "",
+        Edit(|root, m| {
+            spare(root, m, None, "Hello");
+            m["hosts"][1]["executable_sha256"] = "0".repeat(64).into();
+        }),
+        "NY NY",
+        Stricter("The catalogue checks each digest even when two templates share the file."),
+    ),
+    (
+        "ledger_shared",
+        "",
+        Edit(|r, m| ledger(r, m, 0, "ledger.json", "./ledger.json")),
+        "YY YY",
+        Plain,
+    ),
+    (
+        "ledger_case",
+        "",
+        Edit(|r, m| ledger(r, m, 0, "ledger.json", "Ledger.json")),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "ledger_nfc",
+        "",
+        Edit(|r, m| ledger(r, m, 0, "le\u{301}dger.json", "lédger.json")),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "spare_ledger_case",
+        "",
+        Edit(|r, m| ledger(r, m, 1, "ledger.json", "Ledger.json")),
+        "NY NY",
+        Stricter("Only the catalogue checks the spare template’s ledger path."),
+    ),
+    (
+        "spare_ledger_nfc",
+        "",
+        Edit(|r, m| ledger(r, m, 1, "le\u{301}dger.json", "lédger.json")),
+        "NY NY",
+        Stricter("Only the catalogue checks the spare template’s ledger path."),
+    ),
+    (
+        "ledger_escape",
+        "",
+        Edit(|r, m| ledger(r, m, 0, "ledger.json", "../apple/ledger.json")),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "ledger_directory",
+        "",
+        Edit(|r, m| ledger(r, m, 0, "ledger.json", "spare")),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "exe_resources",
+        "",
+        Executable("Resources/bin/Hello", "bin/Hello"),
+        "YY YY",
+        Plain,
+    ),
+    (
+        "single_separator",
+        "",
+        Executable("bin/Hello", "bin/Hello"),
+        "YY YY",
+        Plain,
+    ),
+    (
+        "double_separator",
+        "",
+        Executable("bin//Hello", "bin/Hello"),
+        "YY YY",
+        Plain,
+    ),
+    (
+        "exe_nfc",
+        "",
+        Executable("Héllo", "He\u{301}llo"),
+        "YY YY",
+        Plain,
+    ),
+    (
+        "exe_overlay",
+        "",
+        Executable("à\u{20d2}", "a\u{20d2}\u{300}"),
+        "YY YY",
+        Plain,
+    ),
+    (
+        "exe_nfd",
+        "",
+        Executable("He\u{301}llo", "He\u{301}llo"),
+        "YY YY",
+        Plain,
+    ),
+    (
+        "slash",
+        "",
+        Edit(|_, manifest| manifest["hosts"][0]["executable_name"] = "Hello/".into()),
+        "NN NN",
+        Plain,
+    ),
+    (
+        "slashdot",
+        "",
+        Edit(|_, manifest| manifest["hosts"][0]["executable_name"] = "Hello/.".into()),
+        "NN NN",
+        Plain,
     ),
     (
         "dotbundle",
@@ -478,14 +729,31 @@ const ROWS: &[(&str, &str, Input, &str, Mark)] = &[
         "@/Tool",
         Made(|sdk| executable(sdk, &["__text"], true)),
         "NY NY",
-        Known("The catalogue publishes no signed code. The stamper reads only the template."),
+        Stricter("The catalogue publishes no signed code. The stamper reads only the template."),
+    ),
+    (
+        "sidecar_signed_intel",
+        "@/Tool",
+        Made(|sdk| universal(executable(sdk, &[], true), &plain(sdk), true, true)),
+        "NY NY",
+        Stricter("The catalogue publishes no signed code in any slice of the pack."),
+    ),
+    (
+        "sidecar_library",
+        "@/libKit.dylib",
+        Made(|sdk| {
+            let dylib = library(sdk, &["__text"]);
+            universal(dylib.clone(), &dylib, false, false)
+        }),
+        "YY YY",
+        Plain,
     ),
     (
         "sidecar_seal",
         "@/_CodeSignature/CodeResources",
         Data(b"seal"),
         "NY NY",
-        Known("The catalogue publishes no signature. The stamper reads only the template."),
+        Stricter("The catalogue publishes no signature. The stamper reads only the template."),
     ),
     (
         "sibling",
@@ -519,7 +787,7 @@ const ROWS: &[(&str, &str, Input, &str, Mark)] = &[
             fs::write(frameworks.join("note.txt"), "note").unwrap();
         }),
         "NY YY",
-        Known("The catalogue checks every listed template. The stamper reads the selected one."),
+        Stricter("The catalogue checks every listed template. The stamper reads the selected one."),
     ),
     (
         "spare_code",
@@ -530,7 +798,7 @@ const ROWS: &[(&str, &str, Input, &str, Mark)] = &[
             fs::copy(spare.join("Hello"), spare.join("Extra")).unwrap();
         }),
         "NY NY",
-        Known("The catalogue checks every listed template. The stamper reads the selected one."),
+        Stricter("The catalogue checks every listed template. The stamper reads the selected one."),
     ),
     (
         "overlap",
@@ -547,12 +815,14 @@ const ROWS: &[(&str, &str, Input, &str, Mark)] = &[
         "NN NN",
         Plain,
     ),
+    // A module kit is an optional part of a development host. Even a
+    // complete kit needs a template, as the module inventory test checks.
     (
         "nohosts",
         "",
         Edit(|_, manifest| drop(manifest.as_object_mut().unwrap().remove("hosts"))),
-        "YN YN",
-        Known("The catalogue admits a module kit without templates. The stamper needs one."),
+        "NN NN",
+        Plain,
     ),
     (
         "emptyhosts",
@@ -584,7 +854,10 @@ fn build(root: &Path, sdk: SdkTarget, place: &str, input: &Input) {
     };
     let main = made.clone().filter(|_| place.is_empty());
     let main = main.unwrap_or_else(|| plain(sdk));
-    write(&bundle.join("Hello"), &main, 0o755);
+    if let Executable(listed, _) = input {
+        host.executable_name = listed.to_string();
+    }
+    write(&bundle.join(&host.executable_name), &main, 0o755);
     host.executable_sha256 = sha256_hex(&main);
     host.host_bytes = main.len() as u64;
     let path = match place.strip_prefix("@/") {
@@ -593,6 +866,7 @@ fn build(root: &Path, sdk: SdkTarget, place: &str, input: &Input) {
     };
     match (input, made) {
         (Directory, _) => fs::create_dir_all(&path).unwrap(),
+        (Executable(..), _) if !place.is_empty() => write(&path, b"data", 0o644),
         #[cfg(unix)]
         (Link, _) => std::os::unix::fs::symlink("Hello", &path).unwrap(),
         (Runnable(_), Some(bytes)) if !place.is_empty() => write(&path, &bytes, 0o751),
@@ -619,7 +893,120 @@ pub fn check(include: impl Fn(&str) -> bool) -> usize {
     fs::write(app.path().join("app.json"), identity).unwrap();
     let mut wrong = Vec::new();
     let mut rows = 0;
-    for (name, place, input, answers, mark) in ROWS {
+    // The first pair decomposes to 255 UTF-8 bytes. The last byte in each
+    // longer input distinguishes the byte limit from the UTF-16 limit.
+    let nfc = "Å".repeat(85);
+    let nfd = "A\u{30a}".repeat(85);
+    let over = format!("{nfc}a");
+    let full = format!("{}a", "Å".repeat(127));
+    let todhri = "\u{105c9}".repeat(60);
+    let leaf = "a".repeat(248);
+    let parent = "b".repeat(255);
+    #[cfg(target_os = "macos")]
+    let angstrom = "\u{212b}".repeat(128);
+    #[cfg(target_os = "macos")]
+    let ring = "Å".repeat(128);
+    #[cfg(target_os = "macos")]
+    let long_nfd = format!("{nfd}a");
+    let boundaries: &[(&str, &str, Input, &str, Mark)] = &[
+        ("todhri", "", Executable(&todhri, &todhri), "YY YY", Worked),
+        ("leaf_limit", "", Executable(&leaf, &leaf), "YY YY", Worked),
+        (
+            "leaf_over",
+            "",
+            Executable(&format!("{leaf}a"), ""),
+            "NN NN",
+            Plain,
+        ),
+        ("leaf_nfd_limit", "", Executable(&nfc, &nfd), "YY YY", Plain),
+        ("leaf_nfd_over", "", Executable(&over, ""), "NN NN", Plain),
+        ("leaf_nfc_limit", "", Executable(&full, ""), "NN NN", Plain),
+        (
+            "parent_limit",
+            "",
+            Executable(&format!("{parent}/H"), &format!("{parent}/H")),
+            "YY YY",
+            Worked,
+        ),
+        (
+            "parent_nfd_limit",
+            &format!("{nfc}/data"),
+            Executable(&format!("{nfc}/H"), &format!("{nfd}/H")),
+            "YY YY",
+            Plain,
+        ),
+        (
+            "parent_nfd_over",
+            "",
+            Executable(&format!("{over}/H"), ""),
+            "NN NN",
+            Plain,
+        ),
+        (
+            "parent_nfc_limit",
+            "",
+            Executable(&format!("{full}/H"), ""),
+            "NN NN",
+            Plain,
+        ),
+        (
+            "resource_nfd_limit",
+            &format!("Resources/{nfd}/{nfd}"),
+            Data(b"data"),
+            "YY YY",
+            Plain,
+        ),
+        (
+            "resource_nfc_limit",
+            &format!("Resources/{full}/{full}"),
+            Data(b"data"),
+            "YY YY",
+            Plain,
+        ),
+        (
+            "mixed_exclusions",
+            "",
+            Executable("Å/éÅ", "Å/e\u{301}Å"),
+            "YY YY",
+            Plain,
+        ),
+        // Only a volume that accepts components over 255 UTF-8 bytes can hold these inputs.
+        #[cfg(target_os = "macos")]
+        (
+            "angstrom",
+            "",
+            Executable(&angstrom, &angstrom),
+            "YY YY",
+            Worked,
+        ),
+        #[cfg(target_os = "macos")]
+        (
+            "long_nfd",
+            "",
+            Executable(&long_nfd, &long_nfd),
+            "YY YY",
+            Worked,
+        ),
+        #[cfg(target_os = "macos")]
+        ("ring", "", Executable(&ring, ""), "NN NN", Plain),
+        #[cfg(target_os = "macos")]
+        (
+            "parent_ring",
+            "",
+            Executable(&format!("{ring}/H"), ""),
+            "NN NN",
+            Plain,
+        ),
+        #[cfg(target_os = "macos")]
+        (
+            "resource_ring",
+            &format!("Resources/{ring}/{ring}"),
+            Data(b"data"),
+            "YY YY",
+            Plain,
+        ),
+    ];
+    for (name, place, input, answers, mark) in ROWS.iter().chain(boundaries) {
         if !include(name) {
             continue;
         }
@@ -628,11 +1015,12 @@ pub fn check(include: impl Fn(&str) -> bool) -> usize {
             continue;
         }
         let agree = answers.split(' ').all(|pair| pair == "YY" || pair == "NN");
-        let known = match mark {
-            Known(reason) => Some(reason),
+        let stricter = match mark {
+            Stricter(reason) => Some(reason),
             _ => None,
         };
-        assert_eq!(agree, known.is_none(), "{name}: {answers} {known:?}");
+        assert!(!answers.contains("YN"), "{name}: {answers}");
+        assert_eq!(agree, stricter.is_none(), "{name}: {answers} {stricter:?}");
         assert!(!matches!(mark, Worked) || *answers == "YY YY", "{name}");
         for (sdk, part, expected) in [
             (SdkTarget::Device, Component::IosDevHost, &answers[..2]),
@@ -674,16 +1062,83 @@ pub fn check(include: impl Fn(&str) -> bool) -> usize {
                 assert!(!bundle.exists(), "{name}: {refusal}");
             } else if matches!(input, Clean) {
                 // A template directory may not take the name of a file the stamper wrote.
-                for entry in fs::read_dir(bundle).unwrap() {
+                for entry in fs::read_dir(&bundle).unwrap() {
                     let written = entry.unwrap().file_name();
                     let free = ios_template_entry(Path::new(&written), true, false);
                     assert_eq!(free, written == "Hello", "{written:?}");
                 }
             }
+            if let Ok(result) = &stamped {
+                if let Executable(_, output) = input {
+                    let plist = fs::read_to_string(bundle.join("Info.plist")).unwrap();
+                    let entry = format!("<key>CFBundleExecutable</key><string>{output}</string>");
+                    // The ledger records the directory spelling even on a folding volume.
+                    if !place.is_empty() {
+                        let sibling = Path::new(output).with_file_name("data");
+                        let key = format!("resource:{}", sibling.display());
+                        if result.product.ledger.get(&key) != Some(&4) {
+                            wrong.push(format!("{name} {sdk:?}: missing {key}"));
+                        }
+                    }
+                    if !plist.contains(&entry)
+                        || result.product.executable.as_os_str() != bundle.join(output)
+                        || fs::read(bundle.join(output)).unwrap() != plain(sdk)
+                        || result
+                            .product
+                            .ledger
+                            .contains_key(&format!("resource:{output}"))
+                    {
+                        wrong.push(format!(
+                            "{name} {sdk:?}: expected one executable at {output}"
+                        ));
+                    }
+                }
+                if *place == "Resources" {
+                    assert_eq!(fs::read(bundle.join(place)).unwrap(), b"file");
+                }
+                if let Some(flat) = place.strip_prefix("Resources/") {
+                    if bundle.join("Resources").exists() {
+                        wrong.push(format!("{name} {sdk:?}: Resources prevents ad hoc signing"));
+                    } else if let Data(bytes) = input {
+                        assert_eq!(fs::read(bundle.join(flat)).unwrap(), *bytes);
+                        let key = format!("resource:{flat}");
+                        assert_eq!(result.product.ledger[&key], bytes.len() as u64);
+                    }
+                }
+            }
             if let Err(refusal) = packed {
                 assert_eq!(refusal.code, "toolchain.payload-invalid", "{name}");
+                let remedy = refusal.remedy.expect(name);
+                if let Executable(listed, _) = input {
+                    let limit = match *name {
+                        "leaf_over" | "leaf_nfc_limit" | "ring" => "248 UTF-16",
+                        "parent_ring" => "255 UTF-16",
+                        _ => "255 UTF-8",
+                    };
+                    assert!(
+                        refusal.reason.contains(&format!("Hello.app/{listed}:")),
+                        "{name}: {}",
+                        refusal.reason
+                    );
+                    assert!(remedy.contains(limit), "{name}: {remedy}");
+                }
+                match *name {
+                    "ledger_missing" => assert!(
+                        refusal.reason.starts_with("apple/missing.json:")
+                            && remedy.contains("ledger_path")
+                    ),
+                    "ledger_digest" => assert!(
+                        refusal.reason.starts_with("apple/ledger.json:")
+                            && remedy.contains("byte counts")
+                    ),
+                    "stale_digest" | "shared_digest" => assert!(
+                        refusal.reason.contains("Hello.app/Hello:")
+                            && remedy.contains("executable_sha256")
+                    ),
+                    _ => {}
+                }
                 // A refusal that names an entry to remove admits the pack without it.
-                if refusal.remedy.expect(name).starts_with("remove this entry") {
+                if remedy.starts_with("remove this entry") {
                     let entry = pack.join(refusal.reason.split(": ").next().unwrap());
                     if entry.is_dir() {
                         fs::remove_dir_all(entry).unwrap();

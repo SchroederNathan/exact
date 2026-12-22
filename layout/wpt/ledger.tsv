@@ -3,10 +3,10 @@ css/CSS2	18	17	0	1	0	0	fcf2bf4bfacb652b3a2ea391f497c954e2944f05ab62c40bf4b3e27a8
 css/css-align	107	69	0	38	0	0	09aa54e22e84d0f5ac9724536b34c9f210b85d2c546baabde6b9c8464b1739fb
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-css/css-flexbox	235	163	0	72	0	0	bff81278e8ca8a824ac85a6f273545047a6dd7a16aa4950612cac12f4dff3c76
-css/css-grid	574	284	0	290	0	0	0a2e26f925ab99ad48244eb81de0ca1c98f3d9f6cd6b7a8e94853c6dd4eb1d9f
+css/css-flexbox	235	165	0	70	0	0	726b1657b97c033a04ee64504240070a070ae3780a6043f0db14bbcb131472b0
+css/css-grid	574	285	0	289	0	0	b93fbf6d9da24d237173f045c361f6fe721a040b2195b5af98ab575544a71eb1
 css/css-position	4	2	0	2	0	0	5e9eec89eb8762d17e74a38feecf97d82c31a01c9591a5c12cbdeecd328aeb3c
-css/css-sizing	100	67	0	33	0	0	008c630d6585075fe95f6bd2fa68c82658b42b5d84e5062f50b98ad07e4ddcb6
+css/css-sizing	100	68	0	32	0	0	d057240b9916e9518b4760445127f4d14ff899957cc88ce37387bf3af19395ef
 css/css-values	10	10	0	0	0	0	b23db708af6f80c59de0914dd23f4820a591c038caf3e9546cabbf1a2af2d9b8
 # matched files
 css/CSS2/floats/zero-space-between-floats-001.html
@@ -178,6 +178,7 @@ css/css-flexbox/change-column-flex-width.html
 css/css-flexbox/column-flex-child-with-overflow-scroll.html
 css/css-flexbox/column-reverse-gap.html
 css/css-flexbox/columns-height-set-via-top-bottom.html
+css/css-flexbox/dynamic-grid-flex-abspos.html
 css/css-flexbox/flex-aspect-ratio-img-column-011.html
 css/css-flexbox/flex-base-size-ignores-min-max-width-001.html
 css/css-flexbox/flex-base-size-ignores-min-max-width-002.html
@@ -193,6 +194,7 @@ css/css-flexbox/flex-minimum-height-flex-items-009.html
 css/css-flexbox/flex-minimum-height-flex-items-010.html
 css/css-flexbox/flex-minimum-height-flex-items-012.html
 css/css-flexbox/flex-minimum-height-flex-items-025.html
+css/css-flexbox/flex-minimum-height-flex-items-031.html
 css/css-flexbox/flex-minimum-size-001.html
 css/css-flexbox/flex-minimum-size-002.html
 css/css-flexbox/flex-minimum-size-single-axis-scroll-container.html
@@ -284,6 +286,7 @@ css/css-grid/alignment/grid-align-baseline-004.html
 css/css-grid/alignment/grid-align-baseline-fieldset-001.html
 css/css-grid/alignment/grid-align-baseline-fieldset-002.html
 css/css-grid/alignment/grid-align-baseline-fieldset-003.html
+css/css-grid/alignment/grid-align-baseline-nested-intrinsic-sizing-001.html
 css/css-grid/alignment/grid-align-baseline-table-001.html
 css/css-grid/alignment/grid-align-baseline-table-002.html
 css/css-grid/alignment/grid-align-baseline-table-003.html
@@ -609,6 +612,7 @@ css/css-sizing/stretch/stretch-max-block-size-001.html
 css/css-sizing/stretch/stretch-max-inline-size-001.html
 css/css-sizing/stretch/stretch-min-block-size-001.html
 css/css-sizing/stretch/stretch-min-inline-size-001.html
+css/css-sizing/stretch/stretch-table-001.html
 css/css-sizing/svg-intrinsic-size-001.html
 css/css-sizing/svg-intrinsic-size-002.html
 css/css-sizing/svg-intrinsic-size-003.html

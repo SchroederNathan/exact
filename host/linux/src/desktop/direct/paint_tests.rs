@@ -44,6 +44,38 @@ fn seeded_click_maps_the_visible_composition_to_the_stored_selection() {
     assert_eq!(committed_hit("ac", "ac", None, 1), Some(1));
 }
 
+fn text_run(id: u64) -> (accesskit::NodeId, accesskit::Node) {
+    (
+        accesskit::NodeId(id),
+        accesskit::Node::new(accesskit::Role::TextRun),
+    )
+}
+
+#[test]
+fn seeded_long_words_place_each_run_from_its_own_leading_edge() {
+    let canvas = cairo::ImageSurface::create(cairo::Format::Rgb24, 240, 40).unwrap();
+    let ctx = Canvas::new(&canvas).unwrap();
+    let layout = layout(&ctx);
+    for (letter, rtl) in [("H", false), ("א", true)] {
+        let value = letter.repeat(256);
+        layout.set_text(&value);
+        let mut runs = [text_run(1), text_run(2)];
+        locate(&mut runs, &value, &layout, -8, 3);
+        for ((_, run), count) in runs.iter().zip([255, 1]) {
+            let positions = run.character_positions().unwrap();
+            assert_eq!(positions.len(), count);
+            assert_eq!(positions[0], 0.);
+            assert_eq!(run.character_widths().unwrap().len(), count);
+        }
+        let first = runs[0].1.bounds().unwrap();
+        let last = runs[1].1.bounds().unwrap();
+        let (left, right) = if rtl { (last, first) } else { (first, last) };
+        assert_eq!(left.x0, -8.);
+        assert_eq!(left.x1, right.x0);
+        assert!(right.x1 > right.x0);
+    }
+}
+
 #[test]
 fn seeded_accessible_characters_reject_old_text_and_visual_reordering() {
     let canvas = cairo::ImageSurface::create(cairo::Format::Rgb24, 240, 40).unwrap();
@@ -51,8 +83,9 @@ fn seeded_accessible_characters_reject_old_text_and_visual_reordering() {
     let layout = layout(&ctx);
     for (value, rtl) in [("abcé", false), ("שלום", true)] {
         layout.set_text(value);
-        let mut run = accesskit::Node::new(accesskit::Role::TextRun);
-        locate(&mut run, value, &layout, -8, 3);
+        let mut runs = [text_run(1)];
+        locate(&mut runs, value, &layout, -8, 3);
+        let run = &runs[0].1;
         assert_eq!(run.bounds().unwrap().x0, -8.);
         assert_eq!(run.character_widths().unwrap().len(), value.chars().count());
         assert_eq!(
@@ -66,9 +99,9 @@ fn seeded_accessible_characters_reject_old_text_and_visual_reordering() {
     }
     layout.set_text("abcאב");
     for value in ["old", "abcאב"] {
-        let mut run = accesskit::Node::new(accesskit::Role::TextRun);
-        locate(&mut run, value, &layout, 0, 0);
-        assert!(run.bounds().is_none());
+        let mut runs = [text_run(1)];
+        locate(&mut runs, value, &layout, 0, 0);
+        assert!(runs[0].1.bounds().is_none());
     }
 }
 
@@ -184,4 +217,33 @@ fn seeded_strip_repaints_both_partial_rows() {
     assert!(!retained(back, Rect::new(0, 48, 800, 48)));
     assert!(retained(back, Rect::new(0, 71, 800, 48)));
     assert!(!retained(back, Rect::new(0, 576, 800, 48)));
+}
+
+#[cfg(feature = "wayland-routes")]
+#[test]
+fn seeded_title_keeps_clear_of_back_without_drifting() {
+    let title = |width| header_title(Rect::new(0, 0, width, LINE_HEIGHT), 80);
+    let wide = title(800);
+    assert_eq!(wide.x * 2 + wide.w, 800);
+    assert_eq!(title(140), Rect::new(80, 0, 60, LINE_HEIGHT));
+    assert!(title(80).is_empty());
+}
+
+#[test]
+fn seeded_ground_owns_the_received_pixels() {
+    let pixels = vec![34, 51, 68, 255, 17, 34, 51, 255];
+    let source = pixels.as_ptr();
+    let Ground::Image(image) = Ground::new(Background::Pixels(pixels), (2, 1)).unwrap() else {
+        panic!("different colors require an image");
+    };
+    image
+        .with_data(|data| assert_eq!(data.as_ptr(), source))
+        .unwrap();
+    let solid = Background::Pixels(vec![80, 90, 100, 255]);
+    assert!(matches!(
+        Ground::new(solid, (2, 1)),
+        Ok(Ground::Solid([80, 90, 100, 255]))
+    ));
+    let short = Background::Pixels(vec![1; 7]);
+    assert!(Ground::new(short, (2, 1)).is_err());
 }

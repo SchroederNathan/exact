@@ -13,7 +13,9 @@ const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 const decimal = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$/
 
 const aggregates = ["SUM", "AVERAGE", "MIN", "MAX", "COUNT"]
+const comparisons = ["<>", "<=", ">=", "=", "<", ">"]
 const maxDepth = 32
+const maxRows = 1024
 
 type Summary = {
   first: number, last: number,
@@ -28,6 +30,7 @@ function formula(
   ranges: Map<number, Summary> | undefined,
 ): number {
   const text = source.toUpperCase()
+  const conditional = text.includes("IF(")
   let pos = 1
   function take(token: string): boolean {
     while (text.charAt(pos) === " ") pos++
@@ -35,36 +38,60 @@ function formula(
     pos += token.length
     return true
   }
-  function address(): number[] {
+  function address(evaluate: boolean): number[] {
     while (text.charAt(pos) === " ") pos++
     if (text.charAt(pos) === "$") pos++
     const start = pos
     while (pos < text.length && text.charAt(pos) >= "A" && text.charAt(pos) <= "Z") pos++
-    const col = letters.indexOf(text.slice(start, pos))
-    if (pos === start || pos - start !== 1 || col < 0) throw "#REF!"
+    if (pos === start) throw "#REF!"
+    const col = pos - start === 1 ? letters.indexOf(text.charAt(start)) : -1
     if (text.charAt(pos) === "$") pos++
     const digit = pos
     while (pos < text.length && text.charAt(pos) >= "0" && text.charAt(pos) <= "9") pos++
     if (digit === pos || text.charAt(digit) === "0") throw "#REF!"
     const row = Number(text.slice(digit, pos)) - 1
-    if (row >= rows || col >= columns) throw "#REF!"
+    if (evaluate && (row >= rows || col < 0 || col >= columns)) throw "#REF!"
     return [row, col]
   }
-  function atom(depth: number): number {
+  function condition(depth: number, evaluate: boolean): boolean {
+    const left = expression(depth, evaluate)
+    const op = comparisons.find(token => take(token))
+    const right = op ? expression(depth, evaluate) : 0
+    if (!evaluate) return false
+    if (!Number.isFinite(left) || !Number.isFinite(right)) throw "#NUM!"
+    if (op === "=") return left === right
+    if (op === "<") return left < right
+    if (op === ">") return left > right
+    if (op === "<=") return left <= right
+    if (op === ">=") return left >= right
+    return left !== right
+  }
+  function atom(depth: number, evaluate: boolean): number {
     if (depth > 24) throw "#DEPTH!"
-    if (take("-")) return -atom(depth + 1)
-    if (take("+")) return atom(depth + 1)
+    if (take("-")) return -atom(depth + 1, evaluate)
+    if (take("+")) return atom(depth + 1, evaluate)
     if (take("(")) {
-      const result = expression(depth + 1)
+      const result = expression(depth + 1, evaluate)
       if (!take(")")) throw "#ERROR!"
       return result
     }
+    if (conditional && take("IF(")) {
+      const matches = condition(depth + 1, evaluate)
+      if (!take(",")) throw "#ERROR!"
+      const first = expression(depth + 1, evaluate && matches)
+      if (!take(",")) throw "#ERROR!"
+      const second = expression(depth + 1, evaluate && !matches)
+      if (!take(")")) throw "#ERROR!"
+      return matches ? first : second
+    }
     const aggregate = aggregates.find(name => take(name + "("))
     if (aggregate) {
-      const a = address()
+      const a = address(evaluate)
       if (!take(":")) throw "#ERROR!"
-      const b = address()
-      if (!take(")") || b[0] < a[0] || b[1] < a[1]) throw "#REF!"
+      const b = address(evaluate)
+      if (!take(")")) throw "#REF!"
+      if (!evaluate) return 0
+      if (b[0] < a[0] || b[1] < a[1]) throw "#REF!"
       // Keep one completed prefix per column span. Extend in row order so
       // a running total rounds exactly as it would on a fresh scan.
       const span = a[1] * columns + b[1]
@@ -97,7 +124,8 @@ function formula(
       return sum
     }
     if (text.charAt(pos) === "$" || (text.charAt(pos) >= "A" && text.charAt(pos) <= "Z")) {
-      const ref = address()
+      const ref = address(evaluate)
+      if (!evaluate) return 0
       const value = read(ref[0], ref[1])
       if (typeof value === "number") return value
       if (value === "") return 0
@@ -109,26 +137,32 @@ function formula(
     if (!decimal.test(token)) throw "#ERROR!"
     return Number(token)
   }
-  function product(depth: number): number {
-    let n = atom(depth)
+  function product(depth: number, evaluate: boolean): number {
+    let n = atom(depth, evaluate)
     while (true) {
-      if (take("*")) n *= atom(depth)
+      if (take("*")) n *= atom(depth, evaluate)
       else if (take("/")) {
-        const d = atom(depth)
-        if (d === 0) throw "#DIV/0!"
-        n /= d
+        const d = atom(depth, evaluate)
+        if (evaluate && d === 0) throw "#DIV/0!"
+        if (evaluate) n /= d
       } else return n
     }
   }
-  function expression(depth: number): number {
-    let n = product(depth)
+  function expression(depth: number, evaluate: boolean): number {
+    let n = product(depth, evaluate)
     while (true) {
-      if (take("+")) n += product(depth)
-      else if (take("-")) n -= product(depth)
+      if (take("+")) n += product(depth, evaluate)
+      else if (take("-")) n -= product(depth, evaluate)
       else return n
     }
   }
-  const n = expression(0)
+  // Validate both branches before a conditional can spend the sheet's read budget.
+  if (conditional) {
+    expression(0, false)
+    if (pos !== text.length) throw "#ERROR!"
+    pos = 1
+  }
+  const n = expression(0, true)
   if (pos !== text.length) throw "#ERROR!"
   if (!Number.isFinite(n)) throw "#NUM!"
   return n
@@ -195,7 +229,7 @@ function replacedFill(fill: Edit, edits: readonly Edit[], index: number): boolea
 
 function shifted(source: string, down: number, right: number): string {
   if ((!down && !right) || !source.trim().startsWith("=")) return source
-  return source.replace(/(^|[=+\-*\/:( ])(\$?)([a-zA-Z])(\$?)([1-9][0-9]{0,2})\b/g,
+  return source.replace(/(^|[=<>+\-*\/:,( ])(\$?)([a-zA-Z])(\$?)([1-9][0-9]{0,2})\b/g,
     (_, before, fixedColumn, column, fixedRow, row) => {
       if (right && !fixedColumn) {
         const index = letters.indexOf(column.toUpperCase()) + right
@@ -261,7 +295,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
   const lines = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n")
   if (lines.at(-1) === "") lines.pop()
   if (lines.length === 0) return empty("This table is empty.")
-  if (lines.length > 512) return empty("Open a table with at most 512 rows.")
+  if (lines.length > maxRows) return empty("Open a table with at most 1,024 rows.")
   const data: string[][] = []
   let width = 1
   for (const line of lines) {
@@ -359,7 +393,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
     if (edit.fill === "expand") {
       const rows = Math.max(data.length, edit.row + block.length)
       width = Math.max(width, edit.column + columns)
-      if (rows > 512 || width > letters.length || rows * width > 6144) {
+      if (rows > maxRows || width > letters.length || rows * width > 6144) {
         return empty("Undo the paste to keep the table within the size limit.")
       }
       while (data.length < rows) data.push([])
@@ -406,7 +440,9 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
       results.set(index, n)
       return n
     } catch (e) {
-      results.set(index, typeof e === "string" ? e : "#ERROR!")
+      // A shorter path to the same cell can still fit the reference depth.
+      if (e === "#LIMIT!") results.delete(index)
+      else results.set(index, typeof e === "string" ? e : "#ERROR!")
       throw e
     }
   }

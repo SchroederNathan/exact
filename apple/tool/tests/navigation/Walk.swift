@@ -86,18 +86,35 @@ extension FrameObserver {
         if let id = step["check-safe-frame"] {
           let checkpoint = walkNext - 1
           var positions: [[[Double]]] = []
+          var presenters: [[String: Any]] = []
           func sample() {
-            guard self.walk.count == checkpoint + 1 else { return }
+            // A display tick can record the checkpoint before UIKit commits its layout.
+            let observing = step["check-presenter"] != nil && self.walkNext == checkpoint + 1
+            guard self.walk.count == checkpoint + 1 || (observing && self.walk.count <= steps.count)
+            else { return }
             afterFrameCommit(sample)
             let view = h.views.first { h.testIdentifier($0.key) == id }?.value
             guard let v = view, v.window === window,
-              let top = h.hostViewController(for: v)?.viewIfLoaded
+              let page = h.hostViewController(for: v), let top = page.viewIfLoaded
             else { return }
             let guide = top.safeAreaLayoutGuide.layoutFrame
             let position = [rect(guide), rect(v.convert(v.bounds, to: top))]
             if positions.last != position {
               positions.append(position)
               self.walk[checkpoint]["safeFrames"] = positions
+            }
+            if let key = step["check-presenter"],
+              let p = page.presentingViewController?.viewIfLoaded?.safeAreaInsets
+            {
+              let label = h.views.first { h.testIdentifier($0.key) == key }?.value as? UILabel
+              let text = label?.window === window ? label?.text ?? "" : ""
+              let edges = [p.top, p.right, p.bottom, p.left]
+              if presenters.last?["insets"] as? [CGFloat] != edges
+                || presenters.last?["text"] as? String != text
+              {
+                presenters.append(["insets": edges, "text": text])
+                self.walk[checkpoint]["presenterFrames"] = presenters
+              }
             }
           }
           afterFrameCommit(sample)
@@ -386,24 +403,7 @@ extension FrameObserver {
         ]
       }
       reading["scroll"] = scroll.map { rect($0.convert($0.bounds, to: window)) }
-      readWalkFields(h, window, steps, into: &reading)
-      #if DEVELOPMENT
-        if walkNext > 0, steps[walkNext - 1]["field-turns"] != nil {
-          reading["fieldTurns"] = try turns(h)
-        }
-        if walkNext > 0, let secret = steps[walkNext - 1]["edit-secure-field"] {
-          let rows = try turns(h)
-          let encoded = try JSONSerialization.data(withJSONObject: rows)
-          let captured = String(decoding: encoded, as: UTF8.self)
-          let octets = secret.utf8.map(String.init).joined(separator: ",")
-          reading["secureCapture"] =
-            !rows.isEmpty && !captured.contains(secret) && !captured.contains(octets)
-        }
-        if walk.count > 0, steps[walk.count - 1]["field-generation"] != nil {
-          let previous = walk[walk.count - 1]["turnsBefore"] as! Int
-          reading["editTurns"] = Array(try turns(h).dropFirst(previous))
-        }
-      #endif
+      try readWalkFields(h, window, steps, into: &reading)
       reading["hits"] = Dictionary(
         h.views.values.compactMap { view -> (String, String)? in
           guard let c = view as? UIControl, let name = c.accessibilityLabel, c.window === window

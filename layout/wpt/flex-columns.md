@@ -1,0 +1,58 @@
+# Intrinsic heights of nested flex columns
+
+An inline flex column can contain a second flex column as its sole item.
+Both columns use automatic sizes and a single flex line. A zero flex
+basis can still produce a positive height. With 1 px borders, a 6 px
+basis limited by an 18 px line and a 27 px basis give the inner column a
+49 px intrinsic minimum. A zero minimum lets it shrink to its zero basis.
+
+## Text and the body line
+
+Each inner item holds one ASCII letter or digit in regular 16 px serif.
+The character cannot wrap, so the [reader](tests/model/first_line/flex_items.rs)
+uses the line height for the item's block contribution. Check only
+border-box and client heights.
+
+Keep the text baseline even when flex sizing shrinks the item below
+its line height. At the end of a column, a 6 px item with an 18 px line
+can add 12 px to the surrounding line box. The first baseline comes
+from the item at block-start. With `column-reverse` this is the last
+item in flex order.
+
+Whole columns can wrap in the body. Require each row to fit using the
+widest item in each column, all horizontal borders and 4 px per collapsed
+space. In the pinned face a digit occupies 8 px and 16 px bounds each
+letter. Use these bounds only to exclude wrapping. A single unstyled
+`br` may end a row. A standalone break would add an unmeasured line box.
+
+[CSS Flexbox §4.5](https://www.w3.org/TR/css-flexbox-1/#min-size-auto) ·
+[CSS Flexbox §8.5](https://www.w3.org/TR/css-flexbox-1/#flex-baselines)
+
+## Constructing the columns
+
+A final body script can build these columns in nested `for…of` loops
+over literal strings. Each combination fills one [template](tests/mutations/columns.rs)
+of locally declared `div` elements. A shallow clone copies the inline
+style and height expectations, leaving out text and descendants.
+An append consumes the detached child. One loop can append a `br`
+after each group.
+
+Allow up to eight lists, 256 combinations and 16 elements per template.
+The expanded tree may contain at most 1,280 new elements, counting each
+break at its own loop depth. Require an unstyled document with at most
+an empty harness log before the script and one final class check.
+The check runs synchronously while the document is still parsing, so
+the harness can fill an existing log but cannot append one yet.
+
+The converter expands only the solver input. In the browser the
+original script creates every column in both documents. The [reading](tests/reading.rs)
+selects each new element by child position, resets the script's inline
+declarations and applies the converter's styles with `!important`.
+The replay captures the reading's stylesheets at `DOMContentLoaded`,
+before the harness appends its results stylesheet. It checks the number
+of parsed rules and parses each generated declaration in isolation.
+Otherwise the reset can hide an invalid declaration by giving its
+property the value `revert`.
+
+[DOM §4.4](https://dom.spec.whatwg.org/#dom-node-clonenode) ·
+[CSS Cascade 5 §7.3](https://www.w3.org/TR/css-cascade-5/#defaulting-keywords)

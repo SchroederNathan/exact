@@ -93,13 +93,19 @@ fn seeded_one_local_drop_per_window_until_the_handoff_finishes() {
 }
 
 fn sample(width: u32, height: u32) -> Vec<u8> {
+    sample_pixels(
+        width,
+        height,
+        &[0, 67, 134, 201].repeat((width * height) as usize),
+    )
+}
+
+fn sample_pixels(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, width, height);
     encoder.set_color(png::ColorType::Rgba);
     let mut writer = encoder.write_header().unwrap();
-    writer
-        .write_image_data(&[0, 67, 134, 201].repeat((width * height) as usize))
-        .unwrap();
+    writer.write_image_data(pixels).unwrap();
     writer.finish().unwrap();
     png
 }

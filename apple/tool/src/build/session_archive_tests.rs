@@ -1,6 +1,31 @@
 use super::SessionArchive;
 
 #[test]
+fn a_body_shortcut_only_adds_a_row_when_the_catalogue_lacks_it() {
+    let plan = contract::compile(
+        "component App:\n  view:\n    button \"Share\" aria-keyshortcuts=\"Meta+Shift+S\"\n",
+    )
+    .unwrap();
+    let archive = SessionArchive::for_plan(&plan, false, None).unwrap();
+    for (catalogue, standalone) in [
+        ("rust", true),
+        ("rust-typography", true),
+        ("rust-native", false),
+        ("rust-admission", false),
+    ] {
+        let (_, _, args) = archive.recipe("out", "aarch64-apple-ios", catalogue, "session");
+        assert_eq!(
+            args.iter().any(|arg| arg.contains("exact_shortcuts")),
+            standalone
+        );
+        assert_eq!(
+            args.iter().any(|arg| arg.ends_with("-shortcuts")),
+            standalone
+        );
+    }
+}
+
+#[test]
 fn a_select_alone_needs_intrinsic_sizing_without_a_javascript_carrier() {
     let text = contract::compile("component App:\n  view:\n    text \"Dark\"\n").unwrap();
     assert!(SessionArchive::for_plan(&text, false, None).is_none());
@@ -53,6 +78,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             switch_control: mask & 32 != 0,
             grouped_rows: mask & 64 != 0,
             key_routes: mask & 16 != 0,
+            shortcuts: false,
             wall_clock: mask & 8 != 0,
         };
         let (_, _, args) = selected.recipe(

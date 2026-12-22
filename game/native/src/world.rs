@@ -14,6 +14,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+#[cfg(any(windows, test))]
+mod xinput;
+
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
 fn nanos(time: Duration) -> u64 {
@@ -76,7 +79,7 @@ pub enum Event {
     /// is a minimised window, which draws nothing.
     Size([u32; 2], f64),
     Focus(bool),
-    /// Gamepad `index`'s event, from a library the window does not hold.
+    /// A scripted or externally supplied gamepad event in strict connection order.
     Pad(u32, Pad),
     /// The game's bindings changed: applied at the next tick.
     Rebind(Bindings),
@@ -390,6 +393,8 @@ pub struct World {
     /// Record frame times and count turns without a frame.
     pub timing: bool,
     pub(crate) script: Option<VecDeque<(u64, Event)>>,
+    #[cfg(any(windows, test))]
+    pad: Option<xinput::Source>,
     /// Where each frame shown is kept, whole and encoded (`--frames`).
     pub frames: Option<Vec<u8>>,
     on: On,
@@ -455,6 +460,8 @@ impl World {
             display,
             timing: false,
             script: None,
+            #[cfg(any(windows, test))]
+            pad: None,
             frames: None,
             on,
             summary,
@@ -689,7 +696,13 @@ impl World {
                 return Ok(self.session.wheel_pixels(v, distance)?)
             }
             Event::PointerLock(on) => DeviceEvent::PointerLock(on),
-            Event::Focus(focused) => DeviceEvent::Focus(focused),
+            Event::Focus(focused) => {
+                #[cfg(any(windows, test))]
+                if let Some(pad) = &mut self.pad {
+                    pad.focus(focused, &mut self.session)?;
+                }
+                DeviceEvent::Focus(focused)
+            }
             Event::Pad(index, pad) => DeviceEvent::Pad(index, pad),
             Event::Rebind(bindings) => {
                 self.session.rebind(bindings)?;
@@ -1180,7 +1193,15 @@ impl World {
             |time: &mut _| until.map_or(Duration::MAX, |at| at.saturating_sub(Time::now(time)));
         let mut wait = left(time);
         while !self.on.closed {
-            match time.wait(events, wait) {
+            #[cfg(any(windows, test))]
+            let pad = self.pad.as_mut().filter(|_| !self.on.suspended);
+            #[cfg(any(windows, test))]
+            let timeout = pad
+                .as_ref()
+                .map_or(wait, |pad| pad.timeout(time.now(), wait));
+            #[cfg(not(any(windows, test)))]
+            let timeout = wait;
+            match time.wait(events, timeout) {
                 Ok(event) => {
                     // The window still owns the surface and its lifetime.
                     if self.script.is_none()
@@ -1199,7 +1220,20 @@ impl World {
                     }
                     publish(self);
                 }
-                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    #[cfg(any(windows, test))]
+                    if let Some(pad) = pad {
+                        let pending = self.session.nudged();
+                        pad.poll(time.now(), &mut self.session)?;
+                        // Only input admitted by the bindings can wake a resting game.
+                        let wake = !pending && self.session.nudged();
+                        if timeout < wait && (keep || !wake) {
+                            wait = left(time);
+                            continue;
+                        }
+                    }
+                    break;
+                }
                 Err(RecvTimeoutError::Disconnected) => return Ok(false),
             }
             wait = [Duration::ZERO, left(time)][usize::from(keep)];

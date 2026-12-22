@@ -287,7 +287,7 @@ extension FrameObserver {
   @MainActor func readWalkFields(
     _ h: SessionView, _ window: UIWindow, _ steps: [[String: String]],
     into reading: inout [String: Any]
-  ) {
+  ) throws {
     if let field = h.views.values.compactMap({ $0 as? UITextField }).first(where: {
       $0.window === window
     }) {
@@ -331,6 +331,24 @@ extension FrameObserver {
           $0.accessibilityLabel == "Mirror"
         })
         .flatMap { ($0 as? UITextField)?.text }
+      }
+    #endif
+
+    #if DEVELOPMENT
+      if walkNext > 0, steps[walkNext - 1]["field-turns"] != nil {
+        reading["fieldTurns"] = try turns(h)
+      }
+      if walkNext > 0, let secret = steps[walkNext - 1]["edit-secure-field"] {
+        let rows = try turns(h)
+        let encoded = try JSONSerialization.data(withJSONObject: rows)
+        let captured = String(decoding: encoded, as: UTF8.self)
+        let octets = secret.utf8.map(String.init).joined(separator: ",")
+        reading["secureCapture"] =
+          !rows.isEmpty && !captured.contains(secret) && !captured.contains(octets)
+      }
+      if walk.count > 0, steps[walk.count - 1]["field-generation"] != nil {
+        let previous = walk[walk.count - 1]["turnsBefore"] as! Int
+        reading["editTurns"] = Array(try turns(h).dropFirst(previous))
       }
     #endif
   }

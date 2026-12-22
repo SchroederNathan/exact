@@ -878,7 +878,7 @@ fn no_name_prints_the_card_and_all_prints_every_table() {
         "EmptyState(symbol=\"symbol:sparkles\"",
         "test steps",
         "expect text \"id\"",
-        "ops: exact <verb> [web|ios] drives the app's session",
+        "ops: exact <verb> [web|ios] (target = test ID)",
         "press <target>",
         "persist",
         "negative `min` adds ± to `inputmode=\"decimal\"`",
@@ -1071,12 +1071,6 @@ fn the_grammars_words_each_answer_in_under_a_kilobyte() {
             answer.len()
         );
     }
-    let stepper = stdout(&vocab(&["stepper"]));
-    assert!(
-        stepper.contains("UIStepper") && stepper.contains("NSStepper"),
-        "{stepper}"
-    );
-    assert!(stepper.contains("appearance=\"textfield\""), "{stepper}");
 }
 
 #[test]

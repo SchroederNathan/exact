@@ -128,20 +128,20 @@ fn seeded_sort_cancels_on_movement_or_typing_and_never_applies_a_draft() {
 #[test]
 fn seeded_sort_reaches_the_last_row_and_keeps_the_next_edit_with_its_address() {
     let rows = |n| format!("{n}\tRow {n}");
-    let original = (1..=512).rev().map(rows).collect::<Vec<_>>().join("\n");
+    let original = (1..=1024).rev().map(rows).collect::<Vec<_>>().join("\n");
     let (mut app, rx) = open_with_wake(&original);
     click(&mut app, "column-A");
     click(&mut app, "sort");
     settle(&mut app, &rx);
     click(&mut app, "ascending");
     settle(&mut app, &rx);
-    let sorted = (1..=512).map(rows).collect::<Vec<_>>().join("\n");
+    let sorted = (1..=1024).map(rows).collect::<Vec<_>>().join("\n");
     assert_eq!(export(&mut app), sorted);
     app.dispatch(Input::Stroke("End", Held::default(), false), |f, _| Ok(f))
         .unwrap();
     click(&mut app, "clear-cells");
     settle(&mut app, &rx);
-    assert_eq!(export(&mut app), sorted.trim_end_matches("Row 512"));
+    assert_eq!(export(&mut app), sorted.trim_end_matches("Row 1024"));
     click(&mut app, "undo");
     settle(&mut app, &rx);
     assert_eq!(export(&mut app), sorted);

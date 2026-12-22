@@ -976,7 +976,8 @@ impl SimpleTree {
                     s.flex_direction,
                     FlexDirection::Row | FlexDirection::RowReverse
                 ))
-            && matches!(s.position, Position::Static | Position::Relative)
+            // Sticky displacement is projected from the accepted flow geometry.
+            && matches!(s.position, Position::Static | Position::Relative | Position::Sticky)
             && s.float == FloatSide::None
             && s.writing.mode == WritingMode::HorizontalTb
             && matches!(

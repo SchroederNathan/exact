@@ -206,6 +206,8 @@ final class SessionView: UIView {
   let imageLoader = ImageLoader()
   var pendingImageSizes: [UInt32: (ExactSceneNaturalImageSize, String)] = [:]
   var imageSizePosted = false
+  var buttonFaceSizePending = false
+  var flushingButtonFaceSizes = false
   var sizeReports: [[(UInt32, Float, Float, String)]] = []
   var refusals: [String] = []
 

@@ -289,7 +289,8 @@ fn entry<'a>(bytes: &'a [u8], payload_end: usize, central: &'a [u8]) -> Option<(
     ))
 }
 
-pub(crate) fn elf(bytes: &[u8]) -> Result<()> {
+/// Return the checked program header table for callers that also need ELF notes.
+pub(crate) fn elf(bytes: &[u8]) -> Result<&[u8]> {
     let invalid = "native library must be an ELF64 AArch64 shared object; rebuild with NDK clang";
     if bytes.len() < 64
         || !bytes.starts_with(b"\x7fELF\x02\x01\x01")
@@ -330,7 +331,7 @@ pub(crate) fn elf(bytes: &[u8]) -> Result<()> {
     if loads == 0 {
         return Err("native library has no PT_LOAD segments; rebuild the shared object".into());
     }
-    Ok(())
+    Ok(headers)
 }
 
 fn half(bytes: &[u8], at: usize) -> u16 {
@@ -341,11 +342,11 @@ pub(crate) fn take_word(input: &mut &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(input.split_off(..4)?.try_into().ok()?))
 }
 
-fn word(bytes: &[u8], at: usize) -> u32 {
+pub(crate) fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
-fn wide(bytes: &[u8], at: usize) -> u64 {
+pub(crate) fn wide(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 

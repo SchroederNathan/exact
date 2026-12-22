@@ -23,6 +23,42 @@ final class GestureShadow: CALayer {
     let shadow = GestureShadow()
     var raw: GestureInput? { self }
     // Gesture transaction
+    private var overlayContainer: UIView?
+    // Reorder overlay
+    func checkLift(_ check: (Bool, String) -> Void) {
+        let rect = CGRect(x: 0, y: 0, width: 8, height: 8)
+        let host = SessionView(frame: rect, identity: 1, exactApp: nil, isPrimary: true, rooted: true)
+        host.backgroundColor = .blue
+        host.snapshot?.parents = [3: 2, 2: 1]
+        let row = UIView(frame: rect)
+        let outer = UIView(frame: rect)
+        host.views = [1: outer, 3: row]
+        let list = CALayer()
+        list.frame = rect
+        host.layers[2] = list
+
+        func pixel() -> [UInt8] {
+            mountOverlay(originRow: 3, size: rect.size, in: host)
+            var rgba = [UInt8](repeating: 0, count: 4)
+            rgba.withUnsafeMutableBytes { bytes in
+                let ctx = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                    bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                ctx.translateBy(x: -4, y: -4)
+                overlayContainer?.layer.render(in: ctx)
+            }
+            return rgba
+        }
+        check(pixel() == [0, 0, 255, 255], "a clear row did not lift on the page color")
+        outer.backgroundColor = .green
+        list.backgroundColor = UIColor.red.withAlphaComponent(0.5).cgColor
+        check(pixel() == [0, 255, 0, 255], "a translucent list hid the opaque ancestor")
+        list.backgroundColor = UIColor.red.cgColor
+        check(pixel() == [255, 0, 0, 255], "the lift missed the nearest paint layer")
+        row.backgroundColor = .black
+        check(pixel() == [0, 0, 0, 255], "the lift covered the row's own background")
+    }
+
     func releaseTouches(ownedBy: GestureProbe, cancelAt: Double) {}
     func unregister(_ bridge: GestureProbe) {}
 }
@@ -63,11 +99,16 @@ final class GestureShadow: CALayer {
     let section =
         |start: &str, end: &str| &bridge[bridge.find(start).unwrap()..bridge.find(end).unwrap()];
     let transaction = section("  fileprivate func noAnim(", "  func rejectReorderHold(");
+    let overlay = section(
+        "  private func mountOverlay(",
+        "  private func clearOverlay(",
+    );
     let presenter = section(
         "  private func setVisual(",
         "  private func ancestorHitChain(",
     );
     input
         .replace("// Gesture transaction", transaction)
+        .replace("// Reorder overlay", overlay)
         .replace("// Gesture presenter", presenter)
 }

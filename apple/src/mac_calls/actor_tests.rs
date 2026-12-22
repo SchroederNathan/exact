@@ -487,7 +487,7 @@ fn seeded_data_actor_shared_promise_outlives_its_first_caller() {
     let [Notice::Start { id, .. }] = notices.as_slice() else {
         panic!("provider request cancelled with its first caller")
     };
-    pending.complete(&mut h.engine, *id, true, b"10");
+    pending.complete(&mut h.engine, *id, Ok(b"10"));
     let Request::Complete(done) = rx.try_recv().unwrap() else {
         panic!()
     };

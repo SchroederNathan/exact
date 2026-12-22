@@ -912,30 +912,34 @@ component App
 - `state name = value` is what actions write; `persist` keeps it across launches.
 - An action reads the state it started with: bind a value with `let` to read it after writing it.
 
-## stepper: a count with plus and minus (a number field)
+## stepper: an editable count with plus and minus buttons
 names: UIStepper, NSStepper, quantity, spin-button, increment, counter
 
-`input type="number"` with `min`, `max` and `step` is a field with the platform's stepper
-(UIStepper, NSStepper, the browser's spin buttons); the field stays editable;
-`appearance="textfield"` drops the stepper. A count 1-99:
+On iOS and macOS, `input type="number"` is an editable field without a stepper.
+Width, `min`, `max` and `step` do not add buttons.
+On the web, browsers may show spin buttons that change the value by `step`
+(default 1). Use `appearance="textfield"` to hide them.
+
+For steps of 5 without opening the keyboard, add buttons. Enable them
+only for multiples of 5 and stop at 5 and 30.
 
 ```contract
-component App
-  state qty = "1"
-  action edit(v: string)
-    qty = v
-  view
-    input type="number" min=1 max=99 value=qty input=edit aria-label="Quantity" testId="qty"
+component App:
+  state qty = "10"
+  derive n = match parseNumber(qty) { case some(v) => v, case none => 0 }
+  derive valid = n >= 5 && n <= 30 && n % 5 == 0
+  action adjust(by: number):
+    qty = `${n + by}`
+  view:
+    row gap=8:
+      button press=adjust(-5) disabled=(!valid || n == 5) aria-label="Decrease" testId="less":
+        text "−"
+      input bind=qty inputmode="numeric" aria-label="Quantity" testId="qty" flex=1 min-width=0
+      button press=adjust(5) disabled=(!valid || n == 30) aria-label="Increase" testId="more":
+        text "+"
 ```
 
-- The value is text, as any field's: a step is an `input` and a `change` with the new text, which a
-  derive parses with `parseNumber` (`number-field`).
-- A press adds `step` (1 unsaid), the value's unit: `step=50` for millilitres. A freely typed
-  amount has no stepper: a plain `input` with `inputmode`.
-- On iOS the stepper needs the field about 130 pt wide (`flex=1` in a row), else the field shows alone.
-- A test types the value (`type "qty" "5"`); `agent … layout qty` gives `native.stepper`'s
-  `increment` point, and `tap qty at <x> <y>` presses it.
-
+In a test, `tap "more"` changes 10 to 15.
 
 ## gradients: CSS backgrounds and masks
 names: background-image, mask-image, repeating-linear-gradient
@@ -1446,45 +1450,32 @@ component App
 - Nothing moves the traffic lights or sets the row's height: the title bar is AppKit's.
 - More: docs/contract-grammar.md (lengths).
 
-## share: the share sheet, with a link, words, a file or a picture of an element
+## share: share text, a link or a picture of an element
 names: share-sheet, sharesheet, UIActivityViewController, NSSharingServicePicker, navigator.share, Share.share, Sharing.shareAsync, shareAsync, share-card, share-image, share-png
 
-`share(title=, text=, url=, files=)` opens the system share sheet with the Web Share API's
-arguments. Each `text`, `url` and file is its own item: the sheet's header counts them ("1
-Link and 1 Image") and every target receives all of them. Pass what the button names: a
-Share Card button the picture alone, a Share Link button the `url`. A `files` entry `"#id"`
-is a PNG of that element as drawn now, named by `title` (else by the id), so `title` names
-the file a person receives; `title` is otherwise the subject Mail takes.
+`share(title=, text=, url=, files=)` opens the system share sheet. Pass
+`text=` for a message or `url=` for a link. On iOS and macOS, each
+`"#id"` in `files=` shares a picture of that element as it appears on
+screen. The web rejects `files=`.
 
 ```contract
-type Page = {
-  canSharePictures: bool,
-}
-
-component App
-  state name = "untitled"
-  resource page = exactPage() as shape Page
-  action shareCard
-    share(title=`sample-${name}`, files=["#card"])
-  action shareLink
-    share(url=`https://example.com/p/${name}`)
-  view
-    column padding=16 gap=12
-      column id="card" padding=16 border-radius=12 background-color="#111111"
-        text name color="#ffffff"
-      if page.canSharePictures
-        button press=shareCard testId="share-card"
-          text "Share Card"
-      button press=shareLink testId="share-link"
-        text "Share Link"
+component App:
+  action shareCard:
+    share(title="Sample", files=["#card"])
+  action shareLink:
+    share(url="https://example.com/sample")
+  view:
+    column padding=16 gap=12:
+      column id="card" padding=16:
+        text "Sample"
+      button "Share Card" press=shareCard
+      button "Share Link" press=shareLink
 ```
 
-- The PNG above is `sample-untitled.png`, the one item in the sheet, as a ported app's
-  `Sharing.shareAsync(file)` shares it.
-- A picture is iOS's and the Mac's; the web refuses one by name, so offer it where
-  `exactPage().canSharePictures` holds. An `app:/` file needs the `fs.read` grant
-  (`contract vocab files-and-grants`).
-- More: docs/contract-grammar.md (host commands), LLP 1125 D12.
+On iOS and macOS, `exactPage().canShareFiles` is false even with an
+`fs.read` grant. The host check rejects a literal `app:/` path in
+`files=`. If a computed entry is a path, the host refuses the whole
+request at run time.
 
 ## use: an app in several `.contract` files
 names: import, imports, export, exports, require, include, multiple files, several files, split

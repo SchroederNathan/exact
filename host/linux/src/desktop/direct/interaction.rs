@@ -6,6 +6,8 @@ use unicode_segmentation::GraphemeCursor;
 pub(super) enum Hit {
     Control(Target),
     Row(Target, usize),
+    #[cfg(feature = "wayland-routes")]
+    Back(u64),
 }
 
 pub(super) struct Placed {
@@ -25,6 +27,15 @@ pub(super) struct Editor {
     pub mark: Option<composition::Mark>,
     pub reset: bool,
     pub caret: std::cell::Cell<Rect>,
+}
+
+impl Editor {
+    pub(super) fn select(&mut self, anchor: usize, cursor: usize) -> bool {
+        let changed = (self.anchor, self.cursor) != (anchor, cursor);
+        self.anchor = anchor;
+        self.cursor = cursor;
+        changed
+    }
 }
 
 fn extend_field(hit: Option<Hit>, field: Target, touch: bool, shift: bool) -> bool {
@@ -85,6 +96,17 @@ fn mounted(controls: &[Control], owner: Target) -> impl Iterator<Item = (i32, Ta
         .map(|pair| (pair[0].rect.y, pair[1].target))
 }
 
+#[cfg(feature = "wayland-routes")]
+pub(super) fn current_back(current: Option<u64>, visit: u64) -> bool {
+    current == Some(visit)
+}
+
+impl Control {
+    pub(super) fn interactive(&self) -> bool {
+        matches!(self.kind, Kind::Button | Kind::Field | Kind::Pressable)
+    }
+}
+
 impl Model {
     pub fn accept(&mut self, mut frame: Frame) {
         // The only template the plan reader admits is a root list. Refuse
@@ -131,6 +153,8 @@ impl Model {
         let retained = |hit: &Hit| match hit {
             Hit::Control(t) => available(*t).is_some(),
             Hit::Row(..) => true,
+            #[cfg(feature = "wayland-routes")]
+            Hit::Back(visit) => current_back(self.frame.back, *visit),
         };
         self.focused = self.focused.filter(retained);
         self.held = self.held.filter(retained);
@@ -198,7 +222,8 @@ impl Model {
                 };
                 pos
             } else {
-                (0, 0, Rect::new(0, 0, w as i32, h as i32))
+                let y = self.bar_height();
+                (0, y, Rect::new(0, y, w as i32, h as i32 - y))
             };
             let mut r = c.rect;
             r.x += x;
@@ -219,6 +244,11 @@ impl Model {
         (self.offsets.get(&t).copied().unwrap_or(0.) + 1e-8) as i32
     }
     fn pick(&self, x: f32, y: f32) -> Option<Hit> {
+        if let Some((hit, rect)) = self.back_button() {
+            if inside(rect, x, y) {
+                return Some(hit);
+            }
+        }
         for p in self.placed.iter().rev() {
             let c = &self.frame.controls[p.index];
             if !inside(p.clip, x, y) || !c.enabled || c.passive {
@@ -230,7 +260,7 @@ impl Model {
                     return Some(Hit::Row(c.target, i as usize));
                 }
             }
-            if matches!(c.kind, Kind::Field | Kind::Button | Kind::Pressable) {
+            if c.interactive() {
                 return Some(Hit::Control(c.target));
             }
         }
@@ -277,6 +307,12 @@ impl Model {
     }
     pub fn activate(&mut self, hit: Hit) {
         match hit {
+            #[cfg(feature = "wayland-routes")]
+            Hit::Back(visit) => {
+                if current_back(self.frame.back, visit) {
+                    let _ = self.input.send(Action::Back(visit));
+                }
+            }
             Hit::Row(owner, i) => self.row_press(owner, i, true),
             Hit::Control(t) => {
                 if let Some(e) = self.editor.as_ref().filter(|e| e.target == t) {
@@ -544,11 +580,9 @@ impl Model {
             .iter()
             .filter_map(|p| {
                 let c = &self.frame.controls[p.index];
-                (c.enabled
-                    && !c.passive
-                    && matches!(c.kind, Kind::Button | Kind::Field | Kind::Pressable))
-                .then_some(Hit::Control(c.target))
+                (c.enabled && !c.passive && c.interactive()).then_some(Hit::Control(c.target))
             })
+            .chain(self.back_button().map(|(hit, _)| hit))
             .collect();
         let n = items.len();
         if n == 0 {
@@ -594,9 +628,18 @@ impl Model {
             parent = owner.parent;
         }
     }
-    pub fn key(&mut self, code: u32) {
+    pub fn key(&mut self, code: u32, _repeat: bool) {
         let Some(map) = &self.keyboard else { return };
         let k = map.translate(code);
+        #[cfg(feature = "wayland-routes")]
+        if self.routed && k.symbol == 0xff51 && !k.control && !k.shift && map.alt_only() {
+            if !_repeat && self.editor.as_ref().is_none_or(|e| e.mark.is_none()) {
+                if let Some((hit, _)) = self.back_button() {
+                    self.activate(hit);
+                }
+            }
+            return;
+        }
         if let Some(e) = self.editor.as_mut() {
             if e.mark.is_some() {
                 if matches!(k.symbol, 0xff0d | 0xff8d) {
@@ -628,42 +671,30 @@ impl Model {
             _ => {}
         }
         let Some(e) = &mut self.editor else { return };
-        self.dirty = true;
-        match k.symbol {
-            65 | 97 if k.control => {
-                e.anchor = 0;
-                e.cursor = e.value.len();
-                return;
-            }
-            0xff50 | 0xff57 => {
-                e.cursor = if k.symbol == 0xff50 { 0 } else { e.value.len() };
-                if !k.shift {
-                    e.anchor = e.cursor;
-                }
-                return;
+        let (anchor, cursor) = match k.symbol {
+            65 | 97 if k.control => (0, e.value.len()),
+            HOME | END => {
+                let to = if k.symbol == HOME { 0 } else { e.value.len() };
+                (if k.shift { e.anchor } else { to }, to)
             }
             0xff51 | 0xff53 | 0xff08 | 0xffff => {
                 let fields = self.fields.borrow();
                 let line = fields.get(&e.target).map(|f| &f.layout);
-                (e.anchor, e.cursor) = key_range(
+                key_range(
                     &e.value, e.anchor, e.cursor, k.symbol, k.shift, k.control, line,
-                );
-                if matches!(k.symbol, 0xff51 | 0xff53) || e.anchor == e.cursor {
-                    return;
-                }
+                )
             }
-            _ if k.control || k.text.is_none() => return,
-            _ => {}
+            _ => {
+                if let Some(ch) = k.text.filter(|_| !k.control) {
+                    self.commit_text((0, 0), Some(ch.encode_utf8(&mut [0; 4])));
+                }
+                return;
+            }
+        };
+        self.dirty |= e.select(anchor, cursor);
+        if matches!(k.symbol, 0xff08 | 0xffff) && anchor != cursor {
+            self.commit_text((0, 0), Some(""));
         }
-        let left = e.anchor.min(e.cursor);
-        e.value.replace_range(left..e.anchor.max(e.cursor), "");
-        e.cursor = left;
-        if let Some(ch) = k.text {
-            e.value.insert(left, ch);
-            e.cursor += ch.len_utf8();
-        }
-        e.anchor = e.cursor;
-        self.send_edit();
     }
     pub fn send_edit(&mut self) {
         let Some(e) = &mut self.editor else { return };
@@ -701,22 +732,19 @@ fn advance(value: &str, point: &mut GraphemeCursor, left: bool, word: bool) -> u
     }
 }
 
-pub(super) fn word_starts(value: &str, mut chars: usize) -> Vec<u8> {
+// Keep the original string intact for grapheme and word boundaries.
+pub(super) fn word_starts(value: &str, mut chars: usize) -> Vec<usize> {
     let mut starts = Vec::new();
-    // The reader narrows both start and query offsets to a byte.
-    if chars <= u8::MAX as usize {
-        let mut end = value.len();
-        while end != 0 {
-            let mut point = GraphemeCursor::new(end, value.len(), true);
-            let start = advance(value, &mut point, true, true);
-            if start == 0 {
-                break;
-            }
-            chars -= value[start..end].chars().count();
-            starts.push(chars as u8);
-            end = start;
+    let mut end = value.len();
+    while end != 0 {
+        let mut point = GraphemeCursor::new(end, value.len(), true);
+        let start = advance(value, &mut point, true, true);
+        if start == 0 {
+            break;
         }
-        starts.reverse();
+        chars -= value[start..end].chars().count();
+        starts.push(chars);
+        end = start;
     }
     starts
 }

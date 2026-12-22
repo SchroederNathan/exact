@@ -652,3 +652,6 @@ fn seeded_workspace_tables_agree_on_canonical_paths() {
 
 #[path = "publication_work_tests.rs"]
 mod publication_work;
+
+#[path = "router_read_tests.rs"]
+mod router_reads;

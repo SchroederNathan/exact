@@ -261,3 +261,46 @@ component App:
     assert_eq!(repeated, paths.len());
     assert!(files == uncached, "sharing changed a published file");
 }
+
+#[test]
+fn refusals_use_the_source_that_was_checked() {
+    let source = r#"type Status = { ready: bool }
+component App:
+  resource status = exactActivities() as shape Status
+  view:
+    column:
+      image "assets/icon.svg"
+      text `${status.ready}`
+"#;
+    let (_temp, request) = crate::regressions_tests::fixture(source);
+    std::fs::create_dir(request.app.join("assets")).unwrap();
+    std::fs::write(request.app.join("assets/icon.svg"), "<svg/>").unwrap();
+    let mut edited = false;
+    let errors = crate::prepare_for(
+        &request,
+        &mut Census::default(),
+        None,
+        crate::ColdEntries::Automatic,
+        crate::drawing::Transport::Worker,
+        None,
+        None,
+        &mut |path| {
+            let file = path.canonicalize()?;
+            if path.ends_with("icon.svg") {
+                std::fs::write(request.app.join("app.contract"), "unfinished edit")?;
+                edited = true;
+            }
+            Ok(file)
+        },
+    )
+    .err()
+    .unwrap();
+    assert!(edited);
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.message.contains("Declaration status")
+                && d.range.as_ref().is_some_and(|r| r.line == 3)),
+        "{errors:?}"
+    );
+}

@@ -856,3 +856,263 @@ fn apple_photo_reader_needs_a_declared_purpose_and_tracks_changes() {
         .unwrap_err()
         .contains("NSPhotoLibraryUsageDescription"));
 }
+
+#[test]
+fn bindings_preserve_wire_names_and_refuse_ambiguous_fields() {
+    let app = App::new();
+    let file = "modules/barcode/module.contract";
+    for (decl, key) in [
+        ("async read(_: number) -> string", "_"),
+        ("async read(__: string) -> string", "__"),
+        (
+            "async read(ModuleCallError: string, n: number) -> string",
+            "ModuleCallError",
+        ),
+        ("async read(foo-bar: string) -> string", "foo-bar"),
+        ("async read(validate: string) -> string", "validate"),
+        (
+            "async read(ModuleCallError: number) -> string",
+            "ModuleCallError",
+        ),
+        ("view bar-code:\n    prop CodingKeys: string", "CodingKeys"),
+        (
+            "view bar-code:\n    command set(CodingKeys: string) once",
+            "CodingKeys",
+        ),
+    ] {
+        app.file(file, &format!("module:\n  {decl}\n"));
+        let error = declaration(&app.0, "local/barcode").unwrap_err();
+        assert!(
+            error.contains("module.contract") && error.contains(key) && error.contains("fix:"),
+            "{error}"
+        );
+    }
+    for (decl, left, right) in [
+        (
+            "async read(fooBar: string, foo_bar: string) -> string",
+            "fooBar",
+            "foo_bar",
+        ),
+        (
+            "async read(self: string, __self: string) -> string",
+            "self",
+            "__self",
+        ),
+        (
+            "view bar-code:\n    prop fooBar: string\n    prop foo_bar: string",
+            "fooBar",
+            "foo_bar",
+        ),
+        (
+            "view bar-code:\n    command set(self: number, __self: number) once",
+            "self",
+            "__self",
+        ),
+    ] {
+        app.file(file, &format!("module:\n  {decl}\n"));
+        let error = declaration(&app.0, "local/barcode").unwrap_err();
+        for key in [left, right] {
+            assert!(
+                error.contains(&format!("`{key}`")) && error.contains("Rust"),
+                "{error}"
+            );
+        }
+    }
+    app.file(
+        file,
+        "type default = { in: number }\nmodule:\n  async read(default: number) -> default\n",
+    );
+    let schema = interface(&app.0, "local/barcode").unwrap();
+    let swift = codegen::generate_swift6(&schema, "core", "ExactModules")
+        .unwrap()
+        .content;
+    assert!(swift.contains("struct `default`:") && swift.contains("throws -> `default`"));
+    let kt = codegen::generate_kotlin(&schema, "core").unwrap().content;
+    assert!(kt.contains("val `in`: Double"));
+    let ts = codegen::generate_typescript_dts(&schema).content;
+    assert!(ts.contains("read($default: number): Promise<$default>"));
+}
+
+fn meter_schema(source: &str) -> ModuleSchema {
+    let mut schema = parse::read(source, "local/meter").unwrap().0.schema;
+    schema.providers[0].targets = crate::tests::all_targets(&Target::ALL);
+    schema
+}
+
+#[test]
+fn result_names_only_conflict_with_types_the_bindings_use() {
+    for name in [
+        "Option",
+        "Vec",
+        "List",
+        "ExactNativeInstance",
+        "Some",
+        "Ok",
+        "Err",
+        "Array",
+        "Uint8Array",
+        "ExactHandle",
+        "Task",
+        "AsyncStream",
+        "CaseIterable",
+        "CodingKeys",
+        "UI",
+        "VIEWS",
+        "WriteText",
+        "Editor",
+        "Presentations",
+        "Presenter",
+        "Double",
+    ] {
+        let schema = meter_schema(&format!(
+            "type {name} = {{ label: string }}\nmodule:\n  async read() -> {name}\n"
+        ));
+        let export = export::export_declaration_json(&schema).unwrap();
+        let doc: Value = serde_json::from_str(&export).unwrap();
+        assert_eq!(doc["operations"][0]["answers"], name);
+        assert_eq!(doc["shapes"][name]["label"]["type"], "string");
+    }
+}
+
+#[test]
+fn working_identifiers_keep_their_exported_names() {
+    for (words, declaration, key) in [
+        (
+            "receiver get TypeError tailrec fileprivate bool",
+            "module:\n  async read($: string) -> string",
+            "/operations/0/options/$",
+        ),
+        (
+            "then JSONEncoder JSONDecoder target",
+            "module:\n  async read($: number) -> string",
+            "/operations/0/options/$",
+        ),
+        (
+            "Copy later Error Json",
+            "type Reading = { $: string }\nmodule:\n  async read(x: string) -> Reading",
+            "/shapes/Reading/$",
+        ),
+        (
+            "unavailable deinit Bool default_ __owned sliceName",
+            "module:\n  view test-box:\n    command focus($: string) once",
+            "/views/test-box/commands/0/args/0/name",
+        ),
+        (
+            "extern noncopyable noDerivative fields derivative",
+            "module:\n  view test-box:\n    command $(label: string) once",
+            "/views/test-box/commands/0/name",
+        ),
+        (
+            "nonsending setparam static tag number names",
+            "module:\n  view test-box:\n    event $(payload: string)",
+            "/views/test-box/events/0/name",
+        ),
+        (
+            "objc reverse require Operations v companion",
+            "module:\n  async $() -> string",
+            "/operations/0/name",
+        ),
+        (
+            "declare addressWithOwner func Editor LocalMeterCoreSlice dynamicType",
+            "module:\n  view test-box:\n    prop $: number",
+            "/views/test-box/props/0/name",
+        ),
+        (
+            "RawValue Class Key Hashable NaN",
+            "type $ = { label: string }\nmodule:\n  async read(x: string) -> $",
+            "/operations/0/answers",
+        ),
+        (
+            "dependsOn XCTest Option debugger this namespace",
+            "module:\n  view test-box:\n    command $() once",
+            "/views/test-box/commands/0/name",
+        ),
+    ] {
+        for name in words.split_whitespace() {
+            let schema = meter_schema(&declaration.replace('$', name));
+            let export = export::export_declaration_json(&schema).unwrap();
+            let doc: Value = serde_json::from_str(&export).unwrap();
+            let value = doc.pointer(&key.replace('$', name)).expect(name);
+            if key.ends_with('$') {
+                assert!(value.is_object(), "{name}");
+            } else {
+                assert_eq!(value, name);
+            }
+        }
+    }
+}
+
+#[test]
+fn typescript_accepts_symbol_as_a_parameter() {
+    let schema = meter_schema("module:\n  async read(symbol: string) -> string\n");
+    let ts = codegen::generate_typescript_dts(&schema).content;
+    assert!(
+        ts.contains("export function read(symbol: string): Promise<string>;"),
+        "{ts}"
+    );
+}
+
+#[test]
+fn linux_preserves_property_diagnostics_for_unescaped_fields() {
+    let schema = meter_schema("module:\n  view test-box:\n    prop Editor: number\n");
+    let linux = codegen::generate_linux(&schema).unwrap();
+    assert!(
+        linux.contains(
+            r#"props.get("Editor").ok_or("missing editor")?.parse().map_err(|_| "invalid editor")"#
+        ),
+        "{linux}"
+    );
+}
+
+#[test]
+fn emitted_type_references_reserve_their_host_names() {
+    for (host, name, member) in [
+        ("Rust", "Vec", "async send(data: bytes) -> string"),
+        ("Rust", "Vec", "async send(data: string[]) -> string"),
+        (
+            "Rust",
+            "Option",
+            "async send(value: option<string>) -> string",
+        ),
+        ("Kotlin", "List", "async send(data: string[]) -> string"),
+        (
+            "TypeScript",
+            "Array",
+            "async send(data: string[]) -> string",
+        ),
+        (
+            "TypeScript",
+            "Uint8Array",
+            "async send(data: bytes) -> string",
+        ),
+        ("Swift", "Double", "async send(value: number) -> string"),
+        ("Swift", "Double", "view test-box:\n    prop amount: number"),
+        ("Swift", "Double", "stream values: number lossless(2)"),
+        (
+            "Swift",
+            "CancellationError",
+            "stream values: string latest-value",
+        ),
+        ("Swift", "AsyncStream", "stream values: string lossless(2)"),
+        (
+            "Swift",
+            "ExactNativeInstance",
+            "view test-box:\n    prop name: string",
+        ),
+        ("Rust", "Editor", "present show() -> string"),
+        ("Rust", "Presenter", "present show() -> string"),
+        ("Rust", "Presentations", "present show() -> string"),
+    ] {
+        let schema = meter_schema(&format!(
+            "type {name} = {{ label: string }}\nmodule:\n  async read() -> {name}\n  {member}\n"
+        ));
+        let errors = schema.validate().expect_err(member);
+        assert!(
+            errors.iter().any(|e| e.path == format!("shapes.{name}")
+                && e.message.contains(host)
+                && e.message.contains(name)
+                && !e.fix.is_empty()),
+            "{member}: {errors:?}"
+        );
+    }
+}

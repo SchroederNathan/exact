@@ -1,5 +1,13 @@
 import UIKit
 
+typealias SceneAckHandler = (CFRunLoopObserver?, CFRunLoopActivity) -> Void
+
+@MainActor func sceneContentDidLayoutHook(
+  _ view: SessionView, _ content: UIView, layout: Bool = false
+) {
+  if let c = content as? SceneContent { view.scheduleOwnerReport(c, layout: layout) }
+}
+
 enum ProbeTable { case viewmargins }
 enum SceneTable: UInt32 { case controllermargins, scrollposition }
 struct Revision {
@@ -52,9 +60,12 @@ final class ProbeSnapshot {
 // The fold probe uses page views without presenting a navigation controller.
 struct ProbeSheets {
   var resizingSheet = false
+  weak var heldSheetLayout: UIView?
+  var boundsUpdatePending = false
+  var order: [UInt32] = []
   func group(of nav: UINavigationController) -> UInt32? { nil }
   let dismissalOwners: [UInt32: (UInt64, UInt32, UInt32)] = [:]
-  let navigation: [UInt32: UINavigationController] = [:]
+  var navigation: [UInt32: UINavigationController] = [:]
 }
 
 @MainActor func settleWindowPlacement(_ host: SessionView, from previous: CGSize) {
@@ -62,6 +73,16 @@ struct ProbeSheets {
 }
 
 extension SessionView {
+  func isPushing(_: UIViewController) -> Bool { false }
+
+  func layoutEntries(containersOnly: Bool) {
+    guard containersOnly, let sidebar = controllers[43]?.viewIfLoaded else { return }
+    controllers[42]?.viewIfLoaded?.frame =
+      bounds.divided(
+        atDistance: sidebar.bounds.width, from: .minXEdge
+      ).remainder
+  }
+
   func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
     fatalError("unexpected sheet dismissal")
   }
@@ -80,6 +101,104 @@ let readsVerticalBarEdge = true
     return raw.uint8Value + 1
   }
   return 0
+}
+
+extension FoldHostProbeMain {
+  static func pendingObserver() -> CFRunLoopObserver {
+    CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, 0) {
+      _, _ in
+    }
+  }
+
+  static func windowTransition() {
+    let screen = ScreenController()
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 669, height: 951))
+    screen.view.frame = window.bounds
+    window.addSubview(screen.view)
+    let host = SessionView(frame: window.bounds)
+    screen.sessions = [host]
+    screen.view.addSubview(host)
+    defer { FoldHost.detach(from: host) }
+    let page = SceneContent(frame: host.bounds)
+    page.tag = 7
+    page.host = host
+    let detail = UIViewController()
+    detail.view = page
+    host.controllers[42] = detail
+    host.addSubview(page)
+    host.viewport = host.bounds.size
+    probe_contain()
+    defer { probe_cover() }
+    let sidebar = SceneContent(frame: CGRect(x: 0, y: 0, width: 220, height: 951))
+    sidebar.tag = 8
+    sidebar.host = host
+    let primary = UIViewController()
+    primary.view = sidebar
+    host.controllers[43] = primary
+    host.entryByNode[8] = ProbeEntry(visit: 43)
+    host.addSubview(sidebar)
+    let initial = probe_second_calls()
+    window.layoutIfNeeded()
+    drainOwnerReports()
+    check(probe_second_calls() == initial + 1, "missing initial sidebar measurement")
+    sidebar.removeFromSuperview()
+    host.controllers[43] = nil
+    let change = BackTransition(from: screen, to: screen, interactive: false)
+    change.transitionDuration = 0
+    let size = CGSize(width: 678, height: 466)
+    let before = probe_owner_calls()
+    let other = probe_second_calls()
+    let taken = host.takes
+    @MainActor func holdRevision() {
+      let observer = pendingObserver()
+      host.acknowledgement = observer
+      setViewportAck(host) { current, _ in
+        check(current === observer, "resize acknowledged a different revision")
+        host.acknowledgement = nil
+        setViewportAck(host, nil)
+      }
+    }
+    holdRevision()
+    host.nextTake = {
+      check(host.acknowledgement == nil, "the hinge report blocked the window")
+      holdRevision()
+      // UIKit lays out the returning sidebar before the host places both columns.
+      host.controllers[43] = primary
+      host.addSubview(sidebar)
+      sidebar.frame.size.height = size.height
+      sidebar.layoutIfNeeded()
+      check(probe_second_calls() == other, "returning sidebar published before column placement")
+      host.nextTake = {
+        check(host.acknowledgement == nil, "the window revision blocked the column measurements")
+      }
+    }
+    var completed = false
+    DispatchQueue.main.async {
+      screen.viewWillTransition(to: size, with: change)
+      _ = change.animate(alongsideTransition: nil) { _ in
+        check(host.viewport == size, "window waited past the resize transition")
+        check(
+          probe_owner_calls() == before + 1 && probe_owner().width == 458,
+          "detail used its old column at transition completion")
+        check(probe_second_calls() == other + 1, "sidebar waited past transition completion")
+        check(host.takes == taken + 2, "the column measurements need one shared publication")
+        completed = true
+      }
+      window.frame.size = size
+      screen.view.frame = window.bounds
+      host.frame = window.bounds
+      host.scheduleOwnerReport(page)
+      host.scheduleViewportUpdate()
+      window.layoutIfNeeded()
+      change.animations.forEach { $0(change) }
+      change.completions.forEach { $0(change) }
+    }
+    drainOwnerReports()
+    check(completed, "the resize coordinator missed completion")
+    check(
+      probe_owner_calls() == before + 1 && probe_second_calls() == other + 1,
+      "the queued callback repeated a consumed measurement")
+  }
 }
 
 extension FoldHostProbeMain {
@@ -537,6 +656,56 @@ extension FoldHostProbeMain {
 }
 
 extension FoldHostProbeMain {
+  static func returningPage() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let host = SessionView(frame: window.bounds)
+    window.addSubview(host)
+    let root = UIViewController()
+    let page = SceneContent(frame: host.bounds)
+    page.tag = 7
+    root.view = page
+    let nav = UINavigationController(rootViewController: root)
+    host.controllers[42] = root
+    host.addSubview(page)
+    page.host = host
+    let initial = probe_owner_calls()
+    page.setNeedsLayout()
+    page.layoutIfNeeded()
+    drainOwnerReports()
+    check(
+      probe_owner_calls() == initial + 1 && probe_owner().width == 390, "missing initial page width"
+    )
+
+    for width: CGFloat in [390, 510] {
+      let detail = UIViewController()
+      let change = BackTransition(from: detail, to: root, interactive: false)
+      host.controllers[43] = detail
+      page.removeFromSuperview()
+      let calls = probe_owner_calls()
+      let takes = host.takes
+      host.bounds.size.width = width
+      // willShow posts Back. UIKit lays out the destination before the scene removes Detail.
+      host.postedPops[ObjectIdentifier(nav)] = ObjectIdentifier(change)
+      page.frame = host.bounds
+      host.addSubview(page)
+      page.safeAreaInsetsDidChange()
+      check(probe_owner_calls() == calls, "Back sampled before layout")
+      page.setNeedsLayout()
+      page.layoutIfNeeded()
+      let firstWidth = probe_owner().width
+      let firstTakes = host.takes - takes
+      host.controllers[43] = nil
+      drainOwnerReports()
+      check(probe_owner_calls() == calls + 1, "expected one report for the returning page")
+      if width == 390 {
+        check(firstTakes == 0, "Back at a fixed size forced a layout turn")
+      } else {
+        check(firstWidth == 510 && firstTakes == 1, "Back committed the previous page width")
+      }
+      host.postedPops.removeAll()
+    }
+  }
+
   // The first layout enqueues a report. Its take can enqueue a second one.
   static func displayOwner(_ host: SessionView, _ page: SceneContent) {
     host.rotatingFrom = nil
@@ -635,6 +804,7 @@ extension FoldHostProbeMain {
   }
 
   static func unchangedPlacement() {
+    windowTransition()
     windowPadding()
     let old = CGSize(width: 466, height: 678)
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 951, height: 669))
@@ -649,9 +819,10 @@ extension FoldHostProbeMain {
     probe_set_sample_result(1)
     resize()
     check(host.restoredPlacements == [old], "unchanged placement kept the temporary window size")
-    host.nextTake = { [weak host] in host?.acknowledgement = 1 }
+    let pending = pendingObserver()
+    host.nextTake = { [weak host] in host?.acknowledgement = pending }
     resize()
-    check(host.acknowledgement == 1, "resize did not take the new scene")
+    check(host.acknowledgement === pending, "resize did not take the new scene")
     check(host.restoredPlacements == [old], "pending scene replayed an old placement")
     host.acknowledgement = nil
     host.rotatingFrom = old
@@ -924,5 +1095,50 @@ extension FoldHostProbeMain {
         value.x == (axes & 32 == 0 ? 0 : -3.5) && value.y == (axes & 64 == 0 ? 0 : 7)
           && value.height == 440, "wrong content guide axes")
     }
+  }
+}
+
+extension FoldHostProbeMain {
+  static func indicatorOnly(_ host: SessionView, _ port: ProbeScroll, _ band: UIEdgeInsets) {
+    let original = port.collectionViewLayout
+    let layout = UICollectionViewFlowLayout()
+    layout.scrollDirection = .horizontal
+    port.collectionViewLayout = layout
+    port.layoutIfNeeded()
+    host.terms.overlap.right = 12
+    let margin = UIEdgeInsets(top: 5, left: 0, bottom: 0, right: 3)
+    for paid: Float in [0, 24, Float(band.right)] {
+      host.padding.right = paid
+      host.applyReportedInsets()
+      let edge = port.adjustedContentInset.right
+      check(edge == band.right - CGFloat(paid), "missing native side adjustment")
+      port.contentOffset.x = 48
+      let reader = port.contentOffset
+      let writes = port.contentWrites
+      for policy: ViewportScrollInsets.Policy? in [
+        .init(vertical: margin), .init(automaticIndicators: false, horizontal: margin), nil,
+      ] {
+        host.policy = policy
+        host.applyReportedInsets()
+        let credit = host.scrollInsets.applied[11]?.reorder.edges.right ?? 0
+        check(credit == CGFloat(paid), "indicator changed padding credit")
+        check(
+          port.adjustedContentInset.right == edge && port.contentWrites == writes,
+          "indicator changed content from \(edge) to \(port.adjustedContentInset.right)")
+        check(port.contentOffset == reader, "indicator moved the reader")
+        check(
+          port.verticalScrollIndicatorInsets == (policy?.vertical ?? .zero)
+            && port.horizontalScrollIndicatorInsets == (policy?.horizontal ?? .zero),
+          "indicator change did not reach its track")
+      }
+      host.policy = .init(content: margin)
+      host.applyReportedInsets()
+      check(port.adjustedContentInset.right == edge + margin.right, "margin replaced native space")
+      host.policy = nil
+      host.applyReportedInsets()
+    }
+    port.collectionViewLayout = original
+    port.layoutIfNeeded()
+    host.padding.right = 0
   }
 }

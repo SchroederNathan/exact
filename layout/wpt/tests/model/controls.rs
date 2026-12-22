@@ -1,7 +1,8 @@
 //! Native control metrics and the layout contexts that can use them.
 use super::{
-    css_whitespace, grid_labels, parity, values, BTreeMap, BTreeSet, Child, Display, Document,
-    FloatSide, LengthValue, Position, Resolved, VerticalAlign, WhiteSpace, Writing,
+    css_whitespace, first_line::NestedGridBox, grid_labels, parity, values, BTreeMap, BTreeSet,
+    Child, Display, Document, FloatSide, LengthValue, Position, Resolved, VerticalAlign,
+    WhiteSpace, Writing,
 };
 use crate::{
     document::{form_control, DomNode},
@@ -31,6 +32,7 @@ pub(super) fn declarations(
     item: bool,
     parent: Option<&Resolved>,
     rules: &BTreeMap<String, String>,
+    nested_grid_box: Option<NestedGridBox>,
 ) -> Result<(), String> {
     let display = rules.get("display").map(String::as_str);
     let select = name == "select";
@@ -38,6 +40,12 @@ pub(super) fn declarations(
     let button = name == "button" && matches!(display, Some("flex" | "grid"));
     let field =
         matches!(name, "input" | "textarea") && parent.is_some_and(|p| p.display == Display::Flex);
+    if name == "input"
+        && nested_grid_box == Some(NestedGridBox::Item)
+        && parent.is_some_and(|p| p.nested_grid_box == Some(NestedGridBox::Baseline))
+    {
+        return Ok(());
+    }
     if button || item || contained || field || select {
         if !rules.iter().all(|(key, value)| match key.as_str() {
             "display" => button || (contained && display == Some("inline-block")),
@@ -216,6 +224,7 @@ pub(super) fn prepare(
     computed: &mut [parity::Computed],
     leaves: &mut [Option<Rc<dyn MeasureLeaf>>],
     generated: bool,
+    grid_fields: &BTreeSet<usize>,
 ) -> Result<BTreeSet<usize>, String> {
     let mut labels = BTreeSet::new();
     let elements = &doc.elements;
@@ -247,6 +256,10 @@ pub(super) fn prepare(
     });
     for (id, control) in controls {
         let parent = control.parent.ok_or("form control")?;
+        if grid_fields.contains(&id) {
+            leaves[id] = Some(Rc::new(field_metrics(control)?));
+            continue;
+        }
         if control.name == "button" && matches!(styles[id].display, Display::Flex | Display::Grid) {
             if parent != body || !doc.actions.is_empty() || styles[id].writing != Writing::default()
             {

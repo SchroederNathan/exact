@@ -3501,12 +3501,13 @@
         ]
       ],
       "rules": {
-        "flags": "bit 0 checked, bit 1 indeterminate, bit 2 has_range_bounds. Date and Time use bit 3 for min and bit 4 for max. Date counts whole days since 1970-01-01. Time counts whole minutes from midnight. File uses bit 5 for multiple selection and the node text for its accept list."
+        "flags": "bit 0 checked, bit 1 indeterminate, bit 2 has_range_bounds. Date and Time use bit 3 for min and bit 4 for max. Date counts whole days since 1970-01-01. Time counts whole minutes from midnight. File uses bit 5 for multiple selection, bit 6 for a cancel handler and the node text for its accept list."
       }
     },
     {
       "name": "Shortcut",
       "rows": "shortcuts",
+      "standalone": "shortcuts",
       "feature": "native",
       "presented": true,
       "key": [
@@ -5653,6 +5654,7 @@
   },
   "audio_version_bit": 65536,
   "hatches_version_bit": 131072,
+  "shortcuts_version_bit": 262144,
   "native_version": 295,
   "admission_version": 296,
   "field_traits": {
@@ -6133,6 +6135,10 @@
     [
       "history-swipe",
       47
+    ],
+    [
+      "file-cancel",
+      48
     ]
   ],
   "geometry_events": [

@@ -27,9 +27,9 @@ pub use layout::layout_link;
 mod native;
 pub use native::{
     admit_ios, admit_ios_account, admit_ios_with_sites, android_presenter_refusals,
-    app_clipboard_writer, check_android_commands, clipboard_writer, emit_appkit,
-    emit_appkit_development, emit_apple_with_sites, emit_module_development, emit_native,
-    emit_native_with_colours, emit_uikit, emit_uikit_development, enable_plan_updates,
+    app_clipboard_writer, check_android_commands, check_android_static_plan, clipboard_writer,
+    emit_appkit, emit_appkit_development, emit_apple_with_sites, emit_module_development,
+    emit_native, emit_native_with_colours, emit_uikit, emit_uikit_development, enable_plan_updates,
     paint_refusal, uikit_filter_repair, uikit_paint_repair, unlinked_uikit_paint,
     AndroidPresenterRefusal, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
 };
@@ -44,7 +44,7 @@ pub mod tier2;
 
 pub use development::development;
 pub use fonts::{
-    plan_uses_android_typography, plan_uses_custom_fonts, plan_uses_font_typography,
+    material_sp, plan_uses_android_typography, plan_uses_custom_fonts, plan_uses_font_typography,
     plan_uses_select, serialize_custom_font_stacks,
 };
 pub use predicates::{
@@ -1181,22 +1181,26 @@ fn style_entries(
         let forms = exact_core_plan::guarded_forms::<STYLE_CHOICES>;
         let Some(forms) = forms(p, &b, parse_fn) else {
             if literal.is_none() {
+                if id == StyleId::TextColor
+                    || matches!(
+                        field,
+                        Some(F::Background | F::PressBackgroundColor | F::Border(_))
+                    )
+                {
+                    open_srgb = true;
+                    style::open_roles(p, &b, parse_fn, &mut arm)?;
+                }
                 if native::supports_open_paint(host, id, field) {
                     paints = true;
                     bound_paint = true;
                     open_paint = true;
                     root_paint |= matches!(field, Some(F::Corner(_)));
-                    open_srgb |= matches!(
-                        field,
-                        Some(F::Background | F::PressBackgroundColor | F::Border(_))
-                    );
                     open_scalar = true;
                 } else if paint {
                     paint_gaps.push(AdmissionSite::Binding(exact_plan::BindingsId(index as u32)));
                 } else if operand.is_some_and(exact_core_plan::open_style_supported) {
                     computed = true;
                     open_scalar = true;
-                    open_srgb |= id == StyleId::TextColor;
                     // Regional rows need the mounted table even without baked constants.
                     let binding = exact_plan::BindingsId(index as u32);
                     if id.codec() == exact_kernel_style::StyleCodec::Dimension

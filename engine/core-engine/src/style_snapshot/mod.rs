@@ -407,19 +407,7 @@ impl Scope for DevScope<'_> {
 
     fn resource(&mut self, index: u32, part: ResourcePart, _pc: usize) -> Result<Value, Trap> {
         if let Some(reads) = &mut self.tracked_reads {
-            use ResourcePart as P;
-            let op = match part {
-                P::Value => Opcode::LoadResource,
-                P::Pending => Opcode::PendingResource,
-                P::Failed => Opcode::FailedResource,
-                P::Current => Opcode::CurrentResource,
-                P::HasMore => Opcode::HasMoreResource,
-                P::Capped => Opcode::CappedResource,
-                P::PendingMore => Opcode::PendingMoreResource,
-                P::FailedMore => Opcode::FailedMoreResource,
-                P::FailureMore => Opcode::FailureMoreResource,
-            };
-            reads.push((op, u64::from(index)));
+            reads.push((part.opcode(), u64::from(index)));
         }
         let i = index as usize;
         let flag = |v: &[bool]| Ok(Value::Bool(v.get(i).copied().unwrap_or(false)));

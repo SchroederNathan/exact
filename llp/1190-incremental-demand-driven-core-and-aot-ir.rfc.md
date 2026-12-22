@@ -1507,7 +1507,9 @@ supplies every read, borrow its set for both uses
 If one changed cell belongs to that binding alone, evaluate it again
 in the row's frame.
 Both the value before theme resolution and the set of cells must match.
-An equal result from a different branch can need a new subscription.
+A branch that keeps the same color can add or drop a subscription.
+Check both transitions and the next selection change
+(`a_color_branch_with_equal_output_replaces_its_readers`).
 
 A keyed region that is a node's only content inside an occurrence is kept the same way, with the frames that enclose it from the outermost, its context and the slot of the node it fills. Its cells are its own, not its occurrence's: a change it alone reads, or a local write under its site, turns it inside its rebuilt frames, and only an occurrence whose own reads change renders whole, keeping its nested regions afresh. One level is kept.
 

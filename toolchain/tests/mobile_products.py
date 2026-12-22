@@ -739,16 +739,20 @@ class Products(unittest.TestCase):
         expo.prepare(args)
         self.assertEqual((args.out / "update.json").read_bytes(), head)
 
+    def android_xml(self, minimum):
+        return ('<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+                'package="dev.exact.shop" android:versionCode="1" android:versionName="1.0">'
+                f'<uses-sdk android:minSdkVersion="{minimum}" android:targetSdkVersion="36"/>'
+                '<application android:label="Shop"/></manifest>')
+
     def test_android_manifest_cannot_drift(self):
-        xml = ('<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
-               'package="dev.exact.shop" android:versionCode="1" android:versionName="1.0">'
-               '<uses-sdk android:targetSdkVersion="36"/><application android:label="Shop"/>'
-               '</manifest>')
+        xml = self.android_xml(29)
         meta = dict(id="dev.exact.shop", name="Shop", version="1.0", build="1", rehearsal=True)
         release.android_manifest(xml, meta)
         with self.assertRaises(ValueError):
             release.android_manifest(xml, dict(meta, rehearsal=False))
-        for old, bad in [("36", "28"), ("dev.exact.shop", "dev.other"), ("1.0", "1.1"),
+        for old, bad in [("36", "28"), ("36", "37"), ("29", "30"), ('android:minSdkVersion="29"', ""),
+                         ("dev.exact.shop", "dev.other"), ("1.0", "1.1"),
                          ("<application ", '<application android:debuggable="true" '),
                          ("<application ", '<application android:usesCleartextTraffic="true" ')]:
             with self.assertRaises(ValueError):
@@ -756,12 +760,32 @@ class Products(unittest.TestCase):
         game = dict(meta, world="plant-life")
         vulkan = ('<uses-feature android:name="android.hardware.vulkan.version" '
                   'android:required="true" android:version="0x00401000"/>')
-        xml = xml.replace("<uses-sdk ", '<uses-sdk android:minSdkVersion="33" ')
-        xml = xml.replace("<application ", vulkan + "<application ")
+        xml = self.android_xml(33).replace("<application ", vulkan + "<application ")
         release.android_manifest(xml, game)
         for old, bad in [(vulkan, ""), ("33", "29"), ("0x00401000", "0x00400000"), ("true", "false")]:
             with self.subTest(old=old), self.assertRaises(ValueError):
                 release.android_manifest(xml.replace(old, bad), game)
+
+    def test_android_minimum_comes_from_approved_app(self):
+        root, meta = self.prepared("android")
+        meta["rehearsal"] = True
+        path = self.app / "app.json"
+        config = json.loads(path.read_bytes())
+        for minimum in [30, 28, 37, "30", None]:
+            config["host"] = {"android": {"minSdkVersion": minimum}}
+            path.write_bytes(release.encode(config))
+            meta["source"] = release.source_id(self.app)
+            (root / "input.json").unlink(missing_ok=True)
+            approval = release.seal(root, meta)
+            with self.subTest(minimum=minimum), patch.dict(release.os.environ, {}, clear=True):
+                if minimum == 30:
+                    approved = release.approve(self.app, root, approval, "android", "", "")
+                    release.android_manifest(self.android_xml(30), approved)
+                    with self.assertRaisesRegex(ValueError, "minimum API 30"):
+                        release.android_manifest(self.android_xml(29), approved)
+                else:
+                    with self.assertRaisesRegex(ValueError, "host.android.minSdkVersion"):
+                        release.approve(self.app, root, approval, "android", "", "")
 
     def test_ci_plans_the_exact_inputs_it_exports(self):
         guide = Path(__file__).resolve().parents[1] / "guides/ci-release.yml"

@@ -3,7 +3,7 @@ import UIKit
 /// Only selected when a grouped section can pin. Its section stays in the native
 /// hierarchy, so moving the header also moves its label and accessibility frame.
 class SectionScroll: SectionScrollBase {
-  private struct Header {
+  private struct Header: SectionHeading {
     weak var view: UIView?
     weak var paint: CALayer?
     let natural: CGFloat
@@ -19,7 +19,7 @@ class SectionScroll: SectionScrollBase {
   }
 
   private var headers: [Header] = []
-  private var active: Int?
+  private var pinned: Range<Int>?
   private var topCredit: CGFloat = 0
 
   fileprivate func setTopCredit(_ amount: CGFloat) {
@@ -53,12 +53,8 @@ class SectionScroll: SectionScrollBase {
           limit: max(0, container.frame.height - slot.maxY), local: slot.midY))
     }
     headers = next.sorted { $0.natural < $1.natural }
-    active = nil
+    pinned = nil
     positionHeaders()
-    // A jump can expose any intermediate section without making it active.
-    for (index, header) in headers.enumerated() where index != active {
-      header.move(to: header.natural)
-    }
   }
 
   // A drag can change the content offset before the next layout pass.
@@ -76,19 +72,7 @@ class SectionScroll: SectionScrollBase {
   private func positionHeaders() {
     guard !headers.isEmpty else { return }
     let edge = bounds.minY + adjustedContentInset.top + topCredit
-    var lo = 0
-    var hi = headers.count
-    while lo < hi {
-      let mid = (lo + hi) / 2
-      if headers[mid].natural <= edge { lo = mid + 1 } else { hi = mid }
-    }
-    let current = lo > 0 ? lo - 1 : nil
-    if let active, active != current {
-      let previous = headers[active]
-      previous.move(to: previous.natural)
-    }
-    if let current { headers[current].move(to: edge) }
-    active = current
+    pinned = headers.pinSections(clipTop: bounds.minY, edge: edge, previous: pinned)
   }
 }
 

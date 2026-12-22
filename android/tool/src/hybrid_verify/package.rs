@@ -1,9 +1,14 @@
 use super::*;
 use crate::activity::{manifest_link, write_manifest};
-use crate::build::{align, development_key, io, sign_aligned};
+use crate::build::{align, io};
+#[cfg(not(test))]
+use crate::build::{development_key, sign_aligned};
 use crate::sdk::tool_path;
+use crate::windows_host::Features;
 use exact_core_plan::presentation::literals::text_interface;
 use exact_plan::Plan;
+#[cfg(test)]
+use tests::{development_key, sign_aligned};
 
 #[cfg(windows)]
 pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
@@ -22,9 +27,13 @@ pub fn package_hybrid_to(
     let parent = output.parent().ok_or("Missing APK output directory")?;
     let scratch = io(tempfile::tempdir_in(parent), "create APK staging directory")?;
     let dir = &tool_path(scratch.path())?;
+    let expected = resolve_expectations(&HybridVerifyOptions {
+        app_dir: Some(app.into()),
+        ..Default::default()
+    })?;
     if assets.is_some() {
         check_resource_plan(stage, plan.ok_or("Missing Android plan")?)?;
-        link(sdk, app, dir)?;
+        link(sdk, app, dir, &expected)?;
     } else {
         let pack = stage.ok_or("Missing Android stage")?;
         io(
@@ -32,11 +41,18 @@ pub fn package_hybrid_to(
             "copy linked resources",
         )?;
     }
-    let from_host_jars = assemble(sdk, stage, dir, assets, plan)?;
+    let from_host_jars = assemble(sdk, stage, dir, assets, plan, expected.min_sdk)?;
+    if stage.is_some() {
+        let apk = io(fs::read(dir.join("aligned.apk")), "read aligned APK")?;
+        let archive = hybrid_directory(Cursor::new(&apk))?;
+        let entries = archive.entries(&apk, None, INVALID_ZIP);
+        crate::windows_host::check_host_api(entries, expected.min_sdk, from_host_jars)?;
+    }
     let key = dir.join("development.p12");
     development_key(sdk, &key, "365")?;
     let opts = HybridVerifyOptions {
         from_host_jars,
+        precompiled_host: stage.is_some(),
         apk: sign_aligned(sdk, dir, &key)?,
         app_dir: Some(app.into()),
         unstripped_android: Some(dir.join("host.so")),
@@ -54,14 +70,15 @@ fn assemble(
     dir: &Path,
     assets: Option<&Path>,
     plan: Option<&Plan>,
+    min_sdk: u32,
 ) -> Result<bool> {
     let payload = dir.join("payload");
     io(fs::create_dir(&payload), "stage hybrid APK inputs")?;
-    let jars = prepare_host(sdk, stage, dir, assets, plan)?;
+    let jars = prepare_host(sdk, stage, dir, assets, plan, min_sdk)?;
     let from_host_jars = jars.is_some();
     if let Some(jars) = jars {
         run(
-            sdk.dex(dir, HYBRID_MIN_SDK, "payload").args(jars),
+            sdk.dex(dir, min_sdk, "payload").args(jars),
             "compile Android host DEX",
         )?;
     } else {
@@ -109,10 +126,11 @@ fn prepare_host(
     dir: &Path,
     assets: Option<&Path>,
     plan: Option<&Plan>,
+    min_sdk: u32,
 ) -> Result<Option<[PathBuf; 2]>> {
     use crate::windows_host::{compile_rust, KOTLIN};
     use crate::{host_code, kotlin_lib, HostCode, HOST_JARS, STAGED_HOST};
-    let (src, lib, images) = if let Some(pack) = stage {
+    let (src, lib, features) = if let Some(pack) = stage {
         io(
             fs::copy(pack.join(STAGED_HOST), dir.join("host.so")),
             "stage Android library",
@@ -124,23 +142,23 @@ fn prepare_host(
                 let pack = absolute()?;
                 return Ok(Some(HOST_JARS.map(|name| pack.join(name))));
             }
-            HostCode::Kotlin(lib) => (absolute()?.join("kotlin"), lib, false),
+            HostCode::Kotlin(lib) => (absolute()?.join("kotlin"), lib, Features::default()),
         }
     } else {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let src = tool_path(&root.join(KOTLIN))?;
         let lib = kotlin_lib(&src)?;
-        let images = exact_core_link::plan_uses_images(plan.ok_or("Missing Android plan")?);
+        let features = Features::for_plan(plan.ok_or("Missing Android plan")?);
         let input = assets
             .ok_or("Missing Android assets")?
             .join("assets/app.plan");
-        compile_rust(&root, sdk, dir, &input, images)?;
-        (src, lib, images)
+        compile_rust(&root, sdk, dir, &input, &features, min_sdk)?;
+        (src, lib, features)
     };
-    compile_kotlin(sdk, &src, dir, &tool_path(&lib)?, images).map(Some)
+    compile_kotlin(sdk, &src, dir, &tool_path(&lib)?, &features).map(Some)
 }
 
-fn kotlin_sources(src: &Path, images: bool) -> Result<Vec<PathBuf>> {
+fn kotlin_sources(src: &Path, dir: &Path, features: &Features) -> Result<Vec<PathBuf>> {
     let mut sources = Vec::new();
     let stub = src.join("Tier2HostStub.kt").is_file();
     for entry in io(fs::read_dir(src), "list Kotlin sources")? {
@@ -152,15 +170,7 @@ fn kotlin_sources(src: &Path, images: bool) -> Result<Vec<PathBuf>> {
             sources.push(file);
         }
     }
-    if images {
-        sources.retain(|p| !p.ends_with("ExactSymbolStub.kt") && !p.ends_with("ImageStoreStub.kt"));
-        sources.push(src.join("symbols/ExactSymbolRenderer.kt"));
-        for name in ["AppFiles.kt", "ImageDiskCache.kt", "ImageStore.kt"] {
-            sources.push(src.join("images").join(name));
-        }
-        let hybrid = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hybrid");
-        sources.push(tool_path(&hybrid.join("compile/ImageResultsStub.kt"))?);
-    }
+    features.select_kotlin(src, dir, &mut sources)?;
     sources.sort();
     Ok(sources)
 }
@@ -170,9 +180,9 @@ fn compile_kotlin(
     src: &Path,
     dir: &Path,
     lib: &Path,
-    images: bool,
+    features: &Features,
 ) -> Result<[PathBuf; 2]> {
-    let sources = kotlin_sources(src, images)?;
+    let sources = kotlin_sources(src, dir, features)?;
     let runtime = lib.join("kotlin-stdlib.jar");
     let cp = std::env::join_paths([&sdk.jar, &runtime]).map_err(|e| e.to_string())?;
     let compiler = std::env::join_paths([lib.join("*")]).map_err(|e| e.to_string())?;
@@ -222,7 +232,7 @@ fn compile_only_classes(src: &Path) -> impl Iterator<Item = &'static str> {
     let placement = src.join("PlacementStub.kt").is_file();
     let commands =
         src.join("FieldCommandsStub.kt").is_file() && src.join("ListRevealsStub.kt").is_file();
-    "ImageEventsStubKt images/ImageResultsStubKt SettingsStubKt ScrollSnapStubKt
+    "ImageEventsStubKt images/ImageResultsStubKt SettingsStubKt ScrollSnapStubKt PopoverStubKt
         orientation/ScreenActivityStubKt power/WakeActivityStubKt OpenUrlStubKt ExactGradientsStubKt
         ExactPickerHostStubKt FieldCommandsStubKt SceneOverflowStubKt ListRevealsStubKt PlacementStubKt
         ExactLocalCallsStubKt ExactWallClockStubKt ExactPageStubKt ExactNativeViewHostStubKt GrowingFieldStubKt"
@@ -250,19 +260,14 @@ fn copy_dex(source: &Path, payload: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn link(sdk: &Sdk, app: &Path, dir: &Path) -> Result<()> {
-    let opts = HybridVerifyOptions {
-        app_dir: Some(app.into()),
-        ..Default::default()
-    };
-    let package = resolve_expectations(&opts)?.package;
+fn link(sdk: &Sdk, app: &Path, dir: &Path, expected: &HybridExpectation) -> Result<()> {
     let label = contract::Manifest::read(app)?
         .name
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('"', "&quot;");
-    let xml = include_str!("../../../hybrid/app/src/main/AndroidManifest.xml")
-        .replace("EXACT_PACKAGE", &package)
+    let xml = hybrid_manifest(expected.min_sdk)
+        .replace("EXACT_PACKAGE", &expected.package)
         .replace("EXACT_APP_NAME", &label);
     write_manifest(dir, &xml)?;
     run(&mut manifest_link(sdk, dir), "link Android resources").map(drop)
@@ -270,7 +275,7 @@ fn link(sdk: &Sdk, app: &Path, dir: &Path) -> Result<()> {
 
 pub fn check_resource_plan(stage: Option<&Path>, plan: &Plan) -> Result<()> {
     let Some(stage) = stage else {
-        return crate::windows_host::check_source_plan(plan);
+        return exact_core_link::check_android_static_plan(plan);
     };
     let archive = stage.join("unsigned.apk");
     let bytes = io(fs::read(archive), "read Android host pack")?;

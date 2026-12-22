@@ -79,6 +79,7 @@ component LocalChat:
   derive shown = age == 0 ? current : match history.at(history.length - age) { case some(pair) => pair, case none => current }
   derive readable = sent && !busy && !exporting && !reviewing && !choosing && (age > 0 || complete)
   derive readingReply = readable && !fullQuestion
+  derive canReuse = readable && fullQuestion && draft != shown.question && (draft == "" || (complete && !edited && draft == question))
   derive showingPartial = streamed && age == 0 && !complete && partial != ""
   derive showingReply = readingReply || showingPartial
   derive canKeep = readingReply && shown.reply.length <= 20000 && !shown.reply.includes("\u{0}")
@@ -122,6 +123,9 @@ component LocalChat:
     edited = true
     reviewing = false
     includePrevious = false
+  action reuseQuestion:
+    if canReuse:
+      setRangeText("draft", shown.question, 0, 4096, "end")
   action newMessage:
     if canStart:
       setRangeText("draft", "", 0, 4096, "end")
@@ -390,7 +394,11 @@ component LocalChat:
                 if readable:
                   row height=32 flex-shrink=0 gap=8 align-items="center":
                     button (readingReply ? "Read question" : "Read reply") press=switchPart testId="switch-part" width=128 height=32 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#eeedfc, #3b365d)" color="light-dark(#4741a9, #ddd8ff)" border-radius=6
+                    if canStart:
+                      button "New message" press=newMessage testId="new-message" aria-label="Clear sent text and write a new message" width=128 height=32 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#e4e3fb, #37345f)" color="light-dark(#3c36a0, #dddafe)" border-radius=6
                     column flex=1
+                    if canReuse:
+                      button "Use in draft" aria-label="Use this question in the draft" press=reuseQuestion testId="reuse-question" width=128 height=32 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#e4e3fb, #37345f)" color="light-dark(#35308a, #e9e7ff)" border-radius=6
                     if canKeep:
                       button "Copy reply" press=copyReply testId="copy-reply" width=104 height=32 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#e4e3fb, #37345f)" color="light-dark(#35308a, #e9e7ff)" border-radius=6
                       button "Save as .md" aria-label="Save reply as Markdown" press=saveReply testId="save-reply" width=110 height=32 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#e4e3fb, #37345f)" color="light-dark(#35308a, #e9e7ff)" border-radius=6
@@ -408,8 +416,6 @@ component LocalChat:
           text "Typing cancels this choice" font-size=14 color="light-dark(#545870, #c4c6dc)"
         elif exporting:
           text "Editing cancels export" font-size=14 color="light-dark(#545870, #c4c6dc)"
-        if canStart && leaving == "":
-          button "New message" press=newMessage testId="new-message" aria-label="Clear sent text and write a new message" width=128 height=36 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#e4e3fb, #37345f)" color="light-dark(#3c36a0, #dddafe)" border-radius=6
         if reviewing && leaving == "":
           button "Edit" press=revise testId="revise" width=110 height=36 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#e4e3fb, #37345f)" color="light-dark(#35308a, #e9e7ff)" border-radius=6
         if !reviewing && !exporting && leaving == "":

@@ -74,10 +74,13 @@ enum FoldHost {
 final class SceneContent: UIView {}
 
 final class SessionView: UIView {
+  struct Sheets { var resizingSheet = false }
+  var modals = Sheets()
   func scheduleOwnerReport(_ view: SceneContent) { preconditionFailure("unexpected route") }
   var editable = true
   var fieldValues = [UInt32: String]()
   var edits = [String]()
+  weak var selectionSource: UITextField?
   var cancellations = 0
   var snapshot: Snapshot?
   var session: UnsafeMutableRawPointer?
@@ -151,6 +154,8 @@ func exact_session_native_decision(
   _ ptr: UnsafeMutableRawPointer, _ answer: inout ExactSceneNativeDecision
 ) -> Bool { false }
 
+@MainActor func selectionObserver(_ field: UITextField) -> SessionView? { searchFieldOwner(field) }
+
 extension SessionView: UITextFieldDelegate {
   func remove(_ id: UInt32) { views.removeValue(forKey: id) }
   func testIdentifier(_ id: UInt32) -> String { "search" }
@@ -160,7 +165,8 @@ extension SessionView: UITextFieldDelegate {
   func fieldFace(_ id: UInt32) {}
   func textInputDidBegin(_ input: UITextField) {}
   func textInputDidEnd(_ input: UITextField) {}
-  func textFieldDidChangeSelection(_ field: UITextField) {}
+  func textInputDidChangeSelection(_ field: UITextField) {}
+  func observe(_ field: UITextField) { selectionSource = field }
   func edit(_ field: UITextField) {
     edits.append(field.text ?? "")
     fieldValues[UInt32(field.tag)] = field.text
@@ -186,6 +192,8 @@ func checkSearchClear() {
   let controller = source.navigationItem.searchController!
   let bar = controller.searchBar
   let field = bar.searchTextField
+  field.delegate?.textFieldDidChangeSelection?(field)
+  precondition(host.selectionSource === field, "header search lost the selection callback")
   let events = bar.delegate!
   // Moving the sheet between stops must update the retained native editor.
   for disabled in [true, false] {
@@ -276,6 +284,15 @@ private final class FadingLayer: CALayer {
   }
 }
 
+private final class ResizingLayer: CALayer {
+  override func animationKeys() -> [String]? { ["position", "bounds.size"] }
+  override func presentation() -> Self? {
+    let copy = Self.init()
+    copy.bounds.size.width = 450
+    return copy
+  }
+}
+
 @MainActor private func checkSidebarPublication() {
   let host = SessionView()
   let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
@@ -286,8 +303,19 @@ private final class FadingLayer: CALayer {
   for nav in [primary, secondary] {
     window.addSubview(nav.view)
     nav.view.layoutIfNeeded()
-    nav.navigationBar.layer.addSublayer(FadingLayer())
+    let fade = FadingLayer()
+    nav.navigationBar.layer.addSublayer(fade)
     precondition(host.barsMoving(), "visible bar released publication")
+    host.modals.resizingSheet = true
+    precondition(host.barsMoving(ignoringPushes: true), "sheet resize released an outgoing item")
+    fade.removeFromSuperlayer()
+    nav.navigationBar.layer.addSublayer(ResizingLayer())
+    precondition(!host.barsMoving(ignoringPushes: true), "bar geometry blocked a resizing sheet")
+    precondition(host.barsMoving(), "sheet resize hid bar movement from the idle check")
+    host.modals.resizingSheet = false
+    precondition(
+      host.barsMoving(ignoringPushes: true), "ordinary layout ignored moving bar geometry")
+    nav.navigationBar.layer.addSublayer(fade)
     nav.view.removeFromSuperview()
     precondition(!host.barsMoving(), "detached bar held publication")
   }

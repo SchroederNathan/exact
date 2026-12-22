@@ -37,16 +37,45 @@ extension SessionView {
 
   func queueImageSize(
     _ session: UInt64, _ revision: UInt64, _ id: UInt32, _ generation: UInt32,
-    _ source: String, _ size: CGSize?
+    _ source: String, _ size: CGSize?, buttonFace: Bool = false
   ) {
     let record = ExactSceneNaturalImageSize(
       session: session, revision: revision, node: id, generation: generation,
       width: Float(size?.width ?? 0), height: Float(size?.height ?? 0), source_offset: 0,
       source_count: 0)
     pendingImageSizes[id] = (record, source)
+    // Skip re-arming synchronous flush mid-flush; DispatchQueue.main.async still delivers it
+    if buttonFace && !flushingButtonFaceSizes { buttonFaceSizePending = true }
     guard !imageSizePosted else { return }
     imageSizePosted = true
     DispatchQueue.main.async { [weak self] in self?.reportImageSizes() }
+  }
+
+  func reportButtonFaceSize(_ node: UInt32, _ gen: UInt32, _ source: String, _ size: CGSize?) {
+    guard let snapshot else { return }
+    let h = snapshot.header
+    if let size {
+      return queueImageSize(h.session, h.revision, node, gen, source, size, buttonFace: true)
+    }
+    guard snapshot.node(node)?.generation == gen else { return }
+    let current = currentImageSource(snapshot, node)
+    let isSymbol = (snapshot.row(node, .imagesource) as ExactSceneImageSource?)?.kind == 2
+    if current.isEmpty || isSymbol {
+      queueImageSize(h.session, h.revision, node, gen, current, .zero, buttonFace: true)
+    }
+  }
+
+  func flushButtonFaceSizes() -> Bool {
+    // Leave a nested flush to the posted report, which still delivers it
+    guard buttonFaceSizePending, !flushingButtonFaceSizes, !pendingImageSizes.isEmpty else {
+      buttonFaceSizePending = false
+      return false
+    }
+    buttonFaceSizePending = false
+    flushingButtonFaceSizes = true
+    defer { flushingButtonFaceSizes = false }
+    reportImageSizes()
+    return true
   }
 
   func scheduleImagePriorityRebalance() {
@@ -212,6 +241,7 @@ extension SessionView {
   #endif
   private func reportImageSizes(onRefusal: (String) -> Void = { _ in }) {
     imageSizePosted = false
+    buttonFaceSizePending = false
     #if CANVAS
       guard acknowledgement == nil, let snapshot else { return }
     #endif

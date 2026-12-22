@@ -1,4 +1,4 @@
-use crate::{catalog::ROLES, support::Field};
+use crate::{catalog::ROLES, support::Field, vocab::StyleId::Animation};
 use alloc::{
     format,
     string::{String, ToString},
@@ -138,9 +138,15 @@ pub(super) fn repeated<'a, const SELECT: u32>(
             let none = Value::Option(None);
             let val = value.unwrap_or(&none);
             let decl = turn.declaration(node).ok_or(CoreFault::InvalidPlan)?;
-            return paint
-                .ok_or(CoreFault::InvalidPlan)?
-                .publish_host_style(plan, decl, style_id, val, turn, node);
+            let paint = paint.ok_or(CoreFault::InvalidPlan)?;
+            let result = paint.publish_host_style(plan, decl, style_id, val, turn, node);
+            #[cfg(any(test, exact_android_diagnostics))]
+            if unreadable(field, result) {
+                let ids = plan.node(exact_plan::NodesId(decl)).bindings;
+                let animation = |&id: &_| crate::BindingKey::is_style(&plan.binding(id), Animation);
+                refused.set(ids.iter().find(animation));
+            }
+            return result;
         }
         let mut names = Default::default();
         let result = publish::<SELECT>(plan, columns, field, turn, &mut names, node, value, None);
@@ -153,4 +159,9 @@ pub(super) fn repeated<'a, const SELECT: u32>(
         }
         result
     }
+}
+
+pub(super) fn unreadable(field: Field, result: Result<(), CoreFault>) -> bool {
+    let animation = field == Field::HostStyle(Animation as u16);
+    cfg!(any(test, exact_android_diagnostics)) && animation && result == Err(CoreFault::InvalidPlan)
 }

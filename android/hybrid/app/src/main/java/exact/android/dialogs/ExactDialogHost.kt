@@ -58,7 +58,7 @@ internal object DialogNative {
 /**
  * Alerts and action sheets use [AlertDialog] with a list when the actions exceed its
  * button slots. Sheets and popovers each have a [Dialog] with their own [ExactCanvasView]
- * and [ExactFieldHost] so input and accessibility stay inside the modal window.
+ * and [ExactFieldHost] for the authored subtree.
  */
 internal class ExactDialogHost(
     private val activity: ExactActivity,
@@ -78,7 +78,7 @@ internal class ExactDialogHost(
     private val onCreateSheetNativeViewHost: ((FrameLayout, ExactCanvasView) -> NativeViewHostSlot?)? = null,
     private val onSheetLocalScroll: () -> Unit,
     private val onCaptureHostFieldFocus: () -> ExactFieldHost.SavedFieldFocus? = { null },
-    private val onCaptureHostAxFocus: () -> Long = { 0L },
+    private val hostCanvas: () -> ExactCanvasView,
     private val onRestoreHostFocus: (ExactFieldHost.SavedFieldFocus?, Long) -> Unit = { _, _ -> },
     private val onDrainOwnerAndSettle: ((() -> Unit) -> Unit)? = null,
     private val onSurfaceActivityChanged: () -> Unit = {},
@@ -98,13 +98,15 @@ internal class ExactDialogHost(
         val kind: Int,
         val commanded: Boolean,
         val closedby: Int,
-        val open: Boolean,
+        val presentation: Int,
         val grabber: Int = GRABBER_AUTO,
         val title: String,
         val detents: String = "",
         val message: String,
         val actions: List<AlertActionSpec>,
     ) {
+        val open get() = presentation != 0
+        val popover get() = POPOVERS && presentation == 2
         fun syncSheet(state: SheetDetentState): Boolean = state.sync(detents, grabber, closedby != 0)
     }
 
@@ -155,6 +157,15 @@ internal class ExactDialogHost(
         var lastBottomRadius: Float = -1f,
     ) {
         var sheetNativeViewHost: NativeViewHostSlot? = null
+
+        fun destroyNativeViews() {
+            if (!EXACT_NATIVE_VIEWS_ENABLED) return
+            try {
+                sheetNativeViewHost?.onDestroyNativeViewHost()
+            } catch (t: Throwable) {
+                android.util.Log.w("Exact", "sheet native view destroy failed error=${t::class.java.simpleName}")
+            }
+        }
     }
 
     private val specs = HashMap<Int, DialogSpec>(4)
@@ -323,11 +334,15 @@ internal class ExactDialogHost(
         }
     }
 
-    private fun dispatchDismissDialog(dialogNode: Int, gen: Int, light: Boolean) {
+    private fun dispatchDismissDialog(dialogNode: Int, gen: Int, outsideTarget: Int = 0) {
         owner.execute {
             val h = handleProvider()
             if (h != 0L) {
-                DialogNative.dismissDialog(h, dialogNode, gen, light, nowMsProvider())
+                if (POPOVERS && outsideTarget != 0) {
+                    dismissPopover(h, dialogNode, gen, outsideTarget, nowMsProvider())
+                } else {
+                    DialogNative.dismissDialog(h, dialogNode, gen, true, nowMsProvider())
+                }
                 onDrainOwner()
             }
         }
@@ -336,13 +351,12 @@ internal class ExactDialogHost(
     private fun dispatchDismissDialogWithSettle(
         dialogNode: Int,
         gen: Int,
-        light: Boolean,
         onSettled: () -> Unit,
     ) {
         owner.execute {
             val h = handleProvider()
             if (h != 0L) {
-                DialogNative.dismissDialog(h, dialogNode, gen, light, nowMsProvider())
+                DialogNative.dismissDialog(h, dialogNode, gen, true, nowMsProvider())
             }
             val settle = onDrainOwnerAndSettle
             if (settle != null) {
@@ -377,13 +391,14 @@ internal class ExactDialogHost(
         val density = activity.resources.displayMetrics.density
         val w = if (card.width > 0) card.width.toFloat() else record.lastCardW.coerceAtLeast(1).toFloat()
         val h = if (card.height > 0) card.height.toFloat() else record.lastCardH.coerceAtLeast(1).toFloat()
-        val frame = computeSheetFrame(
+        val frame = computeSheetPredictiveBackFrame(
             rawProgress = pb.progress,
             swipeEdge = pb.swipeEdge,
             cardWidthPx = w,
             cardHeightPx = h,
             density = density,
             centered = record.spec.kind == 3,
+            popover = record.spec.popover,
         )
         card.pivotX = frame.pivotXPx
         card.pivotY = frame.pivotYPx
@@ -392,7 +407,7 @@ internal class ExactDialogHost(
         card.translationX = frame.txPx
         card.translationY = frame.tyPx
         record.predictiveBackTransformed = true
-        if (record.dialog.isShowing && abs(frame.dimAmount - record.lastDimAmount) >= 0.015f) {
+        if (!record.spec.popover && record.dialog.isShowing && abs(frame.dimAmount - record.lastDimAmount) >= 0.015f) {
             record.lastDimAmount = frame.dimAmount
             record.dialog.window?.setDimAmount(frame.dimAmount)
         }
@@ -503,7 +518,7 @@ internal class ExactDialogHost(
             }
             val promptField = isNativeAlert(spec.kind) && hasEditableDescendant(spec.node)
             val keep = held.spec.generation == spec.generation &&
-                held.isAlert == isNativeAlert(spec.kind) &&
+                held.spec.kind == spec.kind && held.spec.popover == spec.popover &&
                 (!held.isAlert || (!themeChanged && held.hasPromptField == promptField && sameAlertShape(held.spec, spec)))
             if (!keep) {
                 rebuildFrom = minOf(rebuildFrom, i)
@@ -637,7 +652,7 @@ internal class ExactDialogHost(
         val restoreAx = if (parentDialog != null) {
             parentDialog.sheetCanvas?.focusedAccessibilityTarget() ?: 0L
         } else {
-            onCaptureHostAxFocus()
+            hostCanvas().focusedAccessibilityTarget()
         }
         return PreservedRestore(parentDialogId, restoreField, restoreAx)
     }
@@ -655,7 +670,7 @@ internal class ExactDialogHost(
                     if (record.spec.closedby != 0 &&
                         record.predictiveBack?.phase != SheetPredictiveBackState.Phase.COMMITTING
                     ) {
-                        dispatchDismissDialog(record.spec.node, record.spec.generation, true)
+                        dispatchDismissDialog(record.spec.node, record.spec.generation)
                     }
                 }
                 true
@@ -730,7 +745,7 @@ internal class ExactDialogHost(
                             }
                             record.cancelRunnable = safety
                             record.sheetCard.postDelayed(safety, SHEET_COMMIT_SAFETY_TIMEOUT_MS)
-                            dispatchDismissDialogWithSettle(record.spec.node, record.spec.generation, true) {
+                            dispatchDismissDialogWithSettle(record.spec.node, record.spec.generation) {
                                 if (presented[record.spec.node] !== record) return@dispatchDismissDialogWithSettle
                                 if (record.cancelRunnable === safety) {
                                     record.sheetCard.removeCallbacks(safety)
@@ -748,7 +763,7 @@ internal class ExactDialogHost(
                     OnBackInvokedCallback {
                         if (record.backCallbackGen == gen && presented[record.spec.node] === record &&
                             topmostPresentedId() == record.spec.node && record.spec.closedby != 0
-                        ) dispatchDismissDialog(record.spec.node, record.spec.generation, true)
+                        ) dispatchDismissDialog(record.spec.node, record.spec.generation)
                     }
                 }
         try {
@@ -776,28 +791,29 @@ internal class ExactDialogHost(
         }
     }
 
-    /**
-     * Intercept outside taps on an [AlertDialog] BEFORE Android auto-dismisses it so `closedby`
-     * and `cancel` + `preventDefault()` negotiate cleanly without closing and re-opening the window.
-     */
-    private fun installOutsideTouchInterceptor(dialog: AlertDialog, record: PresentedDialog) {
+    private fun installOutsideTouchInterceptor(dialog: Dialog, record: PresentedDialog) {
         val win = dialog.window ?: return
-        val baseCallback = win.callback ?: return
-        win.callback = object : Window.Callback by baseCallback {
-            override fun dispatchTouchEvent(event: MotionEvent?): Boolean {
-                if (event != null && event.actionMasked == MotionEvent.ACTION_DOWN &&
-                    presented[record.spec.node] === record &&
-                    record.spec.closedby == 2
+        val base = win.callback ?: return
+        win.callback = object : Window.Callback by base {
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                val spec = record.spec
+                if (presented[spec.node] === record && spec.closedby == 2 &&
+                    record.predictiveBack?.phase != SheetPredictiveBackState.Phase.COMMITTING
                 ) {
-                    val decor = win.decorView
-                    val x = event.x
-                    val y = event.y
-                    if (x < 0f || y < 0f || x > decor.width || y > decor.height) {
-                        dispatchDismissDialog(record.spec.node, record.spec.generation, true)
+                    if (POPOVERS && spec.popover && event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                        val parent = presented[record.restoreParentDialogId]?.sheetCanvas ?: hostCanvas()
+                        dispatchDismissDialog(spec.node, spec.generation, parent.outsidePressTarget(event))
+                        return true
+                    }
+                    // Intercept a modal alert's outside tap before Android cancels it.
+                    if (record.isAlert && event.actionMasked == MotionEvent.ACTION_DOWN &&
+                        (event.x < 0 || event.y < 0 || event.x > win.decorView.width || event.y > win.decorView.height)
+                    ) {
+                        dispatchDismissDialog(spec.node, spec.generation)
                         return true
                     }
                 }
-                return baseCallback.dispatchTouchEvent(event)
+                return base.dispatchTouchEvent(event)
             }
         }
     }
@@ -934,7 +950,7 @@ internal class ExactDialogHost(
         attachBackAndShowListeners(dialog, record)
         dialog.setOnCancelListener {
             if (!record.programmaticDismiss && presented[record.spec.node] === record) {
-                dispatchDismissDialog(record.spec.node, record.spec.generation, true)
+                dispatchDismissDialog(record.spec.node, record.spec.generation)
             }
         }
         dialog.setOnDismissListener {
@@ -1091,7 +1107,7 @@ internal class ExactDialogHost(
             onDragDismiss = {
                 val r = recordRef
                 if (r != null && presented[spec.node] === r) {
-                    dispatchDismissDialogWithSettle(r.spec.node, r.spec.generation, true) {
+                    dispatchDismissDialogWithSettle(r.spec.node, r.spec.generation) {
                         if (presented[spec.node] === r) {
                             r.sheetCard?.animateToSelectedDetent()
                         }
@@ -1143,7 +1159,7 @@ internal class ExactDialogHost(
             spec = spec,
             sheetCanvas = sheetCanvas,
             sheetCard = card,
-            sheetBackdrop = backdrop,
+            sheetBackdrop = backdrop.takeUnless { spec.popover },
             sheetFieldHost = sheetFields,
             detentState = detentState,
             restoreParentDialogId = restore.parentDialogId,
@@ -1151,7 +1167,7 @@ internal class ExactDialogHost(
             restoreAxFocus = restore.axFocus,
         )
         recordRef = record
-        backdrop.setOnApplyWindowInsetsListener { v, insets ->
+        record.sheetBackdrop?.setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= 30) {
                 val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
                 v.setPadding(sys.left, sys.top, sys.right, sys.bottom)
@@ -1170,7 +1186,7 @@ internal class ExactDialogHost(
             }
             insets
         }
-        backdrop.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        record.sheetBackdrop?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             if (presented[record.spec.node] !== record) return@addOnLayoutChangeListener
             val (availW, availH) = resolveSheetAvailSize(backdrop, record.backdropInsetsApplied)
             detentState?.reportSize(availW, availH, sheetCanvas.height) { width, height ->
@@ -1204,6 +1220,13 @@ internal class ExactDialogHost(
         )
         dialog.window?.let { win ->
             win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            if (POPOVERS && spec.popover) {
+                // Android delivers the original gesture to the window below the card.
+                win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                win.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
+                installOutsideTouchInterceptor(dialog, record)
+                return@let
+            }
             win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             win.setDimAmount(DEFAULT_SHEET_DIM)
@@ -1215,30 +1238,24 @@ internal class ExactDialogHost(
                 win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             }
         }
-        backdrop.setOnClickListener {
+        record.sheetBackdrop?.setOnClickListener {
             if (presented[record.spec.node] === record &&
                 record.spec.closedby == 2 &&
                 record.predictiveBack?.phase != SheetPredictiveBackState.Phase.COMMITTING
             ) {
-                dispatchDismissDialog(record.spec.node, record.spec.generation, true)
+                dispatchDismissDialog(record.spec.node, record.spec.generation)
             }
         }
         attachBackAndShowListeners(dialog, record)
         dialog.setOnCancelListener {
             if (!record.programmaticDismiss && presented[record.spec.node] === record) {
-                dispatchDismissDialog(record.spec.node, record.spec.generation, true)
+                dispatchDismissDialog(record.spec.node, record.spec.generation)
             }
         }
         dialog.setOnDismissListener {
             detachBackHandler(record)
             card.cancelDetentAnimation()
-            if (EXACT_NATIVE_VIEWS_ENABLED) {
-                try {
-                    sheetNativeViews?.onDestroyNativeViewHost()
-                } catch (t: Throwable) {
-                    android.util.Log.w("Exact", "sheet native view destroy failed error=${t::class.java.simpleName}")
-                }
-            }
+            record.destroyNativeViews()
             sheetFields.destroy()
             sheetCanvas.destroyGestures()
             if (presented[record.spec.node] === record) {
@@ -1276,13 +1293,7 @@ internal class ExactDialogHost(
             presented.remove(spec.node)
             detachBackHandler(record)
             card.cancelDetentAnimation()
-            if (EXACT_NATIVE_VIEWS_ENABLED) {
-                try {
-                    sheetNativeViews?.onDestroyNativeViewHost()
-                } catch (dt: Throwable) {
-                    android.util.Log.w("Exact", "sheet native view destroy failed error=${dt::class.java.simpleName}")
-                }
-            }
+            record.destroyNativeViews()
             sheetFields.destroy()
             sheetCanvas.destroyGestures()
             try {
@@ -1336,6 +1347,7 @@ internal class ExactDialogHost(
                 lp.height = targetH
                 lp.gravity = gravity
                 card.layoutParams = lp
+                if (POPOVERS && spec.popover) record.dialog.window?.setLayout(wPx, targetH)
                 record.lastCardW = wPx
                 record.lastCardH = targetH
                 record.lastCardGravity = gravity
@@ -1418,13 +1430,7 @@ internal class ExactDialogHost(
         held.sheetCard?.cancelDetentAnimation()
         // Synchronously destroy sheet native views before Dialog.dismiss() posts OnDismissListener,
         // ensuring ExactNativeInstance.destroy() precedes ExactModule.destroy() and sheet recreation.
-        if (EXACT_NATIVE_VIEWS_ENABLED) {
-            try {
-                held.sheetNativeViewHost?.onDestroyNativeViewHost()
-            } catch (t: Throwable) {
-                android.util.Log.w("Exact", "sheet native view destroy failed error=${t::class.java.simpleName}")
-            }
-        }
+        held.destroyNativeViews()
         if (held.dialog.isShowing) {
             try {
                 held.dialog.dismiss()
@@ -1459,25 +1465,6 @@ internal class ExactDialogHost(
             val pivotXPx: Float,
             val pivotYPx: Float,
             val dimAmount: Float,
-        )
-
-        /** Compute Android Predictive Back preview transform for a bottom sheet or centered modal card. */
-        fun computeSheetFrame(
-            rawProgress: Float,
-            swipeEdge: Int,
-            cardWidthPx: Float,
-            cardHeightPx: Float,
-            density: Float,
-            centered: Boolean,
-            baseDim: Float = DEFAULT_SHEET_DIM,
-        ): SheetFrame = computeSheetPredictiveBackFrame(
-            rawProgress = rawProgress,
-            swipeEdge = swipeEdge,
-            cardWidthPx = cardWidthPx,
-            cardHeightPx = cardHeightPx,
-            density = density,
-            centered = centered,
-            baseDim = baseDim,
         )
 
         fun destructiveButtonColorStateList(): ColorStateList = ColorStateList(

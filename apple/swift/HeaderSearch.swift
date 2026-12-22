@@ -3,7 +3,7 @@ import UIKit
 
 // A sidebar clear can produce a cancel callback before the empty edit.
 // Let UIKit decide the clear and forward every other field delegate call.
-private final class SearchClear: NSObject, UISearchTextFieldDelegate {
+final class SearchClear: NSObject, UISearchTextFieldDelegate {
   weak var original: UITextFieldDelegate?
   var pending = false
 
@@ -39,12 +39,10 @@ private final class SearchEvents: NSObject, UISearchBarDelegate, UISearchControl
   private var cancellation: UInt64 = 0
   private var cancelled = false
   private let clear = SearchClear()
-  // UIKit can empty its field before dismissal. Only an unbound field
-  // needs a saved draft for a cancelled default action.
+  // Keep an unbound draft in case UIKit clears the field before a cancelled dismissal.
   private var draft: String?
 
-  // A search bar owns its text field delegate. A commit that only removes
-  // the marked range gives the bar no text change to forward.
+  // Removing a mark can commit a draft without a search bar text change.
   private var composition: CFRunLoopObserver?
 
   private func observeCommit(_ bar: UISearchBar) {
@@ -52,17 +50,14 @@ private final class SearchEvents: NSObject, UISearchBarDelegate, UISearchControl
     composition = CFRunLoopObserverCreateWithHandler(
       nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 0
     ) { [weak self, weak bar] observer, _ in
-      guard let self, let bar, let host = self.current(bar) else {
-        CFRunLoopObserverInvalidate(observer)
-        self?.composition = nil
-        return
+      if let self, let bar, let host = self.current(bar) {
+        let field = bar.searchTextField
+        guard field.markedTextRange == nil else { return }
+        if host.fieldValues[self.id] == nil && !self.cancelled { self.draft = field.text }
+        host.textInputDidChangeSelection(field)
       }
-      let field = bar.searchTextField
-      guard field.markedTextRange == nil else { return }
       CFRunLoopObserverInvalidate(observer)
-      self.composition = nil
-      if host.fieldValues[self.id] == nil && !self.cancelled { self.draft = field.text }
-      host.textFieldDidChangeSelection(field)
+      self?.composition = nil
     }
     CFRunLoopAddObserver(CFRunLoopGetMain(), composition, .commonModes)
   }
@@ -251,15 +246,11 @@ func floatingSearchEditor(_ nav: UINavigationController) -> UIView? {
     let editor = search.events.editor, let root = nav.viewIfLoaded,
     searchFieldOwner(editor) != nil
   else { return nil }
-  var current: UIView? = editor
-  while let view = current {
-    if view === nav.navigationBar || view.isHidden || view.accessibilityElementsHidden
-      || view.alpha <= 0.01
-    {
-      return nil
-    }
+  for view in sequence(first: editor as UIView, next: \.superview) {
+    guard view !== nav.navigationBar, !view.isHidden, !view.accessibilityElementsHidden,
+      view.alpha > 0.01
+    else { return nil }
     if view === root { return editor }
-    current = view.superview
   }
   return nil
 }
@@ -291,14 +282,7 @@ func preserveSidebarEdit(_ primary: UINavigationController) {
   else { return }
   let text = field.text
   // UIKit can replace the toolbar field. Positions belong to their original input.
-  let selection =
-    field.markedTextRange == nil
-    ? field.selectedTextRange.map { range in
-      (
-        field.offset(from: field.beginningOfDocument, to: range.start),
-        field.offset(from: field.beginningOfDocument, to: range.end)
-      )
-    } : nil
+  let selection = field.markedTextRange == nil ? field.textInputSelection : nil
   DispatchQueue.main.async {
     [weak primary, weak search, weak host, weak window, weak prior = field] in
     guard let window, window.isKeyWindow, !window.isHidden,
@@ -319,10 +303,8 @@ func preserveSidebarEdit(_ primary: UINavigationController) {
         return
       }
     }
-    if let (start, end) = selection, field.markedTextRange == nil, field.text == text,
-      let from = field.position(from: field.beginningOfDocument, offset: start),
-      let to = field.position(from: field.beginningOfDocument, offset: end),
-      let range = field.textRange(from: from, to: to)
+    if let selection, field.markedTextRange == nil, field.text == text,
+      let range = field.textInputRange(selection)
     {
       field.selectedTextRange = range
     }

@@ -706,8 +706,8 @@ pub(super) fn range_position(value: f64, min: f64, max: f64, state: &mut (u32, u
 }
 
 /// Carried `PropId::AccessibilityKeyShortcuts` string (`Table::Shortcut`, `LLP 1258.001` D2).
-#[cfg(all(exact_native, exact_host_appkit))]
-fn shortcut_prop(properties: &Properties) -> Option<String> {
+#[cfg(any(exact_shortcuts, all(exact_native, exact_host_appkit)))]
+pub(super) fn shortcut_prop(properties: &Properties) -> Option<String> {
     owned_text(properties, PropId::AccessibilityKeyShortcuts).filter(|v| !v.trim().is_empty())
 }
 

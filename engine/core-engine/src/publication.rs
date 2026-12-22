@@ -44,6 +44,8 @@ pub(super) struct Sites<const SELECT: u32> {
     pub history_policy: bool,
     #[cfg(exact_native)]
     pub dialogs: bool,
+    #[cfg(all(exact_native, exact_invokers))]
+    pub invokers: bool,
     #[cfg(exact_native)]
     pub submit: bool,
     #[cfg(exact_native)]
@@ -179,6 +181,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             portable_symbols: false,
             #[cfg(exact_native)]
             navigation,
+            #[cfg(all(exact_native, exact_invokers))]
+            invokers: exact_core_plan::native_tables::uses_invokers(plan),
             #[cfg(all(exact_native, exact_host_appkit))]
             history_policy: has("prop.navigationHistory"),
             #[cfg(exact_native)]
@@ -455,7 +459,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-            dialogs.publish(&mut tables, native_links, numbers, &rows, &reader)?;
+            dialogs.publish(&mut tables, native_links, numbers, &rows, &reader, core)?;
         }
         #[cfg(exact_native)]
         if self.reorder {
@@ -639,13 +643,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-            next.dialogs.publish(
-                &mut next.tables,
-                self.native.copied(),
-                numbers,
-                &next.rows,
-                &reader,
-            )?;
+            let (tables, rows) = (&mut next.tables, &next.rows);
+            next.dialogs
+                .publish(tables, self.native.copied(), numbers, rows, &reader, core)?;
         }
         Ok(next)
     }
@@ -1143,11 +1143,23 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         #[cfg(exact_native)]
-        if SELECT & exact_core_plan::CARRIED != 0 {
-            if let Some(fc) =
-                crate::carried::form_control_row(node, kind, &row.properties, &mut state)
-            {
-                side(sides, fc);
+        {
+            // A file input can listen for cancellation without any carried properties.
+            let cancel = cfg!(any(not(exact_core_product), exact_file_cancel))
+                && kind == Kind::File
+                && self
+                    .plan
+                    .node(exact_plan::NodesId(site.declaration))
+                    .handlers
+                    .iter()
+                    .any(|id| self.plan.handler(id).event == exact_plan::EventKind::Cancel);
+            if SELECT & exact_core_plan::CARRIED != 0 || cancel {
+                if let Some(mut fc) =
+                    crate::carried::form_control_row(node, kind, &row.properties, &mut state)
+                {
+                    fc.flags |= u32::from(cancel) << 6;
+                    side(sides, fc);
+                }
             }
         }
         #[cfg(exact_native)]
@@ -1307,6 +1319,10 @@ impl<const SELECT: u32> Sites<SELECT> {
         if let Some(label) = fields.label {
             insert(sides, exact_scene::Label::new(node), label);
         }
+        #[cfg(exact_shortcuts)]
+        if let Some(keys) = carried::shortcut_prop(&row.properties) {
+            insert(sides, exact_scene::Shortcut::new(node), keys);
+        }
         #[cfg(exact_native)]
         if let Some(carried) = carried_ref {
             #[cfg(exact_host_appkit)]
@@ -1350,7 +1366,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         if let Some((level, size, weight)) = fields.heading {
             side(sides, exact_scene::Heading::new(node, level, size, weight));
         }
-        let is_markdown = kind == Kind::Text && crate::carried::markdown_in(carried_ref);
+        let is_markdown = kind == Kind::Text && carried::markdown_in(carried_ref);
         if let Some(mut text) = fields.text {
             let record = Text::new(node);
             #[cfg(exact_native)]
@@ -1366,16 +1382,10 @@ impl<const SELECT: u32> Sites<SELECT> {
                     let pieces = exact_markdown::pieces(&text);
                     #[cfg(exact_native)]
                     if record.selectable != 0 && transform == 0 {
-                        crate::carried::publish_markdown_links(
-                            sides,
-                            node,
-                            &row.properties,
-                            &pieces,
-                        );
+                        carried::publish_markdown_links(sides, node, &row.properties, &pieces);
                     }
                     #[cfg(exact_apple_markdown)]
-                    let displayed =
-                        crate::carried::markdown::publish(pieces, core, row.id, node, sides)?;
+                    let displayed = carried::markdown::publish(pieces, core, row.id, node, sides)?;
                     #[cfg(not(exact_apple_markdown))]
                     let displayed = pieces.into_iter().map(|piece| piece.text).collect();
                     text = displayed;

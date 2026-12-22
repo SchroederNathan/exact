@@ -954,7 +954,6 @@ fn dataset_expression<const PRESENCE: bool>(
                 1
             }
             Op::DropLocal => continue,
-            Op::Some | Op::Unwrap | Op::Field | Op::Neg | Op::Not => 1,
             Op::Pop | Op::BindLocal => {
                 stack.pop()?;
                 continue;
@@ -962,51 +961,7 @@ fn dataset_expression<const PRESENCE: bool>(
             Op::Call => Stdlib::from_wire(id as u8)?.arity(),
             Op::List => id,
             Op::Record => plan.type_(TypesId(id as u32)).fields.len as usize,
-            Op::Add
-            | Op::Sub
-            | Op::Mul
-            | Op::Div
-            | Op::Rem
-            | Op::Eq
-            | Op::Ne
-            | Op::Lt
-            | Op::Le
-            | Op::Gt
-            | Op::Ge
-            | Op::Concat => 2,
-            Op::Return
-            | Op::Send
-            | Op::Command
-            | Op::CallActionProp
-            | Op::StoreSlot
-            | Op::Refresh
-            | Op::MoreResource
-            | Op::RetryResource => return None,
-            Op::Number
-            | Op::Bool
-            | Op::Str
-            | Op::None
-            | Op::Unit
-            | Op::LoadSlot
-            | Op::LoadDerive
-            | Op::LoadResource
-            | Op::LoadParam
-            | Op::LoadItem
-            | Op::LoadIndex
-            | Op::LoadBound
-            | Op::LoadLocal
-            | Op::PendingResource
-            | Op::FailedResource
-            | Op::CurrentResource
-            | Op::FailureResource
-            | Op::HasMoreResource
-            | Op::CappedResource
-            | Op::PendingMoreResource
-            | Op::FailedMoreResource
-            | Op::FailureMoreResource
-            | Op::PendingMutation
-            | Op::FailedMutation
-            | Op::FailureMutation => 0,
+            op => exact_core_eval::fixed_inputs(op)?,
         };
         let start = stack.len().checked_sub(pop)?;
         stack.truncate(start);

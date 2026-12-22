@@ -581,7 +581,11 @@ fn scoped_paint_follows_mounts() -> Result<()> {
             ("outlives-dark", json!([17, 34, 51, 255])),
             ("new-generation", json!([221, 238, 255, 255])),
         ] {
-            if mounts[sequence]["cold"] != expected || mounts[sequence]["live"] != expected {
+            if mounts[sequence]["cold"] != expected
+                || mounts[sequence]["live"] != expected
+                || mounts[sequence]["directCold"] != expected
+                || mounts[sequence]["directLive"] != expected
+            {
                 findings.push(format!(
                     "development={development} {sequence}: expected {expected}; got {mounts}"
                 ));
@@ -1212,9 +1216,10 @@ fn scoped_colour_change_is_bounded() -> Result<()> {
     let appearance = Appearance::saved(&device.id)?;
     let keep = ["head", "region", "accent", "scheme"];
     // A side-only scope change reads its changed scope rows and walks only the
-    // members of changed schemes. Each member can cause at most one paint.
+    // members of changed schemes. Dynamic SceneBox fills resolve through UIKit's
+    // view background without manual scope repaints; only layer-backed fills repaint.
     let check_work = |row: &Value, scroll: bool| {
-        let (paints, visits) = if scroll { (1, 4) } else { (2, 6) };
+        let (paints, visits) = if scroll { (0, 4) } else { (1, 6) };
         let work = &row["work"];
         work["attempts"] == 1
             && work["publications"] == 1

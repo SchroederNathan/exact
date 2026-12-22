@@ -454,21 +454,12 @@ fn code_reads_external(code: &[u8]) -> bool {
             op,
             Opcode::LoadSlot
                 | Opcode::LoadDerive
-                | Opcode::LoadResource
-                | Opcode::PendingResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource
                 | Opcode::PendingMutation
                 | Opcode::FailedMutation
                 | Opcode::FailureMutation
                 | Opcode::Call
-        ) {
+        ) || exact_core_eval::reads_resource(op)
+        {
             return true;
         }
         if op == Opcode::Return {

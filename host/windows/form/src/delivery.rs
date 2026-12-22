@@ -12,6 +12,7 @@ pub(crate) struct Viewport {
     pub pixels: (i32, i32),
     pub dpi: u32,
     pub text_scale: f32,
+    pub dark: bool,
     pub offset: i32,
     #[cfg(windows)]
     pub contrast: Option<exact_windows_editor::tsf::Contrast>,

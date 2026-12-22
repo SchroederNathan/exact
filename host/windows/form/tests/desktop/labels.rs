@@ -10,6 +10,7 @@ fn seeded_color_label_keeps_the_card_and_clips_to_one_line() -> Result<()> {
         let dc = surface.GetMemoryDC();
         let target = Line::software_target()?;
         let view = Viewport {
+            dark: false,
             text_scale: 1.,
             offset: 0,
             pixels: (200, 120),
@@ -95,6 +96,7 @@ fn seeded_contrast_replaces_the_page_and_visible_label_colors() -> Result<()> {
             text: COLORREF(0x51f3ff),
         };
         let view = Viewport {
+            dark: false,
             text_scale: 1.,
             offset: 0,
             pixels: (540, 620),
@@ -149,6 +151,7 @@ fn seeded_reservation_wraps_the_heading_and_notice_at_large_text_sizes() -> Resu
     assert!(form.resize_scaled((403, 446), 2.25).unwrap());
     let page = form.stage().unwrap();
     let view = Viewport {
+        dark: false,
         text_scale: 2.25,
         offset: 0,
         pixels: (504, 558),

@@ -1,5 +1,6 @@
 use crate::control_emission::{choose, pick};
 use crate::events::Template;
+use crate::routes::back_or_select;
 use crate::{expr::Scope, mode::dom_parent, plan::Plan};
 use exact_plan::bytecode::{instructions, Instruction};
 use exact_plan::{Code, NodesId, Opcode, RegionKind, RegionsId, Stdlib};
@@ -128,7 +129,8 @@ pub(crate) fn wire_mount(hooks: &mut crate::control_emission::RowHooks) {
 // If a task fails midway, undo its writes immediately, even on smooth scrollers.
 // CSS can see a resize before the published media-query object does.
 // A fresh visit uses bound offsets to avoid a spurious scrollend at zero.
-// A saved record omits dialog and popover scrollers at the origin.
+// Only the in-memory capture can distinguish a private row's position
+// from an omitted dialog or popover at the origin (LLP 1172.007.000 D5).
 pub(crate) const RETRY_IDENTITY: &str = "routeScrollWaiting===historyEntry().key";
 
 pub(crate) const SCROLL_RUNTIME: &str = r#"
@@ -165,8 +167,15 @@ function placeNow(apply){
   throw error;
  }
 }
-/*}else{*//*}scroll-task*/function place(node,/*bound-offsets{*/left=saved?0:node._offsets?.scrollLeft??0,top=saved?0:node._offsets?.scrollTop??0/*}else{*/left,top/*}bound-offsets*/){/*scroll-peers{*/if(movedPanes?.has(node))return;/*}else{*//*}scroll-peers*/
- const p=node!==window?node:document.scrollingElement,move=(a,b,n)=>a!==b&&(Math.abs(b)<=n||live&&Math.sign(b)*n!==a);
+/*}else{*//*}scroll-task*//*private-offsets{*/const filtered=saved&&!captures.get(historyEntry().key)?.scroll;
+/*}else{*//*}private-offsets*/function place(node,/*public-offsets{*/left=saved?0:node._offsets?.scrollLeft??0,top=saved?0:node._offsets?.scrollTop??0/*}else{*/left,top/*}public-offsets*/){/*scroll-peers{*/if(movedPanes?.has(node))return;/*}else{*//*}scroll-peers*/
+ /*private-offsets{*/if(left===undefined){
+   let offsets=node._offsets;
+   if(saved&&offsets&&(!filtered||publicPath(routePath(node))))offsets=null;
+   left=offsets?.scrollLeft??0;
+   top=offsets?.scrollTop??0;
+ }
+ /*}else{*//*}private-offsets*/const p=node!==window?node:document.scrollingElement,move=(a,b,n)=>a!==b&&(Math.abs(b)<=n||live&&Math.sign(b)*n!==a);
  /*scroll-task{*/if(task){const x=p.scrollLeft,y=p.scrollTop;if(x!==left||y!==top)(undo??=[]).push([p,x,y]);}/*}else{*//*}scroll-task*/
  if(/*scroll-task{*/task||/*}else{*/!restore&&node!==window||/*}scroll-task*/move(p.scrollLeft,left,p.scrollWidth-p.clientWidth)||move(p.scrollTop,top,p.scrollHeight-p.clientHeight))node.scrollTo({left,top,behavior:'instant'});
 }
@@ -384,6 +393,8 @@ pub(crate) fn scroll_session(
             let source = include_str!("route-recorded-paths.js");
             format!("const pathFields=['focus','focusVisit','focusFrame','scroll'],privateKey={pattern};{source}")
         });
+    let runtime = select_template(&runtime, "private-offsets", offsets && paths.is_some());
+    let runtime = select_template(&runtime, "public-offsets", offsets && paths.is_none());
     let shell_travel = plan.facts.route_options.client_shell
         && plan.route_guards.is_empty()
         && crate::routes::has_navigate_handler(plan);
@@ -431,15 +442,6 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
     Ok(select_template(&source, "scroll-index", indexed))
 }
 
-pub(crate) fn back_or_select(plan: &Plan) -> bool {
-    let calls = [Stdlib::Back, Stdlib::Select, Stdlib::Reset].map(|op| op as u64);
-    plan.actions.iter().any(|action| {
-        instructions(plan.code(action.body))
-            .flatten()
-            .any(|i| i.op == Opcode::Call && calls.contains(&i.args[0]))
-    })
-}
-
 pub(crate) fn client(plan: &Plan) -> bool {
     plan.routes.iter().any(|r| r.tab)
         || (plan.resources.is_empty() && back_or_select(plan))
@@ -453,7 +455,7 @@ pub(crate) fn client(plan: &Plan) -> bool {
 
 pub(crate) fn scalar_session(plan: &Plan) -> bool {
     plan.router.is_some()
-        && !crate::routes::expanded(plan)
+        && !crate::routes::retained(plan)
         && plan.mutations.is_empty()
         && !crate::admission::clock::enabled(plan)
         && ((!plan.handlers.is_empty() && !crate::resource::slots(plan).is_empty())

@@ -73,6 +73,7 @@ struct Resolved {
     unstyled: bool,
     only_margins: bool,
     normal_flow_path: bool,
+    nested_grid_box: Option<first_line::NestedGridBox>,
     font: FontStyle,
     display: Display,
     table: tables::TableStyle,
@@ -149,6 +150,7 @@ fn compute(
                 unstyled: false,
                 only_margins: false,
                 normal_flow_path: false,
+                nested_grid_box: None,
                 font: parent.map_or(FontStyle::default(), |p| p.font),
                 display: Display::None,
                 table: tables::TableStyle::default(),
@@ -201,13 +203,14 @@ fn compute(
             });
         let writing = Writing { mode, direction };
         let mut rules = cascade.physical_with_overrides(writing, overrides.get(&index))?;
+        let nested_grid_box = first_line::NestedGridBox::from_rules(name, &rules);
         let button_item = element
             .parent
             .is_some_and(|i| doc.elements[i].name == "button");
         let native_font = crate::document::form_control(name) || button_item;
         if native_font {
             // Inline-block controls require authored edges before defaults fill any gaps.
-            controls::declarations(name, button_item, parent, &rules)?;
+            controls::declarations(name, button_item, parent, &rules, nested_grid_box)?;
         }
         crate::model_names::element_defaults(name, writing, &mut rules)?;
         let br_clear_attr = if name == "br" {
@@ -371,14 +374,7 @@ fn compute(
         if matches!(name, "table" | "button" | "select") && get("box-sizing").is_none() {
             emit("box-sizing", "border-box");
         }
-        if name == "td" {
-            for side in ["top", "right", "bottom", "left"] {
-                let key = format!("padding-{side}");
-                if !rules.contains_key(&key) {
-                    emit(&key, "1px");
-                }
-            }
-        }
+        tables::emit_defaults(name, &rules, &mut emit);
         if !native_font {
             emit("font-size", &size.to_string());
             emit("line-height", &font.line_height.css(font.size)?);
@@ -800,6 +796,7 @@ fn compute(
             unstyled: rules.is_empty(),
             only_margins: rules.keys().all(|key| flow::margin(key)),
             normal_flow_path: flow::normal_path(name, viewport, &rules),
+            nested_grid_box,
             font,
             display,
             table,
@@ -985,7 +982,14 @@ pub fn convert_with_overrides(
     let mut independent_text = if doc.elements.iter().any(|node| node.name == "select") {
         controls::selects(doc, &styles, &mut computed, &mut leaves, generated)?
     } else {
-        let mut labels = controls::prepare(doc, &styles, &mut computed, &mut leaves, generated)?;
+        let mut labels = controls::prepare(
+            doc,
+            &styles,
+            &mut computed,
+            &mut leaves,
+            generated,
+            &formatted.grid_fields,
+        )?;
         flex_percentages::prepare(doc, &styles, &computed, &mut labels)?;
         labels.extend(containment::labels(doc, &styles, &computed, &before_boxes)?);
         labels
@@ -1031,6 +1035,7 @@ pub fn convert_with_overrides(
     };
     add.fixed_lines = add.baseline_lines().unwrap_or_default();
     add.atomic_tables = add.atomic_table_offsets().unwrap_or_default();
+    add.validate_stretched_parts()?;
     add.node(0, None, false)?;
     let unverified_rows = add.unverified_rows;
     controls::validate_box_sizing_edits(doc, &styles)?;
