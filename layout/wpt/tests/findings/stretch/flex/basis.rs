@@ -240,6 +240,30 @@ fn a_fitted_column_width_stretches_the_item_before_ratio_transfer() {
 }
 
 #[test]
+fn a_column_fits_the_preferred_contribution_before_resolving_the_content_basis() {
+    for display in ["block", "grid", "flex"] {
+        for (align, preferred, column, width, height) in [
+            ("start", "height:100px", 200, 44, 22),
+            ("stretch", "height:100px", 200, 200, 100),
+            ("stretch", "height:12px;min-width:0", 24, 24, 12),
+        ] {
+            admit(
+                &format!(
+                    r#"<div id="t" style="display:inline-flex;flex-direction:column;align-items:{align}"
+                            data-expected-width="{column}">
+                        <div style="display:{display};flex:0 0 content;{preferred};min-height:0;aspect-ratio:2"
+                             data-expected-width="{width}" data-expected-height="{height}">
+                            <div style="width:44px;height:31px;flex:none"></div>
+                        </div>
+                    </div>"#
+                ),
+                CHECK,
+            );
+        }
+    }
+}
+
+#[test]
 fn a_ratio_transferred_from_fitted_content_resolves_descendant_percentages() {
     for display in ["block", "flex", "grid"] {
         for (basis, extra, width, height, child) in [
