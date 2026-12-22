@@ -137,7 +137,8 @@ impl Selectors {
             let parsed = Selector::parse(base).map_err(|_| format!("selector {part}"))?;
             parts.push((subject, parsed, specificity));
         }
-        static STYLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\[\s*style\b").unwrap());
+        static STYLE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?i)\[\s*style[^\w-]").unwrap());
         Ok(Self {
             parts,
             reads_style: STYLE.is_match(source),

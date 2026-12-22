@@ -558,7 +558,8 @@ A<br>AB<br>B
             let check =
                 |selector: &str| format!("<script>{before}checkLayout('{selector}')</script>");
             admit(page, &check(".row"));
-            for selector in ["div[style]", "div[STYLE^=width]"] {
+            admit(page, &check(".row, div[style-key]"));
+            for selector in ["div[style]", "div[STYLE^=width]", ".row, div[style|=width]"] {
                 refuse(page, &check(selector), "style selector");
             }
         }
