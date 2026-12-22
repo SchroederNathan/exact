@@ -189,7 +189,7 @@ fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
     assert!(!links.contains("style_in_scope"));
     let calls = source.replace(r#"query == " ""#, "query.trim().isEmpty()");
     let both = emit(&calls).unwrap();
-    assert!(both.contains("style_in_scope::<false, true, false>"));
+    assert!(both.contains("style_in_scope::<false, true, 0>"));
     let equal = source
         .replace(r#"query == " ""#, "1 + 1 == 2")
         .replace("blur(4px)", "none");
@@ -197,7 +197,7 @@ fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
 }
 
 #[test]
-fn a_blur_omits_row_inputs_when_only_the_display_reads_the_row() {
+fn a_blur_selects_only_the_row_inputs_its_condition_reads() {
     use exact_core_plan::{native_tables::NativeTables, style_in_scope, StyleColumn, StyleUnit};
 
     let source = r#"component App:
@@ -211,7 +211,7 @@ fn a_blur_omits_row_inputs_when_only_the_display_reads_the_row() {
         let p = contract::compile(src).unwrap();
         exact_core_link::emit_uikit(&p, false, false, true, false).unwrap()
     };
-    assert!(emit(source).contains("style_in_scope::<false, false, false>"));
+    assert!(emit(source).contains("style_in_scope::<false, false, 0>"));
     let unrelated = format!(
         r#"{source}      if true:
         text "Peak" filter="blur(3px)"
@@ -220,13 +220,13 @@ fn a_blur_omits_row_inputs_when_only_the_display_reads_the_row() {
 "#
     );
     let generated = emit(&unrelated);
-    assert!(generated.contains("style_in_scope::<false, true, false>"));
+    assert!(generated.contains("style_in_scope::<false, true, 0>"));
     let mut links = exact_core_link::dynamic(StyleColumn::Ios);
     links.native = Some(&NativeTables::UIKIT_TEST);
     links.styles = Some(
         &const {
             StyleUnit {
-                display_scope: Some(style_in_scope::<false, true, false>),
+                display_scope: Some(style_in_scope::<false, true, 0>),
                 ..*exact_core_link::dynamic(StyleColumn::Ios).styles.unwrap()
             }
         },
@@ -243,18 +243,48 @@ fn a_blur_omits_row_inputs_when_only_the_display_reads_the_row() {
         r#"filter=(query.trim().isEmpty() ? "none" : "blur(3px)")"#,
     );
     assert!(missing(&conditional).is_empty());
-    assert!(emit(&conditional).contains("style_in_scope::<false, true, false>"));
+    assert!(emit(&conditional).contains("style_in_scope::<false, true, 0>"));
     let keyed = source
         .replace(
             "      text",
             "      for place, i in places key=place:\n        text",
         )
         .replace("query.trim()", "i == 0 && query.trim()");
-    assert!(emit(&keyed).contains("::style_in_scope::<false, false, true>"));
-    assert_eq!(missing(&keyed).get("style-binding.computed"), Some(&1));
+    let item = keyed.replace("i == 0 && query.trim()", "place.trim()");
+    let sliced = keyed.replace("in places key", "in places.slice(0, 1) key");
+    for direct in [&keyed, &item] {
+        assert!(emit(direct).contains("style_in_scope::<false, false, 1>"));
+        assert_eq!(missing(direct).get("style-binding.computed"), Some(&1));
+    }
+    assert!(emit(&sliced).contains("style_in_scope::<false, false, 2>"));
     let shared = keyed.replace("i == 0 && ", "");
     assert!(missing(&shared).is_empty());
-    assert!(emit(&shared).contains("::style_in_scope::<false, false, false>"));
+    assert!(emit(&shared).contains("::style_in_scope::<false, false, 0>"));
+
+    links.styles = Some(
+        &const {
+            StyleUnit {
+                display_scope: Some(style_in_scope::<false, false, 1>),
+                ..*exact_core_link::dynamic(StyleColumn::Ios).styles.unwrap()
+            }
+        },
+    );
+    let missing = |p: &exact_plan::Plan| links.admit(p).unwrap().missing;
+    for direct in [&keyed, &item] {
+        assert!(missing(&contract::compile(direct).unwrap()).is_empty());
+    }
+    let mut wrong = contract::compile(&keyed).unwrap();
+    let subject = wrong.regions[0].subject;
+    assert_eq!(wrong.str(wrong.slots[0].name), "query");
+    assert_eq!(
+        wrong.code_at(subject)[0],
+        exact_plan::Opcode::LoadSlot as u8
+    );
+    wrong.code.to_mut()[subject.offset as usize + 1] = 0;
+    let wrong = exact_plan::Plan::decode(&wrong.encode()).unwrap();
+    for invalid in [wrong, contract::compile(&sliced).unwrap()] {
+        assert_eq!(missing(&invalid).get("style-binding.computed"), Some(&1));
+    }
 }
 
 #[test]
@@ -276,9 +306,9 @@ component Panel(value: string):
         let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
         exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap()
     };
-    assert!(links(source).contains("style_in_scope::<true, false, true>"));
+    assert!(links(source).contains("style_in_scope::<true, false, 1>"));
     let shared = source.replace("value=place", "value=query");
-    assert!(links(&shared).contains("style_in_scope::<true, false, false>"));
+    assert!(links(&shared).contains("style_in_scope::<true, false, 0>"));
 }
 
 #[test]
@@ -302,7 +332,7 @@ component Panel:
     .unwrap();
     assert!(plan.slots[0].owner.is_some());
     let generated = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
-    assert!(generated.contains("style_in_scope::<true, false, false>"));
+    assert!(generated.contains("style_in_scope::<true, false, 0>"));
     let mut links = exact_core_link::dynamic(StyleColumn::Ios);
     links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
     assert!(links.admit(&plan).unwrap().missing.is_empty());
@@ -322,13 +352,13 @@ component Panel:
     assert!(exact_core_link::emit_uikit(&orphan, false, false, true, false).is_err());
 
     const COMPONENT: StyleUnit = StyleUnit {
-        display_scope: Some(style_in_scope::<true, false, false>),
+        display_scope: Some(style_in_scope::<true, false, 0>),
         ..*exact_core_link::dynamic(StyleColumn::Ios).styles.unwrap()
     };
     links.styles = Some(&COMPONENT);
     assert!(links.admit(&plan).unwrap().missing.is_empty());
     const NO_COMPONENTS: StyleUnit = StyleUnit {
-        display_scope: Some(style_in_scope::<false, false, false>),
+        display_scope: Some(style_in_scope::<false, false, 0>),
         ..COMPONENT
     };
     links.styles = Some(&NO_COMPONENTS);

@@ -43,16 +43,16 @@ pub(crate) fn boolean_choice<const COMPONENTS: bool>(
     arm: Option<ArmsId>,
     b: &BindingsRow,
 ) -> bool {
-    let check = result::<COMPONENTS, 0, false, true>;
+    let check = result::<COMPONENTS, 0, false, 1>;
     check(p, arm, b, Goal::Choice, &mut Checked::default(), 0, false).is_some_and(|v| v.0 == Bool)
 }
 
-pub(crate) fn filter_choice<const COMPONENTS: bool, const PAYLOADS: bool>(
+pub(crate) fn filter_choice<const COMPONENTS: bool, const ROWS: u8>(
     scope: &DisplayScope<'_>,
     arm: Option<ArmsId>,
     b: &BindingsRow,
 ) -> bool {
-    let check = result::<COMPONENTS, { crate::GUARD_CALLS }, true, PAYLOADS>;
+    let check = result::<COMPONENTS, { crate::GUARD_CALLS }, true, ROWS>;
     let mut checked = Checked {
         scope: Some(scope),
         ..Default::default()
@@ -67,7 +67,7 @@ pub(crate) fn scalar_choice<const SELECT: u32>(
     b: &BindingsRow,
     calls: bool,
 ) -> bool {
-    let check = result::<true, SELECT, false, true>;
+    let check = result::<true, SELECT, false, 1>;
     matches!(
         check(p, arm, b, Goal::Choice, &mut Checked::default(), 0, calls),
         Some((Number | String, _))
@@ -76,7 +76,7 @@ pub(crate) fn scalar_choice<const SELECT: u32>(
 
 // The domain walk bounds the returned values. Check the stack on every path
 // to a decision, including predicates and alternatives inside derives.
-fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const PAYLOADS: bool>(
+fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const ROWS: u8>(
     plan: &Plan,
     arm: Option<ArmsId>,
     b: &BindingsRow,
@@ -90,19 +90,19 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
     }
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && calls;
-    let rows = FILTER && PAYLOADS;
+    let computed = FILTER && ROWS == 2;
     let (expected, mounted, producer) = match goal {
         Goal::Choice => (None, FILTER, false),
         Goal::Input(ty, mounted) => (Some(ty), FILTER && mounted, false),
-        Goal::Positions(mounted) => (None, mounted, rows),
-        Goal::Payload(_) => (None, FILTER, rows),
-        Goal::Producer(ty, mounted) => (Some(ty), mounted, rows),
+        Goal::Positions(mounted) => (None, mounted, computed),
+        Goal::Payload(_) => (None, FILTER, computed),
+        Goal::Producer(ty, mounted) => (Some(ty), mounted, computed),
     };
     let scope = checked.scope;
     let inputs = scope.filter(|_| COMPONENTS).and_then(|s| s.inputs.as_ref());
     let child = |checked: &mut Checked<'_>, owner, expr, goal| {
         let inner = BindingsRow { expr, ..*b };
-        let check = result::<COMPONENTS, SELECT, FILTER, PAYLOADS>;
+        let check = result::<COMPONENTS, SELECT, FILTER, ROWS>;
         check(plan, owner, &inner, goal, checked, depth + 1, calls)
     };
     // A shorter path or a check at mount cannot stand in for an earlier read.
@@ -268,7 +268,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                 }
                 operand_kind(resource.ty)?
             }
-            Op::LoadItem | Op::LoadBound | Op::LoadIndex if PAYLOADS => {
+            Op::LoadItem | Op::LoadBound | Op::LoadIndex if ROWS != 0 => {
                 let source =
                     guard_payload::<COMPONENTS, false>(plan, inputs, arm, arg as usize, step.op)?;
                 // Each region owns its arms. Its subject always runs in the same outer frame.
@@ -287,7 +287,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                         let check = |checked: &mut Checked<'_>, goal| {
                             child(checked, source.arm, source.subject, goal)
                         };
-                        if count {
+                        if count && !computed {
+                            let id = crate::direct(&plan.code_at(source.subject), Op::LoadSlot)?;
+                            let ty = checked_input(checked, source.arm, Op::LoadSlot, id, false)?;
+                            (plan.type_(ty).kind == List).then_some(())?;
+                        } else if count {
                             check(checked, Goal::Positions(true))?;
                         } else if read_item {
                             let kind = if step.op == Op::LoadBound {

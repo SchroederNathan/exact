@@ -206,7 +206,7 @@ pub const DYNAMIC: Links = Links {
 const fn product_styles<const ROWS: u32>(base: StyleUnit) -> StyleUnit {
     StyleUnit {
         paint: Some(&const { loader_paint(paint::preflight_with::<ROWS>()) }),
-        display_scope: Some(exact_core_plan::style_in_scope::<true, true, true>),
+        display_scope: Some(exact_core_plan::style_in_scope::<true, true, 2>),
         ..base
     }
 }
@@ -1309,12 +1309,8 @@ fn style_entries(
     let components = !p.component_defs.is_empty();
     let optional = choices & exact_core_plan::OPTIONAL_DISPLAY != 0;
     let display_scope = if !filter_calls.is_empty() {
-        use exact_plan::RegionKind::{Each, Match};
-        let payloads = p.regions.iter().any(|r| matches!(r.kind, Each | Match))
-            && exact_core_plan::filter_needs_rows(p, &filter_calls);
-        format!(
-            "Some(exact_core_plan::style_in_scope::<{components}, {bound_display}, {payloads}>)"
-        )
+        let rows = exact_core_plan::filter_row_reader(p, &filter_calls);
+        format!("Some(exact_core_plan::style_in_scope::<{components}, {bound_display}, {rows}>)")
     } else {
         reader(bound_display, "display_in_scope", components)
     };

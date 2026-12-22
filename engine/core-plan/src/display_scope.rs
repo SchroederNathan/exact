@@ -314,28 +314,44 @@ fn input_order(p: &Plan, inputs: &Inputs) -> Vec<usize> {
     order.resolvable()
 }
 
-/// An admitted filter needs row support only if the smaller reader cannot
-/// follow all of its inputs, including component arguments and local slots.
+/// Try the smaller readers on every distinct filter and frame. A caller
+/// argument or a local initializer can be the only reference to the row.
 #[cfg(not(exact_core_no_std))]
-pub fn filter_needs_rows(plan: &Plan, filters: &BTreeSet<exact_plan::BindingsId>) -> bool {
+pub fn filter_row_reader(plan: &Plan, filters: &BTreeSet<exact_plan::BindingsId>) -> u8 {
+    if !plan
+        .regions
+        .iter()
+        .any(|r| matches!(r.kind, RegionKind::Each | RegionKind::Match))
+    {
+        return 0;
+    }
     let Ok(order) = crate::derive_evaluation_order(plan) else {
-        return true;
+        return 2;
     };
-    let accepts = style_in_scope::<true, false, false>;
     let mut scope = DisplayScope::new(plan, &order);
     let mut seen = BTreeSet::new();
-    plan.nodes.iter().any(|node| {
-        node.arm.is_some()
-            && node.bindings.iter().any(|id| {
-                filters.contains(&id)
-                    && seen.insert((node.arm, id))
-                    && !accepts(&mut scope, &node, &plan.binding(id))
-            })
-    })
+    let mut rows = 0;
+    for node in plan.nodes.iter().filter(|node| node.arm.is_some()) {
+        for id in node.bindings.iter().filter(|id| filters.contains(id)) {
+            if !seen.insert((node.arm, id)) {
+                continue;
+            }
+            let binding = plan.binding(id);
+            if rows == 0 && style_in_scope::<true, false, 0>(&mut scope, &node, &binding) {
+                continue;
+            }
+            if !style_in_scope::<true, false, 1>(&mut scope, &node, &binding) {
+                return 2;
+            }
+            rows = 1;
+        }
+    }
+    rows
 }
 
-/// The product links only the condition readers its styles use.
-pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool, const PAYLOADS: bool>(
+/// ROWS selects no row reads (0), items, payloads and direct list indices (1),
+/// or indices from computed lists as well (2).
+pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool, const ROWS: u8>(
     scope: &mut DisplayScope<'_>,
     node: &exact_plan::NodesRow,
     binding: &BindingsRow,
@@ -343,7 +359,7 @@ pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool, const PAYLOAD
     use crate::{vocab::StyleId, BindingKey};
     if binding.is_style(StyleId::Filter) {
         inputs_in_scope::<COMPONENTS>(scope, node, binding)
-            && crate::code::filter_choice::<COMPONENTS, PAYLOADS>(scope, node.arm, binding)
+            && crate::code::filter_choice::<COMPONENTS, ROWS>(scope, node.arm, binding)
     } else {
         DISPLAY && display_in_scope::<COMPONENTS>(scope, node, binding)
     }
