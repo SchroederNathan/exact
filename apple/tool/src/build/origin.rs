@@ -72,11 +72,11 @@ pub(super) fn compile_for_build(
     qualify: bool,
     compiler_error: impl Fn(Vec<CompileError>) -> Failure,
 ) -> Result<((Plan, SourceMap), Option<Origin>)> {
-    let compiled = match session {
-        Some(session) => session.compile_path_ported_for_target(source, "ios"),
-        None => contract::compile_path_ported_for_target(source, "ios"),
-    }
-    .map_err(&compiler_error)?;
+    // A one-shot build needs the same call and handler locations as the editor.
+    let compiled = session
+        .unwrap_or(&mut contract::CompileSession::new())
+        .compile_path_ported_for_target(source, "ios")
+        .map_err(&compiler_error)?;
     let (plan, map) = match &compiled {
         PortCompiled::Ordinary(plan, map) => (plan, map),
         PortCompiled::Collection(app) => (app.plan.plan(), &app.map),

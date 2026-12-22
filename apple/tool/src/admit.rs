@@ -828,22 +828,15 @@ fn product_failure(
     other: Vec<String>,
     fix: &[&str],
 ) -> crate::Failure {
-    let sources: BTreeMap<_, _> = map.compiled_sources().collect();
-    let range = |(file, span): (&Path, _)| {
-        let text = sources.get(file)?;
-        let (start, end) = contract::edits::span_byte_range(text, span)?;
-        Some(Range::in_text(file.to_string_lossy(), text, start, end))
-    };
     let failed = |message| crate::failure::check_failed(message, fix);
     let mut findings = Vec::new();
-    let locate = |site| map.admission_source(plan, site);
     for refusal in refusals {
-        let sites: BTreeSet<_> = refusal.sites().filter_map(locate).collect();
+        let sites = refusal.sites().collect();
         let mut finding = failed(refusal.message);
         finding.actual = refusal.key;
         finding.expected = refusal.guidance;
         finding.range = refusal.range;
-        for range in sites.into_iter().filter_map(range) {
+        for range in map.admission_ranges(plan, &sites) {
             finding = if finding.range.is_none() {
                 finding.range(range)
             } else {

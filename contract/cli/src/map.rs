@@ -726,7 +726,7 @@ impl SourceMap {
 
     /// Resolve one admission site, falling back to the declaring node when
     /// the attribute span is absent. Callers expand shared bindings and calls.
-    pub fn admission_source(
+    fn admission_source(
         &self,
         plan: &exact_plan::Plan,
         site: exact_core_plan::AdmissionSite,

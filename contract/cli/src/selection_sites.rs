@@ -2,13 +2,82 @@
 use super::SourceMap;
 use contract_lower::{AttributeArms, CaptureSites, Profile};
 use contract_syntax::Span;
+use exact_core_plan::AdmissionSite;
+use exact_plan::{bytecode::Instruction, ActionsId, Opcode, Plan, StrId};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
+use std::path::Path;
 
 pub(super) type LineStarts = HashMap<u32, Vec<usize>>;
 
 impl SourceMap {
+    /// Each authored call once, including uses of an imported alias.
+    pub fn call_sites(
+        &self,
+        plan: &Plan,
+        actions: impl Iterator<Item = ActionsId>,
+        matches: impl Fn(Instruction, StrId) -> bool,
+    ) -> BTreeSet<(&Path, Span)> {
+        let mut sites = BTreeSet::new();
+        for id in actions {
+            let body = plan.code_at(plan.action(id).body);
+            for op in exact_plan::bytecode::instructions_of(body).flatten() {
+                let name = match op.op {
+                    Opcode::Command => op.args[0],
+                    Opcode::Send => op.args[1],
+                    _ => continue,
+                };
+                if matches(op, StrId(name as u32)) {
+                    sites.extend(self.command(id, op.pc));
+                }
+            }
+        }
+        sites
+    }
+
+    /// A module refusal names the source shared by calls and resources.
+    /// A send refusal covers only the matching `send` calls.
+    pub fn admission_ranges(
+        &self,
+        plan: &Plan,
+        ids: &BTreeSet<AdmissionSite>,
+    ) -> Vec<exact_diag::Range> {
+        use AdmissionSite::{Binding, ModuleSource, NodeBinding, Send};
+        let locate = |site| self.admission_source(plan, site);
+        let mut sites: BTreeSet<_> = ids.iter().copied().filter_map(locate).collect();
+        if ids.iter().any(|s| matches!(s, ModuleSource(_) | Send(_))) {
+            let actions = (0..plan.actions.len() as u32).map(ActionsId);
+            sites.extend(self.call_sites(plan, actions, |op, name| {
+                ids.contains(&ModuleSource(name))
+                    || (op.op == Opcode::Send && ids.contains(&Send(name)))
+            }));
+            for (index, resource) in plan.resources.iter().enumerate() {
+                if ids.contains(&ModuleSource(resource.source)) {
+                    sites.extend(self.resource_source(exact_plan::ResourcesId(index as u32)));
+                }
+            }
+        }
+        if ids.iter().any(|s| matches!(s, Binding(_))) {
+            for (node, id) in AdmissionSite::binding_uses(plan, ids) {
+                sites.extend(locate(NodeBinding(node, id)));
+            }
+        }
+        sites
+            .into_iter()
+            .filter_map(|(file, span)| {
+                let (_, text, _) = self.source_at(span)?;
+                let (start, end) = crate::edits::span_byte_range(text, span)?;
+                Some(exact_diag::Range::in_text(
+                    file.to_string_lossy(),
+                    text,
+                    start,
+                    end,
+                ))
+            })
+            .collect()
+    }
+
     /// Compile with an explicit source-site request.
     pub fn compile_path_capturing(
         path: &std::path::Path,

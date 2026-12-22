@@ -217,7 +217,7 @@ pub(super) fn push_admission_missing(
         .get("modules.send")
         .filter(|_| ctx.host == "ios" && missing.contains_key("modules.send"))
         .map(|ids| {
-            let ranges = mapped_ranges(ctx, &sources, ids);
+            let ranges = mapped_ranges(ctx, ids);
             (ids, ios_module_refusal(ctx.plan, ids, ranges))
         });
     for (key, &total) in missing {
@@ -240,7 +240,7 @@ pub(super) fn push_admission_missing(
             }
         }
         let ranges = match sites {
-            Some(ids) => mapped_ranges(ctx, &sources, ids),
+            Some(ids) => mapped_ranges(ctx, ids),
             None => ranges_for_key(ctx, &sources, key),
         };
         let uses = occurrences(count);
@@ -306,13 +306,12 @@ pub(super) fn refusal_ranges(
     key: Option<&str>,
     sites: &BTreeSet<AdmissionSite>,
 ) -> Vec<Range> {
-    let sources = ctx.map.compiled_sources().collect();
     if sites.is_empty() {
         return key
-            .map(|key| ranges_for_key(ctx, &sources, key))
+            .map(|key| ranges_for_key(ctx, &ctx.map.compiled_sources().collect(), key))
             .unwrap_or_default();
     }
-    mapped_ranges(ctx, &sources, sites)
+    mapped_ranges(ctx, sites)
 }
 
 fn host_style_range(
@@ -408,9 +407,11 @@ fn ranges_for_key(
                 }
         };
         let sites = if clipboard || name == "saveFile.text" {
-            call_sites(ctx, native_action_entries(ctx.plan), command)
+            ctx.map
+                .call_sites(ctx.plan, native_action_entries(ctx.plan), command)
         } else {
-            call_sites(ctx, all_actions(ctx.plan), command)
+            let actions = (0..ctx.plan.actions.len() as u32).map(ActionsId);
+            ctx.map.call_sites(ctx.plan, actions, command)
         };
         return sites.into_iter().filter_map(to_range).collect();
     }
@@ -434,7 +435,7 @@ fn ranges_for_key(
             .filter(|(_, b)| b.kind == kind && b.id == wire)
             .map(|(idx, _)| AdmissionSite::Binding(exact_plan::BindingsId(idx as u32)))
             .collect();
-        return mapped_ranges(ctx, sources, &ids);
+        return mapped_ranges(ctx, &ids);
     }
     let event_name = key.strip_prefix("handlers.event.");
     let node_name = key.strip_prefix("node.");
@@ -472,68 +473,12 @@ fn ranges_for_key(
     sites.into_iter().filter_map(to_range).collect()
 }
 
-fn all_actions(plan: &Plan) -> impl Iterator<Item = ActionsId> {
-    (0..plan.actions.len() as u32).map(ActionsId)
-}
-
-fn call_sites<'a>(
-    ctx: &'a AdmissionContext<'_>,
-    actions: impl Iterator<Item = ActionsId>,
-    matches: impl Fn(Instruction, exact_plan::StrId) -> bool,
-) -> BTreeSet<(&'a Path, contract_syntax::Span)> {
-    let mut sites = BTreeSet::new();
-    for id in actions {
-        let action = ctx.plan.action(id);
-        for op in exact_plan::bytecode::instructions(ctx.plan.code(action.body)).flatten() {
-            let name = match op.op {
-                Opcode::Command => op.args[0],
-                Opcode::Send => op.args[1],
-                _ => continue,
-            };
-            if matches(op, exact_plan::StrId(name as u32)) {
-                sites.extend(ctx.map.command(id, op.pc));
-            }
-        }
+fn mapped_ranges(ctx: &AdmissionContext<'_>, ids: &BTreeSet<AdmissionSite>) -> Vec<Range> {
+    let mut ranges = ctx.map.admission_ranges(ctx.plan, ids);
+    for range in &mut ranges {
+        range.file = rel_display(ctx.cwd, &range.file);
     }
-    sites
-}
-
-fn mapped_ranges(
-    ctx: &AdmissionContext<'_>,
-    sources: &BTreeMap<&Path, &str>,
-    ids: &BTreeSet<AdmissionSite>,
-) -> Vec<Range> {
-    let locate = |site| ctx.map.admission_source(ctx.plan, site);
-    let mut sites: BTreeSet<_> = ids.iter().copied().filter_map(locate).collect();
-    if ids
-        .iter()
-        .any(|row| matches!(row, AdmissionSite::ModuleSource(_) | AdmissionSite::Send(_)))
-    {
-        sites.extend(call_sites(ctx, all_actions(ctx.plan), |ins, name| {
-            ids.contains(&AdmissionSite::ModuleSource(name))
-                || (ins.op == Opcode::Send && ids.contains(&AdmissionSite::Send(name)))
-        }));
-        for (index, resource) in ctx.plan.resources.iter().enumerate() {
-            if ids.contains(&AdmissionSite::ModuleSource(resource.source)) {
-                sites.extend(
-                    ctx.map
-                        .resource_source(exact_plan::ResourcesId(index as u32)),
-                );
-            }
-        }
-    }
-    if ids
-        .iter()
-        .any(|row| matches!(row, AdmissionSite::Binding(_)))
-    {
-        for (node, id) in AdmissionSite::binding_uses(ctx.plan, ids) {
-            sites.extend(locate(AdmissionSite::NodeBinding(node, id)));
-        }
-    }
-    sites
-        .into_iter()
-        .filter_map(|(file, span)| span_to_range(ctx.cwd, sources, file, span))
-        .collect()
+    ranges
 }
 
 fn style_id_by_key(name: &str) -> Option<StyleId> {
