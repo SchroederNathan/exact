@@ -872,7 +872,9 @@ impl Item {
         }
     }
     fn definite_main(&self, c: &Container) -> bool {
-        c.definite[c.main] || self.basis_definite
+        // Even a shrink-to-fit row has assigned its inline size by now.
+        // An orthogonal item uses its share as a block percentage basis.
+        c.definite[c.main] || self.basis_definite || c.main == 0 && self.axis == 1
     }
 
     fn width_reads_height(&self, tree: &dyn LayoutTree) -> bool {
