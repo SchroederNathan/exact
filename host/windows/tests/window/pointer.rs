@@ -144,3 +144,30 @@ fn seeded_command_access_alone_keeps_scrolling_content_private() {
     assert_eq!(buttons.current().len(), 1);
     assert_eq!(buttons.current()[0].name, "Clear");
 }
+
+#[test]
+fn seeded_drag_offer_needs_a_native_transfer_presenter() {
+    let source = r#"component App:
+  state active = false
+  action hide:
+    active = false
+  view:
+    column:
+      if active:
+        link href="" draggable=true dataTransfer=DataTransfer(text="Harbor"):
+          text "Drag text"
+"#;
+    let plain = source.replace(
+        r#" draggable=true dataTransfer=DataTransfer(text="Harbor")"#,
+        "",
+    );
+    let open = |s| Display::boot(contract::compile(s).unwrap(), (320, 240), 96);
+    open(&plain).unwrap();
+    let target = plain.replace(
+        r#"link href="""#,
+        r#"row dropAccept="x-exact/item" drop=hide"#,
+    );
+    for invalid in [source, &target] {
+        assert!(open(invalid).err().unwrap().contains("drag and drop"));
+    }
+}

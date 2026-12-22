@@ -1050,6 +1050,14 @@ On the SE simulator, the field accepted text with no software keyboard visible. 
 
 On Duo, use a 160-point multiline editor in the last row and the ordinary header. Type nine lines, fold into the sheet and reopen the column. Before typing again, check the insertion point on the last line. The editor ended at 405 points in the column and 374 in the sheet. The caret and keyboard stayed visible in both directions.
 
+### R132. Should a shorter list bring back an editor the reader scrolled past?
+
+Use the release test from R131 on the open Duo simulator with iOS 27.2. Type a digit and scroll back to the first rows without dismissing the keyboard. Grow the header by 140 points. Measure the top of the input relative to the top of the list. Revealing every focused field moved it from 604⅓ to 154 points. The reader lost 450⅓ points of position.
+
+Check the opening before resizing. The top of the list moved from 71 to 211 points and its lower edge stayed at 405. The field remained 604⅓ points below the top, outside the opening. Type another digit without tapping the field. Its value advanced from A1 to A12 and its frame returned to 365–405. This distinguishes an edit from a change of available space.
+
+On the SE simulator the keyboard frame began at 711 points, below the 667-point window. The field held its distance of 651½ points below the list top as the list moved from 91 to 231. Limiting reveals to lists with keyboard clearance accepted the next digit but left the field at 882½–922½. Checking the adjusted opening on the edit brought the field back to 627–667 without another tap.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

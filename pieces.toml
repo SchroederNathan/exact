@@ -4004,6 +4004,7 @@ interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
   [15, "Cancel a held button activation on a new target without losing capture or keyboard focus (LLP 1231 D11, LLP 1197 D1)."],
+  [15, "Hand one held press to a desktop drag source after checking the visible target and finite coordinates (LLP 1231 D11)."],
   [25, "Keep focus with a keyed row until it mounts, cancelling on a later scroll or changed focus (LLP 1197 D1)."],
   [22, "Queue primary releases through the same activation and command checks as a plain press (LLP 1231 D11)."],
   [46, "Share the guarded grid loop with horizontal steps that preserve root and focus identity (LLP 1197 D1, LLP 1231 D10)."],

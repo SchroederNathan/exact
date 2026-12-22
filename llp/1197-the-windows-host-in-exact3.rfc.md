@@ -76,6 +76,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   turn so a full queue cannot strand a reply. A late answer holds
   neither the window nor its input channel open. [Check the idle
   and closed cases](../host/windows/tests/window.rs).
+- **Drag and drop.** Inspect the decoded plan with the same
+  [transfer check](../engine/core-plan/src/native_tables.rs) as
+  LLP 1231.000 D21. Refuse drag sources, drop targets, spring loading
+  and transfer handlers before opening a window without a presenter.
+  Include [inactive branches](../host/windows/tests/window/pointer.rs).
+  The Windows shell can still supply a folder at launch.
 - **TypeScript calls.** Link the [application worker](../host/linux/src/worker.rs)
   only when selected. Reuse LLP 1231.000 D25 and LLP 1208. Verify the
   bundled bytecode against the plan and its native source partition
@@ -152,6 +158,13 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   suspend row navigation. Escape restores the list and reveals the
   selection by key. Keep the text until the preview closes. [Check a
   file that changes during reading](../host/windows/tests/files/folder.rs).
+  Offer **Copy text** and Ctrl+Shift+C for a nonempty text preview
+  in either view. Use the packaged clipboard grant to send the
+  complete open text without line numbers, even if the file changes.
+  Include the file key in the command ID and its name in the
+  accessible label. Keep Ctrl+C for names outside the filter.
+  [Check](../host/windows/tests/files/selection.rs) a stale command,
+  a changed file, empty and invalid files and the 12 KiB boundary.
   Close the preview when the filter or selection changes. Retire previous keys on a
   successful page read. **Search folder** submits a term of up
   to 128 UTF-16 units. Match immediate names by lowercase substring
@@ -227,6 +240,8 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   starts a scan. Preview reopens the selected result. Find matching
   lines in that copy. Treat CRLF, LF and CR as line endings. Reveal
   the first match in a numbered virtual list without taking focus.
+  Fit three single lines in the compact preview. Show one line before
+  the match when available, as in the expanded reader.
   Keep the same match through expansion and collapse. In the expanded
   reader, F3 and Shift+F3 wrap through matching lines without another
   read. A new preview starts at the first match. In either view,
@@ -1369,6 +1384,8 @@ two requests, false and a dynamic value.
 Allow a keyed change task in that display to reveal a row after a
 resource settles. Accept one `scrollIntoView` command with string or
 number literals, omitted arguments and direct reads of slots or derives.
+Accept a minus sign on a numeric literal, including a negative offset.
+Reject negation of a slot or derive.
 Reject other instructions and calls to the input action. This keeps
 focus, state and the task's trigger unchanged. [Check](../host/windows/tests/files/folder.rs)
 the visible row after a sibling disappears, the next arrow, a filter

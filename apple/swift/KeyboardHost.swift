@@ -68,7 +68,7 @@ final class KeyboardHost: NSObject {
         let id = UInt32(exactly: input.tag),
         let session = controller?.sessions.first(where: { $0.views[id] === input })
       else { return }
-      Self.revealInsertionPoint(input, in: session)
+      Self.revealInsertionPoint(input, in: session, keyboardMoved: true)
     }
 
     // Ignore the text view tracking its own selection tap. Enclosing scrolls still take priority.
@@ -79,22 +79,30 @@ final class KeyboardHost: NSObject {
       }
     }
 
-    static func revealCaret(
-      in scroll: UIScrollView, owner: SessionView, previous: CGFloat? = nil,
-      clearance: CGFloat? = nil
-    ) {
-      guard clearance == nil || previous != clearance,
-        let window = scroll.window, window.isKeyWindow, !window.isHidden,
+    fileprivate static func inlineEditor(in owner: SessionView, search: Bool) -> (
+      UIView & UITextInput
+    )? {
+      guard let window = owner.window, window.isKeyWindow, !window.isHidden,
         let screen = window.rootViewController as? ScreenController,
-        let input = attached(to: screen)?.activeEditor(in: window, search: clearance != nil)
+        let input = attached(to: screen)?.activeEditor(in: window, search: search)
           as? (UIView & UITextInput),
-        input.isDescendant(of: scroll), owns(input, in: owner), !nativeSearchField(input),
-        !isScrolling(input)
+        owns(input, in: owner), !nativeSearchField(input), !isScrolling(input)
+      else { return nil }
+      return input
+    }
+
+    static func revealCaret(
+      in scroll: UIScrollView, owner: SessionView, previous: CGFloat?, clearance: CGFloat
+    ) {
+      guard previous != clearance, let input = inlineEditor(in: owner, search: true),
+        input.isDescendant(of: scroll)
       else { return }
       reveal(input, in: scroll, owner: owner)
     }
 
-    static func revealInsertionPoint(_ input: UIView & UITextInput, in owner: SessionView) {
+    static func revealInsertionPoint(
+      _ input: UIView & UITextInput, in owner: SessionView, keyboardMoved: Bool = false
+    ) {
       guard input.isFirstResponder, let window = input.window, window.isKeyWindow, !window.isHidden,
         let screen = window.rootViewController as? ScreenController,
         let host = attached(to: screen),
@@ -103,19 +111,20 @@ final class KeyboardHost: NSObject {
       // Remember the editing field even without a software keyboard.
       // A shorter list can then check focus without searching the window.
       if host.editor !== input { host.editor = input }
-      if host.laidOutMinY != nil {
+      let docked = host.laidOutMinY != nil
+      let frame = host.undockedFrame ?? host.observedFrame ?? .zero
+      let keyboard =
+        docked || frame.isEmpty ? .zero : window.convert(frame, from: window.screen.coordinateSpace)
+      if docked || keyboard.intersection(window.bounds).isEmpty {
         #if VIEWPORT
-          guard !isScrolling(input) else { return }
-          revealDockedCaret(input, in: owner)
+          // An offscreen keyboard report is not a new edit.
+          guard !keyboardMoved, !isScrolling(input) else { return }
+          revealListCaret(input, in: owner, docked: docked)
         #endif
         return
       }
-
-      guard let rect = host.undockedFrame ?? host.observedFrame, !rect.isEmpty,
-        let end = input.selectedTextRange?.end
-      else { return }
+      guard let end = input.selectedTextRange?.end else { return }
       let caret = input.convert(input.caretRect(for: end), to: window)
-      let keyboard = window.convert(rect, from: window.screen.coordinateSpace)
       guard !caret.isEmpty, !caret.intersection(keyboard).isEmpty else { return }
 
       // Intersect clips from the window inward. Each scroll view’s own insets limit travel.
@@ -489,22 +498,59 @@ final class KeyboardHost: NSObject {
     return abs(edge - top) <= 1 / max(1, scroll.traitCollection.displayScale)
   }
 
-  @MainActor func revealResizedEditor(_ scroll: UIScrollView, in owner: SessionView) {
-    guard let id = UInt32(exactly: scroll.tag), owner.views[id] === scroll else { return }
-    KeyboardHost.revealCaret(in: scroll, owner: owner)
-  }
-
-  // An enclosing scroll view can clip the caret even after the editor reveals it.
-  @MainActor private func revealDockedCaret(_ input: UIView & UITextInput, in owner: SessionView) {
+  @MainActor private func forEditorScroll(
+    _ input: UIView, in owner: SessionView, _ visit: (UIScrollView, UInt32) -> Void
+  ) {
     var parent = input.superview
     while let view = parent, view !== owner {
       if let scroll = view as? UIScrollView, let id = UInt32(exactly: view.tag),
-        owner.views[id] === scroll,
-        owner.scrollInsets.applied[id]?.keyboard == true || endsAtKeyboard(scroll)
+        owner.views[id] === scroll
       {
-        KeyboardHost.reveal(input, in: scroll, owner: owner)
+        visit(scroll, id)
       }
       parent = view.superview
+    }
+  }
+
+  // An enclosing scroll view can clip the caret even after the editor reveals it.
+  @MainActor private func revealListCaret(
+    _ input: UIView & UITextInput, in owner: SessionView, docked: Bool
+  ) {
+    forEditorScroll(input, in: owner) { scroll, id in
+      if !docked || owner.scrollInsets.applied[id]?.keyboard == true || endsAtKeyboard(scroll) {
+        KeyboardHost.reveal(input, in: scroll, owner: owner)
+      }
+    }
+  }
+
+  // Check the old opening before changing frames or scroll extents.
+  // A reader who scrolled away from the editor stays in place.
+  @MainActor func followVisibleCaret(in owner: SessionView, framing: Set<UInt32>) -> (() -> Void)? {
+    guard !framing.isEmpty, let input = KeyboardHost.inlineEditor(in: owner, search: false)
+    else { return nil }
+    var ports: [(UInt32, UIScrollView, CGFloat)] = []
+    forEditorScroll(input, in: owner) { scroll, id in
+      guard framing.contains(id), !(scroll is UITextView) else { return }
+      let clip = scroll.bounds.inset(by: scroll.adjustedContentInset)
+        .inset(by: reorderCredit(owner, id))
+      // Only a partially clipped editor needs a text layout query.
+      let field = input.convert(input.bounds, to: scroll)
+      guard !clip.isEmpty, !field.isEmpty, clip.intersects(field) else { return }
+      if !clip.contains(field) {
+        guard let end = input.selectedTextRange?.end else { return }
+        let caret = input.convert(input.caretRect(for: end), to: scroll)
+        guard !caret.isEmpty, clip.contains(caret) else { return }
+      }
+      ports.append((id, scroll, scroll.bounds.height))
+    }
+    guard !ports.isEmpty else { return nil }
+    return {
+      guard KeyboardHost.inlineEditor(in: owner, search: false) === input else { return }
+      for (id, scroll, height) in ports where scroll.bounds.height < height {
+        guard owner.views[id] === scroll, input.isDescendant(of: scroll)
+        else { continue }
+        KeyboardHost.reveal(input, in: scroll, owner: owner)
+      }
     }
   }
 #endif

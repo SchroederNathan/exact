@@ -7,7 +7,7 @@ pub use display::{AudioEvent, AudioTrack};
 /// An off-thread interpreter for packaged TypeScript functions.
 #[cfg(feature = "script")]
 pub type Script = display::worker::Worker<false>;
-use exact_core_plan::{vocab::NodeType, Links, StyleColumn};
+use exact_core_plan::{app_source_names, vocab::NodeType, Links, StyleColumn};
 use exact_plan::Plan;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -685,12 +685,11 @@ impl Program {
                 None => return Err("unknown node type".into()),
             }
         }
-        if let Some(name) =
-            exact_core_plan::app_source_names(&plan).find(|name| !C::NAMES.contains(name))
-        {
-            return Err(format!(
-                "Windows preview has no application function for {name}"
-            ));
+        if let Some(name) = app_source_names(&plan).find(|name| !C::NAMES.contains(name)) {
+            return Err(format!("Missing Windows application function `{name}`"));
+        }
+        if exact_core_plan::native_tables::plan_uses_transfers(&plan) {
+            return Err("Windows preview does not support Contract drag and drop".into());
         }
         if !plan.modules.is_empty() {
             return Err("Windows preview cannot load native modules".into());

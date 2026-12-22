@@ -1202,7 +1202,14 @@ fn build_at(
             hooks.gestures || hooks.layout_pan.is_some() || flags.back_guards,
             "swift/GestureScroll",
         );
-        hooks.attach_optional_bridges(app_dir, simulator, &mut header, &mut sources);
+        hooks.attach_optional_bridges(
+            app_dir,
+            simulator,
+            &plan,
+            reloadable || own.config.delivery_check || origin.is_some(),
+            &mut header,
+            &mut sources,
+        );
         own.config.ibex_carrier = ibex_carrier;
         header += &delivery_header;
         own.select_plan_updates(
