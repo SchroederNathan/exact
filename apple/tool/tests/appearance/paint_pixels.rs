@@ -437,9 +437,10 @@ struct GlyphInk {
 }
 
 fn check_blurred_glyphs(image: &Pixels) -> std::result::Result<(), String> {
-    let mut samples = [GlyphInk::default(); 6];
-    for y in image.height / 10..image.height * 2 / 3 {
-        let row = usize::from(y >= image.height / 3) + usize::from(y >= image.height / 2);
+    let mut samples = [GlyphInk::default(); 8];
+    let edges = [image.height / 3, image.height / 2, image.height * 2 / 3];
+    for y in image.height / 10..image.height * 19 / 20 {
+        let row = edges.partition_point(|&edge| y >= edge);
         for x in 0..image.width {
             let ink = &mut samples[2 * row + usize::from(x >= image.width / 2)];
             let shade = image.rgb(x, y)[0];
@@ -448,7 +449,7 @@ fn check_blurred_glyphs(image: &Pixels) -> std::result::Result<(), String> {
             ink.edge += usize::from((32..224).contains(&shade));
         }
     }
-    let [tight, regular, blur, sharp, filled, cleared] = samples;
+    let [tight, regular, blur, sharp, filled, cleared, reset, plain] = samples;
     let blurred = |ink: GlyphInk, reference: GlyphInk| {
         reference.dark > 100 && ink.edge > 100 && ink.edge > 2 * reference.edge
     };
@@ -456,6 +457,11 @@ fn check_blurred_glyphs(image: &Pixels) -> std::result::Result<(), String> {
     if !blurred(tight, regular) || tight.total.abs_diff(regular.total) >= regular.total / 20 {
         return Err(format!(
             "expected the full line blurred: {tight:?}, {regular:?}"
+        ));
+    }
+    if plain.dark < 100 || reset.total.abs_diff(plain.total) >= plain.total / 50 {
+        return Err(format!(
+            "clearing blur changed the line: {reset:?}, {plain:?}"
         ));
     }
     if !blurred(blur, sharp) || !blurred(filled, sharp) || cleared.dark + cleared.edge != 0 {
