@@ -381,6 +381,49 @@ fn an_index_checks_the_value_written_to_a_local_slot() {
     check_index_local("string[]", [r#"["Lake"]"#, "[]", "[2]"], "local");
 }
 
+#[test]
+fn an_index_checks_the_enum_written_to_a_local_slot() {
+    check_index_local(
+        r#"enum<"Lake", "Hill">"#,
+        [r#""Lake""#, r#""Hill""#, r#""Moon""#],
+        "[local]",
+    );
+}
+
+#[test]
+fn an_index_checks_the_maximum_of_a_local_list() {
+    check_index_local(
+        "number[2]",
+        ["[2]", "[1]", "[1, 2, 3]"],
+        "range(sum(local))",
+    );
+}
+
+#[test]
+fn an_index_checks_the_members_of_a_stored_enum_list() {
+    check_index_local(
+        r#"enum<"Lake", "Hill">[]"#,
+        [r#"["Lake"]"#, r#"["Lake", "Hill"]"#, r#"["Hill", "Moon"]"#],
+        "local",
+    );
+}
+
+#[test]
+fn stored_row_inputs_keep_their_bounds_through_list_calls() {
+    for input in [
+        "range(3)",
+        "range(min(sample.length, 3))",
+        "sample.filter(n => n > 0).map(n => n + 1)",
+        "sortBy(sample, n => n)",
+        "[1, 2].concat([3])",
+        "[1, 2, 3, 4].slice(1, 4)",
+        "[[1], [2, 3]].flat()",
+        "show ? sample : [1, 2, 3]",
+    ] {
+        check_index_local("number[3]", ["[2]", input, "[1, 2, 3, 4]"], "local");
+    }
+}
+
 fn check_index_local(ty: &str, args: [&str; 3], rows: &str) {
     check_blur_caller(
         ty,

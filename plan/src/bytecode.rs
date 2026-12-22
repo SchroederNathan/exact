@@ -409,7 +409,7 @@ mod tests {
     fn scalar_calls_consume_wire_arguments_in_stack_order() {
         use crate::TypeKind::{Bool, Number, String};
         use stack::{Detail::Plain, StackTypes};
-        let types = StackTypes::<32>::default();
+        let mut types = StackTypes::<32>::default();
         let builder = PlanBuilder::new(0, 0);
         let p = builder.plan();
         for (call, args, result) in [
@@ -506,6 +506,45 @@ mod tests {
             assert_eq!(types.construct(p, op, arg, &mut stack), None, "{op:?}");
             assert_eq!(stack, before);
         }
+    }
+
+    #[test]
+    fn list_assignment_preserves_domains_at_joins_and_in_records() {
+        use stack::{declared, type_fits, Detail::*, StackTypes};
+        use TypeKind::{List, Number, String};
+        let mut builder = PlanBuilder::new(0, 0);
+        let single = builder.string_enum(&["Lake".into()]);
+        let both = builder.string_enum(&["Lake".into(), "Hill".into()]);
+        let small = builder.list_with_maximum(single, core::num::NonZeroU32::new(1));
+        let large = builder.list_with_maximum(both, core::num::NonZeroU32::new(2));
+        let all = builder.list(both);
+        let row = builder.record("Row", &[("places", large)]);
+        let hill = (String, Literal(builder.str("Hill")));
+        let moon = (String, Literal(builder.str("Moon")));
+        let p = builder.plan();
+        let mut types = StackTypes::<32>::default();
+        assert!(type_fits(p, small, large) && type_fits(p, large, all));
+        assert!(!type_fits(p, large, small) && !type_fits(p, all, large));
+        let lake = declared(p, single);
+        for (mut values, valid) in [
+            (vec![lake, hill], true),
+            (vec![lake, moon], false),
+            (vec![lake, hill, lake], false),
+        ] {
+            let n = values.len() as u64;
+            let list = types.construct(p, Opcode::List, n, &mut values).unwrap();
+            let either = types.combine(p, list, declared(p, small)).unwrap();
+            for source in [list, either] {
+                assert_eq!(types.assign(p, source, large).is_some(), valid);
+                let mut stack = vec![source];
+                let made = types.construct(p, Opcode::Record, row.0.into(), &mut stack);
+                assert_eq!(made.is_some(), valid);
+            }
+        }
+        let mut stack = vec![declared(p, all), (Number, Constant(0)), (Number, Upper(2))];
+        let slice = types.call(p, Stdlib::Slice, &mut stack).unwrap();
+        assert_eq!(slice.0, List);
+        assert!(types.assign(p, slice, large).is_none());
     }
 
     #[test]
