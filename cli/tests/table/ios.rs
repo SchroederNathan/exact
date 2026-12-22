@@ -21,6 +21,26 @@ fn ios_locates_a_refused_filter_in_an_account_collection() {
     let range = error.range.as_ref().unwrap();
     assert_eq!(&source[range.start..range.end], "filter");
     assert!(error.expected.as_deref().unwrap().contains("blur(4px)"));
+    let mixed = source.replace("column:", "column display=query:");
+    let (out, _) = run(
+        "exact check ios",
+        &[("app.contract", mixed.as_bytes()), ("app.json", manifest)],
+    );
+    let mut errors = out
+        .findings
+        .iter()
+        .filter(|f| f.actual.as_deref() == Some("style-binding.computed"));
+    for (name, example) in [("display", "display="), ("filter", "blur(4px)")] {
+        let finding = errors
+            .next()
+            .unwrap_or_else(|| panic!("{:?}", out.findings));
+        let range = finding.range.as_ref().unwrap();
+        assert_eq!(&mixed[range.start..range.end], name);
+        assert!(finding.expected.as_deref().unwrap().contains(example));
+        assert!(finding.message.contains(name));
+        assert!(!finding.message.contains("format-7"));
+    }
+    assert!(errors.next().is_none());
     let fixed = source.replace(
         "query.trim()",
         r#"query.trim().isEmpty() ? "none" : "blur(4px)""#,

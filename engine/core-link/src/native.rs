@@ -327,13 +327,15 @@ pub(super) fn admit_product(
             computed.push(site);
         }
     })?;
-    // A partial set of paint sites would hide the other admission findings.
+    // Forward a mixed group only when every refusal has its own style site.
+    let style = |&site| paint_binding(plan, site)?.style_id();
     if uikit
         && admission.missing.len() == 1
-        && admission
-            .missing
-            .get("style-binding.computed")
-            .is_some_and(|&count| uikit_filter_repair(plan, count, &computed).is_some())
+        && admission.missing.get("style-binding.computed") == Some(&computed.len())
+        && computed
+            .iter()
+            .any(|site| style(site) == Some(StyleId::Filter))
+        && computed.iter().all(|site| style(site).is_some())
     {
         *sites = computed;
         sites.extend(unlinked_uikit_paint(plan, &admission.missing));
@@ -430,12 +432,21 @@ pub fn unlinked_uikit_paint<'a>(
 pub fn uikit_paint_repair(binding: &BindingsRow) -> &'static str {
     match binding.style_id() {
         Some(StyleId::Filter) => UIKIT_FILTER_REPAIR,
+        Some(StyleId::Display) => {
+            r#"Choose a supported display value in each branch, as in display=(visible ? "flex" : "none")."#
+        }
+        Some(id) if !is_paint(id) => "Use a supported literal for this style in each branch.",
         _ => UIKIT_PAINT_REPAIR,
     }
 }
 
+fn is_paint(id: StyleId) -> bool {
+    id == StyleId::PlaceholderColor || exact_core_plan::paint::field(id.name()).is_some()
+}
+
 pub fn paint_refusal(p: &Plan, gaps: &[AdmissionSite]) -> String {
     let mut bindings = gaps.iter().filter_map(|&site| paint_binding(p, site));
+    let paint = bindings.clone().filter_map(|b| b.style_id()).all(is_paint);
     let fields: BTreeSet<_> = bindings
         .clone()
         .filter_map(|binding| binding.style_id())
@@ -446,7 +457,12 @@ pub fn paint_refusal(p: &Plan, gaps: &[AdmissionSite]) -> String {
         _ => "Choose supported literal values in every branch.",
     };
     let fields = fields.into_iter().collect::<Vec<_>>().join(", ");
-    format!("The specialized iOS product has no paint reader for {fields}. {repair}")
+    let problem = if paint {
+        "has no paint reader for"
+    } else {
+        "cannot evaluate"
+    };
+    format!("The specialized iOS product {problem} {fields}. {repair}")
 }
 
 pub struct AndroidPresenterRefusal {

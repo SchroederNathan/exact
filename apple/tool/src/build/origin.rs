@@ -145,7 +145,7 @@ pub(super) fn admit_mapped(
 ) -> Result<()> {
     let mut gaps = Vec::new();
     admit_engine_with_sites(plan, origin, &mut gaps).map_err(|reason| {
-        crate::admit::paint_failure(plan, map, &gaps, &reason).unwrap_or_else(|| fallback(reason))
+        crate::admit::paint_failure(plan, map, &gaps).unwrap_or_else(|| fallback(reason))
     })
 }
 

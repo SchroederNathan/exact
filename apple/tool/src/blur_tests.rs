@@ -65,12 +65,18 @@ fn a_query_can_blur_the_image_and_label_in_a_uikit_product() {
 
     let (app, invalid) = compile_ios_plan(&invalid.replace("column:", "column display=query:"));
     let errors = check_ios_plan(&invalid, app.path(), false, true).unwrap_err();
-    assert!(
-        errors
-            .iter()
-            .any(|r| r.message.contains(r#""style-binding.computed": 2"#)),
-        "{errors:?}"
-    );
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for (node, hint) in [(0, "display="), (1, "blur(4px)")] {
+        let error = &errors[node];
+        assert_eq!(error.nodes, [NodesId(node as u32)]);
+        assert_eq!(error.key.as_deref(), Some("style-binding.computed"));
+        assert!(error.binding.is_some());
+        assert!(
+            error.guidance.as_deref().unwrap().contains(hint),
+            "{error:?}"
+        );
+        assert!(!error.message.contains("format-7"));
+    }
 }
 
 #[test]

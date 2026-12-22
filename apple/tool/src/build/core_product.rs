@@ -450,7 +450,7 @@ impl Selected {
             );
             self.links = Some(links.map_err(|reason| {
                 if let Some(failure) =
-                    map.and_then(|map| crate::admit::paint_failure(plan, map, &gaps, &reason))
+                    map.and_then(|map| crate::admit::paint_failure(plan, map, &gaps))
                 {
                     return failure;
                 }

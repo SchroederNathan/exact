@@ -148,7 +148,6 @@ pub(crate) fn paint_failure(
     plan: &Plan,
     map: &contract::SourceMap,
     gaps: &[exact_core_plan::AdmissionSite],
-    reason: &str,
 ) -> Option<crate::Failure> {
     if gaps.is_empty() {
         return None;
@@ -161,7 +160,8 @@ pub(crate) fn paint_failure(
             let (file, span) = map.binding_source(node.0 as usize, binding.kind, binding.id)?;
             let text = sources.get(file)?;
             let (start, end) = contract::edits::span_byte_range(text, span)?;
-            let mut finding = crate::failure::check_failed(reason, &["exact", "check", "ios"])
+            let message = link::paint_refusal(plan, &[AdmissionSite::NodeBinding(node, id)]);
+            let mut finding = crate::failure::check_failed(message, &["exact", "check", "ios"])
                 .range(Range::in_text(file.to_string_lossy(), text, start, end));
             finding.actual = Some("style-binding.computed".into());
             finding.expected = Some(link::uikit_paint_repair(&binding).into());
