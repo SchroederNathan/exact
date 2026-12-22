@@ -221,6 +221,96 @@ fn recovered_paint_refusals_match_the_uikit_emitter() {
 }
 
 #[test]
+fn a_filter_without_calls_checks_its_inputs_before_linking() {
+    use exact_plan::Plan;
+
+    let check = |p: &Plan, valid| {
+        let p = Plan::decode(&p.encode()).unwrap();
+        let admission = exact_core_link::admit_ios(&p, false);
+        let product = exact_core_link::emit_uikit(&p, false, false, true, false);
+        if valid {
+            admission.unwrap();
+            let product = product.unwrap();
+            assert!(!product.contains("style_in_scope"));
+            assert_eq!(exact_core_plan::guard_calls(&p), 0);
+        } else {
+            assert!(admission.is_err_and(|message| message.contains("filter")));
+            assert!(product.is_err());
+        }
+    };
+
+    let mut rows = contract::compile(
+        r#"component App:
+  state names = ["Lake"]
+  state wrong = 2
+  view:
+    column:
+      for name, i in names key=i:
+        text "Lake" filter=(i == 0 ? "none" : "blur(2px)")
+"#,
+    )
+    .unwrap();
+    check(&rows, true);
+    rows.regions[0].subject = rows.slots[1].init;
+    check(&rows, false);
+
+    let mut caller = contract::compile_at_tier(
+        r#"component App:
+  state show = false
+  state invalid = [2]
+  view:
+    column:
+      Panel(items=["Lake"])
+      if show:
+        Panel(items=["Peak"])
+component Panel(items: string[]):
+  view:
+    column:
+      for name, i in items key=i:
+        text name filter=(i > 0 ? "none" : "blur(2px)")
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    check(&caller, true);
+    let hidden = caller
+        .component_uses
+        .iter()
+        .find(|u| u.arm.is_some())
+        .unwrap();
+    caller.args[hidden.args.start as usize].expr = caller.slots[1].init;
+    check(&caller, false);
+
+    let mut named = contract::compile(
+        r#"component App:
+  state query = ""
+  derive empty = query == ""
+  view:
+    text "Lake" filter=(empty ? "none" : "blur(2px)")
+"#,
+    )
+    .unwrap();
+    check(&named, true);
+    named.slots[0].late = true;
+    check(&named, false);
+}
+
+#[test]
+fn an_arithmetic_filter_without_calls_keeps_its_paint_table() {
+    let plan = contract::compile(
+        r#"component App:
+  state offset = 2
+  view:
+    text "Lake" filter=(offset + 1 > 2 ? "none" : "blur(2px)")
+"#,
+    )
+    .unwrap();
+    let product = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+    assert!(!product.contains("style_in_scope"));
+    assert_eq!(exact_core_plan::guard_calls(&plan), 0);
+}
+
+#[test]
 fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
     let source = r#"component App:
   state query = " "

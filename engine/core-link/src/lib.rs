@@ -210,7 +210,7 @@ pub const DYNAMIC: Links = Links {
 const fn product_styles<const ROWS: u32>(base: StyleUnit) -> StyleUnit {
     StyleUnit {
         paint: Some(&const { loader_paint::<ROWS, false>() }),
-        display_scope: Some(exact_core_plan::style_in_scope::<true, true, 2>),
+        display_scope: Some(|scope, node, binding| scope.preflight(node, binding)),
         ..base
     }
 }

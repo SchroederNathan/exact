@@ -644,17 +644,17 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         emit(gap);
                     }
                     let calls = SELECT & links.property_mask & GUARD_CALLS != 0;
+                    let dynamic = links.product.is_none() && SELECT & GUARD_CALLS != 0;
                     let masked = if filter && closed {
                         let guard = styles.and_then(|unit| (unit.paint?.filter?)(p, &b));
-                        c.node_check = guard == Some(true);
-                        guard.is_none() || c.node_check && !calls
+                        c.node_check = dynamic || guard == Some(true);
+                        guard.is_none() || guard == Some(true) && !calls
                     } else {
                         SELECT & GUARD_CALLS != 0
                             && !calls
                             && style == Some(P::DISPLAY)
                             && computed::inline_guard_calls(p, &b)
                     };
-                    let dynamic = links.product.is_none() && SELECT & GUARD_CALLS != 0;
                     let paint_ready =
                         paint && (!filter || SELECT & MOUNTED_STYLE != 0 && (closed || dynamic));
                     c.computed = !masked

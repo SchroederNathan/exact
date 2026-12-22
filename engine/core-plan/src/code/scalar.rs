@@ -54,9 +54,10 @@ pub(crate) fn filter_choice<const COMPONENTS: bool, const ROWS: u8>(
     scope: &DisplayScope<'_>,
     arm: Option<ArmsId>,
     b: &BindingsRow,
+    calls: bool,
 ) -> bool {
     let check = choice::<COMPONENTS, { crate::GUARD_CALLS }, true, ROWS>;
-    check(scope.plan, arm, b, Some(scope), true) == Some(String)
+    check(scope.plan, arm, b, Some(scope), calls) == Some(String)
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -90,7 +91,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && checked.calls;
     // A closure over const parameters lets the compiler omit producer checks for direct rows.
     let computed = || FILTER && ROWS == 2;
-    let producer = || computed() && !matches!(goal, Goal::Choice | Goal::Input(..));
+    let producer =
+        || computed() && (!guard_calls || !matches!(goal, Goal::Choice | Goal::Input(..)));
     let (expected, mounted) = match goal {
         Goal::Choice | Goal::Payload(_) | Goal::Positions => (None, FILTER),
         Goal::Input(ty, mounted) | Goal::Producer(ty, mounted) => (Some(ty), FILTER && mounted),
