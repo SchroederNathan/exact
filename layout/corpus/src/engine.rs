@@ -821,7 +821,7 @@ pub(crate) fn overflow_directions(style: &BoxStyle) -> (bool, bool) {
         style.flex_direction,
         FlexDirection::RowReverse | FlexDirection::ColumnReverse
     );
-    let cross = style.flex_wrap == FlexWrap::WrapReverse;
+    let cross = style.flex_wrap.is_reverse();
     (
         rtl ^ (row && main) ^ (!row && cross),
         (!row && main) ^ (row && cross),

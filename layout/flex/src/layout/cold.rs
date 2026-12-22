@@ -424,6 +424,21 @@ impl Layout {
                         return Some(FrameStep::Ask(q));
                     }
                 }
+                Phase::Balance(ref mut balance) => {
+                    if !balance.step(|i| self.items[i].outer(&self.c, &self.targets[i])) {
+                        continue;
+                    }
+                    let i = self.i;
+                    let first = self
+                        .lines
+                        .last()
+                        .is_none_or(|line| balance.end(line.start) == i);
+                    self.add_to_line(i, ctx.tree.style(self.items[i].node), first);
+                    self.i += 1;
+                    if self.i == self.items.len() {
+                        self.finish_lines();
+                    }
+                }
                 Phase::Minimum => {
                     if self.i == self.lines[self.line].end {
                         self.phase = Phase::Resolve;

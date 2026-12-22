@@ -247,7 +247,7 @@ impl Container {
             s.flex_direction,
             FlexDirection::RowReverse | FlexDirection::ColumnReverse
         );
-        flex_reverse[1 - main] = s.flex_wrap == FlexWrap::WrapReverse;
+        flex_reverse[1 - main] = s.flex_wrap.is_reverse();
         let reverse = [
             flex_reverse[0] ^ (s.writing.direction == Direction::Rtl),
             flex_reverse[1] ^ (s.writing.mode == WritingMode::VerticalRl),

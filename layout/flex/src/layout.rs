@@ -11,6 +11,9 @@ use alloc::collections::{BTreeMap, VecDeque};
 use exact_layout::*;
 use exact_layout_block::positioned::{PositionedBox, PositionedStep};
 
+mod balance;
+#[cfg(test)]
+mod balance_tests;
 mod cold;
 
 #[derive(Default)]
@@ -25,6 +28,16 @@ struct Line {
     main_used: i64,
     auto_margins: usize,
     has_baseline: bool,
+}
+
+impl Item {
+    fn main_extras(&self, c: &Container) -> i64 {
+        self.margin_sum(c, c.main) + i64::from(self.metrics.edges[self.axis].raw())
+    }
+
+    fn outer(&self, c: &Container, target: &Target) -> i64 {
+        self.main_extras(c) + i64::from(target.hypothetical().raw())
+    }
 }
 
 impl Line {
@@ -88,6 +101,7 @@ enum Phase {
     /// asked for max-content alone.
     BaseFitAnswer(U, bool, bool),
     BaseAnswer(bool),
+    Balance(Box<balance::Balance>),
     Line,
     Minimum,
     MinimumFitAnswer(U),
@@ -355,39 +369,51 @@ impl Layout {
             Phase::Collect
         }
     }
-    fn add_to_line(&mut self, parent: &BoxStyle, s: &BoxStyle) {
-        let item = self.items.last().unwrap();
+    fn collect_target(&mut self, parent: &BoxStyle, s: &BoxStyle) {
+        let i = self.targets.len();
+        self.targets.push(Target::new(self.items[i].target(s)));
+        let limit = self.wrap_limit();
+        if parent.flex_wrap.is_balanced() && limit.is_some() {
+            return;
+        }
+        let first = self.lines.last().is_none_or(|line| {
+            parent.flex_wrap != FlexWrap::Nowrap
+                && limit.is_some_and(|v| {
+                    line.hypothetical.add_unit(self.c.gap[self.c.main]).raw()
+                        + self.items[i].outer(&self.c, &self.targets[i])
+                        > i64::from(v.raw())
+                })
+        });
+        self.add_to_line(i, s, first);
+    }
+
+    fn add_to_line(&mut self, i: usize, s: &BoxStyle, first: bool) {
+        let item = &self.items[i];
+        let target = &mut self.targets[i];
         let c = &self.c;
         let a = c.main;
-        let mut target = Target::new(item.target(s));
-        let extras = item.margin_sum(c, a) + i64::from(item.metrics.edges[item.axis].raw());
-        let outer = extras + i64::from(target.hypothetical().raw());
-        let gap = i64::from(c.gap[a].raw());
-        let limit = self.wrap_limit();
-        if self.lines.last().is_none_or(|l| {
-            parent.flex_wrap != FlexWrap::Nowrap
-                && limit.is_some_and(|v| l.hypothetical.raw() + gap + outer > i64::from(v.raw()))
-        }) {
+        if first {
             if let Some(l) = self.lines.last() {
                 self.natural_main = self.natural_main.max(l.hypothetical.saturate_to_unit());
             }
             self.lines.push(Line {
-                start: self.targets.len(),
-                end: self.targets.len(),
+                start: i,
                 ..Default::default()
             });
         }
         let l = self.lines.last_mut().unwrap();
-        let gap = if l.start == l.end { 0 } else { gap };
-        l.end += 1;
-        l.extras += extras + gap;
-        l.hypothetical = LayoutSum::from_raw(l.hypothetical.raw() + gap + outer);
+        let gap = if first { 0 } else { i64::from(c.gap[a].raw()) };
+        let extras = item.main_extras(c) + gap;
+        l.end = i + 1;
+        l.extras += extras;
+        l.hypothetical =
+            LayoutSum::from_raw(l.hypothetical.raw() + extras).add_unit(target.hypothetical());
         l.bases.add(item.node, target.css.base, s);
         target.through = l.bases.grows;
         l.auto_margins += c.sides(a).iter().filter(|&&i| item.auto[i]).count();
         l.has_baseline |= item.shares_baseline(c);
-        self.targets.push(target);
     }
+
     #[inline(never)]
     fn measure_base(
         &mut self,
@@ -482,7 +508,7 @@ impl Layout {
             self.phase = Phase::BaseAnswer(natural_col || natural_row);
             return Some(q);
         }
-        self.add_to_line(parent, style);
+        self.collect_target(parent, style);
         self.phase = Phase::Base;
         None
     }
@@ -497,6 +523,19 @@ impl Layout {
             Some((self.c.metrics.clamp(a, available) - self.c.metrics.edges[a]).max(ZERO))
         })
     }
+    fn finish_lines(&mut self) {
+        let a = self.c.main;
+        if let Some(l) = self.lines.last() {
+            self.natural_main = self.natural_main.max(l.hypothetical.saturate_to_unit());
+        }
+        let mut content = self.natural_main;
+        if let (0, Available::Definite(v)) = (a, self.space.available[a]) {
+            content = content.min((v - self.c.metrics.edges[a]).max(ZERO));
+        }
+        self.main = self.used_inner(a, content);
+        self.phase = Phase::Line;
+    }
+
     fn begin_cross(&mut self) {
         let l = &self.lines[self.line];
         self.i = l.start;
@@ -932,7 +971,7 @@ impl Layout {
                     self.proved &= a != 1 || ctx.child_proof != Some(HeightProof::Unproved);
                     self.items[last].read_content(ctx, self.space.available[a], &self.c);
                 }
-                self.add_to_line(parent, style);
+                self.collect_target(parent, style);
                 self.phase = Phase::Base;
             }
             Phase::CrossAnswer(measure) => {
@@ -1029,7 +1068,7 @@ impl Layout {
             }
         }
 
-        // 2. Base -> falls straight into Line.
+        // Balanced wrapping needs every hypothetical size before fixing a break.
         if matches!(self.phase, Phase::Base) {
             loop {
                 charge!();
@@ -1112,16 +1151,19 @@ impl Layout {
                         finish_return!(FrameStep::Ask(q));
                     }
                 } else {
-                    if let Some(l) = self.lines.last() {
-                        self.natural_main =
-                            self.natural_main.max(l.hypothetical.saturate_to_unit());
+                    if let Some(limit) = self
+                        .wrap_limit()
+                        .filter(|_| parent.flex_wrap.is_balanced() && !self.items.is_empty())
+                    {
+                        self.phase = Phase::Balance(Box::new(balance::Balance::new(
+                            self.items.len(),
+                            limit,
+                            self.c.gap[a],
+                        )));
+                        cold!(step_cold_loop);
+                    } else {
+                        self.finish_lines();
                     }
-                    let mut content = self.natural_main;
-                    if let (0, Available::Definite(v)) = (a, self.space.available[a]) {
-                        content = content.min((v - self.c.metrics.edges[a]).max(ZERO));
-                    }
-                    self.main = self.used_inner(a, content);
-                    self.phase = Phase::Line;
                     break;
                 }
             }
