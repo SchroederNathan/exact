@@ -154,7 +154,7 @@ fn a_column_refits_the_item_width_at_the_distributed_height() {
 }
 
 #[test]
-fn a_column_refits_intrinsic_bounds_on_stretched_and_definite_widths() {
+fn a_column_refits_intrinsic_bounds_at_the_distributed_height() {
     let check = |rule: &str, natural, column, width, canvas| {
         let page = format!(
             r#"<div id="t" style="display:flex;flex-direction:column;width:200px;height:{column}px">
@@ -180,6 +180,8 @@ fn a_column_refits_intrinsic_bounds_on_stretched_and_definite_widths() {
         "flex:1 1 auto;width:10px;min-width:min-content",
         "flex:1 1 content;width:200px;max-width:max-content",
         "display:grid;flex:1 1 content;max-width:30px;min-width:min-content",
+        "align-self:start;flex:1 1 auto;height:21px;min-width:min-content;max-width:30px",
+        "display:grid;align-self:start;flex:1 1 14px;min-width:min-content;max-width:30px",
     ] {
         check(rule, 10, 80, 160, 160);
     }
@@ -187,6 +189,10 @@ fn a_column_refits_intrinsic_bounds_on_stretched_and_definite_widths() {
         ("flex:0 1 content;max-width:fit-content", 8),
         ("flex:0 1 50px;width:200px;max-width:min-content", 8),
         ("flex:0 1 content;width:10px;min-width:min-content", 10),
+        (
+            "align-self:start;flex:0 1 content;min-width:min-content;max-width:30px",
+            8,
+        ),
     ] {
         check(rule, 50, 20, width, 8);
     }

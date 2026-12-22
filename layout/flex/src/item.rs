@@ -166,11 +166,7 @@ impl Item {
             ratio_column && (s.has_intrinsic_bounds(1) || keywords.preferred(1).is_some());
         let fit_cross =
             cross.is_some() || c.main == 1 && s.max_size[1].is_stretch() && specified.is_some();
-        let fit_cross_bounds = c.main == 1
-            && axis == 1
-            && no_ratio
-            && (stretch || cross.is_some())
-            && s.has_intrinsic_bounds(0);
+        let fit_cross_bounds = c.main == 1 && axis == 1 && no_ratio && s.has_intrinsic_bounds(0);
         let needs_inline_fit = fit_cross_bounds
             || ratio_block && base.is_none() && transfer_cross.is_none()
             || ratio_inline_bounds
