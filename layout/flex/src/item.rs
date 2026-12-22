@@ -188,7 +188,7 @@ impl Item {
             && (stretch || cross.is_some())
             && s.has_intrinsic_bounds(0);
         let needs_inline_fit = fit_cross_bounds
-            || ratio_column && base.is_none() && transfer_cross.is_none()
+            || ratio_block && base.is_none() && transfer_cross.is_none()
             || ratio_inline_bounds
                 && (stretch || s.min_size[0].is_intrinsic_keyword() || fit_column)
             || transfer_main_limits && (ratio_inline_bounds || transfer_cross.is_none());
@@ -198,7 +198,7 @@ impl Item {
                 .filter(|_| !measure_cross && !needs_inline_fit)
                 .filter(|_| {
                     keywords.basis().is_none()
-                        && (ratio_column || keywords.preferred(axis).is_none())
+                        && (ratio_block || keywords.preferred(axis).is_none())
                 })
                 .and_then(|v| metrics.ratio(s, axis, v))
                 .map(|v| (v - metrics.edges[axis]).max(ZERO));
@@ -251,15 +251,12 @@ impl Item {
     /// For an orthogonal row item the preferred block size supplies the
     /// intrinsic inline bounds. Fit the cross size to them before transferring
     /// it back to the main axis. An automatic cross size can grow to fit content.
-    fn fit_orthogonal_preference(&mut self, s: &BoxStyle, c: &Container, floor: U) -> bool {
+    fn fit_orthogonal_preference(&mut self, s: &BoxStyle, c: &Container, floor: U) -> Option<U> {
         if self.axis != 1 || c.main != 0 || s.leaf_sizing.is_replaced() {
-            return false;
+            return None;
         }
-        let Some(from_main) =
-            self.metrics.size[1].and_then(|v| self.metrics.ratio(s, 0, self.metrics.clamp(1, v)))
-        else {
-            return false;
-        };
+        let block = self.metrics.clamp(1, self.metrics.size[1]?);
+        let from_main = self.metrics.ratio(s, 0, block)?;
         let bounds = [self.metrics.min[0], self.metrics.max[0].unwrap_or(U::MAX)];
         let [min, max] = MinMaxSizes::fixed(from_main).inline_limits(s, bounds, None, false);
         let inline = self
@@ -269,8 +266,7 @@ impl Item {
             .min(max)
             .max(min);
         self.cross_size_suggestion = Some(inline);
-        self.fit_block_limits(s, inline);
-        true
+        self.fit_block_limits(s, inline)
     }
 
     // Flex distribution takes a content minimum and basis. The maximum
@@ -575,19 +571,18 @@ impl Item {
         } else {
             ZERO
         };
-        if self.fit_orthogonal_preference(s, c, floor) {
-            // The suggestion uses the preferred main size. Probe content at its own fit.
+        if let Some(content) = self.fit_orthogonal_preference(s, c, floor) {
+            // Transfer the fitted cross size for the basis. Measure the automatic
+            // minimum at the content's own fit.
+            self.base.get_or_insert(content);
             return inline;
         }
-        // A column's fitted content width can supply both its basis and
-        // its automatic minimum even when only the maximum is intrinsic.
+        let m = &self.metrics;
+        // A fitted inline size can supply both the basis and the automatic
+        // minimum even when only the maximum is intrinsic.
         if self.needs_inline_fit
-            || c.main == 1
-                && self.metrics.size[0].is_none()
-                && self.metrics.has_ratio()
-                && !s.leaf_sizing.is_replaced()
+            || m.size[0].is_none() && m.has_ratio() && !s.leaf_sizing.is_replaced()
         {
-            let m = &self.metrics;
             let limit = s.max_size[1];
             if intrinsic_height && !limit.is_stretch() && !limit.reads_basis(calc) {
                 // A definite block maximum caps the content measurement
@@ -738,7 +733,7 @@ impl Item {
             // the leaf’s intrinsic block minimum through its ratio.
             space.ignore_own_bounds[1] |= leaf_fits_bounds(s, 1);
             space.ignore_own_size[1] = true;
-            if c.main == 0 && (self.minimum.is_none() || s.has_intrinsic_bounds(1)) {
+            if c.main == 0 {
                 if let Some(size) = self.metrics.size[1] {
                     space.available[1] = Available::Definite(self.metrics.clamp(1, size));
                 }

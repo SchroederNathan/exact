@@ -100,6 +100,65 @@ fn an_intrinsic_row_keeps_the_content_floor_only_for_an_automatic_minimum() {
 }
 
 #[test]
+fn an_orthogonal_item_transfers_the_fitted_inline_size_to_the_basis_and_minimum() {
+    for display in ["block", "flex", "grid"] {
+        for (basis, preference, alignment, limits, width, height) in [
+            ("content", "19px", "start", "", 62, 31),
+            ("content", "19px", "start", "min-height:0", 19, 10),
+            ("content", "75px", "start", "min-width:0", 75, 38),
+            (
+                "content",
+                "auto",
+                "start",
+                "min-width:0;min-height:0",
+                62,
+                31,
+            ),
+            ("content", "min-content", "stretch", "min-width:0", 240, 120),
+            ("28px", "auto", "start", "", 62, 31),
+            ("28px", "auto", "start", "max-height:22px", 44, 22),
+        ] {
+            admit(
+                &format!(
+                    r#"<div id="t" style="display:flex;width:160px;height:120px">
+                        <div style="writing-mode:vertical-rl;display:{display};aspect-ratio:2;
+                            flex:0 0 {basis};width:{preference};align-self:{alignment};{limits}"
+                            data-expected-width="{width}" data-expected-height="{height}">
+                            <div style="width:43px;height:31px;flex:none"></div>
+                        </div></div>"#
+                ),
+                CHECK,
+            );
+        }
+    }
+}
+
+#[test]
+fn the_orthogonal_block_offer_is_independent_of_the_main_minimum() {
+    for (display, preference, width) in [
+        ("flex", 19, 19),
+        ("flex", 75, 75),
+        ("grid", 19, 43),
+        ("grid", 75, 75),
+        ("block", 75, 43),
+    ] {
+        for minimum in ["0", "auto"] {
+            admit(
+                &format!(
+                    r#"<div id="t" style="display:flex;width:160px;height:120px">
+                        <div style="writing-mode:vertical-rl;display:{display};flex:0 0 content;
+                            width:{preference}px;min-width:{minimum};align-self:start"
+                            data-expected-width="{width}" data-expected-height="31">
+                            <div style="width:43px;height:31px;flex:none"></div>
+                        </div></div>"#
+                ),
+                CHECK,
+            );
+        }
+    }
+}
+
+#[test]
 fn a_column_ratio_uses_the_inline_fit_even_with_an_intrinsic_height() {
     for display in ["flex", "grid", "block"] {
         for (basis, height, align, extra, width, used) in [
