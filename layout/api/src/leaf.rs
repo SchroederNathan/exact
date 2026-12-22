@@ -765,8 +765,18 @@ fn read(
     ctx: &StepContext<'_>,
     known: [Option<U>; 2],
 ) -> Result<LeafMetrics, LayoutRefusal> {
-    if let LeafSizing::Block { em } = ctx.tree.style(ctx.node).leaf_sizing {
+    let style = ctx.tree.style(ctx.node);
+    if let LeafSizing::Block { em } = style.leaf_sizing {
         return read_em_block(em, ctx, known);
+    }
+    // CSS Containment 2 §3.1 removes the object's natural ratio as well as
+    // its dimensions. A constrained read must still echo the offered sizes.
+    if let (LeafSizing::Replaced { .. }, Some(size)) = (style.leaf_sizing, style.size_containment())
+    {
+        let inner = [size.inline.unwrap_or(ZERO), size.block.unwrap_or(ZERO)];
+        return LeafMetrics::fixed(inner)
+            .measure(known)
+            .map_err(LayoutRefusal::Leaf);
     }
     let answer = source
         .ok_or(LeafFailure::Unavailable)
