@@ -151,7 +151,24 @@ fn script_characters(source: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn unwrap_mutation_script(source: &str) -> Result<(When, &str), String> {
+fn script_body(source: &str) -> Result<(&str, bool), String> {
+    static SETUP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^setup\(\s*\{\s*explicit_done\s*:\s*true\s*,?\s*\}\s*\)\s*(?:;|$)").unwrap()
+    });
+    let mut body = skip_comments(source)?;
+    for directive in [r#""use strict";"#, "'use strict';"] {
+        if let Some(rest) = body.strip_prefix(directive) {
+            body = skip_comments(rest)?;
+            break;
+        }
+    }
+    match SETUP.find(body) {
+        Some(prefix) => Ok((skip_comments(&body[prefix.end()..])?, true)),
+        None => Ok((body, false)),
+    }
+}
+
+fn unwrap_mutation_script(mut body: &str) -> Result<(When, &str), String> {
     static WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?s)^document\.fonts\.ready\.then\(\s*\(\s*\)[\t\x0B\x0C \u{A0}\u{FEFF}\p{Zs}]*=>\s*\{(.*)\}\s*\)\s*;?$")
             .unwrap()
@@ -165,20 +182,6 @@ fn unwrap_mutation_script(source: &str) -> Result<(When, &str), String> {
         )
         .unwrap()
     });
-    static SETUP_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?s)^setup\(\s*\{\s*explicit_done\s*:\s*true\s*,?\s*\}\s*\)\s*;?\s*(.*)$")
-            .unwrap()
-    });
-    let mut body = skip_comments(source)?;
-    for directive in [r#""use strict";"#, "'use strict';"] {
-        if let Some(rest) = body.strip_prefix(directive) {
-            body = skip_comments(rest)?;
-            break;
-        }
-    }
-    if let Some(caps) = SETUP_PREFIX.captures(body) {
-        body = skip_comments(caps.get(1).unwrap().as_str())?;
-    }
     let mut when = When::Here;
     if let Some(caps) = LOAD_LISTENER
         .captures(body)
@@ -215,17 +218,11 @@ fn parse_script(source: &str) -> Result<(When, Vec<Call>, bool), String> {
     static CALL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"^\s*(?:window\.)?checkLayout\s*\(\s*(?:'([^'\\]*)'|"([^"\\]*)")\s*(?:,\s*(true|false)\s*)?\)\s*(;|$)"#).unwrap()
     });
-    static SETUP: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^setup\(\s*\{\s*explicit_done\s*:\s*true\s*,?\s*\}\s*\)\s*;?$").unwrap()
-    });
-    let mut body = skip_comments(source)?;
-    for directive in [r#""use strict";"#, "'use strict';"] {
-        if let Some(rest) = body.strip_prefix(directive) {
-            body = skip_comments(rest)?;
-            break;
+    let (mut body, setup) = script_body(source)?;
+    if setup {
+        if !body.is_empty() {
+            return Err("script".into());
         }
-    }
-    if SETUP.is_match(body) {
         return Ok((When::Here, vec![], true));
     }
     let mut when = When::Here;
@@ -370,7 +367,9 @@ pub fn default_display(name: &str) -> Option<Display> {
         | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
         | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "fieldset" | "legend" | "hr" => Display::Block,
         _ if crate::replaced::is_replaced_tag(name) => Display::Inline,
-        "span" | "em" | "a" | "br" | "code" | "label" | "container" | "item" => Display::Inline,
+        "span" | "em" | "a" | "br" | "code" | "label" | "strong" | "container" | "item" => {
+            Display::Inline
+        }
         // The script grammar excludes custom element registration and shadow trees.
         _ if hyphenated_name(name) => Display::Inline,
         _ => return None,
@@ -918,6 +917,11 @@ impl<'a> Document<'a> {
             }
             result.push(html.root_element(), None);
             let (script_index, in_body, source) = raw_inline_scripts.pop().unwrap();
+            let (body, has_setup) = script_body(&source)?;
+            if setup && has_setup {
+                return Err("script order".into());
+            }
+            setup |= has_setup;
             let (when, parsed) = if !load_calls.is_empty() {
                 let [(When::Load, found)] = load_calls.as_slice() else {
                     return Err("script".into());
@@ -943,7 +947,7 @@ impl<'a> Document<'a> {
                 (When::Load, parsed)
             } else if let Some(handler) = onload_fn {
                 let parsed =
-                    mutations::parse_script(&source, Some(&handler), style_change_loaded, &result)?;
+                    mutations::parse_script(body, Some(&handler), style_change_loaded, &result)?;
                 let when = if handler.waits_fonts {
                     When::LoadAndFonts
                 } else {
@@ -955,7 +959,7 @@ impl<'a> Document<'a> {
                 (When::Load, parsed)
             } else {
                 // Check for inline `window.onload = function() { ... }` or `document.fonts.ready.then(() => { ... })` or straight-line body script.
-                let (when, body_str) = unwrap_mutation_script(&source)?;
+                let (when, body_str) = unwrap_mutation_script(body)?;
                 let parsed = if when == When::Here
                     && body_str.starts_with("test(")
                     && !style_change_loaded

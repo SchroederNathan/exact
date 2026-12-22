@@ -114,3 +114,11 @@ int32_t exact_session_update_scroll_geometry(void *s, uint64_t rev, ExactContent
     g_scroll = sample ? *sample : (ExactScrollMeasurement){0};
     return 1;
 }
+
+int32_t exact_session_resize_native(void *s, const ExactViewportSample *sample, float gap, const ExactNativeBand *chain, size_t count, const ExactReservedRegions *reserved) {
+    return -1;
+}
+
+int32_t exact_session_update_controller_native(void *s, ExactContentOwnerId id, const ExactOwnerSample *sample, float left, float right, const float *keyboard, const ExactLayoutRegions *regions, const ExactNativeBand *chain, size_t count, const ExactReservedRegions *reserved) {
+    return -1;
+}

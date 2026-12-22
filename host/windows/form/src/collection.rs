@@ -23,25 +23,27 @@ struct Picked {
     can_create: bool,
 }
 
-struct Names {
+pub(super) struct Names {
     entries: Vec<String>,
-    read: Box<dyn Fn(&str) -> io::Result<SelectedNote> + Send>,
+    path: PathBuf,
+    open: Box<dyn Fn(&str) -> io::Result<std::fs::File> + Send>,
 }
 
 impl Names {
-    fn choose(&self, choice: &str) -> io::Result<SelectedNote> {
+    pub(super) fn choose(&self, choice: &str) -> io::Result<SelectedNote> {
         let name = choice
             .strip_prefix("name:")
             .and_then(|id| id.parse::<usize>().ok())
             .filter(|i| choice == format!("name:{i}"))
             .and_then(|i| self.entries.get(i))
             .ok_or_else(|| io::Error::other("Choose a name from this folder."))?;
-        (self.read)(name)
+        SelectedNote::for_edit(&self.path.join(name), (self.open)(name)?)
     }
 }
 
 #[cfg(windows)]
 pub(super) fn choose(folder: bool) -> Result<Option<crate::files::Document>, String> {
+    use crate::files::Document;
     let paths = if folder {
         exact_windows::choose(
             "Choose a folder to read up to 32 Markdown notes or list names in larger folders",
@@ -79,16 +81,10 @@ pub(super) fn choose(folder: bool) -> Result<Option<crate::files::Document>, Str
         return crate::files::new_note(Default::default(), Some(&dir));
     }
     if let Some(names) = picked.names {
-        return names
-            .choose(&choice)
-            .map(|note| Some(crate::files::Document::Selected(note, 0)))
-            .map_err(|_| {
-                "Cannot open this entry. Choose a local UTF-8 Markdown file up to 16 KiB.".into()
-            });
+        return Ok(Some(Document::Named(names, choice)));
     }
-    resolve(picked.notes, &choice)
-        .map(|(note, caret)| Some(crate::files::Document::Selected(note, caret)))
-        .ok_or_else(|| "Choose a note from this search.".into())
+    let (note, caret) = resolve(picked.notes, &choice).ok_or("Choose a note from this search.")?;
+    Ok(Some(Document::Selected(note, caret)))
 }
 
 fn resolve(notes: Vec<SelectedNote>, choice: &str) -> Option<(SelectedNote, usize)> {
@@ -136,11 +132,10 @@ impl Calls for Selection {
                 };
                 let count = list.entries.len();
                 if count <= 32 {
-                    notes.extend(
-                        list.entries
-                            .iter()
-                            .filter_map(|name| (list.read)(name).ok()),
-                    );
+                    notes.extend(list.entries.iter().filter_map(|name| {
+                        let file = (list.open)(name).ok()?;
+                        SelectedNote::snapshot(&list.path.join(name), file).ok()
+                    }));
                 } else if fits(&list.entries) {
                     names = Some(list);
                 }
@@ -211,9 +206,9 @@ fn notebook(path: &Path) -> io::Result<Names> {
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("md"))
     });
-    let path = path.to_owned();
     Ok(Names {
         entries: names,
-        read: Box::new(move |name| SelectedNote::snapshot(&path.join(name), open(name)?)),
+        path: path.to_owned(),
+        open: Box::new(open),
     })
 }

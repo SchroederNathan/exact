@@ -104,6 +104,33 @@ fn ringed(host: &Host, name: &str) -> bool {
 }
 
 #[test]
+fn seeded_keyboard_focus_after_a_click_survives_prevent_default() {
+    let source = r#"component App:
+  action move(key: string):
+    if key == "ArrowDown":
+      focus("second")
+      preventDefault()
+  view:
+    column keydown=move:
+      button "First" testId="first" width=100 height=40
+      button "Second" testId="second" width=100 height=40
+"#;
+    let mut host = support::boot(source, (160, 100));
+    host.keys_are(Keys::Keyboard);
+    click_on(&mut host, "first");
+    assert!(!ringed(&host, "first"));
+    host.stroke("Control", Default::default(), false).unwrap();
+    host.frame().unwrap();
+    assert!(!ringed(&host, "first"));
+    host.stroke("ArrowDown", Default::default(), false).unwrap();
+    host.frame().unwrap();
+    assert_eq!(focused(&host), "second");
+    assert!(ringed(&host, "second"));
+    click_on(&mut host, "first");
+    assert!(!ringed(&host, "first"));
+}
+
+#[test]
 fn a_click_presses_the_button_under_it_and_a_key_then_shows_the_focus() {
     let mut host = boot();
     let at = centre(&host, "ask");

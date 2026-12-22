@@ -212,6 +212,8 @@ pub(crate) struct Table {
     modules: Vec<String>,
     calls: HashMap<String, Armed>,
     pub hits: Vec<Hit>,
+    pub active_step: Option<contract_syntax::Span>,
+    pub unpresented_command: Option<String>,
     pub watch_failures: bool,
     pub before_data: bool,
     pub carrier_asks: usize,

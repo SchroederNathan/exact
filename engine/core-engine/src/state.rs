@@ -8,7 +8,7 @@ use super::*;
 /// Allocated lazily on non-default regions/fold/keyboard so `apps/hello` pays `+0 B`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct BoxedEnv {
-    pub(super) chain: Option<alloc::rc::Rc<[exact_core_plan::NativeBand]>>,
+    pub(super) chain: Option<exact_core_plan::NativeSnapshot>,
     pub(super) keyboard_reported: bool,
     pub(super) announced_keyboard: f32,
     pub(super) preferences: u32,

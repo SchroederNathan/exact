@@ -447,7 +447,10 @@ where
         let field = |host: &Self| host.live_focus().filter(|&focus| host.editable(focus));
         let typed = field(self).is_some() && name != "Escape" && !(held.control || held.meta);
         let modifier = matches!(name, "Shift" | "Control" | "Alt" | "Meta");
+        // Reordering checks the displayed frame before we request a focus repaint.
+        let reveal = !modifier && !std::mem::replace(&mut self.ring, true);
         if self.heard(name, held, repeat, typed)? || modifier {
+            self.stale |= reveal;
             return Ok(self.after());
         }
         #[cfg(feature = "reorder-steps")]
@@ -459,15 +462,11 @@ where
             && matches!(name, "ArrowUp" | "ArrowDown")
         {
             if let Some((list, generation, step)) = self.move_row(name == "ArrowDown") {
-                self.ring = true;
                 self.gesture(list, generation, step)?;
                 return Ok(self.after());
             }
         }
-        // A key shows where the focus is, wherever a pointer left it unshown.
-        if !std::mem::replace(&mut self.ring, true) {
-            self.stale = true;
-        }
+        self.stale |= reveal;
         if name == "Tab" && held.types() {
             self.tab(held.shift);
         } else if back || name == "Escape" {

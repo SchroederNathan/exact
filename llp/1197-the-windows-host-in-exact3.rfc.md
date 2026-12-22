@@ -223,7 +223,18 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   in the accessible name of a text result.
   [Check the labels after moving focus](../host/windows/tests/files/selection.rs).
   In the page list, extend a selection with Shift and Up, Down,
-  Home or End. Ctrl+A selects the current filtered page. Preserve
+  Home or End. Shift-click extends from the same starting row in
+  either direction. Without a selection, Shift-click selects one
+  entry, even a folder. Use the index in the filtered list. A
+  plain click on a folder opens it.
+  Ctrl-click adds or removes just the clicked entry without opening
+  a folder. Anchor the next range on the active entry. When removing
+  that entry, use the first remaining one. Restore single selection
+  when one remains and clear it when none remain. Ctrl+Shift adds a
+  range by click, Up, Down, Home or End. Shift alone replaces it.
+  Resolve membership in filtered list order and expose it through
+  `aria-pressed`. Release the selected keys on a filter edit.
+  Ctrl+A selects the current filtered page. Preserve
   native text selection in the filter. Resolve both ends by entry
   key in the same ordered page. Reveal the active end and show the
   selected count and page scope before copying. For files, display
@@ -236,7 +247,8 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   With the packaged clipboard grant, one explicit copy sends only
   the selected display names in list order, one per line. Include
   selected rows outside the viewport. Bind the range button to the
-  page revision and endpoints. Refuse the whole list above 21,845
+  page revision and selection version, even if the endpoints repeat.
+  Refuse the whole list above 21,845
   UTF-16 units including LF separators. Even three UTF-8 bytes per
   unit fit the 64 KiB limit before Windows expands line breaks.
   [Check](../host/windows/tests/files/selection.rs) that a held
@@ -291,6 +303,15 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   behind earlier input. Drop it on a different frame or lost focus.
   Only a foreground choice can authorize a clipboard write.
   [Inspect the native commands and their labels](../host/windows/tests/desktop/mod.rs).
+- **Primary click.** On [button release](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-lbuttonup)
+  take Shift and Control from the message and Alt and Meta from the
+  window thread's keyboard state. Keep these with the signed client
+  point. Use the displayed scale for both the hit and the coordinates
+  sent to the handler. Require the original control to remain under
+  the pointer. Cancel on capture loss or a stale release. A handler
+  can request a trailing `MouseEvent` after its bound arguments
+  (LLP 1190 C10 and LLP 1231 D11). [Check two scales, cancellation
+  and the next Enter](../host/windows/tests/window/pointer.rs).
 - **Display shortcuts.** Forward F5, Alt+Left, Alt+Right and Alt+Up to the existing
   [shortcut dispatcher](../host/linux/src/host/typing.rs) with the
   modifiers and repeat bit recorded on receipt. A visible button
@@ -317,9 +338,13 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   other commands closed. [Sheet](../apps/sheet/app.contract) keeps
   one grid tab stop on the current address so pressing Enter after
   a move cannot select a previously clicked cell. Reveal the row
-  by key after a move. Hold Shift to keep the other corner of the
-  selection fixed. Ctrl+A selects the table and Escape collapses
-  the selection to its active cell.
+  by key after a move. Hold Shift while clicking a cell or using
+  the arrows to keep the other corner fixed. Ctrl+A selects the
+  table and Escape collapses the selection to its active cell.
+  During a Find or Go to visit, extending the selection keeps
+  the return address and any protected draft. Escape returns
+  to that address. [Check both directions and an offscreen
+  visit](../host/windows/tests/sheet/find.rs).
   Verify that the [last cell and the first cell](../host/windows/tests/sheet/app.rs)
   become visible when their original rows are no longer mounted.
 - **Row geometry.** A display can [look up](../engine/core-engine/src/input_scroll.rs)
@@ -343,6 +368,13 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     for the same list node and generation. A later scroll on that
     list [cancels the correction](../host/linux/src/host/stage_tests.rs).
     A fixed-height row at its destination needs no further scroll.
+    To focus a distant control, give it the same id as its row's
+    string key. Follow the reveal with `focus(key)`. If the control
+    has yet to mount, retry once with the measured correction.
+    Require the same list and key, an enabled control inside that
+    list and unchanged focus and focus visibility. A later scroll
+    cancels both requests. [Check a different key, scrolling away
+    and moving focus elsewhere](../host/linux/src/host/stage_tests.rs).
 - **One picture per preview.** A packaged window can provide a
   [picture preview](../host/windows/src/picture.rs). Files chooses the
   image resource for PNG, JPEG and WebP extensions. Read up to 8 MiB
@@ -1124,7 +1156,9 @@ constant initial string and a maximum of 1 to 4,096 UTF-16 units.
 Use the [form rules](../host/windows/src/field/admit.rs) for properties
 and the assignment. Only its input action may write the slot.
 In a packaged display the assignment can precede literal writes to
-other transient state. Accept only number, string and boolean literals.
+other transient state. Accept number, string and boolean literals
+and the empty list. A list must have zero arguments. A filter can
+then release its selected keys on each edit in a batch.
 Reject a transformed input, another write to the field, a computed
 value or a persisted target. A search can then reset its cursor
 in the same action without replacing the editor. When the assignment
@@ -6156,9 +6190,11 @@ of UTF-8 including four bytes per name. Above either limit, show
 no partial list. Keep the names and directory handle in the host.
 Explain that **Open note** reads the current file at that name.
 Offer neither preview nor creation. Only on that explicit command,
-resolve a canonical decimal index in the original list and read
-the selected child under the same limits as text search. Verify
-this snapshot before editing and start at the top of the file.
+resolve a canonical decimal index in the original list. Read that
+single child on the document worker under the 16 MiB editor limit,
+including the signature. State the limit beside the results. Retain
+the handle through both identity and content checks below. Start
+at the top of the file.
 
 Offer **New note** (Ctrl+N) in folder results when the listing
 contains fewer than 32 Markdown names, counting skipped files.

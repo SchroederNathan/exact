@@ -340,9 +340,7 @@ fn seeded_open_a_local_folder_without_following_a_junction() {
     assert!(Folder::open(&link).is_err());
 }
 
-fn press(display: &mut exact_windows::Display<DirectoryCalls>, name: &str) {
-    use exact_windows::Input;
-    let show = |frame, _| Ok(frame);
+fn point(display: &exact_windows::Display<DirectoryCalls>, name: &str) -> (i32, i32) {
     let node = display
         .host
         .find(name)
@@ -356,7 +354,13 @@ fn press(display: &mut exact_windows::Display<DirectoryCalls>, name: &str) {
         .find(|c| c.node == node)
         .unwrap()
         .rect;
-    let (x, y) = (button.x + 8, button.y + 8);
+    (button.x + 8, button.y + 8)
+}
+
+fn press(display: &mut exact_windows::Display<DirectoryCalls>, name: &str) {
+    use exact_windows::Input;
+    let show = |frame, _| Ok(frame);
+    let (x, y) = point(display, name);
     display.dispatch(Input::Down(x, y), show).unwrap();
     display.dispatch(Input::Up(x, y), show).unwrap();
 }

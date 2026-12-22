@@ -203,6 +203,64 @@ const PARAGRAPH: &str = r##"column padding=24 background-color="#ffffff":
         text "Red " color="#d02020" font-size=24 font-weight=700
         text "Blue" color="#2040d0" font-size=36 font-style="italic""##;
 
+const VISUALS: &str = r##"column padding=24 background-color="#ffffff" gap=16:
+      view height=96 background-image="linear-gradient(to right, #ff0000, #0000ff)"
+      text "A balanced heading for a narrow screen" width=240 font-size=24 text-wrap="balance"
+      text "These words should reach both edges of the first line and wrap onto the next." width=240 font-size=18 text-align="justify"
+      text "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" width=180 font-size=18 overflow-wrap="anywhere""##;
+
+#[test]
+fn seeded_source_selects_visuals_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (body, gradient, tier2) in [
+        (r#"text "Hello""#, false, false),
+        (
+            r##"view background-image="linear-gradient(#fff, #000)""##,
+            true,
+            false,
+        ),
+        (r#"text "Title" text-wrap="balance""#, false, true),
+        (r#"text "Words" text-align="justify""#, false, true),
+        (r#"text "Long" overflow-wrap="anywhere""#, false, true),
+        (VISUALS, true, true),
+    ] {
+        let plan = hello_plan(dir.path(), body);
+        check_resource_plan(None, &plan).unwrap();
+        let features = Features::for_plan(&plan);
+        let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("ExactGradientsStub.kt"), !gradient);
+        assert_eq!(has("gradients/ExactGradients.kt"), gradient);
+        assert_eq!(has("Tier2HostStub.kt"), !tier2);
+        for name in [
+            "Tier2Shaper.kt",
+            "tier2/Tier2Host.kt",
+            "tier2/ExglWire.kt",
+            "tier2/GlyphTextRenderer.kt",
+        ] {
+            assert_eq!(has(name), tier2, "{body}: {name}");
+        }
+        for flag in ["--cfg=exact_tier2_text", "--cfg=exact_typography"] {
+            assert_eq!(features.link_flags.contains(&flag), tier2, "{body}");
+        }
+    }
+    for body in [
+        format!("{PARAGRAPH}\n      text \"Title\" text-wrap=\"balance\""),
+        format!("{PARAGRAPH} background-image=\"linear-gradient(#fff, #000)\""),
+        r##"text "Title" background-image="linear-gradient(#fff, #000)""##.into(),
+        r##"view background-image="radial-gradient(#fff, #000)""##.into(),
+    ] {
+        check_resource_plan(None, &hello_plan(dir.path(), &body)).unwrap_err();
+    }
+}
+
+#[test]
+#[ignore = "requires Android SDK, JDK, Kotlin, pinned Android Rust target and offline Cargo dependencies"]
+fn source_build_packages_visuals_from_checkout() {
+    build_source_fixture(VISUALS, "EXACT_ANDROID_VISUALS_APK");
+}
+
 const THEME: &str = r##"column background-color="Canvas" padding=16:
       text "System" font="-exact-title1" color="CanvasText"
       view background-color="AccentColor" height=64
@@ -299,6 +357,16 @@ fn build_source_fixture(body: &str, export: &str) {
         .find(|entry| entry.name == HYBRID_LIB)
         .unwrap();
     let signature = b"(Ljava/lang/String;FIIZFFZFI[F[B)V\0";
+    for marker in [
+        b"Lexact/android/ExactGradients$Entry;".as_slice(),
+        b"Lexact/android/Tier2Shaper;",
+        b"Java_exact_android_Native_invalidateTier2Env",
+    ] {
+        assert_eq!(
+            bytes.windows(marker.len()).any(|w| w == marker),
+            body == VISUALS
+        );
+    }
     assert_eq!(
         lib.data.windows(signature.len()).any(|w| w == signature),
         body == PARAGRAPH
@@ -737,7 +805,9 @@ fn seeded_source_selects_kotlin_sources_by_plan() {
         let colours = matches!(body, THEME | ROLE);
         let named = matches!(body, THEME | TITLE);
         let plan = hello_plan(dir.path(), body);
-        let sources = kotlin_sources(&root, dir.path(), &Features::for_plan(&plan)).unwrap();
+        let sources = Features::for_plan(&plan)
+            .kotlin_sources(&root, dir.path())
+            .unwrap();
         let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
         assert_eq!(has("Paragraph.kt"), paragraphs);
         assert_eq!(has("ParagraphStub.kt"), !paragraphs);

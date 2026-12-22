@@ -63,34 +63,21 @@ pub fn run<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
-    let refused = |what: &str, why: &dyn std::fmt::Display| {
-        format!("{what}: {why}; start the app under a Wayland compositor, with WAYLAND_DISPLAY set")
-    };
-    let connection = Connection::connect_to_env().map_err(|e| refused("no Wayland display", &e))?;
-    let (globals, mut queue) = registry_queue_init::<Surface>(&connection)
-        .map_err(|e| refused("the display gave no globals", &e))?;
+    let connection = Connection::connect_to_env().map_err(|e| format!("no Wayland display: {e}"));
+    let hint =
+        |e| format!("{e}; start the app under a Wayland compositor, with WAYLAND_DISPLAY set");
+    let Display(globals, mut queue, shell) = connection.and_then(Display::connect).map_err(hint)?;
     let handle = queue.handle();
-    let missing = |e| refused("the compositor lacks a global this host needs", &e);
-    // From version 6 the compositor says the density it prefers for the surface.
-    let compositor: wl_compositor::WlCompositor =
-        globals.bind(&handle, 4..=6, ()).map_err(missing)?;
-    let shm: wl_shm::WlShm = globals.bind(&handle, 1..=1, ()).map_err(missing)?;
-    let base: xdg_wm_base::XdgWmBase = globals.bind(&handle, 1..=1, ()).map_err(missing)?;
     // A display with no seat shows the app and sends it no input. From version 3 a
     // device that leaves the seat can be let go.
     let _seat: Option<wl_seat::WlSeat> = globals.bind(&handle, 3..=5, ()).ok();
-    let shapes = globals.bind(&handle, 1..=1, ()).ok();
-    let surface = compositor.create_surface(&handle, ());
+    let surface = shell.compositor.create_surface(&handle, ());
     let output = Output {
         waiting: false,
         scale: 1,
         shown_scale: 1,
     };
-    let identity = Identity {
-        title: name,
-        app_id: name,
-    };
-    let mut state = Surface::open(identity, surface, shm, base, shapes, output, &handle);
+    let mut state = Surface::open(name, name, shell, surface, output, &handle);
     let started = Instant::now();
     host.lend_clock(Box::new(move || started.elapsed().as_secs_f64() * 1000.0))?;
     // What another thread gives the session writes a byte here, which ends the loop's wait.
@@ -185,7 +172,6 @@ impl Output {
 }
 
 impl Input {
-    #[cfg(feature = "wayland-fields")]
     const KEY_DOWN: fn(u32, u32) -> Self = |code, _| Self::KeyDown(code);
     const RESIZE: Option<fn(u32, u32) -> Self> = None;
     const KEY_UP: Option<fn(u32) -> Self> = Some(Self::KeyUp);
@@ -231,7 +217,7 @@ impl Surface {
         let size = (frame.width, frame.height);
         let bytes = (size.0 * size.1 * 4) as usize;
         if self.buffers.as_ref().map(|b| b.size) != Some(size) {
-            let (file, each) = self.pool(size, handle)?;
+            let (file, each) = self.pool(size, wl_shm::Format::Xrgb8888, handle)?;
             if let Some(old) = self.buffers.replace(Buffers { file, size, each }) {
                 for (buffer, _) in old.each {
                     buffer.destroy();

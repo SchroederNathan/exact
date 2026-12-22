@@ -6,6 +6,61 @@ use exact_macos::{
 use std::path::Path;
 
 #[test]
+fn seeded_reorder_links_require_a_grip_and_a_drop_handler() {
+    let config = MacosAppConfig::defaults_for("tasks");
+    let grip = r#"reorderFor="tasks""#;
+    let drop = "reorderdrop=moveTask";
+    for (handle, listener, enabled) in [
+        (grip, drop, true),
+        (grip, "", false),
+        (r#"cursor="grab""#, drop, false),
+        ("", "", false),
+        (grip, r#"reorderGroup="board" reorderdrop=moveTask"#, false),
+        (
+            grip,
+            r#"reorderGroup=(tasks.length > 1 ? "board" : "") reorderdrop=moveTask"#,
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state tasks = ["a", "b"]
+  action moveTask(item: string, before: string?):
+    tasks = [item]
+  view:
+    list id="tasks" virtualized=true {listener} height=80 estimated-item-height=40:
+      for item in tasks key=item:
+        row height=40:
+          box {handle} touch-action="none" width=20 height=20
+          text item
+"#
+        ))
+        .unwrap();
+        for release in [false, true] {
+            let selected = select_for_plan(&plan, &config, release);
+            let (header, swift) = emit_links(&selected);
+            assert_eq!(selected.archive_plan.gestures, enabled);
+            assert_eq!(
+                swift.contains("typealias AppPointerInput = GestureSessionHost"),
+                enabled
+            );
+            assert_eq!(
+                header.contains("exact_gesture_reorder_step_pointer"),
+                enabled
+            );
+            assert_eq!(
+                swift.contains("exact_gesture_reorder_step_pointer"),
+                enabled
+            );
+            if enabled {
+                assert!(selected.scroll && selected.pointer && selected.native_hints);
+                assert!(selected.captured.is_some_and(|c| c.shown));
+            }
+        }
+    }
+}
+
+#[test]
 fn single_archive_links_paint_order_and_its_matching_session_constructor() {
     let config = MacosAppConfig::defaults_for("badge");
     for (style, stacking) in [

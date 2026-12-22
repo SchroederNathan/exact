@@ -401,7 +401,6 @@ final class SessionView: UIView {
   }
   required init?(coder: NSCoder) { fatalError("unused") }
   deinit { session?.deallocate() }
-  func resize(_ frame: CGRect) -> Bool { true }
   func open(_ location: String, launching: Bool = false) {}
   func dispose() {}
   func exportWindowRestorationActivity() -> NSUserActivity? { nil }

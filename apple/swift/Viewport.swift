@@ -438,13 +438,12 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       return saved.y
     }
     func retireScrollInset(_ id: UInt32, _ view: UIView?, keepingDisplay: Bool) {
-      if let port = view as? ViewportScroll {
-        port.insetOwner = nil
-        port.stripReader = nil
-      }
+      let port = view as? ViewportScroll
+      port?.insetOwner = nil
+      port?.stripReader = nil
       let old = scrollInsets.remove(id)
       guard !keepingDisplay, let scroll = view as? UIScrollView else { return }
-      if let port = scroll as? ViewportScroll, port.stripInsets != .zero { port.extendStrip(.zero) }
+      if let port, port.stripInsets != .zero { port.extendStrip(.zero) }
       if let old { ViewportScrollInsets.Contribution().replace(old, on: scroll) }
       if let policy = old?.policy {
         if !policy.automaticIndicators { scroll.automaticallyAdjustsScrollIndicatorInsets = true }
@@ -988,8 +987,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         -> CGFloat
       {
         if start { return low }
-        if end { return max(low, high) }
-        return max(low, min(high, value))
+        return max(low, end ? high : min(high, value))
       }
       let origin = position.bottom ? searchY : nil
       let restored = CGPoint(

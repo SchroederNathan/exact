@@ -204,8 +204,8 @@ public final class ExactSDKHost {
           reply.fail(error)
         }
       }
-    } onCancel: { [weak self, weak slot] in
-      Task { @MainActor in
+    } onCancel: {
+      Task { @MainActor [weak self, weak slot] in
         if let slot { self?.cancel(key, slot) }
       }
     }

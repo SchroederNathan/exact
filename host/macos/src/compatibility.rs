@@ -249,7 +249,7 @@ pub(super) fn snapshot(
         }
     }
 
-    for file in developer_dir::mac_tools(developer_dir::selected().0) {
+    for file in developer_dir::mac_tools(developer_dir::selected().0)? {
         stamp(&mut hash, &file)?;
     }
     for name in ["cargo", "rustc", "xcrun"] {

@@ -447,3 +447,61 @@ fn unmounted_reorder_rows_cost_no_slot_storage() {
     };
     assert_eq!(bytes(10_000), bytes(0));
 }
+
+#[cfg(feature = "gestures")]
+#[test]
+fn mounted_reorder_keys_are_copied_once() {
+    use exact_apple_session::{gestures::*, ExactReorderRow, ExactReorderRowEmit};
+    use std::ffi::c_void;
+
+    unsafe extern "C" fn visit(
+        raw: *const c_void,
+        ctx: *mut c_void,
+        emit: Option<ExactReorderRowEmit>,
+    ) {
+        let emit = emit.unwrap();
+        let keys = &*raw.cast::<Vec<String>>();
+        for (index, key) in keys.iter().enumerate().rev() {
+            let row = ExactReorderRow {
+                node: 2 + index as u32,
+                role: 1,
+                parent_list: 1,
+                row_node: 2 + index as u32,
+                index: index as u32,
+                row_y: index as f32 * 40.,
+                row_height: 40.,
+                ..Default::default()
+            };
+            emit(ctx, &row, key.as_ptr(), key.len());
+        }
+        let list = ExactReorderRow {
+            node: 1,
+            index: keys.len() as u32,
+            id_len: 1,
+            ..Default::default()
+        };
+        emit(ctx, &list, b"L".as_ptr(), 1);
+    }
+    extern "C" fn covered(_: *mut c_void, _: u32, _: *mut f64) -> bool {
+        false
+    }
+    let bytes = |length| {
+        let keys: Vec<_> = (0..32)
+            .map(|n| format!("{n}{}", "x".repeat(length)))
+            .collect();
+        let mut session = AppleGestureSession::new();
+        let (_, _, bytes, _) = allocations::measure(|| unsafe {
+            exact_gesture_reorder_sync_snapshot(
+                (&raw mut session).cast(),
+                (&raw const keys).cast(),
+                Some(visit),
+                0.,
+                std::ptr::null_mut(),
+                Some(covered),
+                None,
+            )
+        });
+        bytes
+    };
+    assert_eq!(bytes(128) - bytes(0), 32 * 128);
+}

@@ -330,6 +330,7 @@ final class SessionView: UIView {
   func headingFont(_ id: UInt32) -> UIFont? { nil }
   func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
   func clearDepartingLayers() {}
+  func applyButtonHint(_ view: UIView, _ node: ExactSceneNode, _ scene: Snapshot) {}
   func presentAccess(_ view: UIView, _ id: UInt32, inert: Bool? = nil) {}
   func announceModal() {}
   func frameView(_ view: UIView, _ frame: CGRect) { view.frame = frame }

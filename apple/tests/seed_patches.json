@@ -787,8 +787,8 @@
         "presents-dialog-before-apply"
       ],
       "infrastructure": false,
-      "find": "    #endif\n    seedCanvasRevision(&revision)\n    let applyStops = pendingSheetStops(self, revision)\n    #if !CANVAS\n      let autofocus: [UInt32]\n    #endif\n    do {\n",
-      "replace": "    #endif\n    #if DEVELOPMENT\n      if revision.header.whole == 0\n        && [\"wrong-base\", \"drops-refusal\", \"accepts-wrong-base\", \"keeps-failure\"].contains(seed)\n      {\n        revision = Revision(exact_revision_wrong_base(revision.raw)!)\n      }\n    #endif\n    seedCanvasRevision(&revision)\n    let applyStops = pendingSheetStops(self, revision)\n    #if DIALOG_COMMANDS && DEVELOPMENT\n      let earlyDialogAck =\n        seeded(\"presents-dialog-before-apply\") && revision.header.whole == 0\n        && {\n          let h = revision.header\n          var ack = ExactSceneAcknowledgement(\n            session: h.session, revision: h.revision, generation: h.generation)\n          return dialogues.acknowledge(session, &ack)\n        }()\n    #endif\n    #if !CANVAS\n      let autofocus: [UInt32]\n    #endif\n    do {\n"
+      "find": "    #endif\n    seedCanvasRevision(&revision)\n    let applyStops = pendingSheetStops(self, revision)\n    do {\n",
+      "replace": "    #endif\n    #if DEVELOPMENT\n      if revision.header.whole == 0\n        && [\"wrong-base\", \"drops-refusal\", \"accepts-wrong-base\", \"keeps-failure\"].contains(seed)\n      {\n        revision = Revision(exact_revision_wrong_base(revision.raw)!)\n      }\n    #endif\n    seedCanvasRevision(&revision)\n    let applyStops = pendingSheetStops(self, revision)\n    #if DIALOG_COMMANDS && DEVELOPMENT\n      let earlyDialogAck =\n        seeded(\"presents-dialog-before-apply\") && revision.header.whole == 0\n        && {\n          let h = revision.header\n          var ack = ExactSceneAcknowledgement(\n            session: h.session, revision: h.revision, generation: h.generation)\n          return dialogues.acknowledge(session, &ack)\n        }()\n    #endif\n    do {\n"
     },
     {
       "file": "ApplierTake.swift",
@@ -1648,8 +1648,8 @@
         "image-key-without-scale"
       ],
       "infrastructure": false,
-      "find": "  private func key(_ url: URL, _ pixels: CGSize, _ fit: UInt32, _ scale: CGFloat) -> NSString {\n    return \"\\(url.absoluteString):\\(pixels.width)x\\(pixels.height):\\(fit):\\(scale)\" as NSString\n",
-      "replace": "  private func key(_ url: URL, _ pixels: CGSize, _ fit: UInt32, _ scale: CGFloat) -> NSString {\n    #if DEVELOPMENT\n      if seed == \"image-key-without-scale\" {\n        return \"\\(url.absoluteString):\\(pixels.width)x\\(pixels.height):\\(fit)\" as NSString\n      }\n    #endif\n    return \"\\(url.absoluteString):\\(pixels.width)x\\(pixels.height):\\(fit):\\(scale)\" as NSString\n"
+      "find": "  func remoteCacheKey(_ url: URL, _ pixels: CGSize, _ fit: UInt32, _ scale: CGFloat) -> NSString {\n    return \"\\(url.absoluteString):\\(pixels.width)x\\(pixels.height):\\(fit):\\(scale)\" as NSString\n",
+      "replace": "  func remoteCacheKey(_ url: URL, _ pixels: CGSize, _ fit: UInt32, _ scale: CGFloat) -> NSString {\n    #if DEVELOPMENT\n      if seed == \"image-key-without-scale\" {\n        return \"\\(url.absoluteString):\\(pixels.width)x\\(pixels.height):\\(fit)\" as NSString\n      }\n    #endif\n    return \"\\(url.absoluteString):\\(pixels.width)x\\(pixels.height):\\(fit):\\(scale)\" as NSString\n"
     },
     {
       "file": "ImageLoader.swift",

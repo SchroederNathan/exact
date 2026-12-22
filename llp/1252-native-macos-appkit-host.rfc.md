@@ -317,6 +317,7 @@ release window and a virtualized list on the worker.
    - A probe requires `--exact-probe <report.json>`. An optional `--exact-snapshot-png <image.png>` uses a distinct path. Check the paths before running the script. Replace the PNG atomically, then replace the report atomically so readers can use the new report as the completion signal. A capture or write failure leaves the previous report intact. Print a diagnostic and keep interactive sessions open. With `--exact-exit-after-probe`, remove the control socket and exit with status 1. Metal pixel availability remains a separate field under LLP 1258.000 D3. `seeded_probe_failures_do_not_claim_a_capture` checks invalid destinations and a successful capture.
    - A scripted `contextmenu` step counts when the host accepts the request. A listener on the target or an ancestor can handle the event without opening a menu. Record a refused request in `script.missed` and continue. The packaged mailbox checks both cases and a menu on a parent row.
    - A scripted `focus` step counts when the host accepts the focus request, including for a field that already owns its editor. Record a refused request in `script.missed` and continue, so a later success cannot hide it. `seeded_probe_waits_only_for_the_named_mount` focuses an enabled field twice, then a disabled field and a text label.
+   - A scripted `blur` counts only when the named control holds focus and AppKit accepts the change. Use the input window and deliver the same event as the app’s `blur()`. On refusal, record the step in `script.missed`, preserve the edit and continue. Use the same focus owner for `focused_test_id`. A native module owns its editor and a segmented control represents the selected item. A box, scroll view or game canvas owns focus only as first responder. `seeded_probe_waits_only_for_the_named_mount` checks an uncommitted draft, a module that can refuse to end editing and a tab row. `seeded_worker_probe_misses_text_a_person_cannot_type` checks refused, accepted and repeated blurs on the worker. The Plant Life probe checks focus on the canvas and on a button inside it.
    - A scripted `type` step and the control socket’s `type` command require a mounted field, date input or time input. A worker can accept a post before the engine drops the edit, so the host checks the displayed target first. Reject disabled and read-only targets. Apply the editor’s field policy and allow only the installed toolbar search through its own header cover. A successful post counts and contributes a timing even when the value is empty or unchanged. On refusal, return `ok: false` on the socket or add the step to `script.missed` and continue. `seeded_probe_waits_only_for_the_named_mount` checks both paths, including clearing a field, repeating its value and setting a date and time. `seeded_worker_probe_misses_text_a_person_cannot_type` checks disabled, read-only, inert and display-only fields and a label, then a successful edit in a release app.
      Before posting a date or time to a worker, check the text against the displayed `FormControl` limits with Core’s parser. The script and socket can then report an unreadable value immediately. A missed step contributes no timing. Only worker apps with pickers link this check. If the bounds change before dispatch, Core drops a choice outside the new range. A handler failure still ends the worker session.
      Both packaged probes check unreadable dates and times. The worker probe also checks both bounds and a following edit. A read-only time input can still count because the scene omits its read-only flag.
@@ -488,9 +489,20 @@ epoch at session zero, offset and zone together on the session owner. Keep
 the elapsed clock and pending deadlines intact (LLP 1172.005 E13). A window
 that only reads the zone needs the notifications without a timer.
 
-#### Linear backgrounds
+#### Selectable paragraphs
 
 For a selectable paragraph (LLP 1263.001 D2), one read-only `NSTextView` draws the text and handles pointer selection, accessibility and Copy. Suppress the static glyph image and duplicate accessibility element. Remove the reader on reuse. Make the paragraph read-only from creation and give it no text input context. Turning off editing on a new view can wait for keyboard services on the main thread. Set its enabled text checking types to zero before installing the first string. Checking static text starts spelling services on the main thread and can delay the next document. Install populated TextKit 2 storage for the first string. Editing empty storage and setting a redundant range can start keyboard input discovery on the main thread. Keep subsequent updates in place and leave editable fields under their own checking policy. Test the initial storage, checking mask, range retention on repaint and clearing on replacement on both delivery paths.
+
+Check paragraph selection geometry on both delivery paths (LLP 1258.001
+D3.1). In `selection_commands_on_appkit`, expose just the middle of three
+lines. End the first line with a paragraph break and the second with a
+line separator (U+2028). TextKit can then lay out the hidden last line
+with the visible one. Select All must report all 12 UTF-16 units and
+one visible rectangle.
+Selecting the emoji on the hidden first line must report its two UTF-16
+units and no rectangles.
+
+#### Linear backgrounds
 
 Paint a linear background (LLP 1263.001 D2) on the box's native fill during `updateLayer`. Use the box's effective appearance and corner geometry. Resize in the existing display pass. Clear the layer on reuse or removal. Sample a rendered box at three heights on both delivery paths.
 
@@ -1011,6 +1023,32 @@ The list navigation exercises press a row with different document and sheet heig
 
 `mail::list_pointer_on_appkit` and `mail::list_pointer_on_main` send window events through the worker and direct paths. They move the pan target under capture, check the reserved axis and release speed, and combine pan with pointer and press handlers. They drag a seven-point divider beyond its bounds, check the last move before release, resign the window during a drag and distinguish a click from a drag and a replacement. Attach a toolbar between down and up. Check that the button receives the release without a click, the covered divider cannot capture a new press and the system keeps its cursor.
 
+#### Reordering a virtual list
+
+Select the Apple reorder bridge for a virtual list with a grip and an
+ungrouped `reorderdrop` target (LLP 1215.004 D4). Check a computed group
+in the mounted scene. Plain pointer controls need no gesture session.
+
+Use the clip view’s visible rectangle for edge scrolling. Each display
+tick moves the clip by at most 32 ms of travel and samples its actual
+position. After lift the list owns the keyed move, so scrolling can
+recycle the original grip. Keep ordinary pointer delivery on the live
+view. Clear focus and custom actions before a reused grip can act for
+another key. Escape, key-window loss, a lost viewport or cancellation
+ends tracking without a drop. A changed position sends one drop to the
+original list generation.
+
+Offer Move up and Move down as `NSAccessibilityCustomAction` entries
+where the adjacent move is available. Command+Option+Up or Down on a
+focused grip makes the same move once per key press. Preserve the
+authored button role, name, selection and click action.
+
+`reorder_virtual_rows_by_key` drives the 12-row example through the worker.
+`reorder_past_recycled_rows` drives 32 rows with the direct session and
+checks selection, focus and stale actions after recycling. Both check
+the drop count and key order through cancellation, scrolling to both
+ends, keyboard input and an accessibility action.
+
 #### Revealing a selection
 
 Give AppKit the measured size of the scroll document on each axis.
@@ -1333,7 +1371,13 @@ Expose one accessibility element per progress view. A bar reports the same fract
 
 #### Content under window chrome
 
-For a session with `viewport-fit`, map cover to the window’s `.fullSizeContentView` style. Read the effective fit on startup and after a whole revision or a change to the viewport table, including removal. Suppress synchronous layout reports while AppKit changes the style.
+When the session is the window’s content view, map cover to the window’s `.fullSizeContentView` style. Read the effective fit on startup and after a whole revision or a change to the viewport table, including removal. Suppress synchronous layout reports while AppKit changes the style.
+
+For an embedded session, leave the window style and title bar to the
+embedder. In ordinary and full-size windows, open a child with the
+opposite fit, remove and restore its fit, and attach and remove a
+toolbar. Check the child’s own safe edges at fixed size and after a
+resize. Reject a child changing the window style, even during opening.
 
 Make the title bar transparent during cover so AppKit can hit the page
 beside the window controls. Restore the opaque title bar when cover ends.
@@ -1763,6 +1807,10 @@ process CPU, with 52 scroll reports and 597 quiet hits. Idle CPU fell to
 0.15% over 5.33 seconds with 37 main-loop wakes and no revision or report.
 
 The concurrent inbox test (`mail::load::incoming_mail_during_key_repeat`) sends 120 repeated keys on a 60 Hz schedule to a deferred window. The baseline follows selection through 200 threads. Three more cases insert 24 new unread threads while dropping the tail. One keeps a worker touching 48 MiB and one changes the window size at every step. Each move must show the expected selected ID and unread count and bring the whole selected row inside the native viewport. The report separates start lag, work before the key, dispatch, application through layout and total time through the follow scroll. The window is offscreen, so these samples exclude display presentation.
+
+After the timed delivery run, send 15 K presses together. The selection
+moves from thread 120 to 105 within the same viewport. Both rows must
+remain fully inside the clip, with 124 unread threads.
 
 The app-owned worker creates 100,000 deterministic in-memory threads in two
 splits and returns 200 summaries per call. The release app and exercise use

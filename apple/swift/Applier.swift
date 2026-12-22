@@ -80,8 +80,7 @@ func measureText(
           "Exact refused: %@ did not settle after %ld retries; inspect stuck presentation",
           operation(), modalRetryLimit)
       #endif
-      onExhausted()
-      return
+      return onExhausted()
     }
     retryAfterTransition(coordinator, retry)
   }
@@ -381,18 +380,24 @@ final class SessionView: UIView {
   #if SCROLL && VIEWPORT
     var scrollInsets = ViewportScrollInsets()
   #endif
+  @inline(__always) private static func requireSession(
+    _ raw: UnsafeMutableRawPointer, _ accepted: Bool
+  ) throws {
+    if !accepted {
+      throw NSError(domain: stringBytes { exact_session_error(raw, $0) }, code: 1)
+    }
+  }
   #if DEVELOPMENT
     static func installDevelopmentSites(_ raw: UnsafeMutableRawPointer) throws {
       guard let table = Bundle.main.url(forResource: "hello", withExtension: "sites") else {
         throw NSError(domain: "embed the development site table; rebuild the bundle", code: 1)
       }
       let sites = try Data(contentsOf: table)
-      let accepted = sites.withUnsafeBytes {
-        exact_session_development_sites(raw, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
-      }
-      if !accepted {
-        throw NSError(domain: stringBytes { exact_session_error(raw, $0) }, code: 1)
-      }
+      try requireSession(
+        raw,
+        sites.withUnsafeBytes {
+          exact_session_development_sites(raw, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+        })
     }
 
     var workHistory: [[String: Any]] = [], workFailures: [String] = [], refusedChanges = 0
@@ -519,7 +524,6 @@ final class SessionView: UIView {
         var committed = false
         defer { if !committed { exact_session_free(raw) } }
         enableListPlacement(raw)
-        func rawError() -> String { stringBytes { exact_session_error(raw, $0) } }
         try prepareButtonMetrics(self, raw, openAtCreation)
         #if DEVELOPMENT
           try Self.installDevelopmentSites(raw)
@@ -530,19 +534,17 @@ final class SessionView: UIView {
               throw NSError(domain: "embed fixtures.json; rebuild the bundle", code: 1)
             }
             let fixtures = try Data(contentsOf: url)
-            if !fixtures.withUnsafeBytes({
-              exact_session_fixtures(raw, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
-            }) {
-              throw NSError(domain: rawError(), code: 1)
-            }
+            try Self.requireSession(
+              raw,
+              fixtures.withUnsafeBytes {
+                exact_session_fixtures(raw, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+              })
           }
         #endif
-        guard installAppInputs(raw) else { throw NSError(domain: rawError(), code: 1) }
+        try Self.requireSession(raw, installAppInputs(raw))
         #if CLOCK && !RESIDENT && !CANVAS
           if openAtCreation {
-            guard exact_session_live_clock(raw, { hostNow() }) else {
-              throw NSError(domain: rawError(), code: 1)
-            }
+            try Self.requireSession(raw, exact_session_live_clock(raw, { hostNow() }))
             wake.live = true
           }
         #endif
@@ -567,9 +569,7 @@ final class SessionView: UIView {
             let raw = try makeMountedCanvasSession()
             var committed = false
             defer { if !committed { exact_session_free(raw) } }
-            guard installAppInputs(raw) else {
-              throw NSError(domain: stringBytes { exact_session_error(raw, $0) }, code: 1)
-            }
+            try Self.requireSession(raw, installAppInputs(raw))
             session = raw
             committed = true
             #if !VIEWPORT
@@ -772,19 +772,16 @@ final class SessionView: UIView {
     #endif
     let opened = openAppSession(self, session, location, launching: launching)
     let refusal = opened ? nil : sessionError()
-    if let refusal {
-      if launching {
-        let root: StaticString = "/"
-        guard exact_session_open(session, root.utf8Start, root.utf8CodeUnitCount) else {
-          return refuse(refusal)
-        }
-      } else {
-        #if VIEWPORT
-          if snapshot?.header.revision != 0 { return refuse(refusal) }
-        #else
-          return refuse(refusal)
-        #endif
-      }
+    if let refusal, launching {
+      let root: StaticString = "/"
+      guard exact_session_open(session, root.utf8Start, root.utf8CodeUnitCount)
+      else { return refuse(refusal) }
+    } else if let refusal {
+      #if VIEWPORT
+        if snapshot?.header.revision != 0 { return refuse(refusal) }
+      #else
+        return refuse(refusal)
+      #endif
     }
     if launching { pumpAppTransport(self) }
     _ = pumpIbexCarrier(self)

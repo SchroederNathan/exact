@@ -661,8 +661,8 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
 
     // W1 seed: reverting isInteractiveTransition to coordinator.isInteractive MUST fail post-lift checks.
     let post_lift_seed_src = nav_src.replacen(
-        "return coordinator.isInteractive || coordinator.initiallyInteractive",
-        "return coordinator.isInteractive",
+        "coordinator.map { $0.isInteractive || $0.initiallyInteractive } ?? false",
+        "coordinator.map { $0.isInteractive } ?? false",
         1,
     );
     assert_ne!(post_lift_seed_src, nav_src);
@@ -717,7 +717,10 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
     )?;
     let bars_motion_seed = bar_seed(
         "bars-motion-seed",
-        &["!keys.isEmpty || nav.transitionCoordinator != nil"],
+        &[
+            "nav.transitionCoordinator != nil",
+            "!keys.isEmpty && !modals.resizingSheet",
+        ],
     )?;
     let bars_push_seed = bar_seed(
         "bars-push-seed",

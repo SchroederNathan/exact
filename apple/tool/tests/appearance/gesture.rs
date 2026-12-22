@@ -23,7 +23,6 @@ final class GestureShadow: CALayer {
     let shadow = GestureShadow()
     var raw: GestureInput? { self }
     // Gesture transaction
-    private var overlayContainer: UIView?
     // Reorder overlay
     func checkLift(_ check: (Bool, String) -> Void) {
         let rect = CGRect(x: 0, y: 0, width: 8, height: 8)
@@ -38,14 +37,14 @@ final class GestureShadow: CALayer {
         host.layers[2] = list
 
         func pixel() -> [UInt8] {
-            mountOverlay(originRow: 3, size: rect.size, in: host)
+            let lift = reorderImage(3, rect.size, in: host)
             var rgba = [UInt8](repeating: 0, count: 4)
             rgba.withUnsafeMutableBytes { bytes in
                 let ctx = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
                     bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
                 ctx.translateBy(x: -4, y: -4)
-                overlayContainer?.layer.render(in: ctx)
+                lift?.render(in: ctx)
             }
             return rgba
         }
@@ -73,7 +72,7 @@ final class GestureShadow: CALayer {
     weak var paintLayer: CALayer?
     var handoffScroll: UIScrollView?
     var dragOriginCenter: CGPoint?
-    var lastTime = 0.0, currentTy = 0.0, reorderOffsetY = 0.0
+    var lastTime = 0.0, currentTy = 0.0
     init(_ host: SessionView, _ id: UInt32) {
         nodeId = UInt64(id)
         view = host.views[id]
@@ -99,10 +98,7 @@ final class GestureShadow: CALayer {
     let section =
         |start: &str, end: &str| &bridge[bridge.find(start).unwrap()..bridge.find(end).unwrap()];
     let transaction = section("  fileprivate func noAnim(", "  func rejectReorderHold(");
-    let overlay = section(
-        "  private func mountOverlay(",
-        "  private func clearOverlay(",
-    );
+    let overlay = section("  func reorderImage(", "  func close()");
     let presenter = section(
         "  private func setVisual(",
         "  private func ancestorHitChain(",

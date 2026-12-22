@@ -47,7 +47,7 @@ final class AppViewport {
   }
 
   private func fit(_ view: SessionView, cover: Bool) {
-    guard let window = view.window else { return }
+    guard let window = view.window, window.contentView === view else { return }
     guard window.styleMask.contains(.fullSizeContentView) != cover else { return }
     // AppKit lays out synchronously while changing the style mask.
     fitting = true

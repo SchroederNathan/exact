@@ -669,21 +669,6 @@ fn duo_fullscreen_clears_the_window_and_restores_the_presenter() -> Result<()> {
     Ok(())
 }
 
-fn duo_presentations(name: &str, route: &str, steps: &[super::Value]) -> Result<Vec<super::Value>> {
-    let product = build::build_app(
-        Options {
-            simulator: true,
-            development: false,
-            reference: false,
-        },
-        "duo-lab",
-    )?;
-    let mut device = Simulator::named(&format!("duo-{name}-{}", std::process::id()))?;
-    let record = super::walk(&mut device, &product, route, steps, "");
-    device.delete()?;
-    Ok(serde_json::from_value(record?["walk"].take()).unwrap())
-}
-
 fn check_guide(index: usize, scroll: &super::Value, guide: &super::Value) {
     let actual: [f64; 4] = serde_json::from_value(scroll.clone()).unwrap();
     let expected: [f64; 4] = serde_json::from_value(guide.clone()).unwrap();
@@ -824,10 +809,11 @@ fn duo_page_sheet_keeps_the_document_allocation() -> Result<()> {
     let steps = [
         json!({"press": remember}),
         json!({"press": open}),
+        json!({"sheet-drag": "0.18", "page-drag": "yes"}),
         json!({"press": "Done"}),
     ];
-    let states = duo_presentations("page", route, &steps)?;
-    assert_eq!(states.len(), 4);
+    let states = duo_presentations("Page", route, &steps)?;
+    assert_eq!(states.len(), 5);
     let document = &states[0]["stack"]["frame"];
     for (index, state) in states.iter().enumerate() {
         let labels = state["labels"].as_array().unwrap();
@@ -851,8 +837,9 @@ fn duo_page_sheet_keeps_the_document_allocation() -> Result<()> {
             check_size("Saved ", document);
         }
         let count = labels.iter().filter(|l| l["text"] == "holds").count();
-        assert_eq!(count, [4, 5, 11, 5][index], "step {index}");
-        if index == 2 {
+        assert_eq!(count, [4, 5, 11, 11, 5][index], "step {index}");
+        assert_eq!(&state["stack"]["frame"], document, "step {index}");
+        if matches!(index, 2 | 3) {
             assert_eq!(state["url"], "/safe-areas/sheet-page/sheet");
             assert_eq!(state["modalDepth"], 1);
             assert_ne!(state["hits"][open], open);
@@ -881,9 +868,53 @@ fn duo_page_sheet_keeps_the_document_allocation() -> Result<()> {
     }
     assert_eq!(
         states[0]["contentScroll"]["frame"],
-        states[3]["contentScroll"]["frame"]
+        states[4]["contentScroll"]["frame"]
     );
+    assert!(states[2]["sheetIdentity"].is_string());
+    assert!(states[2]["presenterInsets"].is_array());
+    for key in [
+        "sheetIdentity",
+        "sheetBounds",
+        "presenterInsets",
+        "sheetContentFrame",
+    ] {
+        assert_eq!(states[2][key], states[3][key], "{key}");
+    }
+    check_guide(3, &states[3]["sheetFrame"], &states[2]["sheetFrame"]);
+    let start: Frame = serde_json::from_value(states[2]["sheetFrame"].clone()).unwrap();
+    let document: Frame = serde_json::from_value(document.clone()).unwrap();
+    let samples: Vec<[Frame; 4]> =
+        serde_json::from_value(states[2]["sheetFrames"].clone()).unwrap();
+    assert!(follows_page_drag(&samples, start, document), "{samples:?}");
     Ok(())
+}
+
+fn follows_page_drag(samples: &[[Frame; 4]], start: Frame, document: Frame) -> bool {
+    samples
+        .iter()
+        .any(|[_, _, sheet, _]| sheet[1] > start[1] + 20.)
+        && samples
+            .last()
+            .is_some_and(|[_, _, sheet, _]| matches_guide([start, *sheet]))
+        && samples.iter().all(|[guide, port, _, bounds]| {
+            matches_guide([*guide, *port]) && matches_guide([document, *bounds])
+        })
+}
+
+#[test]
+fn a_cancelled_page_drag_requires_motion_and_stable_document_bounds() {
+    let page = [8., 8., 459., 661.];
+    let moved = [8., 98., 459., 661.];
+    let document = [0., 0., 951., 669.];
+    let guide = [0., 74., 459., 553.];
+    let still = [guide, guide, page, document];
+    let drag = [guide, guide, moved, document];
+    let accepts = |middle| follows_page_drag(&[still, middle, still], page, document);
+    assert!(accepts(drag));
+    assert!(!accepts(still));
+    assert!(!follows_page_drag(&[still, drag], page, document));
+    assert!(!accepts([guide, page, moved, document]));
+    assert!(!accepts([guide, guide, moved, page]));
 }
 
 #[test]
@@ -949,6 +980,9 @@ fn duo_form_sheet_follows_the_window_edge() -> Result<()> {
     Ok(())
 }
 
+#[path = "compact_sheet.rs"]
+mod compact_sheet;
+
 #[test]
 #[ignore = "compare the Duo Lab detents and presenter interaction to the UIKit sheet"]
 fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
@@ -959,18 +993,35 @@ fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
         json!({"press": behind}),
         json!({"press": "Done"}),
         json!({"press": "Open the medium / large sheet"}),
-        json!({"press": "Done"}),
+        // UIKit can change the local guide after the opening frame without moving the sheet.
+        json!({"wait-for-clock":"settle"}),
+        json!({"sheet-orientation":"landscapeLeft"}),
+        json!({"press":"Large","wait-for-clock":"settle"}),
+        json!({"press":"Medium","wait-for-clock":"settle"}),
+        json!({"sheet-orientation":"portrait"}),
+        json!({"press":"Large","wait-for-clock":"settle"}),
+        json!({"press":"Medium","wait-for-clock":"settle"}),
+        json!({"sheet-note":"yes","wait-for-clock":"settle"}),
+        json!({"press":"Done","wait-for-clock":"settle"}),
     ];
     let states = duo_presentations("detents", route, &steps)?;
-    assert_eq!(states.len(), 6);
+    assert_eq!(states.len(), steps.len() + 1);
+    let typing = steps.len() - 1;
+    let medium = 4..typing;
+    compact_sheet::check_medium(&states[medium.clone()]);
     for (index, state) in states.iter().enumerate() {
         let labels = state["labels"].as_array().unwrap();
         assert!(
             !labels.iter().any(|l| l["text"] == "differs"),
             "step {index}: {labels:?}"
         );
+        if index == typing {
+            compact_sheet::check_keyboard(&states[index - 1], state, &states[index + 1]);
+            continue;
+        }
         let custom = matches!(index, 1 | 2);
-        if custom || index == 4 {
+        let medium = medium.contains(&index);
+        if custom || medium {
             assert_eq!(state["modalDepth"], 1);
             check_guide(
                 index,
@@ -982,13 +1033,24 @@ fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
             assert_eq!(state["edgeAttached"], true);
             assert_eq!(state["scrollExpands"], !custom);
             assert_eq!(state["widthFollows"], custom);
+            let content_height = state["sheetGuide"][3].as_f64().unwrap();
+            let reported = labels
+                .iter()
+                .find_map(|l| {
+                    l["text"]
+                        .as_str()?
+                        .strip_prefix("Content height ")?
+                        .parse::<f64>()
+                        .ok()
+                })
+                .unwrap();
+            assert!((reported - content_height).abs() <= 0.5);
             if custom {
                 // UIKit adds the window band to the detent. The floating page can
                 // have a smaller local inset and a transform in window coordinates.
                 let bottom = state["windowBottom"].as_f64().unwrap();
                 let local = state["sheetBottom"].as_f64().unwrap();
                 let page = state["sheetBounds"][3].as_f64().unwrap();
-                let content_height = state["sheetGuide"][3].as_f64().unwrap();
                 assert!(
                     (page - bottom - 300.).abs() <= 0.5,
                     "step {index}: {page}, {bottom}"
@@ -996,17 +1058,6 @@ fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
                 assert!((content_height + local - page).abs() <= 0.5);
                 assert!(state["undimmed"].is_string());
                 assert_eq!(state["undimmed"], state["firstStop"]);
-                let reported = labels
-                    .iter()
-                    .find_map(|l| {
-                        l["text"]
-                            .as_str()?
-                            .strip_prefix("Content height ")?
-                            .parse::<f64>()
-                            .ok()
-                    })
-                    .unwrap();
-                assert!((reported - content_height).abs() <= 0.5);
                 assert_eq!(state["hits"][behind], behind);
             } else {
                 assert!(state["undimmed"].is_null());
@@ -1032,10 +1083,8 @@ fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
         if custom {
             expect("sheet-detents-selected", "300");
             expect("sheet-detents-300-tall-verdict", "holds");
-        } else if index == 4 {
-            expect("sheet-detents-medium-selected", "medium");
         }
-        if index != 4 {
+        if !medium {
             expect("sheet-detents-taps", if index < 2 { "0" } else { "1" });
         }
     }
@@ -1065,6 +1114,45 @@ fn duo_sheet_buttons_move_the_same_controller() -> Result<()> {
         assert_eq!(states.len(), 5);
         check_scroll_transitions(&states);
         for (i, s) in states.iter().enumerate() {
+            let check_regions = |prefix: &str, source: &str| {
+                let expected: Vec<String> = serde_json::from_value(s[source].clone()).unwrap();
+                let labels = s["labels"].as_array().unwrap();
+                let count = if expected == ["Unavailable"] {
+                    "Unavailable".to_owned()
+                } else {
+                    expected.len().to_string()
+                };
+                assert!(
+                    labels
+                        .iter()
+                        .any(|label| label["testId"] == format!("{prefix}-regions")
+                            && label["text"] == format!("Reserved regions {count}")),
+                    "{name} {i} {source}"
+                );
+                let mut actual: Vec<_> = labels
+                    .iter()
+                    .filter(|l| {
+                        l["testId"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with(&format!("{prefix}-region-")))
+                    })
+                    .map(|l| {
+                        let words: Vec<_> =
+                            l["text"].as_str().unwrap().split_whitespace().collect();
+                        format!("{} {}", words[0], words[2])
+                    })
+                    .collect();
+                actual.sort();
+                if expected == ["Unavailable"] {
+                    assert!(actual.is_empty());
+                } else {
+                    assert_eq!(actual, expected, "{name} {i} {source}");
+                }
+            };
+            check_regions("page", "pageRegions");
+            if (1..=3).contains(&i) {
+                check_regions(scroll.strip_suffix("-scroll").unwrap(), "sheetRegions");
+            }
             let exposed = i == 0 || i == 4 || custom && i != 2;
             let access: [Vec<String>; 2] = serde_json::from_value(s["access"].clone()).unwrap();
             let counts = |label: &str| {
@@ -1155,7 +1243,7 @@ fn duo_sheet_grabber_preserves_the_native_stop() -> Result<()> {
 #[path = "../support/ui.rs"]
 mod drag_ui;
 
-fn sheet_gestures(name: &str, steps: &[super::Value]) -> Result<Vec<super::Value>> {
+fn duo_presentations(name: &str, route: &str, steps: &[super::Value]) -> Result<Vec<super::Value>> {
     let product = build::build_app(
         Options {
             simulator: true,
@@ -1168,13 +1256,33 @@ fn sheet_gestures(name: &str, steps: &[super::Value]) -> Result<Vec<super::Value
     let result = walk_with_capture(
         &mut device,
         &product,
-        "/safe-areas/sheet-detents",
+        route,
         steps,
         "",
         &[],
-        |device, _, record, i, _| {
+        |device, shot, record, i, _| {
+            let step = steps.get(i);
+            if step.is_some_and(|s| s["sheet-note"].is_string()) {
+                let before = device.screenshot(shot)?;
+                compact_sheet::type_note(device, &product.identifier)?;
+                return Ok(Some(before));
+            }
+            if let Some(turn) = step.and_then(|s| s["sheet-orientation"].as_str()) {
+                let before = device.screenshot(shot)?;
+                let test = format!("testDuo{name}{i}");
+                let source = format!(
+                    r#"import XCTest
+final class Observe: XCTestCase {{
+  @MainActor func {test}() {{
+    XCUIDevice.shared.orientation = .{turn}
+  }}
+}}"#
+                );
+                drag_ui::run_xctest(device, &test, &source)?;
+                return Ok(Some(before));
+            }
             let Some(fraction) = steps.get(i).and_then(|s| s["sheet-drag"].as_str()) else {
-                return Ok(None);
+                return device.screenshot(shot).map(Some);
             };
             let frame = |step: usize| -> Frame {
                 serde_json::from_value(record["walk"][step]["sheetFrame"].clone()).unwrap()
@@ -1186,7 +1294,11 @@ fn sheet_gestures(name: &str, steps: &[super::Value]) -> Result<Vec<super::Value
                 let start = if distance < 0. { 0.79 } else { 0.21 };
                 (left + width * 0.38, top + height * start, height * distance)
             } else {
-                let travel = frame(1)[1] - frame(2)[1];
+                let travel = if steps[i]["page-drag"].is_string() {
+                    height
+                } else {
+                    frame(1)[1] - frame(2)[1]
+                };
                 (left + width / 2., top + 7., travel * distance)
             };
             let test = format!("testDuo{name}{i}");
@@ -1196,7 +1308,8 @@ final class Observe: XCTestCase {{
   @MainActor func {test}() throws {{
     let app = XCUIApplication(bundleIdentifier: "{}")
     XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
-    let origin = app.coordinate(withNormalizedOffset: .zero)
+    // The app can report portrait axes while the sheet is in a landscape window.
+    let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
     let start = origin.withOffset(CGVector(dx: {x}, dy: {y}))
     start.press(
       forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: {dy})),
@@ -1226,7 +1339,7 @@ fn duo_sheet_drag_tracks_the_native_guide() -> Result<()> {
         json!({"sheet-drag":"0.68"}),
         json!({"sheet-drag":"-0.68"}),
     ];
-    let states = sheet_gestures("Handle", &steps)?;
+    let states = duo_presentations("Handle", "/safe-areas/sheet-detents", &steps)?;
     let height = |i: usize| states[i]["sheetBounds"][3].as_f64().unwrap();
     assert!(height(2) > height(1) + 100.);
     for (i, stop) in [(3, 1), (4, 1), (5, 2), (6, 2), (7, 1), (8, 2)] {
@@ -1330,7 +1443,7 @@ fn duo_sheet_scroll_expansion_follows_uikit() -> Result<()> {
         swipe("-0.65"),
         swipe("0.37"),
     ];
-    let states = sheet_gestures("Content", &steps)?;
+    let states = duo_presentations("Content", "/safe-areas/sheet-detents", &steps)?;
     check_scroll_transitions(&states[0..=1]);
     check_scroll_transitions(&states[4..=5]);
     let y = |i: usize| states[i]["sheetScrollY"].as_f64().unwrap();

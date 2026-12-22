@@ -638,6 +638,9 @@ where
         }
         let (input, secure) = input.into_parts();
         let event = match input {
+            Event::MousePress { .. } if self.refused_at_posting(&input).is_some() => {
+                return Verdict::AppRefused;
+            }
             #[cfg(exact_native)]
             Event::Submit { .. } if !self.view.sites.submit => return Verdict::AppRefused,
             #[cfg(exact_native)]

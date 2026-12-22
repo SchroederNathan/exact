@@ -55,7 +55,7 @@ extension ExactMacAppDelegate {
     func height(_ name: String) -> Float {
       find(name).flatMap { host.snapshot?.node($0)?.height } ?? -1
     }
-    func verify(_ cover: Bool) {
+    func verify(_ cover: Bool, sessionCover: Bool? = nil) {
       let content = window.contentView!
       let deadline = Date().addingTimeInterval(5)
       while true {
@@ -71,7 +71,9 @@ extension ExactMacAppDelegate {
           String(Int($0.rounded()))
         }.joined(
           separator: ",")
-        if window.styleMask.contains(.fullSizeContentView) == cover,
+        let fit = host.session.map { exact_session_viewport_cover($0) }
+        if fit == (sessionCover ?? cover),
+          window.styleMask.contains(.fullSizeContentView) == cover,
           cover ? top > 0 : top == 0,
           height("content") == Float(top), height("screen") == Float(screen),
           native == nativeExpected, readout == expectedReadout,
@@ -92,7 +94,7 @@ extension ExactMacAppDelegate {
         }
         if Date() > deadline {
           fatalError(
-            "cover \(cover), native \(native) expected \(nativeExpected), readout \(readout), expected \(top), \(screen), \(safe), got \(height("content")), \(height("screen")), \(height("view"))"
+            "window cover \(cover), session \(String(describing: fit)) expected \(sessionCover ?? cover), native \(native) expected \(nativeExpected), readout \(readout), expected \(top), \(screen), \(safe), got \(height("content")), \(height("screen")), \(height("view"))"
           )
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
@@ -182,6 +184,26 @@ extension ExactMacAppDelegate {
       verify(false)
       precondition(window.contentLayoutRect == layout && host.frame == frame)
       precondition(root.safeAreaInsets.top == top && host.safeAreaInsets.top == max(0, top - 100))
+      if top == 130 {
+        for fit in [true, false] {
+          toggle()
+          verify(false, sessionCover: fit)
+          precondition(window.contentLayoutRect == layout && host.frame == frame)
+          precondition(root.safeAreaInsets.top == 130 && host.safeAreaInsets.top == 30)
+        }
+      }
+    }
+
+    // The embedder can extend the content under its own toolbar.
+    window.styleMask.insert(.fullSizeContentView)
+    window.toolbar = NSToolbar(identifier: "Parent")
+    verify(true, sessionCover: false)
+    let full = window.contentLayoutRect
+    let child = host.frame
+    for fit in [true, false] {
+      toggle()
+      verify(true, sessionCover: fit)
+      precondition(window.contentLayoutRect == full && host.frame == child)
     }
   }
 }

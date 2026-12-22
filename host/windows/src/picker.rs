@@ -22,7 +22,7 @@ impl Message {
     pub fn picker_acceptance(&self) -> impl Fn(&str) -> bool {
         let activation = matches!(
             self.input,
-            Input::Up(..) | Input::Stroke("Enter" | " ", _, false)
+            Input::Up(..) | Input::MouseUp(..) | Input::Stroke("Enter" | " ", _, false)
         );
         let input = self.input;
         #[cfg(feature = "fields")]

@@ -293,7 +293,9 @@ A `link` with `draggable=true` and a `dataTransfer` is a drag source. An element
 
 On Linux the drop target needs a source in the same app. Give both the same literal type, such as `dataTransfer=DataTransfer(text="Peak", type="x-exact/card", data="item-41")` on the link and `dropAccept="x-exact/card"` on the target.
 
-To let the person reorder the rows of a virtualized list, give each row a grip with `reorderFor` naming the list and `touch-action="none"`, and give the list a `reorderdrop` action. The web, iOS, Android and Linux reorder rows. macOS accepts it but does not reorder yet.
+To reorder rows in a virtualized list, use a stable string key for each row. Give each row a grip with `reorderFor` naming the list, `touch-action="none"` and an accessible name. In the list’s `reorderdrop` action, move the first key before the second key, or to the end if the second key is `none`.
+
+The web, iOS, Android, Linux and macOS support reordering within a list. On macOS, leave `reorderGroup` unset. Drag a grip toward either edge to scroll. Escape cancels the drag. With the grip focused, press Command+Option+Up or Command+Option+Down to move one row. VoiceOver offers Move up and Move down where those moves are available.
 
 ## Gestures and pointer events
 

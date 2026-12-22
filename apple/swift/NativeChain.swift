@@ -46,13 +46,24 @@ func reportController(
   _ raw: ExactSafeAreaInsets? = nil
 ) -> Int32 {
   let sidebar = sampleTabSidebar(host, controller)
+  let content = controller.viewIfLoaded
+  let reserved = readReserved(host, content)
+  func submit(_ bands: UnsafePointer<ExactNativeBand>, _ count: Int) -> Int32 {
+    if let reserved {
+      return withReserved(reserved) { list in
+        exact_session_update_controller_native(
+          session, id, sample, left, right, keyboard, regions, bands, count, list)
+      }
+    }
+    return exact_session_update_controller_chain(
+      session, id, sample, left, right, keyboard, regions, bands, count)
+  }
   guard readsNativeHierarchy(host) else {
     var owner = ownerBand(controller.viewIfLoaded, sidebar: sidebar)
     readAdjacentBar(controller, &owner, guide: nil) { $0 === controller ? raw : nil }
-    return exact_session_update_controller_chain(
-      session, id, sample, left, right, keyboard, regions, &owner, 1)
+    if reserved != nil { owner.available = 1 }
+    return submit(&owner, 1)
   }
-  let content = controller.viewIfLoaded
   let window = content?.window
   let root = window?.rootViewController
   let bands = SessionBands(
@@ -113,6 +124,5 @@ func reportController(
     return nil
   }
   entries[0] = owner
-  return exact_session_update_controller_chain(
-    session, id, sample, left, right, keyboard, regions, entries, entries.count)
+  return submit(entries, entries.count)
 }

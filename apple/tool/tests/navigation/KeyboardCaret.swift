@@ -22,6 +22,13 @@
       check(
         docked?.0 == 2 && docked?.1 == openRect.offsetBy(dx: -20, dy: -120),
         "a nested guide retains the portion below the sheet")
+      let pane = UIView(frame: CGRect(x: 40, y: 0, width: 210, height: 410))
+      let embedded = UIView(frame: pane.bounds)
+      sheet.addSubview(pane)
+      pane.addSubview(embedded)
+      check(
+        openKeyboardMinY(in: pane) == 388 && FoldHost.sampleKeyboardHeight(of: embedded) == 22,
+        "embedded session lost the local docked overlap")
       let prior = root.fakeKeyboard.overrideFrame
       let floated = CGRect(x: 40, y: 310, width: 290, height: 220)
       root.fakeKeyboard.overrideFrame = floated
@@ -29,6 +36,10 @@
       check(
         KeyboardHost.keyboardGuide(in: sheet)?.0 == 3 && openKeyboardMinY(in: root) == nil,
         "a settled floating guide inherited the old docked height")
+      check(
+        openKeyboardMinY(in: pane) == nil && FoldHost.sampleKeyboardHeight(of: embedded) == 0
+          && KeyboardHost.keyboardGuide(in: pane)?.1 == floated.offsetBy(dx: -60, dy: -120),
+        "floating keyboard spanning a child reserved its bottom edge")
       postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: floated)
       postKeyboard(UIResponder.keyboardWillHideNotification, screenRect: floated)
       postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: floated)

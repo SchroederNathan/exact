@@ -53,8 +53,6 @@ pub struct SelectedNote {
 
 #[cfg(feature = "note-search")]
 impl SelectedNote {
-    const LIMIT: u64 = 16 * 1024;
-
     pub fn read(path: &Path) -> io::Result<Self> {
         Self::snapshot(path, Self::open(path)?)
     }
@@ -71,7 +69,18 @@ impl SelectedNote {
     }
 
     pub fn snapshot(path: &Path, file: File) -> io::Result<Self> {
-        let source = body(&file, Self::LIMIT)?;
+        Self::capture(path, file, 16 * 1024)
+    }
+
+    pub fn for_edit(path: &Path, file: File) -> io::Result<Self> {
+        if file.metadata()?.len() > LIMIT {
+            return Err(io::Error::other("Choose a note up to 16 MiB."));
+        }
+        Self::capture(path, file, LIMIT)
+    }
+
+    fn capture(path: &Path, file: File, limit: u64) -> io::Result<Self> {
+        let source = body(&file, limit)?;
         Ok(Self {
             path: path.into(),
             file,
@@ -98,8 +107,9 @@ impl SelectedNote {
             let b = current.metadata()?;
             (a.dev(), a.ino()) == (b.dev(), b.ino())
         };
-        if same {
-            let text = body(current, Self::LIMIT)?;
+        let bytes = self.source.len() as u64;
+        if same && current.metadata()?.len() == bytes {
+            let text = body(current, bytes)?;
             if text == self.source {
                 return Ok(text);
             }

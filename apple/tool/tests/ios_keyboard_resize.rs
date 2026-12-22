@@ -42,7 +42,8 @@ import UIKit
 }
 "#;
 
-const KEYBOARD_RESIZE_HARNESS_SWIFT: &str = r#"
+const KEYBOARD_RESIZE_HARNESS_SWIFT: &str = concat!(
+    r#"
 import Foundation
 import UIKit
 
@@ -52,36 +53,6 @@ func observeLaunchForeground(_ screen: ScreenController) {}
 func prepareAppTransport(_ screen: ScreenController) {}
 func installAppTransport(_ screen: ScreenController, _ view: SessionView) {}
 
-struct ExactSafeAreaInsets {
-  var top: Float = 0; var right: Float = 0; var bottom: Float = 0; var left: Float = 0
-}
-struct ExactLayoutRegions {
-  var present: Bool = false
-  var edges: (
-    (Float, Float, Float, Float),
-    (Float, Float, Float, Float),
-    (Float, Float, Float, Float),
-    (Float, Float, Float, Float),
-    (Float, Float, Float, Float)
-  ) = ((0, 0, 0, 0), (0, 0, 0, 0), (0, 0, 0, 0), (0, 0, 0, 0), (0, 0, 0, 0))
-}
-struct ExactSegmentRect { var x: Float = 0; var y: Float = 0; var width: Float = 0; var height: Float = 0 }
-struct ExactViewportFold {
-  var posture: UInt8 = 0; var cols: UInt8 = 1; var rows: UInt8 = 1
-  var separating: Bool = false; var segment_count: UInt8 = 0
-  var hinge_x: Float = 0; var hinge_w: Float = 0; var hinge_y: Float = 0; var hinge_h: Float = 0
-  var segments: (ExactSegmentRect, ExactSegmentRect, ExactSegmentRect, ExactSegmentRect) = (
-    ExactSegmentRect(), ExactSegmentRect(), ExactSegmentRect(), ExactSegmentRect()
-  )
-}
-struct ExactViewportSample {
-  var width: Float; var height: Float; var font: Float
-  var safe_area: ExactSafeAreaInsets; var regions: ExactLayoutRegions
-  var keyboard_height: Float; var fold: ExactViewportFold
-  var preferences: UInt32 = 0
-}
-struct ExactColumnRect { var column: UInt32 = 0; var x_px: Float = 0; var width_px: Float = 0; var visible: Bool = false }
-struct ExactNativeBand {}
 func exact_session_resize_placed_chain(
   _ session: UnsafeMutableRawPointer?, _ sample: UnsafePointer<ExactViewportSample>?, _ gap: Float,
   _ bands: UnsafePointer<ExactNativeBand>?, _ count: Int
@@ -144,6 +115,7 @@ struct FocusScene {
   var textInputIsEnabled: Bool { get }
 }
 @MainActor final class SearchEvents {
+  var disabledObservation: NSKeyValueObservation?
   static let key = unsafeBitCast(SearchEvents.self, to: UnsafeRawPointer.self)
   weak var editor: UISearchTextField?
   weak var host: SessionView?
@@ -218,6 +190,7 @@ func acknowledgeFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: inout Exa
 #endif
 
 final class SessionView: UIView {
+  func flushWindowResize() {}
   #if VIEWPORT
     var rotatingFrom: CGSize?
     let session = UnsafeMutableRawPointer(bitPattern: 1)
@@ -961,7 +934,9 @@ struct KeyboardResizeMain {
     exit(0)
   }
 }
-"#;
+"#,
+    include_str!("navigation/ViewportTypes.swift")
+);
 
 #[test]
 #[ignore = "runs production and seeded hosts on a dedicated iOS simulator"]
@@ -1451,6 +1426,12 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             "guard let end, end == observedFrame",
             "guard let end",
             "stale completion must be ignored",
+        ),
+        (
+            "keyboard_child_dock",
+            "let root = source.controller?.viewIfLoaded",
+            "let root = Optional(host)",
+            "floating keyboard spanning a child reserved its bottom edge",
         ),
         (
             "keyboard_partial_width",

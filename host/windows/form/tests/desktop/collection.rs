@@ -200,6 +200,15 @@ fn seeded_notebook_counts_candidates_before_reading_only_direct_markdown_notes()
     assert_eq!(notes.len(), 1);
 }
 
+fn note_editor() -> exact_windows_form::Form {
+    let source = include_str!("../../../../../apps/notes/document/app.contract");
+    let plan = contract::compile(source).unwrap();
+    exact_windows_form::FormPlan::decode(&plan.encode())
+        .unwrap()
+        .open((420, 446))
+        .unwrap()
+}
+
 #[test]
 fn seeded_names_only_open_the_current_child_after_a_fresh_choice() {
     let folder = tempfile::tempdir().unwrap();
@@ -241,7 +250,9 @@ fn seeded_names_only_open_the_current_child_after_a_fresh_choice() {
     assert_eq!(view.host.root_string("accepted"), Some(""));
     assert_eq!(view.host.text("name-32").as_deref(), Some("Note 32.md"));
     let last = root.join("Note 32.md");
-    fs::write(&last, "\u{feff}New text").unwrap();
+    let journal = "New text\n".repeat(2048);
+    fs::write(&last, format!("\u{feff}{journal}")).unwrap();
+    assert!(SelectedNote::read(&last).is_err());
     assert!(!view
         .dispatch(Input::Stroke("Enter", Held::default(), false), show)
         .unwrap());
@@ -249,10 +260,28 @@ fn seeded_names_only_open_the_current_child_after_a_fresh_choice() {
     assert_eq!(choice, "name:32");
     let selected = names.choose(choice).unwrap();
     assert_eq!(selected.path(), last);
-    assert_eq!(selected.text(), "New text");
+    assert_eq!(selected.text(), journal);
+    let mut app = note_editor();
+    app.bind_selected(&selected).unwrap();
+    assert_eq!(&*app.stage().unwrap().fields[0].initial, journal);
     fs::remove_file(root.join("Note 00.md")).unwrap();
     assert!(names.choose("name:0").is_err());
     assert!(!root.join("Note 00.md.exact-lock").exists());
+}
+
+#[test]
+fn seeded_name_open_counts_the_signature_against_the_document_limit() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Journal.md");
+    let limit = exact_windows_form::DOCUMENT_BYTES as usize;
+    let mut text = String::from("\u{feff}");
+    text.push_str(&"x".repeat(limit - text.len()));
+    fs::write(&path, &text).unwrap();
+    let names = notebook(folder.path()).unwrap();
+    assert_eq!(names.choose("name:0").unwrap().text().len(), limit - 3);
+    text.push('!');
+    fs::write(&path, text).unwrap();
+    assert!(names.choose("name:0").is_err());
 }
 
 #[cfg(windows)]
@@ -269,12 +298,7 @@ fn seeded_name_open_stays_with_the_folder_that_was_listed() {
 
     let note = names.choose("name:0").unwrap();
     assert_eq!(note.text(), "Selected");
-    let source = include_str!("../../../../../apps/notes/document/app.contract");
-    let plan = contract::compile(source).unwrap();
-    let mut app = exact_windows_form::FormPlan::decode(&plan.encode())
-        .unwrap()
-        .open((420, 446))
-        .unwrap();
+    let mut app = note_editor();
     assert!(app.bind_selected(&note).is_err());
     assert!(!dir.join("Note.md.exact-lock").exists());
 }

@@ -618,6 +618,17 @@ The list keeps stable message numbers across filters. Enable
 to bring an offscreen row into view. Use a fixed row height for exact
 placement. The host uses estimates until it measures other rows.
 
+To move keyboard focus to a virtualized row, give its button a
+unique id that matches the string key. Reveal the row first.
+
+```text
+    scrollIntoView("entries", item.id, block="nearest")
+    focus(item.id)
+```
+
+When the button mounts, the display tries the focus request once
+more. Scrolling elsewhere or moving focus cancels the request.
+
 ## Calculate a table
 
 [Sheet](../../apps/sheet/app.contract) opens a local TSV or CSV file.
@@ -648,6 +659,11 @@ Ctrl+Enter or click **Apply to B2**. D2 becomes 140. Press End to see
 426.5 after fees. The input keeps the last replacement. Select its
 contents to type another. An empty input offers to clear the cell.
 
+To select a rectangle, click one corner and Shift-click the other.
+Keep holding Shift to move the second corner with a click or arrow
+key. Press Escape to keep only the active cell. After Find or
+**Go to**, Escape returns to your previous selection instead.
+
 To select by address, press Ctrl+F, type `D2` or `B2:D4` and choose
 **Go to**. With the keyboard, press Tab and then Enter. The last
 cell in the address becomes active, even when you enter a range in
@@ -665,9 +681,10 @@ after a miss. F3 and Shift+F3 also work in either editor. While an
 input method is composing text, finish the composition first.
 
 Escape in the grid restores the selection you had before searching.
-If you had a draft, **Back to** also takes you there. Click a cell or
-move with the arrows to choose a new destination. Only applying the
-draft changes the table.
+If you had a draft, **Back to** also takes you there. Extending the
+range with Shift keeps the draft at its original cell. Click a cell
+or move with the arrows without Shift to choose a new destination.
+Only applying the draft changes the table.
 
 To try sorting, open [Stock.tsv](../../apps/sheet/Stock.tsv).
 Select B2 and hold Shift while pressing Down four times. Choose
@@ -1005,8 +1022,20 @@ units. A KiB is 1,024 bytes. For a range of files, the count includes
 a combined size, rounded once. A folder or unavailable item in the
 range hides the total. Refresh the page to check for size changes.
 
-To copy a list of names, select a row with an arrow. Hold Shift and
-press Up, Down, Home or End. Outside the filter, Ctrl+A selects all
+To copy a list of names, click a file or select a row with an arrow.
+Hold Shift and click the last row. A folder joins the selection
+without opening. Keep holding Shift and click another row to move
+the same end, or press Up, Down, Home or End.
+
+Ctrl-click to add or remove a single row. Ctrl+Shift-click adds
+the rows from the anchor through the clicked row. Ctrl-click
+sets the anchor to the active row.
+Use Ctrl+Shift with Up, Down, Home or End to add rows from the
+keyboard. Shift alone starts a range from the anchor and drops
+any other rows. Removing the active row makes the first remaining
+row active. Toggling individual rows requires a pointer.
+
+Outside the filter, Ctrl+A selects all
 matching rows on the current page, up to 128. Check the count and
 choose **Copy names** or press Ctrl+C. Paste into a text editor to
 see one name per line in list order. Clipboard history can keep a
@@ -1185,6 +1214,16 @@ without setting focus. This keeps the caret in Search. The text
 service gets the key first. A change of focus or draft revision
 cancels a pending command.
 
+For a primary click, a `press` action can take a `MouseEvent` after
+its bound arguments. In [Files](../../apps/files/app.contract),
+`press=choose(item, i)` calls
+`action choose(item: Entry, index: number, event: MouseEvent)`.
+Use `event.shiftKey` to extend the selection and `event.ctrlKey`
+to add or remove rows. The other modifiers are `altKey` and `metaKey`.
+`clientX` and `clientY` locate the release in layout pixels from
+the top left of the client area. Keyboard activation supplies false
+modifiers and zero coordinates. Windows does not supply a click count.
+
 For two independent editors, enable `paired-fields` and set
 `const INPUTS: usize = 2;` in the display's `Sources` implementation.
 Give each field its own string and input action. Place both in fixed,
@@ -1210,8 +1249,10 @@ line breaks. A button's `aria-keyshortcuts` applies across the window.
 Derive the matching rows in Contract. Track selection with a stable
 row key to keep the same item across filters. To start at the first
 match instead, follow `query = value` with `cursor = 0` in the same
-action. After assigning the input, you can set other local states to
-number, boolean or string literals. Keep those states transient.
+action. After assigning the input, you can reset other transient
+state with number, boolean or string literals or an empty list.
+For example, Files clears selected keys with `subset = []`.
+Write the reset directly. Calls and computed lists are rejected.
 
 Windows runs your input action for each edit in order. During fast
 typing it can draw the result of several edits together. Enter and
@@ -1304,8 +1345,10 @@ name. Cancelling leaves the folder unchanged.
 To start with a picker, run `.\Notes.exe --notes-folder` for a folder
 or `.\Notes.exe --find-notes` for individual files. Text search
 reads saved copies once. It skips unreadable files, invalid UTF-8
-and files over 16 KiB. Name search checks these limits when you
-open a note. Repeat the search to refresh the list.
+and files over 16 KiB. In a larger folder, name search reads no text
+until you open one file. That file can use the full 16 MiB editor
+limit. Both limits include any UTF-8 byte order mark. Repeat the
+search to refresh the list.
 
 Press Ctrl+F and type part of a name or a phrase on one line. Press
 Enter in the search field to move to the results. Use Up, Down, Home

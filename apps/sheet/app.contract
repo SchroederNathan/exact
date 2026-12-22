@@ -355,14 +355,21 @@ component SheetApp:
       prepare(nextChange)
       applied = applied + 1
       focus("selection")
+  action clickCell(r: number, c: number, event: MouseEvent):
+    if event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey:
+      extendTo(r, c)
+    else:
+      choose(r, c)
   action choose(r: number, c: number):
     visiting = false
+    anchorRow = r
+    anchorColumn = c
+    extendTo(r, c)
+  action extendTo(r: number, c: number):
     sorting = false
     whole = ""
     activeRow = r
     activeColumn = c
-    anchorRow = r
-    anchorColumn = c
     focus("selection")
   action selectLine(kind: string, r: number, c: number):
     choose(r, c)
@@ -415,13 +422,13 @@ component SheetApp:
     if tableRows.length > 0 && (key == "Home" || key == "End" || key == "ArrowRight" || key == "ArrowLeft" || key == "ArrowDown" || key == "ArrowUp"):
       sorting = false
       whole = ""
-      visiting = false
       let jumping = event.ctrlKey && !event.altKey && !event.metaKey
       let vertical = jumping && (key == "ArrowUp" || key == "ArrowDown")
       let horizontal = jumping && (key == "ArrowLeft" || key == "ArrowRight")
       let r = vertical ? jump(tableRows.map(row => filledAt(row, activeColumn)), activeRow, key == "ArrowUp" ? -1 : 1) : step(activeRow, tableRows.length, key, "ArrowUp", "ArrowDown")
       let c = horizontal ? jump(sheet.columns.map((letter, i) => readCell(tableRows, activeRow, i).source != ""), activeColumn, key == "ArrowLeft" ? -1 : 1) : step(activeColumn, sheet.columns.length, key, "ArrowLeft", "ArrowRight")
       if !event.shiftKey:
+        visiting = false
         anchorRow = r
         anchorColumn = c
       activeRow = r
@@ -519,7 +526,7 @@ component SheetApp:
                   row height=35 gap=1 padding-bottom=1 box-sizing="border-box":
                     button `${line.index + 1}` press=selectLine("row", line.index, activeColumn) tabindex=-1 aria-label=`Select row ${line.index + 1}` testId=`row-${line.index + 1}` width=40 height=34 padding=0 appearance="none" display="flex" justify-content="center" align-items="center" background-color=(whole == "row" && line.index == activeRow ? "light-dark(#abcafa, #315f9a)" : "light-dark(#e4ebf6, #283447)") color="light-dark(#324d75, #c9d7eb)" font-size=13
                     for cell, i in line.cells.slice(firstColumn, firstColumn + visibleCount) key=cell.address:
-                      button press=choose(line.index, firstColumn + i) tabindex=-1 appearance="none" aria-label=`${cell.address} ${displayed(cell)}` flex=1 min-width=0 height=34 padding=0 testId=cell.address:
+                      button press=clickCell(line.index, firstColumn + i) tabindex=-1 appearance="none" aria-label=`${cell.address} ${displayed(cell)}` flex=1 min-width=0 height=34 padding=0 testId=cell.address:
                         column width="100%" height=34 box-sizing="border-box" justify-content="center" padding-left=9 padding-right=9 background-color=(active.address == cell.address ? "light-dark(#abcafa, #315f9a)" : line.index >= top && line.index <= bottom && firstColumn + i >= left && firstColumn + i <= right ? "light-dark(#dceafe, #254779)" : "light-dark(#ffffff, #1c2837)"):
                           text (showFormulas ? cell.source : displayed(cell)) text-align=(cell.numeric && (!showFormulas || cell.result == "") ? "right" : "left") font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" color=(cell.issue ? "light-dark(#a33025, #ffafa9)" : "light-dark(#152f4d, #e3edff)") testId=`value-${cell.address}`
             if pending(sheet):

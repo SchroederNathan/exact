@@ -1433,8 +1433,9 @@ fn pan_reports_incremental_window_points_and_one_release() {
     let layout = include_str!("../../transform/LayoutPan.swift")
         .replace("final class LayoutPan:", "class LayoutPan:");
     let axis = include_str!("../../transform/AxisLayoutPan.swift");
+    let selection = include_str!("../../transform/PanSelection.swift");
     check_gesture_probe(
-        &format!("@MainActor {gate}\n{layout}\n{axis}"),
+        &format!("@MainActor {gate}\n{layout}\n{axis}\n{selection}"),
         include_str!("gestures/Pan.swift"),
         "incremental pan passed",
     );

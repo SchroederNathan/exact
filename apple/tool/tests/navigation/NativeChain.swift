@@ -73,6 +73,12 @@ struct ProbeSheets {
 }
 
 extension SessionView {
+  func resize(_ frame: CGRect) -> Bool {
+    guard self.frame != frame else { return false }
+    self.frame = frame
+    return true
+  }
+
   func isPushing(_: UIViewController) -> Bool { false }
 
   func layoutEntries(containersOnly: Bool) {
@@ -90,6 +96,7 @@ extension SessionView {
 
 typealias GeometryScrollBase = UIScrollView
 @MainActor func readsNativeHierarchy(_ view: SessionView) -> Bool { true }
+@MainActor func usesOwnerViewport(_ view: SessionView) -> Bool { true }
 let readsOwnerBand = true
 let readsVerticalBarEdge = true
 
@@ -491,7 +498,66 @@ extension FoldHostProbeMain {
     check(detached.keyboard_tracking == 0, "detached view reported tracking")
   }
 
+  static func verifyEmbeddedViewport() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let screen = ScreenController()
+    let outer = SessionView(frame: .zero)
+    screen.sessions = [outer]
+    screen.view.addSubview(outer)
+    window.rootViewController = screen
+    window.isHidden = false
+    let child = UIViewController()
+    let host = SessionView(frame: .zero)
+    screen.addChild(child)
+    child.view = host
+    outer.addSubview(host)
+    child.didMove(toParent: screen)
+    defer {
+      FoldHost.detach(from: host)
+      window.isHidden = true
+    }
+    func verify(_ allocation: CGRect, _ extra: UIEdgeInsets) {
+      host.frame = allocation
+      child.additionalSafeAreaInsets = extra
+      window.layoutIfNeeded()
+      let before = probe_sample_calls()
+      if host.viewport == .zero {
+        check(host.prepareOpeningViewport() == nil, "embedded session refused")
+      } else {
+        host.fitViewport(cover: false)
+        host.scheduleViewportUpdate()
+        host.publishPendingViewport()
+      }
+      check(host.frame == allocation, "screen took the embedded session's frame: \(host.frame)")
+      let sent = probe_last_sample()
+      let safe = host.safeAreaInsets
+      check(
+        safe == extra && sent.width == Float(allocation.width)
+          && sent.height == Float(allocation.height) && sent.safe_area.top == Float(safe.top)
+          && sent.safe_area.right == Float(safe.right)
+          && sent.safe_area.bottom == Float(safe.bottom)
+          && sent.safe_area.left == Float(safe.left),
+        "embedded viewport disagrees with its controller: \(safe), \(sent.width) × \(sent.height)")
+      host.scheduleViewportUpdate()
+      host.publishPendingViewport()
+      check(probe_sample_calls() == before + 1, "repeated embedded viewport report")
+    }
+    window.layoutIfNeeded()
+    let slot = outer.frame
+    let inset = UIEdgeInsets(top: 13, left: 5, bottom: 17, right: 7)
+    let initial = CGRect(x: 40, y: 120, width: 240, height: 400)
+    let resized = CGRect(x: 55, y: 140, width: 210, height: 310)
+    verify(initial, .zero)
+    verify(initial, inset)
+    verify(resized, inset)
+    verify(resized, .zero)
+    check(
+      slot == screen.view.bounds && outer.frame == slot,
+      "embedded session displaced the screen's session")
+  }
+
   static func verifyDocumentChain() {
+    verifyEmbeddedViewport()
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let root = UIViewController()
     window.rootViewController = root

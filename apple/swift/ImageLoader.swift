@@ -77,12 +77,6 @@ final class ImageLoader {
     decodedOrder.append(key)
     decodedBytes += image.bytes
   }
-  private func touch(_ key: NSString) {
-    if let idx = decodedOrder.firstIndex(of: key), idx + 1 < decodedOrder.count {
-      decodedOrder.remove(at: idx)
-      decodedOrder.append(key)
-    }
-  }
   func setDecodedLimit(_ bytes: Int) {
     dispatchPrecondition(condition: .onQueue(.main))
     decodedLimit = max(1, bytes)
@@ -99,18 +93,18 @@ final class ImageLoader {
   }
   func lookupDecoded(_ key: NSString) -> LoadedImage? {
     guard let cached = decoded[key] else { return nil }
-    touch(key)
+    if let idx = decodedOrder.firstIndex(of: key), idx + 1 < decodedOrder.count {
+      decodedOrder.remove(at: idx)
+      decodedOrder.append(key)
+    }
     return cached
   }
+  // The cache and coalesced decodes share a key that distinguishes display scales.
   func remoteCacheKey(_ url: URL, _ pixels: CGSize, _ fit: UInt32, _ scale: CGFloat) -> NSString {
-    key(url, pixels, fit, scale)
-  }
-  // The cache and a flight's coalesced decode share this key; a backing at one display scale is not another's.
-  private func key(_ url: URL, _ pixels: CGSize, _ fit: UInt32, _ scale: CGFloat) -> NSString {
     return "\(url.absoluteString):\(pixels.width)x\(pixels.height):\(fit):\(scale)" as NSString
   }
   private func key(_ url: URL, _ demand: Demand) -> NSString {
-    key(url, demand.pixels, demand.fit, demand.scale)
+    remoteCacheKey(url, demand.pixels, demand.fit, demand.scale)
   }
   #if DEVELOPMENT
     var beforeDecode: ((URL) -> Void)?
@@ -230,8 +224,8 @@ final class ImageLoader {
     #if DEVELOPMENT
       beforeDecode?(url)
     #endif
-    let best = flight.demands.values.max { $0.priority < $1.priority }
-    guard let first = best ?? fallback else {
+    guard let first = flight.demands.values.max(by: { $0.priority < $1.priority }) ?? fallback
+    else {
       flight.decoding = false
       return
     }
@@ -269,11 +263,11 @@ final class ImageLoader {
               }
             }
           } else if let err = statusError {
-            if self.scheduleTransientRetryIfEligible(
-              url, flight, statusCode: (err as NSError).code, response: response)
-            {
-              return
-            }
+            let code = (err as NSError).code
+            guard
+              !self.scheduleTransientRetryIfEligible(
+                url, flight, statusCode: code, response: response)
+            else { return }
             if self.backoffEnabled {
               self.failureBackoff.recordFailure(
                 for: url, statusCode: (err as NSError).code,
@@ -316,30 +310,25 @@ final class ImageLoader {
     guard let flight = flights[url], let demand = flight.demands.removeValue(forKey: ticket) else {
       return
     }
-    if !flight.demands.isEmpty {
-      refreshPriority(flight)
-      return
-    }
+    guard flight.demands.isEmpty else { return refreshPriority(flight) }
     let speculative = demand.priority == .nearby
     guard !flight.cancellationPosted else { return }
     flight.cancellationPosted = true
     DispatchQueue.main.async { [weak self, weak flight] in
       guard let self, let flight, self.flights[url] === flight else { return }
       flight.cancellationPosted = false
-      if flight.demands.isEmpty {
-        if !speculative, !flight.noStore,
-          flight.shouldPreserveInFlight(activeDetached: self.detachedFlightCount())
-        {
-          flight.detachedDemand = Demand(
-            pixels: demand.pixels, fit: demand.fit, scale: demand.scale, priority: .prefetch
-          ) { _ in }
-          refreshPriority(flight)
-          return
-        }
-        flight.cancelAndTakeTask()?.cancel()
-        if let jobId = flight.decodeJobId { self.scheduler.cancel(jobId) }
-        self.flights.removeValue(forKey: url)
+      guard flight.demands.isEmpty else { return }
+      if !speculative, !flight.noStore,
+        flight.shouldPreserveInFlight(activeDetached: self.detachedFlightCount())
+      {
+        flight.detachedDemand = Demand(
+          pixels: demand.pixels, fit: demand.fit, scale: demand.scale, priority: .prefetch
+        ) { _ in }
+        return refreshPriority(flight)
       }
+      flight.cancelAndTakeTask()?.cancel()
+      if let jobId = flight.decodeJobId { self.scheduler.cancel(jobId) }
+      self.flights.removeValue(forKey: url)
     }
   }
   private func rememberDelivery(_ url: URL) {
@@ -356,11 +345,9 @@ final class ImageLoader {
     dispatchPrecondition(condition: .onQueue(.main))
     let (cacheKey, maxBucket) = assetKey(name, pixels)
     let appFile = name.utf8.starts(with: "app:/".utf8)
-    if !appFile {
-      if let cached = lookupDecoded(cacheKey) {
-        done(.success(cached))
-        return nil
-      }
+    if !appFile, let cached = lookupDecoded(cacheKey) {
+      done(.success(cached))
+      return nil
     }
     let ticket = UUID()
     // A replacement may arrive even while an earlier read of the same path is in flight.

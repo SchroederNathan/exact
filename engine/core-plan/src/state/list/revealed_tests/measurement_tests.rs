@@ -2,6 +2,87 @@ use super::*;
 use crate::lists::index::work::entries;
 use crate::state::work_tests::allocation_work;
 
+#[cfg(exact_host_appkit)]
+#[test]
+fn mac_nearest_reveal_keeps_the_clip_covered_when_selection_reverses() {
+    let mut s = boot(
+        r#"component App:
+  state selected = 0
+  action select(i: number):
+    selected = i
+  view:
+    list id="threads" testId="threads" listStyle="none" virtualized=true estimated-item-height=20 height=196 width=120:
+      for i in range(80) key=i:
+        view height=20 background-color=(i == selected ? "blue" : "white")
+"#,
+    );
+    let id = s.target("threads").unwrap();
+    settle(&mut s, id, 0.);
+    // Repainting each selection invalidates row measurements. AppKit can
+    // move down inside the quiet interval without reporting its position.
+    for row in (1..=30).chain((22..30).rev()) {
+        let key = Value::Number(f64::from(row));
+        s.action(ActionsId(0), core::slice::from_ref(&key)).unwrap();
+        s.reveal_row("threads", &key, "nearest", None)
+            .unwrap()
+            .unwrap();
+        drain(&mut s);
+    }
+    // Row 30 leaves the clip at 424..620. Moving back to row 22 keeps
+    // that clip in place, including the bottom of row 21.
+    let mounted = mounted_rows(&s, id);
+    assert!((21..=30).all(|i| mounted.contains(&i)), "{mounted:?}");
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn mac_nearest_reveal_preserves_the_reader_across_inbox_edits() {
+    let mut s = boot(
+        r#"component App:
+  state selected = 0
+  state inset = 120
+  state delivered = 0
+  derive rows = range(80).map(i => i - delivered)
+  action select(i: number, top: number, count: number):
+    selected = i
+    inset = top
+    delivered = count
+  view:
+    list id="threads" testId="threads" listStyle="none" virtualized=true estimated-item-height=20 height=196 width=120 box-sizing="border-box" padding-top=inset:
+      for i in rows key=i:
+        view height=20 background-color=(i == selected ? "blue" : "white")
+"#,
+    );
+    let id = s.target("threads").unwrap();
+    let select = |s: &mut Session, key, padding, delivered| {
+        let args = [key, padding, delivered].map(Value::Number);
+        s.action(ActionsId(0), &args).unwrap();
+        s.reveal_row("threads", &args[0], "nearest", None)
+            .unwrap()
+            .unwrap();
+        s.publish_list(id, PLACEMENT_PIXEL, false);
+        drain(s);
+        let mounted = mounted_rows(s, id);
+        assert!((17..=27).all(|i| mounted.contains(&i)), "{mounted:?}");
+    };
+    settle(&mut s, id, 544.);
+    s.publish_list(id, PLACEMENT_PIXEL, false);
+    // AppKit can move to 470 without a report. Its clip spans 350..546
+    // in row coordinates, including part of rows 17 and 27.
+    let (lo, hi) = s.window_quiet_interval(id).unwrap();
+    assert!((lo..=hi).contains(&470.));
+    select(&mut s, 22., 120., 0.);
+    let at = s.report_list(id, 470., 1524., false, PLACEMENT_PIXEL);
+    settle(&mut s, id, at);
+    // Reducing the padding preserves the reading row. An explicit reveal
+    // then cancels the anchor movement from ten new rows above it.
+    select(&mut s, 20., 40., 0.);
+    assert_eq!(s.window_position(id).unwrap().0, 390.);
+    select(&mut s, 16., 40., 10.);
+    assert_eq!(s.list_request(id), None);
+    assert_eq!(s.window_position(id).unwrap().0, 390.);
+}
+
 #[test]
 fn a_keyed_reveal_counts_prepended_heights_once() {
     let source = r#"component App:

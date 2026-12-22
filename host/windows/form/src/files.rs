@@ -12,6 +12,8 @@ pub enum Document {
     New(PathBuf),
     #[cfg(feature = "note-search")]
     Selected(exact_windows_form::SelectedNote, usize),
+    #[cfg(feature = "note-search")]
+    Named(crate::collection::Names, String),
 }
 
 pub fn companion() -> Result<Option<FormPlan>, String> {

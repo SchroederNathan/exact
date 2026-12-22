@@ -688,3 +688,26 @@ component App
         assert!(!out.contains("UIArrangementViewController"));
     }
 }
+
+#[test]
+fn reserved_regions_select_the_allocation_without_the_hierarchy() {
+    let source = r#"
+type Region = { active: bool }
+type Box = { available: bool, regions: Region[]? }
+component App
+  resource box = exactGeometry("probe") as shape Box
+  view
+    text `${box.available}` id="probe"
+"#;
+    for enabled in [true, false] {
+        let source = source.replace(
+            ", regions: Region[]?",
+            if enabled { ", regions: Region[]?" } else { "" },
+        );
+        let policy = owner_policy(&contract::compile(&source).unwrap());
+        assert_eq!(policy.reserved, enabled);
+        assert_eq!(policy.samples_bands(), enabled);
+        assert_eq!(policy.enabled, enabled);
+        assert!(!policy.chain && !policy.keyboard_guide && !policy.regions);
+    }
+}

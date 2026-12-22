@@ -267,3 +267,34 @@ fn seeded_control_layouts_share_only_the_paint_context() {
     let next = control_layout(&canvas, &mut None);
     assert_ne!(field.context(), next.context());
 }
+
+#[test]
+fn seeded_row_slots_share_analysis_but_keep_caption_state_local() {
+    let image = ImageSurface::create(Rgb24, 800, 96).unwrap();
+    let ctx = Canvas::new(&image).unwrap();
+    let run = text::Run::opening(16, 0xacead1ff);
+    for count in [2, 16] {
+        let mut next = row_slots(&ctx, run);
+        let first = next();
+        first.layout.set_width(48 * pango::SCALE);
+        first.layout.set_text("א");
+        for _ in 1..count {
+            let mut row = next();
+            assert_eq!(row.layout.context(), first.layout.context());
+            assert_ne!(row.layout, first.layout);
+            assert!(row.layout.text().is_empty());
+            assert_eq!(row.layout.width(), -1);
+            let latin = row.latin.as_mut().unwrap();
+            assert_eq!(latin.glyphs.num_glyphs(), 0);
+            assert!(latin.draw(&ctx, Rect::new(0, 0, 799, 48), true, "First ffi 5"));
+            assert!(latin.glyphs.num_glyphs() > 0);
+        }
+        assert_eq!(first.layout.text().as_str(), "א");
+        assert_eq!(first.latin.unwrap().glyphs.num_glyphs(), 0);
+        let other = row_slots(&ctx, run)();
+        assert_ne!(other.layout.context(), first.layout.context());
+        first.layout.context().changed();
+        assert_ne!(first.layout.context().serial(), first.serial);
+        assert_eq!(other.layout.context().serial(), other.serial);
+    }
+}

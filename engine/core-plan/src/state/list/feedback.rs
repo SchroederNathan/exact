@@ -293,15 +293,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         key: &Value,
         outer: Option<&Value>,
     ) -> Option<(SlotId, f64, f64)> {
-        let (slot, pos) = self.locate_row(list_id, key, outer)?;
-        let list = self.list(slot)?;
+        let (slot, list, pos) = self.locate_row(list_id, key, outer)?;
         let index = list.index.borrow();
-        let inset = self.core.scroll_port(slot)?.padding[0];
-        Some((
-            slot,
-            index.prefix(pos)? + f64::from(inset),
-            index.height(pos)?,
-        ))
+        let port = self.core.scroll_port(slot)?;
+        let top = index.prefix(pos)? + f64::from(port.padding[0]);
+        Some((slot, top, index.height(pos)?))
     }
 
     fn locate_row(
@@ -309,7 +305,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         list_id: &str,
         key: &Value,
         outer: Option<&Value>,
-    ) -> Option<(SlotId, usize)> {
+    ) -> Option<(SlotId, &List, usize)> {
         use exact_core::scene_delta::StringProperty;
         use exact_core_regions::key_identity;
         let ident = key_identity(key)?;
@@ -331,7 +327,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     return None;
                 }
             }
-            Some((slot, list.index.borrow().position(&ident)?))
+            Some((slot, list, list.index.borrow().position(&ident)?))
         })
     }
 
@@ -344,28 +340,31 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         offset: f64,
         force: bool,
     ) -> Result<Option<SlotId>, ActionError> {
-        let Some((slot, pos)) = self.locate_row(list_id, key, outer) else {
+        let Some((slot, list, pos)) = self.locate_row(list_id, key, outer) else {
             return Ok(None);
         };
         let canvas = cfg!(exact_android_canvas) && !force;
+        let nearest = !force && block == "nearest";
+        // AppKit can move between reports. Use the prepared row position,
+        // excluding the pending anchor movement that this reveal cancels.
+        let appkit_start = (cfg!(exact_host_appkit) && nearest && !self.hostless_lists())
+            .then(|| list.offset - list.placement.unapplied());
         let target = |session: &Self| {
             let list = session.list(slot)?;
             let index = list.index.borrow();
-            let top = index.prefix(pos)?;
             let port = session.core.scroll_port(slot)?;
+            let top = index.prefix(pos)? + f64::from(port.padding[0]);
             let max_offset = physical_max(&index, &port);
             if !top.is_finite() || !max_offset.is_finite() {
                 return None;
             }
-            let height = f64::from(port.height);
-            let top = top + f64::from(port.padding[0]);
-            let end = top + index.height(pos)? - height;
+            let end = top + index.height(pos)? - f64::from(port.height);
+            let align = |at: f64| at.clamp(top.min(end), top.max(end));
             let target = match block {
                 "center" => (top + end) / 2.,
                 "end" => end,
-                "nearest" if canvas || session.hostless_lists() => {
-                    list.observed_offset.clamp(top.min(end), top.max(end))
-                }
+                "nearest" if let Some(at) = appkit_start => align(at + index.leading()),
+                "nearest" if canvas || session.hostless_lists() => align(list.observed_offset),
                 "nearest" if top >= list.offset + index.leading() => end,
                 _ => top + offset,
             };
@@ -378,15 +377,19 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 .slot
         };
         let prepared = !force && self.unmeasured_window_offset(slot).is_none();
+        // A paint-only change can invalidate the measurements while the
+        // laid-out rows still cover every clip in the quiet interval.
+        let quiet =
+            appkit_start.is_some() && list.remeasure && self.window_quiet_interval(slot).is_some();
         let (Some(target_offset), Some((list, _))) = (target(self), self.window_mut(slot)) else {
             return Ok(None);
         };
-        list.placement.reveal(!force && block == "nearest");
+        list.placement.reveal(nearest);
         // The presenter aligns the laid-out wrapper. If rows above it still
         // carry estimates, its report would count their height changes again.
-        if prepared && !list.remeasure {
+        if prepared && (!list.remeasure || quiet) {
             if let (Some(row), Some(first)) = (mounted(list), list.mounted_row_indices().next()) {
-                if list.index.borrow().range_measured(first..pos + 1) {
+                if quiet || list.index.borrow().range_measured(first..pos + 1) {
                     return Ok(Some(row));
                 }
             }

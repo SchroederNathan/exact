@@ -1732,6 +1732,15 @@ modifier bits and a positive integer click count, in that order. Check
 the payload before action delivery. Bind the fields in declaration order
 and retain the original input for replay.
 
+On a desktop display, queue a completed primary click as `MousePress`
+(LLP 1231 D11). Require finite layout coordinates and a mask in
+0 through 15. Build the record only if the resolved action needs it.
+Use the same shown target checks, live eligibility, defaults and
+transaction as `Press`.
+[Replay the release from the recorded turn](../engine/core-engine/tests/contract/input_frames.rs).
+Each release counts as one press on these displays. They do not
+expose a platform click count.
+
 AppKit admits `pointerdown`, `pointermove` and `pointerup` on the native input path. Validate the shown slot, generation and listener for each event. Decode seven finite numbers in at most 256 bytes and reject invalid button transitions, pressure outside 0 through 1 and modifier masks outside four bits. The primary mouse has pointer id 1. Its button is 0 on down and up and −1 on motion. Supply the typed `PointerEvent` only when the resolved handler has a parameter after its bound arguments.
 
 Measure the old AppKit list window and restore the anchor before choosing its next bounds. Use the same bounds for mounting and feedback. For a step up to one viewport, use at most one viewport of any buffer clipped by the document edge to keep rows already mounted at the opposite edge.

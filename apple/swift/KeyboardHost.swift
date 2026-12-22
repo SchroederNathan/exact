@@ -458,18 +458,21 @@ final class KeyboardHost: NSObject {
   }
 
   static func overlapRect(in host: UIView) -> CGRect? {
-    guard let screenRect = observer(for: host)?.observedFrame else { return nil }
+    guard let source = observer(for: host), let screenRect = source.observedFrame,
+      let root = source.controller?.viewIfLoaded
+    else { return nil }
     guard !screenRect.isEmpty else { return .zero }
     let local =
-      host.window.map { host.convert(screenRect, from: $0.screen.coordinateSpace) }
-      ?? host.convert(screenRect, from: nil)
-    // A narrow floating keyboard can cross the bottom without blocking the whole window.
-    let safe = host.bounds.inset(by: host.safeAreaInsets)
+      root.window.map { root.convert(screenRect, from: $0.screen.coordinateSpace) }
+      ?? root.convert(screenRect, from: nil)
+    // A floating keyboard can span a child without docking in the window.
+    let safe = root.bounds.inset(by: root.safeAreaInsets)
     guard (local.origin.x + local.origin.y + local.size.width + local.size.height).isFinite,
       local.minX <= safe.minX + 1, local.maxX >= safe.maxX - 1,
-      local.maxY >= host.bounds.maxY - 1
+      local.maxY >= root.bounds.maxY - 1
     else { return .zero }
-    let overlap = host.bounds.intersection(local)
+    let frame = root === host ? local : host.convert(local, from: root)
+    let overlap = host.bounds.intersection(frame)
     return overlap.isNull || overlap.isEmpty ? .zero : overlap
   }
 }

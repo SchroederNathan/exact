@@ -92,6 +92,8 @@ component Files:
   state choice = ""
   state rangeFrom = ""
   state rangeTo = ""
+  state subset: string[] = []
+  state selectionVersion = 0
   state reading = ""
   state expanded = false
   state matchIndex = 0
@@ -109,11 +111,12 @@ component Files:
   derive anchor = rangeFrom == "" ? -1 : entries.map(item => item.id).indexOf(rangeFrom)
   derive picked = rangeFrom == "" ? (returning ? revealKey : choice) : anchor >= 0 ? rangeTo : ""
   derive cursor = entries.map(item => item.id).indexOf(picked)
-  derive multiple = anchor >= 0 && cursor >= 0 && anchor != cursor
-  derive first = multiple ? min(anchor, cursor) : cursor
-  derive last = multiple ? max(anchor, cursor) : cursor
-  derive rangeSize = last - first + 1
-  derive selection = multiple ? entries.slice(first, last + 1) : entries.slice(0, 0)
+  derive first = anchor >= 0 ? min(anchor, cursor) : cursor
+  derive last = anchor >= 0 ? max(anchor, cursor) : cursor
+  derive selection = cursor < 0 ? entries.slice(0, 0) : subset.length > 0 ? entries.filter(item => subset.includes(item.id)) : entries.slice(first, last + 1)
+  derive rangeSize = selection.length
+  derive multiple = rangeSize > 1
+  derive marked = selection.map(item => item.id)
   derive totalSize = multiple && selection.filter(item => !item.file).length == 0 ? fileSize(sum(selection.map(item => item.size))) : ""
   derive countLabel = `${rangeSize} selected on this page`
   derive copiedNames = selection.map(item => item.name).join("\n")
@@ -163,13 +166,15 @@ component Files:
   action filterPage(value: string):
     query = value
     rangeFrom = ""
+    rangeTo = ""
+    subset = []
     nameCursor = 0
     returning = false
     filtering = true
     photoPage = 0
     reading = ""
   action browse(id: string, number: number, term: string):
-    rangeFrom = ""
+    clearRange()
     pageStep = 0
     overview = false
     revealName = ""
@@ -233,13 +238,33 @@ component Files:
       filtering = true
       inText = true
       browse(folderId, 0, query)
-  action choose(item: Entry):
-    if item.folder:
+  action choose(item: Entry, index: number, event: MouseEvent):
+    if event.shiftKey && !event.altKey && !event.metaKey:
+      if cursor >= 0:
+        extend(multiple ? anchor : cursor, index, event.ctrlKey)
+      else:
+        select(item)
+    elif event.ctrlKey && !event.altKey && !event.metaKey:
+      toggle(item)
+    elif item.folder:
       descend(item)
     else:
       select(item)
+  action toggle(item: Entry):
+    let removing = marked.includes(item.id)
+    let next = removing ? selection.filter(row => row.id != item.id) : selection.concat([item])
+    if next.length == 0:
+      returning = false
+      reading = ""
+      choice = ""
+      clearRange()
+    elif next.length == 1:
+      select(entryAt(next, 0))
+    else:
+      let active = !removing ? item.id : picked == item.id ? entryAt(next, 0).id : picked
+      mark(active, active, next.map(row => row.id))
   action select(item: Entry):
-    rangeFrom = ""
+    clearRange()
     reading = ""
     returning = false
     choice = item.id
@@ -248,20 +273,28 @@ component Files:
     else:
       focus("selection")
     scrollIntoView("entries", item.id, block="nearest")
-  action extend(start: number, finish: number):
-    if start == finish:
+  action extend(start: number, finish: number, keep: bool):
+    if keep && multiple:
+      let next = entries.filter((row, i) => (i >= min(start, finish) && i <= max(start, finish)) || marked.includes(row.id))
+      mark(entryAt(entries, start).id, entryAt(entries, finish).id, next.map(row => row.id))
+    elif start == finish:
       select(entryAt(entries, finish))
     else:
-      let id = entryAt(entries, finish).id
-      reading = ""
-      returning = false
-      rangeFrom = entryAt(entries, start).id
-      choice = ""
-      rangeTo = id
-      focus("range")
-      scrollIntoView("entries", id, block="nearest")
+      mark(entryAt(entries, start).id, entryAt(entries, finish).id, [])
+  action mark(start: string, finish: string, ids: string[]):
+    reading = ""
+    returning = false
+    choice = ""
+    rangeFrom = start
+    rangeTo = finish
+    subset = ids
+    selectionVersion = selectionVersion + 1
+    focus("range")
+    scrollIntoView("entries", finish, block="nearest")
   action clearRange:
     rangeFrom = ""
+    rangeTo = ""
+    subset = []
   action copyName:
     if cursor >= 0 && rangeFrom == "":
       copyText(selected.name)
@@ -272,7 +305,7 @@ component Files:
     let id = entryAt(pictures, index).id
     if !viewing:
       photoPage = floor(index / 4) + 1
-    rangeFrom = ""
+    clearRange()
     reading = previewing ? id : ""
     returning = false
     choice = id
@@ -375,14 +408,14 @@ component Files:
       else:
         if !readingText && !pending(listing) && !failed(listing) && entries.length > 0:
           if key == "a" && event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey:
-            extend(0, entries.length - 1)
+            extend(0, entries.length - 1, false)
             preventDefault()
           elif key == "Home" || key == "End" || key == "ArrowUp" || key == "ArrowDown":
             let index = moveTo(key, cursor, entries.length)
             let local = !event.ctrlKey && !event.altKey && !event.metaKey
             let boundary = local && !event.shiftKey && !multiple && !inText && wholePage && index == cursor
-            if local && event.shiftKey && cursor >= 0:
-              extend(multiple ? anchor : cursor, index)
+            if event.shiftKey && !event.altKey && !event.metaKey && cursor >= 0:
+              extend(multiple ? anchor : cursor, index, event.ctrlKey)
             elif boundary && key == "ArrowDown" && listing.more:
               crossPage(1)
             elif boundary && key == "ArrowUp" && listing.page > 0:
@@ -494,8 +527,8 @@ component Files:
             for term in [needle] key=term:
               list id="entries" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=42 background-color="light-dark(#ffffff, #202b34)" testId="entries":
                 for item, i in entries key=item.id:
-                  button appearance="none" press=choose(item) contextmenu=select(item) contextPopover="file-actions" padding=0 height=42 width="100%" aria-pressed=(i >= first && i <= last ? "true" : "false") aria-label=(inText ? `${item.name}, line ${item.line}, ${item.excerpt}` : entryLabel(item)) testId=`open-${item.index}`:
-                    row width="100%" height=42 align-items="center" gap=12 box-sizing="border-box" padding-left=16 padding-right=18 background-color=(picked == item.id ? "light-dark(#daeee9, #194b45)" : multiple && i >= first && i <= last ? "light-dark(#e6f4f1, #223f40)" : "light-dark(#ffffff, #202b34)"):
+                  button appearance="none" press=choose(item, i) contextmenu=select(item) contextPopover="file-actions" padding=0 height=42 width="100%" aria-pressed=(marked.includes(item.id) ? "true" : "false") aria-label=(inText ? `${item.name}, line ${item.line}, ${item.excerpt}` : entryLabel(item)) testId=`open-${item.index}`:
+                    row width="100%" height=42 align-items="center" gap=12 box-sizing="border-box" padding-left=16 padding-right=18 background-color=(picked == item.id ? "light-dark(#daeee9, #194b45)" : multiple && marked.includes(item.id) ? "light-dark(#e6f4f1, #223f40)" : "light-dark(#ffffff, #202b34)"):
                       column width=20 height=20 justify-content="center" flex-shrink=0:
                         if item.folder:
                           column width=9 height=3 background-color="light-dark(#d68b12, #f2bf54)"
@@ -516,7 +549,7 @@ component Files:
                 if totalSize != "":
                   text totalSize font-size=14 color="light-dark(#425765, #c0cdd4)" testId="range-size"
               button "Clear" press=clearRange height=32 width=72 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="clear-range"
-              for span in [`${revision}-${first}-${last}`] key=span:
+              for span in [`${revision}-${selectionVersion}`] key=span:
                 button (namesFit ? `Copy ${rangeSize} names` : "Select fewer names") disabled=(!namesFit) press=copyRange aria-keyshortcuts="Control+C" width=160 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 background-color="light-dark(#146657, #8cdeca)" color="light-dark(#ffffff, #173643)" font-size=14 font-weight=600 testId="copy-range"
           elif cursor >= 0:
             if reading == selected.id && picture:

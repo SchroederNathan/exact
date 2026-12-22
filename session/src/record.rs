@@ -246,7 +246,7 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
                 target: label(*node),
                 cancel: wire.is_none(),
             },
-            Cause::Event(Event::Press { node }) => Input::Press {
+            Cause::Event(Event::Press { node } | Event::MousePress { node, .. }) => Input::Press {
                 target: label(*node),
             },
             Cause::Event(Event::Text { node, text }) => Input::Type {

@@ -8,6 +8,16 @@ use exact_core_plan::{literal_value, presentation};
 use exact_plan::{Plan, Value};
 use exact_schema::{NodeType, PropId, StyleId};
 
+pub fn single_list_reorder(plan: &Plan) -> bool {
+    super::native_property(plan, &[PropId::ReorderFor])
+        && plan.nodes.iter().any(|node| {
+            exact_core_plan::handles(plan, &node, exact_plan::EventKind::Reorderdrop)
+                && crate::admit::last_prop(plan, &node, PropId::ReorderGroup)
+                    .and_then(|b| b.direct_text(plan))
+                    .is_none_or(str::is_empty)
+        })
+}
+
 pub fn plan_uses_form_controls(plan: &Plan) -> bool {
     plan.nodes.iter().any(|n| {
         n.node_type == NodeType::Control as u8

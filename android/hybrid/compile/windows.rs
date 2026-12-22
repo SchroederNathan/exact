@@ -15,22 +15,39 @@ pub(crate) const KOTLIN: &str = "android/hybrid/app/src/main/java/exact/android"
 pub(crate) struct Features {
     images: bool,
     paragraphs: bool,
+    gradients: bool,
+    tier2: bool,
     colours: bool,
     material: Option<String>,
     pub link_flags: Vec<&'static str>,
 }
 
+fn kotlin_files(src: &Path) -> Result<Vec<PathBuf>> {
+    let mut sources = Vec::new();
+    for entry in io(fs::read_dir(src), "list Kotlin sources")? {
+        let file = io(entry, "read Kotlin source")?.path();
+        if file.extension().is_some_and(|ext| ext == "kt") && file.is_file() {
+            sources.push(file);
+        }
+    }
+    Ok(sources)
+}
+
 impl Features {
     pub(crate) fn for_plan(plan: &Plan) -> Self {
         let images = link::plan_uses_images(plan);
+        let tier2 = link::plan_needs_tier2_text(plan);
         let colours = link::plan_uses_colour_roles(plan);
         let material = link::material_sp(plan);
         let mut flags = vec!["--cfg=exact_android_canvas", "--cfg=exact_native"];
         if !colours {
             flags.push("--cfg=exact_no_scene_colours");
         }
-        if images || material.is_some() || link::plan_uses_android_typography(plan) {
+        if tier2 || images || material.is_some() || link::plan_uses_android_typography(plan) {
             flags.push("--cfg=exact_typography");
+        }
+        if tier2 {
+            flags.push("--cfg=exact_tier2_text");
         }
         if images {
             flags.push("--cfg=exact_canvas_images");
@@ -40,6 +57,8 @@ impl Features {
         }
         Self {
             images,
+            tier2,
+            gradients: link::plan_uses_gradient(plan),
             paragraphs: link::plan_uses_paragraphs(plan),
             colours,
             material,
@@ -47,12 +66,18 @@ impl Features {
         }
     }
 
-    pub(crate) fn select_kotlin(
-        &self,
-        src: &Path,
-        dir: &Path,
-        sources: &mut Vec<PathBuf>,
-    ) -> Result<()> {
+    pub(crate) fn kotlin_sources(&self, src: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
+        let mut sources = kotlin_files(src)?;
+        if self.tier2 {
+            sources.retain(|p| !p.ends_with("Tier2HostStub.kt"));
+            sources.extend(kotlin_files(&src.join("tier2"))?);
+        } else if src.join("Tier2HostStub.kt").is_file() {
+            sources.retain(|p| !p.ends_with("Tier2Shaper.kt"));
+        }
+        if self.gradients {
+            sources.retain(|p| !p.ends_with("ExactGradientsStub.kt"));
+            sources.push(src.join("gradients/ExactGradients.kt"));
+        }
         if self.colours {
             sources.retain(|p| !p.ends_with("ExactDynamicPaletteStub.kt"));
             sources.push(src.join("colours/ExactDynamicPalette.kt"));
@@ -80,7 +105,8 @@ impl Features {
             let hybrid = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hybrid");
             sources.push(sdk::tool_path(&hybrid.join("compile/ImageResultsStub.kt"))?);
         }
-        Ok(())
+        sources.sort();
+        Ok(sources)
     }
 }
 
@@ -257,11 +283,15 @@ pub(crate) fn compile_rust(
             .arg("--")
             .arg(input)
             .arg(&links)
-            .args(features.images.then_some("--images")),
+            .args(features.images.then_some("--images"))
+            .args(features.tier2.then_some("--tier2")),
         "generate Android core links",
     )?;
     if features.colours {
         flags.push("--cfg=exact_dynamic_colours");
+    }
+    if features.gradients {
+        flags.push("--cfg=exact_gradients");
     }
     if features.material.is_some() {
         flags.push("--cfg=exact_material_type");
@@ -280,6 +310,7 @@ pub(crate) fn compile_rust(
     run(
         command("build", "exact-android")
             .args(features.paragraphs.then_some("--features=inline-text"))
+            .args(features.tier2.then_some("--features=tier2-text"))
             .args(["--target", RUST_TARGET])
             .args(["--config", "profile.host-dev.strip=false"])
             .env("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", clang)

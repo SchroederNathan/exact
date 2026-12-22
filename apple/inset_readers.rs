@@ -12,12 +12,15 @@ pub struct InsetReaders {
     pub padding: bool,
     pub scroll_credit: bool,
     pub dynamic_padding: bool,
+    pub reserved: bool,
 }
 
 pub fn inset_readers(plan: &exact_plan::Plan) -> InsetReaders {
     use StyleId::{PaddingBottom, PaddingLeft, PaddingRight, PaddingTop};
+    let reserved = exact_core_plan::geometry_reserved(plan);
     let mut result = InsetReaders {
-        controller: geometry_observations(plan, false),
+        reserved,
+        controller: reserved || geometry_observations(plan, false),
         regions: geometry_observations(plan, true),
         ..Default::default()
     };

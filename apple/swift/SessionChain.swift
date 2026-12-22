@@ -91,12 +91,14 @@ struct SessionBands {
 // large top inset. Use the session's own bounds for the numbered entry.
 @MainActor
 func documentBands(
-  _ host: SessionView, insets: ExactSafeAreaInsets, matching previous: [ExactNativeBand]?
+  _ host: SessionView, insets: ExactSafeAreaInsets, reserved: Bool = false,
+  matching previous: [ExactNativeBand]?
 ) -> [ExactNativeBand]? {
   let hierarchy = readsNativeHierarchy(host)
-  guard hierarchy || readsOwnerBand else { return nil }
+  guard hierarchy || readsOwnerBand || reserved else { return nil }
   let bands = hierarchy ? SessionBands(host, window: host.window, insets: insets) : nil
-  let owner = ownerBand(host, bands?.session)
+  var owner = ownerBand(host, bands?.session)
+  if reserved { owner.available = 1 }
   if let previous, let first = previous.first, sameBand(first, owner),
     bands?.matches(previous) ?? true
   {

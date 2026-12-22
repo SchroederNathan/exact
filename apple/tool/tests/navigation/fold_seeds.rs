@@ -575,6 +575,18 @@ pub fn compile_seeds(
     compile: &dyn Fn(&Path, &Path),
 ) -> Vec<(PathBuf, &'static str, bool)> {
     let mut seeds = Vec::new();
+    let app_path = tmp.join("App.swift");
+    let app = fs::read_to_string(&app_path).unwrap();
+    let fallback = app.replace(
+        "guard let idx = sessions.firstIndex(where: { $0 === session }) else { return }",
+        "let idx = sessions.firstIndex(where: { $0 === session }) ?? 0",
+    );
+    assert_ne!(fallback, app);
+    let stolen = tmp.join("embedded_slot");
+    fs::write(&app_path, fallback).unwrap();
+    compile(fold_path, &stolen);
+    fs::write(&app_path, app).unwrap();
+    seeds.push((stolen, "screen took the embedded session's frame", false));
     for (name, old, new, expected, ios_27_1_only) in [
         (
             "s1_fold_host_all_readable",
@@ -613,8 +625,8 @@ pub fn compile_seeds(
         ),
         (
             "s1_fold_host_seed_paint_spring",
-            "layer.add(animation, forKey: key)",
-            "_ = animation",
+            "layer.add(spring(keyPath, from: from, duration: duration), forKey: key)",
+            "_ = spring(keyPath, from: from, duration: duration)",
             "FoldHost.applyLayout missed paint layer springs",
             true,
         ),
@@ -627,7 +639,7 @@ pub fn compile_seeds(
         ),
         (
             "s1_fold_host_seed_clear_unchanged_pos",
-            "    removeVerified(live, from: layer)\n    return ([:], from)",
+            "    removeVerified(owned, from: layer)\n    return ([:], from)",
             "    return ([:], from)",
             "FoldHost.applyLayout did not clear unchanged position spring",
             true,
@@ -1380,8 +1392,8 @@ void exact_session_free(void *raw) { (void)raw; }
         ),
         (
             "fold_button_hatch_invalidate",
-            "    button.applySceneConfiguration(config)\n    invalidateHatchFace(self, id)",
-            "    button.applySceneConfiguration(config)",
+            "    invalidateHatchFace(self, id)",
+            "",
             "title change must re-layer hatch once",
         ),
     ] {

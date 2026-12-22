@@ -197,3 +197,101 @@ pub(super) fn project(fields: Projection<'_>, ty: TypesId, reading: &Reading) ->
         _ => None,
     })
 }
+
+/// An allocation's local reserved rectangle, including the supplied margins.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ReservedRegion {
+    pub id: u32,
+    pub kind: u8,
+    pub active: u8,
+    pub frame: [f32; 4],
+    pub margins: [f32; 4],
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct NativeReport<'a> {
+    pub bands: &'a [NativeBand],
+    pub reserved: Option<&'a [ReservedRegion]>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeSnapshot {
+    pub bands: alloc::rc::Rc<[NativeBand]>,
+    pub reserved: Option<alloc::rc::Rc<[ReservedRegion]>>,
+}
+
+impl NativeSnapshot {
+    pub fn report(&self) -> NativeReport<'_> {
+        NativeReport {
+            bands: &self.bands,
+            reserved: self.reserved.as_deref(),
+        }
+    }
+}
+
+impl<'a> NativeReport<'a> {
+    pub const fn chain(bands: &'a [NativeBand]) -> Self {
+        Self {
+            bands,
+            reserved: None,
+        }
+    }
+
+    pub fn snapshot(self) -> Option<NativeSnapshot> {
+        (!self.bands.is_empty()).then(|| NativeSnapshot {
+            bands: self.bands.into(),
+            reserved: self.reserved.map(Into::into),
+        })
+    }
+
+    pub fn valid(self) -> bool {
+        NativeBand::valid_chain(self.bands)
+            && self.reserved.is_none_or(|items| {
+                self.bands.first().is_some_and(|b| b.available == 1)
+                    && items.iter().enumerate().all(|(i, r)| {
+                        r.id != 0
+                            && r.kind <= 1
+                            && r.active <= 1
+                            && r.frame.iter().all(|n| n.is_finite())
+                            && r.frame[2] >= 0.
+                            && r.frame[3] >= 0.
+                            && r.margins.iter().all(|n| n.is_finite() && *n >= 0.)
+                            && !items[..i].iter().any(|prior| prior.id == r.id)
+                    })
+            })
+    }
+}
+
+pub(super) fn reserved(fields: Projection<'_>, ty: TypesId, reading: &Reading) -> Option<Value> {
+    let plan = fields.plan;
+    let rows = reading.reserved.as_deref();
+    fields.optional(ty, rows.is_some(), |list| {
+        let item = unbounded(plan, list)?;
+        let read = |r: &ReservedRegion| {
+            record(plan, item, |name, field| match name {
+                "id" => Some(Value::Number(r.id.into())),
+                "kind" => Some(Value::str(if r.kind == 0 {
+                    "division"
+                } else {
+                    "occlusion"
+                })),
+                "active" => Some(Value::Bool(r.active != 0)),
+                "frame" => fields.optional(field, true, |ty| {
+                    numbers(plan, ty, AXES, r.frame.map(f64::from))
+                }),
+                "margins" => numbers(plan, field, EDGES, r.margins.map(f64::from)),
+                _ => None,
+            })
+        };
+        if fields.checking {
+            read(&ReservedRegion::default())?;
+        }
+        Some(Value::list(
+            rows.unwrap_or_default()
+                .iter()
+                .map(read)
+                .collect::<Option<Vec<_>>>()?,
+        ))
+    })
+}

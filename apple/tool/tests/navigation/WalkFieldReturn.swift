@@ -284,6 +284,27 @@ final class WalkKeyboard {
 #endif
 
 extension FrameObserver {
+  @MainActor func sampleSheetMotion(
+    _ layer: CALayer, _ window: UIWindow, _ host: SessionView,
+    _ guide: CGRect, _ frame: CGRect, scroll: CGFloat?, trackPage: Bool
+  ) {
+    let checkpoint = walk.count - 1
+    if let scroll {
+      let peak = walk[checkpoint]["peakSheetScrollY"] as? CGFloat ?? 0
+      walk[checkpoint]["peakSheetScrollY"] = max(peak, abs(scroll))
+    }
+    var sample = [rect(guide), rect(frame)]
+    if trackPage, let screen = window.layer.presentation() {
+      sample.append(rect(layer.convert(layer.bounds, to: screen)))
+      sample.append(rect(host.bounds))
+    }
+    var samples = walk[checkpoint]["sheetFrames"] as? [[[Double]]] ?? []
+    if sample != samples.last {
+      samples.append(sample)
+      walk[checkpoint]["sheetFrames"] = samples
+    }
+  }
+
   @MainActor func walkSheetAccess(_ host: SessionView, _ sheet: UIViewController?) -> [[String]] {
     func buttons(_ root: NSObject) -> [String] {
       if root.accessibilityElementsHidden { return [] }
@@ -299,10 +320,33 @@ extension FrameObserver {
     return [buttons(host), page.map(buttons) ?? []]
   }
 
+  @MainActor private func regionActivity(_ owner: UIView?) -> [String] {
+    #if compiler(>=6.4)
+      if #available(iOS 27.1, *), let owner {
+        var readings: [String] = []
+        for (kind, name) in [
+          (UIView.ReservedRegion.Kind.division, "division"), (.occlusion, "occlusion"),
+        ] {
+          for region in owner.reservedRegions(kind: kind, options: .includeInactive) {
+            readings.append(name + (region.isActive ? " active" : " inactive"))
+          }
+        }
+        return readings.sorted()
+      }
+    #endif
+    return ["Unavailable"]
+  }
+
   @MainActor func readWalkFields(
     _ h: SessionView, _ window: UIWindow, _ steps: [[String: String]],
     into reading: inout [String: Any]
   ) throws {
+    if steps.first?["check-sheet-access"] != nil {
+      let sheet = window.rootViewController?.presentedViewController as? UINavigationController
+      reading["pageRegions"] = regionActivity(
+        h.navigation.values.first?.topViewController?.viewIfLoaded)
+      reading["sheetRegions"] = regionActivity(sheet?.topViewController?.viewIfLoaded)
+    }
     if let field = h.views.values.compactMap({ $0 as? UITextField }).first(where: {
       $0.window === window
     }) {

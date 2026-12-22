@@ -1528,6 +1528,8 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [11, "Retain shown-target checks on primary press replay in the integrated engine (LLP 1231 D11, LLP 1197 D1)."],
+  [29, "Queue primary click coordinates and modifiers for replay and checked button dispatch (LLP 1231 D11, LLP 1197 D1)."],
   [22, "Resolve a literal scroll option on the displayed revision (LLP 1172.002.001 D4)."],
   [402, "Resolve a declared POST against its plan and admit ordered records on its live mutation (LLP 1016.000 D5)."],
   [22, "Route the mounted account’s gesture and panel callbacks through the origin engine alongside native button overrides (LLP 1172.026.006 §8)."],
@@ -3706,6 +3708,7 @@ seeded = "cargo test -p exact-windows-form seeded_"
 interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
+  [16, "Open one selected name at the editor limit on the document worker without raising the text search limit (LLP 1197 D6)."],
   [48, "Keep the folder handle and Markdown names until a choice in a large folder (LLP 1197 D6)."],
   [7, "Verify the selected note handle before decoding a reopened path (LLP 1197 D6)."],
   [5, "Keep pending writes and displaced copies out of Notes folder search (LLP 1197 D6)."],
@@ -3855,6 +3858,8 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [1, "Allow an empty list to clear a transient selection after the input assignment (LLP 1197 D2)."],
+  [17, "Carry primary release modifiers through the displayed scale, cancellation and foreground checks (LLP 1197 D1)."],
   [15, "Admit one root listener for horizontal steps and let Player opt in (LLP 1197 D1)."],
   [48, "Offer F3 in a single search input while preserving text services, focus and draft revision checks (LLP 1197 D1 and D2)."],
   [39, "Route an opted-in Ctrl+Enter from a textarea to one presented button after text services and revision checks (LLP 1197 D1 and D2)."],
@@ -3969,6 +3974,8 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [25, "Keep focus with a keyed row until it mounts, cancelling on a later scroll or changed focus (LLP 1197 D1)."],
+  [22, "Queue primary releases through the same activation and command checks as a plain press (LLP 1231 D11)."],
   [46, "Share the guarded grid loop with horizontal steps that preserve root and focus identity (LLP 1197 D1, LLP 1231 D10)."],
   [67, "Keep rapid moves on one grid cursor while checking live focus and shortcuts after each keydown (LLP 1197 D1, LLP 1231 D10)."],
   [102, "Filter scaled stills inside the shared picture clip for Files and Chat without allocating another raster (LLP 1231 D9, LLP 1197 D1)."],

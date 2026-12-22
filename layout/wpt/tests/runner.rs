@@ -3,8 +3,8 @@
 
 use crate::{
     ahem::{FaceSizes, Font},
-    compare::{Checks, Reading},
-    document::Document,
+    compare::{Checks, Reading, StagedGrids},
+    document::{metadata, Child, Document},
     input::Files,
     model::{self, LaidOut},
     mutations::{flex::Edit, ElementRef, ScriptAction},
@@ -15,6 +15,83 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
+
+// check-layout-th.js registers a test for each selected node but accumulates
+// checkedLayout across the whole call. Grids waiting for their first edit
+// must still be visited, then checked by the same query after that edit.
+fn staged_grids(doc: &Document<'_>, case: &model::Case) -> Option<StagedGrids> {
+    if doc.calls < 2 || doc.inline_call {
+        return None;
+    }
+    let body = ElementRef::Body.resolve(doc)?;
+    let mut edited = BTreeSet::new();
+    let mut measured = BTreeSet::new();
+    let mut queries = Vec::new();
+    for action in &doc.actions {
+        match action {
+            ScriptAction::SetStyle {
+                target: ElementRef::Index(i),
+                prop,
+                ..
+            } if matches!(
+                prop.as_str(),
+                "grid-template-rows" | "grid-template-columns"
+            ) =>
+            {
+                let style = case.tree().style(case.nodes[*i]);
+                if doc.elements[*i].parent != Some(body)
+                    || style.display != Display::Grid
+                    || style.position != Position::Relative
+                    || style.float != FloatSide::None
+                    || style.margin != [LengthValue::Px(0.); 4]
+                {
+                    return None;
+                }
+                edited.insert(*i);
+            }
+            ScriptAction::SetDataAttr {
+                target: ElementRef::Index(i),
+                ..
+            } => {
+                measured.insert(doc.elements[*i].parent?);
+            }
+            ScriptAction::Check {
+                selectors,
+                done: false,
+            } if !edited.is_empty() && edited == measured => {
+                queries.push(selectors);
+            }
+            _ => return None,
+        }
+    }
+    if edited.len() < 2
+        || !doc.stable_when_logging()
+        || !doc.rules.iter().all(crate::css::Rule::class_list)
+        || [0, body].into_iter().any(|i| {
+            doc.elements[i]
+                .attrs
+                .keys()
+                .any(|k| !matches!(k.as_str(), "lang" | "onload"))
+        })
+        || !doc.elements[body].children.iter().all(|child| match child {
+            Child::Text(s) => s.chars().all(crate::css::space),
+            Child::Element(i) => metadata(&doc.elements[*i].name) || edited.contains(i),
+        })
+    {
+        return None;
+    }
+    queries
+        .iter()
+        .all(|query| {
+            doc.select_indices(query)
+                .into_iter()
+                .eq(edited.iter().copied())
+        })
+        .then_some(StagedGrids {
+            pending: edited,
+            progress_body: None,
+        })
+}
 
 /// Execute a scripted WPT document (with `doc.actions` non-empty) using real
 /// `LayoutJob` incremental transactions and return the combined `Outcome`,
@@ -34,6 +111,7 @@ pub fn evaluate_scripted(
     let mut initial_case =
         model::convert_with_overrides(doc, path, files, font, &inline_overrides, &mut faces)?;
     let area = initial_case.area;
+    let mut grids = staged_grids(doc, &initial_case);
     let initial_reading = std::mem::take(&mut initial_case.reading);
     let html_reading = crate::reading::html(doc, &initial_reading);
     let nodes = initial_case.nodes.clone();
@@ -361,6 +439,9 @@ pub fn evaluate_scripted(
                 value,
             } => {
                 let idx = resolve_target(target)?;
+                if let Some(series) = &mut grids {
+                    series.pending.remove(&idx);
+                }
                 // CSSOM leaves the previous inline value intact on a parse error.
                 if prop == "grid-auto-flow" && crate::css::invalid_auto_flow(value) {
                     continue;
@@ -519,7 +600,13 @@ pub fn evaluate_scripted(
             &hidden,
             &visit_lists,
             &attr_overrides,
+            grids.as_ref(),
         )?;
+        if let Some(series) = &mut grids {
+            if series.progress_body.is_none() {
+                series.progress_body = Some(nodes[resolve_target(&ElementRef::Body)?]);
+            }
+        }
         let step = checks.compare(doc, &nodes, &hidden, rtl, &laid, &select)?;
         total.elements += step.elements;
         total.expectations += step.expectations;

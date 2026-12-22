@@ -16,7 +16,8 @@ pub(crate) fn emit_selection(selected: &SelectedPlan, swift: &mut String) {
     swift_sources!(swift; selected.field_selection || selected.document_selection => [
         "  let selections = MacSelections()\n}\n",
         include_str!("../swift/SelectionEvents.swift"),
-        &format!("let macMeasuresRanges = {}\n", selected.range_frame)
+        &format!("let macMeasuresRanges = {}\nlet macSelectsDocuments = {}\n",
+            selected.range_frame, selected.document_selection)
     ] else "}\n@inline(__always) func refreshAppSelection(_ host: SessionView) {}\n");
     swift_sources!(swift; selected.field_selection => [include_str!("../swift/SelectionCommands.swift")]
         else "struct MacFieldSelection {\n  @inline(__always) func focus(_ host: SessionView?, _ id: UInt32, _ field: NSView, _ editor: NSTextView?) {}\n  @inline(__always) func reset() {}\n  @inline(__always) func selectionChanged() {}\n  @inline(__always) func refresh() {}\n}\nstruct MacFieldCommandStub {\n  @inline(__always) mutating func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32, _ edits: MacTextReplacement) -> Bool { false }\n}\ntypealias MacFieldCommand = MacFieldCommandStub\n");
@@ -903,7 +904,16 @@ extension ExactWindow {
 }
 "#);
 
-    swift_sources!(swift; selected.pointer => [include_str!("../swift/Pointer.swift")]
+    let reorder = selected.archive_plan.gestures;
+    swift_sources!(header; reorder => [exact_apple_tool::build::GESTURE_BRIDGE_C_HEADER]);
+    swift_sources!(swift; reorder => [
+        include_str!("../../../apple/motion/AppleReorder.swift"),
+        include_str!("../swift/Reorder.swift"),
+        "typealias AppPointerInput = GestureSessionHost\n"
+    ] else "typealias AppPointerInput = MacPointerInput\n");
+    swift_sources!(swift; selected.pointer => [
+        &include_str!("../swift/Pointer.swift").replace("/* $final */", optional(!reorder, "final"))
+    ]
         else r#"struct MacPointerTarget {
   var hits: Bool { false }
   var listens: Bool { false }

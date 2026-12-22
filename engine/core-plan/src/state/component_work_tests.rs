@@ -299,11 +299,11 @@ component Choice(id: string, choose: action):
         let one = live.target("one").unwrap();
         let two = live.target("two").unwrap();
         for (flags, expected) in [(9, "oneMS17.5/9/2"), (6, "oneCA17.5/9/2")] {
-            let record = mouse_record(flags, 17.5, 9., 2.);
-            live.dispatch(one, EventKind::Press, Some(record.clone()))
+            live.dispatch_press_at(one, None, &|| mouse_record(flags, 17.5, 9., 2.))
                 .unwrap();
             assert_eq!(live.slot_by_name("chosen"), Some(&Value::str(expected)));
-            live.dispatch(two, EventKind::Press, Some(record)).unwrap();
+            live.dispatch_press_at(two, None, &|| panic!("plain action built a record"))
+                .unwrap();
             assert_eq!(live.slot_by_name("chosen"), Some(&Value::str("two")));
         }
         live.dispatch(one, EventKind::Press, None).unwrap();

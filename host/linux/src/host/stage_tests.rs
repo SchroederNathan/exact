@@ -149,9 +149,11 @@ fn seeded_measured_seek_retires_when_the_reader_moves() {
     let plan = contract::compile(
         r#"component Feed:
   view:
-    list id="feed" virtualized=true estimated-item-height=40 width=200 height=120:
-      for row in [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20] key=row:
-        text `Row ${row}` height=40
+    column:
+      button "Exit" id="exit" height=32
+      list id="feed" virtualized=true estimated-item-height=40 width=200 height=120:
+        for row in [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20] key=`item-${row}`:
+          button `Row ${row}` id=`item-${row}` height=40
 "#,
     )
     .unwrap();
@@ -160,20 +162,44 @@ fn seeded_measured_seek_retires_when_the_reader_moves() {
     let feed = host.find("feed").unwrap();
     let args = [
         Value::str("feed"),
-        Value::Number(18.),
+        Value::str("item-18"),
         Value::str("start"),
         Value::Option(None),
         Value::Option(None),
         Value::Option(None),
         Value::Number(0.),
     ];
-    host.command("scrollIntoView", &args);
-    host.apply_aims();
+    let reveal = |host: &mut Host, id: &str| {
+        assert!(host.find("item-18").is_none());
+        host.command("scrollIntoView", &args);
+        host.command("focus", &[Value::str(id)]);
+        host.apply_aims();
+    };
+    reveal(&mut host, "item-18");
     assert_eq!(host.offset(feed), 680.);
     assert_eq!(host.aimed.len(), 1);
     host.user_scroll(feed, 120., 680.);
     host.settle().unwrap();
     host.frame().unwrap();
     assert_eq!(host.offset(feed), 120.);
+    assert!(host.aimed.is_empty());
+    assert!(host.focus().is_none());
+
+    let exit = host.find("exit").unwrap();
+    for (id, other_focus) in [("item-19", None), ("item-18", Some(exit))] {
+        reveal(&mut host, id);
+        host.set_focus(other_focus);
+        host.settle().unwrap();
+        host.frame().unwrap();
+        assert!(host.find(id).is_some());
+        assert_eq!(host.focus(), other_focus);
+        host.user_scroll(feed, 0., 680.);
+        host.settle().unwrap();
+        host.frame().unwrap();
+    }
+    reveal(&mut host, "item-18");
+    host.settle().unwrap();
+    host.frame().unwrap();
+    assert_eq!(host.focus(), Some(host.find("item-18").unwrap()));
     assert!(host.aimed.is_empty());
 }

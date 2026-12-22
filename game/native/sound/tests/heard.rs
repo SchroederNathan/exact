@@ -26,25 +26,53 @@ fn refused(check: Check, why: &str) {
 
 // 1. The same samples as the browser's player and the offline mixer.
 
+fn sounding() -> Options<Sounding> {
+    Options {
+        title: "Sounding",
+        start: start().consumer(|run, reader| consumer(&sounds(), run, reader)),
+        bindings: None,
+        size: [160.0, 120.0],
+    }
+}
+
 /// A held run of the sounding game's 600 ticks writes the digest the browser's
 /// held check pins, which the offline mixer renders.
 #[test]
 fn one_a_held_run_writes_the_digest_the_browser_pins() -> Check {
-    let start = start().consumer(|run, reader| consumer(&sounds(), run, reader));
-    let options = Options {
-        title: "Sounding",
-        start,
-        bindings: None,
-        size: [160.0, 120.0],
-    };
     let command = Command::parse(["--held", "--ticks", "600", "--hash"].map(String::from))?;
-    let (mut world, drawn) = held::run(&options, &command)?;
+    let (mut world, drawn) = held::run(&sounding(), &command)?;
     let out = held::write(&command, &mut world, &drawn)?;
     let pinned = include_str!("../../../web/sounding/tests/pin.txt").trim();
     let line = format!("sound {pinned} 480000 frames at 48000 Hz");
     ensure!(
         out.lines().nth(1) == Some(&line[..]),
         "the held run wrote {out:?}, not {line:?}"
+    );
+    Ok(())
+}
+
+/// `--hash` counts the frames of the tick a run from a save repeats.
+#[test]
+fn one_a_held_run_from_a_save_reports_the_repeated_tick_in_its_frames() -> Check {
+    let mut world = world()?;
+    world.session.advance(20)?;
+    let save = world.session.save()?;
+    let path = std::env::temp_dir().join(format!("exact-heard-{}.save", std::process::id()));
+    std::fs::write(&path, save).map_err(|e| e.to_string())?;
+    let command = Command {
+        held: true,
+        hash: true,
+        ticks: 2,
+        load: Some(path.clone()),
+        ..Command::default()
+    };
+    let ran = held::run(&sounding(), &command);
+    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    let (mut world, drawn) = ran?;
+    let out = held::write(&command, &mut world, &drawn)?;
+    ensure!(
+        world.sim().tick().0 == 22 && out.ends_with(" 2400 frames at 48000 Hz\n"),
+        "two ticks from tick 20 wrote {out:?}"
     );
     Ok(())
 }

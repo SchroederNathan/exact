@@ -836,32 +836,24 @@ fn slice2_and_3_verifies_origin_control_server_metal_world_and_dmg_packaging() {
     .expect("build release apps/plant-life Metal 3D world");
     let pl_probe_path = out_root.join("plant-life.json");
     let _ = fs::remove_file(&pl_probe_path);
-    let mut pl_child = Command::new(&plant_life.executable)
-        .args([
+    let pl_st = run_probe_command(
+        &plant_life.executable,
+        Command::new(&plant_life.executable).args([
             "--exact-background",
             "--exact-probe",
             pl_probe_path.to_str().unwrap(),
             "--exact-probe-wait-ms",
             "350",
+            "--exact-script",
+            "focus:world-canvas;blur:btn-look;blur:world-canvas;\
+             focus:btn-look;blur:world-canvas;blur:btn-look",
             "--exact-exit-after-probe",
-        ])
-        .spawn()
-        .unwrap();
-    let pl_deadline = Instant::now() + Duration::from_secs(20);
-    let pl_st = loop {
-        if let Some(st) = pl_child.try_wait().unwrap() {
-            break st;
-        }
-        if Instant::now() > pl_deadline {
-            let _ = pl_child.kill();
-            let _ = pl_child.wait();
-            panic!("timed out waiting for apps/plant-life");
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    };
+        ]),
+    );
     assert!(pl_st.success(), "apps/plant-life exited with {pl_st}");
     let pl_probe: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&pl_probe_path).unwrap()).unwrap();
+    package::check_focus(&pl_probe, "", 4, &["blur:btn-look", "blur:world-canvas"]);
     assert_eq!(pl_probe["tracking_areas"].as_u64(), Some(1));
     assert!(pl_probe["view_count"].as_u64().unwrap_or(0) >= 1);
 
@@ -1157,10 +1149,20 @@ mod package;
 
 #[test]
 fn appkit_reports_title_and_toolbar_bands_at_fixed_size() {
-    check_viewport(&[
+    let source = check_viewport(&[
         include_str!("../swift/ViewInsets.swift"),
         include_str!("Viewport.swift"),
     ]);
+    let leaked = source.replace(", window.contentView === view", "");
+    assert_ne!(leaked, source);
+    let result = Command::new("xcrun")
+        .args(["swift", "-e", &leaked])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("embedded fit changed the window chrome")
+    );
 }
 
 #[test]
@@ -1172,17 +1174,19 @@ fn appkit_reports_the_system_scheme_under_window_overrides() {
     ]);
 }
 
-fn check_viewport(parts: &[&str]) {
+fn check_viewport(parts: &[&str]) -> String {
     let shared = concat!(
         include_str!("../swift/PageZoom.swift"),
         include_str!("../swift/Viewport.swift"),
         include_str!("ViewportSession.swift")
     );
+    let source = format!("{shared}\n{}", parts.join("\n"));
     assert!(Command::new("xcrun")
-        .args(["swift", "-e", &format!("{shared}\n{}", parts.join("\n"))])
+        .args(["swift", "-e", &source])
         .status()
         .unwrap()
         .success());
+    source
 }
 
 #[test]
@@ -1482,3 +1486,4 @@ mod buttons;
 mod cold_boot;
 mod geometry;
 mod images;
+mod reorder;

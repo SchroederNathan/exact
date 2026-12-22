@@ -510,7 +510,7 @@ mod controller;
 mod share;
 pub use controller::{
     exact_session_update_controller, exact_session_update_controller_chain,
-    exact_session_update_controller_regions,
+    exact_session_update_controller_native, exact_session_update_controller_regions,
 };
 pub use exact_core_plan::NativeBand;
 
@@ -524,7 +524,8 @@ macro_rules! window_entries {
             $crate::captured_session::Session<$engine>,
             export_name = concat!($prefix, "update_controller"),
             export_name = concat!($prefix, "update_controller_regions"),
-            export_name = concat!($prefix, "update_controller_chain")
+            export_name = concat!($prefix, "update_controller_chain"),
+            export_name = concat!($prefix, "update_controller_native")
         );
     };
     // Both constructor families transfer the same initial URL and wake callbacks.

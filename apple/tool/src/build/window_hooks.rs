@@ -425,6 +425,7 @@ pub(crate) struct OwnerPolicy {
     pub keyboard_guide: bool,
     pub keyboard_tracking: bool,
     pub chain: bool,
+    pub reserved: bool,
     pub reloadable: bool,
     pub vertical_bar: bool,
     pub sidebar: bool,
@@ -477,7 +478,7 @@ impl OwnerPolicy {
     }
 
     fn owner_band(self) -> bool {
-        self.bar_width || self.vertical_bar || self.sidebar || self.keyboard_guide
+        self.reserved || self.bar_width || self.vertical_bar || self.sidebar || self.keyboard_guide
     }
 }
 
@@ -526,6 +527,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
     let scroll_policy = selection::native_property(plan, &safe_area::SCROLL_PROPERTIES);
     OwnerPolicy {
         chain,
+        reserved: insets.reserved,
         reloadable: false,
         bar_width,
         vertical_bar,
@@ -603,6 +605,21 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         ];
     }
     if policy.samples_bands() {
+        if hooks.live_routes() {
+            out.push_str(
+                r#"@MainActor func wantsReserved(_ view: SessionView) -> Bool {
+  loadedRoutes(view)?.insets.reserved == true
+}
+"#,
+            );
+        } else {
+            writeln!(
+                out,
+                "@MainActor func wantsReserved(_ view: SessionView) -> Bool {{ {} }}",
+                policy.reserved
+            )
+            .unwrap();
+        }
         if policy.reloadable {
             out.push_str(r#"@MainActor func readsNativeHierarchy(_ view: SessionView, routed: Bool = false) -> Bool {
   guard let session = view.session else { return false }

@@ -158,23 +158,6 @@ fn prepare_host(
     compile_kotlin(sdk, &src, dir, &tool_path(&lib)?, &features).map(Some)
 }
 
-fn kotlin_sources(src: &Path, dir: &Path, features: &Features) -> Result<Vec<PathBuf>> {
-    let mut sources = Vec::new();
-    let stub = src.join("Tier2HostStub.kt").is_file();
-    for entry in io(fs::read_dir(src), "list Kotlin sources")? {
-        let file = io(entry, "read Kotlin source")?.path();
-        if file.extension().is_some_and(|ext| ext == "kt")
-            && !(stub && file.ends_with("Tier2Shaper.kt"))
-            && file.is_file()
-        {
-            sources.push(file);
-        }
-    }
-    features.select_kotlin(src, dir, &mut sources)?;
-    sources.sort();
-    Ok(sources)
-}
-
 fn compile_kotlin(
     sdk: &Sdk,
     src: &Path,
@@ -182,7 +165,7 @@ fn compile_kotlin(
     lib: &Path,
     features: &Features,
 ) -> Result<[PathBuf; 2]> {
-    let sources = kotlin_sources(src, dir, features)?;
+    let sources = features.kotlin_sources(src, dir)?;
     let runtime = lib.join("kotlin-stdlib.jar");
     let cp = std::env::join_paths([&sdk.jar, &runtime]).map_err(|e| e.to_string())?;
     let compiler = std::env::join_paths([lib.join("*")]).map_err(|e| e.to_string())?;
@@ -232,7 +215,7 @@ fn compile_only_classes(src: &Path) -> impl Iterator<Item = &'static str> {
     let placement = src.join("PlacementStub.kt").is_file();
     let commands =
         src.join("FieldCommandsStub.kt").is_file() && src.join("ListRevealsStub.kt").is_file();
-    "ImageEventsStubKt images/ImageResultsStubKt SettingsStubKt ScrollSnapStubKt PopoverStubKt
+    "ImageEventsStubKt images/ImageResultsStubKt SettingsStubKt ScrollSnapStubKt PopoverStubKt TextBoxStubKt
         orientation/ScreenActivityStubKt power/WakeActivityStubKt OpenUrlStubKt ExactGradientsStubKt
         ExactPickerHostStubKt FieldCommandsStubKt SceneOverflowStubKt ListRevealsStubKt PlacementStubKt
         ExactLocalCallsStubKt ExactWallClockStubKt ExactPageStubKt ExactNativeViewHostStubKt GrowingFieldStubKt"

@@ -1207,9 +1207,11 @@ pub(super) unsafe fn run(
         file.is_some(),
     ));
     #[cfg(feature = "note-search")]
-    if let Some(crate::files::Document::Selected(_, at)) = &file {
-        window.initial_caret.set(Some(*at));
-    }
+    window.initial_caret.set(match &file {
+        Some(crate::files::Document::Selected(_, at)) => Some(*at),
+        Some(crate::files::Document::Named(..)) => Some(0),
+        _ => None,
+    });
     mount(&window, &plan).map_err(|e| e.to_string())?;
     let view = Viewport::read(hwnd).map_err(|e| e.to_string())?;
     let worker = thread::Builder::new()

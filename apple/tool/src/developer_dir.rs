@@ -47,17 +47,41 @@ fn contents(dir: PathBuf) -> PathBuf {
     }
 }
 
-/// The compilers and SDK record that identify an Xcode for Mac builds. Command
-/// Line Tools has another layout, so none of these files exist there.
-pub fn mac_tools(dir: PathBuf) -> [PathBuf; 4] {
+/// Files required for a Mac reload snapshot. `xcrun` can select a newer SDK
+/// than the `MacOSX.sdk` link names. It selects by SDKSettings.plist and
+/// reads the build number from SystemVersion.plist.
+pub fn mac_tools(dir: PathBuf) -> Option<Vec<PathBuf>> {
     let developer = contents(dir);
-    [
-        "Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc",
-        "Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend",
-        "Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-        "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/SDKSettings.json",
-    ]
-    .map(|name| developer.join(name))
+    let (tools, sdks) = if developer.join("SDKs").is_dir() {
+        ("usr/bin", "SDKs")
+    } else {
+        (
+            "Toolchains/XcodeDefault.xctoolchain/usr/bin",
+            "Platforms/MacOSX.platform/Developer/SDKs",
+        )
+    };
+    let mut files = Vec::new();
+    for entry in developer.join(sdks).read_dir().ok()? {
+        let sdk = entry.ok()?.path();
+        if sdk
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("sdk"))
+            && sdk.try_exists().ok()?
+        {
+            files.extend([
+                sdk.join("SDKSettings.json"),
+                sdk.join("SDKSettings.plist"),
+                sdk.join("System/Library/CoreServices/SystemVersion.plist"),
+            ]);
+        }
+    }
+    if files.is_empty() {
+        return None;
+    }
+    files.sort();
+    let tools = developer.join(tools);
+    files.extend(["swiftc", "swift-frontend", "clang"].map(|name| tools.join(name)));
+    Some(files)
 }
 
 /// Whether the selected Xcode has the SDK of `platform`, such as `MacOSX`.
@@ -71,44 +95,5 @@ pub fn has_sdk(dir: &Path, platform: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_versioned_xcode_bundle_or_its_developer_directory_has_the_sdk() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bundle = tmp.path().join("Xcode-Beta.app");
-        let developer = bundle.join("Contents/Developer");
-        let sdks = developer.join("Platforms/MacOSX.platform/Developer/SDKs");
-        std::fs::create_dir_all(&sdks).unwrap();
-        assert!(!has_sdk(&bundle, "MacOSX"));
-        std::fs::create_dir(sdks.join("MacOSX.sdk")).unwrap();
-        for dir in [bundle, developer.clone()] {
-            assert!(has_sdk(&dir, "MacOSX") && !has_sdk(&dir, "iPhoneOS"));
-            assert_eq!(contents(dir.clone()), developer);
-            assert!(mac_tools(dir)
-                .iter()
-                .all(|file| file.starts_with(&developer)));
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_variable_then_the_xcode_select_link_choose_the_directory() {
-        use Source::*;
-        let tmp = tempfile::tempdir().unwrap();
-        let (link, tools) = (tmp.path().join("link"), tmp.path().join("CommandLineTools"));
-        let chosen = |variable: Option<&str>| select(variable.map(Into::into), &link);
-        assert_eq!(chosen(None), (XCODE.into(), Default));
-        // A dangling link still names the directory it selects.
-        std::os::unix::fs::symlink(&tools, &link).unwrap();
-        for variable in [None, Some("")] {
-            let (dir, source) = chosen(variable);
-            assert_eq!((dir.as_path(), source), (link.as_path(), XcodeSelect));
-            assert_eq!(shown(dir, source), tools);
-        }
-        let (dir, source) = chosen(Some(link.to_str().unwrap()));
-        assert_eq!(source, Environment);
-        assert_eq!(shown(dir, source), link);
-    }
-}
+#[path = "developer_dir_tests.rs"]
+mod tests;

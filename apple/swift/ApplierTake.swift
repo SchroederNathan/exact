@@ -87,8 +87,7 @@ extension SessionView {
         #if CANVAS && IMAGES
           if let opening, error.isEmpty, exact_canvas_waiting_on_mount(session) {
             nextOpenFrame = opening
-            exerciseDeferredCanvasOpen()
-            return
+            return exerciseDeferredCanvasOpen()
           }
         #endif
         opening?.finish(error.isEmpty ? .presented : .refused(error))
@@ -117,12 +116,10 @@ extension SessionView {
       defer { CATransaction.commit() }
     #else
       var revision = Revision(raw)
+      let autofocus: [UInt32]
     #endif
     seedCanvasRevision(&revision)
     let applyStops = pendingSheetStops(self, revision)
-    #if !CANVAS
-      let autofocus: [UInt32]
-    #endif
     do {
       try loadVectorsIfNeeded()
       #if CANVAS
@@ -184,12 +181,10 @@ extension SessionView {
           #endif
           if retry {
             nextOpenFrame = opening
-            take()
-          } else {
-            opening.finish(.refused(message))
-            refuse(message)
+            return take()
           }
-          return
+          opening.finish(.refused(message))
+          return refuse(message)
         }
       #endif
       settleSheetReturn(self, false)
@@ -355,7 +350,7 @@ extension SessionView {
           let shown: CapturedPress? = nil
           let captured = target
         #endif
-        heldDialogPresses.append { [weak self, weak control] in
+        return heldDialogPresses.append { [weak self, weak control] in
           guard let self, let control, control.window != nil else { return }
           if let front = self.dialogues.owner(), front !== self.dialogues.hostController() {
             guard let view = front.viewIfLoaded, control.isDescendant(of: view) else { return }
@@ -368,7 +363,6 @@ extension SessionView {
           }
           self.dispatchPress(node, target: captured, shown: shown)
         }
-        return
       }
     #endif
     dispatchPress(n.node, generation: n.generation, snapshot: snapshot)

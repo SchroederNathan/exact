@@ -178,7 +178,7 @@ pub enum Event {
         value: Vec<u8>,
     },
     /// Compatibility input from a caller already bound to the current construction.
-    /// A `Press` or `Text` aimed at a node as `revision` showed it (R14). It runs only if that
+    /// A `Press`, `MousePress` or `Text` aimed at a node as `revision` showed it (R14). It runs only if that
     /// identity was shown and the node still exists at that generation, is uncovered and takes
     /// input when dispatched; otherwise `Dropped`, with no handler and no write.
     Shown {
@@ -219,6 +219,14 @@ pub enum Event {
     Paste {
         node: Node,
         text: String,
+    },
+    /// Primary release in layout pixels. Modifier bits 0 through 3 are Shift, Control,
+    /// Alt and Meta. Keyboard and assistive activation use Press.
+    MousePress {
+        node: Node,
+        x: f32,
+        y: f32,
+        modifiers: u8,
     },
 }
 

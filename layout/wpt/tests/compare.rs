@@ -8,7 +8,11 @@ use crate::{
 };
 use exact_layout::*;
 use regex::Regex;
-use std::{collections::HashMap, rc::Rc, sync::LazyLock};
+use std::{
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+    sync::LazyLock,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Metric {
@@ -62,6 +66,12 @@ struct Assertion {
 
 pub struct Checks {
     by_element: Vec<(usize, Vec<Assertion>)>,
+    progress_body: Option<NodeKey>,
+}
+
+pub struct StagedGrids {
+    pub pending: BTreeSet<usize>,
+    pub progress_body: Option<NodeKey>,
 }
 
 pub fn may_check_offset(doc: &Document<'_>, include: impl Fn(usize) -> bool) -> bool {
@@ -450,6 +460,7 @@ impl Checks {
             &case.hidden,
             &doc.checked,
             &empty,
+            None,
         )?;
         checks.check_inline_white_space(doc, case)?;
         Ok(checks)
@@ -491,6 +502,7 @@ impl Checks {
             usize,
             std::collections::BTreeMap<String, String>,
         >,
+        grids: Option<&StagedGrids>,
     ) -> Result<Self, String> {
         let mut by_element = Vec::new();
         for visits in visit_lists {
@@ -504,15 +516,19 @@ impl Checks {
                 attr_overrides,
                 &mut by_element,
             )?;
-            // The checker's subtest for this target asserts nothing.
-            if by_element.len() == before {
+            if by_element.len() == before
+                && !matches!((grids, visits.as_slice()), (Some(series), [_, grid, ..]) if series.pending.contains(grid))
+            {
                 return Err("unchecked target".into());
             }
         }
         if by_element.is_empty() {
             return Err("no checked expectations".into());
         }
-        Ok(Self { by_element })
+        Ok(Self {
+            by_element,
+            progress_body: grids.and_then(|series| series.progress_body),
+        })
     }
 
     fn visit(
@@ -661,7 +677,7 @@ impl Checks {
                 return Err("font".into());
             }
         }
-        if unsupported_overflow(laid, &frames, rtl) {
+        if unsupported_overflow(laid, &frames, rtl, self.progress_body) {
             return Err("scrollbar geometry".into());
         }
         project_sticky(laid, &mut frames)?;
@@ -875,7 +891,12 @@ fn unsupported_scrollbar(tree: &SimpleTree, frame: &BoxGeometry, scroll: &Scroll
         || (style.overflow[1 - x] == Overflow::Auto && scroll.overflow.y < LayoutUnit::ZERO)
 }
 
-fn unsupported_overflow(laid: &LaidOut, frames: &HashMap<NodeKey, BoxGeometry>, rtl: bool) -> bool {
+fn unsupported_overflow(
+    laid: &LaidOut,
+    frames: &HashMap<NodeKey, BoxGeometry>,
+    rtl: bool,
+    progress_body: Option<NodeKey>,
+) -> bool {
     let widest = frames
         .values()
         .map(|frame| frame.fragment.size.width.to_f64())
@@ -895,10 +916,17 @@ fn unsupported_overflow(laid: &LaidOut, frames: &HashMap<NodeKey, BoxGeometry>, 
             return false;
         }
         let o = f.overflow_for_parent(style);
-        let end = [
+        let mut end = [
             f.size.width.to_f64().max(o.x.to_f64() + o.width.to_f64()),
             f.size.height.to_f64().max(o.y.to_f64() + o.height.to_f64()),
         ];
+        if progress_body == Some(f.node) {
+            // The pinned status text fits one default serif line in the
+            // unstyled body, even with five digits in both counters.
+            let m = crate::ahem::line_metrics(crate::ahem::DEFAULT_SERIF);
+            let line = f64::from(m.ascent + m.descent + m.line_gap);
+            end[1] = end[1].max(f.size.height.to_f64() + line);
+        }
         let margin = style.margin;
         let past_end = [0, 1].into_iter().any(|axis| {
             let trailing = margin_bound(laid, margin[1 + axis], widest);

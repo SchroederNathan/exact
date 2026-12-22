@@ -45,7 +45,7 @@ where
             next,
             gap,
             Some(window),
-            bands.as_ref().map(|b| b.as_slice()),
+            bands.as_ref().map(|b| NativeReport::chain(b)),
             false,
         )
     }
@@ -78,7 +78,7 @@ impl WindowState {
         &self,
     ) -> (
         exact_core::layout_seam::LayoutEnv,
-        Option<alloc::rc::Rc<[NativeBand]>>,
+        Option<exact_core_plan::NativeSnapshot>,
         bool,
     ) {
         (

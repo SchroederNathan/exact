@@ -209,6 +209,7 @@ type Request = (String, String, Vec<u8>);
 
 #[derive(Debug, Default)]
 pub struct TestResult {
+    pub unknown: Option<(contract_syntax::Span, String)>,
     pub assertions: Vec<String>,
     pub failures: Vec<String>,
     pub hits: Vec<Hit>,
@@ -221,27 +222,53 @@ pub struct TestResult {
 
 /// A hostless replay cannot substitute a press for a hit test or a transfer.
 pub fn host_requirement(test: &TestDecl) -> Option<String> {
+    host_requirement_at(test).map(|(_, reason)| reason)
+}
+
+pub(crate) fn host_requirement_at(test: &TestDecl) -> Option<(contract_syntax::Span, String)> {
     if !test.hosts.is_empty() {
-        return Some(format!("requires a host from {}", test.hosts.join(", ")));
-    }
-    for step in &test.steps {
-        let input = match step {
-            Step::Tap { form, .. } | Step::TapRefusal { form, .. } => match form {
-                TapForm::PressAt(..) => "a press at a point",
-                TapForm::DragEnter(_) => "drag entry",
-                TapForm::Drop { .. } => "a drop",
-                _ => continue,
-            },
-            Step::Key { .. } if !is_enter(step) => "keyboard input beyond a single Enter",
-            Step::Drag { .. } => "a drag",
-            _ => continue,
-        };
-        return Some(format!(
-            "line {} requires a host for {input}",
-            step.span().line
+        return Some((
+            test.span,
+            format!("requires a host from {}", test.hosts.join(", ")),
         ));
     }
-    None
+    test.steps.iter().find_map(|step| {
+        let input = match step {
+            Step::Tap {
+                form, modifiers, ..
+            }
+            | Step::TapRefusal {
+                form, modifiers, ..
+            } => tap_requirement(form, modifiers)?,
+            Step::Key { .. } if !is_enter(step) => "keyboard input beyond a single Enter",
+            Step::Drag { .. } => "a drag",
+            _ => return None,
+        };
+        let span = step.span();
+        Some((
+            span,
+            format!("line {} requires a host for {input}", span.line),
+        ))
+    })
+}
+
+fn tap_requirement(form: &TapForm, modifiers: &str) -> Option<&'static str> {
+    if !modifiers.is_empty() {
+        return Some("a modified press");
+    }
+    Some(match form {
+        TapForm::Press | TapForm::Contextmenu => return None,
+        TapForm::PressAt(..) => "a press at a point",
+        TapForm::Hover => "pointer hover",
+        TapForm::Dblclick => "a double click",
+        TapForm::DragEnter(_) => "drag entry",
+        TapForm::Drop { .. } => "a drop",
+        TapForm::Into(_) => "a keyed row reveal",
+        TapForm::Pinch { .. } => "a pinch",
+        TapForm::Wheel { .. } => "wheel input",
+        TapForm::History(_) => "browser history navigation",
+        TapForm::MediaSession { .. } => "a media session action",
+    })
 }
 
 pub fn run<T>(
@@ -431,9 +458,20 @@ pub(crate) fn run_case<T>(
     };
     {
         let mut table = faults.lock();
-        result.failures = table.unmet();
+        let step_error = if let Some(command) = &table.unpresented_command {
+            let span = table.active_step.unwrap_or(test.span);
+            let reason = format!(
+                "line {} requested `{command}`. Run this interaction with a native presenter.",
+                span.line
+            );
+            result.unknown = Some((span, reason));
+            None
+        } else {
+            result.failures = table.unmet();
+            steps.err()
+        };
         result.failures.append(&mut table.errors);
-        result.failures.extend(steps.err());
+        result.failures.extend(step_error);
         result.hits = std::mem::take(&mut table.hits);
         result.carrier_asks = table.carrier_asks;
     }
@@ -530,7 +568,10 @@ fn run_lines(
     let mut fold = Fold::default();
     for step in launch {
         match step {
-            Step::At { location: at, .. } => location = at,
+            Step::At { location: at, span } => {
+                location = at;
+                faults.lock().active_step = Some(*span);
+            }
             Step::BeforeData { .. }
             | Step::Stored { .. }
             | Step::Epoch { .. }
@@ -572,8 +613,15 @@ fn run_lines(
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app));
     let mut watch = unarranged::Unarranged::default();
     for step in steps {
-        if faults.lock().arm(step) {
-            continue;
+        {
+            let mut table = faults.lock();
+            if table.unpresented_command.is_some() {
+                break;
+            }
+            if table.arm(step) {
+                continue;
+            }
+            table.active_step = Some(step.span());
         }
         match step {
             Step::Request {
@@ -1129,7 +1177,7 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             target,
             modifiers,
             ..
-        } if modifiers.is_empty() && matches!(form, TapForm::Contextmenu | TapForm::Press) => {
+        } if tap_requirement(form, modifiers).is_none() => {
             if *form == TapForm::Contextmenu {
                 let node = require(target, "context target")?;
                 Event::ContextMenu { node }

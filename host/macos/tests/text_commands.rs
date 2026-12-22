@@ -60,6 +60,7 @@ fn macos_selection_links_follow_the_owner() {
         let (_, swift) = emit_links(&selected);
         assert_eq!(swift.contains("struct MacFieldCommand {"), field);
         assert_eq!(swift.contains("MacSelections"), field || reader);
+        assert_eq!(swift.contains("let macSelectsDocuments = true"), reader);
         assert_eq!(swift.contains("class MacParagraph"), reader);
         let replace = command.starts_with("setRangeText");
         assert_eq!(

@@ -19,6 +19,59 @@ private final class TestPan: LayoutPan {
 }
 
 @main struct PanProbe {
+  @MainActor static func checkSelection() {
+    let card = UIView()
+    let text = UITextView()
+    text.isEditable = false
+    text.isScrollEnabled = false
+    text.text = "Select a word"
+    card.addSubview(text)
+    let hit = UIView()
+    text.addSubview(hit)
+    var events: [String] = []
+    let pan = TestPan { sample in
+      switch sample {
+      case .move: events.append("move")
+      case .release: events.append("release")
+      case .cancel: events.append("cancel")
+      }
+    }
+    card.addGestureRecognizer(pan)
+    let drag = CGPoint(x: 90, y: 0)
+    pan.touch.point = drag
+    let word = NSRange(location: 9, length: 4)
+    for axis: UInt32 in [0, 3] {
+      pan.policy = axis | 4 | 8 | 16
+      pan.touchDown(.zero, on: hit)
+      text.selectedRange = word
+      precondition(!pan.accepts(drag), "a long press claimed the drag before recognition")
+      pan.reset()
+
+      pan.touchDown(.zero, on: card)
+      precondition(pan.accepts(drag), "selection must stay local to its text")
+      pan.reset()
+
+      text.isEditable = true
+      text.selectedRange = word
+      pan.touchDown(.zero, on: hit)
+      precondition(pan.accepts(drag), "editing has its own gesture policy")
+      pan.reset()
+
+      text.isEditable = false
+      text.selectedRange = NSRange()
+      pan.touchDown(.zero, on: hit)
+      precondition(pan.accepts(drag), "a fresh swipe must reach the card")
+      pan.track(.began, translation: drag, velocity: .zero)
+      text.selectedRange = word
+      pan.track(.changed, translation: .zero, velocity: .zero)
+      text.selectedRange = NSRange()
+      pan.track(.ended, translation: drag, velocity: .zero)
+      precondition(events == ["move", "cancel"], "selection must interrupt the pan once")
+      events.removeAll()
+      pan.reset()
+    }
+  }
+
   @MainActor static func checkScrollPolicy() {
     let event = UIEvent()
     for axis: UInt32 in [2, 3] {
@@ -99,6 +152,7 @@ private final class TestPan: LayoutPan {
   @MainActor static func main() {
     checkVerticalCard()
     checkScrollPolicy()
+    checkSelection()
     var moves: [CGPoint] = []
     var releases: [CGPoint] = []
     var cancellations = 0

@@ -221,7 +221,8 @@ mod settlement;
 mod splits;
 pub use geometry::{
     geometry_bar, geometry_chrome, geometry_hierarchy, geometry_keyboard, geometry_keyboard_guide,
-    geometry_keyboard_tracking, geometry_view, NativeBand,
+    geometry_keyboard_tracking, geometry_reserved, geometry_view, NativeBand, NativeReport,
+    NativeSnapshot, ReservedRegion,
 };
 pub use splits::OwnerBlock;
 mod timers;
@@ -536,12 +537,23 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         payload: Option<Value>,
         now: Option<f64>,
     ) -> Result<Vec<SlotsId>, ActionError> {
+        self.dispatch_input(target, kind, payload, now, None)
+    }
+
+    fn dispatch_input(
+        &mut self,
+        target: SlotId,
+        kind: EventKind,
+        payload: Option<Value>,
+        now: Option<f64>,
+        mouse: Option<&dyn Fn() -> Value>,
+    ) -> Result<Vec<SlotsId>, ActionError> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(now, missing, |s| {
             // Only the resolved action determines whether it takes a trailing record.
             let input = payload.is_some() && matches!(kind, EventKind::Input | EventKind::Change);
             let (action, mut args, context) = if kind == EventKind::Press {
-                s.press_invocation(target, payload)?
+                s.press_invocation(target, || payload.or_else(|| mouse.map(|read| read())))?
             } else {
                 s.invocation(target, kind, payload)?
             };

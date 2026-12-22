@@ -6,7 +6,13 @@ pub(super) enum Aim {
     #[cfg(feature = "range-text")]
     Replace(String, Box<crate::TextReplacement>),
     #[cfg(feature = "list-seek")]
-    Row(Vec<Value>, Option<(u32, u32)>),
+    Row(Vec<Value>, Option<Correction>),
+}
+
+#[cfg(feature = "list-seek")]
+pub(super) struct Correction {
+    pub(super) list: (u32, u32),
+    focus_from: Option<(Option<u32>, bool)>,
 }
 
 impl<
@@ -260,7 +266,17 @@ where
                 Aimed::Edit(_) => editor_node(&self.companion, &target),
                 _ => self.find(&target),
             };
-            let Some(node) = node else { continue };
+            let Some(node) = node else {
+                #[cfg(feature = "list-seek")]
+                if let (Aimed::Focus, Some(Aim::Row(args, Some(check)))) =
+                    (name, self.aimed.last_mut())
+                {
+                    if args[1].as_str() == Some(&target) {
+                        check.focus_from = Some((self.focus, self.ring));
+                    }
+                }
+                continue;
+            };
             if let Some(requests) = &mut self.native_aim {
                 requests.push((node, name));
                 self.stale = true;
@@ -276,7 +292,7 @@ where
     }
 
     #[cfg(feature = "list-seek")]
-    fn seek_row(&mut self, args: Vec<Value>, measured: Option<(u32, u32)>) {
+    fn seek_row(&mut self, args: Vec<Value>, measured: Option<Correction>) {
         let [list, key, block, _, _, outer, offset] = args.as_slice() else {
             return;
         };
@@ -291,8 +307,8 @@ where
         let Some(item) = self.snapshot.item(node) else {
             return;
         };
-        let generation = item.node.generation;
-        if measured.is_some_and(|target| target != (node, generation)) {
+        let list = (node, item.node.generation);
+        if measured.as_ref().is_some_and(|check| check.list != list) {
             return;
         }
         let end = top + height - f64::from(clip.height);
@@ -308,7 +324,18 @@ where
             // A distant row and the end of its list can both be estimates.
             // Apply the same alignment once after measuring that window.
             if measured.is_none() && before != self.offset(node) {
-                self.aimed.push(Aim::Row(args, Some((node, generation))));
+                let check = Correction {
+                    list,
+                    focus_from: None,
+                };
+                self.aimed.push(Aim::Row(args, Some(check)));
+            } else if measured.and_then(|check| check.focus_from) == Some((self.focus, self.ring)) {
+                let Some(row) = key.as_str().and_then(|id| self.find(id)) else {
+                    return;
+                };
+                if self.inside(row, node) && self.enabled(row) && !self.inert(row) {
+                    self.set_focus(Some(row));
+                }
             }
         }
     }

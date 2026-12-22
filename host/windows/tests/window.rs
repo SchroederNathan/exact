@@ -18,39 +18,8 @@ fn boot() -> Display {
     .unwrap()
 }
 
-#[test]
-fn pointer_and_keyboard_reach_the_visible_controls() {
-    let mut display = boot();
-    let mut frames = Vec::new();
-    let mut show = |frame: Frame, _| {
-        frames.push(frame.clone());
-        Ok(frame)
-    };
-    display.dispatch(Expose, &mut show).unwrap();
-    let button = display.host.presented().unwrap().controls[0].rect;
-    let (x, y) = (button.x + 8, button.y + 8);
-    let targets = display.targets();
-    let pressed = targets.capture(Down(x, y));
-    let released = targets.capture(Up(x, y));
-    display.deliver(pressed, &mut show).unwrap();
-    display.deliver(released, &mut show).unwrap();
-    assert_eq!(display.host.text("total").as_deref(), Some("Total: 1"));
-    let added = display.host.presented().unwrap().frame.clone();
-    display
-        .dispatch(Stroke("Enter", Held::default(), true), &mut show)
-        .unwrap();
-    assert_eq!(display.host.text("total").as_deref(), Some("Total: 1"));
-    display
-        .dispatch(Stroke("Tab", Held::default(), false), &mut show)
-        .unwrap();
-    display
-        .dispatch(Stroke("Enter", Held::default(), false), &mut show)
-        .unwrap();
-    assert_eq!(display.host.text("total").as_deref(), Some("Total: 0"));
-    display.dispatch(Resize((640, 300), 96), &mut show).unwrap();
-    assert_eq!(frames.last().unwrap().width, 640);
-    assert_ne!(frames[0], added);
-}
+#[path = "window/pointer.rs"]
+mod pointer;
 
 const TITLE: &str = "head title=`来場者 ${count}`";
 
@@ -1125,6 +1094,31 @@ mod entry {
         let corrected = source.replace("row = 0\n    query = value", "query = value\n    row = 0");
         let plan = contract::compile(&corrected).unwrap();
         Display::with_calls(plan, App, (360, 200), 96, || {}).unwrap();
+    }
+    #[test]
+    fn seeded_filter_clears_transient_keys_with_an_empty_list_only() {
+        let source = SOURCE
+            .replace(
+                "  action update",
+                "  state keys: string[] = [\"a\"]\n  action update",
+            )
+            .replace("query = value", "query = value\n    keys = []")
+            .replace("text query", "text `Selected ${keys.length}`");
+        let open = |s: &str| {
+            Display::with_calls(contract::compile(s).unwrap(), App, (360, 200), 96, || {})
+        };
+        let mut app = open(&source).unwrap();
+        app.dispatch(Expose, |f, _| Ok(f)).unwrap();
+        assert_eq!(app.host.text("result").as_deref(), Some("Selected 1"));
+        let (face, shown) = app.input_face().unwrap();
+        let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+        let edit = draft.replace(0..0, "海").unwrap().unwrap();
+        app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+        assert_eq!(app.host.text("result").as_deref(), Some("Selected 0"));
+        for rhs in ["[value]", "[\"d\"]", "keys.slice(0, 0)"] {
+            assert!(open(&source.replace("keys = []", &format!("keys = {rhs}"))).is_err());
+        }
+        assert!(open(&source.replace("[\"a\"]", "[\"a\"] persist")).is_err());
     }
     #[test]
     fn seeded_field_colours_follow_the_local_scheme_without_remounting() {

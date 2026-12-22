@@ -664,9 +664,6 @@ fn unique_ids(doc: &Document<'_>) -> Option<BTreeMap<String, usize>> {
 /// keep the element index throughout the incremental layout.
 pub(super) fn track_pairs(source: &str, entry: &str, doc: &Document<'_>) -> Option<ParsedScript> {
     let mut input = Input(source);
-    if !input.eat(r#""use strict";"#) {
-        input.eat("'use strict';");
-    }
     if !super::global_function_name(entry) {
         return None;
     }

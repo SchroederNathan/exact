@@ -109,7 +109,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
   headings `h1` through `h6`, `pre`, `hr`, `fieldset` and `legend`,
   inline display for `span a code img canvas svg video`, for text-only
-  `label` elements, for `em` in the independent scrollport labels below,
+  `label` elements, for `strong` in paragraphs and `em` in scrollport labels,
   and for the unknown HTML elements `container item`,
   a forced break for `br` in the inline contexts below,
   and no box for `head style script title meta link`.
@@ -570,17 +570,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   `document.fonts.ready` callback at either site. Inline `window.onload`
   assignments and `window.addEventListener("load", …)` accept a parameterless
   function or arrow block containing the same checks. Inline scripts and
-  `onload` attributes allow ASCII and the JavaScript line terminators U+2028
-  and U+2029. Named handlers cannot reuse the implicit `event` or `arguments`
-  bindings. Global functions must leave the checker, harness and browser
-  observer bindings intact. These include built-ins such as `Array` and
-  `Reflect`, the harness callbacks and the observer's
-  `add_completion_callback` registration. The optional
-  `setup({explicit_done:true})` must be inline after `testharness.js` and before checks.
-  No line terminator may stand between an arrow function's parameters and its
-  arrow. Exactly the last call in a static sequence completes the harness.
-  Linked scripts, imports and handlers discovered outside these forms can
-  enter the census and receive a refusal.
+  `onload` allow ASCII, U+2028 and U+2029. Named handlers must preserve
+  `event` and `arguments`. Global functions must preserve checker, harness
+  and observer bindings, including `Array`, `Reflect`, harness callbacks
+  and `add_completion_callback`. Allow one inline `setup({explicit_done:true})`
+  after `testharness.js` and before checks, alone or followed by a semicolon
+  and grid helpers. Refuse line breaks before an arrow. Only the last call
+  in a static sequence completes the harness. Other linked scripts, imports
+  and handlers can enter the census and receive a refusal.
   [HTML §13.2.7](https://html.spec.whatwg.org/multipage/parsing.html#the-end)
 - **Synchronous tests.** A final body script may call `test` with a block
   that reads a body offset, makes one edit by ID and calls `checkLayout`
@@ -615,21 +612,24 @@ refuse lost matches by name, and the ordinary replay names new matches.
   `auto-fit` tracks. Both browser documents run the original script.
   [CSS Grid 2 §7](https://www.w3.org/TR/css-grid-2/#grid-definition)
 
-  An initial check may precede the first edit. A helper may set
-  `grid-auto-flow` on a grid container or `order` on an in-flow grid item.
-  Either edit can move items even if all box sizes stay the same.
+  When a load handler edits tracks in stages, a grid can lack expectations
+  until its first edit. Every call must visit all grids and check each
+  edited grid. Require an unstyled root and body, class selectors in sheets
+  and only relatively positioned, nonfloating grids with zero margins as
+  visible body children. Reserve one line for progress after the first call.
+
+  An initial check may precede the first edit. Changing a grid's
+  `grid-auto-flow` or an in-flow item's `order` can move items without resizing.
   An invalid single identifier assigned to `grid-auto-flow` leaves its last
   value intact. CSS-wide keywords and unresolved values remain unsupported.
   Clearing `grid-template-areas` or `grid-auto-flow` requires an absent
-  original declaration. The entry function can call `done()` last, or a
-  fonts-ready callback can call it after the function returns. Count each
-  expanded write and check toward the 256-action limit. Refuse selectors
-  that read attributes or depend on later siblings. Helper writes can
-  change attributes and the harness can append a log before measuring.
-  Each checker selector must end in a class or an ID other than `#log`
-  so a later call cannot select the new log. Reserve the class prefix
-  `exact-before-` in markup, class replacements and checker selectors.
-  The browser reading uses those classes to apply each element's `::before` style.
+  original declaration. Call `done()` last in the entry function or in the
+  fonts-ready callback after it returns. Count expanded writes and checks
+  toward the 256-action limit. Helpers change attributes and the harness
+  can append a log, so refuse selectors that read attributes or depend on
+  later siblings. End each checker selector in a class or an ID other than
+  `#log`. Reserve the `exact-before-` prefix in markup, class replacements
+  and checker selectors for the reading's `::before` styles.
   Resolve logical declarations and script writes in the target's initial
   writing mode and direction. The reading stores physical edges and
   inherited values inline, so refuse changes to either setting.
@@ -968,6 +968,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   the text unshaped only if all expectations measure border-box sizes in
   sibling subtrees or offsets from relatively positioned ancestors inside
   those subtrees. No check may measure the text block or its ancestors.
+  For a single static check, an unstyled paragraph directly under the body
+  may mix text with unstyled, text-only `strong` elements. Keep their
+  `bolder` weight in the browser reading because it can change line breaks.
+  A following `fit-content` block with a 100 px minimum width gives its
+  empty `fit-content` child a 100 px basis for `min-width: 100%`.
   Allow `visible`, `auto` or `scroll` overflow and scrollbar properties on
   the root. When the root has visible overflow on both axes, the body
   may use these declarations too.
@@ -1356,7 +1361,7 @@ a nonnumeric attribute fails against a finite CSSOM observation.
 | Order | Attribute or step | Pinned expression | Observation |
 | --- | --- | --- | --- |
 | Before checks | Selector | `document.querySelectorAll(selectorList)` | Snapshot at the call, in document order |
-| Per selected node | Visit | `checkExpectedValues(t, node.parentNode, prefix)`, then `checkSubtreeExpectedValues(t, node, prefix)` | Parent, then the selected node and descendants in preorder. A selected node whose visit holds no expectation is refused, and the visits of all calls together are bounded at 65,536 |
+| Per selected node | Visit | `checkExpectedValues(t, node.parentNode, prefix)`, then `checkSubtreeExpectedValues(t, node, prefix)` | Parent, then the selected node and descendants in preorder. Require an expectation per target except for grids awaiting their first track edit. Limit all calls together to 65,536 visits. |
 | Per visited node | Keys and presence | `assert_true(validData.has(name), name + " is a valid data attribute")`, then `output.checked \|= !!result` | Recognized keys, with the checker's `data-test*` exception |
 | 1 | `data-expected-width` | `assert_tolerance(node.offsetWidth, expectedWidth, ...)` | Snapped border-box width |
 | 2 | `data-expected-height` | `assert_tolerance(node.offsetHeight, expectedHeight, ...)` | Snapped border-box height |

@@ -268,6 +268,7 @@ fn covers(view: Rect, scale: u32, clip: Rect, top: i32, height: i32, count: usiz
 
 // Keep Pango's font, shaping and baseline. One item must cover every byte
 // the compiler allows in this class, with no font or direction change.
+#[derive(Clone)]
 struct Latin {
     item: pango::Item,
     glyphs: pango::GlyphString,
@@ -324,23 +325,40 @@ pub(super) struct Slot {
     serial: u32,
     bounded: Option<bool>,
 }
+fn row_slots(ctx: &Canvas, run: text::Run) -> impl FnMut() -> Slot + '_ {
+    let mut template = None;
+    move || {
+        let (label, latin) = template.get_or_insert_with(|| {
+            let label = layout(ctx);
+            label.set_attributes(Some(&run.attributes()));
+            let latin = Latin::new(&label, run);
+            label.set_text("");
+            (label, latin)
+        });
+        Slot {
+            layout: label.copy(),
+            run,
+            latin: latin.clone(),
+            serial: label.context().serial(),
+            bounded: None,
+        }
+    }
+}
+
 impl Slot {
     // A clipped redraw cannot add or remove ink in an adjacent row.
     // Check the shaped glyphs only when a buffer can actually be reused.
     fn fits(&mut self, height: i32) -> bool {
-        if self.serial != self.layout.context().serial() {
-            return false;
-        }
-        *self.bounded.get_or_insert_with(|| {
-            let Some(latin) = &mut self.latin else {
-                return false;
-            };
-            let (ink, _) = latin.glyphs.extents(&latin.item.analysis().font());
-            let baseline = (height - latin.height).div_euclid(2) as f64 + latin.baseline;
-            let y = baseline + f64::from(ink.y()) / f64::from(pango::SCALE);
-            let end = y + f64::from(ink.height()) / f64::from(pango::SCALE);
-            y >= 1. && end <= f64::from(height - 1)
-        })
+        self.serial == self.layout.context().serial()
+            && *self.bounded.get_or_insert_with(|| {
+                self.latin.as_mut().is_some_and(|latin| {
+                    let (ink, _) = latin.glyphs.extents(&latin.item.analysis().font());
+                    let baseline = (height - latin.height).div_euclid(2) as f64 + latin.baseline;
+                    let y = baseline + f64::from(ink.y()) / f64::from(pango::SCALE);
+                    let end = y + f64::from(ink.height()) / f64::from(pango::SCALE);
+                    y >= 1. && end <= f64::from(height - 1)
+                })
+            })
     }
 }
 
@@ -415,6 +433,7 @@ impl Model {
         let mut slots = self.labels.borrow_mut();
         let count = ((r.h + h - 1) / h + 1) as usize;
         slots.resize_with(count, || None);
+        let mut next = row_slots(ctx, run);
         for i in data.visible(top, r.h) {
             let row = Rect::new(r.x, r.y + i as i32 * h - top, r.w, h);
             if retained(overlap, row) {
@@ -423,26 +442,8 @@ impl Model {
             fill(ctx, row, data.fill(i))?;
             let item = &data.rows[i];
             let place = &mut slots[i % count];
-            if place
-                .as_ref()
-                .is_some_and(|s| s.run != run || s.serial != s.layout.context().serial())
-            {
-                *place = None;
-            }
-            let slot = place.get_or_insert_with(|| {
-                let layout = layout(ctx);
-                layout.set_attributes(Some(&run.attributes()));
-                let latin = Latin::new(&layout, run);
-                layout.set_text("");
-                let serial = layout.context().serial();
-                Slot {
-                    layout,
-                    run,
-                    latin,
-                    serial,
-                    bounded: None,
-                }
-            });
+            place.take_if(|s| s.run != run || s.serial != s.layout.context().serial());
+            let slot = place.get_or_insert_with(&mut next);
             let title = &item.caption;
             let changed = slot.layout.text().as_str() != title;
             if changed {

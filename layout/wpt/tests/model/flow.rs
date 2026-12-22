@@ -558,6 +558,26 @@ fn independent_text(
             labels.insert(i);
             continue;
         }
+        if node.name == "p"
+            && node.parent == Some(body)
+            && styles[i].unstyled
+            && doc.single_static_check()
+        {
+            let inlines = node.children.iter().filter_map(|child| match *child {
+                Child::Element(id) => Some(id),
+                Child::Text(_) => None,
+            });
+            let plain_strong = |id: usize| {
+                doc.elements[id].name == "strong"
+                    && styles[id].unstyled
+                    && text_only(&doc.elements[id].children)
+            };
+            if inlines.clone().next().is_some() && inlines.clone().all(plain_strong) {
+                labels.insert(i);
+                labels.extend(inlines);
+                continue;
+            }
+        }
         groups[i] = node.children.iter().all(|child| match *child {
             Child::Text(ref text) => css_whitespace(text),
             Child::Element(id) => {

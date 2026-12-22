@@ -225,7 +225,7 @@ fn inspect(
             }
             Surface::Display if !resets(plan, body, &assign, slot) => {
                 return Err(format!(
-                    "first assign the input argument directly to `{}`. Use only literals to reset other local, nonpersistent state",
+                    "first assign the input argument directly to `{}`. Use only number, boolean or string literals or [] to reset other transient state",
                     plan.str(state.name)
                 ));
             }
@@ -249,6 +249,7 @@ fn resets(plan: &Plan, body: &[u8], assign: &[u8], field: SlotsId) -> bool {
         match value.op {
             Opcode::Return => return ops.next().is_none(),
             Opcode::Number | Opcode::Bool | Opcode::Str => (),
+            Opcode::List if value.args[0] == 0 => (),
             _ => return false,
         }
         let Some(Ok(store)) = ops.next() else {
