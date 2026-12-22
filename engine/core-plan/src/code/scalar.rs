@@ -208,12 +208,12 @@ pub(crate) fn boolean_choice<const COMPONENTS: bool>(
     check(p, arm, b, Goal::Choice, &mut Checked::default(), 0, false).is_some_and(|v| v.0 == Bool)
 }
 
-pub(crate) fn filter_choice<const COMPONENTS: bool, const FRAMES: bool>(
+pub(crate) fn filter_choice<const COMPONENTS: bool, const PAYLOADS: bool>(
     scope: &DisplayScope<'_>,
     arm: Option<ArmsId>,
     b: &BindingsRow,
 ) -> bool {
-    let check = result::<COMPONENTS, { crate::GUARD_CALLS }, true, FRAMES>;
+    let check = result::<COMPONENTS, { crate::GUARD_CALLS }, true, PAYLOADS>;
     let mut checked = Checked {
         scope: Some(scope),
         ..Default::default()
@@ -237,7 +237,7 @@ pub(crate) fn scalar_choice<const SELECT: u32>(
 
 // The domain walk bounds the returned values. Check the stack on every path
 // to a decision, including predicates and alternatives inside derives.
-fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const FRAMES: bool>(
+fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const PAYLOADS: bool>(
     plan: &Plan,
     arm: Option<ArmsId>,
     b: &BindingsRow,
@@ -252,7 +252,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && calls;
     let producer = FILTER
-        && FRAMES
+        && PAYLOADS
         && matches!(
             goal,
             Goal::Positions(_) | Goal::Payload(_) | Goal::Producer(..)
@@ -267,7 +267,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
     let inputs = scope.filter(|_| COMPONENTS).and_then(|s| s.inputs.as_ref());
     let child = |checked: &mut Checked<'_>, owner, expr, goal| {
         let inner = BindingsRow { expr, ..*b };
-        let check = result::<COMPONENTS, SELECT, FILTER, FRAMES>;
+        let check = result::<COMPONENTS, SELECT, FILTER, PAYLOADS>;
         check(plan, owner, &inner, goal, checked, depth + 1, calls)
     };
     // A shorter path or a check at mount cannot stand in for an earlier read.
@@ -416,7 +416,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 }
                 operand_kind(resource.ty)?
             }
-            Op::LoadItem | Op::LoadBound | Op::LoadIndex if FRAMES => {
+            Op::LoadItem | Op::LoadBound | Op::LoadIndex if PAYLOADS => {
                 let source =
                     guard_payload::<COMPONENTS, false>(plan, inputs, arm, arg as usize, step.op)?;
                 // Each region owns its arms. Its subject always runs in the same outer frame.

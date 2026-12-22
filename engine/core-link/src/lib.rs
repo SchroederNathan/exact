@@ -897,7 +897,7 @@ fn style_entries(
     let (grid_choices, mut baked) = exact_core_plan::grid_style_links(p);
     let mut bound_block = false;
     let mut bound_display = false;
-    let mut filter_calls = false;
+    let mut filter_calls = BTreeSet::new();
     let mut table_choices = BTreeSet::new();
     let mut computed = grid_choices;
     let mut open_scalar = false;
@@ -1251,8 +1251,9 @@ fn style_entries(
             bound_block |= block;
             bound_display |= !block;
         }
-        filter_calls |=
-            id == StyleId::Filter && guarded && exact_core_plan::needs_guard_calls(p, &b);
+        if id == StyleId::Filter && guarded && exact_core_plan::needs_guard_calls(p, &b) {
+            filter_calls.insert(exact_plan::BindingsId(index as u32));
+        }
         computed |= !paint;
         paints |= paint;
         bound_paint |= paint;
@@ -1303,9 +1304,15 @@ fn style_entries(
     };
     let components = !p.component_defs.is_empty();
     let optional = choices & exact_core_plan::OPTIONAL_DISPLAY != 0;
-    let display_scope = if filter_calls {
-        let frames = components || !p.regions.is_empty();
-        format!("Some(exact_core_plan::style_in_scope::<{components}, {bound_display}, {frames}>)")
+    let display_scope = if !filter_calls.is_empty() {
+        use exact_plan::RegionKind::{Each, Match};
+        let payloads = p.regions.iter().any(|r| matches!(r.kind, Each | Match))
+            && p.nodes
+                .iter()
+                .any(|n| n.arm.is_some() && n.bindings.iter().any(|id| filter_calls.contains(&id)));
+        format!(
+            "Some(exact_core_plan::style_in_scope::<{components}, {bound_display}, {payloads}>)"
+        )
     } else {
         reader(bound_display, "display_in_scope", components)
     };

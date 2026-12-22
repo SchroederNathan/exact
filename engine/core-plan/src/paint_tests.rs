@@ -93,13 +93,13 @@ fn generated_product_rechecks_an_arm_owned_view_let() {
 "#,
     );
     let generated = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
-    assert!(generated.contains("style_in_scope::<false, false, true>"));
+    assert!(generated.contains("style_in_scope::<false, false, false>"));
     let mut links = DYNAMIC.in_column(StyleColumn::Ios);
     links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
     links.styles = Some(
         &const {
             StyleUnit {
-                display_scope: Some(style_in_scope::<false, false, true>),
+                display_scope: Some(style_in_scope::<false, false, false>),
                 ..*DYNAMIC.styles.unwrap()
             }
         },

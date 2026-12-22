@@ -197,7 +197,9 @@ fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
 }
 
 #[test]
-fn row_inputs_are_linked_only_for_products_with_regions() {
+fn a_root_blur_omits_row_inputs_even_with_regional_display() {
+    use exact_core_plan::{native_tables::NativeTables, style_in_scope, StyleColumn, StyleUnit};
+
     let source = r#"component App:
   state query = " "
   state places = ["Lake"]
@@ -210,6 +212,32 @@ fn row_inputs_are_linked_only_for_products_with_regions() {
         exact_core_link::emit_uikit(&p, false, false, true, false).unwrap()
     };
     assert!(emit(source).contains("style_in_scope::<false, false, false>"));
+    let unrelated = format!(
+        r#"{source}      if true:
+        text "Peak" filter="blur(3px)"
+      for place in places key=place:
+        text place display=(place.trim().isEmpty() ? "none" : "flex")
+"#
+    );
+    let generated = emit(&unrelated);
+    assert!(generated.contains("style_in_scope::<false, true, false>"));
+    let mut links = exact_core_link::dynamic(StyleColumn::Ios);
+    links.native = Some(&NativeTables::UIKIT_TEST);
+    links.styles = Some(
+        &const {
+            StyleUnit {
+                display_scope: Some(style_in_scope::<false, true, false>),
+                ..*exact_core_link::dynamic(StyleColumn::Ios).styles.unwrap()
+            }
+        },
+    );
+    let missing = |source| {
+        links
+            .admit(&contract::compile(source).unwrap())
+            .unwrap()
+            .missing
+    };
+    assert!(missing(&unrelated).is_empty());
     let keyed = source
         .replace(
             "      text",
@@ -217,6 +245,7 @@ fn row_inputs_are_linked_only_for_products_with_regions() {
         )
         .replace("query.trim()", "i == 0 && query.trim()");
     assert!(emit(&keyed).contains("::style_in_scope::<false, false, true>"));
+    assert_eq!(missing(&keyed).get("style-binding.computed"), Some(&1));
 }
 
 #[test]
@@ -240,7 +269,7 @@ component Panel:
     .unwrap();
     assert!(plan.slots[0].owner.is_some());
     let generated = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
-    assert!(generated.contains("style_in_scope::<true, false, true>"));
+    assert!(generated.contains("style_in_scope::<true, false, false>"));
     let mut links = exact_core_link::dynamic(StyleColumn::Ios);
     links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
     assert!(links.admit(&plan).unwrap().missing.is_empty());
@@ -259,11 +288,17 @@ component Panel:
     assert!(refusal.contains("style-binding.computed"), "{refusal}");
     assert!(exact_core_link::emit_uikit(&orphan, false, false, true, false).is_err());
 
-    const NO_FRAMES: StyleUnit = StyleUnit {
-        display_scope: Some(style_in_scope::<false, false, true>),
+    const COMPONENT: StyleUnit = StyleUnit {
+        display_scope: Some(style_in_scope::<true, false, false>),
         ..*exact_core_link::dynamic(StyleColumn::Ios).styles.unwrap()
     };
-    links.styles = Some(&NO_FRAMES);
+    links.styles = Some(&COMPONENT);
+    assert!(links.admit(&plan).unwrap().missing.is_empty());
+    const NO_COMPONENTS: StyleUnit = StyleUnit {
+        display_scope: Some(style_in_scope::<false, false, false>),
+        ..COMPONENT
+    };
+    links.styles = Some(&NO_COMPONENTS);
     let gaps = links.admit(&plan).unwrap().missing;
     assert_eq!(gaps.get("style-binding.computed"), Some(&1), "{gaps:?}");
 }

@@ -314,19 +314,16 @@ fn input_order(p: &Plan, inputs: &Inputs) -> Vec<usize> {
     order.resolvable()
 }
 
-/// Products without regions omit the list subject and match payload readers.
-pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool, const FRAMES: bool>(
+/// Root filters need no list or match payload reader, even with regional display choices.
+pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool, const PAYLOADS: bool>(
     scope: &mut DisplayScope<'_>,
     node: &exact_plan::NodesRow,
     binding: &BindingsRow,
 ) -> bool {
     use crate::{vocab::StyleId, BindingKey};
-    if !FRAMES && !scope.plan.regions.is_empty() {
-        return false;
-    }
     if binding.is_style(StyleId::Filter) {
         inputs_in_scope::<COMPONENTS>(scope, node, binding)
-            && crate::code::filter_choice::<COMPONENTS, FRAMES>(scope, node.arm, binding)
+            && crate::code::filter_choice::<COMPONENTS, PAYLOADS>(scope, node.arm, binding)
     } else {
         DISPLAY && display_in_scope::<COMPONENTS>(scope, node, binding)
     }
