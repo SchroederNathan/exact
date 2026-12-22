@@ -4,6 +4,8 @@ use super::*;
 fn a_clear_filter_leaves_presenter_selection_to_its_sibling() {
     for (sibling, required) in [
         ("view", None),
+        (r#"view backgroundMaterial="regular""#, None),
+        (r##"view box-shadow="0px 2px 3px #000000""##, None),
         (r#"text "Read" user-select="text""#, Some("text presenter")),
         (r#"view rotate="12deg""#, Some("transform presenter")),
         (
@@ -34,6 +36,7 @@ fn a_clear_filter_leaves_presenter_selection_to_its_sibling() {
             "{sibling}"
         );
         check_ios_plan(&plan, app.path(), false, true).unwrap();
+        ios_links(&plan, false, false, true, false).unwrap();
         let plain = ios_links(&plan, false, false, false, false);
         if let Some(name) = required {
             let reason = plain.unwrap_err();
