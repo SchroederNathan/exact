@@ -7,6 +7,7 @@ fn an_index_guard_can_count_computed_lists() {
         format!("[{numbers}, query.isEmpty() ? 1 : 2]").as_str(),
         format!("[query.isEmpty() ? 1 : 2, {numbers}]").as_str(),
         r#"data.filter(name => name != "")"#,
+        r#"data.filter(s => s.isEmpty() ? false : s == query).map(s => s.trim())"#,
         "data.slice(0, data.length)",
         "sortBy(data, name => name)",
         "range(data.length + 1)",
@@ -153,6 +154,7 @@ fn an_index_source_checks_the_inputs_to_list_calls() {
             r#"(query.isEmpty() ? source : Entry(names=["Hill"])).names"#,
         ),
         ("2", r#""no""#, "range(source)"),
+        ("true", "2", r#"["Lake"].filter(s => source)"#),
         ("2", "false", r#"[formatTime(source, 0, "short")]"#),
         ("2", "false", r#"[formatNumber(source, "decimal")]"#),
         ("2", "true", r#"[formatDate(source, 0, "medium")]"#),
@@ -220,6 +222,17 @@ component App:
         p.code.to_mut()[body.offset as usize + load.pc + 1] = 1;
         check_filter_mount(&p, false);
     }
+}
+
+#[test]
+fn an_index_guard_checks_captured_filter_arguments_in_hidden_callers() {
+    check_blur_prop(
+        "bool",
+        ["true", "false", "2"],
+        r#"column:
+      for name, i in ["Lake"].filter(s => value) key=i:
+        text name filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")"#,
+    );
 }
 
 #[test]

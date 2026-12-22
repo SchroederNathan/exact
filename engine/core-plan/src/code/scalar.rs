@@ -313,7 +313,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
     let mut locals = Vec::new();
     let mut falls_through = true;
     let mut skip_to = 0;
-    let mut maps = Vec::<(usize, Vec<Operand>)>::new();
+    let mut callbacks = Vec::<(usize, Vec<Operand>, Option<Detail>)>::new();
     let join = |pc: u64, level: usize| (level as u128) << 64 | u128::from(pc);
     let mut ops = exact_plan::bytecode::instructions_of(plan.code_at(b.expr)).peekable();
     while let Some(step) = ops.next() {
@@ -323,7 +323,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         }
         // A callback and its caller can both branch to the same end offset.
         let target = loop {
-            let target = joins.get_index(join(step.pc as u64, maps.len()));
+            let target = joins.get_index(join(step.pc as u64, callbacks.len()));
             let incoming = target.and_then(|i| joins.by_index_mut(i).take());
             if !falls_through {
                 (stack, locals) = incoming?;
@@ -332,13 +332,19 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 (saved == locals).then_some(())?;
                 merge(&mut stack, &other, &nested)?;
             }
-            if !producer || maps.last().is_none_or(|&(end, _)| end != step.pc) {
+            if !producer || callbacks.last().is_none_or(|&(end, ..)| end != step.pc) {
                 break target;
             }
             let [output] = stack[..] else { return None };
-            stack = maps.pop()?.1;
+            let (_, saved, filtered) = callbacks.pop()?;
+            stack = saved;
             locals.truncate(locals.len().checked_sub(2)?);
-            stack.push((List, payload(&mut nested, output)));
+            let item = match filtered {
+                Some(input) if output.0 == Bool => input,
+                Some(_) => return None,
+                None => payload(&mut nested, output),
+            };
+            stack.push((List, item));
         };
         let pair =
             |stack: &mut Vec<Operand>| Some(combine(plan, &nested, stack.pop()?, stack.pop()?)?.0);
@@ -460,11 +466,13 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             }
             Op::Map | Op::Filter if producer && stack.last()?.0 == List => {
                 let end = arg as usize;
-                if step.op == Op::Filter || stack.last()?.1 == Empty {
+                if stack.last()?.1 == Empty {
                     skip_to = end;
                 } else {
-                    locals.extend([element(plan, &nested, stack.pop()?.1)?, (Number, Plain)]);
-                    maps.push((end, core::mem::take(&mut stack)));
+                    let input = stack.pop()?.1;
+                    locals.extend([element(plan, &nested, input)?, (Number, Plain)]);
+                    let filtered = (step.op == Op::Filter).then_some(input);
+                    callbacks.push((end, core::mem::take(&mut stack), filtered));
                 }
                 continue;
             }
@@ -530,7 +538,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                     saved_values = saved_values.checked_sub(stack.len() + locals.len())?;
                 }
                 let save = || Some((stack.clone(), locals.clone()));
-                let (at, fresh) = joins.get_or_insert_with(join(arg, maps.len()), save);
+                let (at, fresh) = joins.get_or_insert_with(join(arg, callbacks.len()), save);
                 if !fresh {
                     let (other, saved) = joins.by_index_mut(at).as_mut()?;
                     (*saved == locals).then_some(())?;
@@ -542,7 +550,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 let (result, value) = stack.pop()?;
                 if !stack.is_empty()
                     || !locals.is_empty()
-                    || !maps.is_empty()
+                    || !callbacks.is_empty()
                     || joins.values().iter().any(Option::is_some)
                     || ops.next().is_some()
                 {
