@@ -73,6 +73,24 @@ pub(crate) fn scalar_choice<const SELECT: u32>(
     )
 }
 
+// A jump can end a paint alternative or just a subexpression of its guard.
+// Follow the exit until an instruction uses the value or returns it unchanged.
+fn returned(code: &[u8], next: usize) -> Option<bool> {
+    let mut reader = exact_plan::bytes::Reader::new(code);
+    reader.bytes(next).ok()?;
+    loop {
+        let step = exact_plan::bytecode::decode(&mut reader).ok()?;
+        match step.op {
+            Op::DropLocal => {}
+            Op::Jump => {
+                let skip = (step.args[0] as usize).checked_sub(reader.position())?;
+                reader.bytes(skip).ok()?;
+            }
+            op => return Some(op == Op::Return),
+        }
+    }
+}
+
 // The domain walk bounds the returned values. Check the stack on every path
 // to a decision, including predicates and alternatives inside derives.
 fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const ROWS: u8>(
@@ -110,22 +128,24 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         let key = ((index as u128) << 64) | ((depth as u128) << 3) | mode;
         checked.seen.get_or_insert_with(key, || None)
     };
-    let checked_input = |types: &mut Types, checked: &mut Checked<'_>, reader, op, id| {
+    let code = plan.code_at(b.expr);
+    let checked_input = |types: &mut Types, checked: &mut Checked<'_>, reader, op, id, next| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
         let slot = op == Op::LoadSlot;
         if slot && (!mounted || plan.slots[id as usize].owner.is_none()) {
             return Some(ty);
         }
-        let row = plan.type_(ty);
-        let in_producer =
-            producer() || computed() && (row.elem.is_some() || !row.fields.is_empty());
+        // A derive that supplies the paint itself still has to obey the
+        // guard table. Its typed inputs can use ordinary expressions.
+        let in_producer = computed()
+            && (producer() || slot || plan.type_(ty).kind != String || !returned(&code, next)?);
         let index = id as usize + if slot { plan.derives.len() } else { 0 };
         // Slots and settled derives check their declared types before a row can mount.
         let positions = in_producer
             && !slot
             && reads_at_use(plan, &plan.derives[id as usize])
             && matches!(goal, Goal::Positions(_))
-            && crate::direct(&plan.code_at(b.expr), op).is_some();
+            && crate::direct(&code, op).is_some();
         let mode = u128::from(in_producer) + u128::from(positions);
         let (_, fresh) = visit(checked, index, mounted, mode);
         if !fresh {
@@ -158,7 +178,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         .filter(|&ty| FILTER && plan.type_(ty).kind == String && !plan.type_(ty).fields.is_empty());
     let (result, value) = types.expression(
         plan,
-        &plan.code_at(b.expr),
+        &code,
         producer(),
         expected.filter(|&ty| {
             FILTER
@@ -167,7 +187,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                     .elem
                     .is_none_or(|id| plan.type_(id).fields.is_empty())
         }),
-        |types, step, receiver, field| {
+        |types, step, receiver, next| {
             let arg = step.args[0];
             let mut detail = Plain;
             let can_project = FILTER || matches!(step.op, Op::LoadItem | Op::LoadResource);
@@ -182,7 +202,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                     String => constraint
                         .filter(|&to| type_fits(plan, ty, to))
                         .map_or(Plain, Typed),
-                    Record if can_project && field => Typed(ty),
+                    Record if can_project && next.op == Op::Field => Typed(ty),
                     List | Optional if expected.is_some_and(fits) => Plain,
                     Record | List | Optional if Some(ty) != expected => return None,
                     _ => Plain,
@@ -198,7 +218,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                     String
                 }
                 Op::LoadSlot | Op::LoadDerive => {
-                    let ty = checked_input(types, checked, arm, step.op, arg as u32)?;
+                    let ty = checked_input(types, checked, arm, step.op, arg as u32, next.pc)?;
                     operand_kind(ty)?
                 }
                 Op::LoadResource
@@ -242,7 +262,14 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                             scope?.available::<COMPONENTS>(owner, expr).then_some(())?;
                             if count && !computed() {
                                 let id = crate::direct(&plan.code_at(expr), Op::LoadSlot)?;
-                                let ty = checked_input(types, checked, owner, Op::LoadSlot, id)?;
+                                let ty = checked_input(
+                                    types,
+                                    checked,
+                                    owner,
+                                    Op::LoadSlot,
+                                    id,
+                                    next.pc,
+                                )?;
                                 (plan.type_(ty).kind == List).then_some(())?;
                             } else if count {
                                 child(types, checked, owner, expr, Goal::Positions(true))?;
@@ -261,7 +288,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                             return *checked.seen.by_index(at);
                         }
                     }
-                    let input = |arm, op, id| checked_input(types, checked, arm, op, id);
+                    let input = |arm, op, id| checked_input(types, checked, arm, op, id, next.pc);
                     frame_input(plan, source, step.op, input, operand_kind)?
                 }
                 Op::Field => match receiver? {

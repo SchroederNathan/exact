@@ -382,6 +382,39 @@ fn a_blur_selects_only_the_row_inputs_its_condition_reads() {
 }
 
 #[test]
+fn a_filter_can_read_a_scalar_computed_from_a_list() {
+    let source = r#"component App:
+  state names = ["Lake"]
+  state shown = true
+  derive value = names.isEmpty()
+  view:
+    text "Lake" filter=(value ? "none" : "blur(2px)")
+"#;
+    let emit = |src: &str| {
+        let p = contract::compile(src).unwrap();
+        exact_core_link::emit_uikit(&p, false, false, true, false)
+    };
+    for (expr, test) in [
+        ("names.isEmpty()", "value"),
+        ("names.length", "value == 0"),
+        (r#"names.join(",")"#, r#"value == """#),
+        (r#"names.join(",")"#, r#"(shown ? value : "") == """#),
+    ] {
+        let app = source
+            .replace("names.isEmpty()", expr)
+            .replace("value ?", &format!("{test} ?"));
+        let generated = emit(&app).unwrap();
+        assert!(generated.contains("style_in_scope::<false, false, 2>"));
+    }
+    let choice = r#"names.isEmpty() ? "none" : "blur(2px)""#;
+    let effect = source
+        .replace("names.isEmpty()", choice)
+        .replace(r#"(value ? "none" : "blur(2px)")"#, "value");
+    assert!(emit(&effect).is_err());
+    assert!(emit(&effect.replace("filter=value", r#"filter=(true ? value : "none")"#)).is_err());
+}
+
+#[test]
 fn a_component_can_construct_a_blur_input_without_a_loop() {
     let source = r#"type Entry = { name: string }
 component App:

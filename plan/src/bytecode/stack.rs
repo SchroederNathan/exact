@@ -165,15 +165,20 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
     /// Check operands, locals and branches in one validated expression.
     /// Scalar expressions can construct a primitive list or option only
     /// as the declared result. Producers also support calls and callbacks.
-    /// The resolver receives the receiver of a field or scalar call, and
-    /// whether the next instruction projects a field of the result.
+    /// The resolver receives the receiver of a field or scalar call and
+    /// the next instruction, which can consume the result or end an alternative.
     pub fn expression(
         &mut self,
         plan: &Plan,
         code: &[u8],
         producer: bool,
         expected: Option<TypesId>,
-        mut resolve: impl FnMut(&mut Self, super::Instruction, Option<Operand>, bool) -> Option<Operand>,
+        mut resolve: impl FnMut(
+            &mut Self,
+            super::Instruction,
+            Option<Operand>,
+            &super::Instruction,
+        ) -> Option<Operand>,
     ) -> Option<Operand> {
         let mut stack: Vec<Operand> = Vec::new();
         let mut joins = BinaryHeap::<Branch>::new();
@@ -384,14 +389,12 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
                 }
                 Op::Field if !producer && target => return None,
                 _ => {
-                    let field = ops
-                        .peek()
-                        .is_some_and(|i| matches!(i, Ok(next) if next.op == Op::Field));
+                    let next = ops.peek()?.as_ref().ok()?;
                     let receiver = match step.op {
                         Op::Field | Op::Call => Some(stack.pop()?),
                         _ => None,
                     };
-                    resolve(self, step, receiver, field)?
+                    resolve(self, step, receiver, next)?
                 }
             };
             if !producer

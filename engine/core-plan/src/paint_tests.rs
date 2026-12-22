@@ -431,29 +431,33 @@ fn a_factored_blur_predicate_checks_every_caller() {
 
 #[test]
 fn a_caller_can_supply_the_whole_blur_condition() {
-    let p = contract::compile_at_tier(
-        r#"component App:
-  state query = "Lake"
+    for (query, test) in [(r#""Lake""#, "query.trim()"), (r#"["Lake"]"#, "query")] {
+        let p = contract::compile_at_tier(
+            &format!(
+                r#"component App:
+  state query = {query}
   state show = false
   view:
     column:
       Panel(empty=false)
       if show:
-        Panel(empty=query.trim().isEmpty())
+        Panel(empty={test}.isEmpty())
 component Panel(empty: bool):
   view:
     text "Lake" filter=(empty ? "none" : "blur(2px)")
-"#,
-        contract::ComponentTier::Frames,
-    )
-    .unwrap();
-    check_filter_mount(&p, true);
-    let mut wrong = p.clone();
-    let hidden = p.component_uses[1].args.start as usize;
-    let expr = p.args[hidden].expr;
-    assert_eq!(p.code(expr)[..2], [Opcode::LoadSlot as u8, 0]);
-    wrong.code.to_mut()[expr.offset as usize + 1] = 1;
-    check_filter_mount(&wrong, false);
+"#
+            ),
+            contract::ComponentTier::Frames,
+        )
+        .unwrap();
+        check_filter_mount(&p, true);
+        let mut wrong = p.clone();
+        let hidden = p.component_uses[1].args.start as usize;
+        let expr = p.args[hidden].expr;
+        assert_eq!(p.code(expr)[..2], [Opcode::LoadSlot as u8, 0]);
+        wrong.code.to_mut()[expr.offset as usize + 1] = 1;
+        check_filter_mount(&wrong, false);
+    }
 }
 
 #[test]
