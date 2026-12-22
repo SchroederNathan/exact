@@ -11,7 +11,8 @@ use Kind::{Bool, List, Number, Option as Optional, Record, String};
 
 #[derive(Default)]
 struct Checked<'a> {
-    seen: KeyTable<()>,
+    seen: KeyTable<Option<Operand>>,
+    nested: Vec<Operand>,
     scope: Option<&'a DisplayScope<'a>>,
 }
 
@@ -194,6 +195,7 @@ enum Goal {
     Choice,
     Input(TypesId, bool),
     Positions(bool),
+    Payload(Kind),
     Producer(TypesId, bool),
 }
 
@@ -203,7 +205,7 @@ pub(crate) fn boolean_choice<const COMPONENTS: bool>(
     b: &BindingsRow,
 ) -> bool {
     let check = result::<COMPONENTS, 0, false, true>;
-    check(p, arm, b, Goal::Choice, &mut Checked::default(), 0, false) == Some(Bool)
+    check(p, arm, b, Goal::Choice, &mut Checked::default(), 0, false).is_some_and(|v| v.0 == Bool)
 }
 
 pub(crate) fn filter_choice<const COMPONENTS: bool, const FRAMES: bool>(
@@ -216,7 +218,7 @@ pub(crate) fn filter_choice<const COMPONENTS: bool, const FRAMES: bool>(
         scope: Some(scope),
         ..Default::default()
     };
-    check(scope.plan, arm, b, Goal::Choice, &mut checked, 0, true) == Some(String)
+    check(scope.plan, arm, b, Goal::Choice, &mut checked, 0, true).is_some_and(|v| v.0 == String)
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -229,7 +231,7 @@ pub(crate) fn scalar_choice<const SELECT: u32>(
     let check = result::<true, SELECT, false, true>;
     matches!(
         check(p, arm, b, Goal::Choice, &mut Checked::default(), 0, calls),
-        Some(Number | String)
+        Some((Number | String, _))
     )
 }
 
@@ -243,15 +245,20 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
     checked: &mut Checked<'_>,
     depth: usize,
     calls: bool,
-) -> Option<Kind> {
+) -> Option<Operand> {
     if depth == super::MAX_CHOICE_DEPTH {
         return None;
     }
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && calls;
-    let producer = FILTER && FRAMES && matches!(goal, Goal::Positions(_) | Goal::Producer(..));
+    let producer = FILTER
+        && FRAMES
+        && matches!(
+            goal,
+            Goal::Positions(_) | Goal::Payload(_) | Goal::Producer(..)
+        );
     let (expected, mounted) = match goal {
-        Goal::Choice => (None, FILTER),
+        Goal::Choice | Goal::Payload(_) => (None, FILTER),
         Goal::Input(ty, mounted) => (Some(ty), FILTER && mounted),
         Goal::Positions(mounted) => (None, mounted),
         Goal::Producer(ty, mounted) => (Some(ty), mounted),
@@ -261,13 +268,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
     let child = |checked: &mut Checked<'_>, owner, expr, goal| {
         let inner = BindingsRow { expr, ..*b };
         let check = result::<COMPONENTS, SELECT, FILTER, FRAMES>;
-        check(plan, owner, &inner, goal, checked, depth + 1, calls).map(|_| ())
+        check(plan, owner, &inner, goal, checked, depth + 1, calls)
     };
     // A shorter path or a check at mount cannot stand in for an earlier read.
-    let first = |seen: &mut KeyTable<()>, index: usize, mounted: bool, mode: u128| {
+    let key = |index: usize, mounted: bool, mode: u128| {
         let mode = (u128::from(mounted) << 2) | mode;
-        let key = ((index as u128) << 64) | ((depth as u128) << 3) | mode;
-        seen.get_or_insert_with(key, || ()).1
+        ((index as u128) << 64) | ((depth as u128) << 3) | mode
     };
     let checked_input = |checked: &mut Checked<'_>, reader, op, id, in_producer: bool| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
@@ -281,7 +287,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             && matches!(goal, Goal::Positions(_))
             && crate::direct(&plan.code_at(b.expr), op).is_some();
         let mode = u128::from(in_producer) + u128::from(positions);
-        if !first(&mut checked.seen, index, mounted, mode) {
+        if !checked
+            .seen
+            .get_or_insert_with(key(index, mounted, mode), || None)
+            .1
+        {
             return Some(ty);
         }
         let mut check_value = |owner, expr, at_mount| {
@@ -312,7 +322,6 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         .map(|ty| plan.type_(ty).elem.unwrap_or(ty))
         .filter(|&ty| FILTER && plan.type_(ty).kind == String && !plan.type_(ty).fields.is_empty());
     let mut stack: Vec<Operand> = Vec::new();
-    let mut nested = Vec::new();
     let merge = |stack: &mut [Operand], other: &[Operand], nested: &[Operand]| {
         (stack.len() == other.len()).then_some(())?;
         for (a, &b) in stack.iter_mut().zip(other) {
@@ -344,7 +353,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 falls_through = true;
             } else if let Some((other, saved)) = incoming {
                 (saved == locals).then_some(())?;
-                merge(&mut stack, &other, &nested)?;
+                merge(&mut stack, &other, &checked.nested)?;
             }
             if !producer || callbacks.last().is_none_or(|&(end, ..)| end != step.pc) {
                 break target;
@@ -356,12 +365,13 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             let item = match filtered {
                 Some(input) if output.0 == Bool => input,
                 Some(_) => return None,
-                None => payload(&mut nested, output),
+                None => payload(&mut checked.nested, output),
             };
             stack.push((List, item));
         };
-        let pair =
-            |stack: &mut Vec<Operand>| Some(combine(plan, &nested, stack.pop()?, stack.pop()?)?.0);
+        let pair = |stack: &mut Vec<Operand>| {
+            Some(combine(plan, &checked.nested, stack.pop()?, stack.pop()?)?.0)
+        };
         let arg = step.args[0];
         let mut detail = Plain;
         let mut operand_kind = |ty| {
@@ -412,16 +422,36 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 // Each region owns its arms. Its subject always runs in the same outer frame.
                 let index = plan.derives.len() + plan.slots.len() + source.arms.start as usize;
                 let count = step.op == Op::LoadIndex;
-                if FILTER && first(&mut checked.seen, index, true, u128::from(count)) {
-                    scope?
-                        .available::<COMPONENTS>(source.arm, source.subject)
-                        .then_some(())?;
-                    if count {
-                        let goal = Goal::Positions(true);
-                        child(checked, source.arm, source.subject, goal)?;
+                if FILTER {
+                    let read_item = producer && !count;
+                    let mode = u128::from(count) | (u128::from(read_item) << 1);
+                    let (at, fresh) = checked
+                        .seen
+                        .get_or_insert_with(key(index, true, mode), || None);
+                    if fresh {
+                        scope?
+                            .available::<COMPONENTS>(source.arm, source.subject)
+                            .then_some(())?;
+                        let check = |checked: &mut Checked<'_>, goal| {
+                            child(checked, source.arm, source.subject, goal)
+                        };
+                        if count {
+                            check(checked, Goal::Positions(true))?;
+                        } else if read_item {
+                            let kind = if step.op == Op::LoadBound {
+                                Optional
+                            } else {
+                                List
+                            };
+                            let value = check(checked, Goal::Payload(kind))?;
+                            *checked.seen.by_index_mut(at) = Some(value);
+                        }
+                    }
+                    if read_item {
+                        stack.push((*checked.seen.by_index(at))?);
+                        continue;
                     }
                 }
-                // An outer item can supply a field of the list being counted.
                 let input = |arm, op, id| checked_input(checked, arm, op, id, false);
                 frame_input(plan, source, step.op, input, operand_kind)?
             }
@@ -446,7 +476,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 continue;
             }
             Op::Some if producer => {
-                detail = payload(&mut nested, stack.pop()?);
+                detail = payload(&mut checked.nested, stack.pop()?);
                 Optional
             }
             Op::None if producer => {
@@ -455,7 +485,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             }
             Op::Unwrap if producer && stack.last()?.0 == Optional => {
                 let inner = stack.pop()?.1;
-                stack.push(element(plan, &nested, inner)?);
+                stack.push(element(plan, &checked.nested, inner)?);
                 continue;
             }
             Op::Pop if producer => {
@@ -469,7 +499,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 let start = stack.len().checked_sub(record.fields.len as usize)?;
                 for (value, field) in stack.drain(start..).zip(record.fields.iter()) {
                     let expected = declared(plan, plan.field(field).ty);
-                    combine(plan, &nested, value, expected)?;
+                    combine(plan, &checked.nested, value, expected)?;
                 }
                 detail = Typed(ty);
                 Record
@@ -478,8 +508,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 let start = stack.len().checked_sub(arg as usize)?;
                 detail = Empty;
                 for value in stack.drain(start..) {
-                    let next = payload(&mut nested, value);
-                    detail = combine(plan, &nested, (List, detail), (List, next))?.1;
+                    let next = payload(&mut checked.nested, value);
+                    detail = combine(plan, &checked.nested, (List, detail), (List, next))?.1;
                 }
                 List
             }
@@ -489,7 +519,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                     skip_to = end;
                 } else {
                     let input = stack.pop()?.1;
-                    locals.extend([element(plan, &nested, input)?, (Number, Plain)]);
+                    locals.extend([element(plan, &checked.nested, input)?, (Number, Plain)]);
                     let filtered = (step.op == Op::Filter).then_some(input);
                     callbacks.push((end, core::mem::take(&mut stack), filtered));
                 }
@@ -497,7 +527,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             }
             Op::Call if producer => {
                 let call = Stdlib::from_wire(arg as u8)?;
-                let operand = producer_call(plan, &nested, &mut stack, call)?;
+                let operand = producer_call(plan, &checked.nested, &mut stack, call)?;
                 stack.push(operand);
                 continue;
             }
@@ -561,7 +591,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 if !fresh {
                     let (other, saved) = joins.by_index_mut(at).as_mut()?;
                     (*saved == locals).then_some(())?;
-                    merge(other, &stack, &nested)?;
+                    merge(other, &stack, &checked.nested)?;
                 }
                 continue;
             }
@@ -576,11 +606,15 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                     return None;
                 }
                 let ty = match goal {
-                    Goal::Choice => return Some(result),
-                    Goal::Positions(_) => return (result == List).then_some(List),
+                    Goal::Choice => return Some((result, value)),
+                    Goal::Payload(kind) => {
+                        (result == kind).then_some(())?;
+                        return element(plan, &checked.nested, value);
+                    }
+                    Goal::Positions(_) => return (result == List).then_some((List, value)),
                     Goal::Producer(ty, _) => {
-                        combine(plan, &nested, (result, value), declared(plan, ty))?;
-                        return Some(result);
+                        combine(plan, &checked.nested, (result, value), declared(plan, ty))?;
+                        return Some((result, value));
                     }
                     Goal::Input(ty, _) => ty,
                 };
@@ -593,7 +627,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                         v.conforms(plan, ty).then_some(())
                     })?;
                 }
-                return Some(result);
+                return Some((result, value));
             }
             _ => return None,
         };

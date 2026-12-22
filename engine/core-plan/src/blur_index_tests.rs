@@ -291,8 +291,7 @@ fn an_index_guard_checks_captured_filter_arguments_in_hidden_callers() {
 
 #[test]
 fn an_inner_index_reads_the_outer_list_element() {
-    let mut p = contract::compile_at_tier(
-        r#"type Group = { names: string[] }
+    let source = r#"type Group = { names: string[] }
 component App:
   state groups: Group[] = [Group(names=["Lake"])]
   state wrong = [2]
@@ -305,17 +304,33 @@ component App:
 component Panel(groups: Group[]):
   view:
     column:
-      for group, outer in groups key=outer:
+      for group, outer in ROWS key=outer:
         for name, i in group.names key=i:
           text name filter=(i > 0 && " ".trim().isEmpty() ? "none" : "blur(2px)")
-"#,
-        contract::ComponentTier::Frames,
-    )
-    .unwrap();
-    check_filter_mount(&p, true);
-    assert_eq!(p.component_uses.len(), 2);
-    p.args[p.component_uses[1].args.start as usize].expr = p.slots[1].init;
-    check_filter_mount(&p, false);
+"#;
+    for (rows, uses_groups) in [
+        ("groups", true),
+        ("groups.map(g => g)", true),
+        ("groups.map(g => Group(names=g.names))", true),
+        ("groups.slice(0, 1)", true),
+        ("groups.filter(g => true)", true),
+        ("sortBy(groups, g => g.names.length)", true),
+        (r#"[Group(names=["Lake"])]"#, false),
+    ] {
+        let mut p = contract::compile_at_tier(
+            &source.replace("ROWS", rows),
+            contract::ComponentTier::Frames,
+        )
+        .unwrap();
+        check_filter_mount(&p, true);
+        assert_eq!(p.component_uses.len(), 2);
+        let caller = p.component_uses[1].args;
+        assert_eq!(caller.len, u32::from(uses_groups));
+        if uses_groups {
+            p.args[caller.start as usize].expr = p.slots[1].init;
+            check_filter_mount(&p, false);
+        }
+    }
 }
 
 #[test]
