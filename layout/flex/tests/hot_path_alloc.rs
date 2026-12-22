@@ -79,8 +79,8 @@ fn simple_flex_medium_counts_match_general() {
 }
 
 #[test]
-fn warm_balance_reuses_its_break_search() {
-    fn allocations(wrap: FlexWrap) -> usize {
+fn balanced_wrapping_skips_a_single_item_and_reuses_the_search() {
+    fn allocations(count: i32, wrap: FlexWrap) -> (usize, usize) {
         let mut tree = SimpleTree::default();
         let root = tree.insert(
             None,
@@ -90,7 +90,7 @@ fn warm_balance_reuses_its_break_search() {
                 ..Default::default()
             },
         );
-        for _ in 0..24 {
+        for _ in 0..count {
             tree.insert(
                 Some(root),
                 BoxStyle {
@@ -109,19 +109,26 @@ fn warm_balance_reuses_its_break_search() {
             let Poll::Done(result) = job.step(&mut Budget::new(u32::MAX)) else {
                 panic!("incomplete layout");
             };
-            assert_eq!(job.arena().get(result.root).size.height, px(40));
+            let lines = (count + 5) / 6;
+            assert_eq!(job.arena().get(result.root).size.height, px(10 * lines));
         };
         // Each width fits six items per line, so the fragments and line
         // storage are identical for ordinary and balanced wrapping.
-        layout(120);
-        measure(|| (121..140).for_each(layout)).1
+        let cold = measure(|| layout(120)).1;
+        let warm = measure(|| (121..140).for_each(layout)).1;
+        (cold, warm)
     }
-    let ordinary = allocations(FlexWrap::WrapReverse);
-    let balanced = allocations(FlexWrap::BalanceReverse);
-    assert!(
-        balanced <= ordinary,
-        "balanced {balanced}, ordinary {ordinary}"
-    );
+    for count in [1, 24] {
+        let (cold, warm) = allocations(count, FlexWrap::BalanceReverse);
+        let (ordinary, resized) = allocations(count, FlexWrap::WrapReverse);
+        if count == 1 {
+            assert!(cold <= ordinary, "balanced {cold}, ordinary {ordinary}");
+        }
+        assert!(
+            warm <= resized,
+            "{count} items, balanced {warm}, ordinary {resized}"
+        );
+    }
 }
 
 #[test]

@@ -377,8 +377,9 @@ impl Layout {
         let i = self.targets.len();
         self.targets.push(Target::new(self.items[i].target(s)));
         let limit = self.wrap_limit();
-        // Balancing needs every hypothetical size before choosing a break.
-        if parent.flex_wrap.is_balanced() && limit.is_some() {
+        // The first item always starts the first line. Only later items
+        // need the balanced breaks, which depend on every hypothetical size.
+        if i > 0 && parent.flex_wrap.is_balanced() && limit.is_some() {
             return;
         }
         let first = self.lines.last().is_none_or(|line| {
@@ -1156,14 +1157,14 @@ impl Layout {
                 } else {
                     if let Some(limit) = self
                         .wrap_limit()
-                        .filter(|_| parent.flex_wrap.is_balanced() && !self.items.is_empty())
+                        .filter(|_| parent.flex_wrap.is_balanced() && self.items.len() > 1)
                     {
                         self.balance.get_or_insert_with(Box::default).reset(
                             self.items.len(),
                             limit,
                             self.c.gap[a],
                         );
-                        self.i = 0;
+                        self.i = 1;
                         self.phase = Phase::Balance;
                         cold!(step_cold_loop);
                     } else {
