@@ -62,27 +62,11 @@ impl Intrinsic {
             if !s.ratio_can_grow_to_content(0) {
                 contribution = fitted;
             }
-        } else if c.main == 1
-            && !orthogonal
-            && !replaced
-            && s.size[0] == LengthValue::Auto
-            && item.keywords.preferred(0).is_none()
-        {
-            // The column fits its width to the preferred contribution before
-            // the item can use that width to measure a content basis.
-            let m = &item.metrics;
-            if let Some(width) = m.size[1].and_then(|h| m.ratio(s, 0, m.clamp(1, h))) {
-                contribution = MinMaxSizes::fixed(if s.ratio_can_grow_to_content(0) {
-                    width.max(sizes.min_content)
-                } else {
-                    width
-                });
-            }
         }
         if c.main == 0 {
             item.supply_content(s, sizes.min_content, sizes.max_content, replaced);
         }
-        let sizes = item.wrapped_column_sizes(s, c, contribution);
+        let sizes = item.column_sizes(s, c, contribution);
         let pref_kw = item.keywords.preferred(child_inline_axis);
         for (i, contribution) in [sizes.min_content, sizes.max_content]
             .into_iter()

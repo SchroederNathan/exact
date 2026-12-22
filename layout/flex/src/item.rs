@@ -449,7 +449,7 @@ impl Item {
                 && (!self.metrics.has_ratio() || s.min_size[1].is_intrinsic_keyword());
         let offer = match space.available[0] {
             Available::Definite(offer) => offer,
-            Available::MaxContent if intrinsic_main => U::MAX,
+            Available::MaxContent if intrinsic_main || self.fits_column_ratio(s, c) => U::MAX,
             _ => return None,
         };
         Some((
@@ -488,22 +488,30 @@ impl Item {
                 || s.size[1] != LengthValue::Auto && self.metrics.size[1].is_none())
             && s.ratio_can_grow_to_content(0)
     }
-    /// A wrapping column measures its intrinsic width and each line before
-    /// the line can supply a stretch bound. Main limits already apply.
-    pub fn wrapped_column_sizes(
-        &self,
-        s: &BoxStyle,
-        c: &Container,
-        sizes: MinMaxSizes,
-    ) -> MinMaxSizes {
-        if self.single_line
-            || c.main != 1
-            || self.axis != 1
-            || !self.metrics.has_ratio()
-            || s.size[0] != LengthValue::Auto
-            || self.metrics.size[1].is_some()
-            || s.leaf_sizing.is_replaced()
-        {
+    fn fits_column_ratio(&self, s: &BoxStyle, c: &Container) -> bool {
+        c.main == 1
+            && self.axis == 1
+            && s.size[0] == LengthValue::Auto
+            && self.keywords.preferred(0).is_none()
+            && self.metrics.has_ratio()
+            && !s.leaf_sizing.is_replaced()
+    }
+    // Line collection and sizing at max-content use the same preferred
+    // contribution. The content basis can change once the column has a width.
+    pub fn column_sizes(&self, s: &BoxStyle, c: &Container, sizes: MinMaxSizes) -> MinMaxSizes {
+        if !self.fits_column_ratio(s, c) {
+            return sizes;
+        }
+        let m = &self.metrics;
+        if let Some(height) = m.size[1].filter(|_| c.inner[0].is_none()) {
+            let width = m.ratio(s, 0, m.clamp(1, height)).unwrap();
+            return MinMaxSizes::fixed(if s.ratio_can_grow_to_content(0) {
+                width.max(sizes.min_content)
+            } else {
+                width
+            });
+        }
+        if self.single_line || m.size[1].is_some() {
             return sizes;
         }
         if self.stretch_bound {
@@ -541,6 +549,11 @@ impl Item {
             self.cross_size_suggestion = Some(sizes.min_content);
             return self.inline_preference(available, sizes);
         }
+        let sizes = if c.inner[0].is_none() {
+            self.column_sizes(s, c, sizes)
+        } else {
+            sizes
+        };
         let intrinsic_height = s.min_size[1].is_intrinsic_keyword();
         let defer = c.main == 1 && self.needs_inline_fit && intrinsic_height;
         let (sizes, [mut min, mut max]) = self.fit_inline_keywords(s, available, sizes, defer);

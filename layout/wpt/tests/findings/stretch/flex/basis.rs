@@ -291,6 +291,35 @@ fn a_column_fits_the_preferred_contribution_before_resolving_the_content_basis()
 }
 
 #[test]
+fn wrapping_columns_keep_the_preferred_width_contribution_before_distribution() {
+    for display in ["block", "flex", "grid"] {
+        for (basis, preferred, minimum, align, [w, h], column, [width, height]) in [
+            ("10px", "50px", "auto", "stretch", [5, 5], 200, [200, 10]),
+            ("10px", "50px", "0", "stretch", [5, 5], 100, [100, 10]),
+            ("content", "50px", "auto", "stretch", [5, 5], 200, [200, 5]),
+            ("content", "50px", "auto", "start", [5, 5], 200, [10, 5]),
+            ("content", "50px", "0", "start", [5, 5], 200, [5, 3]),
+            ("content", "auto", "0", "start", [5, 35], 5, [5, 3]),
+            ("content", "24px", "0", "start", [140, 5], 280, [140, 70]),
+        ] {
+            let item = format!(
+                r#"<div style="display:{display};height:{preferred};min-height:{minimum};aspect-ratio:2;flex:0 0 {basis}"
+                    data-expected-width="{width}" data-expected-height="{height}">
+                    <div style="width:{w}px;height:{h}px;flex:none"></div>
+                </div>"#
+            );
+            admit(
+                &format!(
+                    r#"<div id="t" style="display:inline-flex;flex-flow:column wrap;height:60px;align-items:{align}"
+                            data-expected-width="{column}">{item}{item}</div>"#
+                ),
+                CHECK,
+            );
+        }
+    }
+}
+
+#[test]
 fn a_ratio_transferred_from_fitted_content_resolves_descendant_percentages() {
     for display in ["block", "flex", "grid"] {
         for (basis, extra, width, height, child) in [
