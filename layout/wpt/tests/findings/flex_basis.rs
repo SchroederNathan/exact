@@ -273,6 +273,40 @@ fn progress_text_can_size_a_checked_ancestor_and_move_a_later_box() {
 }
 
 #[test]
+fn progress_text_can_break_a_sticky_offset_or_a_collapsed_margin() {
+    let sticky = r#"<style>body{margin:0}</style><div id="log"></div>
+        <div style="position:relative;height:100px">
+            <div id="t" style="position:sticky;top:50px;height:20px" data-offset-y="50"></div>
+        </div>"#;
+    let before = r#"<style>body{margin:0}</style><div id="t" style="height:0" data-offset-y="50"></div>
+        <div id="log" style="margin-bottom:50px"></div>"#;
+    let earlier = r#"<style>body{margin:0}</style>
+        <div id="t" style="position:sticky;top:50px;height:20px" data-offset-y="0"></div>
+        <div id="log"></div>"#;
+    for page in [sticky, before, earlier] {
+        admit(&page.replace("log", "messages"), CHECK);
+        refuse(page, CHECK, "harness log");
+        let total = page.replace("offset-y", "total-y");
+        refuse(&total, CHECK, "harness log");
+    }
+    let later = before.replace(r#"id="log" style="#, r#"id="log"></div><div style="#);
+    admit(&later.replace("log", "messages"), CHECK);
+    refuse(&later, CHECK, "harness log");
+}
+
+#[test]
+fn replacing_a_hidden_log_can_remove_styles_from_the_document() {
+    for sheet in [
+        r#"<style id="log">#t{width:100px}</style>"#,
+        r#"<div id="log" style="display:none"><style>#t{width:100px}</style></div>"#,
+    ] {
+        let page = format!(r#"{sheet}<div id="t" data-expected-width="100"></div>"#);
+        admit(&page.replace("log", "messages"), CHECK);
+        refuse(&page, CHECK, "harness log");
+    }
+}
+
+#[test]
 fn progress_text_can_resize_or_move_siblings_in_either_order() {
     let log = r#"<div id="log"></div>"#;
     let stretched = r#"<div id="t" style="width:50px" data-expected-height="0"></div>"#;

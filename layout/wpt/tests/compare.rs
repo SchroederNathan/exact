@@ -578,11 +578,15 @@ impl Checks {
         hidden: bool,
         flex_widths: bool,
     ) -> Result<(), String> {
-        // testharness.js detaches the log's children before the first assertion.
-        if self
-            .by_element
-            .iter()
-            .any(|&(i, _)| i == log || doc.ancestors(i).any(|p| p == log))
+        // Clearing even a hidden log can detach an active stylesheet.
+        let replaced = |i| i == log || doc.ancestors(i).any(|p| p == log);
+        if self.by_element.iter().any(|&(i, _)| replaced(i))
+            || doc
+                .elements
+                .iter()
+                .enumerate()
+                .skip(log)
+                .any(|(i, node)| matches!(node.name.as_str(), "style" | "link") && replaced(i))
         {
             return Err("harness log".into());
         }
@@ -613,12 +617,21 @@ impl Checks {
         // A later block can gain width when the log pushes it past a
         // float or the harness removes a float from the log itself.
         let mut stable_x = true;
+        let mut adjoining = false;
         for (i, &node) in nodes.iter().enumerate() {
-            if tree.contains(node) && tree.style(node).float != FloatSide::None {
-                if i <= log || doc.ancestors(i).any(|p| p == log) {
+            if !tree.contains(node) {
+                continue;
+            }
+            let style = tree.style(node);
+            if style.float != FloatSide::None {
+                if i <= log || replaced(i) {
                     return Err("harness log".into());
                 }
                 stable_x = false;
+            }
+            // The new line breaks margin collapse through an empty log.
+            if i >= log && (!style.margin[0].is_zero_px() || !style.margin[2].is_zero_px()) {
+                adjoining = true;
             }
         }
         if !block(log) {
@@ -640,12 +653,21 @@ impl Checks {
             if i == 0 || i == body {
                 return Err("harness log".into());
             }
-            // In document order a later offset parent moves with its contents.
             let moved = checks.iter().any(|check| match check.metric {
                 Metric::Offset(a) | Metric::Total(a) => a != 0 || !stable_x,
                 _ => false,
             });
-            if i > log && moved && offset_parent(doc, tree, nodes, i).is_none_or(|p| p < log) {
+            if !moved {
+                continue;
+            }
+            // Progress can change a sticky box's clamp at either end of
+            // its containing block. A later offset parent alone is no proof.
+            let stable = if i < log {
+                !adjoining
+            } else {
+                offset_parent(doc, tree, nodes, i).is_some_and(|p| p > log)
+            };
+            if !stable || tree.style(nodes[i]).position == Position::Sticky {
                 return Err("harness log".into());
             }
         }
