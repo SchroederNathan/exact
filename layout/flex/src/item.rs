@@ -104,7 +104,7 @@ impl Item {
         }
         let auto = s.margin.map(|v| v == LengthValue::Auto);
         let (align, stretch) = s.cross_alignment(parent, other);
-        let cross_sides = c.sides(1 - c.main);
+        let single_line = parent.flex_wrap == FlexWrap::Nowrap;
         let mut keywords = s.flex_item_keywords;
         for a in 0..2 {
             if keywords.preferred(a).is_none() {
@@ -129,32 +129,19 @@ impl Item {
             }
         });
         let specified = metrics.size[axis].map(|v| v - metrics.edges[axis]);
-        let base = explicit.or_else(|| {
-            (s.flex_basis == LengthValue::Auto && keywords.basis().is_none())
-                .then_some(specified)
-                .flatten()
-        });
+        let auto_basis = s.flex_basis == LengthValue::Auto && keywords.basis().is_none();
+        let base = explicit.or(specified.filter(|_| auto_basis));
         let measure_cross = leaf_fits_bounds(s, other);
-        let cross = if measure_cross {
-            None
-        } else {
-            metrics.size[other].map(|v| metrics.clamp(other, v))
-        };
+        let cross = metrics.size[other]
+            .filter(|_| !measure_cross)
+            .map(|v| metrics.clamp(other, v));
         // A column's fitted width is available for stretching before it
         // supplies a percentage basis. A wrapping line still has to be sized.
+        let stretch_line = stretch && single_line && (c.main == 1 || c.definite[1]);
         let transfer_cross = cross.or_else(|| {
-            c.inner[1 - c.main]
-                .filter(|_| {
-                    stretch
-                        && parent.flex_wrap == FlexWrap::Nowrap
-                        && (c.main == 1 || c.definite[1])
-                })
-                .map(|line| {
-                    metrics.clamp(
-                        other,
-                        line - margin[cross_sides[0]] - margin[cross_sides[1]],
-                    )
-                })
+            let line = c.inner[1 - c.main].filter(|_| stretch_line)?;
+            let [start, end] = c.sides(1 - c.main);
+            Some(metrics.clamp(other, line - margin[start] - margin[end]))
         });
         // The contained inner size can supply the flex basis while the
         // automatic main minimum stays zero (LLP 1186.000 S5.2).
@@ -187,19 +174,15 @@ impl Item {
             || transfer_main_limits && (ratio_inline_bounds || transfer_cross.is_none());
         let base = base.or_else(|| {
             // An intrinsic bound can change the width that supplies the basis.
-            let transferred = transfer_cross
-                .filter(|_| !measure_cross && !needs_inline_fit)
-                .filter(|_| {
-                    ratio_column
-                        || keywords.basis().is_none()
-                            && (ratio_block || keywords.preferred(axis).is_none())
-                })
-                .and_then(|v| metrics.ratio(s, axis, v))
-                .map(|v| (v - metrics.edges[axis]).max(ZERO));
-            if transferred.is_some() && automatic && empty_box {
-                deferred = true;
+            let can_transfer = ratio_column
+                || keywords.basis().is_none()
+                    && (ratio_block || keywords.preferred(axis).is_none());
+            if measure_cross || needs_inline_fit || !can_transfer {
+                return None;
             }
-            transferred
+            let size = metrics.ratio(s, axis, transfer_cross?)?;
+            deferred |= automatic && empty_box;
+            Some((size - metrics.edges[axis]).max(ZERO))
         });
         let measure_minimum =
             s.display == Display::Table || s.min_size[axis].is_intrinsic_keyword();
@@ -215,7 +198,7 @@ impl Item {
             stretch,
             stretch_bound: s.min_size[other].is_stretch() || s.max_size[other].is_stretch(),
             quirks_bound: false,
-            single_line: parent.flex_wrap == FlexWrap::Nowrap,
+            single_line,
             ratio_inline_bounds,
             needs_inline_fit,
             base,
