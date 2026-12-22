@@ -123,14 +123,14 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     // lets a call-free condition use arithmetic on the result.
     let code = plan.code_at(b.expr);
     let direct_call = FILTER && guard && super::Scan::instructions(&code).any(|s| s.op == Op::Call);
-    let mode = if !FILTER || direct_call {
-        Expression::Guard
-    } else if computed() {
+    let producer = || computed() && !direct_call;
+    let mode = if producer() {
         Expression::Producer
-    } else {
+    } else if FILTER && !direct_call {
         Expression::Arithmetic
+    } else {
+        Expression::Guard
     };
-    let producer = || mode == Expression::Producer;
     let (expected, mounted) = match goal {
         Goal::Choice | Goal::Payload(_) | Goal::Positions => (None, FILTER),
         Goal::Input(ty, mounted) | Goal::Producer(ty, mounted) => (Some(ty), FILTER && mounted),
