@@ -70,7 +70,7 @@ pub(crate) const DYNAMIC: Links = Links {
         baked: Some(baked::prepare_with::<{ GUARD_CALLS | DISPLAY_TOGGLE | OPTIONAL_DISPLAY }>),
         paint: Some(
             const {
-                &paint::dynamic_bound_with::<{ UNREAD_ROWS | GUARD_CALLS }>()
+                &paint::loader_with::<{ UNREAD_ROWS | GUARD_CALLS }, true>()
                     .rotation_checks::<{ presentation::ROTATION_GUARDS }, true>()
                     .with_scale_origin()
             },

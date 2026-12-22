@@ -1001,8 +1001,48 @@ pub struct PaintUnit {
     pub(crate) rotation: Option<&'static crate::presentation::RotationChecks>,
     #[cfg(not(exact_core_no_std))]
     pub(crate) scale_origin: Option<fn(&Plan, &exact_plan::NodesRow, &BindingsRow) -> bool>,
+    pub(crate) filter: Option<fn(&Plan, &BindingsRow) -> Option<bool>>,
     pub(crate) bind: Option<crate::computed::Bind>,
 }
+
+pub(crate) fn filter_calls(p: &Plan, b: &BindingsRow) -> bool {
+    exact_plan::bytecode::input_instructions(p, &p.code_at(b.expr))
+        .any(|step| step.is_ok_and(|s| s.op == exact_plan::Opcode::Call))
+}
+
+/// A visible call already selects the guard. Otherwise a derive or an
+/// instance initializer can hide one, so the product needs the input walk.
+pub fn direct_filter_calls(p: &Plan, b: &BindingsRow) -> Option<bool> {
+    use exact_plan::Opcode;
+    let mut direct = true;
+    for step in crate::code::Scan::instructions(&p.code_at(b.expr)) {
+        match step.op {
+            Opcode::Call => return Some(true),
+            Opcode::LoadDerive => direct = false,
+            Opcode::LoadSlot if p.slots[step.args[0] as usize].owner.is_some() => direct = false,
+            _ => {}
+        }
+    }
+    direct.then_some(false)
+}
+
+fn filter_inputs<const INDIRECT: bool>(p: &Plan, b: &BindingsRow) -> Option<bool> {
+    let calls = if INDIRECT {
+        filter_calls(p, b)
+    } else {
+        direct_filter_calls(p, b)?
+    };
+    // A guard without calls still requires two distinct alternatives.
+    (calls || crate::code::closed_values(p, b, |_| Some(())).is_some()).then_some(calls)
+}
+
+impl PaintUnit {
+    pub const fn with_filter_inputs<const INDIRECT: bool>(mut self) -> Self {
+        self.filter = Some(filter_inputs::<INDIRECT>);
+        self
+    }
+}
+
 pub const FIXED: PaintUnit = fixed_with::<0>();
 pub const BOUND: PaintUnit = bound_with::<0>();
 /// [`FIXED`] for a plan that declares the rows with no unit `ROWS` names
@@ -1014,6 +1054,7 @@ pub const fn fixed_with<const ROWS: u32>() -> PaintUnit {
         rotation: None,
         #[cfg(not(exact_core_no_std))]
         scale_origin: None,
+        filter: None,
         bind: None,
     }
 }
@@ -1036,9 +1077,14 @@ pub const fn dynamic_bound_with<const ROWS: u32>() -> PaintUnit {
 
 /// Product preflight uses the loader's colour and scalar readers, but a filter
 /// must have a finite paint table before the archive can select its presenter.
-pub const fn preflight_with<const ROWS: u32>() -> PaintUnit {
+pub const fn loader_with<const ROWS: u32, const PREVIEW: bool>() -> PaintUnit {
     PaintUnit {
-        bind: Some(bind::<ROWS, true, false>),
+        bind: Some(bind::<ROWS, true, PREVIEW>),
+        filter: if PREVIEW {
+            Some(|p, b| Some(filter_calls(p, b)))
+        } else {
+            Some(filter_inputs::<true>)
+        },
         ..dynamic_bound_with::<ROWS>()
     }
 }

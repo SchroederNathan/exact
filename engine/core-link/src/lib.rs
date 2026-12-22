@@ -127,7 +127,7 @@ const DYNAMIC_STYLES: StyleUnit = StyleUnit {
     named: Some(exact_core::style_ir::named::WITH_LENGTHS),
     metric: Some(style::metric),
     baked: Some(exact_core_plan::baked::prepare_with::<STYLE_CHOICES>),
-    paint: Some(&BOUND_PAINT),
+    paint: Some(&const { loader_paint::<BOUND_ROWS, true>() }),
     parse: style::parse,
     line_height: Some(exact_core_plan::LineHeights::with_theme(style::parse)),
     bind: Some(exact_core_plan::bind_painted_style),
@@ -206,7 +206,7 @@ pub const DYNAMIC: Links = Links {
 // also prove that the selected filter reader can evaluate it.
 const fn product_styles<const ROWS: u32>(base: StyleUnit) -> StyleUnit {
     StyleUnit {
-        paint: Some(&const { loader_paint(paint::preflight_with::<ROWS>()) }),
+        paint: Some(&const { loader_paint::<ROWS, false>() }),
         display_scope: Some(exact_core_plan::style_in_scope::<true, true, 2>),
         ..base
     }
@@ -251,15 +251,13 @@ fn delivered(p: &Plan) -> impl Iterator<Item = (u32, u32)> {
     exact_core_plan::delivered_regions(p).into_iter()
 }
 
-/// The paint unit of a session that can load any plan: its walk passes by every row of
-/// the admission table with no unit.
-const BOUND_PAINT: paint::PaintUnit = loader_paint(paint::dynamic_bound_with::<BOUND_ROWS>());
 const BOUND_ROWS: u32 =
     exact_core_plan::UNREAD_ROWS | exact_core_plan::GUARD_CALLS | exact_core_plan::ROOT_FONT;
 const IMAGE_ROWS: u32 = BOUND_ROWS | exact_core_plan::IMAGES;
 
-const fn loader_paint(unit: paint::PaintUnit) -> paint::PaintUnit {
-    unit.rotation_checks::<{ exact_core_plan::presentation::ROTATION_GUARDS }, true>()
+const fn loader_paint<const ROWS: u32, const PREVIEW: bool>() -> paint::PaintUnit {
+    paint::loader_with::<ROWS, PREVIEW>()
+        .rotation_checks::<{ exact_core_plan::presentation::ROTATION_GUARDS }, true>()
         .with_scale_origin()
 }
 
@@ -309,7 +307,7 @@ const fn dynamic_for<const ROWS: u32>(column: StyleColumn) -> Links {
         StyleUnit {
             parse: parse_in::<COLUMN>,
             line_height: Some(exact_core_plan::LineHeights::with_theme(parse_in::<COLUMN>)),
-            paint: Some(&const { loader_paint(paint::dynamic_bound_with::<ROWS>()) }),
+            paint: Some(&const { loader_paint::<ROWS, true>() }),
             ..DYNAMIC_STYLES
         }
     }
@@ -901,6 +899,7 @@ fn style_entries(
     let mut bound_block = false;
     let mut bound_display = false;
     let mut filter_calls = BTreeSet::new();
+    let mut filter_inputs = None;
     let mut table_choices = BTreeSet::new();
     let mut computed = grid_choices;
     let mut open_scalar = false;
@@ -1258,8 +1257,12 @@ fn style_entries(
             bound_block |= block;
             bound_display |= !block;
         }
-        if id == StyleId::Filter && guarded && exact_core_plan::needs_guard_calls(p, &b) {
-            filter_calls.insert(binding);
+        if id == StyleId::Filter {
+            let indirect = paint::direct_filter_calls(p, &b).is_none();
+            filter_inputs = Some(filter_inputs.unwrap_or(false) || indirect);
+            if guarded && exact_core_plan::needs_guard_calls(p, &b) {
+                filter_calls.insert(binding);
+            }
         }
         computed |= !paint;
         paints |= paint;
@@ -1424,6 +1427,9 @@ fn style_entries(
             (_, true, _) => format!("bound_with::<{selection}>()"),
             (_, false, _) => format!("fixed_with::<{selection}>()"),
         };
+        if let Some(indirect) = filter_inputs {
+            write!(unit, ".with_filter_inputs::<{indirect}>()").unwrap();
+        }
         if let Some(choices) = rotation {
             if guards & !exact_core_plan::BOUND_STYLE != 0 {
                 write!(unit, ".rotation_checks::<{guards}, {photo}>()").unwrap();

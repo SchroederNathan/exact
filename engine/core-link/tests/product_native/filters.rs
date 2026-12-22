@@ -237,9 +237,15 @@ fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
     let links = emit(source).unwrap();
     assert!(links.contains("display_in_scope::<false>"));
     assert!(!links.contains("style_in_scope"));
+    let opacity = source.replace(
+        r#"filter=(query == " " ? "none" : "blur(4px)")"#,
+        r#"opacity=(query == " " ? 0.5 : 1)"#,
+    );
+    assert!(!emit(&opacity).unwrap().contains("with_filter_inputs"));
     let calls = source.replace(r#"query == " ""#, "query.trim().isEmpty()");
     let both = emit(&calls).unwrap();
     assert!(both.contains("style_in_scope::<false, true, 0>"));
+    assert!(both.contains("with_filter_inputs::<false>"));
     let equal = source
         .replace(r#"query == " ""#, "1 + 1 == 2")
         .replace("blur(4px)", "none");
@@ -270,10 +276,32 @@ fn a_blur_selects_only_the_row_inputs_its_condition_reads() {
         "  view:",
         "  derive blank = query.trim().isEmpty()\n  derive empty = blank\n  view:",
     );
+    let mut direct = exact_core_link::ios_target();
+    direct.native = Some(&NativeTables::UIKIT_TEST);
+    direct.styles = Some(
+        &const {
+            StyleUnit {
+                paint: Some(
+                    &exact_core_plan::paint::bound_with::<{ exact_core_plan::GUARD_CALLS }>()
+                        .with_filter_inputs::<false>(),
+                ),
+                ..*exact_core_link::ios_target().styles.unwrap()
+            }
+        },
+    );
+    let gaps = |src| {
+        direct
+            .admit(&contract::compile(src).unwrap())
+            .unwrap()
+            .missing
+    };
+    assert!(gaps(source).is_empty());
     for condition in [&factored, &settled] {
+        assert_eq!(gaps(condition).get("style-binding.computed"), Some(&1));
         for value in ["none", "blur(2px)"] {
             let generated = emit(&condition.replace("blur(2px)", value));
             assert!(generated.contains("style_in_scope::<false, false, 0>"));
+            assert!(generated.contains("with_filter_inputs::<true>"));
         }
         let simple = condition.replace("query.trim().isEmpty()", r#"query == """#);
         assert!(!emit(&simple).contains("style_in_scope"));

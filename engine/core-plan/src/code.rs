@@ -637,16 +637,7 @@ mod domain {
         let expr = value_expr(p, b)?;
         let slot = nested_slot.or_else(|| direct(&p.code_at(expr), Opcode::LoadSlot).map(SlotsId));
         let Some(slot) = slot else {
-            let code = p.code_at(expr);
-            let filter_call = || {
-                b.is_style(StyleId::Filter)
-                    && exact_plan::bytecode::input_instructions(p, &code)
-                        .any(|step| step.is_ok_and(|s| s.op == Opcode::Call))
-            };
-            if SELECT & crate::GUARD_CALLS == 0 && filter_call() {
-                return None;
-            }
-            let (steps, ret) = decode(&code)?;
+            let (steps, ret) = decode(&p.code_at(expr))?;
             if const { SELECT & crate::OPTIONAL_DISPLAY != 0 } && expr == b.expr && display(b) {
                 if let Some(pair) = optional_display(p, b, &steps, ret) {
                     return pair.into_iter().try_for_each(add);
@@ -657,16 +648,13 @@ mod domain {
             let repeated_policy = b.kind == exact_plan::BindingKind::Style
                 && (b.id == StyleId::SafeArea as u16 && steps.len() > 1
                     || b.id == StyleId::Transition as u16);
+            // The filter reader decides whether a named predicate can
+            // select the same paint on both arms.
             let single = allow_identical_arms
                 || crate::paint::rotates(b)
-                || b.is_style(StyleId::PressHaptic);
-            // Identical blur alternatives still need the text reader when the
-            // guard calls a function. Keep the ordinary choice rule otherwise.
-            if values.len() < 2
-                && !single
-                && !repeated_policy
-                && (SELECT & crate::GUARD_CALLS == 0 || !filter_call())
-            {
+                || b.is_style(StyleId::PressHaptic)
+                || SELECT & crate::GUARD_CALLS != 0 && b.is_style(StyleId::Filter);
+            if values.len() < 2 && !single && !repeated_policy {
                 return None;
             }
             return values.into_iter().try_for_each(add);

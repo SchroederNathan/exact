@@ -223,6 +223,14 @@ pub fn bind_guarded_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option
 }
 
 pub fn needs_guard_calls(p: &Plan, b: &BindingsRow) -> bool {
+    if b.is_style(crate::vocab::StyleId::Filter) {
+        return crate::paint::filter_calls(p, b)
+            && guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_some();
+    }
+    inline_guard_calls(p, b)
+}
+
+pub(crate) fn inline_guard_calls(p: &Plan, b: &BindingsRow) -> bool {
     b.kind == exact_plan::BindingKind::Style
         && crate::code::closed_values(p, b, |_| Some(())).is_none()
         && guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_some()
