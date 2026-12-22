@@ -534,13 +534,14 @@ impl Item {
             space.ignore_own_bounds[0] = raw;
         }
     }
-    // A single line takes the largest outer contribution. Transfer height
-    // limits before fitting the width, even for a nested flex or grid.
+    // Transfer height limits before sizing each line. An item's content
+    // can overflow its contribution once the column has a definite width.
     pub fn column_sizes(&self, s: &BoxStyle, c: &Container, mut sizes: MinMaxSizes) -> MinMaxSizes {
         if !self.fits_column_width(s, c) || s.leaf_sizing.is_replaced() {
             return sizes;
         }
-        if c.inner[0].is_none() {
+        let intrinsic = c.inner[0].is_none();
+        if intrinsic {
             if let Some(width) = self.preferred_ratio_width(s) {
                 let auto = s.size[0] == LengthValue::Auto && s.ratio_can_grow_to_content(0);
                 let floor = if auto { sizes.min_content } else { ZERO };
@@ -550,7 +551,7 @@ impl Item {
         if !self.metrics.has_ratio() || self.metrics.size[1].is_some() {
             return sizes;
         }
-        if self.single_line || self.stretch_bound {
+        if intrinsic || self.single_line || self.stretch_bound {
             sizes.constrained(self.metrics.ratio_inline_limits(s), None, None)
         } else {
             self.fit_to_ratio_limits(s, sizes)

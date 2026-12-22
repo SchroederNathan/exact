@@ -530,6 +530,31 @@ fn a_column_transfers_height_limits_before_resolving_width_contributions() {
 }
 
 #[test]
+fn wrapping_columns_transfer_height_limits_before_summing_line_widths() {
+    for display in ["block", "flex", "grid"] {
+        for (column, height, lines, expected) in [
+            ("align-items:start", "50%", 1, 16),
+            ("height:12px", "fit-content", 2, 32),
+        ] {
+            let item = format!(
+                r#"<div style="display:{display};height:{height};aspect-ratio:2;max-height:8px"
+                         data-expected-width="20" data-expected-height="8">
+                    <div style="width:20px;height:10px" data-expected-width="20"></div>
+                </div>"#
+            );
+            admit(
+                &format!(
+                    r#"<div id="t" style="display:inline-flex;flex-flow:column wrap;{column}"
+                             data-expected-width="{expected}">{}</div>"#,
+                    item.repeat(lines)
+                ),
+                CHECK,
+            );
+        }
+    }
+}
+
+#[test]
 fn a_column_fits_an_unresolved_height_at_the_item_width() {
     let check = |outer: &str, align: &str, rule: &str, [column, width, height]: [u32; 3]| {
         admit(
