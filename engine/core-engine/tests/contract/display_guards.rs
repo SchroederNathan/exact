@@ -222,6 +222,11 @@ fn uikit_blur_tracks_the_query_on_the_same_label() {
         (StyleColumn::Ios, "", "query.trim().isEmpty()"),
         (
             StyleColumn::Ios,
+            "let empty = query.trim().isEmpty()",
+            "empty",
+        ),
+        (
+            StyleColumn::Ios,
             "let clean = query.trim()",
             "clean.isEmpty()",
         ),

@@ -551,8 +551,9 @@ mod domain {
         if guard.is_empty()
             || !guard.iter().all(|&(at, op, arg)| {
                 if plain_filter && op == Opcode::LoadDerive {
-                    return p.unsettled_body(arg as u32).is_none_or(|derive| {
-                        exact_plan::bytecode::transitive_instructions(p, &p.code_at(derive.body))
+                    return p.derives.get(arg as usize).is_some_and(|derive| {
+                        use exact_plan::bytecode::instructions_with_derives;
+                        instructions_with_derives::<true>(p, &p.code_at(derive.body))
                             .all(|step| step.is_ok_and(|s| s.op != Opcode::Call))
                     });
                 }

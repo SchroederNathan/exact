@@ -224,14 +224,18 @@ fn a_blur_selects_only_the_row_inputs_its_condition_reads() {
         "      text",
         "      let empty = query.trim().isEmpty()\n      text",
     );
-    for value in ["none", "blur(2px)"] {
-        let generated = emit(&factored.replace("blur(2px)", value));
-        assert!(generated.contains("style_in_scope::<false, false, 0>"));
-    }
-    assert!(
-        !emit(&factored.replace("query.trim().isEmpty()", r#"query == """#))
-            .contains("style_in_scope")
+    let settled = source.replace("query.trim().isEmpty()", "empty").replace(
+        "  view:",
+        "  derive blank = query.trim().isEmpty()\n  derive empty = blank\n  view:",
     );
+    for condition in [&factored, &settled] {
+        for value in ["none", "blur(2px)"] {
+            let generated = emit(&condition.replace("blur(2px)", value));
+            assert!(generated.contains("style_in_scope::<false, false, 0>"));
+        }
+        let simple = condition.replace("query.trim().isEmpty()", r#"query == """#);
+        assert!(!emit(&simple).contains("style_in_scope"));
+    }
     let unrelated = format!(
         r#"{source}      if true:
         text "Peak" filter="blur(3px)"

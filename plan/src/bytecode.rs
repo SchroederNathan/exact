@@ -180,6 +180,15 @@ pub fn transitive_instructions<'a>(
     plan: &'a Plan,
     code: &'a [u8],
 ) -> impl Iterator<Item = Result<Instruction, DecodeError>> + 'a {
+    instructions_with_derives::<false>(plan, code)
+}
+
+/// Include settled derives when the consumer needs to check the calculation
+/// that supplied an input as well as the instructions run at the read.
+pub fn instructions_with_derives<'a, const SETTLED: bool>(
+    plan: &'a Plan,
+    code: &'a [u8],
+) -> impl Iterator<Item = Result<Instruction, DecodeError>> + 'a {
     let mut bodies = SmallStack::<crate::Code, 8>::default();
     let mut seen = SmallSet::<u32, 8>::default();
     let mut current = instructions_of(crate::CodeSlice::borrowed(code));
@@ -192,8 +201,8 @@ pub fn transitive_instructions<'a>(
         if let Ok(ins) = &next {
             if ins.op == Opcode::LoadDerive {
                 let id = ins.args[0] as u32;
-                if let Some(row) = plan.unsettled_body(id) {
-                    if seen.insert(id) {
+                if let Some(row) = plan.derives.get(id as usize) {
+                    if (SETTLED || row.unsettled) && seen.insert(id) {
                         bodies.push(row.body);
                     }
                 }

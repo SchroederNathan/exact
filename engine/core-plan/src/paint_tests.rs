@@ -151,9 +151,15 @@ fn open_opacity_does_not_let_a_product_read_an_open_filter() {
 #[test]
 fn foreground_blur_checks_inputs_where_the_condition_runs() {
     let choice = r#"(query.trim().isEmpty() ? "none" : "blur(4px)")"#;
+    let factored = r#"(empty ? "none" : "blur(4px)")"#;
     for (derive, value) in [
         (String::new(), choice),
         (format!("derive effect = {choice}"), "effect"),
+        ("derive empty = query.trim().isEmpty()".into(), factored),
+        (
+            "derive blank = query.trim().isEmpty()\n  derive empty = blank".into(),
+            factored,
+        ),
     ] {
         let p = plan(&format!(
             r#"component App:
@@ -177,7 +183,7 @@ fn foreground_blur_checks_inputs_where_the_condition_runs() {
             .iter()
             .find(|b| b.is_style(StyleId::Filter))
             .unwrap();
-        let expr = code::value_expr(&p, &b).unwrap();
+        let expr = p.derives.first().map_or(b.expr, |row| row.body);
         assert_eq!(p.code(expr)[..2], [Opcode::LoadSlot as u8, 1]);
         wrong.code.to_mut()[expr.offset as usize + 1] = 0;
         check_filter_mount(&wrong, false);
@@ -405,6 +411,13 @@ component Panel(value: {ty}, query: string):
 
 #[test]
 fn a_factored_blur_predicate_checks_every_caller() {
+    check_blur_caller(
+        "string",
+        [r#""Lake""#, r#"" ""#, "false"],
+        r#"derive empty = value.trim().isEmpty()
+  view:
+    text query filter=(empty ? "none" : "blur(2px)")"#,
+    );
     for test in [
         "let empty = value.trim().isEmpty()",
         "let clean = value.trim()\n      let empty = clean.isEmpty()",
