@@ -459,6 +459,56 @@ mod tests {
     }
 
     #[test]
+    fn constructors_check_fields_and_keep_the_common_nested_payload() {
+        use stack::{Detail::*, StackTypes};
+        use TypeKind::{Bool, List, Number, Option as Optional, Record, String};
+        let mut builder = PlanBuilder::new(0, 0);
+        let number = builder.primitive(Number);
+        let numbers = builder.list(number);
+        let label = builder.primitive(String);
+        let row = builder.record("Row", &[("name", label), ("values", numbers)]);
+        let p = builder.plan();
+        let mut types = StackTypes::<32>::default();
+        let marker = (Bool, Plain);
+        let name = (String, Plain);
+        let values = (List, Scalar(Number));
+        let mut stack = vec![marker, name, values];
+        let id = u64::from(row.0);
+        assert_eq!(
+            types.construct(p, Opcode::Record, id, &mut stack),
+            Some((Record, Typed(row)))
+        );
+        assert_eq!(stack, [marker]);
+        let empty = types.construct(p, Opcode::List, 0, &mut stack).unwrap();
+        assert_eq!(empty, (List, Empty));
+        for items in [[empty, values], [values, empty]] {
+            stack.extend(items);
+            let rows = types.construct(p, Opcode::List, 2, &mut stack).unwrap();
+            assert_eq!(types.element(p, rows.1), Some(values));
+            stack.push(rows);
+            let present = types.construct(p, Opcode::Some, 0, &mut stack).unwrap();
+            assert_eq!(present.0, Optional);
+            assert_eq!(types.element(p, present.1), Some(rows));
+            let absent = types.construct(p, Opcode::None, 0, &mut stack).unwrap();
+            assert_eq!(types.combine(p, present, absent), Some(present));
+            assert_eq!(stack, [marker]);
+        }
+        for (op, arg, mut stack) in [
+            (Opcode::Record, id, vec![name, (List, Scalar(String))]),
+            (Opcode::Record, id, vec![values, name]),
+            (Opcode::Record, id, vec![name]),
+            (Opcode::Record, u64::from(numbers.0), vec![]),
+            (Opcode::Some, 0, vec![]),
+            (Opcode::List, 2, vec![values]),
+            (Opcode::List, 2, vec![values, (List, Scalar(String))]),
+        ] {
+            let before = stack.clone();
+            assert_eq!(types.construct(p, op, arg, &mut stack), None, "{op:?}");
+            assert_eq!(stack, before);
+        }
+    }
+
+    #[test]
     fn calls_preserve_nested_payloads_and_leave_the_stack_alone_on_failure() {
         use stack::{Detail::*, StackTypes};
         use TypeKind::{Bool, List, Number, Option as Optional, String};

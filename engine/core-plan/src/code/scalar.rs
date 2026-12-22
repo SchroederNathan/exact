@@ -90,17 +90,13 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
     }
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && calls;
-    let producer = FILTER
-        && PAYLOADS
-        && matches!(
-            goal,
-            Goal::Positions(_) | Goal::Payload(_) | Goal::Producer(..)
-        );
-    let (expected, mounted) = match goal {
-        Goal::Choice | Goal::Payload(_) => (None, FILTER),
-        Goal::Input(ty, mounted) => (Some(ty), FILTER && mounted),
-        Goal::Positions(mounted) => (None, mounted),
-        Goal::Producer(ty, mounted) => (Some(ty), mounted),
+    let rows = FILTER && PAYLOADS;
+    let (expected, mounted, producer) = match goal {
+        Goal::Choice => (None, FILTER, false),
+        Goal::Input(ty, mounted) => (Some(ty), FILTER && mounted, false),
+        Goal::Positions(mounted) => (None, mounted, rows),
+        Goal::Payload(_) => (None, FILTER, rows),
+        Goal::Producer(ty, mounted) => (Some(ty), mounted, rows),
     };
     let scope = checked.scope;
     let inputs = scope.filter(|_| COMPONENTS).and_then(|s| s.inputs.as_ref());
@@ -126,11 +122,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
             && matches!(goal, Goal::Positions(_))
             && crate::direct(&plan.code_at(b.expr), op).is_some();
         let mode = u128::from(in_producer) + u128::from(positions);
-        if !checked
+        let (_, fresh) = checked
             .seen
-            .get_or_insert_with(key(index, mounted, mode), || None)
-            .1
-        {
+            .get_or_insert_with(key(index, mounted, mode), || None);
+        if !fresh {
             return Some(ty);
         }
         let mut check_value = |owner, expr, at_mount| {
@@ -161,13 +156,6 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
         .map(|ty| plan.type_(ty).elem.unwrap_or(ty))
         .filter(|&ty| FILTER && plan.type_(ty).kind == String && !plan.type_(ty).fields.is_empty());
     let mut stack: Vec<Operand> = Vec::new();
-    let merge = |stack: &mut [Operand], other: &[Operand], types: &Types| {
-        (stack.len() == other.len()).then_some(())?;
-        for (a, &b) in stack.iter_mut().zip(other) {
-            *a = types.combine(plan, *a, b)?;
-        }
-        Some(())
-    };
     let mut joins = KeyTable::<Option<(Vec<Operand>, Vec<Operand>)>>::new();
     let mut saved_values = exact_plan::bytecode::MAX_VALUE_NODES as usize;
     // Short-circuit guards save their left Boolean until the deciding arm
@@ -193,7 +181,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                 falls_through = true;
             } else if let Some((other, saved)) = incoming {
                 (saved == locals).then_some(())?;
-                merge(&mut stack, &other, &checked.types)?;
+                checked.types.join(plan, &mut stack, &other)?;
             }
             if !producer || callbacks.last().is_none_or(|&(end, ..)| end != step.pc) {
                 break target;
@@ -340,13 +328,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                 locals.pop()?;
                 continue;
             }
-            Op::Some if producer => {
-                detail = checked.types.payload(stack.pop()?);
-                Optional
-            }
-            Op::None if producer => {
-                detail = Empty;
-                Optional
+            Op::Some | Op::None | Op::List | Op::Record if producer => {
+                let operand = checked.types.construct(plan, step.op, arg, &mut stack)?;
+                stack.push(operand);
+                continue;
             }
             Op::Unwrap if producer && prior == Some(Prefix::Present) => {
                 let inner = stack.pop()?.1;
@@ -356,27 +341,6 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
             Op::Pop if producer => {
                 stack.pop()?;
                 continue;
-            }
-            Op::Record if producer => {
-                let ty = TypesId(arg as u32);
-                let record = plan.type_(ty);
-                (record.kind == Record).then_some(())?;
-                let start = stack.len().checked_sub(record.fields.len as usize)?;
-                for (value, field) in stack.drain(start..).zip(record.fields.iter()) {
-                    let expected = declared(plan, plan.field(field).ty);
-                    checked.types.combine(plan, value, expected)?;
-                }
-                detail = Typed(ty);
-                Record
-            }
-            Op::List if producer => {
-                let start = stack.len().checked_sub(arg as usize)?;
-                detail = Empty;
-                for value in stack.drain(start..) {
-                    let next = checked.types.payload(value);
-                    detail = checked.types.combine(plan, (List, detail), (List, next))?.1;
-                }
-                List
             }
             Op::Map | Op::Filter if producer && stack.last()?.0 == List => {
                 let end = arg as usize;
@@ -466,7 +430,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const P
                 if !fresh {
                     let (other, saved) = joins.by_index_mut(at).as_mut()?;
                     (*saved == locals).then_some(())?;
-                    merge(other, &stack, &checked.types)?;
+                    checked.types.join(plan, other, &stack)?;
                 }
                 continue;
             }
@@ -534,10 +498,7 @@ fn container_fits(p: &Plan, source: TypesId, target: TypesId) -> bool {
 }
 
 fn enum_member(p: &Plan, ty: TypesId, member: exact_plan::StrId) -> bool {
-    p.type_(ty)
-        .fields
-        .iter()
-        .any(|f| p.str(p.field(f).name) == p.str(member))
+    p.field_index(ty, p.str(member)).is_some()
 }
 
 fn enum_fits(p: &Plan, source: TypesId, target: TypesId) -> bool {

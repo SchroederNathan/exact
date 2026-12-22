@@ -1,7 +1,7 @@
 //! Static bytecode operands for checking calls and joining expression results.
 //! No signature strings or evaluated values are needed at run time.
 
-use crate::{Plan, Stdlib, TypeKind as Kind, TypesId};
+use crate::{Opcode, Plan, Stdlib, TypeKind as Kind, TypesId};
 use alloc::vec::Vec;
 use Detail::{Empty, Failure, Nested, Plain, Scalar, Typed};
 use Kind::{Bool, List, Number, Option as Optional, Record, String};
@@ -98,6 +98,54 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
             }
         }
         None
+    }
+
+    /// Join the operands at a branch target. Discard the result on failure.
+    pub fn join(&self, p: &Plan, stack: &mut [Operand], incoming: &[Operand]) -> Option<()> {
+        (stack.len() == incoming.len()).then_some(())?;
+        for (value, &other) in stack.iter_mut().zip(incoming) {
+            *value = self.combine(p, *value, other)?;
+        }
+        Some(())
+    }
+
+    /// Check a list, record or option constructor before consuming its operands.
+    pub fn construct(
+        &mut self,
+        p: &Plan,
+        op: Opcode,
+        arg: u64,
+        stack: &mut Vec<Operand>,
+    ) -> Option<Operand> {
+        let inputs = |count| stack.get(stack.len().checked_sub(count)?..);
+        let (count, value) = match op {
+            Opcode::None => (0, (Optional, Empty)),
+            Opcode::Some => (1, (Optional, self.payload(*stack.last()?))),
+            Opcode::Record => {
+                let ty = TypesId(u32::try_from(arg).ok()?);
+                let row = p.types.get(ty.0 as usize)?;
+                (row.kind == Record).then_some(())?;
+                let n = row.fields.len as usize;
+                for (&input, field) in inputs(n)?.iter().zip(row.fields.iter()) {
+                    self.combine(p, input, declared(p, p.field(field).ty))?;
+                }
+                (n, (Record, Typed(ty)))
+            }
+            Opcode::List => {
+                let n = usize::try_from(arg).ok()?;
+                let mut items = inputs(n)?.iter().copied();
+                let detail = match items.next() {
+                    Some(first) => {
+                        self.payload(items.try_fold(first, |a, b| self.combine(p, a, b))?)
+                    }
+                    None => Empty,
+                };
+                (n, (List, detail))
+            }
+            _ => return None,
+        };
+        stack.truncate(stack.len() - count);
+        Some(value)
     }
 
     /// Check argument shapes in wire order. Only a successful call consumes
