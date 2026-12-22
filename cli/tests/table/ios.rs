@@ -74,14 +74,23 @@ fn ios_locates_a_refused_filter_in_an_account_collection() {
 #[test]
 fn ios_distinguishes_an_invalid_filter_from_an_unsupported_surface() {
     let source = r##"component App:
+  state query = "none"
   view:
     column:
       text "Lake" filter="contrast(1.5)"
       text "Sea" background-color="light-dark(#ff0000, #000000)" filter="blur(4px)"
+      view color-scheme=(query.trim())
 "##;
     let (out, _) = run("exact check ios", &[("app.contract", source.as_bytes())]);
-    assert_eq!(out.findings.len(), 2, "{:?}", out.findings);
-    for (line, hint, wrong) in [(4, "64px", "wrapper"), (5, "wrapper", "64px")] {
+    assert_eq!(out.findings.len(), 3, "{:?}", out.findings);
+    let scheme = finding(&out, "style-binding.computed").unwrap();
+    assert_eq!(scheme.range.as_ref().unwrap().line, 7);
+    assert!(scheme
+        .expected
+        .as_deref()
+        .unwrap()
+        .contains("color-scheme="));
+    for (line, hint, wrong) in [(5, "64px", "wrapper"), (6, "wrapper", "64px")] {
         let error = out
             .findings
             .iter()

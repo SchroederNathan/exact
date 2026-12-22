@@ -137,9 +137,10 @@ pub fn collect_open_paint_refusals(
         }
     }
     let computed = sites.get(COMPUTED).into_iter().flatten();
-    if computed
-        .filter_map(|s| s.binding(plan))
-        .any(|b| b.is_style(StyleId::Filter))
+    if sites.contains_key(FILTER_VALUE)
+        || computed
+            .filter_map(|s| s.binding(plan))
+            .any(|b| b.is_style(StyleId::Filter))
     {
         let other = link::unlinked_uikit_paint(plan, missing);
         collect_paint_refusals(plan, other, sites.values().flatten().copied(), refusals);
