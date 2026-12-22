@@ -97,6 +97,25 @@ pub fn instructions(code: &[u8]) -> impl Iterator<Item = Result<Instruction, Dec
     })
 }
 
+/// Does the expression return the value on top of the stack unchanged?
+/// A helper may drop locals and a branch may jump over its alternative.
+/// A malformed exit or a backward jump has no answer.
+pub fn returns_value(code: &[u8], next: usize) -> Option<bool> {
+    let mut reader = Reader::new(code);
+    reader.bytes(next).ok()?;
+    loop {
+        let step = decode(&mut reader).ok()?;
+        match step.op {
+            Opcode::DropLocal => {}
+            Opcode::Jump => {
+                let skip = (step.args[0] as usize).checked_sub(reader.position())?;
+                reader.bytes(skip).ok()?;
+            }
+            op => return Some(op == Opcode::Return),
+        }
+    }
+}
+
 /// Every instruction of an owned [`crate::CodeSlice`] in order without
 /// materializing a paged bytecode pool.
 pub fn instructions_of<'a>(
@@ -435,6 +454,24 @@ mod tests {
     use super::*;
     use crate::asm::Asm;
     use crate::builder::PlanBuilder;
+
+    #[test]
+    fn only_a_forward_exit_preserves_the_value() {
+        let mut body = Asm::new();
+        let end = body.label();
+        body.drop_local().jump(end);
+        let other = body.position() as usize;
+        body.bool(false).place(end).drop_local();
+        let code = body.finish();
+        assert_eq!(returns_value(&code, 0), Some(true));
+        assert_eq!(returns_value(&code, other), Some(false));
+        assert_eq!(returns_value(&code[..other], 0), None);
+
+        let mut cycle = Asm::new();
+        let start = cycle.label();
+        cycle.place(start).drop_local().jump(start);
+        assert_eq!(returns_value(&cycle.finish(), 0), None);
+    }
 
     #[test]
     fn a_callback_and_its_caller_can_join_at_the_same_offset() {

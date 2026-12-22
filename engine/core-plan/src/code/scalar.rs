@@ -2,8 +2,8 @@ use crate::display_scope::{guard_payload, input_type, reads_at_use, DisplayScope
 use exact_core::vm::KeyTable;
 use exact_plan::bytecode::stack::{declared, enum_member, type_fits, Detail, Operand, StackTypes};
 use exact_plan::{
-    bytecode::instructions, ArmsId, BindingsRow, Opcode as Op, Plan, Stdlib, TypeKind as Kind,
-    TypesId,
+    bytecode::{instructions, returns_value},
+    ArmsId, BindingsRow, Opcode as Op, Plan, Stdlib, TypeKind as Kind, TypesId,
 };
 
 use Detail::{Failure, Plain, Typed};
@@ -72,24 +72,6 @@ pub(crate) fn scalar_choice<const SELECT: u32>(
     )
 }
 
-// A jump can end a paint alternative or just a subexpression of its guard.
-// Follow the exit until an instruction uses the value or returns it unchanged.
-fn returned(code: &[u8], next: usize) -> Option<bool> {
-    let mut reader = exact_plan::bytes::Reader::new(code);
-    reader.bytes(next).ok()?;
-    loop {
-        let step = exact_plan::bytecode::decode(&mut reader).ok()?;
-        match step.op {
-            Op::DropLocal => {}
-            Op::Jump => {
-                let skip = (step.args[0] as usize).checked_sub(reader.position())?;
-                reader.bytes(skip).ok()?;
-            }
-            op => return Some(op == Op::Return),
-        }
-    }
-}
-
 // The domain walk bounds the returned values. Check the stack on every path
 // to a decision, including predicates and alternatives inside derives.
 fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const ROWS: u8>(
@@ -137,7 +119,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         // A derive that supplies the paint itself still has to obey the
         // guard table. Its typed inputs can use ordinary expressions.
         let in_producer = computed()
-            && (producer() || slot || plan.type_(ty).kind != String || !returned(&code, next)?);
+            && (producer()
+                || slot
+                || plan.type_(ty).kind != String
+                || !returns_value(&code, next)?);
         let index = id as usize + if slot { plan.derives.len() } else { 0 };
         // Slots and settled derives check their declared types before a row can mount.
         let positions = in_producer
