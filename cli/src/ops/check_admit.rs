@@ -99,7 +99,7 @@ pub(super) fn prefer_style_refusals(
         }
     }
     // A rejected filter can stop link generation before it reports other open paints.
-    if refused_filter(plan, sites) {
+    if refused_filter(plan, |key| sites.get(key)) {
         let other = unlinked_uikit_paint(plan, missing);
         collect_paint_refusals(plan, other, sites.values().flatten().copied(), refusals);
     }

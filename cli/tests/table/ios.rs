@@ -577,10 +577,13 @@ component App:
   mutation saved as shape PhotoAsset[]
   action record:
     send saved = attach()
+  action repeatRecord:
+    send saved = attach()
   view:
     column:
       text "Lake" filter=(query.trim())
       button "Record" press=record
+      button "Again" press=repeatRecord
 "#;
     let manifest = br#"{"app":{"id":"org.exact.test","name":"Test"},"packages":["@exact/photos"]}"#;
     let app = super::Scratch::new(&[("app.contract", source.as_bytes()), ("app.json", manifest)]);
@@ -600,12 +603,22 @@ component App:
         ("send.modules", "attach"),
         ("completion.modules", "attach"),
     ] {
-        let range = findings
+        let mut matching = findings.iter().filter(|f| f.actual.as_deref() == Some(key));
+        let first = matching
+            .next()
+            .unwrap_or_else(|| panic!("{key}: {findings:?}"));
+        assert!(matching.next().is_none(), "{key}: {findings:?}");
+        let sites: Vec<_> = first
+            .range
             .iter()
-            .find(|f| f.actual.as_deref() == Some(key))
-            .and_then(|f| f.range.as_ref())
-            .unwrap_or_else(|| panic!("missing {key} range in {findings:?}"));
-        assert_eq!(&source[range.start..range.end], name);
+            .chain(first.related.iter().map(|r| &r.range))
+            .map(|r| (r.line, &source[r.start..r.end]))
+            .collect();
+        if name == "filter" {
+            assert_eq!(sites, [(11, name)]);
+        } else {
+            assert_eq!(sites, [(6, name), (8, name)], "{key}");
+        }
     }
 }
 

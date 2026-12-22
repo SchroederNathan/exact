@@ -363,14 +363,16 @@ pub(super) fn admit_product(
     if with_images {
         links.property_mask |= exact_core_plan::IMAGES;
     }
-    let mut reported = BTreeMap::<String, BTreeSet<AdmissionSite>>::new();
+    let mut reported = Reports::new();
     let admission = links.admit_on(target, plan, |site, key| {
         if host == AdmissionHost::UIKit {
-            reported.entry(key.into()).or_default().insert(site);
+            let (count, sites) = reported.entry(key.into()).or_default();
+            *count += 1;
+            sites.insert(site);
         }
     })?;
     reported.retain(|key, _| admission.missing.contains_key(key));
-    if refused_filter(plan, &reported) {
+    if refused_filter(plan, |key| reported.get(key).map(|(_, sites)| sites)) {
         sites.collect(plan, &admission.missing, reported);
         if sites.other.is_empty() {
             return Err(paint_refusal(plan, &sites.paint).0);
@@ -419,9 +421,15 @@ pub struct ProductGaps {
     pub other: Vec<(String, Option<AdmissionSite>)>,
 }
 
-pub fn refused_filter(plan: &Plan, sites: &BTreeMap<String, BTreeSet<AdmissionSite>>) -> bool {
-    sites.contains_key(FILTER_VALUE)
-        || sites.get(COMPUTED).is_some_and(|group| {
+// The census counts each call. One Send site can locate several calls of the same module.
+type Reports = BTreeMap<String, (usize, BTreeSet<AdmissionSite>)>;
+
+pub fn refused_filter<'a>(
+    plan: &Plan,
+    sites: impl Fn(&str) -> Option<&'a BTreeSet<AdmissionSite>>,
+) -> bool {
+    sites(FILTER_VALUE).is_some()
+        || sites(COMPUTED).is_some_and(|group| {
             group
                 .iter()
                 .any(|s| s.binding(plan).is_some_and(|b| b.is_style(StyleId::Filter)))
@@ -429,15 +437,10 @@ pub fn refused_filter(plan: &Plan, sites: &BTreeMap<String, BTreeSet<AdmissionSi
 }
 
 impl ProductGaps {
-    fn collect(
-        &mut self,
-        plan: &Plan,
-        missing: &exact_core_plan::Counts,
-        mut reported: BTreeMap<String, BTreeSet<AdmissionSite>>,
-    ) {
+    fn collect(&mut self, plan: &Plan, missing: &exact_core_plan::Counts, mut reported: Reports) {
         for (key, &count) in missing {
-            let sites = reported.remove(key).unwrap_or_default();
-            if sites.len() < count {
+            let (covered, sites) = reported.remove(key).unwrap_or_default();
+            if covered < count {
                 self.other.push((key.clone(), None));
             }
             let style = [COMPUTED, FILTER_VALUE].into_iter().find(|&k| k == key);
