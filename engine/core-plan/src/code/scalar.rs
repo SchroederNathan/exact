@@ -117,8 +117,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             return Some(ty);
         }
         let index = id as usize + if slot { plan.derives.len() } else { 0 };
-        // Only a direct alias can pass on the request for positions alone.
+        // Slots and settled derives check their declared types before a row can mount.
         let positions = in_producer
+            && !slot
+            && reads_at_use(plan, &plan.derives[id as usize])
             && matches!(goal, Goal::Positions(_))
             && crate::direct(&plan.code_at(b.expr), op).is_some();
         let mode = u128::from(in_producer) + u128::from(positions);
@@ -461,7 +463,6 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             }
             _ => return None,
         };
-        // A list producer can transform a list before supplying an index.
         match kind {
             Bool | Number | String => {}
             _ if producer => {}

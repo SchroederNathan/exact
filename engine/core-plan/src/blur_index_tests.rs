@@ -377,6 +377,25 @@ fn an_index_guard_checks_the_payloads_its_list_producer_uses() {
 }
 
 #[test]
+fn an_index_checks_the_value_written_to_a_local_slot() {
+    check_index_local("string[]", [r#"["Lake"]"#, "[]", "[2]"], "local");
+}
+
+fn check_index_local(ty: &str, args: [&str; 3], rows: &str) {
+    check_blur_caller(
+        ty,
+        args,
+        &format!(
+            r#"state local: {ty} = value
+  view:
+    column:
+      for row, i in {rows} key=i:
+        text "Lake" filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")"#
+        ),
+    );
+}
+
+#[test]
 fn an_index_source_checks_records_supplied_through_local_state() {
     let mut p = contract::compile_at_tier(
         r#"type Group = { names: string[] }
@@ -490,6 +509,7 @@ fn an_index_guard_requires_a_list_on_both_paths() {
   state names = ["Lake"]
   state active = true
   state query = ""
+  state numbers = [2]
   derive shown = active ? names : ["Peak"]
   view:
     column:
@@ -498,6 +518,10 @@ fn an_index_guard_requires_a_list_on_both_paths() {
 "#,
     );
     check_filter_mount(&p, true);
+    let mut wrong = p.clone();
+    assert!(!p.derives[0].unsettled);
+    wrong.derives[0].ty = p.slots[4].ty;
+    check_filter_mount(&wrong, false);
     let body = p.derives[0].body;
     let slot = exact_plan::bytecode::instructions_of(p.code_at(body))
         .map(Result::unwrap)

@@ -362,7 +362,11 @@ component Panel(seed: string):
     }
 }
 
-fn check_blur_prop(ty: &str, [first, second, invalid]: [&str; 3], view: &str) {
+fn check_blur_prop(ty: &str, args: [&str; 3], view: &str) {
+    check_blur_caller(ty, args, &format!("view:\n    {view}"));
+}
+
+fn check_blur_caller(ty: &str, [first, second, invalid]: [&str; 3], body: &str) {
     let p = contract::compile_at_tier(
         &format!(
             r#"component App:
@@ -376,8 +380,7 @@ fn check_blur_prop(ty: &str, [first, second, invalid]: [&str; 3], view: &str) {
       if show:
         Panel(value={second}, query=" ")
 component Panel(value: {ty}, query: string):
-  view:
-    {view}
+  {body}
 "#
         ),
         contract::ComponentTier::Frames,
@@ -385,7 +388,7 @@ component Panel(value: {ty}, query: string):
     .unwrap();
     assert_eq!(p.component_uses.len(), 2);
     check_filter_mount(&p, true);
-    for caller in &p.component_uses {
+    for caller in p.component_uses.iter().rev() {
         let mut wrong = p.clone();
         wrong.args[caller.args.start as usize].expr = p.slots[0].init;
         check_filter_mount(&wrong, false);
