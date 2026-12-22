@@ -48,13 +48,19 @@ fn item(p: &Plan, ty: TypesId) -> Detail {
     }
 }
 
+fn declared(p: &Plan, ty: TypesId) -> Operand {
+    let row = p.type_(ty);
+    let detail = match row.kind {
+        Record => Typed(ty),
+        _ => row.elem.map_or(Plain, |id| item(p, id)),
+    };
+    (row.kind, detail)
+}
+
 fn element(p: &Plan, nested: &[Operand], detail: Detail) -> Option<Operand> {
     Some(match detail {
         Nested(i) => nested[i],
-        Typed(ty) => {
-            let row = p.type_(ty);
-            (row.kind, row.elem.map_or(detail, |id| item(p, id)))
-        }
+        Typed(ty) => declared(p, ty),
         Scalar(kind) => (kind, Plain),
         _ => return None,
     })
@@ -187,8 +193,8 @@ fn producer_call(
 enum Goal {
     Choice,
     Input(TypesId, bool),
-    // The subject must produce a list. Its intermediate derives can be scalars.
-    Producer(Kind, bool),
+    Positions(bool),
+    Producer(TypesId, bool),
 }
 
 pub(crate) fn boolean_choice<const COMPONENTS: bool>(
@@ -243,11 +249,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
     }
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && calls;
-    let producer = FILTER && FRAMES && matches!(goal, Goal::Producer(..));
+    let producer = FILTER && FRAMES && matches!(goal, Goal::Positions(_) | Goal::Producer(..));
     let (expected, mounted) = match goal {
         Goal::Choice => (None, FILTER),
         Goal::Input(ty, mounted) => (Some(ty), FILTER && mounted),
-        Goal::Producer(_, mounted) => (None, mounted),
+        Goal::Positions(mounted) => (None, mounted),
+        Goal::Producer(ty, mounted) => (Some(ty), mounted),
     };
     let scope = checked.scope;
     let inputs = scope.filter(|_| COMPONENTS).and_then(|s| s.inputs.as_ref());
@@ -257,24 +264,31 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
         check(plan, owner, &inner, goal, checked, depth + 1, calls).map(|_| ())
     };
     // A shorter path or a check at mount cannot stand in for an earlier read.
-    let first = |seen: &mut KeyTable<()>, index: usize, mounted: bool, index_only: bool| {
-        let mode = (u128::from(mounted) << 1) | u128::from(index_only);
-        let key = ((index as u128) << 64) | ((depth as u128) << 2) | mode;
+    let first = |seen: &mut KeyTable<()>, index: usize, mounted: bool, mode: u128| {
+        let mode = (u128::from(mounted) << 2) | mode;
+        let key = ((index as u128) << 64) | ((depth as u128) << 3) | mode;
         seen.get_or_insert_with(key, || ()).1
     };
-    let checked_input = |checked: &mut Checked<'_>, reader, op, id, index_only: bool| {
+    let checked_input = |checked: &mut Checked<'_>, reader, op, id, in_producer: bool| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
         let slot = op == Op::LoadSlot;
         if slot && (!mounted || plan.slots[id as usize].owner.is_none()) {
             return Some(ty);
         }
         let index = id as usize + if slot { plan.derives.len() } else { 0 };
-        if !first(&mut checked.seen, index, mounted, index_only) {
+        // Only a direct alias can pass on the request for positions alone.
+        let positions = in_producer
+            && matches!(goal, Goal::Positions(_))
+            && crate::direct(&plan.code_at(b.expr), op).is_some();
+        let mode = u128::from(in_producer) + u128::from(positions);
+        if !first(&mut checked.seen, index, mounted, mode) {
             return Some(ty);
         }
         let mut check_value = |owner, expr, at_mount| {
-            let goal = if index_only {
-                Goal::Producer(plan.type_(ty).kind, at_mount)
+            let goal = if positions {
+                Goal::Positions(at_mount)
+            } else if in_producer {
+                Goal::Producer(ty, at_mount)
             } else {
                 Goal::Input(ty, at_mount)
             };
@@ -398,12 +412,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 // Each region owns its arms. Its subject always runs in the same outer frame.
                 let index = plan.derives.len() + plan.slots.len() + source.arms.start as usize;
                 let count = step.op == Op::LoadIndex;
-                if FILTER && first(&mut checked.seen, index, true, count) {
+                if FILTER && first(&mut checked.seen, index, true, u128::from(count)) {
                     scope?
                         .available::<COMPONENTS>(source.arm, source.subject)
                         .then_some(())?;
                     if count {
-                        let goal = Goal::Producer(List, true);
+                        let goal = Goal::Positions(true);
                         child(checked, source.arm, source.subject, goal)?;
                     }
                 }
@@ -450,8 +464,13 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
             }
             Op::Record if producer => {
                 let ty = TypesId(arg as u32);
-                let fields = plan.type_(ty).fields;
-                stack.truncate(stack.len().checked_sub(fields.len as usize)?);
+                let record = plan.type_(ty);
+                (record.kind == Record).then_some(())?;
+                let start = stack.len().checked_sub(record.fields.len as usize)?;
+                for (value, field) in stack.drain(start..).zip(record.fields.iter()) {
+                    let expected = declared(plan, plan.field(field).ty);
+                    combine(plan, &nested, value, expected)?;
+                }
                 detail = Typed(ty);
                 Record
             }
@@ -558,7 +577,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const F
                 }
                 let ty = match goal {
                     Goal::Choice => return Some(result),
-                    Goal::Producer(kind, _) => return (result == kind).then_some(kind),
+                    Goal::Positions(_) => return (result == List).then_some(List),
+                    Goal::Producer(ty, _) => {
+                        combine(plan, &nested, (result, value), declared(plan, ty))?;
+                        return Some(result);
+                    }
                     Goal::Input(ty, _) => ty,
                 };
                 let row = plan.type_(ty);

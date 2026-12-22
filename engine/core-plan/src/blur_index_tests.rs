@@ -155,6 +155,8 @@ fn an_index_source_checks_the_inputs_to_list_calls() {
         ),
         ("2", r#""no""#, "range(source)"),
         ("true", "2", r#"["Lake"].filter(s => source)"#),
+        (r#"["Lake"]"#, "2", "Entry(names=source).names"),
+        (r#"["Lake"]"#, "[2]", "Entry(names=source).names"),
         ("2", "false", r#"[formatTime(source, 0, "short")]"#),
         ("2", "false", r#"[formatNumber(source, "decimal")]"#),
         ("2", "true", r#"[formatDate(source, 0, "medium")]"#),
@@ -222,6 +224,58 @@ component App:
         p.code.to_mut()[body.offset as usize + load.pc + 1] = 1;
         check_filter_mount(&p, false);
     }
+}
+
+#[test]
+fn an_index_guard_checks_the_payloads_its_list_producer_uses() {
+    for (ty, args, source) in [
+        ("number[]", ["[2]", "[1]", r#"["no"]"#], "range(sum(value))"),
+        (
+            "number?",
+            ["some(2)", "none", r#"some("no")"#],
+            "match value { case some(n) => range(n), case none => [] }",
+        ),
+        ("number[][]", ["[[2]]", "[[1]]", "[2]"], "value.flat()"),
+    ] {
+        check_blur_prop(
+            ty,
+            args,
+            &format!(
+                r#"column:
+      for row, i in {source} key=i:
+        text "Lake" filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")"#
+            ),
+        );
+    }
+}
+
+#[test]
+fn an_index_source_checks_records_supplied_through_local_state() {
+    let mut p = contract::compile_at_tier(
+        r#"type Group = { names: string[] }
+type Other = { count: number }
+component App:
+  state group = Group(names=["Lake"])
+  state wrong = Other(count=2)
+  state show = false
+  view:
+    column:
+      Panel(seed=group)
+      if show:
+        Panel(seed=group)
+component Panel(seed: Group):
+  state local = seed
+  view:
+    column:
+      for name, i in local.names key=i:
+        text name filter=(i > 0 && " ".trim().isEmpty() ? "none" : "blur(2px)")
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    check_filter_mount(&p, true);
+    p.args[p.component_uses[1].args.start as usize].expr = p.slots[1].init;
+    check_filter_mount(&p, false);
 }
 
 #[test]
