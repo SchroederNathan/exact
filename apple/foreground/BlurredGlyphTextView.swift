@@ -16,7 +16,7 @@ private final class BlurredGlyphTextView: GlyphTextView, ForegroundBlurSurface {
 
   override func draw(_ rect: CGRect) {
     var margin: CGFloat = 0
-    if let session = host?.session {
+    if foregroundInk.renderer != nil, let session = host?.session {
       for line in decodedLines {
         for run in line.runs where !run.glyphs.isEmpty {
           guard let ref = exact_session_font_ref(session, run.faceIndex, run.sizeBits) else {
