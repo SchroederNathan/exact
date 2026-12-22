@@ -105,6 +105,12 @@ impl Build<'_, '_, '_> {
         opening.border.right = LayoutUnit::ZERO;
         self.tree.set_style(key, opening);
         self.node(block, Some(parent), false)?;
+        // Auto justification takes the inline parent's normal alignment,
+        // even though the block container now owns the layout box.
+        let child = self.nodes[block];
+        let mut style = self.tree.style(child).clone();
+        style.grid_item.justify_self = GridAlignment::Standard(AlignSelf::Normal);
+        self.tree.set_style(child, style);
         let mut closing = computed.style.clone();
         closing.margin[3] = LengthValue::Px(0.);
         closing.padding[3] = LengthValue::Px(0.);

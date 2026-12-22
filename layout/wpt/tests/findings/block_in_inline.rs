@@ -22,6 +22,24 @@ fn stretch_uses_the_block_container_across_an_inline_split() {
 }
 
 #[test]
+fn a_split_block_resolves_auto_alignment_against_its_inline_parent() {
+    let page = r#"<div id="t" style="width:200px;justify-items:start">
+        <div style="height:20px" data-expected-width="0"></div>
+        <span><div style="height:20px" data-expected-width="200"></div></span>
+        </div>"#;
+    admit(page, CHECK);
+    let wrong = page.replace(r#"width="200""#, r#"width="0""#);
+    assert!(matches!(fixture(&wrong, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "200"));
+    admit(
+        &page
+            .replace("start", "stretch")
+            .replace(r#"width="0""#, r#"width="200""#),
+        CHECK,
+    );
+}
+
+#[test]
 fn each_side_of_a_split_inline_contributes_its_own_edges() {
     let page = format!(
         r#"{AHEM}<div style="display:inline-block;font:10px/1 Ahem">
