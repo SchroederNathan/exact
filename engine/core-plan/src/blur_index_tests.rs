@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn a_blur_guard_compares_numeric_items_with_known_values_or_bounds() {
+    for rows in ["[1]", "[[1, 2], [3]].map(xs => xs.length)"] {
+        let mut p = plan(&format!(
+            r#"component App:
+  state query = " "
+  state wrong = ["1"]
+  view:
+    column:
+      for n, i in {rows} key=i:
+        text "Lake" filter=(n == 1 && query.trim().isEmpty() ? "none" : "blur(2px)")
+"#
+        ));
+        check_filter_mount(&p, true);
+        p.regions[0].subject = p.slots[1].init;
+        check_filter_mount(&p, false);
+    }
+}
+
+#[test]
 fn an_index_guard_can_count_computed_lists() {
     let numbers = vec!["0"; 33].join(", ");
     for subject in [
@@ -27,6 +46,8 @@ fn an_index_guard_can_count_computed_lists() {
         r#"match (query.isEmpty() ? some(["Lake"]) : some(data)) { case some(xs) => xs, case none => data }"#,
         "match (query.isEmpty() ? maybe : some(data)) { case some(xs) => xs, case none => data }",
         "match first(data) { case some(name) => [name], case none => data }",
+        "[none ?? 1]",
+        "match first([]) { case some(name) => [name], case none => data }",
         "match first(data.map(s => s)) { case some(n) => [n], case none => data }",
         "match data.map(s => s.length).at(0) { case some(n) => range(n), case none => [] }",
         "match first(entries.map(row => row.names)) { case some(ns) => ns, case none => data }",

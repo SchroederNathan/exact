@@ -366,6 +366,12 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
                         stack: stack.clone(),
                         locals: locals.clone(),
                     });
+                    if step.op == Op::JumpIfNone && stack.last()?.1 == Empty {
+                        // Only another incoming branch can reach the present arm.
+                        let (Reverse(next), _) = joins.peek()?.target;
+                        skip_to = next;
+                        falls_through = false;
+                    }
                     continue;
                 }
                 Op::Return => {
@@ -511,7 +517,7 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
         } else if a == b {
             Some(a)
         } else {
-            (a.0 == String && b.0 == String).then_some((String, Plain))
+            (a.0 == b.0 && matches!(a.0, Number | String)).then_some((a.0, Plain))
         }
     }
 
