@@ -188,6 +188,50 @@ fn an_orthogonal_item_transfers_the_fitted_inline_size_to_the_basis_and_minimum(
 }
 
 #[test]
+fn an_orthogonal_row_item_fits_a_known_cross_size_before_ratio_transfer() {
+    for display in ["block", "flex", "grid"] {
+        for (basis, preferred, cross, [width, height]) in [
+            ("content", "19px", "max-height:min-content", [19, 10]),
+            (
+                "content",
+                "19px",
+                "height:60px;align-self:start;max-height:fit-content",
+                [19, 10],
+            ),
+            (
+                "content",
+                "auto",
+                "height:60px;max-height:min-content;min-width:0",
+                [60, 30],
+            ),
+            ("content", "19px", "min-height:min-content", [120, 60]),
+            ("content", "19px", "height:60px", [120, 60]),
+            ("max-content", "19px", "max-height:17px", [34, 17]),
+            ("auto", "19px", "max-height:min-content", [19, 10]),
+            (
+                "11px",
+                "19px",
+                "max-height:min-content;min-width:0",
+                [11, 6],
+            ),
+        ] {
+            admit(
+                &format!(
+                    r#"<div id="t" style="display:flex;width:300px;height:60px">
+                        <div style="display:{display};writing-mode:vertical-rl;width:{preferred};
+                                    aspect-ratio:2;flex:0 0 {basis};{cross}"
+                            data-expected-width="{width}" data-expected-height="{height}">
+                            <div style="width:10px;height:30px;flex:none"></div>
+                        </div>
+                    </div>"#
+                ),
+                CHECK,
+            );
+        }
+    }
+}
+
+#[test]
 fn the_orthogonal_block_offer_is_independent_of_the_main_minimum() {
     for (display, preference, width) in [
         ("flex", 19, 19),

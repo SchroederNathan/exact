@@ -151,7 +151,7 @@ impl Item {
         // automatic main minimum stays zero (LLP 1186.000 S5.2).
         let automatic = s.size_containment().is_none() && s.automatic_content_minimum(axis);
         let no_ratio = s.aspect_ratio.is_none() && !s.leaf_sizing.is_replaced();
-        let mut deferred = automatic
+        let deferred = automatic
             && base.is_some_and(|b| {
                 specified.is_some_and(|sp| sp == b || (no_ratio && sp <= b))
                     || (no_ratio && metrics.max[axis].is_some_and(|m| m - metrics.edges[axis] <= b))
@@ -164,8 +164,8 @@ impl Item {
         let ratio_column = ratio_block && c.main == 1;
         let transfer_main_limits =
             ratio_column && (s.has_intrinsic_bounds(1) || keywords.preferred(1).is_some());
-        let fit_column =
-            c.main == 1 && (cross.is_some() || s.max_size[1].is_stretch() && specified.is_some());
+        let fit_cross =
+            cross.is_some() || c.main == 1 && s.max_size[1].is_stretch() && specified.is_some();
         let fit_cross_bounds = c.main == 1
             && axis == 1
             && no_ratio
@@ -174,20 +174,8 @@ impl Item {
         let needs_inline_fit = fit_cross_bounds
             || ratio_block && base.is_none() && transfer_cross.is_none()
             || ratio_inline_bounds
-                && (stretch || s.min_size[0].is_intrinsic_keyword() || fit_column)
+                && (stretch || s.min_size[0].is_intrinsic_keyword() || fit_cross)
             || transfer_main_limits && (ratio_inline_bounds || transfer_cross.is_none());
-        let base = base.or_else(|| {
-            // An intrinsic bound can change the width that supplies the basis.
-            let can_transfer = ratio_column
-                || keywords.basis().is_none()
-                    && (ratio_block || keywords.preferred(axis).is_none());
-            if measure_cross || needs_inline_fit || !can_transfer {
-                return None;
-            }
-            let size = metrics.ratio(s, axis, transfer_cross?)?;
-            deferred |= automatic && empty_box;
-            Some((size - metrics.edges[axis]).max(ZERO))
-        });
         let measure_minimum =
             s.display == Display::Table || s.min_size[axis].is_intrinsic_keyword();
         let mut item = Self {
@@ -210,7 +198,7 @@ impl Item {
             basis_definite: base.is_some(),
             minimum: (!automatic && !measure_minimum)
                 .then_some(metrics.min[axis] - metrics.edges[axis]),
-            deferred: deferred && !measure_minimum && !s.max_size[axis].is_intrinsic_keyword(),
+            deferred,
             cross,
             cross_size_suggestion: transfer_cross,
             fitted_cross_max: None,
@@ -221,7 +209,22 @@ impl Item {
                 || s.overflow[1] != Overflow::Visible,
             final_id: None,
         };
-        item.fit_orthogonal_preference(s, c, ZERO);
+        let orthogonal = item.fit_orthogonal_preference(s, c, ZERO);
+        if let Some(cross) = transfer_cross.filter(|_| base.is_none()) {
+            item.base = orthogonal.or_else(|| {
+                let can_transfer = ratio_column
+                    || keywords.basis().is_none()
+                        && (ratio_block || keywords.preferred(axis).is_none());
+                if measure_cross || needs_inline_fit || !can_transfer {
+                    return None;
+                }
+                let size = metrics.ratio(s, axis, cross)?;
+                Some((size - metrics.edges[axis]).max(ZERO))
+            });
+            item.basis_definite = item.base.is_some();
+            item.deferred = item.basis_definite && automatic && empty_box;
+        }
+        item.deferred &= !measure_minimum && !s.max_size[axis].is_intrinsic_keyword();
         if let Some(inline) =
             transfer_cross.filter(|_| transfer_main_limits && !ratio_inline_bounds)
         {
