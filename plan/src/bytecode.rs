@@ -554,6 +554,27 @@ mod tests {
     }
 
     #[test]
+    fn either_branch_can_supply_the_declared_failure_record() {
+        use stack::{Detail::*, StackTypes};
+        use TypeKind::{Record, String};
+        let mut builder = PlanBuilder::new(0, 0);
+        let text = builder.primitive(String);
+        let fields = Plan::FAILURE_FIELDS.map(|name| (name, text));
+        let declared = (Record, Typed(builder.record("Failure", &fields)));
+        let other = (Record, Typed(builder.record("Other", &fields)));
+        let partial = (Record, Typed(builder.record("Failure", &fields[..2])));
+        let failure = (Record, Failure);
+        let p = builder.plan();
+        let mut types = StackTypes::<32>::default();
+        assert_eq!(types.combine(p, failure, declared), Some(declared));
+        assert_eq!(types.combine(p, declared, failure), Some(declared));
+        for invalid in [other, partial] {
+            assert_eq!(types.combine(p, failure, invalid), None);
+            assert_eq!(types.combine(p, invalid, declared), None);
+        }
+    }
+
+    #[test]
     fn constructors_check_fields_and_keep_the_common_nested_payload() {
         use stack::{Detail::*, StackTypes};
         use TypeKind::{Bool, List, Number, Option as Optional, Record, String};

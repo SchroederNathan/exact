@@ -556,7 +556,7 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
                 Some((String, Choice(self.choices.len() - 1)))
             }
             (Record, Failure, Typed(ty)) | (Record, Typed(ty), Failure) => {
-                p.is_failure_record(ty).then_some(a)
+                p.is_failure_record(ty).then_some((Record, Typed(ty)))
             }
             (List | Optional, Empty, _) => Some(b),
             (List | Optional, _, Empty) => Some(a),
