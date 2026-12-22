@@ -655,6 +655,51 @@ fn an_orthogonal_column_fits_its_content_within_a_definite_offer() {
 }
 
 #[test]
+fn an_orthogonal_block_fits_the_inline_range_of_a_wrapping_row() {
+    for (offer, height, width) in [(15, 20, 12), (30, 30, 12), (50, 40, 6)] {
+        admit(
+            &format!(
+                r#"<div style="width:80px;height:{offer}px">
+                    <div id="t" style="writing-mode:vertical-rl"
+                         data-expected-width="{width}" data-expected-height="{height}">
+                        <div style="display:flex;flex-wrap:wrap"
+                             data-expected-width="{width}" data-expected-height="{height}">
+                            <div style="height:20px;width:6px"></div>
+                            <div style="height:20px;width:6px"></div>
+                        </div>
+                    </div>
+                </div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
+fn a_row_measures_an_orthogonal_block_at_its_fitted_inline_size() {
+    for (offer, width, height, child) in [
+        ("max-content", 5.5, 11, 2.75),
+        ("auto", 5.5, 11, 2.75),
+        ("16px", 16., 16, 8.),
+        ("80px", 80., 40, 20.),
+    ] {
+        admit(
+            &format!(
+                r#"<div id="t" style="display:inline-flex;align-items:start;height:200px;width:{offer}"
+                        data-expected-bounding-client-rect-width="{width}">
+                    <div style="writing-mode:vertical-rl;flex:1 1 content;min-width:0"
+                         data-expected-bounding-client-rect-width="{width}" data-expected-height="{height}">
+                        <div style="width:50%;aspect-ratio:0.5;max-width:20px;min-height:11px"
+                             data-expected-bounding-client-rect-width="{child}" data-expected-height="{height}"></div>
+                    </div>
+                </div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
 fn a_row_refits_an_orthogonal_column_after_assigning_its_block_size() {
     for row in [
         "display:flex;width:55px",
