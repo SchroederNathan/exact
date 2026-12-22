@@ -43,7 +43,7 @@ pub fn binding_declarations(
 
 impl SourceMap {
     /// Each authored call once, including uses of an imported alias.
-    pub fn call_sites(
+    fn call_sites(
         &self,
         plan: &Plan,
         actions: impl Iterator<Item = ActionsId>,
@@ -64,6 +64,33 @@ impl SourceMap {
             }
         }
         sites
+    }
+
+    /// An unsupported overload shares its spelling with calls the host can run.
+    pub fn command_ranges(&self, plan: &Plan, host: &str, name: &str) -> Vec<exact_diag::Range> {
+        use exact_core_plan::{native_action_entries, AdmissionHost::AppKit};
+        let clipboard = name == "copyText" && plan.module_named(name).is_none();
+        let command = |ins: Instruction, id| {
+            let called = plan.str(id);
+            let arity = ins.args[1];
+            ins.op == Opcode::Command
+                && match name {
+                    _ if clipboard => exact_core_plan::clipboard_command(plan, called),
+                    "openURL.reply" => called == "openURL" && arity == 2,
+                    "setSelectionRange.direction" => called == "setSelectionRange" && arity == 4,
+                    _ if host == "macos" && AppKit.is_text_export(plan, called, arity) => {
+                        name == "saveFile.text"
+                    }
+                    _ => called == name,
+                }
+        };
+        let sites = if clipboard || name == "saveFile.text" {
+            self.call_sites(plan, native_action_entries(plan), command)
+        } else {
+            let actions = (0..plan.actions.len() as u32).map(ActionsId);
+            self.call_sites(plan, actions, command)
+        };
+        self.site_ranges(sites)
     }
 
     /// A module refusal names the source shared by calls and resources.
@@ -92,6 +119,10 @@ impl SourceMap {
         for (node, id) in binding_declarations(plan, shared.collect()) {
             sites.extend(node.and_then(|n| locate(NodeBinding(n, id))));
         }
+        self.site_ranges(sites)
+    }
+
+    fn site_ranges(&self, sites: BTreeSet<(&Path, Span)>) -> Vec<exact_diag::Range> {
         sites
             .into_iter()
             .filter_map(|(file, span)| {

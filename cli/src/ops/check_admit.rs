@@ -1,9 +1,9 @@
 //! Target-host plan-admission diagnostics with source ranges for native checks and builds.
 
-use exact_core_plan::{native_action_entries, AdmissionHost::AppKit, AdmissionSite};
+use exact_core_plan::AdmissionSite;
 use exact_diag::{ids, Applicability, Diagnostic, Fix, Range};
 use exact_op::Outcome;
-use exact_plan::{bytecode::Instruction, ActionsId, BindingKind, Opcode, Plan};
+use exact_plan::{BindingKind, Plan};
 use exact_schema::{NodeType, PropId, StyleId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -444,28 +444,7 @@ fn ranges_for_key(
             .collect();
     }
     if let Some(name) = key.strip_prefix("command.") {
-        let clipboard = name == "copyText" && ctx.plan.module_named(name).is_none();
-        let command = |ins: Instruction, id| {
-            let called = ctx.plan.str(id);
-            let arity = ins.args[1];
-            ins.op == Opcode::Command
-                && match name {
-                    _ if clipboard => exact_core_plan::clipboard_command(ctx.plan, called),
-                    "openURL.reply" => called == "openURL" && arity == 2,
-                    _ if ctx.host == "macos" && AppKit.is_text_export(ctx.plan, called, arity) => {
-                        name == "saveFile.text"
-                    }
-                    _ => called == name,
-                }
-        };
-        let sites = if clipboard || name == "saveFile.text" {
-            ctx.map
-                .call_sites(ctx.plan, native_action_entries(ctx.plan), command)
-        } else {
-            let actions = (0..ctx.plan.actions.len() as u32).map(ActionsId);
-            ctx.map.call_sites(ctx.plan, actions, command)
-        };
-        return sites.into_iter().filter_map(to_range).collect();
+        return relative_ranges(ctx, ctx.map.command_ranges(ctx.plan, ctx.host, name));
     }
     let style = key
         .strip_prefix("style.")
@@ -526,7 +505,10 @@ fn ranges_for_key(
 }
 
 fn mapped_ranges(ctx: &AdmissionContext<'_>, ids: &BTreeSet<AdmissionSite>) -> Vec<Range> {
-    let mut ranges = ctx.map.admission_ranges(ctx.plan, ids);
+    relative_ranges(ctx, ctx.map.admission_ranges(ctx.plan, ids))
+}
+
+fn relative_ranges(ctx: &AdmissionContext<'_>, mut ranges: Vec<Range>) -> Vec<Range> {
     for range in &mut ranges {
         range.file = rel_display(ctx.cwd, &range.file);
     }

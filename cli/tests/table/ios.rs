@@ -1,9 +1,9 @@
 use super::{finding, finding_sites, run};
 
-#[test]
-fn ios_locates_a_refused_filter_in_an_account_collection() {
-    let manifest = include_bytes!("../../../contract/tests/fixtures/account/app.json");
-    let source = include_str!("../../../contract/tests/fixtures/account/app.contract")
+const ACCOUNT_MANIFEST: &[u8] = include_bytes!("../../../contract/tests/fixtures/account/app.json");
+
+fn account_filter() -> String {
+    include_str!("../../../contract/tests/fixtures/account/app.contract")
         .replace(
             "component Notebook:",
             "component Notebook:\n  state query = \" \"",
@@ -11,11 +11,14 @@ fn ios_locates_a_refused_filter_in_an_account_collection() {
         .replace(
             "text profile.subject",
             "text profile.subject filter=(query.trim())",
-        );
-    let files = [
-        ("app.contract", source.as_bytes()),
-        ("app.json", manifest.as_slice()),
-    ];
+        )
+}
+
+#[test]
+fn ios_locates_a_refused_filter_in_an_account_collection() {
+    let manifest = ACCOUNT_MANIFEST;
+    let source = account_filter();
+    let files = [("app.contract", source.as_bytes()), ("app.json", manifest)];
     let (out, _) = run("exact check ios", &files);
     let error = finding(&out, "style-binding.computed").expect("filter refusal");
     let range = error.range.as_ref().unwrap();
@@ -103,6 +106,60 @@ fn ios_locates_a_refused_filter_in_an_account_collection() {
         &[("app.contract", fixed.as_bytes()), ("app.json", manifest)],
     );
     assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+}
+
+#[test]
+fn ios_locates_only_the_unsupported_command_overloads_beside_a_filter() {
+    use exact_apple_tool::{build, Failure};
+
+    let source = account_filter()
+        .replace(
+            "column:",
+            r#"column id="status":
+      input id="query" value=query input=typeTitle aria-label="Colors""#,
+        )
+        .replace(
+            "  action signIn:",
+            r#"  action typeTitle(v: string):
+    query = v
+  action signIn:
+    openURL("https://example.com/")
+    openURL("https://example.com/", "status")
+    setSelectionRange("query", 1, 3)
+    setSelectionRange("query", 1, 3, "backward")"#,
+        );
+    let files = [
+        ("app.contract", source.as_bytes()),
+        ("app.json", ACCOUNT_MANIFEST),
+    ];
+    let (checked, _) = run("exact check ios", &files);
+    let app = super::Scratch::new(&files);
+    let options = build::Options {
+        simulator: true,
+        development: false,
+        reference: false,
+    };
+    let error = build::build_app_from(options, "account", &app.0.join("app.contract")).unwrap_err();
+    let Failure::Admission(archive) = error else {
+        panic!("{error:?}");
+    };
+    for findings in [&checked.findings, &archive] {
+        assert_eq!(findings.len(), 3, "{findings:?}");
+        for (key, name) in [
+            ("command.openURL.reply", "openURL"),
+            ("command.setSelectionRange.direction", "setSelectionRange"),
+            ("style-binding.computed", "filter"),
+        ] {
+            let found = findings
+                .iter()
+                .find(|f| f.actual.as_deref() == Some(key))
+                .unwrap();
+            let range = found.range.as_ref().unwrap_or_else(|| panic!("{found:?}"));
+            assert_eq!(range.start, source.rfind(name).unwrap());
+            assert_eq!(&source[range.start..range.end], name);
+            assert!(found.related.is_empty());
+        }
+    }
 }
 
 #[test]

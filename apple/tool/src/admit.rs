@@ -761,12 +761,22 @@ fn product_failure(
     let failed = |message| crate::failure::check_failed(message, fix);
     let mut findings = Vec::new();
     for refusal in refusals {
-        let sites = refusal.sites().collect();
+        let sites: BTreeSet<_> = refusal.sites().collect();
         let mut finding = failed(refusal.message);
         finding.actual = refusal.key;
         finding.expected = refusal.guidance;
         finding.range = refusal.range;
-        for range in map.admission_ranges(plan, &sites) {
+        let command = finding
+            .actual
+            .as_deref()
+            .and_then(|k| k.strip_prefix("command."));
+        let ranges = match command {
+            Some(name) if sites.is_empty() && finding.range.is_none() => {
+                map.command_ranges(plan, "ios", name)
+            }
+            _ => map.admission_ranges(plan, &sites),
+        };
+        for range in ranges {
             finding = if finding.range.is_none() {
                 finding.range(range)
             } else {
