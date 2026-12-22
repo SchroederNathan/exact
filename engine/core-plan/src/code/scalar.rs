@@ -88,7 +88,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     }
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && checked.calls;
-    // Keep this choice constant so direct row readers omit computed list checks.
+    // A closure over const parameters lets the compiler omit producer checks for direct rows.
     let computed = || FILTER && ROWS == 2;
     let producer = || computed() && !matches!(goal, Goal::Choice | Goal::Input(..));
     let (expected, mounted) = match goal {

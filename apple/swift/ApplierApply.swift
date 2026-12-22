@@ -1004,7 +1004,7 @@ extension SessionView {
       if n.kind == SceneKind.text.rawValue { type = selectableParagraphType(self, id, type) }
       type = foregroundTextType(self, id, type)
       if let held = views[id], Swift.type(of: held) != type || hatchBindingLost(self, id, held) {
-        // Empty text can change the label class while both the frame and blur stay fixed.
+        // Blur can switch label classes. Empty text can do so even at a fixed blur radius.
         if replacesBlurLabel(self, held, type) { onBlurSwap() }
         remove(id)
       }

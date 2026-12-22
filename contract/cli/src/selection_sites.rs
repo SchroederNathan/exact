@@ -1,4 +1,5 @@
-//! Compile-time declaration decisions share the plan-bound development envelope.
+//! Map plan sites to source declarations for admission errors and the
+//! declaration choices recorded in the development envelope.
 use super::SourceMap;
 use contract_lower::{AttributeArms, CaptureSites, Profile};
 use contract_syntax::Span;
