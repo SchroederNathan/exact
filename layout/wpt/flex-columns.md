@@ -1,4 +1,23 @@
-# Intrinsic heights of nested flex columns
+# Intrinsic sizes of flex items
+
+## Flex basis
+
+Keep the grow and shrink factors together. A unitless
+zero can be a factor. Discard a static `flex: 1 0% 1` before the cascade
+and refuse the same scripted assignment.
+
+On an in-flow item, `content` measures the content even when `auto`
+would use a preferred main size. A definite cross size can supply the
+basis through an aspect ratio. With `stretch`, fit the margin box to the
+container's inner main size, using content if that size is indefinite.
+In a 120 px row, 20 px of margins and 20 px of padding and borders
+leave an 80 px shrink weight. Beside a 120 px item with the same shrink
+factor, the two border boxes measure 52 px and 48 px.
+[Flexbox §7.1](https://www.w3.org/TR/css-flexbox-1/#flex-property) ·
+[§7.2.3](https://www.w3.org/TR/css-flexbox-1/#flex-basis-property) ·
+[CSS Sizing 4 §3.2](https://drafts.csswg.org/css-sizing-4/#stretch-fit-sizing)
+
+## Nested flex columns
 
 An inline flex column can contain a second flex column as its sole item.
 Both columns use automatic sizes and a single flex line. A zero flex

@@ -236,6 +236,7 @@ pub fn size_keyword(value: &str) -> Option<SizeKeyword> {
         "max-content" => Some(SizeKeyword::MaxContent),
         "fit-content" => Some(SizeKeyword::FitContent),
         "stretch" => Some(SizeKeyword::Stretch),
+        "content" => Some(SizeKeyword::Content),
         _ => None,
     }
 }

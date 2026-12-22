@@ -89,7 +89,7 @@ struct Resolved {
     margin_trim: Option<exact_layout_block::BlockMarginTrim>,
     size_containment: Option<SizeContainment>,
     flex_item_keywords: FlexItemKeywords,
-    stretch_basis: bool,
+    basis_keyword: Option<SizeKeyword>,
     size_keywords: [Option<SizeKeyword>; 2],
     min_size_keywords: [Option<SizeKeyword>; 2],
     max_size_keywords: [Option<SizeKeyword>; 2],
@@ -166,7 +166,7 @@ fn compute(
                 margin_trim: None,
                 size_containment: None,
                 flex_item_keywords: FlexItemKeywords::default(),
-                stretch_basis: false,
+                basis_keyword: None,
                 size_keywords: [None; 2],
                 min_size_keywords: [None; 2],
                 max_size_keywords: [None; 2],
@@ -433,7 +433,7 @@ fn compute(
         }
         let mut margin_trim = None;
         let mut flex_item_keywords = FlexItemKeywords::default();
-        let mut stretch_basis = false;
+        let mut basis_keyword = None;
         let mut size_keywords: [Option<SizeKeyword>; 2] = [None; 2];
         let mut min_size_keywords: [Option<SizeKeyword>; 2] = [None; 2];
         let mut max_size_keywords: [Option<SizeKeyword>; 2] = [None; 2];
@@ -557,7 +557,7 @@ fn compute(
                             if !in_flow_flex_item {
                                 return Err(format!("value {name}"));
                             }
-                            stretch_basis = keyword == SizeKeyword::Stretch;
+                            basis_keyword = (!keyword.is_intrinsic()).then_some(keyword);
                             flex_item_keywords.set_basis(intrinsic_keyword(keyword));
                         } else if name.starts_with("min-") {
                             min_size_keywords[axis] = Some(keyword);
@@ -812,7 +812,7 @@ fn compute(
             margin_trim,
             size_containment,
             flex_item_keywords,
-            stretch_basis,
+            basis_keyword,
             size_keywords,
             min_size_keywords,
             max_size_keywords,
@@ -898,8 +898,8 @@ pub fn convert_with_overrides(
         style.style.float = styles[index].float;
         style.style.clear = styles[index].clear;
         style.style.flex_item_keywords = styles[index].flex_item_keywords;
-        if styles[index].stretch_basis {
-            style.style.flex_basis = LengthValue::Keyword(SizeKeyword::Stretch);
+        if let Some(kw) = styles[index].basis_keyword {
+            style.style.flex_basis = LengthValue::Keyword(kw);
         }
         for a in 0..2 {
             if let Some(kw) = styles[index].size_keywords[a] {

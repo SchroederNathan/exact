@@ -248,20 +248,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Only the named logical box properties map to physical properties. The root
   must have zero margin and retain normal placement in the initial containing
   block. [CSS Values 4 §10](https://www.w3.org/TR/css-values-4/#calc-notation)
-- **Flex basis.** A basis can precede or follow the pair of flex factors.
-  Discard a static shorthand such as `flex: 1 0% 1` before the cascade
-  because the percentage splits the pair. A unitless zero can be a factor.
-  Refuse an invalid scripted assignment.
-
-  On an in-flow flex item, `flex-basis: stretch` fits the margin box to
-  the container's inner main size. The content size supplies the shrink
-  weight. In a 120 px row, an item with 20 px of margins and 20 px of
-  padding and borders starts with 80 px of content. Beside a 120 px item
-  with the same shrink factor, their final widths are 52 px and 48 px.
-  An indefinite main size makes the basis depend on content.
-  [Flexbox §7.1](https://www.w3.org/TR/css-flexbox-1/#flex-property) ·
-  [§7.2.3](https://www.w3.org/TR/css-flexbox-1/#flex-basis-property) ·
-  [CSS Sizing 4 §3.2](https://drafts.csswg.org/css-sizing-4/#stretch-fit-sizing)
+- **[Flex basis](flex-columns.md#flex-basis).** Keep the flex factors
+  together. On in-flow items, `content` measures the content even when
+  `auto` would use a preferred size. With `stretch`, fit the margin box
+  to the container's inner main size.
 - **Size containment.** A horizontal inline block directly under an
   unstyled body can use `contain: size`. An empty `div`, `span` or
   `button` may have a generated block. Keep the button's native font
@@ -940,7 +930,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
   lets an item with a zero basis keep a zero client height even when its
   content needs an 18 px line.
 
-  [Nested flex columns](flex-columns.md) can use an intrinsic minimum
+  [Nested flex columns](flex-columns.md#nested-flex-columns) can use an intrinsic minimum
   with a zero basis. Preserve the text baseline of each one-character
   item and require every row to fit the body. A final body script can
   construct the columns before one synchronous class check. Replay
