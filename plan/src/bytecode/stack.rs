@@ -410,6 +410,7 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
                     let call = Stdlib::from_wire(arg as u8)?;
                     match call {
                         Stdlib::SortBy if prior != Some(Prefix::Direction) => return None,
+                        // Only actions can query the tree being mounted.
                         Stdlib::ElementFromPoint
                         | Stdlib::ElementsFromPoint
                         | Stdlib::QuerySelectorAll => return None,

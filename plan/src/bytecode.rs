@@ -542,6 +542,30 @@ mod tests {
     }
 
     #[test]
+    fn a_computed_input_cannot_query_the_mounted_tree() {
+        use stack::StackTypes;
+        let mut builder = PlanBuilder::new(0, 0);
+        let selector = builder.str(r#"[data-place~="lake"]"#);
+        let mut types = StackTypes::<32>::default();
+        for call in [
+            Stdlib::QuerySelectorAll,
+            Stdlib::ElementFromPoint,
+            Stdlib::ElementsFromPoint,
+        ] {
+            let mut body = Asm::new();
+            if call == Stdlib::QuerySelectorAll {
+                body.str(selector);
+            } else {
+                body.number(1.).number(2.);
+            }
+            body.call(call);
+            let code = body.finish();
+            let value = types.expression(builder.plan(), &code, true, None, |_, _, _, _| None);
+            assert_eq!(value, None, "{call:?}");
+        }
+    }
+
+    #[test]
     fn scalar_calls_consume_wire_arguments_in_stack_order() {
         use crate::TypeKind::{Bool, Number, String};
         use stack::{Detail::Plain, StackTypes};
