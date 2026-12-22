@@ -74,6 +74,12 @@ pub struct StagedGrids {
     pub progress_body: Option<NodeKey>,
 }
 
+#[derive(Clone, Copy)]
+pub enum Progress<'a> {
+    FlexLog(usize),
+    Grids(&'a StagedGrids),
+}
+
 pub fn may_check_offset(doc: &Document<'_>, include: impl Fn(usize) -> bool) -> bool {
     // Scripts can change both the visited elements and their expectations.
     if !doc.actions.is_empty() {
@@ -460,8 +466,7 @@ impl Checks {
             &case.hidden,
             &doc.checked,
             &empty,
-            None,
-            case.flex_progress,
+            case.flex_progress.map(Progress::FlexLog),
         )?;
         checks.check_inline_white_space(doc, case)?;
         Ok(checks)
@@ -503,8 +508,7 @@ impl Checks {
             usize,
             std::collections::BTreeMap<String, String>,
         >,
-        grids: Option<&StagedGrids>,
-        flex_progress: Option<usize>,
+        progress: Option<Progress<'_>>,
     ) -> Result<Self, String> {
         let mut by_element = Vec::new();
         for visits in visit_lists {
@@ -518,10 +522,15 @@ impl Checks {
                 attr_overrides,
                 &mut by_element,
             )?;
-            if by_element.len() == before
-                && !matches!((grids, visits.as_slice()), (Some(series), [_, grid, ..]) if series.pending.contains(grid))
-                && !matches!(visits.as_slice(), [_, log] if Some(*log) == flex_progress)
-            {
+            if by_element.len() != before {
+                continue;
+            }
+            let allowed = match (progress, visits.as_slice()) {
+                (Some(Progress::Grids(series)), [_, grid, ..]) => series.pending.contains(grid),
+                (Some(Progress::FlexLog(log)), [_, target]) => *target == log,
+                _ => false,
+            };
+            if !allowed {
                 return Err("unchecked target".into());
             }
         }
@@ -530,7 +539,10 @@ impl Checks {
         }
         Ok(Self {
             by_element,
-            progress_body: grids.and_then(|series| series.progress_body),
+            progress_body: match progress {
+                Some(Progress::Grids(series)) => series.progress_body,
+                _ => None,
+            },
         })
     }
 

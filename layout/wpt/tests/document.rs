@@ -1090,7 +1090,7 @@ impl<'a> Document<'a> {
         result.calls = calls.len();
         let mut visits = 0usize;
         for call in calls {
-            // The reading materializes computed styles on every element.
+            // Inlining the cascade can add, remove or rewrite style attributes.
             if call.selectors.reads_style() {
                 return Err("style selector".into());
             }

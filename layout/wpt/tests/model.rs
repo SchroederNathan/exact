@@ -1019,6 +1019,7 @@ pub fn convert_with_overrides(
             !styles[i].hidden && computed[i].style.position == Position::Sticky
         }),
         independent_text,
+        flex_progress: None,
         unverified_rows: Vec::new(),
         styles: &styles,
         computed: &computed,
@@ -1038,9 +1039,9 @@ pub fn convert_with_overrides(
     add.fixed_lines = add.baseline_lines().unwrap_or_default();
     add.atomic_tables = add.atomic_table_offsets().unwrap_or_default();
     add.validate_stretched_parts()?;
+    add.flex_progress = add.flex_progress_log();
     add.node(0, None, false)?;
-    let flex_progress = add.flex_progress();
-    let unverified_rows = add.unverified_rows;
+    let (unverified_rows, flex_progress) = (add.unverified_rows, add.flex_progress);
     controls::validate_box_sizing_edits(doc, &styles)?;
     trim::apply(doc, &styles, &nodes, &mut tree)?;
     subgrid::apply(doc, &styles, &nodes, &mut tree)?;
@@ -1093,6 +1094,7 @@ struct Build<'a, 'doc, 'font> {
     first_float: Option<usize>,
     checks_sticky_offset: bool,
     independent_text: BTreeSet<usize>,
+    flex_progress: Option<usize>,
     unverified_rows: Vec<usize>,
     styles: &'a [Resolved],
     computed: &'a [parity::Computed],

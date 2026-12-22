@@ -3,7 +3,7 @@
 
 use crate::{
     ahem::{FaceSizes, Font},
-    compare::{Checks, Reading, StagedGrids},
+    compare::{Checks, Progress, Reading, StagedGrids},
     document::{metadata, Child, Document},
     input::Files,
     model::{self, LaidOut},
@@ -600,8 +600,7 @@ pub fn evaluate_scripted(
             &hidden,
             &visit_lists,
             &attr_overrides,
-            grids.as_ref(),
-            None,
+            grids.as_ref().map(Progress::Grids),
         )?;
         if let Some(series) = &mut grids {
             if series.progress_body.is_none() {

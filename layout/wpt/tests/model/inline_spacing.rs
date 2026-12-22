@@ -421,7 +421,7 @@ impl Build<'_, '_, '_> {
     // check-layout-th.js counts the leading log as a test and accumulates
     // expectations over the call. The status text fits on its own line,
     // bounded by the body strut and the following block flex container.
-    pub(super) fn flex_progress(&self) -> Option<usize> {
+    pub(super) fn flex_progress_log(&self) -> Option<usize> {
         let doc = self.doc;
         let &[body, log] = doc.checked.first()?.as_slice() else {
             return None;
@@ -469,11 +469,7 @@ impl Build<'_, '_, '_> {
         if self.doc.elements[index].name != "body" {
             return false;
         }
-        if self.doc.stable_when_logging() {
-            self.flex_widths(index)
-        } else {
-            self.flex_progress().is_some()
-        }
+        self.flex_progress.is_some() || self.doc.stable_when_logging() && self.flex_widths(index)
     }
 
     pub(super) fn atomic_gaps(&self, index: usize, children: &[Child]) -> bool {
