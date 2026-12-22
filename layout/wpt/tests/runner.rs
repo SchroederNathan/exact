@@ -147,7 +147,8 @@ pub fn evaluate_scripted(
     let resolve_target =
         |target: &ElementRef| target.resolve(doc).ok_or_else(|| "script".to_owned());
     let mut styles_dirty = false;
-    let mut changed_leaf: Option<(usize, Rc<dyn MeasureLeaf>)> = None;
+    let mut changed_field = None;
+    let mut loaded_image = None;
     // Remove each root once. After commit, skip the entire subtree by DOM index.
     let mut pending_removals = BTreeSet::new();
     let mut removed = BTreeSet::new();
@@ -324,17 +325,20 @@ pub fn evaluate_scripted(
         );
         if reads_layout
             && (styles_dirty
-                || changed_leaf.is_some()
+                || changed_field.is_some()
+                || loaded_image.is_some()
                 || temporary.is_some()
                 || !pending_removals.is_empty())
         {
             laid.job.begin_txn();
-            if let Some((index, leaf)) = changed_leaf.take() {
-                let key = nodes[index];
-                if laid.job.tree().style(key) != &prev_styles[index] {
-                    laid.job.txn_set_style(key, prev_styles[index].clone());
-                }
-                laid.job.txn_set_leaf(key, Some(leaf));
+            if let Some(index) = changed_field.take() {
+                // Fixed field sizing depends on the column count even after a
+                // value edit. Revalidate the measured leaf at the next read.
+                let metrics = model::field_metrics(&doc.elements[index])?;
+                laid.job.txn_set_leaf(nodes[index], Some(Rc::new(metrics)));
+            }
+            if let Some((index, src)) = loaded_image.take() {
+                crate::replaced::load_png(&mut laid.job, nodes[index], src, path, files)?;
             }
             if let Some((grid, size)) = temporary.take() {
                 let child = laid.job.txn_insert(
@@ -384,14 +388,11 @@ pub fn evaluate_scripted(
         }
         let indices = match action {
             ScriptAction::SetInputValue(index) => {
-                let metrics = model::field_metrics(&doc.elements[*index])?;
-                changed_leaf = Some((*index, Rc::new(metrics)));
+                changed_field = Some(*index);
                 continue;
             }
             ScriptAction::LoadImage { index, src } => {
-                let image = crate::replaced::ReplacedInfo::loaded_png(src, path, files)?;
-                let leaf = image.measurement(&mut prev_styles[*index], std::iter::empty(), None)?;
-                changed_leaf = Some((*index, leaf));
+                loaded_image = Some((*index, src.as_str()));
                 continue;
             }
             ScriptAction::TemporaryGridItem { grid, size } => {

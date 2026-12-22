@@ -1,7 +1,8 @@
 use crate::input::{related, Files};
 use exact_layout::{
-    AspectRatio, BoxStyle, Display, FlexDirection, FloatSide, LayoutUnit, LeafFailure, LeafMetrics,
-    LeafSizing, LengthValue, MeasureLeaf, Position, Writing,
+    AspectRatio, BoxStyle, Display, FlexDirection, FloatSide, LayoutSession, LayoutTree,
+    LayoutUnit, LeafFailure, LeafMetrics, LeafSizing, LengthValue, MeasureLeaf, NodeKey, Position,
+    Writing,
 };
 use std::rc::Rc;
 
@@ -97,19 +98,33 @@ pub struct ReplacedInfo {
     presentational_ratio: Option<(f64, f64)>,
 }
 
-impl ReplacedInfo {
-    pub fn loaded_png(src: &str, path: &str, files: &Files) -> Result<Self, String> {
-        let (w, h) = related(files, path, src)
-            .and_then(parse_png_size)
-            .ok_or("img png")?;
-        Ok(Self {
-            dimensions: Dimensions::Natural([w as f32, h as f32]),
-            ratio: Some((w.into(), h.into())),
-            presentational_size: [None, None],
-            presentational_ratio: None,
-        })
-    }
+// The load check excludes authored ratios and dimension hints. The leaf and
+// its containing flex row must see the same natural ratio in this transaction.
+pub fn load_png(
+    job: &mut LayoutSession,
+    key: NodeKey,
+    src: &str,
+    path: &str,
+    files: &Files,
+) -> Result<(), String> {
+    let (dimensions, ratio) = related(files, path, src)
+        .and_then(parse_png_size)
+        .map(raster)
+        .ok_or("img png")?;
+    let image = ReplacedInfo {
+        dimensions,
+        ratio,
+        presentational_size: [None, None],
+        presentational_ratio: None,
+    };
+    let mut style = job.tree().style(key).clone();
+    let leaf = image.measurement(&mut style, std::iter::empty(), None)?;
+    job.txn_set_style(key, style);
+    job.txn_set_leaf(key, Some(leaf));
+    Ok(())
+}
 
+impl ReplacedInfo {
     pub fn css_sized_without_src(&self) -> bool {
         matches!(self.dimensions, Dimensions::CssOnly { missing_src: true })
     }
@@ -315,7 +330,7 @@ fn svg_ratio(size: Option<[f32; 2]>, view_box: Option<(f64, f64)>) -> Option<(f6
 }
 
 /// Extract natural size/ratio from an SVG document (root `<svg ...>` tag).
-fn parse_svg_image(bytes: &[u8]) -> Result<(Option<[f32; 2]>, Option<(f64, f64)>), String> {
+fn parse_svg_image(bytes: &[u8]) -> Result<(Dimensions, Option<(f64, f64)>), String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "svg encoding".to_owned())?;
     let start = text.find("<svg").ok_or_else(|| "svg image".to_owned())?;
     let rest = &text[start..];
@@ -350,20 +365,24 @@ fn parse_svg_image(bytes: &[u8]) -> Result<(Option<[f32; 2]>, Option<(f64, f64)>
         (Some((w, false)), Some((h, false))) => Some([w, h]),
         _ => None,
     };
-    Ok((size, svg_ratio(size, vb)))
+    Ok((
+        size.map_or(Dimensions::DefaultObject, Dimensions::Natural),
+        svg_ratio(size, vb),
+    ))
+}
+
+fn raster((w, h): (u32, u32)) -> (Dimensions, Option<(f64, f64)>) {
+    (
+        Dimensions::Natural([w as f32, h as f32]),
+        Some((f64::from(w), f64::from(h))),
+    )
 }
 
 fn resolve_img_data(
     src: &str,
     doc_path: &str,
     files: &Files,
-) -> Result<(Option<[f32; 2]>, Option<(f64, f64)>), String> {
-    let raster = |(w, h): (u32, u32)| {
-        (
-            Some([w as f32, h as f32]),
-            Some((f64::from(w), f64::from(h))),
-        )
-    };
+) -> Result<(Dimensions, Option<(f64, f64)>), String> {
     if let Some(rest) = src.strip_prefix("data:") {
         let (meta, payload) = rest.split_once(',').ok_or_else(|| "img src".to_owned())?;
         let is_b64 = meta.ends_with(";base64");
@@ -455,11 +474,7 @@ pub fn resolve_replaced(
                 _ => None,
             };
             let (dimensions, ratio) = if let Some(src) = src {
-                let (size, ratio) = resolve_img_data(src, doc_path, files)?;
-                (
-                    size.map_or(Dimensions::DefaultObject, Dimensions::Natural),
-                    ratio,
-                )
+                resolve_img_data(src, doc_path, files)?
             } else if doc.loading_image() == Some(index) {
                 (Dimensions::Pending, None)
             } else if let (Some((w, false)), Some((h, false))) = (attr_w, attr_h) {

@@ -724,8 +724,9 @@ impl<'a> Document<'a> {
     }
 
     pub fn loading_image(&self) -> Option<usize> {
-        match self.actions.first()? {
-            ScriptAction::LoadImage { index, .. } => Some(*index),
+        // A style edit would rebuild the box from markup that still lacks src.
+        match self.actions.as_slice() {
+            [ScriptAction::LoadImage { index, .. }, ScriptAction::Check { .. }] => Some(*index),
             _ => None,
         }
     }

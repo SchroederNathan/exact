@@ -22,7 +22,7 @@ pub(crate) const ROW: &str = r#"<style>.row {display:flex}</style>
       function loaded() { checkLayout('#t') }
     </script>"#;
 
-fn run(page: &str) -> Run {
+fn images() -> crate::Files {
     let mut files = fixture_files();
     // Only IHDR supplies dimensions. The browser replay uses complete PNGs.
     let header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0";
@@ -31,10 +31,14 @@ fn run(page: &str) -> Run {
         bytes.extend([w, 0, 0, 0, h]);
         files.insert(format!("images/{name}.png"), bytes);
     }
+    files
+}
+
+fn run(page: &str) -> Run {
     crate::evaluate(
         &format!("<!doctype html>{HARNESS}{page}"),
         "seed.html",
-        &files,
+        &images(),
         &Font::read(None).unwrap(),
         |_| true,
     )
@@ -213,6 +217,10 @@ fn a_later_source_write_requires_its_own_image_load_handler() {
             "<div id=\"log\">",
             "<body onload=\"checkLayout('#t')\"><div id=\"log\">",
         ),
+        row.replace(
+            "checkLayout('#t')",
+            "document.getElementById('photo').style.width = '12px'; checkLayout('#t')",
+        ),
         row.replace("checkLayout('#t')", "checkLayout('#t');done()"),
         row.replace("checkLayout('#t')", "checkLayout('#t',false)"),
         row.replace("#t", "#log"),
@@ -251,26 +259,47 @@ fn row_sizes_must_be_independent_of_progress_text_and_font_fallback() {
 }
 
 #[test]
-fn the_first_layout_has_no_intrinsic_size_or_ratio() {
-    use exact_layout::{LayoutTree, LayoutUnit};
+fn the_image_gains_its_natural_dimensions_and_preferred_ratio_together() {
+    use exact_layout::{AspectRatio, Budget, LayoutTree, LayoutUnit, LeafSizing};
 
-    let files = fixture_files();
+    let files = images();
     let source = format!("<!doctype html>{HARNESS}{ROW}");
     let html = crate::Html::parse_document(&source);
     let doc = crate::Document::parse(&html, &source, "seed.html", &files).unwrap();
     let case =
         crate::model::convert(&doc, "seed.html", &files, &Font::read(None).unwrap()).unwrap();
     let key = case.nodes[doc.unique_id("photo").unwrap()];
-    let laid = case.run().unwrap();
-    let tree = laid.job.tree();
-    let leaf = tree
-        .leaf_source(key)
-        .flatten()
-        .unwrap()
-        .measure([None; 2])
-        .unwrap();
-    assert_eq!(leaf.size, [LayoutUnit::ZERO; 2]);
-    assert!(!leaf.has_natural_size);
-    assert_eq!(leaf.ratio, None);
-    assert_eq!(tree.style(key).aspect_ratio, None);
+    let mut job = case.run().unwrap().job;
+    let metrics = |job: &exact_layout::LayoutSession| {
+        job.tree()
+            .leaf_source(key)
+            .flatten()
+            .unwrap()
+            .measure([None; 2])
+            .unwrap()
+    };
+    let initial = metrics(&job);
+    assert_eq!(initial.size, [LayoutUnit::ZERO; 2]);
+    assert!(!initial.has_natural_size);
+    assert_eq!(initial.ratio, None);
+    assert_eq!(job.tree().style(key).aspect_ratio, None);
+
+    job.begin_txn();
+    crate::replaced::load_png(&mut job, key, "images/wide.png", "seed.html", &files).unwrap();
+    let loaded = metrics(&job);
+    assert_eq!(loaded.size, [60., 30.].map(crate::parity::unit));
+    assert!(loaded.has_natural_size);
+    assert_eq!(loaded.ratio, Some(2.));
+    let style = job.tree().style(key);
+    assert_eq!(style.aspect_ratio, Some(AspectRatio::new(60., 30.)));
+    assert_eq!(
+        style.leaf_sizing,
+        LeafSizing::Replaced {
+            ratio_from_host: true
+        }
+    );
+
+    while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+    assert_eq!(metrics(&job), initial);
+    assert_eq!(job.tree().style(key).aspect_ratio, None);
 }
