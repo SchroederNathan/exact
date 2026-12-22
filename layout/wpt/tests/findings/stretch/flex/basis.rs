@@ -234,6 +234,24 @@ fn an_orthogonal_row_item_fits_a_known_cross_size_before_ratio_transfer() {
             (
                 "content",
                 "19px",
+                "align-self:start;min-height:0;max-height:min-content",
+                [19, 10],
+            ),
+            (
+                "content",
+                "19px",
+                "align-self:start;min-height:24px;max-height:fit-content",
+                [48, 24],
+            ),
+            (
+                "auto",
+                "19px",
+                "align-self:start;min-height:24px;max-height:fit-content",
+                [19, 24],
+            ),
+            (
+                "content",
+                "19px",
                 "height:60px;align-self:start;max-height:fit-content",
                 [19, 10],
             ),
@@ -399,6 +417,25 @@ fn wrapping_columns_keep_the_preferred_width_contribution_before_distribution() 
                 CHECK,
             );
         }
+    }
+}
+
+#[test]
+fn a_wrapping_column_measures_the_intrinsic_maximum_before_flexing_its_items() {
+    for (basis, width, height) in [("content", 17, 9), ("11px", 22, 11)] {
+        let item = format!(
+            r#"<div style="display:flex;aspect-ratio:2;flex:0 0 {basis};max-width:min-content"
+                    data-expected-width="{width}" data-expected-height="{height}">
+                <div style="width:17px;height:21px;flex:none"></div>
+            </div>"#
+        );
+        admit(
+            &format!(
+                r#"<div id="t" style="display:inline-flex;flex-flow:column wrap;height:72px;align-items:start"
+                        data-expected-width="17">{item}{item}</div>"#
+            ),
+            CHECK,
+        );
     }
 }
 
