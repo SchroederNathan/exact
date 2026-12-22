@@ -836,6 +836,20 @@ impl Checks {
                 return Err("font".into());
             }
         }
+        // The inline edge can wrap independently of its neighbor in
+        // the original DOM. Require both anonymous runs to fit (CSS 2 §9.2.1.1).
+        for &i in &laid.lines.split_runs {
+            let f = &frames.get(&nodes[i]).ok_or("block in inline")?.fragment;
+            let width =
+                f.size.width - f.border.left - f.border.right - f.padding.left - f.padding.right;
+            if f.lines.is_some_and(|lines| {
+                laid.job.arena().with_lines(lines, |rows| {
+                    rows.len() > 2 || rows.iter().any(|row| row.used > width)
+                })
+            }) {
+                return Err("block in inline".into());
+            }
+        }
         if self.progress_body.is_some() && !laid.lines.plain_progress {
             return Err("harness log".into());
         }
