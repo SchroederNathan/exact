@@ -9,6 +9,8 @@ fn uikit_blurs_standalone_text_and_refuses_other_filter_surfaces() {
     for quiet in [
         r#""none""#,
         r#""blur(0px)""#,
+        r#""""#,
+        r#"(active ? "none" : "unset")"#,
         r#"(active ? "none" : "blur(0px)")"#,
     ] {
         let quiet = contract::compile(&source.replace(r#"(active ? "blur(2px)" : "none")"#, quiet))
