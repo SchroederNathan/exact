@@ -9,6 +9,85 @@ use Detail::{
 };
 use Kind::{Bool, List, Number, Option as Optional, Record, String};
 
+/// Check every frame read in a validated expression, including dormant arms.
+/// Simple expressions need no local stack or table of branch destinations.
+pub fn inputs_in_scope(code: &[u8], mut available: impl FnMut(Op, usize) -> bool) -> bool {
+    use Op::*;
+    let mut check_flow = false;
+    for step in super::instructions(code) {
+        let Ok(step) = step else { return false };
+        let arg = step.args[0] as usize;
+        match step.op {
+            LoadSlot | LoadDerive | LoadParam | LoadItem | LoadIndex | LoadBound => {
+                if !available(step.op, arg) {
+                    return false;
+                }
+            }
+            Jump | JumpIfNone | JumpIfFalse => check_flow |= arg == code.len(),
+            LoadLocal | BindLocal | DropLocal | Map | Filter => check_flow = true,
+            _ => {}
+        }
+    }
+    !check_flow || locals_in_scope(code).is_some()
+}
+
+// Outside a callback a local must exist on every incoming path. Within
+// a callback all paths must agree on the stack carried to the next item.
+fn locals_in_scope(code: &[u8]) -> Option<()> {
+    use Op::{BindLocal, DropLocal, Filter, Jump, JumpIfFalse, JumpIfNone, LoadLocal, Map, Return};
+    let mut reader = crate::bytes::Reader::new(code);
+    let mut depths = alloc::vec![u32::MAX; code.len() + 1];
+    let mut callbacks = Vec::<(usize, u32)>::new();
+    depths[0] = 0;
+    while !reader.is_empty() {
+        let step = super::decode(&mut reader).ok()?;
+        while callbacks.last().is_some_and(|&(end, _)| end == step.pc) {
+            callbacks.pop();
+        }
+        let mut depth = depths[step.pc];
+        if depth == u32::MAX {
+            continue;
+        }
+        let mut reach = |target, depth: u32, callback: Option<&(usize, u32)>| {
+            let incoming = depths.get_mut(target)?;
+            if let Some(&(end, floor)) = callback {
+                if target == end {
+                    return (depth == floor).then_some(());
+                }
+                if *incoming != u32::MAX && *incoming != depth {
+                    return None;
+                }
+            }
+            *incoming = depth.min(*incoming);
+            Some(())
+        };
+        let arg = step.args[0] as usize;
+        match step.op {
+            LoadLocal if arg >= depth as usize => return None,
+            BindLocal => depth += 1,
+            DropLocal if depth <= callbacks.last().map_or(0, |&(_, floor)| floor) => return None,
+            DropLocal => depth -= 1,
+            Jump | JumpIfFalse | JumpIfNone | Map | Filter => {
+                reach(arg, depth, callbacks.last())?;
+                if step.op == Jump {
+                    continue;
+                }
+                if matches!(step.op, Map | Filter) {
+                    // An empty list skips the body. Each iteration adds item and index.
+                    (arg > reader.position()).then_some(())?;
+                    depth += 2;
+                    callbacks.push((arg, depth));
+                }
+            }
+            Return if !callbacks.is_empty() => return None,
+            Return => continue,
+            _ => {}
+        }
+        reach(reader.position(), depth, callbacks.last())?;
+    }
+    (depths[code.len()] == u32::MAX).then_some(())
+}
+
 /// An operand's outer kind and the type information needed by its consumer.
 pub type Operand = (Kind, Detail);
 

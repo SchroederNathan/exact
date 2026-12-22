@@ -485,6 +485,10 @@ mod tests {
             body.jump(end).place(another).number(3.).place(end);
             let mut types = StackTypes::<32>::default();
             let code = body.finish();
+            assert_eq!(
+                stack::inputs_in_scope(&code, |_, _| false),
+                !matches!(damage, Some(Opcode::BindLocal | Opcode::DropLocal))
+            );
             let value = types.expression(p, &code, true, None, |_, _, _, _| None);
             if damage.is_none() {
                 let (kind, items) = value.unwrap();

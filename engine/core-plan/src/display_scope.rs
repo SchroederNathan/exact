@@ -429,15 +429,12 @@ impl<'p> DisplayScope<'p> {
         resolved: &[Readiness],
         callers: Option<&Callers>,
     ) -> Readiness {
+        use Opcode as Op;
         let p = self.plan;
         let mut ready = 0u8;
-        let code = p.code_at(expr);
-        let mut check_flow = false;
         let payload = guard_payload::<COMPONENTS, true>;
-        for step in crate::code::Scan::instructions(&code) {
-            use Opcode as Op;
-            let index = step.args[0] as usize;
-            let owner = match step.op {
+        let available = |op, index: usize| {
+            let owner = match op {
                 Op::LoadSlot => {
                     let slot = &p.slots[index];
                     if slot.owner.is_some() {
@@ -450,28 +447,17 @@ impl<'p> DisplayScope<'p> {
                     ready |= resolved[index];
                     p.derives[index].owner
                 }
-                Op::LoadItem | Op::LoadIndex | Op::LoadBound
-                    if payload(p, callers, arm, index, step.op).is_none() =>
-                {
-                    return UNAVAILABLE;
+                Op::LoadItem | Op::LoadIndex | Op::LoadBound => {
+                    return payload(p, callers, arm, index, op).is_some();
                 }
-                Op::Jump | Op::JumpIfNone | Op::JumpIfFalse => {
-                    check_flow |= index == code.len();
-                    continue;
-                }
-                Op::LoadLocal | Op::BindLocal | Op::DropLocal | Op::Map | Op::Filter => {
-                    check_flow = true;
-                    continue;
-                }
-                Op::LoadParam => return UNAVAILABLE,
-                _ => continue,
+                _ => return false,
             };
             if ready & UNAVAILABLE != 0 {
-                return UNAVAILABLE;
+                return false;
             }
-            let Some(owner) = owner else { continue };
-            let visible = if let Some(c) = callers {
-                let derive = (step.op == Op::LoadDerive).then(|| resolved[index]);
+            let Some(owner) = owner else { return true };
+            if let Some(c) = callers {
+                let derive = (op == Op::LoadDerive).then(|| resolved[index]);
                 let accessible =
                     |_, across: bool| !across || derive.is_none_or(|d| d & CALLER_ONLY == 0);
                 let owns = |id, _| id == owner;
@@ -479,15 +465,13 @@ impl<'p> DisplayScope<'p> {
                     && guard_frames::<true, true>(p, Some(&c.fills), arm, owns, accessible)
             } else {
                 p.frame_cut(arm, Some(owner)).is_some()
-            };
-            if !visible {
-                return UNAVAILABLE;
             }
+        };
+        if exact_plan::bytecode::stack::inputs_in_scope(&p.code_at(expr), available) {
+            ready
+        } else {
+            UNAVAILABLE
         }
-        if check_flow && !crate::code::valid_guard_flow(&code) {
-            return UNAVAILABLE;
-        }
-        ready
     }
 
     fn input_readiness<const COMPONENTS: bool>(&self) -> Vec<Readiness> {

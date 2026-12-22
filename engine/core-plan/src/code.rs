@@ -1,6 +1,6 @@
 use crate::sites::{node_bindings, BindingKey};
-use alloc::{vec, vec::Vec};
-use exact_plan::{bytecode::Instruction, bytes::Reader, BindingsRow, Opcode, Plan, Stdlib, StrId};
+use alloc::vec::Vec;
+use exact_plan::{bytecode::Instruction, BindingsRow, Opcode, Plan, Stdlib, StrId};
 
 #[derive(Default)]
 pub(crate) struct Scan {
@@ -835,71 +835,6 @@ pub(crate) use scalar::{boolean_choice, filter_choice};
 pub(crate) use scalar::{frame_kind, scalar_choice};
 
 mod scalar;
-
-// Check all paths against core-eval’s callback rules. Plan validation keeps
-// jumps forward and within the callback or at its end.
-pub(crate) fn valid_guard_flow(code: &[u8]) -> bool {
-    use Opcode::{BindLocal, DropLocal, Filter, Jump, JumpIfFalse, JumpIfNone, LoadLocal, Map};
-    let mut reader = Reader::new(code);
-    let mut depths = vec![u32::MAX; code.len() + 1];
-    let mut callbacks = Vec::<(usize, u32)>::new();
-    depths[0] = 0;
-    while !reader.is_empty() {
-        let pc = reader.position();
-        while callbacks.last().is_some_and(|&(end, _)| end == pc) {
-            callbacks.pop();
-        }
-        let mut depth = depths[pc];
-        let (op, args) = exact_core_eval::instruction(&mut reader).expect("validated instruction");
-        if depth == u32::MAX {
-            continue;
-        }
-        // An empty list already sends the caller's depth to the continuation.
-        // Each iteration must leave just the item and index above that depth.
-        let mut reaches = |target: usize, depth: u32, callback: Option<&(usize, u32)>| {
-            let incoming = &mut depths[target];
-            if let Some(&(end, floor)) = callback {
-                if target == end {
-                    return depth == floor;
-                }
-                if *incoming != u32::MAX && *incoming != depth {
-                    return false;
-                }
-            }
-            *incoming = (*incoming).min(depth);
-            true
-        };
-        match op {
-            LoadLocal if args[0] >= u64::from(depth) => return false,
-            BindLocal => depth += 1,
-            DropLocal if depth <= callbacks.last().map_or(0, |&(_, floor)| floor) => return false,
-            DropLocal => depth -= 1,
-            Jump | JumpIfFalse | JumpIfNone | Filter | Map => {
-                let target = args[0] as usize;
-                if !reaches(target, depth, callbacks.last()) {
-                    return false;
-                }
-                match op {
-                    Jump => continue,
-                    Map | Filter if target == reader.position() => return false,
-                    Map | Filter => {
-                        depth += 2;
-                        callbacks.push((target, depth));
-                    }
-                    _ => {}
-                }
-            }
-            Opcode::Return if !callbacks.is_empty() => return false,
-            Opcode::Return => continue,
-            _ => {}
-        }
-        if !reaches(reader.position(), depth, callbacks.last()) {
-            return false;
-        }
-    }
-    // A reachable continuation past the last return leaves the caller without a result.
-    depths[code.len()] == u32::MAX
-}
 
 /// A length can read one root slot or choose literals with a root Boolean.
 /// The closed value scan checks the guard type and both jump targets.
