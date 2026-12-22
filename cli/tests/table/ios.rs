@@ -41,6 +41,25 @@ fn ios_locates_a_refused_filter_in_an_account_collection() {
         assert!(!finding.message.contains("format-7"));
     }
     assert!(errors.next().is_none());
+    let mixed = source.replace(
+        "filter=(query.trim())",
+        "filter=(query.trim())\n        text \"Lake\" filter=\"contrast(1.5)\"",
+    );
+    let (out, _) = run(
+        "exact check ios",
+        &[("app.contract", mixed.as_bytes()), ("app.json", manifest)],
+    );
+    assert_eq!(out.findings.len(), 2, "{:?}", out.findings);
+    for (key, declaration) in [
+        ("style-binding.computed", "filter=(query.trim())"),
+        ("value.style.filter", r#"filter="contrast(1.5)""#),
+    ] {
+        let error = finding(&out, key).unwrap();
+        let range = error.range.as_ref().unwrap();
+        assert_eq!(range.start, mixed.find(declaration).unwrap());
+        assert_eq!(&mixed[range.start..range.end], "filter");
+        assert!(error.expected.as_deref().unwrap().contains("64px"));
+    }
     let fixed = source.replace(
         "query.trim()",
         r#"query.trim().isEmpty() ? "none" : "blur(4px)""#,
@@ -50,6 +69,28 @@ fn ios_locates_a_refused_filter_in_an_account_collection() {
         &[("app.contract", fixed.as_bytes()), ("app.json", manifest)],
     );
     assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+}
+
+#[test]
+fn ios_distinguishes_an_invalid_filter_from_an_unsupported_surface() {
+    let source = r##"component App:
+  view:
+    column:
+      text "Lake" filter="contrast(1.5)"
+      text "Sea" background-color="light-dark(#ff0000, #000000)" filter="blur(4px)"
+"##;
+    let (out, _) = run("exact check ios", &[("app.contract", source.as_bytes())]);
+    assert_eq!(out.findings.len(), 2, "{:?}", out.findings);
+    for (line, hint, wrong) in [(4, "64px", "wrapper"), (5, "wrapper", "64px")] {
+        let error = out
+            .findings
+            .iter()
+            .find(|err| err.range.as_ref().is_some_and(|range| range.line == line))
+            .unwrap();
+        assert_eq!(error.actual.as_deref(), Some("value.style.filter"));
+        let advice = error.expected.as_deref().unwrap();
+        assert!(advice.contains(hint) && !advice.contains(wrong), "{advice}");
+    }
 }
 
 #[test]

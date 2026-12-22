@@ -39,7 +39,8 @@ fn android_canvas_links_refuse_open_url_without_the_bridge() {
             "component App:\n  state n = 0\n  action go:\n    {body}\n  view:\n    button press=go:\n      text \"Open\"\n"
         ))
         .unwrap();
-        super::emit_for(&plan, false, false, false, canvas, false, false).map(|(links, _)| links)
+        super::emit_for(&plan, false, false, false, canvas, false, false, None)
+            .map(|(links, ..)| links)
     };
     // The same button and action without openURL emits, so only the command decides.
     let drain = |links: &str| {

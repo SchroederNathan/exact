@@ -1,4 +1,4 @@
-use super::{emit_for_with_sites, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
+use super::{emit_for, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
 use exact_core_plan::{AdmissionSite, BindingKey};
 use exact_kernel_style::StyleId;
 use exact_plan::{BindingsId, BindingsRow, EventKind::Scrolldragstart, Plan};
@@ -38,8 +38,9 @@ pub fn emit_native_with_colours(
         native_cfg,
         literal_colours,
         false,
+        None,
     )
-    .map(|(src, _)| src)
+    .map(|(src, ..)| src)
 }
 
 #[derive(Clone, Copy)]
@@ -59,11 +60,16 @@ macro_rules! apple_emitter {
             native: bool,
             scene_admission: bool,
         ) -> Result<String, String> {
-            let target = Some(NativeTarget {
-                scene_admission: native.then_some(scene_admission),
-                host: AdmissionHost::$host,
-            });
-            emit_for(p, false, with_images, tier2, target, true, $development).map(|(src, _)| src)
+            emit_apple_with_sites(
+                p,
+                with_images,
+                tier2,
+                AdmissionHost::$host,
+                native.then_some(scene_admission),
+                $development,
+                &mut Vec::new(),
+            )
+            .map(|(src, _)| src)
         }
     };
 }
@@ -81,9 +87,9 @@ pub fn emit_apple_with_sites(
     host: AdmissionHost,
     scene_admission: Option<bool>,
     development: bool,
-    paint_gaps: &mut Vec<AdmissionSite>,
+    paint_gaps: &mut Vec<PaintGap>,
 ) -> Result<(String, u32), String> {
-    emit_for_with_sites(
+    emit_for(
         p,
         false,
         with_images,
@@ -94,7 +100,7 @@ pub fn emit_apple_with_sites(
         }),
         true,
         development,
-        paint_gaps,
+        Some(paint_gaps),
     )
     .map(|(src, _, mask)| (src, mask))
 }
@@ -296,7 +302,7 @@ pub fn admit_ios_with_sites(
     plan: &Plan,
     with_images: bool,
     account: bool,
-    sites: &mut Vec<AdmissionSite>,
+    sites: &mut Vec<PaintGap>,
 ) -> Result<Admission, String> {
     let mut links = DYNAMIC_LITERAL_COLOURS.in_column(StyleColumn::Ios);
     if account {
@@ -311,7 +317,7 @@ pub(super) fn admit_product(
     target: AdmissionHost,
     mut links: super::Links,
     with_images: bool,
-    sites: &mut Vec<AdmissionSite>,
+    sites: &mut Vec<PaintGap>,
 ) -> Result<(Admission, u32), String> {
     sites.clear();
     let host = target.presenter();
@@ -320,51 +326,27 @@ pub(super) fn admit_product(
     if with_images {
         links.property_mask |= exact_core_plan::IMAGES;
     }
-    let uikit = host == AdmissionHost::UIKit;
-    let mut computed = Vec::new();
+    let mut gaps = Vec::new();
+    let mut filter = false;
     let admission = links.admit_on(target, plan, |site, key| {
-        if uikit && key == "style-binding.computed" {
-            computed.push(site);
+        if host == AdmissionHost::UIKit {
+            let Some(key) = [COMPUTED, FILTER_VALUE].into_iter().find(|&k| k == key) else {
+                return;
+            };
+            if let Some(id) = site.binding(plan).and_then(|b| b.style_id()) {
+                filter |= id == StyleId::Filter;
+                gaps.push((key, site));
+            }
         }
     })?;
-    // Forward a mixed group only when every refusal has its own style site.
-    let style = |site: &AdmissionSite| site.binding(plan)?.style_id();
-    if uikit
-        && admission.missing.len() == 1
-        && admission.missing.get("style-binding.computed") == Some(&computed.len())
-        && computed
-            .iter()
-            .any(|site| style(site) == Some(StyleId::Filter))
-        && computed.iter().all(|site| style(site).is_some())
-    {
-        *sites = computed;
+    // A partial set of sites would hide an unrelated admission failure.
+    if filter && admission.missing.values().sum::<usize>() == gaps.len() {
+        *sites = gaps;
         sites.extend(unlinked_uikit_paint(plan, &admission.missing));
-        return Err(paint_refusal(plan, sites));
+        return Err(paint_refusal(plan, sites).0);
     }
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     Ok((admission, providers))
-}
-
-pub(super) fn emit_for(
-    p: &Plan,
-    terminal: bool,
-    images: bool,
-    tier2: bool,
-    target: Option<NativeTarget>,
-    literal_colours: bool,
-    development: bool,
-) -> Result<(String, bool), String> {
-    emit_for_with_sites(
-        p,
-        terminal,
-        images,
-        tier2,
-        target,
-        literal_colours,
-        development,
-        &mut Vec::new(),
-    )
-    .map(|(src, data, _)| (src, data))
 }
 
 pub(super) fn supports_open_paint(
@@ -381,6 +363,10 @@ pub(super) fn supports_open_paint(
                     Some(F::Fill | F::Stroke | F::CaretColor | F::ColorScheme)
                 ))
 }
+
+pub const COMPUTED: &str = "style-binding.computed";
+pub const FILTER_VALUE: &str = "value.style.filter";
+pub type PaintGap = (&'static str, AdmissionSite);
 
 pub const UIKIT_PAINT_REPAIR: &str = r#"Choose supported literal values in every branch. For example, use color-scheme=(scheme == "dark" ? "dark" : "light")."#;
 pub const UIKIT_FILTER_REPAIR: &str = r#"Choose none or a literal blur between 0px and 64px. Use a string in scope, as in filter=(query.trim().isEmpty() ? "none" : "blur(4px)")."#;
@@ -403,7 +389,7 @@ pub fn uikit_filter_repair<'a>(
 pub fn unlinked_uikit_paint<'a>(
     p: &'a Plan,
     missing: &'a exact_core_plan::Counts,
-) -> impl Iterator<Item = AdmissionSite> + 'a {
+) -> impl Iterator<Item = PaintGap> + 'a {
     let forms = exact_core_plan::guarded_forms::<{ super::STYLE_CHOICES }>;
     p.bindings.iter().enumerate().filter_map(move |(index, b)| {
         let id = b.style_id()?;
@@ -417,7 +403,7 @@ pub fn unlinked_uikit_paint<'a>(
         {
             return None;
         }
-        Some(AdmissionSite::Binding(BindingsId(index as u32)))
+        Some((COMPUTED, AdmissionSite::Binding(BindingsId(index as u32))))
     })
 }
 
@@ -436,8 +422,17 @@ fn is_paint(id: StyleId) -> bool {
     id == StyleId::PlaceholderColor || exact_core_plan::paint::field(id.name()).is_some()
 }
 
-pub fn paint_refusal(p: &Plan, gaps: &[AdmissionSite]) -> String {
-    let mut bindings = gaps.iter().filter_map(|&site| site.binding(p));
+pub fn paint_refusal(p: &Plan, gaps: &[PaintGap]) -> (String, &'static str) {
+    use AdmissionSite::NodeBinding;
+    if gaps
+        .iter()
+        .any(|g| matches!(g, &(FILTER_VALUE, NodeBinding(..))))
+    {
+        let hint = "Apply filter to a standalone text label or image. Move the background and border to a wrapper.";
+        let message = format!("UIKit cannot draw this foreground blur ({FILTER_VALUE}). {hint}");
+        return (message, hint);
+    }
+    let mut bindings = gaps.iter().filter_map(|&(_, site)| site.binding(p));
     let paint = bindings.clone().filter_map(|b| b.style_id()).all(is_paint);
     let fields: BTreeSet<_> = bindings
         .clone()
@@ -454,7 +449,8 @@ pub fn paint_refusal(p: &Plan, gaps: &[AdmissionSite]) -> String {
     } else {
         "cannot evaluate"
     };
-    format!("The specialized iOS product {problem} {fields}. {repair}")
+    let message = format!("The specialized iOS product {problem} {fields}. {repair}");
+    (message, repair)
 }
 
 /// Admission for the static Android source host (LLP 1209.002 D1).

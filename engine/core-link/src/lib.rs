@@ -25,15 +25,16 @@ pub(crate) use exact_core_plan::literal_value;
 use layout::driver;
 pub use layout::layout_link;
 mod native;
+use native::NativeTarget;
 pub use native::{
     admit_ios, admit_ios_account, admit_ios_with_sites, android_presenter_refusals,
     app_clipboard_writer, check_android_commands, check_android_static_plan, clipboard_writer,
     emit_appkit, emit_appkit_development, emit_apple_with_sites, emit_module_development,
     emit_native, emit_native_with_colours, emit_uikit, emit_uikit_development, enable_plan_updates,
     paint_refusal, uikit_filter_repair, uikit_paint_repair, unlinked_uikit_paint,
-    AndroidPresenterRefusal, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
+    AndroidPresenterRefusal, PaintGap, COMPUTED, FILTER_VALUE, UIKIT_FILTER_REPAIR,
+    UIKIT_PAINT_REPAIR,
 };
-use native::{emit_for, NativeTarget};
 mod post_stream;
 pub use post_stream::PostStream;
 mod predicates;
@@ -425,7 +426,7 @@ fn emit_current(p: &Plan, images: bool, tier2: bool, development: bool) -> Resul
             scene_admission: None,
         });
     let images = images || exact_core_plan::IMAGE_NODES;
-    emit_for(p, false, images, tier2, canvas, false, development).map(|(src, _)| src)
+    emit_for(p, false, images, tier2, canvas, false, development, None).map(|(src, ..)| src)
 }
 
 /// A Rust expression for the plan's runtime links. Matching the complete
@@ -457,13 +458,13 @@ pub fn emit_images_tier2(p: &Plan) -> Result<String, String> {
 /// evaluators, styles, regions, clips, and sources `p` actually uses so shipped TUI
 /// binaries omit `exact-core-link` and the runtime style parser (P9).
 pub fn emit_terminal(p: &Plan) -> Result<String, String> {
-    emit_for(p, true, false, false, None, false, false).map(|(src, _)| src)
+    emit_for(p, true, false, false, None, false, false, None).map(|(src, ..)| src)
 }
 
 /// Emit a self-contained Rust module defining `LINKS`, `DATA`, `EDITS`, `ROUTES`,
 /// `SELECT`, `TerminalHost`, and `boot` for a product-linked terminal binary.
 pub fn emit_terminal_module(p: &Plan) -> Result<String, String> {
-    let (links, uses_data) = emit_for(p, true, false, false, None, false, false)?;
+    let (links, uses_data, _) = emit_for(p, true, false, false, None, false, false, None)?;
     let mut out = String::new();
     writeln!(
         out,
@@ -504,7 +505,7 @@ fn selected(enabled: bool, link: &str) -> &str {
     }
 }
 
-fn emit_for_with_sites(
+fn emit_for(
     p: &Plan,
     terminal_surface: bool,
     with_images: bool,
@@ -512,8 +513,10 @@ fn emit_for_with_sites(
     native_target: Option<NativeTarget>,
     literal_colours: bool,
     module_development: bool,
-    sites: &mut Vec<AdmissionSite>,
+    paint_gaps: Option<&mut Vec<PaintGap>>,
 ) -> Result<(String, bool, u32), String> {
+    let mut local = Vec::new();
+    let sites = paint_gaps.unwrap_or(&mut local);
     let target = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
     let host = target.presenter();
     // Admission and product emission must ask the same metric reader.
@@ -660,7 +663,7 @@ fn emit_for_with_sites(
     )
     .unwrap_or_else(|| ("None".into(), false));
     if host == AdmissionHost::UIKit && !sites.is_empty() {
-        return Err(native::paint_refusal(p, sites));
+        return Err(native::paint_refusal(p, sites).0);
     }
     let mut data = "None".to_owned();
     if uses_data {
@@ -868,7 +871,7 @@ fn style_entries(
     terminal_surface: bool,
     base_links: Links,
     host: AdmissionHost,
-    paint_gaps: &mut Vec<AdmissionSite>,
+    paint_gaps: &mut Vec<PaintGap>,
 ) -> Option<(String, bool)> {
     use exact_kernel_style::StyleId;
     use paint::PaintField as F;
@@ -1101,6 +1104,7 @@ fn style_entries(
             *rotation.get_or_insert(false) |= literal.is_none();
         }
         scale_origin |= id == StyleId::TransformOrigin;
+        let binding = exact_plan::BindingsId(index as u32);
         let border_style = operand.is_some_and(|p| p.border_style_side().is_some());
         borders |= border_style;
         let field = paint::field(id.name());
@@ -1197,12 +1201,11 @@ fn style_entries(
                     root_paint |= matches!(field, Some(F::Corner(_)));
                     open_scalar = true;
                 } else if paint {
-                    paint_gaps.push(AdmissionSite::Binding(exact_plan::BindingsId(index as u32)));
+                    paint_gaps.push((COMPUTED, AdmissionSite::Binding(binding)));
                 } else if operand.is_some_and(exact_core_plan::open_style_supported) {
                     computed = true;
                     open_scalar = true;
                     // Regional rows need the mounted table even without baked constants.
-                    let binding = exact_plan::BindingsId(index as u32);
                     if id.codec() == exact_kernel_style::StyleCodec::Dimension
                         && !id.refuses_percent()
                         && exact_core_plan::may_return_unit(p, &b, "%")
@@ -1256,7 +1259,7 @@ fn style_entries(
             bound_display |= !block;
         }
         if id == StyleId::Filter && guarded && exact_core_plan::needs_guard_calls(p, &b) {
-            filter_calls.insert(exact_plan::BindingsId(index as u32));
+            filter_calls.insert(binding);
         }
         computed |= !paint;
         paints |= paint;

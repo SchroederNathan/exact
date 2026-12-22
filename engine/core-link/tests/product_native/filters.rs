@@ -139,6 +139,13 @@ fn ios_preflight_reports_open_and_invalid_filters_together() {
         assert!(err.contains("paint reader for filter"), "{err}");
         assert_eq!(sites.len(), 2, "{sites:?}");
         assert_ne!(sites[0], sites[1]);
+        let sites: Vec<_> = sites
+            .into_iter()
+            .map(|(key, site)| {
+                assert_eq!(key, "style-binding.computed");
+                site
+            })
+            .collect();
         assert_eq!(
             exact_core_link::uikit_filter_repair(&p, 2, &sites).as_deref(),
             Some(exact_core_link::UIKIT_FILTER_REPAIR)
@@ -169,7 +176,8 @@ fn a_filter_refusal_preserves_other_missing_paint_readers() {
         "{err}"
     );
     assert_eq!(sites.len(), 2, "{sites:?}");
-    assert!(exact_core_link::uikit_filter_repair(&p, 2, &sites).is_none());
+    let sites = sites.iter().map(|(_, site)| site);
+    assert!(exact_core_link::uikit_filter_repair(&p, 2, sites).is_none());
 }
 
 #[test]

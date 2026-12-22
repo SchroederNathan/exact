@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn a_surface_refusal_takes_priority_only_on_the_decorated_label() {
+    let (app, plan) = compile_ios_plan(
+        r#"component App:
+  state names: string[] = []
+  view:
+    column:
+      text "Lake" background-color="light-dark(#ff0000, #000000)" filter=(names.isEmpty() ? "none" : "blur(4px)")
+      text "Sea" filter="contrast(1.5)"
+"#,
+    );
+    let errors = check_ios_plan(&plan, app.path(), false, true).unwrap_err();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for (e, node, hint) in [(&errors[0], 1, "wrapper"), (&errors[1], 2, "64px")] {
+        assert_eq!(e.key.as_deref(), Some("value.style.filter"));
+        assert_eq!(e.nodes, [NodesId(node)]);
+        assert!(e.guidance.as_deref().unwrap().contains(hint), "{e:?}");
+    }
+}
+
+#[test]
 fn partial_source_maps_keep_each_rejected_paint() {
     let partial = r#"component App:
   state query = "Lake"

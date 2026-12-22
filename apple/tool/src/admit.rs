@@ -5,17 +5,18 @@ use crate::{build, selection};
 use exact_apple_stamp::classify::{touch_action_refusal, TOUCH_ACTION_HINT};
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
-use exact_core_link as link;
+use exact_core_link::{self as link, PaintGap, COMPUTED, FILTER_VALUE};
 use exact_core_plan::{AdmissionSite, BindingKey};
 use exact_diag::Range;
 use exact_plan::{NodesId, NodesRow, Plan};
 use exact_scene::{Host, Kind, Role};
-use exact_schema::{ControlKind, NodeType, PropId};
+use exact_schema::{ControlKind, NodeType, PropId, StyleId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use AdmissionSite::{Binding, NodeBinding};
 
 /// One structured iOS target admission refusal with actionable guidance.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IosAdmissionRefusal {
     pub key: Option<String>,
     /// A manifest value has an app-relative source range instead of plan nodes.
@@ -30,10 +31,9 @@ pub struct IosAdmissionRefusal {
 impl IosAdmissionRefusal {
     /// Preserve a compiler-selected operand while mapping the other refusals to their nodes.
     pub fn sites(&self) -> impl Iterator<Item = AdmissionSite> + '_ {
-        use AdmissionSite::{Node, NodeBinding};
         self.nodes.iter().map(|&node| match self.binding {
             Some(id) => NodeBinding(node, id),
-            None => Node(node),
+            None => AdmissionSite::Node(node),
         })
     }
 }
@@ -54,7 +54,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("value.style.rotate", ROTATION_HINT),
         ("value.style.transform_origin", SCALE_ORIGIN_HINT),
         ("value.style.control_size", CONTROL_SIZE_HINT),
-        ("value.style.filter", "Apply filter to a standalone text label or image. Move the background and border to a wrapper."),
+        (FILTER_VALUE, link::UIKIT_FILTER_REPAIR),
         ("value.style.field_sizing", "use literal `field-sizing=\"content\"` on a textarea with `value` and an `input` handler that updates it, or use fixed sizing"),
         ("value.style.resize", "use literal `resize=\"none\"` on a textarea or omit `resize` to leave sizing to layout"),
         ("style.backdrop_filter", "use `backgroundMaterial=\"thin\"` (or `\"regular\"` / `\"thick\"` / `\"ultra-thin\"`) for a system material or its translucent fallback"),
@@ -82,7 +82,7 @@ pub(crate) use link::emit_uikit as ios_links;
 
 fn collect_paint_refusals(
     plan: &Plan,
-    gaps: impl IntoIterator<Item = AdmissionSite>,
+    gaps: impl IntoIterator<Item = PaintGap>,
     reported: impl IntoIterator<Item = AdmissionSite>,
     refusals: &mut Vec<IosAdmissionRefusal>,
 ) -> bool {
@@ -97,17 +97,23 @@ fn collect_paint_refusals(
         .chain(reported)
         .collect();
     let mut located = false;
-    for (node, id) in AdmissionSite::binding_uses(plan, &gaps) {
+    let uses = gaps.iter().map(|&(_, s)| s).collect();
+    for (node, id) in AdmissionSite::binding_uses(plan, &uses) {
         located = true;
-        let site = AdmissionSite::NodeBinding(node, id);
-        if covered.contains(&site) || covered.contains(&AdmissionSite::Binding(id)) {
+        let site = NodeBinding(node, id);
+        if covered.contains(&site) || covered.contains(&Binding(id)) {
             continue;
         }
+        let gap = [(FILTER_VALUE, site), (FILTER_VALUE, Binding(id))]
+            .into_iter()
+            .find(|g| gaps.contains(g))
+            .unwrap_or((COMPUTED, site));
+        let (message, hint) = link::paint_refusal(plan, &[gap]);
         refusals.push(IosAdmissionRefusal {
             range: None,
-            key: Some("style-binding.computed".into()),
-            message: link::paint_refusal(plan, &[site]),
-            guidance: Some(link::uikit_paint_repair(&plan.binding(id)).into()),
+            key: Some(gap.0.into()),
+            message,
+            guidance: Some(hint.into()),
             nodes: vec![node],
             binding: Some(id),
         });
@@ -118,14 +124,22 @@ fn collect_paint_refusals(
 /// A rejected filter can stop link generation before it reports other open paints.
 pub fn collect_open_paint_refusals(
     plan: &Plan,
-    missing: &BTreeMap<String, usize>,
+    missing: &mut BTreeMap<String, usize>,
     sites: &BTreeMap<String, BTreeSet<AdmissionSite>>,
     refusals: &mut Vec<IosAdmissionRefusal>,
 ) {
-    let computed = sites.get("style-binding.computed").into_iter().flatten();
+    if let Some(ids) = sites.get(FILTER_VALUE) {
+        let gaps = ids.iter().map(|&site| (FILTER_VALUE, site));
+        if missing.get(FILTER_VALUE) == Some(&ids.len())
+            && collect_paint_refusals(plan, gaps, [], refusals)
+        {
+            missing.remove(FILTER_VALUE);
+        }
+    }
+    let computed = sites.get(COMPUTED).into_iter().flatten();
     if computed
         .filter_map(|s| s.binding(plan))
-        .any(|b| b.is_style(exact_schema::StyleId::Filter))
+        .any(|b| b.is_style(StyleId::Filter))
     {
         let other = link::unlinked_uikit_paint(plan, missing);
         collect_paint_refusals(plan, other, sites.values().flatten().copied(), refusals);
@@ -135,7 +149,7 @@ pub fn collect_open_paint_refusals(
 pub(crate) fn paint_failure(
     plan: &Plan,
     map: &contract::SourceMap,
-    gaps: &[AdmissionSite],
+    gaps: &[PaintGap],
 ) -> Option<crate::Failure> {
     let mut refusals = Vec::new();
     collect_paint_refusals(plan, gaps.iter().copied(), [], &mut refusals)
@@ -278,12 +292,10 @@ pub fn check_ios_plan(
     check_links: bool,
 ) -> Result<Vec<String>, Vec<IosAdmissionRefusal>> {
     let app_error = |key, message, guidance| IosAdmissionRefusal {
-        range: None,
-        nodes: Vec::new(),
-        binding: None,
         key,
         message,
         guidance,
+        ..Default::default()
     };
     let manifest = contract::Manifest::read(app_dir).map_err(|message| {
         vec![app_error(
@@ -387,11 +399,9 @@ pub fn check_ios_plan(
         let action = touch_action_refusal(plan, site, name);
         let touch_binding = action.as_ref().map(|&(id, _)| id);
         let binding = touch_binding.or_else(|| {
-            plan.node(NodesId(site)).bindings.iter().find(|&id| {
-                plan.binding(id)
-                    .style_id()
-                    .is_some_and(|style| style.name() == name)
-            })
+            let style = StyleId::from_name(name)?;
+            let ids = plan.node(NodesId(site)).bindings;
+            ids.iter().find(|&id| plan.binding(id).is_style(style))
         });
         refusals.push(IosAdmissionRefusal {
             range: None,
@@ -532,12 +542,11 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     for r in selection::kind_refusals(plan, canvas || has_world) {
         catalogued.extend(r.nodes.iter().copied());
         refusals.push(IosAdmissionRefusal {
-            range: None,
             message: r.message(),
             key: Some(r.key),
             guidance: Some(r.guidance),
             nodes: r.nodes,
-            binding: None,
+            ..Default::default()
         });
     }
     let select_control = selection::select_control(plan, canvas, false);
@@ -549,12 +558,11 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     let popovers = popovers::inspect(plan, inactive_site);
     if popovers.invalid_command || !popovers.refused.is_empty() {
         refusals.push(IosAdmissionRefusal {
-            range: None,
             key: Some("host.ios.unpresented-popover".into()),
             message: popovers::MESSAGE.into(),
             guidance: Some(popovers::GUIDANCE.into()),
             nodes: popovers.refused,
-            binding: None,
+            ..Default::default()
         });
     }
     for (idx, node) in plan.nodes.iter().enumerate() {
@@ -573,12 +581,11 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
                 }
             } else {
                 refusals.push(IosAdmissionRefusal {
-                    range: None,
                     key: Some(key),
                     message,
                     guidance: Some(guidance.into()),
                     nodes: vec![node_id],
-                    binding: None,
+                    ..Default::default()
                 });
             }
         };
@@ -737,12 +744,11 @@ impl From<local::ViewRefusal> for IosAdmissionRefusal {
             RefusalCause::Configuration => ("host.ios.native-views.configuration".into(), None),
         };
         Self {
-            range: None,
             nodes: error.node.into_iter().collect(),
-            binding: None,
             key: Some(key),
             message: error.message,
             guidance,
+            ..Default::default()
         }
     }
 }
