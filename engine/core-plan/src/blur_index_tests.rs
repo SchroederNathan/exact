@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn view_local_inputs_use_the_evaluator_call_limit() {
+    let mut body = String::from(
+        "component App:\n  state offset = 2\n  view:\n    column:\n      let x1 = offset + 1\n",
+    );
+    for n in 2..=65 {
+        body.push_str(&format!("      let x{n} = x{} + 1\n", n - 1));
+        if matches!(n, 31 | 32 | 64 | 65) {
+            let p = plan(&format!(
+                r#"{body}      text "Lake" filter=(x{n} > 0 ? "none" : "blur(2px)")"#
+            ));
+            check_filter_mount(&p, n <= 64);
+        }
+    }
+}
+
+#[test]
 fn a_blur_choice_can_return_an_inlined_enum_argument() {
     for effect in [r#""blur(4px)""#, r#"(query == "" ? "blur(4px)" : "none")"#] {
         let mut p = plan(&format!(

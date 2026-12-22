@@ -111,7 +111,14 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     depth: usize,
     types: &mut Types,
 ) -> Option<Operand> {
-    if depth == super::MAX_CHOICE_DEPTH {
+    // The domain walk bounds filter alternatives separately from the
+    // evaluations nested inside their condition.
+    let limit = if FILTER {
+        exact_core_eval::MAX_CALL_DEPTH
+    } else {
+        super::MAX_CHOICE_DEPTH - 1
+    };
+    if depth > limit {
         return None;
     }
     let rotation = crate::paint::rotates(b);
