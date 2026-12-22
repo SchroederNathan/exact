@@ -289,6 +289,40 @@ fn a_ratio_transferred_from_fitted_content_resolves_descendant_percentages() {
 }
 
 #[test]
+fn a_column_refits_an_intrinsic_width_after_distributing_height() {
+    for display in ["block", "grid", "flex"] {
+        for (flex, rule, column, width, height) in [
+            ("1 1 content", "", 100, 200, 100),
+            ("0 1 content", "", 10, 20, 10),
+            ("0 1 content", "height:min-content", 10, 44, 10),
+            ("1 1 content", "max-width:max-content", 80, 160, 80),
+            (
+                "0 1 content",
+                "height:min-content;min-width:min-content",
+                10,
+                20,
+                10,
+            ),
+            ("1 1 content", "height:100px", 80, 160, 80),
+            ("0 0 0px", "", 10, 0, 0),
+        ] {
+            admit(
+                &format!(
+                    r#"<div id="t" style="display:flex;flex-direction:column;width:120px;height:{column}px">
+                        <div style="display:{display};flex:{flex};aspect-ratio:2;width:min-content;
+                                    min-height:0;align-self:start;{rule}"
+                            data-expected-width="{width}" data-expected-height="{height}">
+                            <div style="width:44px;height:50%;flex:none"></div>
+                        </div>
+                    </div>"#
+                ),
+                CHECK,
+            );
+        }
+    }
+}
+
+#[test]
 fn a_column_ratio_uses_the_inline_fit_even_with_an_intrinsic_height() {
     for display in ["flex", "grid", "block"] {
         for (basis, height, align, extra, width, used) in [

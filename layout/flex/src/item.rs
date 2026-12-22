@@ -650,7 +650,9 @@ impl Item {
         };
         let limits = [self.metrics.min[0], self.metrics.max[0].unwrap_or(U::MAX)];
         let [min, max] = sizes.inline_limits(s, limits, Some(offer), false);
-        if self.axis == 0 || transfer || self.needs_inline_fit && !self.metrics.has_ratio() {
+        // Ratio-dependent cross limits use this fit only for the basis.
+        // The distributed main size can change both limits.
+        if self.axis == 0 || self.needs_inline_fit && !self.metrics.has_ratio() {
             self.metrics.min[0] = min;
             if s.max_size[0].is_intrinsic_keyword() {
                 self.metrics.max[0] = Some(max);
@@ -868,16 +870,17 @@ impl Item {
         Some(offer)
     }
 
-    /// The distributed height supplies an automatic column width subject
-    /// to its intrinsic maximum. A stretch cap leaves room for the margins.
+    /// The distributed height can supply a column item's automatic or
+    /// intrinsic width. A stretch cap leaves room for the margins.
     fn transferred_cross(&self, s: &BoxStyle, c: &Container, main: U) -> Option<U> {
         let m = &self.metrics;
         let room = || unit(i64::from(main.raw()) - self.margin_sum(c, c.main));
         if c.main == 1 {
             let [width, height] = m.size;
+            let intrinsic_width = self.keywords.preferred(0).is_some();
             if self.axis != 1
                 || width.is_some()
-                || self.keywords.preferred(0).is_some()
+                || intrinsic_width && height.is_some()
                 || s.leaf_sizing.is_replaced()
             {
                 return None;
@@ -886,12 +889,12 @@ impl Item {
             let stretch_max = s.max_size[1].is_stretch();
             let intrinsic_min = s.min_size[1].is_intrinsic_keyword();
             let transfer = |h| m.ratio(s, 0, h);
-            let inline = if self.keywords.preferred(1).is_some()
+            let intrinsic_height = self.keywords.preferred(1).is_some()
                 && !self.transfers_inline_minimum(s)
-                && !self.stretch
-            {
+                && !self.stretch;
+            let inline = if intrinsic_width || intrinsic_height {
                 let size = transfer(main)?;
-                if s.ratio_can_grow_to_content(0) {
+                if self.uses_inline_content_minimum(s) {
                     size.max(self.cross_size_suggestion.unwrap_or(ZERO))
                 } else {
                     size
