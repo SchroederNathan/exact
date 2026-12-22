@@ -939,7 +939,9 @@ pub(super) fn image_labels(
         || doc
             .harness_log()
             .is_some_and(|i| !empty_log(doc, styles, body, i))
-        || !crate::compare::box_size_attributes(doc, |i, _| i == image)
+        || !crate::compare::box_size_attributes(doc, |i, _| {
+            i == image || computed[i].style.display == Display::Flex
+        })
     {
         return None;
     }
@@ -959,30 +961,38 @@ pub(super) fn image_labels(
             continue;
         }
         let s = &computed[i].style;
+        let row = s.display == Display::Flex;
+        let in_row = node
+            .parent
+            .is_some_and(|p| computed[p].style.display == Display::Flex);
         if s.writing != Writing::default()
             || !s
                 .size
                 .iter()
                 .all(|&v| v == LengthValue::Auto || v.is_nonneg_finite_px() || v.is_percentage())
-            || node
-                .children
-                .iter()
-                .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
-            || !css
-                .ok()?
-                .physical(s.writing)
-                .keys()
-                .all(|k| matches!(k.as_str(), "display" | "width" | "height"))
+            || node.children.iter().any(|c| {
+                matches!(c, Child::Text(t) if !css_whitespace(t)
+                    && !(row && t.trim_matches(crate::css::space) == "\u{a0}"))
+            })
+            || !css.ok()?.physical(s.writing).keys().all(|k| {
+                matches!(k.as_str(), "display" | "width" | "height")
+                    || row && in_row && k == "flex-grow"
+            })
         {
             return None;
         }
         if i == image {
-            if s.display != Display::Inline || node.parent == Some(body) {
+            let display = if in_row {
+                Display::Block
+            } else {
+                Display::Inline
+            };
+            if s.display != display || node.parent == Some(body) {
                 return None;
             }
         } else if i != body
             && (node.name != "div"
-                || s.display != Display::Block
+                || !(row || !in_row && s.display == Display::Block)
                 || !doc.ancestors(image).any(|p| p == i))
         {
             return None;

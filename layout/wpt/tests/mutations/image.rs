@@ -86,3 +86,53 @@ pub fn before_load(source: &str, doc: &Document<'_>) -> Option<ParsedScript> {
     }
     program(doc, id, src, selectors)
 }
+
+// An inline handler looks up names on the element and document before
+// Window. Neither exposes a "loaded" callback on the pinned browser.
+pub fn on_load(
+    source: &str,
+    doc: &Document<'_>,
+    id: &str,
+    handler: &super::LoadHandler,
+) -> Option<ParsedScript> {
+    if id.is_empty()
+        || handler.waits_fonts
+        || !(handler.name == "loaded" || handler.name.ends_with("Loaded"))
+        || doc
+            .elements
+            .iter()
+            .any(|node| node.attrs.get("id") == Some(&handler.name))
+    {
+        return None;
+    }
+
+    let mut input = Input(source);
+    input.exact_word("function")?;
+    let change = input.name()?;
+    if !global_variable_name(change) || change == "step_timeout" || change == handler.name {
+        return None;
+    }
+    input.expect("()")?;
+    input.expect("{")?;
+    input.expect("document.getElementById(")?;
+    input.exact_literal(id)?;
+    input.expect(").src")?;
+    input.expect("=")?;
+    let src = input.literal()?;
+    input.expect(";")?;
+    input.expect("}")?;
+    input.expect("step_timeout(")?;
+    input.exact_word(change)?;
+    input.expect(",")?;
+    input.expect("0);")?;
+    input.exact_word("function")?;
+    input.exact_word(&handler.name)?;
+    input.expect("()")?;
+    input.expect("{")?;
+    let selectors = check(&mut input)?;
+    input.expect("}")?;
+    if !skip_comments(input.0).ok()?.is_empty() {
+        return None;
+    }
+    program(doc, id, src, selectors)
+}

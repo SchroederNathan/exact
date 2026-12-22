@@ -142,8 +142,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   and SVG. It also revalidates layout when a script loads a PNG.
 - **Attributes.** `id class style title data-*`, `dir=ltr|rtl`, and empty or English
   `lang` are admitted globally. `dir` supplies direction and bidi isolation.
-  `html` allows the HTML namespace declaration, `a` allows `href`, and `body` allows
-  `onload`. A `div` keeps `width` and `height` for selectors. Neither attribute
+  `html` allows the HTML namespace declaration and `a` allows `href`.
+  A body can handle `onload`. An image can handle it only for a
+  [verified source assignment](replaced.md#images-that-acquire-a-source).
+  A `div` keeps `width` and `height` for selectors. Neither attribute
   supplies a presentational hint on a `div`.
   `script` allows `src type`, `style` allows `media type`, `link` allows
   `rel href media type`, and `meta` allows UTF-8 and test metadata. Links may be a

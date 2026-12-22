@@ -141,6 +141,13 @@ mod seeds {
             "<!doctype html>{HARNESS}{}",
             crate::findings::image_load::PERCENTAGE.replace("images/wide.png", WIDE)
         );
+        let row = format!(
+            "<!doctype html>{HARNESS}{}",
+            crate::findings::image_load::growing_row()
+                .replace("images/wide.png", &format!("/{WIDE}"))
+                .replace("width=\"60\"", "width=\"40\"")
+                .replace("height=\"30\"", "height=\"20\"")
+        );
         let control = simple(
             "",
             r#"<div id="t" style="width:20px;height:10px" data-expected-width="20"></div>"#,
@@ -289,6 +296,11 @@ mod seeds {
             Seed {
                 edit: Some((WIDE, SQUARE)),
                 ..same("changed-natural-ratio", percentage, "reading-differs")
+            },
+            same("loaded-flex-item", row.clone(), "pass"),
+            Seed {
+                edit: Some(("&nbsp;", " ")),
+                ..same("missing-anonymous-item", row, "reading-differs")
             },
             same("flex-minimums", minimums.clone(), "pass"),
             Seed {

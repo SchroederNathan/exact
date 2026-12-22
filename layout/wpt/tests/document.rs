@@ -487,7 +487,7 @@ fn tag(element: ElementRef<'_>, markers: &mut BTreeSet<String>) -> Result<(), St
             | ("img", "src" | "width" | "height" | "alt")
             | ("canvas" | "div", "width" | "height")
             | ("a", "href")
-            | ("body", "onload")
+            | ("body" | "img", "onload")
             | ("script", "src" | "type")
             | ("style", "media" | "type")
             | ("link", "rel" | "href" | "media" | "type")
@@ -806,7 +806,11 @@ impl<'a> Document<'a> {
                 script_characters(value)?;
                 match parse_script(value) {
                     Ok((when, found, is_setup)) => {
-                        if found.is_empty() || is_setup || when.installs_load_handler() {
+                        if name == "img"
+                            || found.is_empty()
+                            || is_setup
+                            || when.installs_load_handler()
+                        {
                             return Err("script event handler".into());
                         }
                         let handler = if when.waits_for_fonts() {
@@ -821,7 +825,12 @@ impl<'a> Document<'a> {
                             if onload_fn.is_some() {
                                 return Err("script event handler".into());
                             }
-                            onload_fn = Some(fn_call);
+                            let image = if name == "img" {
+                                Some(element.attr("id").ok_or("script event handler")?)
+                            } else {
+                                None
+                            };
+                            onload_fn = Some((fn_call, image));
                         } else {
                             return Err(e);
                         }
@@ -978,7 +987,19 @@ impl<'a> Document<'a> {
                     })
                     .ok_or("script")?;
                 (When::Load, parsed)
-            } else if let Some(handler) = onload_fn {
+            } else if let Some((handler, Some(id))) = onload_fn {
+                if !in_body
+                    || last_layout_input != Some(script_index)
+                    || setup
+                    || style_change_loaded
+                    || font_sheet
+                {
+                    return Err("script".into());
+                }
+                let parsed =
+                    mutations::image::on_load(&source, &result, id, &handler).ok_or("script")?;
+                (When::Load, parsed)
+            } else if let Some((handler, None)) = onload_fn {
                 let parsed =
                     mutations::parse_script(body, Some(&handler), style_change_loaded, &result)?;
                 let when = if handler.waits_fonts {

@@ -37,10 +37,19 @@ can change the first available break.
 
 A final body script can assign a verified PNG to one image with no
 source, alternate text or dimension hints. The [script reader](tests/mutations/image.rs)
-follows the assignment by the image's unique ID. A lowercase name must
-be free on the pinned window and harness. A random query after a literal
-`?` leaves the resource path unchanged. The script reads `offsetTop`
-before the body checks layout at load.
+requires a unique image ID and a single check of that image or an ancestor.
+Both browser documents start without `src` and run the original script.
+
+- A direct assignment uses a lowercase ID free on the pinned window and
+  harness. A random query after a literal `?` leaves the resource path
+  unchanged. The script reads `offsetTop` before the body checks layout
+  at load.
+- A zero-delay `step_timeout` can call a function that assigns the source
+  by `getElementById`. The image's own load handler calls a second function
+  to check layout. The bare callback name must be `loaded` or end in
+  `Loaded` and be distinct from document IDs. Inline handlers look on
+  the element and document before the window. Neither object supplies
+  these names in the pinned browser.
 
 Run layout once with no natural dimensions or ratio. Read the PNG
 dimensions from the verified bytes and update the measured leaf and its
@@ -50,12 +59,18 @@ automatic height is 60 px tall for a 2∶1 image and 240 px for a 1∶2 image.
 [CSS 2 §10.5](https://www.w3.org/TR/CSS22/visudet.html#the-height-property) ·
 [CSS 2 §10.6.2](https://www.w3.org/TR/CSS22/visudet.html#inline-replaced-height)
 
-Require an unstyled root and body and a chain of horizontal blocks.
-Only display and physical sizes may vary. Admit automatic sizes, pixel
-lengths and percentages. A plain paragraph or an empty harness log may
-move the image. Check only the image's sizes. Refuse generated content
-and selectors that can change when the source is set or the log appears.
-Both browser documents start without `src` and run the original script.
+Require an unstyled root and body, horizontal blocks and optional nested
+flex rows. Admit automatic sizes, pixel lengths and percentages. A plain
+paragraph or an empty harness log may move the image. Check only sizes of
+the image and its flex rows. Refuse generated content and selectors that
+can change when the source is set or the log appears.
+
+A row can contain one nonbreaking space per text run, surrounded by
+collapsible whitespace. It becomes an anonymous item in regular 16 px
+serif. Its 4 px advance leaves 76 px for a growing row in an 80 px
+container. With an ordinary space the item disappears and the growing
+row takes all 80 px.
+[CSS Flexbox §4](https://www.w3.org/TR/css-flexbox-1/#flex-items)
 
 ## Video and SVG
 

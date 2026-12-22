@@ -8,6 +8,20 @@ pub(crate) const PERCENTAGE: &str = r#"<p>Picture</p>
     <div><img id="photo" style="width:120px;height:100%" data-expected-height="60"></div>
     <script>photo.src = "/images/wide.png?" + Math.random(); photo.offsetTop;</script>"#;
 
+pub(crate) const ROW: &str = r#"<style>.row {display:flex}</style>
+    <div id="log"></div><p>Picture</p>
+    <div class="row" id="t" data-expected-height="30">
+      &nbsp;
+      <div class="row" data-expected-width="60">
+        <img id="photo" onload="loaded()" data-expected-width="60" data-expected-height="30">
+      </div>
+    </div>
+    <script>
+      function change() { document.getElementById("photo").src = "images/wide.png"; }
+      step_timeout(change, 0);
+      function loaded() { checkLayout('#t') }
+    </script>"#;
+
 fn run(page: &str) -> Run {
     let mut files = fixture_files();
     // Only IHDR supplies dimensions. The browser replay uses complete PNGs.
@@ -124,4 +138,139 @@ fn image_size_checks_exclude_the_position_and_metrics_of_sibling_text() {
     ] {
         unsupported(&page);
     }
+}
+
+#[test]
+fn natural_dimensions_relayout_both_flex_rows_before_the_load_check() {
+    check(ROW, (3, 4));
+    let taller = ROW.replace("wide.png", "tall.png");
+    assert!(matches!(
+        run(&taller).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "60"
+    ));
+    check(
+        &taller
+            .replace("height=\"30\"", "height=\"60\"")
+            .replace("width=\"60\"", "width=\"30\""),
+        (3, 4),
+    );
+}
+
+pub(crate) fn growing_row() -> String {
+    ROW.replace("id=\"t\"", "id=\"t\" style=\"width:80px\"")
+        .replace(
+            "<div class=\"row\" data-expected-width=\"60\"",
+            "<div class=\"row\" style=\"flex-grow:1\" data-expected-width=\"76\"",
+        )
+}
+
+#[test]
+fn an_anonymous_nonbreaking_space_takes_four_pixels_of_the_row() {
+    let row = growing_row();
+    check(&row, (3, 4));
+    let no_gap = row.replace("&nbsp;", " ");
+    assert!(matches!(
+        run(&no_gap).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "80"
+    ));
+    check(&no_gap.replace("width=\"76\"", "width=\"80\""), (3, 4));
+}
+
+#[test]
+fn a_later_source_write_requires_its_own_image_load_handler() {
+    let row = ROW;
+    check(
+        &row.replace("loaded", "pictureLoaded")
+            .replace("change", "setPicture"),
+        (3, 4),
+    );
+    for invalid in [
+        row.replace("function loaded", "function otherLoaded"),
+        row.replace("loaded", "src"),
+        row.replace("loaded", "decode"),
+        row.replace("loaded", "step_timeout"),
+        row.replace("loaded()", "loaded(1)"),
+        row.replace("change", "loaded"),
+        row.replace("change", "document"),
+        row.replace("change", "step_timeout"),
+        row.replace("change, 0", "other, 0"),
+        row.replace("change, 0", "change, 1"),
+        row.replace("change, 0", "change(), 0"),
+        row.replace("step_timeout(change, 0);", "change();"),
+        row.replace("step_timeout", "setTimeout"),
+        row.replace(").src", ").srcset"),
+        row.replace("getElementById(\"photo\")", "getElementById('t')"),
+        row.replace("id=\"photo\"", "id=\"\""),
+        row.replace("id=\"t\"", "id=\"photo\""),
+        row.replace("onload=\"loaded()\"", "onerror=\"loaded()\""),
+        row.replace("onload=\"loaded()\"", "onload=\"checkLayout('#t')\""),
+        row.replace(
+            "onload=\"loaded()\"",
+            "onload=\"document.fonts.ready.then(() => loaded())\"",
+        ),
+        row.replace("<img ", "<img id='another' onload='loaded()'><img "),
+        row.replace(
+            "<div id=\"log\">",
+            "<body onload=\"checkLayout('#t')\"><div id=\"log\">",
+        ),
+        row.replace("checkLayout('#t')", "checkLayout('#t');done()"),
+        row.replace("checkLayout('#t')", "checkLayout('#t',false)"),
+        row.replace("#t", "#log"),
+        row.replace("#t", "img[src]"),
+        row.replace(
+            "<script>",
+            "<script>setup({explicit_done:true});</script><script>",
+        ),
+        row.replace("<script>", "<script>checkLayout('#t')</script><script>"),
+        row.replace("<script>", "<script>doSomething();"),
+        row.replace("</script>", "</script><p>Later</p>"),
+        row.split_once("<script>").unwrap().0.to_owned(),
+    ] {
+        unsupported(&invalid);
+    }
+}
+
+#[test]
+fn row_sizes_must_be_independent_of_progress_text_and_font_fallback() {
+    for page in [
+        ROW.replace("&nbsp;", "x"),
+        ROW.replace("&nbsp;", "&emsp;"),
+        ROW.replace("&nbsp;", "&nbsp;&nbsp;"),
+        ROW.replace("display:flex", "display:flex;font-size:24px"),
+        ROW.replace("display:flex", "display:flex;white-space:pre"),
+        ROW.replace("display:flex", "display:flex;flex-direction:column"),
+        ROW.replace("display:flex", "display:grid"),
+        ROW.replace("id=\"log\">", "id=\"log\">Notice"),
+        ROW.replace("id=\"log\"", "id=\"log\" style=\"width:200px\""),
+        ROW.replace("data-expected-width", "data-offset-x"),
+        ROW.replace("data-expected-height", "data-offset-y"),
+        ROW.replace("<p>Picture", "<p data-expected-height='18'>Picture"),
+    ] {
+        unsupported(&page);
+    }
+}
+
+#[test]
+fn the_first_layout_has_no_intrinsic_size_or_ratio() {
+    use exact_layout::{LayoutTree, LayoutUnit};
+
+    let files = fixture_files();
+    let source = format!("<!doctype html>{HARNESS}{ROW}");
+    let html = crate::Html::parse_document(&source);
+    let doc = crate::Document::parse(&html, &source, "seed.html", &files).unwrap();
+    let case =
+        crate::model::convert(&doc, "seed.html", &files, &Font::read(None).unwrap()).unwrap();
+    let key = case.nodes[doc.unique_id("photo").unwrap()];
+    let laid = case.run().unwrap();
+    let tree = laid.job.tree();
+    let leaf = tree
+        .leaf_source(key)
+        .flatten()
+        .unwrap()
+        .measure([None; 2])
+        .unwrap();
+    assert_eq!(leaf.size, [LayoutUnit::ZERO; 2]);
+    assert!(!leaf.has_natural_size);
+    assert_eq!(leaf.ratio, None);
+    assert_eq!(tree.style(key).aspect_ratio, None);
 }

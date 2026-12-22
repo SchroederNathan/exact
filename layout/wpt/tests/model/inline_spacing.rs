@@ -457,6 +457,11 @@ impl Build<'_, '_, '_> {
     }
 
     pub(super) fn serif_spaces(&self, index: usize, children: &[Child]) -> bool {
+        if self.doc.loading_image().is_some() {
+            // image_labels admits only a nonbreaking space and collapsible
+            // whitespace in a flex row. The space forms an anonymous item.
+            return self.styles[index].display == Display::Flex && self.serif_line(index);
+        }
         if self.doc.quirks
             || !self.doc.actions.is_empty()
             || self.styles[index].display != Display::Block
