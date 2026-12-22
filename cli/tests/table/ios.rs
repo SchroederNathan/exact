@@ -179,16 +179,11 @@ fn ios_locates_a_refused_filter_and_accepts_the_suggested_blur() {
         let fixed = format!("{}{repair}\n", &refused[..range.start]);
         assert_eq!(check(&fixed).exit_code, 0);
     }
-    let mixed = check(&source.replace("column:", "column display=query:"));
-    assert_eq!(
-        finding_sites(&mixed, key),
-        [("app.contract", 4), ("app.contract", 5)]
+    check_filter_and_other_repair(
+        &source.replace("column:", "column display=query:"),
+        "display",
+        "display=",
     );
-    assert!(!finding(&mixed, key)
-        .unwrap()
-        .expected
-        .as_deref()
-        .is_some_and(|s| s.contains(repair)));
     for condition in [
         r#"query.trim().isEmpty() ? "none" : query.trim()"#,
         r#"names.isEmpty() ? "none" : "blur(2px)""#,
@@ -396,17 +391,20 @@ fn ios_keeps_independent_paint_repairs_at_their_own_sites() {
         assert_eq!(lines, [5, 7], "{key}");
     }
     let mixed = check(&format!("view display=(query.trim())\n      view {scheme}"));
-    assert_eq!(
-        finding_sites(&mixed, computed),
-        [("app.contract", 5), ("app.contract", 6)]
-    );
-    assert!(finding(&mixed, computed).unwrap().expected.is_none());
-    assert!(mixed.findings.iter().any(|f| {
-        f.range.as_ref().is_some_and(|r| r.line == 7)
-            && f.expected
-                .as_deref()
-                .is_some_and(|e| e.contains("color-scheme="))
-    }));
+    assert_eq!(mixed.findings.len(), 3, "{:?}", mixed.findings);
+    for (line, hint) in [(5, "blur(4px)"), (6, "display="), (7, "color-scheme=")] {
+        let error = mixed
+            .findings
+            .iter()
+            .find(|f| f.range.as_ref().is_some_and(|r| r.line == line))
+            .unwrap_or_else(|| panic!("line {line}: {:?}", mixed.findings));
+        assert_eq!(error.actual.as_deref(), Some(computed));
+        assert!(
+            error.expected.as_deref().unwrap().contains(hint),
+            "{error:?}"
+        );
+        assert!(error.related.is_empty());
+    }
 }
 
 #[test]

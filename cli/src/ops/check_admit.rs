@@ -216,6 +216,37 @@ fn push_percentage_repair(
     }
 }
 
+/// Keep repeated uses together, but never suggest a blur for a sibling style.
+fn push_mixed_filter_repairs(
+    ctx: &AdmissionContext<'_>,
+    sites: &BTreeSet<AdmissionSite>,
+    findings: &mut Vec<Diagnostic>,
+) -> bool {
+    use exact_core_link::{paint_refusal, COMPUTED};
+    use exact_core_plan::BindingKey;
+    let mut groups = BTreeMap::<_, BTreeSet<_>>::new();
+    for &site in sites {
+        let Some(style) = site.binding(ctx.plan).and_then(|b| b.style_id()) else {
+            return false;
+        };
+        groups.entry(style).or_default().insert(site);
+    }
+    if groups.len() < 2 || !groups.contains_key(&StyleId::Filter) {
+        return false;
+    }
+    for group in groups.into_values() {
+        let gaps: Vec<_> = group.iter().map(|&site| (COMPUTED, site)).collect();
+        let (message, repair) = paint_refusal(ctx.plan, &gaps);
+        findings.push(host_finding(
+            message,
+            Some(COMPUTED.into()),
+            Some(repair.into()),
+            mapped_ranges(ctx, &group),
+        ));
+    }
+    true
+}
+
 /// Emit ranged per-construct diagnostics for a `core-plan` admission refusal.
 pub(super) fn push_admission_missing(
     ctx: &AdmissionContext<'_>,
@@ -250,6 +281,15 @@ pub(super) fn push_admission_missing(
                 }
                 sites = Some(&remaining);
             }
+        }
+        if host == "ios"
+            && key == exact_core_link::COMPUTED
+            && count > 1
+            && sites.is_some_and(|ids| {
+                ids.len() == count && push_mixed_filter_repairs(ctx, ids, findings)
+            })
+        {
+            continue;
         }
         let ranges = match sites {
             Some(ids) => mapped_ranges(ctx, ids),
