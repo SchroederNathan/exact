@@ -39,22 +39,17 @@ impl Intrinsic {
             has_column_child: false,
         })
     }
-    fn accumulate(
-        &mut self,
-        mut item: Item,
-        s: &BoxStyle,
-        parent: &BoxStyle,
-        sizes: MinMaxSizes,
-        replaced: bool,
-    ) {
+    fn accumulate(&mut self, mut item: Item, s: &BoxStyle, parent: &BoxStyle, sizes: MinMaxSizes) {
         let c = &self.c;
-        let orthogonal = vertical(s.writing) != vertical(c.writing);
+        let replaced = s.leaf_sizing.is_replaced();
+        let orthogonal = item.axis != c.main;
         let child_inline_axis = usize::from(orthogonal);
         // A ratio transfer supplies a content basis for distribution. Only a
         // resolved basis length can clamp the preferred contribution (§9.9.3).
         let basis = item
             .base
-            .filter(|_| item.basis_from_length)
+            .filter(|_| c.main == 0 && item.basis_from_length)
+            .filter(|_| !replaced || !s.has_intrinsic_bounds(1 - child_inline_axis))
             .map(|v| v + item.metrics.edges[item.axis]);
         let mut contribution = sizes;
         if c.main == 0 && !orthogonal {
@@ -68,6 +63,7 @@ impl Intrinsic {
         }
         let sizes = item.column_sizes(s, c, contribution);
         let pref_kw = item.keywords.preferred(child_inline_axis);
+        let gap = if self.count == 0 { ZERO } else { c.gap[0] };
         for (i, contribution) in [sizes.min_content, sizes.max_content]
             .into_iter()
             .enumerate()
@@ -78,16 +74,13 @@ impl Intrinsic {
                 Some(IntrinsicSizeKeyword::FitContent) => contribution,
                 None => item.metrics.size[child_inline_axis].unwrap_or(contribution),
             };
-            if c.main == 0 {
-                if let Some(base) =
-                    basis.filter(|_| !replaced || !s.has_intrinsic_bounds(1 - child_inline_axis))
-                {
-                    if s.flex_grow == 0. && (i == 1 || parent.flex_wrap == FlexWrap::Nowrap) {
-                        value = value.min(base);
-                    }
-                    if s.flex_shrink == 0. {
-                        value = value.max(base);
-                    }
+            let sum = c.main == 0 && (i == 1 || parent.flex_wrap == FlexWrap::Nowrap);
+            if let Some(base) = basis {
+                if s.flex_grow == 0. && sum {
+                    value = value.min(base);
+                }
+                if s.flex_shrink == 0. {
+                    value = value.max(base);
                 }
             }
             let mut border = item.metrics.clamp(child_inline_axis, value);
@@ -97,15 +90,8 @@ impl Intrinsic {
                 border = border.max(sizes.min_content);
             }
             let outer = i64::from(border.raw()) + item.margin_sum(c, 0);
-            let sum = c.main == 0 && (i == 1 || parent.flex_wrap == FlexWrap::Nowrap);
             self.sums[i] = LayoutSum::from_raw(if sum {
-                self.sums[i].raw()
-                    + outer
-                    + if self.count > 0 {
-                        i64::from(c.gap[0].raw())
-                    } else {
-                        0
-                    }
+                self.sums[i].raw() + outer + i64::from(gap.raw())
             } else {
                 self.sums[i].raw().max(outer)
             });
@@ -127,14 +113,10 @@ impl Intrinsic {
                 FrameAnswer::Intrinsic(sizes) => sizes,
                 FrameAnswer::Layout(id) => {
                     let inline_sz = logical_size(self.c.writing, ctx.arena.with(id, |f| f.size))[0];
-                    MinMaxSizes {
-                        min_content: inline_sz,
-                        max_content: inline_sz,
-                    }
+                    MinMaxSizes::fixed(inline_sz)
                 }
             };
-            let replaced = s.leaf_sizing.is_replaced();
-            self.accumulate(item, s, parent, sizes, replaced);
+            self.accumulate(item, s, parent, sizes);
             return FrameStep::Continue;
         }
         if let Some(key) = self.children.step(ctx.tree) {
@@ -150,9 +132,10 @@ impl Intrinsic {
                             Ok(item) => item,
                             Err(error) => return error.into(),
                         };
+                    let orthogonal = item.axis != self.c.main;
                     let can_skip = item.metrics.size[0].is_some()
                         && s.display != Display::Table
-                        && vertical(s.writing) == vertical(self.c.writing)
+                        && !orthogonal
                         && !item.has_keywords(s, 0)
                         && s.aspect_ratio.is_none()
                         && s.leaf_sizing == LeafSizing::Intrinsic
@@ -160,25 +143,23 @@ impl Intrinsic {
                         && ctx.tree.hints(node).intrinsic_depends_on_block == 0
                         && (self.c.main == 1 || (item.base.is_some() && item.minimum.is_some()));
                     if can_skip {
-                        self.accumulate(item, s, parent, MinMaxSizes::default(), false);
+                        self.accumulate(item, s, parent, MinMaxSizes::default());
                         return FrameStep::Continue;
                     }
-                    let orthogonal = vertical(s.writing) != vertical(self.c.writing);
-                    let question = if orthogonal {
-                        let space = item.base_space(s, &self.c, self.input.env);
-                        Question {
-                            node,
-                            solver: solver(s),
-                            kind: QuestionKind::Measure(space),
-                        }
-                    } else if self.c.main == 0 && item.minimum.is_none() {
+                    let question = if !orthogonal && self.c.main == 0 && item.minimum.is_none() {
                         item.content_question(s, &self.c, ctx, self.input.env, None)
                     } else {
-                        let space = item.base_space(s, &self.c, self.input.env);
+                        let mut space = item.base_space(s, &self.c, self.input.env);
+                        let kind = if orthogonal {
+                            QuestionKind::Measure(space)
+                        } else {
+                            item.use_preferred_height(s, &mut space);
+                            QuestionKind::Intrinsic(intrinsic_input(ctx.tree, node, &space))
+                        };
                         Question {
                             node,
                             solver: solver(s),
-                            kind: QuestionKind::Intrinsic(intrinsic_input(ctx.tree, node, &space)),
+                            kind,
                         }
                     };
                     self.pending = Some(item);

@@ -398,6 +398,87 @@ fn a_column_fits_the_preferred_contribution_before_resolving_the_content_basis()
 }
 
 #[test]
+fn a_column_measures_percentage_descendants_before_distributing_height() {
+    let grow = "height:46px;flex:1 1 auto";
+    let shrink = "height:51px;flex:0 1 20px";
+    let content = "flex:1 1 content";
+    let limit = "min-width:min-content;max-width:35px";
+    for (wrap, display, sizing, bounds, preferred, column, width, height) in [
+        ("nowrap", "block", grow, limit, "auto", 83, 99, 55),
+        ("wrap", "grid", shrink, limit, "auto", 92, 36, 20),
+        ("wrap", "flex", content, limit, "auto", 27, 99, 55),
+        ("wrap", "block", grow, limit, "32px", 83, 99, 55),
+        ("nowrap", "flex", shrink, limit, "125px", 92, 36, 20),
+        ("wrap", "block", grow, "", "auto", 83, 99, 55),
+    ] {
+        admit(
+            &format!(
+                r#"<div id="t" style="display:inline-flex;flex-flow:column {wrap};align-items:start;height:65px"
+                        data-expected-width="{column}">
+                    <div style="display:{display};width:{preferred};min-height:0;{sizing};{bounds}"
+                         data-expected-width="{width}" data-expected-height="{height}">
+                        <canvas style="display:block;height:100%" width="18" height="10"
+                                data-expected-width="{width}" data-expected-height="{height}"></canvas>
+                    </div>
+                    <div style="flex:none;width:27px;height:10px"></div>
+                </div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
+fn a_column_fits_replaced_widths_before_the_canvas_flexes() {
+    let minimum = "min-width:min-content;max-width:12px";
+    for (wrap, width, height, bounds, column, used) in [
+        ("wrap", "auto", "auto", "", 20, 102),
+        ("wrap", "min-content", "auto", "max-width:42px", 20, 42),
+        ("wrap", "34px", "31px", minimum, 62, 102),
+        ("nowrap", "auto", "50%", minimum, 60, 102),
+    ] {
+        admit(
+            &format!(
+                r#"<div id="t" style="display:inline-flex;height:60px;flex-flow:column {wrap};align-items:start"
+                        data-expected-width="{column}">
+                    <canvas width="20" height="10" data-expected-width="{used}" data-expected-height="51"
+                            style="width:{width};height:{height};flex:1 1 auto;min-height:0;{bounds}"></canvas>
+                    <div style="flex:none;width:12px;height:9px"></div>
+                </div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
+fn an_intrinsic_column_fits_width_limits_at_the_preferred_height() {
+    let minimum = "height:36px;flex:0 0 content;min-width:min-content;max-width:14px";
+    let maximum = "height:36px;flex:0 0 content;max-width:min-content";
+    let shrink = "height:17px;flex:0 1 12px;max-width:min-content";
+    for (wrap, preferred, rule, column, width, used) in [
+        ("nowrap", "32px", shrink, 26, 18, 12),
+        ("wrap", "32px", maximum, 32, 27, 18),
+        ("wrap", "auto", minimum, 108, 27, 18),
+        ("wrap", "min-content", minimum, 108, 27, 18),
+    ] {
+        let item = format!(
+            r#"<div style="width:{preferred};min-height:0;aspect-ratio:1.5;{rule}"
+                        data-expected-width="{width}" data-expected-height="{used}">
+                <div style="width:27px;height:19px"></div>
+            </div>"#
+        );
+        admit(
+            &format!(
+                r#"<div id="t" style="display:inline-flex;flex-flow:column {wrap};align-items:start;height:63px"
+                        data-expected-width="{column}">{item}{item}</div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
 fn wrapping_columns_keep_the_preferred_width_contribution_before_distribution() {
     for display in ["block", "flex", "grid"] {
         for (basis, preferred, minimum, align, [w, h], column, [width, height]) in [

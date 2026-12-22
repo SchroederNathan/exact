@@ -516,6 +516,7 @@ impl Layout {
                     };
                     space.fixed[0] = Some((fitted, Definite(true)));
                     space.available[0] = Available::Definite(fitted);
+                    space.ignore_own_bounds[0] |= offer == Available::MaxContent;
                     self.phase = Phase::CrossAnswer(measure);
                     return Some(FrameStep::Ask(question));
                 }
