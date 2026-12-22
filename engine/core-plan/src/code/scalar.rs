@@ -89,8 +89,9 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     }
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && checked.calls;
-    let computed = FILTER && ROWS == 2;
-    let producer = computed && !matches!(goal, Goal::Choice | Goal::Input(..));
+    // Capturing the mode by reference retains the list producer in direct row products.
+    let computed = || FILTER && ROWS == 2;
+    let producer = || computed() && !matches!(goal, Goal::Choice | Goal::Input(..));
     let (expected, mounted) = match goal {
         Goal::Choice | Goal::Payload(_) => (None, FILTER),
         Goal::Positions(mounted) => (None, mounted),
@@ -116,7 +117,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             return Some(ty);
         }
         let row = plan.type_(ty);
-        let in_producer = producer || computed && (row.elem.is_some() || !row.fields.is_empty());
+        let in_producer =
+            producer() || computed() && (row.elem.is_some() || !row.fields.is_empty());
         let index = id as usize + if slot { plan.derives.len() } else { 0 };
         // Slots and settled derives check their declared types before a row can mount.
         let positions = in_producer
@@ -157,7 +159,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     let (result, value) = types.expression(
         plan,
         &plan.code_at(b.expr),
-        producer,
+        producer(),
         expected.filter(|&ty| {
             FILTER
                 || plan
@@ -171,7 +173,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             let can_project = FILTER || matches!(step.op, Op::LoadItem | Op::LoadResource);
             let mut operand_kind = |ty| {
                 let row = plan.type_(ty);
-                if producer {
+                if producer() {
                     detail = declared(plan, ty).1;
                     return Some(row.kind);
                 }
@@ -199,9 +201,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                     let ty = checked_input(types, checked, arm, step.op, arg as u32)?;
                     operand_kind(ty)?
                 }
-                Op::LoadResource if producer || SELECT & super::VIEWPORT_GUARD != 0 && rotation => {
+                Op::LoadResource
+                    if producer() || SELECT & super::VIEWPORT_GUARD != 0 && rotation =>
+                {
                     let resource = plan.resources.get(arg as usize)?;
-                    if !producer
+                    if !producer()
                         && (plan.str(resource.source) != "exactViewport"
                             || plan.type_(resource.ty).kind != Record)
                     {
@@ -209,13 +213,15 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                     }
                     operand_kind(resource.ty)?
                 }
-                Op::FailureResource | Op::FailureMutation | Op::FailureMoreResource if producer => {
+                Op::FailureResource | Op::FailureMutation | Op::FailureMoreResource
+                    if producer() =>
+                {
                     // Inlined matches need no record in the plan's type table.
                     detail = Failure;
                     Optional
                 }
-                Op::PendingMutation | Op::FailedMutation if producer => Bool,
-                op if producer && exact_core_eval::reads_resource(op) => Bool,
+                Op::PendingMutation | Op::FailedMutation if producer() => Bool,
+                op if producer() && exact_core_eval::reads_resource(op) => Bool,
                 Op::LoadItem | Op::LoadBound | Op::LoadIndex if ROWS != 0 => {
                     let source = guard_payload::<COMPONENTS, false>(
                         plan,
@@ -229,12 +235,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                     let count = step.op == Op::LoadIndex;
                     if FILTER {
                         let (owner, expr) = (source.arm, source.subject);
-                        let read_item = computed && !count;
+                        let read_item = computed() && !count;
                         let mode = u128::from(count) | (u128::from(read_item) << 1);
                         let (at, fresh) = visit(checked, index, true, mode);
                         if fresh {
                             scope?.available::<COMPONENTS>(owner, expr).then_some(())?;
-                            if count && !computed {
+                            if count && !computed() {
                                 let id = crate::direct(&plan.code_at(expr), Op::LoadSlot)?;
                                 let ty = checked_input(types, checked, owner, Op::LoadSlot, id)?;
                                 (plan.type_(ty).kind == List).then_some(())?;
@@ -277,7 +283,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             };
             match kind {
                 Bool | Number | String => {}
-                _ if producer => {}
+                _ if producer() => {}
                 Record if matches!(detail, Typed(_)) => {}
                 Record if FILTER && expected.is_some() => {}
                 List | Optional if expected.is_some() => {}
@@ -288,16 +294,17 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     )?;
     let ty = match goal {
         Goal::Choice => return Some((result, value)),
-        Goal::Payload(kind) => {
+        Goal::Payload(kind) if computed() => {
             (result == kind).then_some(())?;
             return types.element(plan, value);
         }
         Goal::Positions(_) => return (result == List).then_some((List, value)),
-        Goal::Producer(ty, _) => {
+        Goal::Producer(ty, _) if computed() => {
             types.assign(plan, (result, value), ty)?;
             return Some((result, value));
         }
         Goal::Input(ty, _) => ty,
+        _ => return None,
     };
     let row = plan.type_(ty);
     (row.kind == result).then_some(())?;

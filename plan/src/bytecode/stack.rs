@@ -190,7 +190,7 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
                 };
                 stack.push((List, item));
             };
-            let mut pair = |stack: &mut Vec<Operand>| {
+            let mut pair = |stack: &mut Vec<Operand>, producer| {
                 let (a, b) = (stack.pop()?, stack.pop()?);
                 Some(self.common(plan, a, b, producer)?.0)
             };
@@ -299,17 +299,17 @@ impl<const DEPTH: usize> StackTypes<DEPTH> {
                     }
                     self.call(plan, call, &mut stack)?
                 }
-                Op::Concat if producer && pair(&mut stack)? == String => (String, Plain),
+                Op::Concat if producer && pair(&mut stack, producer)? == String => (String, Plain),
                 Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem
-                    if producer && pair(&mut stack)? == Number =>
+                    if producer && pair(&mut stack, producer)? == Number =>
                 {
                     (Number, Plain)
                 }
                 Op::Neg if stack.pop()?.0 == Number => (Number, Plain),
                 Op::Not if stack.last()?.0 == Bool => continue,
-                Op::Eq | Op::Ne if pair(&mut stack).is_some() => (Bool, Plain),
+                Op::Eq | Op::Ne if pair(&mut stack, producer).is_some() => (Bool, Plain),
                 Op::Lt | Op::Le | Op::Gt | Op::Ge
-                    if matches!(pair(&mut stack)?, Number | String) =>
+                    if matches!(pair(&mut stack, producer)?, Number | String) =>
                 {
                     (Bool, Plain)
                 }
