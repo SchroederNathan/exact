@@ -98,7 +98,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         Goal::Input(ty, mounted) | Goal::Producer(ty, mounted) => (Some(ty), FILTER && mounted),
     };
     let scope = checked.scope;
-    let inputs = scope.filter(|_| COMPONENTS).and_then(|s| s.inputs.as_ref());
+    let inputs = scope.and_then(DisplayScope::callers::<COMPONENTS>);
     let child = |types: &mut Types, checked: &mut Checked<'_>, owner, expr, goal| {
         let inner = BindingsRow { expr, ..*b };
         let check = result::<COMPONENTS, SELECT, FILTER, ROWS>;
