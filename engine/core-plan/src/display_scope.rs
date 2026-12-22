@@ -318,17 +318,13 @@ fn input_order(p: &Plan, inputs: &Inputs) -> Vec<usize> {
 /// argument or a local initializer can be the only reference to the row.
 #[cfg(not(exact_core_no_std))]
 pub fn filter_row_reader(plan: &Plan, filters: &BTreeSet<exact_plan::BindingsId>) -> u8 {
-    use RegionKind::{Each, Match};
-    if !plan.regions.iter().any(|r| matches!(r.kind, Each | Match)) {
-        return 0;
-    }
     let Ok(order) = crate::derive_evaluation_order(plan) else {
         return 2;
     };
     let mut scope = DisplayScope::new(plan, &order);
     let mut seen = BTreeSet::new();
     let mut rows = 0;
-    for node in plan.nodes.iter().filter(|node| node.arm.is_some()) {
+    for node in plan.nodes.iter() {
         for id in node.bindings.iter() {
             if !filters.contains(&id) || !seen.insert((node.arm, id)) {
                 continue;
@@ -347,7 +343,7 @@ pub fn filter_row_reader(plan: &Plan, filters: &BTreeSet<exact_plan::BindingsId>
 }
 
 /// ROWS selects no row reads (0), items, payloads and direct list indices (1),
-/// or indices from computed lists as well (2).
+/// or computed lists and constructed component inputs as well (2).
 pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool, const ROWS: u8>(
     scope: &mut DisplayScope<'_>,
     node: &exact_plan::NodesRow,

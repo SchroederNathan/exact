@@ -116,6 +116,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         if slot && (!mounted || plan.slots[id as usize].owner.is_none()) {
             return Some(ty);
         }
+        let row = plan.type_(ty);
+        let in_producer = in_producer || computed && (row.elem.is_some() || !row.fields.is_empty());
         let index = id as usize + if slot { plan.derives.len() } else { 0 };
         // Slots and settled derives check their declared types before a row can mount.
         let positions = in_producer
@@ -283,7 +285,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                 let count = step.op == Op::LoadIndex;
                 if FILTER {
                     let (owner, expr) = (source.arm, source.subject);
-                    let read_item = producer && !count;
+                    let read_item = computed && !count;
                     let mode = u128::from(count) | (u128::from(read_item) << 1);
                     let (at, fresh) = visit(checked, index, true, mode);
                     if fresh {

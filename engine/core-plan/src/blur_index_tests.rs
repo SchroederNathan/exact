@@ -479,6 +479,81 @@ fn an_index_guard_checks_captured_filter_arguments_in_hidden_callers() {
 }
 
 #[test]
+fn a_blur_guard_accepts_record_arguments_only_with_the_declared_payload() {
+    let label = r#"text "Lake" filter=(entry.name.trim().isEmpty() ? "none" : "blur(2px)")"#;
+    for (ty, empty, full, wrong, view) in [
+        (
+            "Entry[]",
+            "[]",
+            "[row]",
+            "[other]",
+            format!("for entry, i in value key=i:\n        {label}"),
+        ),
+        (
+            "Entry?",
+            "none",
+            "some(row)",
+            "some(other)",
+            format!("match value:\n        some(entry):\n          {label}\n        none:\n          text \"Clear\""),
+        ),
+    ] {
+        let source = format!(
+            r#"type Entry = {{ name: string }}
+type Other = {{ count: number }}
+component App:
+  state row = Entry(name="Lake")
+  state other = Other(count=2)
+  state wrong = {wrong}
+  state visible = false
+  view:
+    column:
+      Panel(value={full})
+      if visible:
+        Panel(value={empty})
+component Panel(value: {ty}):
+  view:
+    column:
+      {view}
+"#
+        );
+        for argument in [full.to_string(), full.replace("row", r#"Entry(name="Hill")"#)] {
+            let mut p = contract::compile_at_tier(
+                &source.replace(full, &argument),
+                contract::ComponentTier::Frames,
+            )
+            .unwrap();
+            check_filter_mount(&p, true);
+            let hidden = p.component_uses[1].args.start as usize;
+            p.args[hidden].expr = p.slots[2].init;
+            check_filter_mount(&p, false);
+        }
+    }
+}
+
+#[test]
+fn an_empty_container_can_supply_a_nested_row_input() {
+    check_blur_prop(
+        "string[][]",
+        [r#"[["Lake"]]"#, "[]", "[[2]]"],
+        r#"column:
+      for group, i in value key=i:
+        for name, j in group key=j:
+          text query filter=(name.trim().isEmpty() ? "none" : "blur(2px)")"#,
+    );
+    check_blur_prop(
+        "string[]?",
+        [r#"some(["Lake"])"#, "none", "some([2])"],
+        r#"column:
+      match value:
+        some(group):
+          for name, i in group key=i:
+            text query filter=(name.trim().isEmpty() ? "none" : "blur(2px)")
+        none:
+          text "Clear""#,
+    );
+}
+
+#[test]
 fn an_inner_index_reads_the_outer_list_element() {
     let source = r#"type Group = { names: string[] }
 component App:

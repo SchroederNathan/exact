@@ -312,6 +312,29 @@ fn a_blur_selects_only_the_row_inputs_its_condition_reads() {
 }
 
 #[test]
+fn a_component_can_construct_a_blur_input_without_a_loop() {
+    let source = r#"type Entry = { name: string }
+component App:
+  state query = "Lake"
+  state row = Entry(name=query)
+  view:
+    column:
+      Panel(value=row)
+      Panel(value=Entry(name=query))
+component Panel(value: Entry):
+  view:
+    text "Lake" filter=(value.name.trim().isEmpty() ? "none" : "blur(2px)")
+"#;
+    let emit = |src: &str| {
+        let p = contract::compile_at_tier(src, contract::ComponentTier::Frames).unwrap();
+        exact_core_link::emit_uikit(&p, false, false, true, false).unwrap()
+    };
+    assert!(emit(source).contains("style_in_scope::<true, false, 2>"));
+    let direct = source.replace("value=Entry(name=query)", "value=row");
+    assert!(emit(&direct).contains("style_in_scope::<true, false, 0>"));
+}
+
+#[test]
 fn a_blur_reads_the_row_supplied_by_any_component_caller() {
     let source = r#"component App:
   state query = " "
