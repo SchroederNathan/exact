@@ -9,23 +9,8 @@ pub(crate) fn intrinsic_input(
     node: NodeKey,
     space: &ConstraintSpace,
 ) -> IntrinsicInput {
-    let deps = tree.deps(node);
-    let s = tree.style(node);
-    let reads_block = deps.available_block != 0
-        || deps.percentage[1] != 0
-        || deps.calc[1] != 0
-        || s.aspect_ratio.is_some()
-        || matches!(
-            s.flex_direction,
-            FlexDirection::Column | FlexDirection::ColumnReverse
-        );
     IntrinsicInput {
-        writing: s.writing,
-        percent_basis: [0, 1]
-            .map(|a| space.percent_basis[a].filter(|_| deps.reads_basis(a, space.orthogonal_flow))),
-        definite_block: space.fixed[1]
-            .filter(|v| v.1 .0 && reads_block)
-            .map(|v| v.0),
+        writing: tree.style(node).writing,
         ignore_inline_bounds: space.ignore_own_bounds[0] || space.orthogonal_flow,
         ..space.intrinsic_input(tree.epoch(node))
     }
@@ -796,8 +781,26 @@ impl Item {
             }
         }
     }
-    /// The hypothetical cross size of an item in a wrapping column (Flexbox §9.4).
-    pub fn wrapped_cross_fit(
+    fn definite_main(&self, c: &Container) -> bool {
+        c.definite[c.main] || self.basis_definite
+    }
+
+    // A single line has a known width, but an unstretched item's width
+    // can still depend on its distributed height through a descendant.
+    pub fn refits_column_width(&self, c: &Container, tree: &dyn LayoutTree) -> bool {
+        c.main == 1
+            && self.axis == 1
+            && !self.stretch
+            && self.cross.is_some()
+            && self.definite_main(c)
+            && self.metrics.size[0].is_none()
+            && !self.metrics.has_ratio()
+            && (tree.deps(self.node).available_block != 0
+                || tree.hints(self.node).intrinsic_depends_on_block != 0)
+    }
+
+    /// The hypothetical cross size of a flex item (Flexbox §9.4).
+    pub fn cross_fit(
         &self,
         style: &BoxStyle,
         c: &Container,
@@ -807,7 +810,10 @@ impl Item {
     ) -> Option<Available> {
         // A replaced item with intrinsic limits needs both percentage
         // bases. Its leaf measurement already fits the cross size.
-        if self.single_line || self.axis != 1 || leaf_fits_bounds(style, 0) {
+        if self.axis != 1
+            || self.single_line && !self.refits_column_width(c, tree)
+            || leaf_fits_bounds(style, 0)
+        {
             return None;
         }
         let measure_stretch = self.stretch && matches!(kind, QuestionKind::Measure(_));
@@ -946,7 +952,7 @@ impl Item {
         let a = self.axis;
         let b = 1 - a;
         let main = main + self.metrics.edges[a];
-        space.fixed[a] = Some((main, Definite(c.definite[c.main] || self.basis_definite)));
+        space.fixed[a] = Some((main, Definite(self.definite_main(c))));
         space.available[a] = Available::Definite(main);
         let transferred_min = self.transfers_inline_minimum(s);
         // A stretched line must not change limits already used for distribution.

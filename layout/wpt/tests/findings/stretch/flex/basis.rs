@@ -124,6 +124,36 @@ fn a_column_content_basis_measures_descendants_without_the_preferred_height() {
 }
 
 #[test]
+fn a_column_refits_the_item_width_at_the_distributed_height() {
+    let check = |display: &str, column: &str, flex: &str, width, height, child_height| {
+        admit(
+            &format!(
+                r#"<div id="t" style="display:flex;flex-direction:column;width:90px;height:{column}">
+                        <div style="display:{display};flex:{flex};height:19px;min-height:0;align-self:start"
+                            data-expected-width="{width}" data-expected-height="{height}">
+                            <canvas width="14" height="10" style="display:block;height:50%"
+                                data-expected-width="{width}" data-expected-height="{child_height}"></canvas>
+                        </div></div>"#
+            ),
+            CHECK,
+        );
+    };
+    for display in ["block", "grid", "flex", "flex;flex-direction:column"] {
+        check(display, "100px", "0 0 content", 7, 10, 5);
+        check(display, "100px", "0 0 50%", 35, 50, 25);
+        check(display, "75px", "1 1 content", 53, 75, 38);
+        check(display, "auto", "0 0 36px", 25, 36, 18);
+    }
+    for display in ["block", "flex", "flex;flex-direction:column"] {
+        check(display, "6px", "0 1 content", 4, 6, 3);
+        check(display, "auto", "0 0 content", 14, 10, 10);
+    }
+    // The grid row keeps the canvas's 10 px automatic minimum.
+    check("grid", "6px", "0 1 content", 7, 6, 5);
+    check("grid", "auto", "0 0 content", 7, 10, 5);
+}
+
+#[test]
 fn an_orthogonal_item_transfers_the_fitted_inline_size_to_the_basis_and_minimum() {
     for display in ["block", "flex", "grid"] {
         for (basis, preference, alignment, limits, width, height) in [

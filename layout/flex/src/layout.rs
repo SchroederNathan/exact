@@ -1253,6 +1253,8 @@ impl Layout {
                         self.phase = Phase::Line;
                         break;
                     }
+                    let skip_cross =
+                        skip_cross && !self.items[self.i].refits_column_width(&self.c, ctx.tree);
                     if skip_cross {
                         l.main_used += i64::from(self.targets[self.i].size.raw());
                     }
@@ -1454,9 +1456,7 @@ impl Layout {
             measure,
             item.uses_ratio_content_floor(style) && !style.leaf_sizing.is_replaced(),
         );
-        if let Some(offer) =
-            item.wrapped_cross_fit(style, c, ctx.tree, &self.space, &mut question.kind)
-        {
+        if let Some(offer) = item.cross_fit(style, c, ctx.tree, &self.space, &mut question.kind) {
             self.phase = Phase::CrossFitAnswer(offer);
         }
         FrameStep::Ask(question)
