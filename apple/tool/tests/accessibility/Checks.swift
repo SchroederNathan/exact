@@ -149,6 +149,7 @@ final class AccessibilityChecks {
       return matches.count == 1 ? matches.first : nil
     }
     guard let line = element("line"), let guide = element("guide"),
+      let filter = element("standalone"), let advance = element("advance"),
       let button = element("inline"), let counter = element("counter") as? UILabel,
       let wrapped = element("wrapped"), let link = element("map"),
       let actions = element("actions"), let more = element("more"),
@@ -160,6 +161,13 @@ final class AccessibilityChecks {
     else {
       failures.append("missing or duplicate inline element")
       return finish()
+    }
+    let hint = step == 0 ? "Shows only favorites" : "Shows all items"
+    if filter.accessibilityLabel != "Favorites" || filter.accessibilityHint != hint {
+      failures.append("Expected Favorites with hint ‘\(hint)’ at step \(step)")
+    }
+    if advance.accessibilityHint != (step == 0 ? "Adds one" : nil) {
+      failures.append("Wrong Advance hint at step \(step)")
     }
     func checkHit(_ point: CGPoint, _ expected: UIView, _ name: String) {
       let selector = NSSelectorFromString("_accessibilityHitTest:withEvent:")

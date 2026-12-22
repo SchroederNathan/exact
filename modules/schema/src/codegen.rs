@@ -513,6 +513,9 @@ fn emit_swift_fields(out: &mut String, fields: &[FieldDecl]) {
             write!(out, " {self_arg}").unwrap();
         }
         write!(out, ": {}", SwiftType(&f.ty, f.optional)).unwrap();
+        if f.optional {
+            out.push_str(" = nil");
+        }
     }
     writeln!(out, ") {{").unwrap();
     for f in fields {

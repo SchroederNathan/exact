@@ -79,44 +79,30 @@ pub fn build_target_origin_archive_with_options(
     let selected = OriginArchive::for_envelope(envelope)?;
     let mut flags = Vec::new();
     catalogue_flags(&mut flags, &plan.catalogue, plan.images);
-    if plan.literal_colours {
-        flags.extend(["--cfg", "exact_no_scene_colours"]);
-    }
-    if plan.appkit_host {
-        flags.extend(["--cfg", "exact_host_appkit"]);
-        if flags.contains(&"exact_native") {
-            flags.extend(["--cfg", "exact_apple_markdown"]);
-        }
-    }
-    if plan.geometry_observers {
-        flags.extend(["--cfg", "exact_geometry_observers"]);
-    }
-    let dir_suffix = if flags.is_empty() && !plan.debug_info {
-        String::new()
-    } else {
-        format!(
-            "-{}{}{}{}{}{}",
-            plan.catalogue,
-            if plan.images { "-img" } else { "" },
-            if plan.literal_colours { "-lit" } else { "" },
-            if plan.appkit_host { "-mac" } else { "" },
-            if plan.geometry_observers {
-                "-geometry"
-            } else {
-                ""
-            },
-            if plan.debug_info { "-dbg" } else { "" }
-        )
-    };
+    let markdown = plan.appkit_host && flags.contains(&"exact_native");
+    flags.extend(cfgs([
+        (plan.literal_colours, "exact_no_scene_colours"),
+        (plan.appkit_host, "exact_host_appkit"),
+        (markdown, "exact_apple_markdown"),
+        (plan.geometry_observers, "exact_geometry_observers"),
+        (plan.button_hints, "exact_advisory"),
+    ]));
     let private = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET").map(PathBuf::from);
     let mut directory =
         archive_directory(out, private.as_deref(), false, (selected.collection, timer));
-    if !dir_suffix.is_empty() {
-        let name = directory
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("rust-origin");
-        directory.set_file_name(format!("{name}{dir_suffix}"));
+    if !flags.is_empty() || plan.debug_info {
+        let suffix: String = super::selected([
+            (plan.images, "-img"),
+            (plan.literal_colours, "-lit"),
+            (plan.appkit_host, "-mac"),
+            (plan.geometry_observers, "-geometry"),
+            (plan.button_hints, "-advisory"),
+            (plan.debug_info, "-dbg"),
+        ])
+        .collect();
+        directory
+            .as_mut_os_string()
+            .push(format!("-{}{suffix}", plan.catalogue));
     }
     let dir_str = directory
         .to_str()
@@ -146,9 +132,7 @@ pub fn build_target_origin_archive_with_options(
     if let Some(deploy) = &plan.deployment_target {
         cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);
     }
-    let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
-    let archive_path = core_product::artifact_archive(&messages, library)
-        .ok_or_else(|| "Cargo reported no origin archive")?;
+    let archive_path = core_product::run_archive(cargo, &args, library)?;
     if account {
         return Ok((archive_path, String::new(), String::new()));
     }
@@ -169,11 +153,12 @@ pub(super) fn product_archive(
     target: &str,
     catalogue: &str,
     piece: &str,
-    (probe, origin, timer): (bool, &origin::Origin, bool),
+    (probe, origin, hooks): (bool, &origin::Origin, &swift_hooks::SwiftHooks),
     updates: bool,
     development: bool,
 ) -> Result<PathBuf> {
     let selected = origin.archive.with_updates(updates);
+    let timer = hooks.clock;
     match origin.account {
         Some(_) => delivery::build_archive(
             target,
@@ -181,11 +166,8 @@ pub(super) fn product_archive(
             Some(delivery::AccountArchive {
                 catalogue,
                 paged: selected.paged_code,
-                images: origin.account_images,
-                sources: origin.account_sources,
-                files: origin.account_files,
-                clipboard: origin.account_clipboard,
-                gestures: origin.account_gestures,
+                origin,
+                button_hints: hooks.button_hints,
             }),
             development,
         ),
@@ -201,9 +183,7 @@ pub(super) fn archive(
     selection: (bool, OriginArchive, bool),
 ) -> Result<PathBuf> {
     let (cargo, args) = command(out, target, (catalogue, piece), selection)?;
-    let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
-    core_product::artifact_archive(&messages, ARCHIVE)
-        .ok_or_else(|| "Cargo reported no origin archive".into())
+    core_product::run_archive(cargo, &args, ARCHIVE)
 }
 
 pub(super) fn command(

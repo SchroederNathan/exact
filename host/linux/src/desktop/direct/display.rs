@@ -14,15 +14,6 @@ use wire::*;
 #[cfg(feature = "wayland-fields")]
 mod clipboard;
 
-// Only combine focus with activation when the entire click arrived together.
-fn defer_focus(click: bool, waiting: usize, immediate: bool, reply: bool) -> bool {
-    click && waiting == 0 && !immediate && !reply
-}
-
-fn ready(waiting: usize, wheel: bool, holding_focus: bool, reply: bool) -> bool {
-    waiting == 0 && (!holding_focus || reply) || wheel && waiting < 2
-}
-
 /// What the seat reported, in the order it did, until the loop gives it to the session.
 pub(super) enum Input {
     Resize(u32, u32),
@@ -50,6 +41,7 @@ pub(super) enum Input {
 
 /// A third slot lets one input frame follow a pending commit without reusing busy storage.
 struct Buffers {
+    edit: u64,
     pages: memmap2::MmapMut,
     last: Option<(usize, i32)>,
     controls: Option<Footprint>,
@@ -99,6 +91,21 @@ struct Output {
     /// A frame is with the compositor, which has not yet asked for the next.
     waiting: usize,
     urgent: bool,
+}
+
+impl Output {
+    // Only combine focus with activation when the entire click arrived together.
+    fn defer_focus(&self, click: bool, configure: bool, reply: bool) -> bool {
+        click && self.waiting == 0 && !self.urgent && !configure && !reply
+    }
+
+    fn ready(&self, holding_focus: bool, reply: bool) -> bool {
+        self.waiting == 0 && (!holding_focus || reply) || self.urgent && self.waiting < 2
+    }
+
+    fn on_reply(&mut self, previous_edit: u64, edit: u64, busy: bool) {
+        self.urgent |= edit > previous_edit && !busy;
+    }
 }
 
 pub(in crate::desktop) struct Display {
@@ -181,20 +188,17 @@ pub(super) fn run(
     let mut focus_until = None;
     loop {
         host.receive()?;
+        let output = &mut state.output;
+        if let Some(b) = &state.buffers {
+            output.on_reply(b.edit, host.frame.edit, b.each[0].1);
+        }
         #[cfg(feature = "wayland-fields")]
-        if let Some(c) = &mut state.output.clipboard {
+        if let Some(c) = &mut output.clipboard {
             c.pump(host)
         }
         focus_until = focus_until.filter(|&at| at > Instant::now());
-        if state.configured
-            && (state.pending_configure
-                || ready(
-                    state.output.waiting,
-                    state.output.urgent,
-                    focus_until.is_some(),
-                    host.ack.is_some(),
-                ))
-        {
+        let ready = output.ready(focus_until.is_some(), host.ack.is_some());
+        if state.configured && (state.pending_configure || ready) {
             if host.dirty {
                 focus_until = None;
                 state.show(host, &handle)?;
@@ -332,12 +336,9 @@ pub(super) fn run(
             }
         }
         if host.dirty
-            && defer_focus(
-                click,
-                state.output.waiting,
-                state.pending_configure || state.output.urgent,
-                host.ack.is_some(),
-            )
+            && state
+                .output
+                .defer_focus(click, state.pending_configure, host.ack.is_some())
         {
             // An idle compositor can answer an empty commit before the worker.
             // Let the reply wake us, with a deadline for slow or no-op actions.
@@ -412,6 +413,7 @@ impl Surface {
             let pages = unsafe { memmap2::MmapMut::map_mut(&file) }
                 .map_err(|e| format!("could not map the window buffers: {e}"))?;
             if let Some(old) = self.buffers.replace(Buffers {
+                edit: 0,
                 pages,
                 size,
                 each,
@@ -439,6 +441,7 @@ impl Surface {
             .filter(|r| !r.is_empty() && *r != full);
         buffers.last = host.write(page, prior, damage)?.map(|top| (free, top));
         buffers.controls = next;
+        buffers.edit = host.frame.edit;
         buffers.each[free].1 = true;
         if let Some(view) = &self.output.viewport {
             view.set_destination(host.viewport.0 as i32, host.viewport.1 as i32);

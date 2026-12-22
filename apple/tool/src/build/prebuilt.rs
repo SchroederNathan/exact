@@ -1,5 +1,6 @@
 //! One simulator resident executable; app inputs are stamped after the cache lookup.
 use super::*;
+use canvas::Configuration;
 use exact_session_host::{BuildInput, BuildPublication, BuildRecord, BuildStatus, BuildStep};
 use publication::{Output, Publication};
 use sha2::{Digest, Sha256};
@@ -170,11 +171,14 @@ impl Recipe {
         )
     }
 
-    pub(super) fn rust_flags(&self, development: bool, markdown: bool) -> String {
+    pub(super) fn rust_flags(&self, development: bool, app: Option<Configuration>) -> String {
+        let shared = app.is_none();
+        let app = app.unwrap_or_default();
         let canvas = self.kind.draws();
         let flags: Vec<_> = cfgs([
             (true, "exact_typography"),
             (true, "exact_native"),
+            (shared || app.button_hints, "exact_advisory"),
             (true, "exact_scene_admission"),
             (canvas, "exact_canvas_draw"),
             (canvas, "exact_apple_canvas"),
@@ -186,9 +190,13 @@ impl Recipe {
             (!canvas, "exact_key_routes"),
             (!canvas, "exact_wall_clock"),
             (self.kind.calls(), "exact_app_calls"),
-            (markdown, "exact_apple_markdown"),
+            (shared || app.markdown, "exact_apple_markdown"),
             (development && canvas, "exact_canvas_measure"),
             (development, IOS_DEVELOPMENT),
+            (app.images, "exact_canvas_images"),
+            (app.field_events, "exact_canvas_field_events"),
+            (app.field_keys, "exact_key_routes"),
+            (app.clock, "exact_canvas_seek"),
         ])
         .collect();
         format!("['{}']", flags.join("','"))
@@ -268,7 +276,7 @@ impl Recipe {
             ("deployment target".into(), TRIPLE.into()),
             ("mode".into(), "development".into()),
             ("sdk".into(), sdk),
-            ("rust flag selection".into(), self.rust_flags(true, true)),
+            ("rust flag selection".into(), self.rust_flags(true, None)),
             (
                 "rust features".into(),
                 if self.kind.calls() {

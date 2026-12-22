@@ -2,6 +2,26 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn canvas_button_hints_follow_the_plan_or_reload_capability() {
+    for (attribute, hints) in [("", false), (r#"aria-description="Sends a copy""#, true)] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    button \"Share\" {attribute}\n"
+        ))
+        .unwrap();
+        let config = Configuration::for_plan(&plan);
+        let fixed = Host::Standalone {
+            ibex_carrier: false,
+        };
+        let resident = Host::Resident(ResidentKind::Canvas);
+        assert_eq!(
+            config.rust_flags(fixed, false).contains("exact_advisory"),
+            hints
+        );
+        assert!(config.rust_flags(resident, true).contains("exact_advisory"));
+    }
+}
+
+#[test]
 fn canvas_shim_selects_the_call_provider_for_each_host() {
     let app = root().join("apple/tool/tests/canvas/resident");
     let out = tempfile::tempdir().unwrap();

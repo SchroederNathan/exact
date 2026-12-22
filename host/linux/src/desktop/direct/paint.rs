@@ -39,6 +39,9 @@ fn layout(ctx: &Canvas) -> pango::Layout {
     layout.set_ellipsize(pango::EllipsizeMode::End);
     layout
 }
+fn control_layout(ctx: &Canvas, template: &mut Option<pango::Layout>) -> pango::Layout {
+    template.get_or_insert_with(|| layout(ctx)).copy()
+}
 fn caption(ctx: &Canvas, layout: &pango::Layout, r: Rect) {
     let (_, logical) = layout.pixel_extents();
     let x = r.x + (r.w - logical.width()).div_euclid(2) - logical.x();
@@ -197,22 +200,22 @@ impl Model {
         ctx: &Canvas,
         c: &Control,
         r: Rect,
-        label: pango::Layout,
+        layout: pango::Layout,
     ) -> Result<(), String> {
         let editor = self.editor.as_ref().filter(|e| e.target == c.target);
-        label.set_single_paragraph_mode(true);
+        layout.set_single_paragraph_mode(true);
         let (cursor, anchor, visible) = match editor {
-            Some(e) => e.layout_text(&label),
+            Some(e) => e.layout_text(&layout),
             None => {
-                label.set_text(self.field_value(c));
+                layout.set_text(self.field_value(c));
                 (0, 0, false)
             }
         };
-        let (_, logical) = label.pixel_extents();
+        let (_, logical) = layout.pixel_extents();
         let mut x = r.x + 8;
         let y = r.y + (r.h - logical.height()).div_euclid(2) - logical.y();
         if let Some(e) = editor {
-            let at = label.cursor_pos(cursor as i32).0.x() / pango::SCALE;
+            let at = layout.cursor_pos(cursor as i32).0.x() / pango::SCALE;
             let width = (r.w - 18).max(0);
             let end = (logical.width() - width).max(0);
             let scroll = e
@@ -223,7 +226,7 @@ impl Model {
             e.scroll.set(scroll);
             x -= scroll;
             if anchor != cursor {
-                if let Some(line) = label.line_readonly(0) {
+                if let Some(line) = layout.line_readonly(0) {
                     let a = anchor.min(cursor) as i32;
                     let b = anchor.max(cursor) as i32;
                     for range in line.x_ranges(a, b).chunks_exact(2) {
@@ -245,15 +248,10 @@ impl Model {
         }
         color(ctx, 0x202020ff);
         ctx.move_to(x as f64, y as f64);
-        show_layout(ctx, &label);
-        self.fields.borrow_mut().insert(
-            c.target,
-            Field {
-                layout: label,
-                x,
-                y,
-            },
-        );
+        show_layout(ctx, &layout);
+        self.fields
+            .borrow_mut()
+            .insert(c.target, Field { layout, x, y });
         Ok(())
     }
 }
@@ -547,6 +545,7 @@ impl Model {
             self.draw_header(ctx)?;
         }
         self.fields.borrow_mut().clear();
+        let mut template = None;
         for p in &self.placed {
             if p.clip.w <= 0 || p.clip.h <= 0 {
                 continue;
@@ -581,7 +580,7 @@ impl Model {
                 };
                 self.rows(ctx, r, program, run.whole(), Some(c.target), overlap)?;
             } else if !c.title.is_empty() || c.kind == Kind::Field {
-                let label = layout(ctx);
+                let label = control_layout(ctx, &mut template);
                 label.set_attributes(Some(&text::attrs(c)));
                 if c.kind == Kind::Field {
                     self.draw_field(ctx, c, r, label)?;

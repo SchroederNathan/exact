@@ -586,6 +586,7 @@ pub unsafe extern "C" fn exact_snapshot_node_table_mask(raw: *const c_void, node
 #[cfg(any(
     exact_native,
     exact_shortcuts,
+    exact_advisory,
     exact_canvas_images,
     exact_tier2_text,
     exact_vectors
@@ -610,6 +611,8 @@ pub unsafe extern "C" fn exact_snapshot_side_text(
         Some(Table::GlyphLines) => read::<exact_scene::GlyphLines>(scene, node),
         #[cfg(exact_shortcuts)]
         Some(Table::Shortcut) => read::<exact_scene::Shortcut>(scene, node),
+        #[cfg(all(exact_advisory, not(exact_native)))]
+        Some(Table::AdvisoryTitle) => read::<exact_scene::AdvisoryTitle>(scene, node),
         #[cfg(exact_native)]
         Some(table) => match table {
             #[cfg(exact_apple_markdown)]

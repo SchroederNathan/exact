@@ -14,14 +14,37 @@ mod tests;
 struct Selection {
     paths: Vec<PathBuf>,
     folder: bool,
-    picked: mpsc::Sender<Vec<SelectedNote>>,
+    picked: mpsc::Sender<Picked>,
+}
+
+struct Picked {
+    notes: Vec<SelectedNote>,
+    names: Option<Names>,
+    can_create: bool,
+}
+
+struct Names {
+    entries: Vec<String>,
+    read: Box<dyn Fn(&str) -> io::Result<SelectedNote> + Send>,
+}
+
+impl Names {
+    fn choose(&self, choice: &str) -> io::Result<SelectedNote> {
+        let name = choice
+            .strip_prefix("name:")
+            .and_then(|id| id.parse::<usize>().ok())
+            .filter(|i| choice == format!("name:{i}"))
+            .and_then(|i| self.entries.get(i))
+            .ok_or_else(|| io::Error::other("Choose a name from this folder."))?;
+        (self.read)(name)
+    }
 }
 
 #[cfg(windows)]
 pub(super) fn choose(folder: bool) -> Result<Option<crate::files::Document>, String> {
     let paths = if folder {
         exact_windows::choose(
-            "Choose a local folder to read up to 32 Markdown notes",
+            "Choose a folder to read up to 32 Markdown notes or list names in larger folders",
             None,
         )
     } else {
@@ -46,16 +69,24 @@ pub(super) fn choose(folder: bool) -> Result<Option<crate::files::Document>, Str
     let Some(choice) = exact_windows::run_picker(plan, files, "accepted")? else {
         return Ok(None);
     };
-    let Ok(notes) = rx.try_recv() else {
+    let Ok(picked) = rx.try_recv() else {
         return Err("The selection is no longer available.".into());
     };
-    if folder && notes.is_empty() && choice == "files" {
+    if folder && picked.notes.is_empty() && choice == "files" {
         return choose(false);
     }
-    if let Some(dir) = directory.filter(|_| choice == "new") {
+    if let Some(dir) = directory.filter(|_| picked.can_create && choice == "new") {
         return crate::files::new_note(Default::default(), Some(&dir));
     }
-    resolve(notes, &choice)
+    if let Some(names) = picked.names {
+        return names
+            .choose(&choice)
+            .map(|note| Some(crate::files::Document::Selected(note, 0)))
+            .map_err(|_| {
+                "Cannot open this entry. Choose a local UTF-8 Markdown file up to 16 KiB.".into()
+            });
+    }
+    resolve(picked.notes, &choice)
         .map(|(note, caret)| Some(crate::files::Document::Selected(note, caret)))
         .ok_or_else(|| "Choose a note from this search.".into())
 }
@@ -98,46 +129,72 @@ impl Calls for Selection {
         // Dropping the answer also wakes the window if the thread cannot start.
         let _ = std::thread::Builder::new().spawn(move || {
             let mut notes = Vec::new();
-            let mut rows = Vec::new();
-            let mut add = |note: SelectedNote| {
-                let Some(name) = note.path().file_name().and_then(|s| s.to_str()) else {
-                    return;
-                };
-                rows.push(Value::record(vec![
-                    notes.len().to_string().into(),
-                    name.into(),
-                    note.text().into(),
-                ]));
-                notes.push(note);
-            };
+            let mut names = None;
             let count = if folder {
-                let Ok(count) = notebook(&paths[0], add) else {
+                let Ok(list) = notebook(&paths[0]) else {
                     return answer.give(Err("Could not list the entire local folder.".into()));
                 };
+                let count = list.entries.len();
+                if count <= 32 {
+                    notes.extend(
+                        list.entries
+                            .iter()
+                            .filter_map(|name| (list.read)(name).ok()),
+                    );
+                } else if fits(&list.entries) {
+                    names = Some(list);
+                }
                 count
             } else {
-                for path in &paths {
-                    if let Ok(note) = SelectedNote::read(path) {
-                        add(note);
-                    }
-                }
+                notes.extend(
+                    paths
+                        .iter()
+                        .filter_map(|path| SelectedNote::read(path).ok()),
+                );
                 paths.len()
             };
-            let too_many = count > 32;
-            let skipped = if too_many { 0 } else { count - notes.len() };
-            if picked.send(notes).is_ok() {
+            let row = |i: usize, name: &str, body: &str| {
+                Value::record(vec![i.to_string().into(), name.into(), body.into()])
+            };
+            let rows = if let Some(list) = &names {
+                list.entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| row(i, name, ""))
+                    .collect()
+            } else {
+                notes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, note)| {
+                        Some(row(i, note.path().file_name()?.to_str()?, note.text()))
+                    })
+                    .collect()
+            };
+            let names_only = count > 32;
+            let skipped = if names_only { 0 } else { count - notes.len() };
+            let selection = Picked {
+                notes,
+                names,
+                can_create: folder && count < 32,
+            };
+            if picked.send(selection).is_ok() {
                 answer.give(Ok(Value::record(vec![
                     Value::list(rows),
                     Value::Number(skipped as f64),
                     Value::Bool(folder),
-                    Value::Bool(too_many),
+                    Value::Bool(names_only),
                 ])));
             }
         });
     }
 }
 
-fn notebook(path: &Path, mut add: impl FnMut(SelectedNote)) -> io::Result<usize> {
+fn fits(names: &[String]) -> bool {
+    names.len() <= 8192 && names.iter().map(|s| s.len() + 4).sum::<usize>() <= 1 << 20
+}
+
+fn notebook(path: &Path) -> io::Result<Names> {
     #[cfg(windows)]
     let (mut names, open) = {
         use exact_fs::documents::{local_names, open_local_child, open_local_directory};
@@ -154,14 +211,9 @@ fn notebook(path: &Path, mut add: impl FnMut(SelectedNote)) -> io::Result<usize>
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("md"))
     });
-    if names.len() <= 32 {
-        for name in &names {
-            if let Ok(note) =
-                open(name).and_then(|file| SelectedNote::snapshot(&path.join(name), file))
-            {
-                add(note);
-            }
-        }
-    }
-    Ok(names.len())
+    let path = path.to_owned();
+    Ok(Names {
+        entries: names,
+        read: Box::new(move |name| SelectedNote::snapshot(&path.join(name), open(name)?)),
+    })
 }

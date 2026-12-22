@@ -110,6 +110,57 @@ fn seeded_apply_chord_leaves_clear_and_expansion_explicit() {
     }
 }
 
+#[test]
+fn seeded_go_to_reveals_an_offscreen_range_without_redirecting_the_draft() {
+    let mut app = open(&"1\t2\t3\t4\t5\t6\n".repeat(1024));
+    let (draft, frame) = app.input_face().unwrap();
+    let mut doc = Document::new(draft.field, frame, "").unwrap();
+    let edit = doc.replace(0..0, "For A1").unwrap().unwrap();
+    let show = |f, _| Ok(f);
+    app.deliver(app.targets().edit(edit), show).unwrap();
+    key(&mut app, "f", false);
+    let (find, frame) = app.input_face_at(1).unwrap();
+    let mut query = Document::new(find.field, frame, "").unwrap();
+    let mut type_address = |app: &mut Display<Table>, value| {
+        let edit = query.replace(0..query.units(), value).unwrap().unwrap();
+        app.deliver(app.targets().edit(edit), show).unwrap();
+    };
+    for value in ["F0", "A01", "A1.5", "F1025", "A2:G2", ":F1", "A1:B2:C3"] {
+        type_address(&mut app, value);
+        click(&mut app, "go-to");
+        assert_eq!(app.host.text("address").as_deref(), Some("A1"), "{value}");
+    }
+    type_address(&mut app, "B2");
+    let [down, up] = pointer(&app, "go-to");
+    app.dispatch(down, show).unwrap();
+    type_address(&mut app, "f1022:F1023");
+    app.dispatch(up, show).unwrap();
+    assert_eq!(app.host.text("address").as_deref(), Some("A1"));
+    key(&mut app, "f", false);
+    app.deliver(app.targets().field_tab(find.field, false), show)
+        .unwrap();
+    assert_eq!(app.host.focus(), app.host.find("go-to"));
+    key(&mut app, "Enter", false);
+    assert_eq!(app.host.text("range").as_deref(), Some("F1022:F1023"));
+    assert!(app.host.find("F1023").is_some());
+    assert!(app.host.find("apply").is_none());
+    key(&mut app, "Escape", false);
+    assert_eq!(app.host.text("address").as_deref(), Some("A1"));
+    assert_eq!(app.host.field_text(draft.field.node), "For A1");
+}
+
+#[test]
+fn seeded_go_to_keeps_cell_names_searchable_as_text() {
+    let mut app =
+        open("L2\t2\t3\t4\t5\t6\t7\t8\t9\t10\t11\t12\n1\t2\t3\t4\t5\t6\t7\t8\t9\t10\t11\t12");
+    search(&mut app, "L2");
+    at(&app, "A1", "1 of 1");
+    click(&mut app, "go-to");
+    at(&app, "L2", "Values");
+    key(&mut app, "Escape", false);
+    assert_eq!(app.host.text("address").as_deref(), Some("A1"));
+}
+
 fn search(app: &mut Display<Table>, text: &str) {
     key(app, "f", false);
     let (find, frame) = app.input_face_at(1).expect("independent Find input");

@@ -3706,6 +3706,7 @@ seeded = "cargo test -p exact-windows-form seeded_"
 interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
+  [48, "Keep the folder handle and Markdown names until a choice in a large folder (LLP 1197 D6)."],
   [7, "Verify the selected note handle before decoding a reopened path (LLP 1197 D6)."],
   [5, "Keep pending writes and displaced copies out of Notes folder search (LLP 1197 D6)."],
   [16, "Suggest the selected notes folder in the native New dialog on explicit request (LLP 1197 D2)."],

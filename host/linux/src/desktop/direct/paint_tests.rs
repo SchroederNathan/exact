@@ -247,3 +247,23 @@ fn seeded_ground_owns_the_received_pixels() {
     let short = Background::Pixels(vec![1; 7]);
     assert!(Ground::new(short, (2, 1)).is_err());
 }
+
+#[test]
+fn seeded_control_layouts_share_only_the_paint_context() {
+    let surface = ImageSurface::create(Rgb24, 320, 80).unwrap();
+    let canvas = Canvas::new(&surface).unwrap();
+    let mut template = None;
+    let field = control_layout(&canvas, &mut template);
+    field.set_single_paragraph_mode(true);
+    field.set_text("Draft");
+    let caption = control_layout(&canvas, &mut template);
+    assert_eq!(caption.context(), field.context());
+    assert!(caption.text().is_empty());
+    assert!(!caption.is_single_paragraph_mode());
+    caption.set_width(90 * pango::SCALE);
+    caption.set_text("Updated");
+    assert_eq!(field.width(), -1);
+    assert_eq!(field.text().as_str(), "Draft");
+    let next = control_layout(&canvas, &mut None);
+    assert_ne!(field.context(), next.context());
+}

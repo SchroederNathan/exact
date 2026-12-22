@@ -1001,6 +1001,18 @@ to report when the main page loads or fails. Decide whether to allow new
 windows in the [UI delegate](https://developer.apple.com/documentation/webkit/wkuidelegate).
 In `destroy()`, stop loading and set both delegates to `nil`.
 
+If the widget can switch documents, add `prop requestID: number` and
+include `requestID` in both event payloads. In Contract, increment the ID
+for each load or retry, even when returning to the same URL. Keep the ID
+when only the tint changes.
+
+In Swift, start a load only when the ID changes. Pair the ID with the
+`WKNavigation` returned by `load` and ignore callbacks for other
+navigations. Return the paired ID with each event. The selection can
+change after Swift emits the event, so check that the ID still matches
+in Contract before changing state. The native views recipe in the Contract
+reference shows both checks under “Matching delayed events to a page load”.
+
 #### Fit a short HTML note to the pane on iOS and macOS
 
 For a `WKWebView` between native rows, set the width in Contract and leave

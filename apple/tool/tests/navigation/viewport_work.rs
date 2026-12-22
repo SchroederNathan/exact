@@ -1056,7 +1056,7 @@ fn duo_sheet_buttons_move_the_same_controller() -> Result<()> {
             "sheet-detents-medium-scroll"
         };
         let steps = [
-            json!({"press":open, "check-safe-frame":scroll}),
+            json!({"press":open, "check-safe-frame":scroll, "check-sheet-access":"yes"}),
             json!({"press":"Large","wait-for-clock":"settle","check-safe-frame":scroll,"sample-sheet-resize":"yes"}),
             json!({"press":lower,"wait-for-clock":"settle","check-safe-frame":scroll,"sample-sheet-resize":"yes"}),
             json!({"press":"Done","check-safe-frame":"sheet-detents-scroll"}),
@@ -1064,6 +1064,25 @@ fn duo_sheet_buttons_move_the_same_controller() -> Result<()> {
         let states = duo_presentations(name, "/safe-areas/sheet-detents", &steps)?;
         assert_eq!(states.len(), 5);
         check_scroll_transitions(&states);
+        for (i, s) in states.iter().enumerate() {
+            let exposed = i == 0 || i == 4 || custom && i != 2;
+            let access: [Vec<String>; 2] = serde_json::from_value(s["access"].clone()).unwrap();
+            let counts = |label: &str| {
+                access
+                    .each_ref()
+                    .map(|list| list.iter().filter(|s| *s == label).count())
+            };
+            assert_eq!(
+                counts("Press behind the sheet"),
+                [usize::from(exposed), 0],
+                "{name} {i}: {access:?}"
+            );
+            assert_eq!(
+                counts("Done"),
+                [0, usize::from((1..=3).contains(&i))],
+                "{name} {i}: {access:?}"
+            );
+        }
         for i in [1, 2] {
             let frames: Vec<GuideSample> =
                 serde_json::from_value(states[i]["sheetFrames"].clone()).unwrap_or_default();

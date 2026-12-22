@@ -648,6 +648,12 @@ Ctrl+Enter or click **Apply to B2**. D2 becomes 140. Press End to see
 426.5 after fees. The input keeps the last replacement. Select its
 contents to type another. An empty input offers to clear the cell.
 
+To select by address, press Ctrl+F, type `D2` or `B2:D4` and choose
+**Go to**. With the keyboard, press Tab and then Enter. The last
+cell in the address becomes active, even when you enter a range in
+reverse. Both ends must be in the table. Press Escape in the grid
+to return. Pressing Enter in Find still searches for the text.
+
 To find a formula, start with the grid in [Market.tsv](../../apps/sheet/Market.tsv).
 Press F5 to show formulas. Press Ctrl+F, type `b2*` and press Enter.
 D2 should be selected. Find searches the text shown in cells, including
@@ -727,7 +733,9 @@ Fill down copies the top row of the selection into the rows below.
 It works in either selection direction and across columns, including
 columns outside the view. Empty cells clear the cells below them.
 In formulas, `A2` and `$A2` advance by one row per step. `A$2` and
-`$A$2` stay fixed. A reference beyond the table gives `#REF!`.
+`$A$2` stay fixed. For example, filling `=SUM(C1000:E1000)` down
+one row gives `=SUM(C1001:E1001)`. A reference beyond the table
+gives `#REF!`.
 The command leaves the input alone. Press Ctrl+Z once to undo the fill.
 
 For a monthly forecast, put the months across row 1, quantities in row 2
@@ -1276,11 +1284,16 @@ two notes side by side, run `.\Notes.exe Saturday.md "River walk.md"`.
 
 Press Ctrl+Shift+O in the editor or choose **File → Open notes folder**.
 Pick a local folder of Markdown notes. Notes reads only the top level.
-It lists names in order and accepts up to 32 entries with a `.md`
-extension, including `.MD`. If there are more entries or no readable
-notes, use **Choose files** to pick individual notes. You can also
-start with individual files by pressing Ctrl+Shift+F in the editor
-or choosing **Search → Find in notes**.
+With up to 32 Markdown names (including `.MD`), you can search
+names and saved text. In a larger folder, search names only.
+Press Enter to review the selected name, then Enter again to open
+the current file with that name. It may have changed since you
+chose the folder. The list fits up to 8,192 names and 1 MiB of
+UTF-8 including four bytes per name.
+
+Use **Choose files** to search the text of up to 32 individual
+notes in a larger folder. From the editor, press Ctrl+Shift+F or
+choose **Search → Find in notes** to start with individual files.
 
 To start a note from the folder results, press Ctrl+N or choose
 **New note**. This also works in an empty folder. The command is
@@ -1289,25 +1302,25 @@ closes. Check the folder in the save dialog and choose an unused
 name. Cancelling leaves the folder unchanged.
 
 To start with a picker, run `.\Notes.exe --notes-folder` for a folder
-or `.\Notes.exe --find-notes` for individual files. Either way, search
+or `.\Notes.exe --find-notes` for individual files. Text search
 reads saved copies once. It skips unreadable files, invalid UTF-8
-and files over 16 KiB. Close the search window and repeat to pick up
-changes on disk.
+and files over 16 KiB. Name search checks these limits when you
+open a note. Repeat the search to refresh the list.
 
 Press Ctrl+F and type part of a name or a phrase on one line. Press
 Enter in the search field to move to the results. Use Up, Down, Home
 and End. Press Enter again to open the first matching line, or the
 start of the file for a name match.
 
-To read the saved copy first, choose **Preview** or press Ctrl+R
+In text search, choose **Preview** or press Ctrl+R
 from the results. Left and Right visit matches in this note. Page Up
 and Page Down scroll the text without changing the chosen match.
 Press Escape to return to the results with that line selected.
 Editing the search starts over at the first result.
 
-**Open note** in either view starts the editor at the chosen line.
-An open editor keeps its lock. If another window holds the lock or
-the file changed, the search closes without opening a replacement.
+From a text result or preview, **Open note** starts the editor
+at the chosen line. If another editor holds the lock or the file
+changed, the search closes without opening a replacement.
 Close the other editor and search again.
 
 The optional `note-search` feature packages the

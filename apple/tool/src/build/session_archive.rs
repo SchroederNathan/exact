@@ -2,7 +2,7 @@
 use super::{
     catalogue, catalogue_flags, core_product, push_rustflags, rust_archive_in, swift_hooks,
 };
-use crate::{root, Failure, Result};
+use crate::{root, Result};
 use exact_core_plan::host_facts::PRODUCTION;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,7 @@ pub(super) struct SessionArchive {
     pub grouped_rows: bool,
     pub key_routes: bool,
     pub shortcuts: bool,
+    pub button_hints: bool,
     pub wall_clock: bool,
     pub markdown_runs: bool,
     pub bundle_version: bool,
@@ -56,6 +57,7 @@ impl SessionArchive {
             grouped_rows: exact_core_plan::presentation::has_grouped_rows(plan),
             key_routes: crate::selection::window_keys(plan),
             shortcuts: crate::selection::shortcuts(plan),
+            button_hints: crate::selection::button_hints(plan),
             markdown_runs: crate::selection::markdown_labels(plan),
             bundle_version: exact_core_plan::host_facts::reads_bundle_version(plan),
             wall_clock: exact_origin_state::time::reads_wall_clock(plan),
@@ -91,6 +93,7 @@ impl SessionArchive {
         let shortcuts = self.shortcuts && !flags.contains(&"exact_native");
         for (needed, suffix, flag) in [
             (shortcuts, "-shortcuts", "exact_shortcuts"),
+            (self.button_hints, "-advisory", "exact_advisory"),
             (catalogue.ends_with("-images"), "", "exact_vector_images"),
             (self.markdown_runs, "-markdown", "exact_apple_markdown"),
             (self.development, "-development", super::IOS_DEVELOPMENT),
@@ -128,11 +131,9 @@ impl SessionArchive {
         let base = directory
             .to_str()
             .ok_or("the session archive path is not UTF-8")?;
-        let (package, library, mut args) = self.recipe(base, target, catalogue, piece);
+        let (_, library, mut args) = self.recipe(base, target, catalogue, piece);
         let cargo = catalogue::device_cargo(&workspace, &directory, &mut args)?;
-        let messages = catalogue::run_recipe_command(&workspace, cargo, "cargo", &args)?;
-        core_product::artifact_archive(&messages, &library)
-            .ok_or_else(|| Failure::Internal(format!("Cargo did not report the {package} archive")))
+        core_product::run_archive(cargo, &args, &library)
     }
 }
 

@@ -92,23 +92,34 @@ fn version(swift: &str) -> u32 {
 }
 
 #[test]
-fn shortcuts_add_only_the_command_row_to_a_non_native_scene() {
+fn shortcuts_and_hints_select_independent_rows_without_the_native_catalogue() {
     for flags in catalogues() {
         let [false, vectors, false, typography, images, tier2] = flags else {
             continue;
         };
         let mode = if tier2 { Own::Tier2 } else { Own::Core };
         let mut own = Selected::of(&BuildAction::LinkOwn(mode));
-        let [plain, keys] = [false, true].map(|enabled| {
-            own.config.shortcut_rows = enabled;
+        let [plain, keys, hints, both] = [0, 1, 2, 3].map(|mask| {
+            let (shortcut, advisory) = (mask & 1 != 0, mask & 2 != 0);
+            own.config.shortcut_rows = shortcut;
+            own.config.button_hints = advisory;
             let (header, swift) = own.scene_headers(false, vectors, false, typography, images);
-            assert_eq!(header.contains("ExactSceneShortcut"), enabled, "{flags:?}");
-            assert_eq!(swift.contains("case `shortcut`"), enabled, "{flags:?}");
+            for (name, enabled) in [("Shortcut", shortcut), ("AdvisoryTitle", advisory)] {
+                assert_eq!(
+                    header.contains(&format!("ExactScene{name}")),
+                    enabled,
+                    "{flags:?}"
+                );
+                let case = format!("case `{}`", name.to_lowercase());
+                assert_eq!(swift.contains(&case), enabled, "{flags:?}");
+            }
             assert!(!header.contains("ExactSceneMenuCommand"), "{flags:?}");
             assert!(!header.contains("ExactSceneChromeItem"), "{flags:?}");
             version(swift)
         });
         assert_eq!(plain ^ keys, 1 << 18, "{flags:?}");
+        assert_eq!(plain ^ hints, 1 << 19, "{flags:?}");
+        assert_eq!(both, keys | hints, "{flags:?}");
     }
 }
 
@@ -122,8 +133,10 @@ fn audio_changes_only_the_audio_bit_of_each_native_schema_version() {
         let mut own = Selected::of(&BuildAction::LinkOwn(mode));
         let [plain, audio] = [false, true].map(|enabled| {
             own.config.audio = enabled;
+            own.config.button_hints = true;
             let (header, swift) = own.scene_headers(admission, vectors, true, true, images);
             assert!(header.contains("drag_start"), "{flags:?}");
+            assert!(header.contains("ExactSceneAdvisoryTitle"), "{flags:?}");
             assert_eq!(
                 header.contains("ExactSceneAudioPlayback"),
                 enabled,

@@ -894,7 +894,7 @@ fn link_and_finalize(
                 target,
                 catalogue,
                 piece,
-                (ctx.probe.is_some(), origin, ctx.hooks.clock),
+                (ctx.probe.is_some(), origin, &ctx.hooks),
                 ctx.delivery_json.is_some(),
                 development,
             )?;

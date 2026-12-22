@@ -404,6 +404,9 @@ extension FrameObserver {
       }
       reading["scroll"] = scroll.map { rect($0.convert($0.bounds, to: window)) }
       try readWalkFields(h, window, steps, into: &reading)
+      if steps.first?["check-sheet-access"] != nil {
+        reading["access"] = walkSheetAccess(h, sheets.last)
+      }
       reading["hits"] = Dictionary(
         h.views.values.compactMap { view -> (String, String)? in
           guard let c = view as? UIControl, let name = c.accessibilityLabel, c.window === window

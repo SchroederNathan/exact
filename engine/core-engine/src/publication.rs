@@ -1323,10 +1323,15 @@ impl<const SELECT: u32> Sites<SELECT> {
         if let Some(keys) = carried::shortcut_prop(&row.properties) {
             insert(sides, exact_scene::Shortcut::new(node), keys);
         }
+        #[cfg(exact_advisory)]
+        if let Some(hint) = carried::button_hint(kind, carried_ref).map_err(fault)? {
+            insert(sides, exact_scene::AdvisoryTitle::new(node), hint);
+        }
         #[cfg(exact_native)]
         if let Some(carried) = carried_ref {
             #[cfg(exact_host_appkit)]
             crate::carried::keyboard_hints(carried, node, sides);
+            #[cfg(not(exact_advisory))]
             if let Some(help) = crate::carried::column_text(carried, PropId::Title) {
                 let help = help.try_string().map_err(fault)?;
                 if !help.is_empty() {

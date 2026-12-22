@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn seeded_fill_translates_four_digit_references_on_both_axes() {
+    let mut rows = vec!["\t\t\t"; 1024];
+    rows[0] = "=b1000+$B1000+C$1024+$B$1024\t\t\t";
+    rows[999] = "\t1\t2\t";
+    rows[1000] = "\t4\t8\t";
+    rows[1023] = "\t16\t32\t64";
+    let (mut app, rx) = open_with_wake(&rows.join("\n"));
+    click(&mut app, "B2");
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    for key in ["ArrowUp", "ArrowLeft"] {
+        app.dispatch(Input::Stroke(key, shift, false), |f, _| Ok(f))
+            .unwrap();
+    }
+    for command in ["fill-right", "fill-down"] {
+        click(&mut app, command);
+        settle(&mut app, &rx);
+    }
+    assert_eq!(app.host.text("value-B2").as_deref(), Some("92"));
+    assert_eq!(
+        export(&mut app).lines().nth(1),
+        Some("=b1001+$B1001+C$1024+$B$1024\t=c1001+$B1001+D$1024+$B$1024\t\t")
+    );
+}
+
+#[test]
 fn seeded_copy_keeps_the_last_blank_when_pasting_a_column() {
     let table = "4\t1\n\t2\n\t3";
     let (mut app, rx) = open_with_wake(table);
