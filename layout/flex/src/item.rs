@@ -1100,6 +1100,15 @@ pub(crate) fn natural_fragment_matches(
     })
 }
 
+pub(crate) fn reusable_leaf(tree: &dyn LayoutTree, node: NodeKey, s: &BoxStyle) -> bool {
+    !s.leaf_sizing.is_replaced()
+        && !matches!(s.leaf_sizing, LeafSizing::Block { .. })
+        && tree
+            .leaf_source(node)
+            .flatten()
+            .is_some_and(|src| src.natural_block_is_final())
+}
+
 /// Whether laying out `node` with `available[0] = MaxContent, fixed[0] = None` produces
 /// the same fragment as laying it out with `fixed[0] = Some(natural_width)` (no inline
 /// percentages/calcs, no aspect ratio, horizontal flex/leaf/empty tree).
@@ -1143,12 +1152,7 @@ fn compute_natural_width_item(
         return false;
     }
     if tree.has_measured_leaf(node) {
-        return !s.leaf_sizing.is_replaced()
-            && !matches!(s.leaf_sizing, LeafSizing::Block { .. })
-            && tree
-                .leaf_source(node)
-                .flatten()
-                .is_some_and(|src| src.natural_block_is_final());
+        return reusable_leaf(tree, node, s);
     }
     if !tree.text(node).is_empty() || tree.text_style(node).properties.is_some() {
         return false;
@@ -1218,13 +1222,7 @@ fn natural_width_flex(
         let block_ok =
             !is_block || (cs.display == Display::Block && tree.text_style(c).properties.is_none());
         let ok = if tree.has_measured_leaf(c) {
-            block_ok
-                && !cs.leaf_sizing.is_replaced()
-                && !matches!(cs.leaf_sizing, LeafSizing::Block { .. })
-                && tree
-                    .leaf_source(c)
-                    .flatten()
-                    .is_some_and(|src| src.natural_block_is_final())
+            block_ok && reusable_leaf(tree, c, cs)
         } else if tree.children(c).is_empty() && tree.text(c).is_empty() {
             block_ok && matches!(cs.display, Display::Block | Display::Flex)
         } else {

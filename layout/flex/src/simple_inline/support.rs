@@ -646,8 +646,7 @@ pub(super) fn child_is_simple_inner(
                 if !solver_ok {
                     return SubtreeCheck::No;
                 }
-                let known_min = cs.min_size[0] != LengthValue::Auto
-                    || !matches!(cs.overflow[0], Overflow::Visible | Overflow::Clip);
+                let known_min = !cs.automatic_content_minimum(0);
                 if a == 1
                     || cs.size[0] != LengthValue::Auto
                     || cs.flex_basis != LengthValue::Auto
@@ -664,30 +663,30 @@ pub(super) fn child_is_simple_inner(
             }
             _ => SubtreeCheck::No,
         }
-    } else if cinfo.has_leaf {
-        if (allowed & ALLOW_LEAF) != 0
-            && cs.aspect_ratio.is_none()
-            && !cs.is_scroll_container()
-            && matches!(cs.overflow[0], Overflow::Visible | Overflow::Clip)
-            && matches!(cs.overflow[1], Overflow::Visible | Overflow::Clip)
-            && !cs.leaf_sizing.is_replaced()
-            && !matches!(cs.leaf_sizing, LeafSizing::Block { .. })
-            && tree.text_style(ch).properties.is_none()
-            && tree
-                .leaf_source(ch)
-                .flatten()
-                .is_some_and(|src| src.natural_block_is_final())
-        {
-            SubtreeCheck::Yes(0)
-        } else {
-            SubtreeCheck::No
-        }
-    } else if (!matches!(cs.display, Display::Block | Display::Inline)
-        || (allowed & ALLOW_BLOCK) != 0)
-        && !cs.is_scroll_container()
-        && matches!(cs.overflow[0], Overflow::Visible | Overflow::Clip)
-        && matches!(cs.overflow[1], Overflow::Visible | Overflow::Clip)
-    {
+    } else {
+        simple_childless_box(tree, ch, cinfo, allowed)
+    }
+}
+
+pub(super) fn simple_childless_box(
+    tree: &dyn LayoutTree,
+    node: NodeKey,
+    info: &NodeInfo<'_>,
+    allowed: u8,
+) -> SubtreeCheck {
+    let style = info.style;
+    if style.is_scroll_container() {
+        return SubtreeCheck::No;
+    }
+    let simple = if info.has_leaf {
+        allowed & ALLOW_LEAF != 0
+            && style.aspect_ratio.is_none()
+            && tree.text_style(node).properties.is_none()
+            && crate::item::reusable_leaf(tree, node, style)
+    } else {
+        !matches!(style.display, Display::Block | Display::Inline) || allowed & ALLOW_BLOCK != 0
+    };
+    if simple {
         SubtreeCheck::Yes(0)
     } else {
         SubtreeCheck::No

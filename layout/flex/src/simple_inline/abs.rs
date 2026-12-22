@@ -1,8 +1,8 @@
 //! Simple `position: absolute` child placement and abs-only flex container fast path.
 use super::solve_child_container;
 use super::support::{
-    all_zero_edges, prebuilt_info, resolve_border_axis, SubtreeCheck, ALLOW_BLOCK, ALLOW_GRID,
-    ALLOW_LEAF,
+    all_zero_edges, prebuilt_info, resolve_border_axis, simple_childless_box, SubtreeCheck,
+    ALLOW_BLOCK, ALLOW_GRID,
 };
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]
@@ -49,31 +49,8 @@ pub(super) fn abs_child_is_simple(
         } else {
             SubtreeCheck::Yes(1)
         }
-    } else if cinfo.has_leaf {
-        if (allowed & ALLOW_LEAF) != 0
-            && !cs.is_scroll_container()
-            && matches!(cs.overflow[0], Overflow::Visible | Overflow::Clip)
-            && matches!(cs.overflow[1], Overflow::Visible | Overflow::Clip)
-            && tree.text_style(ch).properties.is_none()
-            && !cs.leaf_sizing.is_replaced()
-            && !matches!(cs.leaf_sizing, LeafSizing::Block { .. })
-            && tree
-                .leaf_source(ch)
-                .flatten()
-                .is_some_and(|src| src.natural_block_is_final())
-        {
-            SubtreeCheck::Yes(0)
-        } else {
-            SubtreeCheck::No
-        }
-    } else if (cs.display != Display::Block || (allowed & ALLOW_BLOCK) != 0)
-        && !cs.is_scroll_container()
-        && matches!(cs.overflow[0], Overflow::Visible | Overflow::Clip)
-        && matches!(cs.overflow[1], Overflow::Visible | Overflow::Clip)
-    {
-        SubtreeCheck::Yes(0)
     } else {
-        SubtreeCheck::No
+        simple_childless_box(tree, ch, cinfo, allowed)
     }
 }
 
