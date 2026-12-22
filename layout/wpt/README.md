@@ -108,8 +108,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
   headings `h1` through `h6`, `pre`, `hr`, `fieldset` and `legend`,
-  inline display for `span a code img canvas svg video strong`, for text-only
-  `label` elements, for `em` in the independent scrollport labels below,
+  inline display for `span a code img canvas svg video`, for text-only
+  `label` elements, for `strong` in paragraphs and `em` in scrollport labels,
   and for the unknown HTML elements `container item`,
   a forced break for `br` in the inline contexts below,
   and no box for `head style script title meta link`.
@@ -968,6 +968,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   the text unshaped only if all expectations measure border-box sizes in
   sibling subtrees or offsets from relatively positioned ancestors inside
   those subtrees. No check may measure the text block or its ancestors.
+  For a single static check, an unstyled paragraph directly under the body
+  may mix text with unstyled, text-only `strong` elements. Keep their
+  `bolder` weight in the browser reading because it can change line breaks.
+  A following `fit-content` block with a 100 px minimum width gives its
+  empty `fit-content` child a 100 px basis for `min-width: 100%`.
   Allow `visible`, `auto` or `scroll` overflow and scrollbar properties on
   the root. When the root has visible overflow on both axes, the body
   may use these declarations too.
