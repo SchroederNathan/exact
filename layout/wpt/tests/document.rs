@@ -998,30 +998,22 @@ impl<'a> Document<'a> {
             if markers.iter().any(|name| !parsed.guards.contains(name)) {
                 return Err("script".into());
             }
-            let check_count = parsed
-                .actions
-                .iter()
-                .filter(|a| {
-                    matches!(
-                        a,
-                        ScriptAction::Check { .. } | ScriptAction::CheckTargets { .. }
-                    )
-                })
-                .count();
+            let mut check_count = 0;
+            let mut last_check_done = false;
+            for action in &parsed.actions {
+                last_check_done = match action {
+                    ScriptAction::Check { selectors, done } => {
+                        selectors.check_replay()?;
+                        *done
+                    }
+                    ScriptAction::CheckTargets { .. } => false,
+                    _ => continue,
+                };
+                check_count += 1;
+            }
             if check_count == 0 {
                 return Err("script".into());
             }
-            // Verify harness completion matches testharness rules (either last checkLayout has done=true or explicit done()).
-            let last_check_done = parsed
-                .actions
-                .iter()
-                .rev()
-                .find_map(|a| match a {
-                    ScriptAction::Check { done, .. } => Some(*done),
-                    ScriptAction::CheckTargets { .. } => Some(false),
-                    _ => None,
-                })
-                .unwrap_or(false);
             if !last_check_done && !parsed.has_done_call {
                 return Err("checkLayout sequence".into());
             }
@@ -1090,10 +1082,7 @@ impl<'a> Document<'a> {
         result.calls = calls.len();
         let mut visits = 0usize;
         for call in calls {
-            // Inlining the cascade can add, remove or rewrite style attributes.
-            if call.selectors.reads_style() {
-                return Err("style selector".into());
-            }
+            call.selectors.check_replay()?;
             for (index, _) in elements
                 .iter()
                 .enumerate()

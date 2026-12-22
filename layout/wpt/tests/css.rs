@@ -36,6 +36,14 @@ impl Selectors {
         Self::parse_inner(source, false)
     }
 
+    pub fn check_replay(&self) -> Result<(), String> {
+        // Inlining the cascade can add, remove or rewrite style attributes.
+        if self.reads_style {
+            return Err("style selector".into());
+        }
+        Ok(())
+    }
+
     /// The first check can append a classless div with ID "log". Each
     /// selector must end in a class or a different ID so later checks
     /// visit the same elements. The reading also adds classes for ::before.
@@ -146,10 +154,6 @@ impl Selectors {
 
     pub fn reads_attributes(&self) -> bool {
         self.reads_attributes
-    }
-
-    pub fn reads_style(&self) -> bool {
-        self.reads_style
     }
 
     pub fn class_list(&self) -> bool {
@@ -355,7 +359,7 @@ impl Rule {
     }
 
     pub fn reads_style(&self) -> bool {
-        self.0.reads_style()
+        self.0.reads_style
     }
 
     pub fn reads_later_siblings(&self) -> bool {

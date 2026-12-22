@@ -39,7 +39,7 @@ checks the window, root client and scroll dimensions at every checker call.
 It then loads the converter's reading of the document. This keeps the same
 elements, attributes, text and scripts. The reading drops author sheets.
 Elements in the markup carry the converter's computed styles inline.
-Static checker selectors cannot depend on the `style` attribute.
+Checker selectors cannot depend on the `style` attribute, even after a script edit.
 Generated rules style supported pseudo-elements and
 [script-created flex boxes](flex-columns.md#replaying-constructed-boxes).
 Another rule replays a grid width change. For every node each call visits,
