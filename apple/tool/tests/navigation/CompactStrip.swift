@@ -191,7 +191,47 @@ extension FoldHostProbeMain {
   }
 
   // The phone can show every card in landscape without any side inset.
+  static func standaloneStrip() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 466, height: 200))
+    host.snapshot?.header.revision = 9
+    let page = SceneContent(frame: host.bounds)
+    page.tag = 42
+    host.addSubview(page)
+    let group = UIView(frame: page.bounds)
+    page.addSubview(group)
+    let strip = ResizingStrip(frame: CGRect(x: 0, y: 0, width: 382, height: 140))
+    strip.tag = 11
+    strip.contentSize = CGSize(width: 658, height: 140)
+    group.addSubview(strip)
+    host.views[11] = strip
+    host.locateScrollInset(11, under: group)
+    func sample(_ left: CGFloat, _ right: CGFloat) {
+      host.applyReportedInsets()
+      let inset = strip.adjustedContentInset
+      check(
+        strip.frame.minX == 0 && strip.frame.width == page.bounds.width,
+        "standalone rail clipped to its content root")
+      check(inset.left == left && inset.right == right, "standalone rail paid the wrong edge")
+    }
+    page.extraRight = 84
+    sample(0, 84)
+    strip.contentOffset.x = 120
+    page.extraRight = 0
+    page.extraLeft = 84
+    strip.frame = strip.stripFrame(CGRect(x: 84, y: 0, width: 382, height: 140))
+    sample(84, 0)
+    check(strip.contentOffset.x == 36, "changing sides moved the reader")
+    group.clipsToBounds = true
+    host.applyReportedInsets()
+    check(strip.frame.minX == 84 && strip.frame.width == 382, "rail escaped a clip")
+    group.clipsToBounds = false
+    strip.frame.size.width -= 1
+    host.applyReportedInsets()
+    check(strip.frame.width == 381, "a narrower rail reached the page edge")
+  }
+
   static func compactStrip() {
+    standaloneStrip()
     checkEditorReveal()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 375, height: 667))
     host.snapshot?.header.revision = 9

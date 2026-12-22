@@ -51,14 +51,8 @@ impl Layout {
             && item.axis == 0
             && measured_auto
             && item.stretched(&self.c, line_cross) == item.natural;
-        let stretch = (item.stretch && !unchanged_fit).then_some((
-            line_cross,
-            if measured_auto {
-                true
-            } else {
-                self.c.definite[b]
-            },
-        ));
+        let stretch = (item.stretch && !unchanged_fit)
+            .then_some((line_cross, measured_auto || self.c.stretches_definitely(b)));
         self.phase = Phase::PlaceAnswer;
         let mut question = item.layout_question(
             style,

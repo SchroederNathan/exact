@@ -12,7 +12,6 @@ use exact_layout::*;
 pub(super) const MAX_INLINE_ITEMS: usize = 16;
 pub(super) const MAX_VEC_INLINE_ITEMS: usize = 16_384;
 pub(super) const MAX_NESTED_CHECK_ITEMS: usize = 256;
-pub(super) const MAX_INLINE_DEPTH: u8 = 32;
 pub(super) const SIMPLE_FLEX_SLOT: u8 = 3;
 const MAX_CACHED_FLEX_HEIGHT: u8 = 28;
 pub(super) const ALLOW_BLOCK: u8 = 1 << 0;
@@ -202,15 +201,30 @@ impl SimpleItem {
     // The leaf's min-content width is not measured yet: `nat_min_w` is zero and
     // `min_content_main` holds no automatic minimum until a shrinking line fills it.
     item_flag!(obs_flags, 3, min_deferred, set_min_deferred);
-    // A content-sized row item laid out at one of its bounds: its flex base size, which a
-    // shrinking line weighs, is unknown.
+    // A content-sized item held at its maximum: its flex base size is unknown. A shrinking
+    // line that weighs it declines; a growing one freezes it (CSS Flexbox 1 §9.7 step 2).
     item_flag!(obs_flags, 4, base_clamped, set_base_clamped);
+    // A content-sized item whose subtree reads its main size once that size is definite:
+    // its probe resolved those lengths against an indefinite size, so it is laid out again.
+    item_flag!(obs_flags, 5, reads_definite_main, set_reads_definite_main);
+    // Its layout holds an answer the cold solvers did not work out in this run.
+    item_flag!(obs_flags, 6, holds_taken_answer, set_holds_taken_answer);
 
     #[inline(always)]
     pub(super) fn clamp(&self, axis: usize, border: U) -> U {
         border
             .min(self.max[axis].unwrap_or(U::MAX))
             .max(self.min[axis])
+    }
+
+    /// Whether a content-sized container was measured held at its minimum: its flex base
+    /// size, which a line that grows it reads, is then unknown.
+    #[inline]
+    pub(super) fn base_held_at_minimum(&self, a: usize) -> bool {
+        self.is_container()
+            && !self.basis_definite()
+            && self.min[a] > self.edges[a]
+            && self.base + self.edges[a] <= self.min[a]
     }
 
     #[inline(always)]
@@ -371,7 +385,7 @@ pub(super) fn resolve_line_flex(
         let f = factor(if growing { it.grow } else { it.shrink });
         let frozen = f == 0.
             || if growing {
-                it.base > it.hypothetical
+                it.base > it.hypothetical || it.base_clamped()
             } else {
                 it.base < it.hypothetical
             };
@@ -499,6 +513,17 @@ impl<'a> PrebuiltGuard<'a> {
         }
         id
     }
+    /// The box declines: keeps its solved children for the solver that answers it.
+    #[cold]
+    pub(super) fn keep(&mut self, tree: &dyn LayoutTree, cold: &mut ColdContext<'_>) {
+        if self.held == 0 || !cold.answers_generally() {
+            return;
+        }
+        for &id in self.ids.iter().flatten() {
+            let node = self.arena.with(id, |f| f.node);
+            cold.keep_layout(node, tree.style(node).display.child_solver(), id);
+        }
+    }
 }
 
 impl Drop for PrebuiltGuard<'_> {
@@ -560,6 +585,23 @@ pub(super) fn prebuilt_info(
             f.out_of_flow.is_empty(),
         )
     })
+}
+
+/// Whether a container laid out at its content size on `axis` is laid out the same once
+/// that size is given. The cold solvers' own layouts are; one that holds an answer of the
+/// general solver needs that solver's natural-size proof.
+#[inline]
+pub(super) fn stands_at_its_size(it: &SimpleItem, axis: usize, ctx: &StepContext<'_>) -> bool {
+    if !it.holds_taken_answer() {
+        return true;
+    }
+    let node = it.node;
+    let s = ctx.tree.style(node);
+    if axis == 0 {
+        crate::item::natural_width_item(ctx.tree, ctx.arena, node, s)
+    } else {
+        natural_height_item(ctx.tree, ctx.arena, node, s)
+    }
 }
 
 #[inline]
@@ -700,7 +742,7 @@ pub(super) fn child_is_simple_inner(
         if nested_child_unsolvable(tree, a, cs, cinfo.children)
             || cinfo.has_leaf
             || (cs.aspect_ratio.is_some() && !abs_ratio_ok)
-            || !(if cs.display == Display::Flex {
+            || !(if matches!(cs.display, Display::Flex | Display::Block) {
                 zero_gutter_overflow(cs)
             } else {
                 non_scrolling_overflow(cs)
@@ -715,15 +757,6 @@ pub(super) fn child_is_simple_inner(
                 && !(a == 0
                     && cs.display == Display::Block
                     && block_has_only_abs_children(tree, cinfo.children)))
-            // A content-sized column item whose subtree reads percentages of its height
-            // declines once laid out if the column's height is definite (CSS Flexbox 1
-            // §9.8), which is often known only then; refusing it here spares its ancestors
-            // the work before that.
-            || (a == 1
-                && cs.size[1] == LengthValue::Auto
-                && cs.flex_basis == LengthValue::Auto
-                && (cinfo.deps.percentage[1] != 0 || cinfo.deps.calc[1] != 0)
-                && reads_incoming_percent(tree, ch, 1, 8))
         {
             return SubtreeCheck::No;
         }
@@ -984,9 +1017,11 @@ pub(super) fn validate_flex_children(
     depth: u8,
     allowed: u8,
     validated: bool,
+    shallow: bool,
 ) -> Option<(Option<NodeKey>, usize, usize, bool, bool)> {
     let nat_gen = tree.natural_gen();
-    let cache_root = !validated && kids.len() <= MAX_NESTED_CHECK_ITEMS && s.aspect_ratio.is_none();
+    let cache_root =
+        !shallow && !validated && kids.len() <= MAX_NESTED_CHECK_ITEMS && s.aspect_ratio.is_none();
     let deny = || {
         if let Some(g) = nat_gen.filter(|_| cache_root) {
             arena.set_natural_flag(node, g, SIMPLE_FLEX_SLOT, false);
@@ -1015,6 +1050,7 @@ pub(super) fn validate_flex_children(
                 return None;
             }
             if !validated {
+                let depth = depth.max(u8::from(shallow));
                 match abs_child_is_simple(tree, ch, &cinfo, depth, allowed) {
                     SubtreeCheck::Yes(_) => {}
                     SubtreeCheck::No => {
@@ -1041,8 +1077,10 @@ pub(super) fn validate_flex_children(
                     .prev_child_at(pf, inflow_idx, ch)
                     .is_some_and(|(_, pe)| pe == cinfo.epoch)
             });
-            match child_is_simple_inner(tree, arena, s, a, ch, &cinfo, depth, allowed, !clean_prev)
-            {
+            let recurse = !shallow && !clean_prev;
+            // A container too deep for the cold path is answered by the general solver.
+            let depth = depth.max(u8::from(shallow));
+            match child_is_simple_inner(tree, arena, s, a, ch, &cinfo, depth, allowed, recurse) {
                 SubtreeCheck::Yes(_) => {}
                 SubtreeCheck::No => {
                     deny();
@@ -1144,11 +1182,13 @@ pub(super) fn child_layout_space(
 }
 
 /// Whether making `node`'s cross axis `axis` definite can be observed by any unshielded
-/// descendant percentage/calc length on `axis`.
+/// descendant percentage/calc length on `axis`. With `same_height`, `node` was laid out at
+/// its automatic height, no maximum held it below its content, and it keeps that height.
 pub(super) fn reads_incoming_percent(
     tree: &dyn LayoutTree,
     node: NodeKey,
     axis: usize,
+    same_height: bool,
     depth: u8,
 ) -> bool {
     let calc = tree.calc_table();
@@ -1159,16 +1199,34 @@ pub(super) fn reads_incoming_percent(
             node_s.flex_direction,
             FlexDirection::Column | FlexDirection::ColumnReverse
         );
+    // The only growing item of a line that does not overflow takes the space its siblings
+    // leave, whether its `0%` basis is its content height or zero (CSS Flexbox 1 §9.7).
+    let sole_grower = same_height
+        && col_flex
+        && node_s.flex_wrap == FlexWrap::Nowrap
+        && tree
+            .children(node)
+            .iter()
+            .filter(|&&c| grows(tree, c))
+            .count()
+            == 1;
     for &ch in tree.children(node) {
         let d = tree.deps(ch);
         if d.percentage[axis] == 0 && d.calc[axis] == 0 && !col_flex {
             continue;
         }
         let cs = tree.style(ch);
-        if cs.display == Display::None {
+        // An absolute box resolves percentages against its containing block's final size.
+        if cs.display == Display::None
+            || matches!(cs.position, Position::Absolute | Position::Fixed)
+        {
             continue;
         }
-        if col_flex && cs.flex_basis.reads_basis(calc) {
+        let fills = sole_grower
+            && cs.flex_grow >= 1.
+            && cs.flex_basis.is_percentage()
+            && resolve_length(cs.flex_basis, Some(U::MAX), calc) == Ok(Some(ZERO));
+        if col_flex && !fills && cs.flex_basis.reads_basis(calc) {
             return true;
         }
         if d.percentage[axis] == 0 && d.calc[axis] == 0 {
@@ -1178,7 +1236,7 @@ pub(super) fn reads_incoming_percent(
             return true;
         }
         let reads = if axis == 1 {
-            own_reads_block_basis(cs, col_flex, calc)
+            own_reads_block_basis(cs, col_flex && !fills, calc)
         } else {
             let own = cs.dependencies(calc);
             own.percentage[0] != 0 || own.calc[0] != 0
@@ -1198,11 +1256,16 @@ pub(super) fn reads_incoming_percent(
         {
             continue;
         }
-        if depth == 0 || reads_incoming_percent(tree, ch, axis, depth - 1) {
+        if depth == 0 || reads_incoming_percent(tree, ch, axis, false, depth - 1) {
             return true;
         }
     }
     false
+}
+
+fn grows(tree: &dyn LayoutTree, item: NodeKey) -> bool {
+    let s = tree.style(item);
+    s.flex_grow > 0. && s.display != Display::None && crate::fast_path::in_flow(s)
 }
 
 /// Measure or reuse a `natural_block_is_final()` leaf item's cross size and baseline

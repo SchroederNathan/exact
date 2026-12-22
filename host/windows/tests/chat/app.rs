@@ -370,6 +370,85 @@ fn seeded_refuse_incomplete_or_non_text_conversations() {
 }
 
 #[test]
+fn seeded_read_at_a_match_follows_the_original_lines_and_keeps_the_source() {
+    let source = format!(
+        "{}By the BENCH 🥭\r\n{}Bench at dusk\r{}",
+        "İ\n".repeat(90),
+        "水\r".repeat(80),
+        "Sea\n".repeat(40)
+    );
+    let input = serde_json::json!({"messages":[{"role":"assistant","content":source}]});
+    let mut app = open(&input.to_string());
+    let (copy, copied) = mpsc::channel();
+    app.host
+        .on_copy(move |body| copy.send(body.to_owned()).unwrap());
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let show = |f, _| Ok(f);
+    let edit = draft.replace(0..0, "bench").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), show).unwrap();
+    let press = |app: &mut Display<History>, id| {
+        app.host
+            .press(app.host.find(id).unwrap_or_else(|| panic!("missing {id}")))
+            .unwrap();
+        app.dispatch(Input::Tick, show).unwrap();
+    };
+    let reveal = |app: &mut Display<History>| {
+        let deadline = app.host.deadline().expect("schedule the new line");
+        app.host.wake(deadline).unwrap();
+        app.dispatch(Input::Tick, show).unwrap();
+        assert!(app.host.deadline().is_none());
+    };
+    let position = |app: &Display<History>| {
+        let pane = app.host.find("detail").unwrap();
+        app.host
+            .presented()
+            .unwrap()
+            .scrollers
+            .iter()
+            .find(|s| s.node == pane)
+            .unwrap()
+            .offset
+    };
+    assert_eq!(position(&app), 0.);
+    press(&mut app, "read-here");
+    reveal(&mut app);
+    assert_eq!(app.host.focus(), app.host.find("detail"));
+    assert_eq!(
+        app.host.text("matched-line").as_deref(),
+        Some("By the BENCH 🥭")
+    );
+    assert_eq!(app.host.text("match-place").as_deref(), Some("Line 91"));
+    let first = position(&app);
+    assert!(first > 0.);
+    app.dispatch(Input::Stroke("F3", Held::default(), false), show)
+        .unwrap();
+    reveal(&mut app);
+    assert_eq!(
+        app.host.text("matched-line").as_deref(),
+        Some("Bench at dusk")
+    );
+    assert_eq!(app.host.text("match-place").as_deref(), Some("Line 172"));
+    assert!(position(&app) > first);
+    press(&mut app, "next-hit");
+    reveal(&mut app);
+    assert_eq!(position(&app), first);
+    press(&mut app, "copy");
+    assert_eq!(copied.try_recv().unwrap(), source);
+    press(&mut app, "read-here");
+    assert_eq!(position(&app), 0.);
+    assert_eq!(app.host.text("body").as_ref(), Some(&source));
+    assert!(app.host.find("matched-line").is_none());
+
+    press(&mut app, "read-here");
+    let edit = draft.replace(0..draft.units(), "sea").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), show).unwrap();
+    assert!(app.host.deadline().is_none());
+    assert_eq!(app.host.text("body"), Some(source));
+    assert_eq!(position(&app), 0.);
+}
+
+#[test]
 fn seeded_passages_reveal_late_hits_and_stay_with_the_selected_message() {
     let body = format!(
         "{}\nMango by the sea 🥭\n{}\nSecond MANGO at dusk",
@@ -917,4 +996,37 @@ fn seeded_saved_reply_formats_offline_but_copies_and_saves_source() {
     app.deliver(app.targets().edit(edit), show).unwrap();
     assert!(app.host.find("format-reply").is_none());
     assert_eq!(app.host.text("body").as_deref(), Some(source));
+}
+
+#[test]
+fn seeded_wide_thread_keeps_lines_short_and_search_in_place() {
+    let mut app = open(
+        r#"{"messages":[{"role":"user","content":"What should I bring?"},{"role":"assistant","content":"A sketchbook."}]}"#,
+    );
+    let show = |f, _| Ok(f);
+    let original = app.input_face().unwrap().0.area;
+    app.dispatch(Input::Resize((1920, 900), 96), show).unwrap();
+    let wide = app.input_face().unwrap().0.area;
+    assert_eq!(wide.x, 400);
+    app.host.press(app.host.find("read").unwrap()).unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    let thread = app.host.find("thread").unwrap();
+    let frame = app.host.presented().unwrap();
+    let port = frame
+        .scrollers
+        .iter()
+        .find(|s| s.node == thread)
+        .unwrap()
+        .port;
+    assert_eq!(port.w, 768);
+    assert_eq!(port.x * 2 + port.w, 1920);
+    assert_eq!(app.input_face().unwrap().0.area, wide);
+    let second = app.host.find("details-2").unwrap();
+    app.host.press(second).unwrap();
+    app.dispatch(Input::Tick, show).unwrap();
+    assert_eq!(app.input_face().unwrap().0.area, wide);
+    assert_eq!(app.host.text("body").as_deref(), Some("A sketchbook."));
+    app.dispatch(Input::Resize((640, 480), 96), show).unwrap();
+    assert_eq!(app.input_face().unwrap().0.area, original);
+    visible(&app, 1);
 }

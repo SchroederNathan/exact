@@ -304,7 +304,10 @@ impl Layout {
                 && (!empty || check_text)
                 && (ratio_inline_floor
                     || (c.inner[0].is_none()
-                        && (c.main == 0 || intrinsic_ratio || orthogonal_fit))));
+                        && (c.main == 0
+                            || intrinsic_ratio
+                            || orthogonal_fit
+                            || c.fits_widest_item(s, &space)))));
         let phase = if check_text {
             Phase::CheckText { inline_size }
         } else {
@@ -1453,7 +1456,8 @@ impl Layout {
         } else {
             None
         };
-        let stretch = known.filter(|_| item.stretch).map(|v| (v, c.definite[b]));
+        let definite = c.stretches_definitely(b);
+        let stretch = known.filter(|_| item.stretch).map(|v| (v, definite));
         item.quirks_bound = self.mode == FlexMode::Quirks
             && b == 1
             && item.axis == 0

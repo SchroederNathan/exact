@@ -337,10 +337,104 @@ extension FrameObserver {
     return ["Unavailable"]
   }
 
+  @MainActor func pressBarItem(_ name: String, _ nav: UINavigationController?) throws {
+    guard let items = nav?.topViewController?.navigationItem.rightBarButtonItems,
+      let item = items.first(where: { $0.title == name && $0.isEnabled }),
+      let action = item.primaryAction
+    else { throw NSError(domain: "missing trailing bar action: \(name)", code: 1) }
+    action.performWithSender(item, target: nil)
+  }
+
+  @MainActor func moveWalkScroll(
+    _ step: [String: String], _ scroll: UIScrollView?, _ h: SessionView
+  ) {
+    if let value = step["scroll"], let scroll {
+      let inset = scroll.adjustedContentInset
+      let end = max(-inset.top, scroll.contentSize.height + inset.bottom - scroll.bounds.height)
+      if let y = value == "end" ? end : Double(value).map({ CGFloat($0) }) {
+        scroll.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+      }
+    }
+    if let edge = step["rail"],
+      let rail = h.views.first(where: { h.testIdentifier($0.key) == "carousel-rail" })?.value
+        as? UIScrollView
+    {
+      let inset = rail.adjustedContentInset
+      let end = rail.contentSize.width + inset.right - rail.bounds.width
+      rail.contentOffset.x = edge == "end" ? end : -inset.left
+    }
+  }
+
   @MainActor func readWalkFields(
     _ h: SessionView, _ window: UIWindow, _ steps: [[String: String]],
     into reading: inout [String: Any]
   ) throws {
+    if steps.first?["check-strip"] != nil {
+      for (key, view) in h.views {
+        guard let id = h.testIdentifier(key), view.window === window else { continue }
+        switch id {
+        case "strip-scroll", "carousel-rail":
+          guard let port = view as? UIScrollView else { continue }
+          let inset = port.adjustedContentInset
+          reading[id] =
+            [
+              "frame": rect(port.convert(port.bounds, to: window)),
+              "sides": [inset.left, inset.right], "x": port.contentOffset.x,
+              "accessible": rect(port.accessibilityFrame),
+              "automatic": port.contentInsetAdjustmentBehavior == .automatic,
+            ] as [String: Any]
+        case "carousel-name-0", "carousel-name-11":
+          let frame = view.convert(view.bounds, to: window)
+          let hit = window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil)
+          if let rail = h.views.first(where: { h.testIdentifier($0.key) == "carousel-rail" })?.value
+          {
+            reading[id] = hit?.isDescendant(of: rail) == true
+          }
+        case "strip-row", "carousel-card-0", "carousel-card-11":
+          reading[id] = rect(view.convert(view.bounds, to: window))
+        default: break
+        }
+      }
+    }
+    if steps.first?["check-vertical"] != nil, #available(iOS 27.1, *),
+      let page = h.navigation.values.first(where: {
+        $0.viewIfLoaded?.window === window && !$0.view.isHidden
+      })?.topViewController
+    {
+      if walk.isEmpty {
+        // A phone without a vertical bar can keep automatic for every request.
+        let reference = UINavigationItem()
+        let choices: [UIVerticalBarCompressionBehavior] = [
+          .automatic, .prefersBarItems, .prefersTabBar,
+        ]
+        reading["nativeCompression"] = choices.map {
+          reference.verticalBarCompressionBehavior = $0
+          return reference.verticalBarCompressionBehavior.rawValue
+        }
+      }
+      reading["verticalDisabled"] = page.preferredVerticalBarBehavior == .disabled
+      reading["compression"] = page.navigationItem.verticalBarCompressionBehavior.rawValue
+      reading["verticalEdge"] = page.traitCollection.verticalBarEdge.rawValue
+    }
+    if steps.first?["check-toolbar"] != nil,
+      let nav = h.navigation.values.first(where: {
+        $0.viewIfLoaded?.window === window && !$0.view.isHidden
+      })
+    {
+      reading["toolbarHidden"] = nav.isToolbarHidden
+      reading["tools"] = nav.topViewController?.toolbarItems?.map { $0.title ?? "" }
+    }
+    if steps.first?["check-search"] != nil,
+      let nav = h.navigation.values.first(where: {
+        $0.viewIfLoaded?.window === window && !$0.view.isHidden
+      }),
+      let search = nav.topViewController?.navigationItem.searchController
+    {
+      let field = search.searchBar.searchTextField
+      if field.window === window {
+        reading["searchField"] = rect(field.convert(field.bounds, to: window))
+      }
+    }
     if steps.first?["check-controllers"] != nil,
       let page = h.navigation.values.first?.topViewController
     {
