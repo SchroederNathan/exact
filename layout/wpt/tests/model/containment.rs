@@ -11,8 +11,8 @@ pub(super) enum Contents {
     Skipped,
 }
 
-// With two max-content sizes the box never needs the space left on a
-// line. Resolve physical names before checking the allowed declarations.
+/// Check the resolved physical properties. With two max-content sizes
+/// the box never needs the space left on a line.
 pub(super) fn intrinsic_box(
     node: &crate::document::DomNode,
     rules: &BTreeMap<String, String>,
@@ -48,7 +48,7 @@ pub(super) fn intrinsic_box(
             key => key.starts_with("border-") && key != "border-spacing",
         })
     {
-        return Err("contained box".into());
+        return Err("contained element or style".into());
     }
     Ok(Some(contents))
 }
@@ -101,7 +101,7 @@ pub(super) fn intrinsic_boxes(
         .elements
         .iter()
         .position(|e| e.name == "body")
-        .ok_or("contained box")?;
+        .ok_or("missing body")?;
     let contained = |i: usize| styles[i].intrinsic_box.is_some();
     if doc.quirks
         || !doc.single_static_check()
@@ -111,7 +111,7 @@ pub(super) fn intrinsic_boxes(
             .any(|r| r.reads_later_siblings() || r.styles_first_line())
         || !crate::compare::only_client_sizes(doc, contained)
     {
-        return Err("contained box".into());
+        return Err("contained size checks".into());
     }
     let mut labels = BTreeSet::new();
     for (i, node) in doc.elements.iter().enumerate() {
@@ -132,7 +132,7 @@ pub(super) fn intrinsic_boxes(
                 && node.children.is_empty()
                 && doc.unique_id("log") == Some(i))
         {
-            return Err("contained box".into());
+            return Err("harness log".into());
         }
         if styles[i].writing != Writing::default()
             || node
@@ -140,14 +140,14 @@ pub(super) fn intrinsic_boxes(
                 .iter()
                 .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
         {
-            return Err("contained box".into());
+            return Err("contained text or writing mode".into());
         }
         if !contained(i) {
             if !styles[i].unstyled
                 || before[i].is_some()
                 || !(i == 0 || i == body || name == "div" && node.parent == Some(body))
             {
-                return Err("contained box".into());
+                return Err("contained wrapper".into());
             }
             labels.insert(i);
             continue;
@@ -161,7 +161,7 @@ pub(super) fn intrinsic_boxes(
             matches!(c, Child::Element(id)
                 if name != "select" || doc.elements[*id].name != "option")
         }) {
-            return Err("contained box".into());
+            return Err("contained element tree".into());
         }
         if name == "select" {
             super::controls::contained_select(node, &mut computed[i].style)?;

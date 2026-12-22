@@ -47,6 +47,11 @@ fn hidden_contents_skip_generated_overflow_but_size_containment_keeps_it() {
 
 #[test]
 fn contained_client_sizes_exclude_ratio_hints_and_dependent_checks() {
+    refuse(
+        r#"<iframe id="t" data-expected-client-height="150"></iframe>"#,
+        CHECK,
+        "element iframe",
+    );
     for edit in [
         HIDDEN.replace("<canvas ", r#"<canvas width="72" height="36" "#),
         HIDDEN.replace("<iframe ", r#"<iframe src="child.html" "#),

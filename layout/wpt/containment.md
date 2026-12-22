@@ -89,10 +89,10 @@ It measures the template after adding one class, then adds a second
 class and measures again. Only the intrinsic overrides can change
 between reads. Require both sizes to be `max-content`. A rule can
 select a class, optionally below another class, or the selected
-element’s `::before`. No sibling can affect a measured size.
+element's `::before`. No sibling can affect a measured size.
 
 Lay out the templates once, save both client dimensions, then apply
-the second class’s overrides in one layout transaction. Read the
+the second class's overrides in one layout transaction. Read the
 new dimensions from the published fragments. Each copy takes its
 width and height expectations from its own template. For example,
 a button with a 43 px intrinsic width and no height override takes
@@ -111,5 +111,5 @@ copied subtrees to 256 nodes, including text and comments.
 Both browser documents start with the original templates and run
 the original script. The reading uses child positions and the class
 changes to apply the computed styles at each read and at the check.
-Changing only the template’s 43 px width to 41 px must fail replay
+Changing only the template's 43 px width to 41 px must fail replay
 even when every copy keeps its size.
