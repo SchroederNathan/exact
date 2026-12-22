@@ -235,6 +235,8 @@ pub struct Fragment {
 }
 ```
 
+- **Intrinsic measurements** preserve which preferred sizes to ignore on each axis. A column fitting an item for its content basis must leave its preferred block size out of the inline measurement. Otherwise percentage heights inside the item can read that preference before distribution. Pack both choices and the orthogonal flow flag in the intrinsic key. The cached entry stays at 40 bytes.
+
 - **An orthogonal item** receives its containing block’s inline size in `percent_basis[1]`. For a flex item this is the container’s inner inline size. For a grid item it is the inline size of the grid area, which remains indefinite during column measurement. Both layout and intrinsic keys preserve that basis when a margin or padding reads it. A definite block offer for a content measurement also stays in the layout key. It can determine how far a flex line or a grid row stretches before the item reports its content size.
 
 - **Orthogonal flows in blocks.** Parallel blocks carry the initial block offer in `available[1]` independently of their child percentage basis. Keep it in the layout key when an orthogonal descendant can read it. Where the containing block size is indefinite, the fallback supplies the child's inline percentage basis without stretching an automatic inline size (LLP 1186.000 S5.3). The test `orthogonal_percentages_follow_the_viewport_through_auto_blocks` changes the root offer in one session without changing the environment revision.

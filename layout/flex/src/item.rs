@@ -458,6 +458,9 @@ impl Item {
         let measure_minimum = self.metrics.has_ratio() && self.uses_inline_content_minimum(s);
         space.ignore_own_size[0] =
             intrinsic_main || probe || self.needs_inline_fit || measure_minimum;
+        // Descendants cannot use the preferred height to size the content
+        // that supplies a column's flex basis (Flexbox §9.2).
+        space.ignore_own_size[1] = c.main == 1 && self.base.is_none();
         space.ignore_own_bounds[0] = measure_minimum
             || self.needs_inline_fit
                 && !self.ratio_inline_bounds

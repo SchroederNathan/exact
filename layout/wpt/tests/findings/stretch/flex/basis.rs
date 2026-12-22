@@ -100,6 +100,30 @@ fn an_intrinsic_row_keeps_the_content_floor_only_for_an_automatic_minimum() {
 }
 
 #[test]
+fn a_column_content_basis_measures_descendants_without_the_preferred_height() {
+    for display in ["block", "flex", "grid"] {
+        for (basis, canvas, width, height) in [
+            ("content", "width:100%;height:100%", 14, 10),
+            ("max-content", "width:100%;height:100%", 14, 10),
+            ("auto", "width:100%;height:100%", 27, 19),
+            ("content", "width:100%", 14, 10),
+        ] {
+            admit(
+                &format!(
+                    r#"<div id="t" style="display:flex;flex-direction:column;width:90px;height:100px">
+                    <div style="display:{display};flex:0 0 {basis};height:19px;min-height:0;align-self:start"
+                        data-expected-width="{width}" data-expected-height="{height}">
+                        <canvas width="14" height="10" style="display:block;{canvas}"
+                            data-expected-width="{width}" data-expected-height="{height}"></canvas>
+                    </div></div>"#
+                ),
+                CHECK,
+            );
+        }
+    }
+}
+
+#[test]
 fn an_orthogonal_item_transfers_the_fitted_inline_size_to_the_basis_and_minimum() {
     for display in ["block", "flex", "grid"] {
         for (basis, preference, alignment, limits, width, height) in [
