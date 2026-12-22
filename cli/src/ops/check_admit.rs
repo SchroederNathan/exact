@@ -503,35 +503,8 @@ fn mapped_ranges(
     sources: &BTreeMap<&Path, &str>,
     ids: &BTreeSet<AdmissionSite>,
 ) -> Vec<Range> {
-    let mut sites = BTreeSet::new();
-    let mut shared = false;
-    let binding_source = |index: usize, id| {
-        let binding = ctx.plan.binding(id);
-        ctx.map
-            .binding_source(index, binding.kind, binding.id)
-            .or_else(|| ctx.map.node(index).map(|(file, (span, _))| (file, span)))
-    };
-    let node_source = |node: exact_plan::NodesId| {
-        ctx.map
-            .node(node.0 as usize)
-            .map(|(file, (span, _))| (file, span))
-    };
-    for row in ids {
-        match row {
-            AdmissionSite::Node(node) => sites.extend(node_source(*node)),
-            AdmissionSite::Handler(node, handler) => sites.extend(
-                ctx.map
-                    .handler_source(node.0 as usize, ctx.plan.handler(*handler).event)
-                    .or_else(|| node_source(*node)),
-            ),
-            AdmissionSite::ModuleSource(_) | AdmissionSite::Send(_) => {}
-            AdmissionSite::Resource(id) => sites.extend(ctx.map.resource_source(*id)),
-            AdmissionSite::NodeBinding(node, id) => {
-                sites.extend(binding_source(node.0 as usize, *id))
-            }
-            AdmissionSite::Binding(_) => shared = true,
-        }
-    }
+    let locate = |site| ctx.map.admission_source(ctx.plan, site);
+    let mut sites: BTreeSet<_> = ids.iter().copied().filter_map(locate).collect();
     if ids
         .iter()
         .any(|row| matches!(row, AdmissionSite::ModuleSource(_) | AdmissionSite::Send(_)))
@@ -549,9 +522,12 @@ fn mapped_ranges(
             }
         }
     }
-    if shared {
+    if ids
+        .iter()
+        .any(|row| matches!(row, AdmissionSite::Binding(_)))
+    {
         for (node, id) in AdmissionSite::binding_uses(ctx.plan, ids) {
-            sites.extend(binding_source(node.0 as usize, id));
+            sites.extend(locate(AdmissionSite::NodeBinding(node, id)));
         }
     }
     sites

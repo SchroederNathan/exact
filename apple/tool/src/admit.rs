@@ -836,25 +836,7 @@ fn product_failure(
     };
     let failed = |message| crate::failure::check_failed(message, fix);
     let mut findings = Vec::new();
-    let locate = |site| {
-        let (node, source) = match site {
-            NodeBinding(node, id) => {
-                let b = plan.binding(id);
-                (node, map.binding_source(node.0 as usize, b.kind, b.id))
-            }
-            AdmissionSite::Handler(node, id) => (
-                node,
-                map.handler_source(node.0 as usize, plan.handler(id).event),
-            ),
-            AdmissionSite::Node(node) => (node, None),
-            AdmissionSite::Resource(id) => return map.resource_source(id),
-            _ => return None,
-        };
-        source.or_else(|| {
-            map.node(node.0 as usize)
-                .map(|(file, (start, _))| (file, start))
-        })
-    };
+    let locate = |site| map.admission_source(plan, site);
     for refusal in refusals {
         let sites: BTreeSet<_> = refusal.sites().filter_map(locate).collect();
         let mut finding = failed(refusal.message);

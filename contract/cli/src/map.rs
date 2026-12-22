@@ -724,6 +724,33 @@ impl SourceMap {
         Some((self.sources.path(span), span))
     }
 
+    /// Resolve one admission site, falling back to the declaring node when
+    /// the attribute span is absent. Callers expand shared bindings and calls.
+    pub fn admission_source(
+        &self,
+        plan: &exact_plan::Plan,
+        site: exact_core_plan::AdmissionSite,
+    ) -> Option<(&Path, Span)> {
+        use exact_core_plan::AdmissionSite::*;
+        let (node, source) = match site {
+            NodeBinding(node, id) => {
+                let b = plan.binding(id);
+                (node, self.binding_source(node.0 as usize, b.kind, b.id))
+            }
+            Handler(node, id) => (
+                node,
+                self.handler_source(node.0 as usize, plan.handler(id).event),
+            ),
+            Node(node) => (node, None),
+            Resource(id) => return self.resource_source(id),
+            Binding(_) | ModuleSource(_) | Send(_) => return None,
+        };
+        source.or_else(|| {
+            self.node(node.0 as usize)
+                .map(|(file, (start, _))| (file, start))
+        })
+    }
+
     /// Calls of a node's enclosing components, including uses of a shared body.
     pub fn node_calls<'a>(
         &'a self,
