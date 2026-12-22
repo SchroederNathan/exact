@@ -183,7 +183,8 @@ impl Intrinsic {
         // main limits or uses this width to resolve intrinsic height limits.
         let intrinsic_bound = !self.input.ignore_inline_bounds && parent.has_intrinsic_bounds(0);
         let content_only = self.input.ignore_preferred_inline_size
-            && (!in_flow(parent)
+            && (self.input.definite_block.is_none()
+                || !in_flow(parent)
                 || intrinsic_bound
                 || parent.size[1].is_intrinsic_keyword()
                 || parent.has_intrinsic_bounds(1) && !parent.has_intrinsic_bounds(0)

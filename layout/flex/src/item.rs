@@ -88,11 +88,12 @@ impl Item {
         let basis = c.item_basis();
         // The gutter consumes part of the item after its CSS size is assigned.
         let mut metrics = BoxMetrics::new(s, [basis[swap], basis[1 ^ swap]], basis[0], calc, None)?;
-        let stretch_basis = s.flex_basis.is_stretch();
-        let basis_length = if stretch_basis {
-            resolve_stretch(s, axis, basis[c.main], basis[0], metrics.edges[axis], calc)?
-        } else {
-            resolve_length(s.flex_basis, basis[c.main], calc)?
+        let basis_length = match s.flex_basis {
+            LengthValue::Keyword(SizeKeyword::Content) => None,
+            LengthValue::Keyword(SizeKeyword::Stretch) => {
+                resolve_stretch(s, axis, basis[c.main], basis[0], metrics.edges[axis], calc)?
+            }
+            value => resolve_length(value, basis[c.main], calc)?,
         };
         let mut margin = resolve_signed_edges(&s.margin, basis[0], calc)?;
         if let Some(outset) = &s.flex_outset {
@@ -135,7 +136,7 @@ impl Item {
         // Stretch already fits the border box regardless of box-sizing.
         // The shrink weight uses only the content inside it (Flexbox §9.7).
         let explicit = basis_length.map(|v| {
-            if stretch_basis || s.box_sizing == BoxSizing::BorderBox {
+            if s.flex_basis.is_stretch() || s.box_sizing == BoxSizing::BorderBox {
                 (v - metrics.edges[axis]).max(ZERO)
             } else {
                 v.max(ZERO)
@@ -172,12 +173,12 @@ impl Item {
             });
         let ratio_block = axis == 1 && metrics.has_ratio() && !s.leaf_sizing.is_replaced();
         let ratio_inline_bounds = ratio_block && s.has_intrinsic_bounds(0);
+        // A column ratio transfers its fitted inline size through preferred block limits.
         // A definite cross size supplies the main limits directly unless
         // fitting an inline bound can change it.
-        let transfer_main_limits = ratio_block
-            && c.main == 1
-            && s.has_intrinsic_bounds(1)
-            && (ratio_inline_bounds || keywords.preferred(1).is_none());
+        let ratio_column = ratio_block && c.main == 1;
+        let transfer_main_limits =
+            ratio_column && (s.has_intrinsic_bounds(1) || keywords.preferred(1).is_some());
         let fit_column =
             c.main == 1 && (cross.is_some() || s.max_size[1].is_stretch() && specified.is_some());
         let fit_cross_bounds = c.main == 1
@@ -186,6 +187,7 @@ impl Item {
             && (stretch || cross.is_some())
             && s.has_intrinsic_bounds(0);
         let needs_inline_fit = fit_cross_bounds
+            || ratio_column && base.is_none() && transfer_cross.is_none()
             || ratio_inline_bounds
                 && (stretch || s.min_size[0].is_intrinsic_keyword() || fit_column)
             || transfer_main_limits && (ratio_inline_bounds || transfer_cross.is_none());
@@ -193,7 +195,10 @@ impl Item {
             // An intrinsic bound can change the width that supplies the basis.
             let transferred = transfer_cross
                 .filter(|_| !measure_cross && !needs_inline_fit)
-                .filter(|_| keywords.basis().is_none() && keywords.preferred(axis).is_none())
+                .filter(|_| {
+                    keywords.basis().is_none()
+                        && (ratio_column || keywords.preferred(axis).is_none())
+                })
                 .and_then(|v| metrics.ratio(s, axis, v))
                 .map(|v| (v - metrics.edges[axis]).max(ZERO));
             if transferred.is_some() && automatic && empty_box {
@@ -273,6 +278,8 @@ impl Item {
         let content = block - self.metrics.edges[1];
         if s.min_size[1].is_intrinsic_keyword() {
             self.minimum = Some(content);
+        } else if self.minimum.is_none() && self.keywords.preferred(1).is_some() {
+            self.minimum = Some(self.metrics.clamp(1, block) - self.metrics.edges[1]);
         }
         if s.max_size[1].is_intrinsic_keyword() {
             self.metrics.max[1] = Some(block);
@@ -450,9 +457,7 @@ impl Item {
         probe: bool,
     ) -> Option<(U, Question, bool)> {
         let mut space = self.base_space(s, c, env);
-        let measure_minimum = self.metrics.has_ratio()
-            && self.keywords.preferred(0).is_some()
-            && self.uses_inline_content_minimum(s);
+        let measure_minimum = self.metrics.has_ratio() && self.uses_inline_content_minimum(s);
         space.ignore_own_size[0] =
             intrinsic_main || probe || self.needs_inline_fit || measure_minimum;
         space.ignore_own_bounds[0] = measure_minimum
@@ -575,7 +580,10 @@ impl Item {
         // A column's fitted content width can supply both its basis and
         // its automatic minimum even when only the maximum is intrinsic.
         if self.needs_inline_fit
-            || (self.ratio_inline_bounds && c.main == 1 && self.metrics.size[0].is_none())
+            || c.main == 1
+                && self.metrics.size[0].is_none()
+                && self.metrics.has_ratio()
+                && !s.leaf_sizing.is_replaced()
         {
             let m = &self.metrics;
             let limit = s.max_size[1];
@@ -860,7 +868,17 @@ impl Item {
             let stretch_max = s.max_size[1].is_stretch();
             let intrinsic_min = s.min_size[1].is_intrinsic_keyword();
             let transfer = |h| m.ratio(s, 0, h);
-            let inline = if auto_height && intrinsic_min && !stretch_max && m.max[1].is_some() {
+            let inline = if self.keywords.preferred(1).is_some()
+                && !self.ratio_inline_bounds
+                && !self.stretch
+            {
+                let size = transfer(main)?;
+                if s.automatic_content_minimum(0) {
+                    size.max(self.cross_size_suggestion.unwrap_or(ZERO))
+                } else {
+                    size
+                }
+            } else if auto_height && intrinsic_min && !stretch_max && m.max[1].is_some() {
                 transfer(m.clamp(1, main))?
             } else if !s.max_size[0].is_intrinsic_keyword() {
                 return None;

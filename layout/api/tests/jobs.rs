@@ -489,13 +489,16 @@ fn moving_a_flex_basis_keyword_between_formatting_contexts_updates_admission() {
         .flex_item_keywords
         .set_basis(Some(IntrinsicSizeKeyword::FitContent));
     check_basis_context(style.clone());
-    style.flex_basis = LengthValue::Keyword(SizeKeyword::Stretch);
-    assert_eq!(
-        style.layout_refusal("", &TextStyle::default()),
-        Some(LayoutRefusal::UnlinkedSolver("stretch"))
-    );
-    style.flex_item_keywords.set_basis(None);
-    check_basis_context(style);
+    for keyword in [SizeKeyword::Stretch, SizeKeyword::Content] {
+        let mut style = style.clone();
+        style.flex_basis = LengthValue::Keyword(keyword);
+        assert_eq!(
+            style.layout_refusal("", &TextStyle::default()),
+            Some(LayoutRefusal::UnlinkedSolver(keyword.name()))
+        );
+        style.flex_item_keywords.set_basis(None);
+        check_basis_context(style);
+    }
 }
 
 fn check_basis_context(style: BoxStyle) {
