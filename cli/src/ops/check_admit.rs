@@ -86,12 +86,24 @@ pub(super) fn prefer_style_refusals(
     plan: &Plan,
     missing: &mut BTreeMap<String, usize>,
     sites: &mut Sites,
-    refusals: &[exact_apple_tool::IosAdmissionRefusal],
+    refusals: &mut Vec<exact_apple_tool::IosAdmissionRefusal>,
 ) {
+    use exact_apple_tool::admit::collect_paint_refusals;
+    use exact_core_link::{refused_filter, unlinked_uikit_paint, COMPUTED, FILTER_VALUE};
     use AdmissionSite::{Binding, NodeBinding};
-    const KEY: &str = "style-binding.computed";
-    let mut covered = sites.get("value.style.filter").cloned().unwrap_or_default();
-    let (Some(count), Some(ids)) = (missing.get_mut(KEY), sites.get_mut(KEY)) else {
+    let mut covered = sites.get(FILTER_VALUE).cloned().unwrap_or_default();
+    if missing.get(FILTER_VALUE) == Some(&covered.len()) {
+        let gaps = covered.iter().map(|&site| (FILTER_VALUE, site));
+        if collect_paint_refusals(plan, gaps, [], refusals) {
+            missing.remove(FILTER_VALUE);
+        }
+    }
+    // A rejected filter can stop link generation before it reports other open paints.
+    if refused_filter(plan, sites) {
+        let other = unlinked_uikit_paint(plan, missing);
+        collect_paint_refusals(plan, other, sites.values().flatten().copied(), refusals);
+    }
+    let (Some(count), Some(ids)) = (missing.get_mut(COMPUTED), sites.get_mut(COMPUTED)) else {
         return;
     };
     let styles = refusals
@@ -113,7 +125,7 @@ pub(super) fn prefer_style_refusals(
     ids.retain(|site| !covered.contains(site));
     *count = count.saturating_sub(before) + ids.len();
     if *count == 0 {
-        missing.remove(KEY);
+        missing.remove(COMPUTED);
     }
 }
 

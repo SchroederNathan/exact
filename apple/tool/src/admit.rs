@@ -84,7 +84,8 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 pub(crate) use link::emit_uikit as ios_links;
 
-fn collect_paint_refusals(
+/// Report missing paint readers once per declaration, after the host's own checks.
+pub fn collect_paint_refusals(
     plan: &Plan,
     gaps: impl IntoIterator<Item = PaintGap>,
     reported: impl IntoIterator<Item = AdmissionSite>,
@@ -121,27 +122,6 @@ fn collect_paint_refusals(
         });
     }
     true
-}
-
-/// A rejected filter can stop link generation before it reports other open paints.
-pub fn collect_open_paint_refusals(
-    plan: &Plan,
-    missing: &mut BTreeMap<String, usize>,
-    sites: &BTreeMap<String, BTreeSet<AdmissionSite>>,
-    refusals: &mut Vec<IosAdmissionRefusal>,
-) {
-    if let Some(ids) = sites.get(FILTER_VALUE) {
-        let gaps = ids.iter().map(|&site| (FILTER_VALUE, site));
-        if missing.get(FILTER_VALUE) == Some(&ids.len())
-            && collect_paint_refusals(plan, gaps, [], refusals)
-        {
-            missing.remove(FILTER_VALUE);
-        }
-    }
-    if link::refused_filter(plan, sites) {
-        let other = link::unlinked_uikit_paint(plan, missing);
-        collect_paint_refusals(plan, other, sites.values().flatten().copied(), refusals);
-    }
 }
 
 fn collect_product_refusals(

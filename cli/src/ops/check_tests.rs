@@ -30,7 +30,11 @@ fn a_shared_filter_keeps_the_repair_on_the_supported_label() {
     let rejected = AdmissionSite::NodeBinding(NodesId(0), id);
     let supported = AdmissionSite::NodeBinding(label, id);
     assert_eq!(sites["value.style.filter"], [rejected].into());
-    admit::prefer_style_refusals(&plan, &mut missing, &mut sites, &[]);
+    let mut refusals = Vec::new();
+    admit::prefer_style_refusals(&plan, &mut missing, &mut sites, &mut refusals);
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0].sites().collect::<Vec<_>>(), [rejected]);
+    assert!(!missing.contains_key("value.style.filter"));
     assert_eq!(missing[key], 1);
     assert_eq!(sites[key], [supported].into());
     let refusal = ios::IosAdmissionRefusal {
@@ -43,12 +47,9 @@ fn a_shared_filter_keeps_the_repair_on_the_supported_label() {
     for group in [vec![AdmissionSite::Binding(id)], vec![rejected, supported]] {
         missing.insert(key.into(), group.len());
         sites.insert(key.into(), group.into_iter().collect());
-        admit::prefer_style_refusals(
-            &plan,
-            &mut missing,
-            &mut sites,
-            std::slice::from_ref(&refusal),
-        );
+        let mut refusals = vec![refusal.clone()];
+        admit::prefer_style_refusals(&plan, &mut missing, &mut sites, &mut refusals);
+        assert_eq!(refusals, [refusal.clone()]);
         assert_eq!(missing[key], 1);
         assert_eq!(sites[key], [supported].into());
     }
