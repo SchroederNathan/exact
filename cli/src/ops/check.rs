@@ -665,7 +665,7 @@ pub(super) fn check_source(
             }
         }
         for r in ios_refusals {
-            let sites = r.sites();
+            let sites = r.sites().collect();
             refuse(r.message, r.key, r.guidance, sites);
         }
     }

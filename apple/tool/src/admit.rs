@@ -29,15 +29,12 @@ pub struct IosAdmissionRefusal {
 
 impl IosAdmissionRefusal {
     /// Preserve a compiler-selected operand while mapping the other refusals to their nodes.
-    pub fn sites(&self) -> BTreeSet<exact_core_plan::AdmissionSite> {
-        use exact_core_plan::AdmissionSite::{Node, NodeBinding};
-        self.nodes
-            .iter()
-            .map(|&node| match self.binding {
-                Some(id) => NodeBinding(node, id),
-                None => Node(node),
-            })
-            .collect()
+    pub fn sites(&self) -> impl Iterator<Item = AdmissionSite> + '_ {
+        use AdmissionSite::{Node, NodeBinding};
+        self.nodes.iter().map(|&node| match self.binding {
+            Some(id) => NodeBinding(node, id),
+            None => Node(node),
+        })
     }
 }
 
@@ -86,7 +83,7 @@ pub(crate) use link::emit_uikit as ios_links;
 fn collect_paint_refusals(
     plan: &Plan,
     gaps: impl IntoIterator<Item = AdmissionSite>,
-    reported: impl Fn(AdmissionSite) -> bool,
+    reported: impl IntoIterator<Item = AdmissionSite>,
     refusals: &mut Vec<IosAdmissionRefusal>,
 ) -> bool {
     let gaps: BTreeSet<_> = gaps.into_iter().collect();
@@ -94,15 +91,16 @@ fn collect_paint_refusals(
         return false;
     }
     // A literal choice cannot repair a declaration the host cannot present.
-    let host: BTreeSet<_> = refusals
+    let covered: BTreeSet<_> = refusals
         .iter()
         .flat_map(IosAdmissionRefusal::sites)
+        .chain(reported)
         .collect();
     let mut located = false;
     for (node, id) in AdmissionSite::binding_uses(plan, &gaps) {
         located = true;
         let site = AdmissionSite::NodeBinding(node, id);
-        if host.contains(&site) || reported(site) || reported(AdmissionSite::Binding(id)) {
+        if covered.contains(&site) || covered.contains(&AdmissionSite::Binding(id)) {
             continue;
         }
         refusals.push(IosAdmissionRefusal {
@@ -124,17 +122,13 @@ pub fn collect_open_paint_refusals(
     sites: &BTreeMap<String, BTreeSet<AdmissionSite>>,
     refusals: &mut Vec<IosAdmissionRefusal>,
 ) {
-    let filter = |site: &AdmissionSite| {
-        site.binding(plan)
-            .is_some_and(|b| b.is_style(exact_schema::StyleId::Filter))
-    };
-    if sites
-        .get("style-binding.computed")
-        .is_some_and(|ids| ids.iter().any(filter))
+    let computed = sites.get("style-binding.computed").into_iter().flatten();
+    if computed
+        .filter_map(|s| s.binding(plan))
+        .any(|b| b.is_style(exact_schema::StyleId::Filter))
     {
         let other = link::unlinked_uikit_paint(plan, missing);
-        let reported = |site| sites.values().any(|group| group.contains(&site));
-        collect_paint_refusals(plan, other, reported, refusals);
+        collect_paint_refusals(plan, other, sites.values().flatten().copied(), refusals);
     }
 }
 
@@ -144,7 +138,7 @@ pub(crate) fn paint_failure(
     gaps: &[AdmissionSite],
 ) -> Option<crate::Failure> {
     let mut refusals = Vec::new();
-    collect_paint_refusals(plan, gaps.iter().copied(), |_| false, &mut refusals)
+    collect_paint_refusals(plan, gaps.iter().copied(), [], &mut refusals)
         .then(|| product_failure(plan, map, refusals, Vec::new(), &["exact", "check", "ios"]))
 }
 
@@ -500,7 +494,7 @@ pub fn check_ios_plan(
         || selection::viewport(plan);
 
     let mut paint_gaps = Vec::new();
-    if let Err(err) = link::emit_apple_with_sites(
+    if let Err(raw) = link::emit_apple_with_sites(
         plan,
         images,
         tier2,
@@ -509,10 +503,9 @@ pub fn check_ios_plan(
         false,
         &mut paint_gaps,
     ) {
-        if collect_paint_refusals(plan, paint_gaps, |_| false, &mut refusals) {
+        if collect_paint_refusals(plan, paint_gaps, [], &mut refusals) {
             return Err(refusals);
         }
-        let raw = err.to_string();
         let (key, guidance) = format_refusal_guidance(&raw);
         let message = match &guidance {
             Some(hint) => format!("exact-core-link did not admit plan whole: {raw}; fix: {hint}"),
