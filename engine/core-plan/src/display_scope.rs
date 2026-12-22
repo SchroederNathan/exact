@@ -225,7 +225,7 @@ const UNAVAILABLE: u8 = 4;
 /// Per-admission answers for derives and local initializers shared by style guards.
 pub struct DisplayScope<'p> {
     pub(super) plan: &'p Plan,
-    pub(super) order: &'p [usize],
+    order: &'p [usize],
     pub(super) inputs: Option<Inputs>,
 }
 
@@ -314,7 +314,27 @@ fn input_order(p: &Plan, inputs: &Inputs) -> Vec<usize> {
     order.resolvable()
 }
 
-/// Root filters need no list or match payload reader, even with regional display choices.
+/// An admitted filter needs row support only if the smaller reader cannot
+/// follow all of its inputs, including component arguments and local slots.
+#[cfg(not(exact_core_no_std))]
+pub fn filter_needs_rows(plan: &Plan, filters: &BTreeSet<exact_plan::BindingsId>) -> bool {
+    let Ok(order) = crate::derive_evaluation_order(plan) else {
+        return true;
+    };
+    let accepts = style_in_scope::<true, false, false>;
+    let mut scope = DisplayScope::new(plan, &order);
+    let mut seen = BTreeSet::new();
+    plan.nodes.iter().any(|node| {
+        node.arm.is_some()
+            && node.bindings.iter().any(|id| {
+                filters.contains(&id)
+                    && seen.insert((node.arm, id))
+                    && !accepts(&mut scope, &node, &plan.binding(id))
+            })
+    })
+}
+
+/// The product links only the condition readers its styles use.
 pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool, const PAYLOADS: bool>(
     scope: &mut DisplayScope<'_>,
     node: &exact_plan::NodesRow,
@@ -355,7 +375,15 @@ pub fn inputs_in_scope<const COMPONENTS: bool>(
     scope.available::<COMPONENTS>(node.arm, binding.expr)
 }
 
-impl DisplayScope<'_> {
+impl<'p> DisplayScope<'p> {
+    pub(super) fn new(plan: &'p Plan, order: &'p [usize]) -> Self {
+        Self {
+            plan,
+            order,
+            inputs: None,
+        }
+    }
+
     pub(super) fn available<const COMPONENTS: bool>(
         &self,
         arm: Option<ArmsId>,

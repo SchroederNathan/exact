@@ -1311,9 +1311,7 @@ fn style_entries(
     let display_scope = if !filter_calls.is_empty() {
         use exact_plan::RegionKind::{Each, Match};
         let payloads = p.regions.iter().any(|r| matches!(r.kind, Each | Match))
-            && p.nodes
-                .iter()
-                .any(|n| n.arm.is_some() && n.bindings.iter().any(|id| filter_calls.contains(&id)));
+            && exact_core_plan::filter_needs_rows(p, &filter_calls);
         format!(
             "Some(exact_core_plan::style_in_scope::<{components}, {bound_display}, {payloads}>)"
         )

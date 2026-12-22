@@ -197,7 +197,7 @@ fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
 }
 
 #[test]
-fn a_root_blur_omits_row_inputs_even_with_regional_display() {
+fn a_blur_omits_row_inputs_when_only_the_display_reads_the_row() {
     use exact_core_plan::{native_tables::NativeTables, style_in_scope, StyleColumn, StyleUnit};
 
     let source = r#"component App:
@@ -238,6 +238,12 @@ fn a_root_blur_omits_row_inputs_even_with_regional_display() {
             .missing
     };
     assert!(missing(&unrelated).is_empty());
+    let conditional = unrelated.replace(
+        r#"filter="blur(3px)""#,
+        r#"filter=(query.trim().isEmpty() ? "none" : "blur(3px)")"#,
+    );
+    assert!(missing(&conditional).is_empty());
+    assert!(emit(&conditional).contains("style_in_scope::<false, true, false>"));
     let keyed = source
         .replace(
             "      text",
@@ -246,6 +252,33 @@ fn a_root_blur_omits_row_inputs_even_with_regional_display() {
         .replace("query.trim()", "i == 0 && query.trim()");
     assert!(emit(&keyed).contains("::style_in_scope::<false, false, true>"));
     assert_eq!(missing(&keyed).get("style-binding.computed"), Some(&1));
+    let shared = keyed.replace("i == 0 && ", "");
+    assert!(missing(&shared).is_empty());
+    assert!(emit(&shared).contains("::style_in_scope::<false, false, false>"));
+}
+
+#[test]
+fn a_blur_reads_the_row_supplied_by_any_component_caller() {
+    let source = r#"component App:
+  state query = " "
+  state places = ["Lake"]
+  view:
+    column:
+      Panel(value=query)
+      for place in places key=place:
+        Panel(value=place)
+component Panel(value: string):
+  state local = value
+  view:
+    text "Lake" filter=(local.trim().isEmpty() ? "none" : "blur(4px)")
+"#;
+    let links = |source| {
+        let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+        exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap()
+    };
+    assert!(links(source).contains("style_in_scope::<true, false, true>"));
+    let shared = source.replace("value=place", "value=query");
+    assert!(links(&shared).contains("style_in_scope::<true, false, false>"));
 }
 
 #[test]
