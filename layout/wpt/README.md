@@ -42,13 +42,12 @@ Authored boxes normally carry their computed styles inline.
 Checker selectors cannot depend on the `style` attribute, even after a script edit.
 Rules style supported pseudo-elements, [script-created boxes](flex-columns.md#replaying-constructed-boxes)
 and both groups when a script deep-copies a block containing split inlines.
-Another rule replays a grid width change. For every node each call visits,
-the browser must compute the same boxes, client and scroll sizes,
-display, padding and margins in both documents, and must use every declaration
-of the reading. The expected widths and heights of both the border box and
-the client box must agree. A script can derive them from a reference box
-outside the checker's visits. The replay reports a mismatch as
-`browser reading differs`.
+Another rule replays a grid width change. For each visited node, compare
+boxes, inline fragments, client and scroll sizes, display, padding and
+margins in both documents. The browser must use every declaration in the
+reading. Expected border and client sizes must agree even when a script
+derives them from a box outside the checker's visits. The replay reports
+a mismatch as `browser reading differs`.
 The browser runs sandboxed unless `CHROME_NO_SANDBOX=1` says the host cannot
 start one. [`browser.tsv`](browser.tsv) records, for each file the converter
 classifies, `pass` or `reading-differs`, the harness subtest count and the

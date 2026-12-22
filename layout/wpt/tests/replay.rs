@@ -206,6 +206,13 @@ mod seeds {
             crate::findings::block_in_inline::TEMPLATE,
             crate::findings::block_in_inline::COPY,
         ));
+        let lost_edge = |name, class: &str| Seed {
+            believed: groups.replace(
+                "</style>",
+                &format!(".{class} span {{ border-left-width:3px !important }}</style>"),
+            ),
+            ..same(name, groups.clone(), "reading-differs")
+        };
         let clones = page(
             "",
             "",
@@ -290,6 +297,8 @@ mod seeds {
                 ..same("changed-flex-offer", minimums, "reading-differs")
             },
             same("split-inline-copy", groups.clone(), "pass"),
+            lost_edge("original-inline-edge", "frame"),
+            lost_edge("copied-inline-edge", "line"),
             Seed {
                 edit: Some((
                     "body>:nth-child(3)>:nth-child(2)>:nth-child(1)>:nth-child(1){all:revert!important;",
