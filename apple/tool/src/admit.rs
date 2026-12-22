@@ -83,26 +83,24 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 pub(crate) use link::emit_uikit as ios_links;
 
-fn paint_sites(
-    plan: &Plan,
-    gaps: &[exact_core_plan::AdmissionSite],
-) -> Vec<(NodesId, exact_plan::BindingsId)> {
-    AdmissionSite::binding_uses(plan, &gaps.iter().copied().collect()).collect()
-}
-
 fn collect_paint_refusals(
     plan: &Plan,
-    gaps: &[AdmissionSite],
+    gaps: impl IntoIterator<Item = AdmissionSite>,
     reported: impl Fn(AdmissionSite) -> bool,
     refusals: &mut Vec<IosAdmissionRefusal>,
 ) -> bool {
-    let sites = paint_sites(plan, gaps);
+    let gaps: BTreeSet<_> = gaps.into_iter().collect();
+    if gaps.is_empty() {
+        return false;
+    }
     // A literal choice cannot repair a declaration the host cannot present.
     let host: BTreeSet<_> = refusals
         .iter()
         .flat_map(IosAdmissionRefusal::sites)
         .collect();
-    for &(node, id) in &sites {
+    let mut located = false;
+    for (node, id) in AdmissionSite::binding_uses(plan, &gaps) {
+        located = true;
         let site = AdmissionSite::NodeBinding(node, id);
         if host.contains(&site) || reported(site) || reported(AdmissionSite::Binding(id)) {
             continue;
@@ -116,7 +114,7 @@ fn collect_paint_refusals(
             binding: Some(id),
         });
     }
-    !sites.is_empty()
+    located
 }
 
 /// A rejected filter can stop link generation before it reports other open paints.
@@ -126,49 +124,28 @@ pub fn collect_open_paint_refusals(
     sites: &BTreeMap<String, BTreeSet<AdmissionSite>>,
     refusals: &mut Vec<IosAdmissionRefusal>,
 ) {
-    let Some(computed) = sites.get("style-binding.computed") else {
-        return;
+    let filter = |site: &AdmissionSite| {
+        site.binding(plan)
+            .is_some_and(|b| b.is_style(exact_schema::StyleId::Filter))
     };
-    if !computed.iter().any(|site| match *site {
-        AdmissionSite::Binding(id) | AdmissionSite::NodeBinding(_, id) => {
-            plan.binding(id).is_style(exact_schema::StyleId::Filter)
-        }
-        _ => false,
-    }) {
-        return;
-    }
-    let other: Vec<_> = link::unlinked_uikit_paint(plan, missing).collect();
-    if !other.is_empty() {
+    if sites
+        .get("style-binding.computed")
+        .is_some_and(|ids| ids.iter().any(filter))
+    {
+        let other = link::unlinked_uikit_paint(plan, missing);
         let reported = |site| sites.values().any(|group| group.contains(&site));
-        collect_paint_refusals(plan, &other, reported, refusals);
+        collect_paint_refusals(plan, other, reported, refusals);
     }
 }
 
 pub(crate) fn paint_failure(
     plan: &Plan,
     map: &contract::SourceMap,
-    gaps: &[exact_core_plan::AdmissionSite],
+    gaps: &[AdmissionSite],
 ) -> Option<crate::Failure> {
-    if gaps.is_empty() {
-        return None;
-    }
-    let sources: BTreeMap<_, _> = map.compiled_sources().collect();
-    let findings: Vec<_> = paint_sites(plan, gaps)
-        .into_iter()
-        .filter_map(|(node, id)| {
-            let binding = plan.binding(id);
-            let (file, span) = map.binding_source(node.0 as usize, binding.kind, binding.id)?;
-            let text = sources.get(file)?;
-            let (start, end) = contract::edits::span_byte_range(text, span)?;
-            let message = link::paint_refusal(plan, &[AdmissionSite::NodeBinding(node, id)]);
-            let mut finding = crate::failure::check_failed(message, &["exact", "check", "ios"])
-                .range(Range::in_text(file.to_string_lossy(), text, start, end));
-            finding.actual = Some("style-binding.computed".into());
-            finding.expected = Some(link::uikit_paint_repair(&binding).into());
-            Some(finding)
-        })
-        .collect();
-    (!findings.is_empty()).then_some(crate::Failure::Admission(findings))
+    let mut refusals = Vec::new();
+    collect_paint_refusals(plan, gaps.iter().copied(), |_| false, &mut refusals)
+        .then(|| product_failure(plan, map, refusals, Vec::new(), &["exact", "check", "ios"]))
 }
 
 fn minute_picker_supported(plan: &Plan, node: &NodesRow) -> bool {
@@ -532,9 +509,7 @@ pub fn check_ios_plan(
         false,
         &mut paint_gaps,
     ) {
-        if !paint_gaps.is_empty()
-            && collect_paint_refusals(plan, &paint_gaps, |_| false, &mut refusals)
-        {
+        if collect_paint_refusals(plan, paint_gaps, |_| false, &mut refusals) {
             return Err(refusals);
         }
         let raw = err.to_string();
@@ -797,7 +772,7 @@ pub(crate) fn check_product(
 ) -> crate::Result<(bool, local::Packages)> {
     if let Some((full, sites)) = map.unpruned() {
         if let Err(refusals) = admit_ios_plan(full, app_dir, false) {
-            return Err(product_failure(sites, refusals, Vec::new(), fix));
+            return Err(product_failure(full, sites, refusals, Vec::new(), fix));
         }
     }
     let mut scene = inspect_scene(plan, canvas, has_world);
@@ -808,10 +783,11 @@ pub(crate) fn check_product(
         Ok(_) => {}
         Err(errors) => scene.refusals.extend(errors),
     }
-    Err(product_failure(map, scene.refusals, other, fix))
+    Err(product_failure(plan, map, scene.refusals, other, fix))
 }
 
 fn product_failure(
+    plan: &Plan,
     map: &contract::SourceMap,
     refusals: Vec<IosAdmissionRefusal>,
     other: Vec<String>,
@@ -829,11 +805,17 @@ fn product_failure(
         let mut finding = failed(refusal.message);
         finding.actual = refusal.key;
         finding.expected = refusal.guidance;
+        finding.range = refusal.range;
+        let binding = refusal.binding.map(|id| plan.binding(id));
         let sites: BTreeSet<_> = refusal
             .nodes
-            .iter()
-            .filter_map(|node| map.node(node.0 as usize))
-            .map(|(file, (span, _))| (file, span))
+            .into_iter()
+            .filter_map(|node| {
+                let i = node.0 as usize;
+                binding
+                    .and_then(|b| map.binding_source(i, b.kind, b.id))
+                    .or_else(|| map.node(i).map(|(file, (start, _))| (file, start)))
+            })
             .collect();
         for range in sites.into_iter().filter_map(range) {
             finding = if finding.range.is_none() {

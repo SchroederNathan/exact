@@ -111,6 +111,13 @@ pub enum AdmissionSite {
 
 #[cfg(not(exact_core_no_std))]
 impl AdmissionSite {
+    pub fn binding(self, plan: &Plan) -> Option<exact_plan::BindingsRow> {
+        match self {
+            Self::Binding(id) | Self::NodeBinding(_, id) => Some(plan.binding(id)),
+            _ => None,
+        }
+    }
+
     /// Expand shared bindings in plan order. A node-specific refusal stays on that node.
     pub fn binding_uses<'a>(
         plan: &'a Plan,

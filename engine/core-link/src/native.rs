@@ -328,7 +328,7 @@ pub(super) fn admit_product(
         }
     })?;
     // Forward a mixed group only when every refusal has its own style site.
-    let style = |&site| paint_binding(plan, site)?.style_id();
+    let style = |site: &AdmissionSite| site.binding(plan)?.style_id();
     if uikit
         && admission.missing.len() == 1
         && admission.missing.get("style-binding.computed") == Some(&computed.len())
@@ -385,14 +385,6 @@ pub(super) fn supports_open_paint(
 pub const UIKIT_PAINT_REPAIR: &str = r#"Choose supported literal values in every branch. For example, use color-scheme=(scheme == "dark" ? "dark" : "light")."#;
 pub const UIKIT_FILTER_REPAIR: &str = r#"Choose none or a literal blur between 0px and 64px. Use a string in scope, as in filter=(query.trim().isEmpty() ? "none" : "blur(4px)")."#;
 
-fn paint_binding(p: &Plan, site: AdmissionSite) -> Option<BindingsRow> {
-    use AdmissionSite::{Binding, NodeBinding};
-    match site {
-        Binding(id) | NodeBinding(_, id) => Some(p.binding(id)),
-        _ => None,
-    }
-}
-
 /// A grouped diagnostic can suggest a blur only if it covers filters alone.
 pub fn uikit_filter_repair<'a>(
     p: &Plan,
@@ -402,7 +394,7 @@ pub fn uikit_filter_repair<'a>(
     let mut sites = sites.into_iter();
     (count > 0
         && sites.len() == count
-        && sites.all(|&site| paint_binding(p, site).is_some_and(|b| b.is_style(StyleId::Filter))))
+        && sites.all(|&site| site.binding(p).is_some_and(|b| b.is_style(StyleId::Filter))))
     .then(|| UIKIT_FILTER_REPAIR.into())
 }
 
@@ -445,7 +437,7 @@ fn is_paint(id: StyleId) -> bool {
 }
 
 pub fn paint_refusal(p: &Plan, gaps: &[AdmissionSite]) -> String {
-    let mut bindings = gaps.iter().filter_map(|&site| paint_binding(p, site));
+    let mut bindings = gaps.iter().filter_map(|&site| site.binding(p));
     let paint = bindings.clone().filter_map(|b| b.style_id()).all(is_paint);
     let fields: BTreeSet<_> = bindings
         .clone()

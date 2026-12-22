@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn partial_source_maps_keep_each_rejected_paint() {
+    let partial = r#"component App:
+  state query = "Lake"
+  view:
+    column:
+      text "First" filter=(query.trim())
+      text "Second""#;
+    let source = format!(
+        r#"{partial} filter=(query.trim())
+      text "Third" filter=(query.trim())
+"#
+    );
+    let (app, plan) = compile_ios_plan(&source);
+    let entry = app.path().join("app.contract");
+    let (_, map) = contract::compile_path_source_mapped(&entry, partial).unwrap();
+    let mut gaps = Vec::new();
+    link::admit_ios_with_sites(&plan, false, false, &mut gaps).unwrap_err();
+    let Some(crate::Failure::Admission(findings)) = paint_failure(&plan, &map, &gaps) else {
+        panic!("expected paint refusals");
+    };
+    let names: Vec<_> = findings
+        .iter()
+        .map(|finding| {
+            assert_eq!(finding.expected.as_deref(), Some(link::UIKIT_FILTER_REPAIR));
+            finding.range.as_ref().map(|r| &partial[r.start..r.end])
+        })
+        .collect();
+    assert_eq!(names, [Some("filter"), Some("text"), None]);
+}
+
+#[test]
 fn a_standalone_build_points_to_the_rejected_filter_before_prebuild() {
     for choice in [
         r#"(names.isEmpty() ? "none" : "blur(2px)")"#,

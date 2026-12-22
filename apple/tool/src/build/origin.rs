@@ -144,28 +144,14 @@ pub(super) fn admit_mapped(
     fallback: impl FnOnce(String) -> Failure,
 ) -> Result<()> {
     let mut gaps = Vec::new();
-    admit_engine_with_sites(plan, origin, &mut gaps).map_err(|reason| {
-        crate::admit::paint_failure(plan, map, &gaps).unwrap_or_else(|| fallback(reason))
-    })
-}
-
-#[cfg(test)]
-pub(super) fn admit_engine(
-    plan: &Plan,
-    origin: Option<&Origin>,
-) -> std::result::Result<(), String> {
-    admit_engine_with_sites(plan, origin, &mut Vec::new())
-}
-
-fn admit_engine_with_sites(
-    plan: &Plan,
-    origin: Option<&Origin>,
-    sites: &mut Vec<exact_core_plan::AdmissionSite>,
-) -> std::result::Result<(), String> {
     let account = origin.is_some_and(|o| o.account.is_some());
     let images = exact_core_link::plan_uses_images(plan)
         || !account && crate::selection::native(plan, "Image");
-    exact_core_link::admit_ios_with_sites(plan, images, account, sites).map(drop)
+    exact_core_link::admit_ios_with_sites(plan, images, account, &mut gaps)
+        .map(drop)
+        .map_err(|reason| {
+            crate::admit::paint_failure(plan, map, &gaps).unwrap_or_else(|| fallback(reason))
+        })
 }
 
 /// Apply the ordinary standalone iOS build's collection selection to the editor's compiled source.

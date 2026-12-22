@@ -272,12 +272,14 @@ fn account_sources_require_the_selected_account_archive() {
             |errors| contract::format_compile_errors(&errors).into(),
         )
     };
-    let ((plan, _), origin) = compile().unwrap();
-    let missing = origin::admit_engine(&plan, None).unwrap_err();
+    let (mapped, origin) = compile().unwrap();
+    let missing = origin::admit_mapped(&mapped, None, Failure::Check)
+        .unwrap_err()
+        .to_string();
     for name in ["exactAccount", "exactSignIn", "exactSignOut"] {
         assert!(missing.contains(name), "{missing}");
     }
-    origin::admit_engine(&plan, origin.as_ref()).unwrap();
+    origin::admit_mapped(&mapped, origin.as_ref(), Failure::Check).unwrap();
     let origin = origin.unwrap();
     origin.check_view(false, true).unwrap();
     assert!(origin.check_view(false, false).is_err());
@@ -291,8 +293,10 @@ fn account_sources_require_the_selected_account_archive() {
             "  action signIn:\n    openURL(\"https://example.com/\", \"status\")",
         );
     fs::write(&source, text).unwrap();
-    let ((plan, _), origin) = compile().unwrap();
-    let error = origin::admit_engine(&plan, origin.as_ref()).unwrap_err();
+    let (mapped, origin) = compile().unwrap();
+    let error = origin::admit_mapped(&mapped, origin.as_ref(), Failure::Check)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("command.openURL.reply"), "{error}");
     let compiled = contract::compile_path_collection_mapped(&source).unwrap();
     let check = origin::admit_ios_collection(&source, compiled)
