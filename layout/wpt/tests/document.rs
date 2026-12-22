@@ -1004,10 +1004,7 @@ impl<'a> Document<'a> {
             let mut last_check_done = false;
             for action in &parsed.actions {
                 last_check_done = match action {
-                    ScriptAction::Check { selectors, done } => {
-                        selectors.check_replay()?;
-                        *done
-                    }
+                    ScriptAction::Check { done, .. } => *done,
                     ScriptAction::CheckTargets { .. } => false,
                     _ => continue,
                 };
@@ -1024,6 +1021,11 @@ impl<'a> Document<'a> {
             }
             if scripts != HARNESS.len() {
                 return Err("script harness order".into());
+            }
+            for action in &parsed.actions {
+                if let ScriptAction::Check { selectors, .. } = action {
+                    selectors.check_replay()?;
+                }
             }
             result.calls = check_count;
             result.actions = parsed.actions;

@@ -562,6 +562,8 @@ A<br>AB<br>B
             for selector in ["div[style]", "div[STYLE^=width]", ".row, div[style|=width]"] {
                 refuse(page, &check(selector), "style selector");
             }
+            let unfinished = format!("<script>{before}checkLayout('div[style]', false)</script>");
+            refuse(page, &unfinished, "checkLayout sequence");
         }
     }
 
