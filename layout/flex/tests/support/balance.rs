@@ -56,6 +56,13 @@ fn balance_breaks_ties_at_the_earliest_line_that_can_take_more_items() {
 }
 
 #[test]
+fn zero_main_space_gives_each_balanced_item_a_line() {
+    lines(&[0.; 3], 0., 0., &[1, 1, 1]);
+    lines(&[0.; 3], 1. / 64., 0., &[3]);
+    lines(&[0.; 3], 1., 1., &[2, 1]);
+}
+
+#[test]
 fn balance_preserves_signed_margins_for_the_freeze_loop() {
     let parent = BoxStyle {
         flex_wrap: FlexWrap::Balance,

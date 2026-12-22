@@ -91,9 +91,12 @@ impl Balance {
             self.search(i + 1..range.starts.end, end..range.ends.end);
         } else if self.start > 0
             && (self.start == self.group.start
-                || self.boundaries[self.group.start].position
-                    - self.boundaries[self.start - 1].position
-                    <= self.limit)
+                // At zero inner size the pinned browser puts even zero-sized
+                // items on separate balanced lines. The limit includes a gap.
+                || self.limit > self.gap
+                    && self.boundaries[self.group.start].position
+                        - self.boundaries[self.start - 1].position
+                        <= self.limit)
         {
             self.start -= 1;
         } else if self.start < self.group.start {

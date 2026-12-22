@@ -23,8 +23,10 @@ Accept `balance` alone or beside `wrap` or `wrap-reverse` in either order.
 In `flex-flow`, the direction goes before or after the complete wrap value.
 Refuse `nowrap balance` and explicit line counts.
 
-The [flex solver](../flex/src/layout/balance.rs) keeps the greedy line
-count and minimizes the sum of squared unused space across lines.
+With a positive main size, the [flex solver](../flex/src/layout/balance.rs)
+keeps the greedy line count and minimizes the sum of squared unused
+space across lines. At zero, pinned Chrome gives each item its own
+balanced line, even when two zero-width items have no gap.
 Four 25 px items in a 100 px row with 10 px gaps split two per line.
 The replay checks the third item's offset because ordinary wrapping
 puts it on the first line without changing the container's height.
