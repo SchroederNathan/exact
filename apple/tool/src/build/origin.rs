@@ -124,7 +124,7 @@ pub(super) fn admit_mapped(
     origin: Option<&Origin>,
     fallback: impl FnOnce(String) -> Failure,
 ) -> Result<()> {
-    let mut gaps = Vec::new();
+    let mut gaps = exact_core_link::ProductGaps::default();
     let account = origin.is_some_and(|o| o.account.is_some());
     let images = exact_core_link::plan_uses_images(plan)
         || !account && crate::selection::native(plan, "Image");

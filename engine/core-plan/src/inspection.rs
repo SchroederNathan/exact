@@ -1014,8 +1014,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             Some("Pressable") => (false, sites::button_box(p, &n)),
             _ => (false, false),
         };
-        for h in n.handlers.iter().map(|id| p.handler(id)) {
-            if let Some(key) = match h.event {
+        for id in n.handlers.iter() {
+            if let Some(key) = match p.handler(id).event {
                 E::Drop if !node_bindings(p, &n).any(|b| b.is_prop(PropId::DropAccept)) => {
                     Some("handlers.drop-target")
                 }
@@ -1055,6 +1055,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
                 _ => None,
             } {
+                site(AdmissionSite::Handler(node_id, id), key);
                 a.count_str(key, 1, true);
             }
         }

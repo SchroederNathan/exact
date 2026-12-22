@@ -60,6 +60,40 @@ fn ios_locates_a_refused_filter_in_an_account_collection() {
         assert_eq!(&mixed[range.start..range.end], "filter");
         assert!(error.expected.as_deref().unwrap().contains("64px"));
     }
+    let mixed = source.replace(
+        "filter=(query.trim())",
+        r#"filter=(query.trim())
+        text "Sky" background-image=(query.trim())
+        view color-scheme=(query.trim())
+        button "Sync" refresh=signIn"#,
+    );
+    let (out, _) = run(
+        "exact check ios",
+        &[("app.contract", mixed.as_bytes()), ("app.json", manifest)],
+    );
+    assert_eq!(out.findings.len(), 4, "{:?}", out.findings);
+    for (name, key, hint) in [
+        ("filter", "style-binding.computed", "blur(4px)"),
+        ("background-image", "value.style.background_image", "view"),
+        ("color-scheme", "style-binding.computed", "color-scheme="),
+        ("refresh", "handlers.refresh-target", "scroll"),
+    ] {
+        let error = out
+            .findings
+            .iter()
+            .find(|f| {
+                f.range
+                    .as_ref()
+                    .is_some_and(|r| &mixed[r.start..r.end] == name)
+            })
+            .unwrap_or_else(|| panic!("{name}: {:?}", out.findings));
+        assert_eq!(error.actual.as_deref(), Some(key));
+        assert!(
+            error.expected.as_deref().unwrap().contains(hint),
+            "{error:?}"
+        );
+        assert!(!error.message.contains("format-7"));
+    }
     let fixed = source.replace(
         "query.trim()",
         r#"query.trim().isEmpty() ? "none" : "blur(4px)""#,

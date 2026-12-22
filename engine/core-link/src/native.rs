@@ -1,8 +1,11 @@
 use super::{emit_for, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
 use exact_core_plan::{AdmissionSite, BindingKey};
 use exact_kernel_style::StyleId;
-use exact_plan::{BindingsId, BindingsRow, EventKind::Scrolldragstart, Plan};
-use std::{collections::BTreeSet, fmt::Write};
+use exact_plan::{BindingsId, BindingsRow, EventKind::Scrolldragstart, NodesId, Plan};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+};
 
 /// Emit product-scoped links for a target native archive whose `exact_native` /
 /// `exact_scene_admission` cfgs are known at build time (independent of the host tool's cfgs).
@@ -67,7 +70,7 @@ macro_rules! apple_emitter {
                 AdmissionHost::$host,
                 native.then_some(scene_admission),
                 $development,
-                &mut Vec::new(),
+                &mut ProductGaps::default(),
             )
             .map(|(src, _)| src)
         }
@@ -87,7 +90,7 @@ pub fn emit_apple_with_sites(
     host: AdmissionHost,
     scene_admission: Option<bool>,
     development: bool,
-    paint_gaps: &mut Vec<PaintGap>,
+    paint_gaps: &mut ProductGaps,
 ) -> Result<(String, u32), String> {
     emit_for(
         p,
@@ -290,19 +293,24 @@ pub(super) fn app_manifest(path: &std::path::Path) -> Result<serde_json::Value, 
 
 /// Use the archive's iOS column and literal colours even on macOS (P13).
 pub fn admit_ios(plan: &Plan, with_images: bool) -> Result<Admission, String> {
-    admit_ios_with_sites(plan, with_images, false, &mut Vec::new())
+    admit_ios_with_sites(plan, with_images, false, &mut ProductGaps::default())
 }
 
 /// The account archive opens its engine with the account door's sources (LLP 1172.026.006 §8).
 pub fn admit_ios_account(plan: &Plan) -> Result<Admission, String> {
-    admit_ios_with_sites(plan, super::plan_uses_images(plan), true, &mut Vec::new())
+    admit_ios_with_sites(
+        plan,
+        super::plan_uses_images(plan),
+        true,
+        &mut ProductGaps::default(),
+    )
 }
 
 pub fn admit_ios_with_sites(
     plan: &Plan,
     with_images: bool,
     account: bool,
-    sites: &mut Vec<PaintGap>,
+    sites: &mut ProductGaps,
 ) -> Result<Admission, String> {
     let mut links = DYNAMIC_LITERAL_COLOURS.in_column(StyleColumn::Ios);
     if account {
@@ -317,33 +325,27 @@ pub(super) fn admit_product(
     target: AdmissionHost,
     mut links: super::Links,
     with_images: bool,
-    sites: &mut Vec<PaintGap>,
+    sites: &mut ProductGaps,
 ) -> Result<(Admission, u32), String> {
-    sites.clear();
+    *sites = ProductGaps::default();
     let host = target.presenter();
     let providers = provider_mask(host, plan);
     links.property_mask |= providers;
     if with_images {
         links.property_mask |= exact_core_plan::IMAGES;
     }
-    let mut gaps = Vec::new();
-    let mut filter = false;
+    let mut reported = BTreeMap::<String, BTreeSet<AdmissionSite>>::new();
     let admission = links.admit_on(target, plan, |site, key| {
         if host == AdmissionHost::UIKit {
-            let Some(key) = [COMPUTED, FILTER_VALUE].into_iter().find(|&k| k == key) else {
-                return;
-            };
-            if let Some(id) = site.binding(plan).and_then(|b| b.style_id()) {
-                filter |= id == StyleId::Filter;
-                gaps.push((key, site));
-            }
+            reported.entry(key.into()).or_default().insert(site);
         }
     })?;
-    // A partial set of sites would hide an unrelated admission failure.
-    if filter && admission.missing.values().sum::<usize>() == gaps.len() {
-        *sites = gaps;
-        sites.extend(unlinked_uikit_paint(plan, &admission.missing));
-        return Err(paint_refusal(plan, sites).0);
+    reported.retain(|key, _| admission.missing.contains_key(key));
+    if refused_filter(plan, &reported) {
+        sites.collect(plan, &admission.missing, reported);
+        if sites.other.is_empty() {
+            return Err(paint_refusal(plan, &sites.paint).0);
+        }
     }
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     Ok((admission, providers))
@@ -367,6 +369,84 @@ pub(super) fn supports_open_paint(
 pub const COMPUTED: &str = "style-binding.computed";
 pub const FILTER_VALUE: &str = "value.style.filter";
 pub type PaintGap = (&'static str, AdmissionSite);
+
+#[derive(Default)]
+pub struct ProductGaps {
+    pub paint: Vec<PaintGap>,
+    pub other: Vec<(String, Option<AdmissionSite>)>,
+}
+
+pub fn refused_filter(plan: &Plan, sites: &BTreeMap<String, BTreeSet<AdmissionSite>>) -> bool {
+    sites.contains_key(FILTER_VALUE)
+        || sites
+            .get(COMPUTED)
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.binding(plan))
+            .any(|b| b.is_style(StyleId::Filter))
+}
+
+impl ProductGaps {
+    fn collect(
+        &mut self,
+        plan: &Plan,
+        missing: &exact_core_plan::Counts,
+        mut reported: BTreeMap<String, BTreeSet<AdmissionSite>>,
+    ) {
+        let mut shared = BTreeMap::<BindingsId, Vec<&str>>::new();
+        for (key, &count) in missing {
+            let sites = reported.remove(key).unwrap_or_default();
+            let unlocated = sites.len() < count;
+            let cause = [COMPUTED, FILTER_VALUE].into_iter().find(|&k| k == key);
+            for site in sites {
+                if let Some(cause) =
+                    cause.filter(|_| site.binding(plan).and_then(|b| b.style_id()).is_some())
+                {
+                    self.paint.push((cause, site));
+                    continue;
+                }
+                if let AdmissionSite::Binding(id) = site {
+                    shared.entry(id).or_default().push(key);
+                } else {
+                    self.other.push((key.clone(), Some(site)));
+                }
+            }
+            if unlocated {
+                self.other.push((key.clone(), None));
+            }
+        }
+        self.paint.extend(unlinked_uikit_paint(plan, missing));
+        if shared.is_empty() {
+            return;
+        }
+        let uses = shared.keys().copied().map(AdmissionSite::Binding).collect();
+        for (node, id) in Self::binding_sites(plan, uses) {
+            let site = node.map(|n| AdmissionSite::NodeBinding(n, id));
+            for &key in &shared[&id] {
+                self.other.push((key.into(), site));
+            }
+        }
+    }
+
+    /// A decoded binding can have multiple owners or none. Keep a plan error
+    /// for every unattached declaration, even beside a located refusal.
+    pub fn binding_sites(
+        plan: &Plan,
+        mut sites: BTreeSet<AdmissionSite>,
+    ) -> Vec<(Option<NodesId>, BindingsId)> {
+        let mut uses: Vec<_> = AdmissionSite::binding_uses(plan, &sites)
+            .map(|(node, id)| (Some(node), id))
+            .collect();
+        for &(_, id) in &uses {
+            sites.remove(&AdmissionSite::Binding(id));
+        }
+        uses.extend(sites.into_iter().filter_map(|s| match s {
+            AdmissionSite::Binding(id) => Some((None, id)),
+            _ => None,
+        }));
+        uses
+    }
+}
 
 pub const UIKIT_PAINT_REPAIR: &str = r#"Choose supported literal values in every branch. For example, use color-scheme=(scheme == "dark" ? "dark" : "light")."#;
 pub const UIKIT_FILTER_REPAIR: &str = r#"Choose none or a literal blur between 0px and 64px. Use a string in scope, as in filter=(query.trim().isEmpty() ? "none" : "blur(4px)")."#;

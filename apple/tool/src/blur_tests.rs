@@ -36,7 +36,7 @@ fn partial_source_maps_keep_each_rejected_paint() {
     let (app, plan) = compile_ios_plan(&source);
     let entry = app.path().join("app.contract");
     let (_, map) = contract::compile_path_source_mapped(&entry, partial).unwrap();
-    let mut gaps = Vec::new();
+    let mut gaps = link::ProductGaps::default();
     link::admit_ios_with_sites(&plan, false, false, &mut gaps).unwrap_err();
     let Some(crate::Failure::Admission(findings)) = paint_failure(&plan, &map, &gaps) else {
         panic!("expected paint refusals");
@@ -132,19 +132,32 @@ fn a_query_can_blur_the_image_and_label_in_a_uikit_product() {
 
 #[test]
 fn an_unattached_filter_still_reports_a_plan_error() {
-    let (app, mut plan) = compile_ios_plan(
-        r#"component App:
+    let source = r#"component App:
   state query = "Lake"
   view:
-    text "Lake" filter=(query.trim().isEmpty() ? "none" : query.trim())
-"#,
-    );
-    plan.nodes.to_mut()[0].bindings.len = 0;
-    let plan = Plan::decode(&plan.encode()).unwrap();
-    let errors = check_ios_plan(&plan, app.path(), false, true).unwrap_err();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].nodes.is_empty());
-    assert!(errors[0].message.contains("filter"), "{errors:?}");
+    column:
+      text "Lake" filter=(query.trim().isEmpty() ? "none" : query.trim())
+"#;
+    for sibling in [
+        "",
+        "      view background-image=\"radial-gradient(red, green)\"\n",
+    ] {
+        let (app, mut plan) = compile_ios_plan(&format!("{source}{sibling}"));
+        plan.nodes.to_mut()[1].bindings.len = 0;
+        let plan = Plan::decode(&plan.encode()).unwrap();
+        let errors = check_ios_plan(&plan, app.path(), false, true).unwrap_err();
+        assert_eq!(
+            errors.len(),
+            1 + usize::from(!sibling.is_empty()),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.nodes.is_empty() && e.message.contains("filter")),
+            "{errors:?}"
+        );
+    }
 }
 
 #[test]

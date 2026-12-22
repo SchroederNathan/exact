@@ -35,11 +35,9 @@ fn a_shared_filter_keeps_the_repair_on_the_supported_label() {
     assert_eq!(sites[key], [supported].into());
     let refusal = ios::IosAdmissionRefusal {
         key: Some("host.ios.node.0.style.filter".into()),
-        range: None,
-        message: String::new(),
-        guidance: None,
         nodes: vec![NodesId(0)],
         binding: Some(id),
+        ..Default::default()
     };
     sites.remove("value.style.filter");
     for group in [vec![AdmissionSite::Binding(id)], vec![rejected, supported]] {

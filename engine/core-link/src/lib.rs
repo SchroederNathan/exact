@@ -31,8 +31,8 @@ pub use native::{
     app_clipboard_writer, check_android_commands, check_android_static_plan, clipboard_writer,
     emit_appkit, emit_appkit_development, emit_apple_with_sites, emit_module_development,
     emit_native, emit_native_with_colours, emit_uikit, emit_uikit_development, enable_plan_updates,
-    paint_refusal, uikit_filter_repair, uikit_paint_repair, unlinked_uikit_paint,
-    AndroidPresenterRefusal, PaintGap, COMPUTED, FILTER_VALUE, UIKIT_FILTER_REPAIR,
+    paint_refusal, refused_filter, uikit_filter_repair, uikit_paint_repair, unlinked_uikit_paint,
+    AndroidPresenterRefusal, PaintGap, ProductGaps, COMPUTED, FILTER_VALUE, UIKIT_FILTER_REPAIR,
     UIKIT_PAINT_REPAIR,
 };
 mod post_stream;
@@ -513,9 +513,9 @@ fn emit_for(
     native_target: Option<NativeTarget>,
     literal_colours: bool,
     module_development: bool,
-    paint_gaps: Option<&mut Vec<PaintGap>>,
+    paint_gaps: Option<&mut ProductGaps>,
 ) -> Result<(String, bool, u32), String> {
-    let mut local = Vec::new();
+    let mut local = ProductGaps::default();
     let sites = paint_gaps.unwrap_or(&mut local);
     let target = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
     let host = target.presenter();
@@ -659,11 +659,11 @@ fn emit_for(
         terminal_surface,
         style_links,
         host,
-        sites,
+        &mut sites.paint,
     )
     .unwrap_or_else(|| ("None".into(), false));
-    if host == AdmissionHost::UIKit && !sites.is_empty() {
-        return Err(native::paint_refusal(p, sites).0);
+    if host == AdmissionHost::UIKit && !sites.paint.is_empty() {
+        return Err(native::paint_refusal(p, &sites.paint).0);
     }
     let mut data = "None".to_owned();
     if uses_data {

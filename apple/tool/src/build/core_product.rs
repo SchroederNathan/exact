@@ -436,7 +436,7 @@ impl Selected {
             self.config.bundle_version = exact_core_plan::host_facts::reads_bundle_version(plan);
             self.config.wall_clock = exact_origin_state::time::reads_wall_clock(plan);
             self.config.root_settings = plan.root_settings_required();
-            let mut gaps = Vec::new();
+            let mut gaps = exact_core_link::ProductGaps::default();
             let development = self.development && self.packages.can_reuse_host();
             let links = self.config.emit_links(
                 plan,
@@ -928,7 +928,7 @@ impl CoreArchivePlan {
         tier2: bool,
         scene_admission: Option<bool>,
         development: bool,
-        gaps: &mut Vec<exact_core_link::PaintGap>,
+        gaps: &mut exact_core_link::ProductGaps,
     ) -> std::result::Result<String, String> {
         use exact_core_plan::AdmissionHost::{AppKit, UIKit};
         let (links, mask) = exact_core_link::emit_apple_with_sites(

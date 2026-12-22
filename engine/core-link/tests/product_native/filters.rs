@@ -133,9 +133,10 @@ fn ios_preflight_reports_open_and_invalid_filters_together() {
     )
     .unwrap();
     for account in [false, true] {
-        let mut sites = Vec::new();
-        let err =
-            exact_core_link::admit_ios_with_sites(&p, false, account, &mut sites).unwrap_err();
+        let mut gaps = exact_core_link::ProductGaps::default();
+        let err = exact_core_link::admit_ios_with_sites(&p, false, account, &mut gaps).unwrap_err();
+        assert!(gaps.other.is_empty());
+        let sites = gaps.paint;
         assert!(err.contains("paint reader for filter"), "{err}");
         assert_eq!(sites.len(), 2, "{sites:?}");
         assert_ne!(sites[0], sites[1]);
@@ -169,8 +170,10 @@ fn a_filter_refusal_preserves_other_missing_paint_readers() {
 "#,
     )
     .unwrap();
-    let mut sites = Vec::new();
-    let err = exact_core_link::admit_ios_with_sites(&p, false, false, &mut sites).unwrap_err();
+    let mut gaps = exact_core_link::ProductGaps::default();
+    let err = exact_core_link::admit_ios_with_sites(&p, false, false, &mut gaps).unwrap_err();
+    assert!(gaps.other.is_empty());
+    let sites = gaps.paint;
     assert!(
         err.contains("paint reader for color-scheme, filter."),
         "{err}"
@@ -178,6 +181,45 @@ fn a_filter_refusal_preserves_other_missing_paint_readers() {
     assert_eq!(sites.len(), 2, "{sites:?}");
     let sites = sites.iter().map(|(_, site)| site);
     assert!(exact_core_link::uikit_filter_repair(&p, 2, sites).is_none());
+}
+
+#[test]
+fn a_shared_refusal_survives_an_open_filter_and_a_missing_owner() {
+    use exact_core_plan::AdmissionSite::NodeBinding;
+    use exact_plan::{NodesId, Plan};
+
+    let mut plan = contract::compile(
+        r#"component App:
+  state query = "none"
+  view:
+    column:
+      text "Lake" filter=(query.trim())
+      view background-image="radial-gradient(red, green)"
+      view
+"#,
+    )
+    .unwrap();
+    let bindings = plan.node(NodesId(2)).bindings;
+    let id = bindings.iter().next().unwrap();
+    plan.nodes.to_mut()[3].bindings = bindings;
+    let mut gaps = exact_core_link::ProductGaps::default();
+    for owners in [2, 1, 0] {
+        let decoded = Plan::decode(&plan.encode()).unwrap();
+        exact_core_link::admit_ios_with_sites(&decoded, false, true, &mut gaps).unwrap_err();
+        assert_eq!(gaps.paint.len(), 1);
+        let key = "value.style.background_image".to_owned();
+        let expected = if owners == 0 {
+            vec![(key, None)]
+        } else {
+            (2..2 + owners)
+                .map(|i| (key.clone(), Some(NodeBinding(NodesId(i), id))))
+                .collect()
+        };
+        assert_eq!(gaps.other, expected);
+        if owners > 0 {
+            plan.nodes.to_mut()[owners as usize + 1].bindings.len = 0;
+        }
+    }
 }
 
 #[test]
