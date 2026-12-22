@@ -276,7 +276,11 @@ if "ImageView.swift" in original:
 elif seed in ("image", "image-asks"):
     sys.exit(f"{seed} seed requires ImageView.swift")
 
-known_seeds = set(recycle_seeds) | {"", "scroll", "hover", "image", "image-asks"}
+if seed == "blur-order":
+    frame = "        geometry.append(id)"
+    edit("ApplierApply.swift", [(frame + "\n        replaced.append(id)", frame)])
+
+known_seeds = set(recycle_seeds) | {"", "scroll", "hover", "image", "image-asks", "blur-order"}
 if seed not in known_seeds:
     sys.exit(f"unknown EXACT_ROW_RECYCLE_SEED {seed!r}")
 

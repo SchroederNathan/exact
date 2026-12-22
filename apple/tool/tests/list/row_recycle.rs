@@ -73,6 +73,7 @@ fn row_recycle_seed_wrapper_anchors_match_current_swift_sources() -> Result<()> 
         links.clone(),
         swift_dir.join("RowRecycle.swift"),
         swift_dir.join("Applier.swift"),
+        swift_dir.join("ApplierApply.swift"),
         swift_dir.join("ApplierTake.swift"),
         swift_dir.join("Reports.swift"),
         swift_dir.join("Hover.swift"),
@@ -87,6 +88,7 @@ fn row_recycle_seed_wrapper_anchors_match_current_swift_sources() -> Result<()> 
         ("", "press"),
         ("", "highlight"),
         ("", "access"),
+        ("", "blur-order"),
         ("", "adopt-rebuilt"),
         ("", "unchecked-index"),
         ("", "early-mutation"),
@@ -344,6 +346,7 @@ fn run_suite(
     let scroll = stage_fixture(scratch, fixtures, "scroll", "scroll.contract")?;
 
     let access = stage_fixture(scratch, fixtures, "access", "access.contract")?;
+    let blur = stage_fixture(scratch, fixtures, "blur", "blur.contract")?;
     let mut xctest_products: Vec<(&str, bool, bool, Product)> = Vec::new();
     let mut request_mismatches: Vec<String> = Vec::new();
 
@@ -626,6 +629,15 @@ fn run_suite(
             ),
             ("access", "row-recycle-cards", &cards, "", "", ""),
             ("access", "row-recycle-access", &access, "", "", ""),
+            ("blur", "row-recycle-blur", &blur, "", "", ""),
+            (
+                "blur",
+                "row-recycle-seed-blur-order",
+                &blur,
+                "",
+                "blur-order",
+                "the replacement label lost its position",
+            ),
             (
                 "access",
                 "row-recycle-seed-access",

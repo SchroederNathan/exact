@@ -418,6 +418,7 @@ final class RowRecycleChecks: NSObject {
     case "highlight": tickHighlight(host, snapshot, scroll)
     case "image": tickImage(host, snapshot, scroll)
     case "access": tickAccess(host, snapshot, scroll)
+    case "blur": tickBlur(host, snapshot, scroll)
     case "hover": tickHover(host, snapshot, scroll)
     case "press": tickPress(host, snapshot, scroll)
     case "scroll": tickScroll(host, snapshot, scroll)
@@ -814,6 +815,47 @@ final class RowRecycleChecks: NSObject {
         finish()
       }
     #endif
+  }
+
+  private var recycledLabel: (id: UInt32, view: UIView)?
+
+  private func tickBlur(_ host: SessionView, _ snapshot: Snapshot, _ scroll: UIScrollView) {
+    guard settled(host, needImages: false) else { return }
+    if stage == 0 {
+      stage = 1
+      settleTicks = 0
+      scroll.setContentOffset(CGPoint(x: 0, y: 60 * 32), animated: false)
+      return
+    }
+    let nodes = snapshot.subtree(snapshot.children(UInt32(clamping: scroll.tag)))
+    guard let id = nodes.first(where: { snapshot.name($0).hasPrefix("Row ") }),
+      let label = host.views[id], let (parent, frame) = host.placement(id),
+      let adopted = adoptedViews[id], adopted.generation == snapshot.node(id)?.generation
+    else {
+      failures.append("the entering row did not adopt a label")
+      finish()
+      return
+    }
+    if parent.subviews.firstIndex(of: label) != 1 || frame.isEmpty || label.frame != frame {
+      failures.append("the replacement label lost its position")
+    }
+    if label.accessibilityLabel != snapshot.name(id) {
+      failures.append("the replacement label lost its accessible name")
+    }
+    if let previous = recycledLabel {
+      if previous.id != id || type(of: previous.view) == type(of: label) {
+        failures.append("the recycled row did not switch label class in place")
+      }
+    } else if let button = host.views.values.compactMap({ $0 as? UIButton }).first {
+      if adopted.view === label { failures.append("the incoming row kept its blurred label") }
+      recycledLabel = (id, label)
+      settleTicks = 0
+      button.sendActions(for: .touchUpInside)
+      return
+    } else {
+      failures.append("missing blur button")
+    }
+    finish()
   }
 
   // MARK: - Surface 6: Accessibility children and identifiers
