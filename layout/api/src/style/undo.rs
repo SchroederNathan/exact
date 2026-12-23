@@ -683,16 +683,6 @@ impl SimpleTree {
             StyleChangeKind::AffectsParent
         }
     }
-    /// Update `k`'s text style without walking ancestor epochs.
-    pub fn set_text_style_local(
-        &mut self,
-        k: NodeKey,
-        mut style: TextStyle,
-        crossed: &mut Vec<NodeKey>,
-    ) {
-        style.font.font = style.font.font.at_size(style.font.size);
-        self.set_text_style_inner(k, style, Some(&mut |anc| crossed.push(anc)));
-    }
     pub(crate) fn set_text_style_inner(
         &mut self,
         k: NodeKey,
@@ -762,10 +752,6 @@ impl SimpleTree {
             self.bump_natural_gen();
         }
     }
-    /// Update `k`'s text without walking ancestor epochs.
-    pub fn set_text_local(&mut self, k: NodeKey, text: String, crossed: &mut Vec<NodeKey>) {
-        self.set_text_inner(k, text, Some(&mut |anc| crossed.push(anc)));
-    }
     pub(crate) fn set_text_inner(
         &mut self,
         k: NodeKey,
@@ -794,16 +780,6 @@ impl SimpleTree {
         }
         self.touch_mode(k, local);
         self.bump_natural_gen();
-    }
-    /// Move `k` to `index` among `p`'s children without walking ancestor epochs.
-    pub fn reparent_local(
-        &mut self,
-        k: NodeKey,
-        p: NodeKey,
-        index: usize,
-        crossed: &mut Vec<NodeKey>,
-    ) {
-        self.reparent_inner(k, p, index, Some(&mut |anc| crossed.push(anc)));
     }
     pub(crate) fn reparent_inner(
         &mut self,
