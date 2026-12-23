@@ -533,24 +533,27 @@ impl Child {
                 r.map_or(high, |v| high.min(v - origin.x)),
             )
         };
-        let [left, right] = bands.edges(y, y + height.max(U::from_raw(1)));
+        let bottom = y + height.max(U::from_raw(1));
+        let [left, right] = bands.edges(y, bottom);
         (self.l, self.r) = clip([left, right]);
         self.band_closed = false;
-        // When an edge lies beyond every opposite float, a later float
-        // can close the strip below the probe. Check the rest of the flow
-        // before accepting the strip.
-        let beyond = left.zip(ex.right_end).is_some_and(|(l, r)| l > r)
-            || right.zip(ex.left_start).is_some_and(|(r, l)| r < l);
-        if !self.float && (self.l > self.r || beyond) {
+        if !self.float && self.l > self.r {
             #[cfg(debug_assertions)]
             {
                 f.exclusion_visits += 1;
             }
             let edges = bands.edges(y, U::MAX);
             self.band_closed = edges[0].zip(edges[1]).is_some_and(|(l, r)| l > r);
-            if self.l > self.r {
-                (self.l, self.r) = clip(edges);
+            (self.l, self.r) = clip(edges);
+        } else if !self.float
+            && (left.is_some() && ex.clear_bottom[1].is_some_and(|b| b >= bottom)
+                || right.is_some() && ex.clear_bottom[0].is_some_and(|b| b >= bottom))
+        {
+            #[cfg(debug_assertions)]
+            {
+                f.exclusion_visits += 1;
             }
+            self.band_closed = ex.float_starts.closes(&ex.rects, bottom, [left, right]);
         }
         // Inline-end cannot push the available point past inline-start.
         if f.rtl_placement(parent) {
@@ -1077,6 +1080,7 @@ impl Child {
                         let end = (ex.indexed_edges + 16).min(ex.rects.len());
                         for i in ex.indexed_edges..end {
                             ex.exclusion_bands.add(ex.rects[i]);
+                            ex.float_starts.append(&ex.rects[..=i]);
                         }
                         ex.indexed_edges = end;
                         if ex.indexed_edges < ex.rects.len() {

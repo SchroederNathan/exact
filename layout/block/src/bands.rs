@@ -26,6 +26,9 @@ impl Edges {
             right: self.right.min(b.right),
         }
     }
+    fn narrows(self, band: Self) -> bool {
+        self.left > band.left || self.right < band.right
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -141,6 +144,83 @@ fn rect_interval(e: ExclusionRect) -> Option<(i64, i64, Edges)> {
     Some((lo, hi, edge))
 }
 
+/// The interval index combines floats at the same height. For a block the
+/// first float to narrow a gap matters, even among equal tops. Each level
+/// summarizes twice as many consecutive floats as the one below it.
+#[derive(Default)]
+pub(super) struct FloatStarts {
+    levels: Vec<Vec<Edges>>,
+}
+
+impl FloatStarts {
+    pub fn append(&mut self, rects: &[ExclusionRect]) {
+        if rects.is_empty() || !rects.len().is_multiple_of(SMALL_LIMIT) {
+            return;
+        }
+        let mut edges = rects[rects.len() - SMALL_LIMIT..]
+            .iter()
+            .filter_map(|&e| rect_interval(e).map(|(_, _, edge)| edge))
+            .fold(Edges::FREE, Edges::intersect);
+        for level in 0.. {
+            if level == self.levels.len() {
+                self.levels.push(Vec::new());
+            }
+            let groups = &mut self.levels[level];
+            groups.push(edges);
+            if !groups.len().is_multiple_of(2) {
+                break;
+            }
+            edges = edges.intersect(groups[groups.len() - 2]);
+        }
+    }
+
+    /// Largest aligned group starting at `i` that leaves both edges alone.
+    fn skip(&self, i: usize, band: Edges) -> usize {
+        if !i.is_multiple_of(SMALL_LIMIT) {
+            return 0;
+        }
+        let group = i / SMALL_LIMIT;
+        let levels = self.levels.len().min(group.trailing_zeros() as usize + 1);
+        for k in (0..levels).rev() {
+            if self.levels[k]
+                .get(group >> k)
+                .is_some_and(|e| !e.narrows(band))
+            {
+                return SMALL_LIMIT << k;
+            }
+        }
+        0
+    }
+
+    pub fn closes(
+        &self,
+        rects: &[ExclusionRect],
+        bottom: U,
+        [left, right]: [Option<U>; 2],
+    ) -> bool {
+        let band = Edges {
+            left: left.unwrap_or(U::MIN),
+            right: right.unwrap_or(U::MAX),
+        };
+        // Float tops never move up. Skip complete groups that cannot narrow
+        // either edge, then search the first group that can, in source order.
+        let mut i = rects.partition_point(|e| e.rect.y < bottom);
+        while i < rects.len() {
+            let skip = self.skip(i, band);
+            if skip != 0 {
+                i += skip;
+                continue;
+            }
+            let e = rects[i];
+            if rect_interval(e).is_some_and(|(_, _, edge)| edge.narrows(band)) {
+                return e.rect.x > band.right || e.rect.x + e.rect.width < band.left;
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
 impl Bands {
     pub fn add(&mut self, e: ExclusionRect) {
         let Some((lo, hi, edge)) = rect_interval(e) else {
@@ -241,6 +321,41 @@ impl Bands {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_tops_keep_the_first_narrowing_float_across_index_levels() {
+        let u = U::from_raw;
+        let mut starts = FloatStarts::default();
+        let mut rects = Vec::new();
+        for i in 0..513 {
+            let x = match i {
+                15 | 241 | 512 => 5,
+                111 | 242 | 510 => 25,
+                _ => 30,
+            };
+            rects.push(ExclusionRect {
+                side: FloatSide::Right,
+                rect: LayoutRect {
+                    x: u(x),
+                    y: u(i / 8),
+                    width: u(10),
+                    height: Z,
+                },
+            });
+            starts.append(&rects);
+            for bottom in [0, 2, 14, 31, 64, 65] {
+                let first = rects
+                    .iter()
+                    .find(|e| e.rect.y >= u(bottom) && e.rect.x < u(30));
+                let closed = first.is_some_and(|e| e.rect.x + e.rect.width < u(20));
+                assert_eq!(
+                    starts.closes(&rects, u(bottom), [Some(u(20)), Some(u(30))]),
+                    closed,
+                    "{i} {bottom}"
+                );
+            }
+        }
+    }
 
     fn naive_free(rects: &[ExclusionRect], width: U, top: U, bottom: U) -> Vec<(U, U)> {
         let mut left = Z;
