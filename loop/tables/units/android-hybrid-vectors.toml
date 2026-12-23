@@ -8,7 +8,7 @@ paths = [
     "engine/core-plan/src/code.rs",
     "engine/core-plan/src/translate.rs",
     "kernel",
+    "scene/images/generator",
     "scene/tables/scene.json",
-    "scene/vector_build.rs",
 ]
 reason = "Check Android vector symbols and link roles in a native build without bitmap support."
