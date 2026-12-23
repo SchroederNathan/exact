@@ -205,10 +205,7 @@ where
         if !has_input && has_change {
             return self.deliver_action_args(id, Change, &args, writes);
         }
-        #[cfg(all(
-            feature = "form-controls",
-            not(any(exact_core_no_std, exact_native, exact_core_product))
-        ))]
+        #[cfg(all(feature = "form-controls", exact_dynamic_host, not(exact_native)))]
         let modal = self
             .session
             .as_ref()
@@ -223,10 +220,7 @@ where
             let Some(row) = reader.get(id) else {
                 return false;
             };
-            #[cfg(all(
-                feature = "form-controls",
-                not(any(exact_core_no_std, exact_native, exact_core_product))
-            ))]
+            #[cfg(all(feature = "form-controls", exact_dynamic_host, not(exact_native)))]
             if self.view.status.routed()
                 || modal.as_ref() != session.open_modals().and_then(|m| m.last())
             {
@@ -246,7 +240,7 @@ where
         Verdict::Accepted
     }
 
-    #[cfg(not(any(exact_core_no_std, exact_native, exact_core_product)))]
+    #[cfg(all(exact_dynamic_host, not(exact_native)))]
     pub(super) fn dispatch_field(
         &mut self,
         node: u32,
@@ -304,12 +298,9 @@ where
         self.deliver_action(id, kind, value, writes)
     }
 
-    #[cfg(all(
-        any(
-            feature = "development",
-            all(feature = "form-controls", not(exact_native))
-        ),
-        not(any(exact_core_no_std, exact_core_product))
+    #[cfg(any(
+        exact_engine_development,
+        all(feature = "form-controls", exact_dynamic_host, not(exact_native))
     ))]
     pub(crate) fn dispatch_dialog(
         &mut self,
@@ -522,10 +513,7 @@ where
         )
     }
 
-    #[cfg(all(
-        feature = "form-controls",
-        not(any(exact_core_no_std, exact_native, exact_core_product))
-    ))]
+    #[cfg(all(feature = "form-controls", exact_dynamic_host, not(exact_native)))]
     pub(super) fn dispatch_shown_control(
         &mut self,
         node: u32,

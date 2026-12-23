@@ -993,12 +993,15 @@ pub(super) fn guards(
 ) -> Option<impl Iterator<Item = (bool, String)>> {
     let id = StyleId::from_bit(u32::from(b.id))?;
     let mut alias = None;
-    let guard = match v {
-        Value::Option(None) => "matches!(v, exact_plan::Value::Option(None))".into(),
-        Value::Number(n) => format!(
+    let number = |n: f64| {
+        format!(
             "matches!(v, exact_plan::Value::Number(n) if n.to_bits() == {})",
             n.to_bits()
-        ),
+        )
+    };
+    let guard = match v {
+        Value::Option(None) => "matches!(v, exact_plan::Value::Option(None))".into(),
+        Value::Number(n) => number(*n),
         s if id == StyleId::LineHeight => {
             let word = s.as_str()?.trim_ascii();
             let inputs = height_inputs(p, b, v)?;
@@ -1008,16 +1011,25 @@ pub(super) fn guards(
         s => {
             let raw = s.as_str()?;
             // Display consumes the keyword itself. A token's colour is never a display value.
-            let resolved = super::theme_fixed_literal(p, raw).filter(|_| id != StyleId::Display);
+            let resolved =
+                exact_core_plan::theme_fixed_value(p, id, raw).filter(|_| id != StyleId::Display);
             // Both layout and paint pass the base name to the column reader.
             // Share its arm with direct uses instead of emitting one per alias.
-            let raw = resolved
-                .filter(|name| exact_kernel_style::style::scale::is_base(name))
-                .unwrap_or(raw);
-            alias = resolved
-                .filter(|&s| s != raw)
-                .map(|resolved| (true, format!("v.as_str() == Some({resolved:?})")));
-            format!("v.as_str() == Some({raw:?})")
+            let mut word = raw;
+            alias = match &resolved {
+                // A number always selects the same declaration as its literal.
+                // Give both the same key in the set of generated arms.
+                Some(Value::Number(n)) => Some((false, number(*n))),
+                Some(value) => {
+                    let text = value.as_str()?;
+                    if exact_kernel_style::style::scale::is_base(text) {
+                        word = text;
+                    }
+                    (text != word).then(|| (true, format!("v.as_str() == Some({text:?})")))
+                }
+                None => None,
+            };
+            format!("v.as_str() == Some({word:?})")
         }
     };
     Some(std::iter::once((false, guard)).chain(alias))

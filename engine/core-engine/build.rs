@@ -19,6 +19,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_sdui)");
     println!("cargo:rustc-check-cfg=cfg(exact_back_fence_active)");
     println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
+    println!("cargo:rustc-check-cfg=cfg(exact_dynamic_host)");
     println!("cargo:rustc-check-cfg=cfg(exact_engine_development)");
     println!("cargo:rustc-check-cfg=cfg(exact_dialogs)");
     println!("cargo:rustc-check-cfg=cfg(exact_canvas_pans)");
@@ -42,12 +43,15 @@ fn main() {
             println!("cargo:rustc-cfg=exact_dynamic_slider_text");
         }
     }
-    if general && development {
-        println!("cargo:rustc-cfg=exact_engine_development");
-    }
-    // The general native engine accepts every plan. Release archives select their handlers.
-    if general && enabled("NATIVE") {
-        println!("cargo:rustc-cfg=exact_selection_events");
+    if general {
+        println!("cargo:rustc-cfg=exact_dynamic_host");
+        if development {
+            println!("cargo:rustc-cfg=exact_engine_development");
+        }
+        // The general native engine accepts every plan. Release archives select their handlers.
+        if enabled("NATIVE") {
+            println!("cargo:rustc-cfg=exact_selection_events");
+        }
     }
     let dynamic_pans = general && enabled("ANDROID_CANVAS");
     if dynamic_pans {
