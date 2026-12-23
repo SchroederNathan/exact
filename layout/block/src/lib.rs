@@ -857,33 +857,39 @@ impl MeasuredBlockFrame {
             self.phase = Phase::MaxMeasure;
             return self.ask_box(ctx, ctx.node, max);
         } else if !self.intrinsic() && (self.metrics.size[0].is_none() || self.metrics.grows[0]) {
-            let has_kw = s.uses_intrinsic_keyword(0);
-            let deferred_edges = self.metrics.grows[0]
-                && self.space.orthogonal_flow
-                && self.space.padding_basis().is_none();
             self.phase = Phase::NaturalWidth;
-            return FrameStep::Ask(Question {
-                node: ctx.node,
-                solver: Solver::Block,
-                kind: QuestionKind::Intrinsic(IntrinsicInput {
-                    // A ratio must see the same fitted height when measuring
-                    // its content minimum as when laying out the box.
-                    definite_block: if self.metrics.grows[0] && self.space.stretch_fit[1].is_some()
-                    {
-                        self.metrics.size[1]
-                    } else {
-                        self.space.fixed[1].map(|p| p.0)
-                    },
-                    ignore_preferred_inline_size: self.space.ignore_own_size[0] || has_kw,
-                    ignore_inline_bounds: self.space.ignore_own_bounds[0]
-                        || has_kw
-                        || deferred_edges
-                        || self.space.stretch_fit[0].is_some(),
-                    ..self.space.intrinsic_input(ctx.tree.epoch(ctx.node))
-                }),
-            });
+            return Self::natural_width_question(ctx, ctx.node, &self.space, &self.metrics);
         }
         FrameStep::Continue
+    }
+    fn natural_width_question(
+        ctx: &StepContext<'_>,
+        node: NodeKey,
+        space: &ConstraintSpace,
+        metrics: &Metrics,
+    ) -> FrameStep {
+        let has_kw = ctx.tree.style(node).uses_intrinsic_keyword(0);
+        let deferred_edges =
+            metrics.grows[0] && space.orthogonal_flow && space.padding_basis().is_none();
+        FrameStep::Ask(Question {
+            node,
+            solver: Solver::Block,
+            kind: QuestionKind::Intrinsic(IntrinsicInput {
+                // A ratio must see the same fitted height when measuring
+                // its content minimum as when laying out the box.
+                definite_block: if metrics.grows[0] && space.stretch_fit[1].is_some() {
+                    metrics.size[1]
+                } else {
+                    space.fixed[1].map(|p| p.0)
+                },
+                ignore_preferred_inline_size: space.ignore_own_size[0] || has_kw,
+                ignore_inline_bounds: space.ignore_own_bounds[0]
+                    || has_kw
+                    || deferred_edges
+                    || space.stretch_fit[0].is_some(),
+                ..space.intrinsic_input(ctx.tree.epoch(node))
+            }),
+        })
     }
     fn set_natural_width(
         &mut self,

@@ -1174,6 +1174,33 @@ fn a_nested_flow_root_uses_the_inherited_alignment_beside_a_float() {
 }
 
 #[test]
+fn aligned_blocks_collapse_margins_only_where_the_flow_root_fits() {
+    for (sizing, x) in [
+        ("width:30%", 140),
+        ("max-width:60px", 140),
+        ("width:max-content", 170),
+        ("height:10px;aspect-ratio:2/1", 170),
+    ] {
+        for (side, margin, outer, inner) in [
+            ("left", 5, 17, 17),
+            ("left", -4, 13, 13),
+            ("right", 5, 5, 55),
+        ] {
+            let page = format!(
+                r#"<div id="t" style="position:relative;display:flow-root;width:200px">
+                <div style="text-align:-webkit-right">
+                <div style="float:{side};width:50px;height:50px"></div>
+                <div style="{sizing};margin-top:{margin}px" data-offset-x="{x}" data-offset-y="{outer}">
+                <div style="display:flow-root;width:30px;height:20px;margin-top:17px"
+                    data-offset-x="170" data-offset-y="{inner}"></div>
+                </div></div></div>"#
+            );
+            admit(&page, CHECK);
+        }
+    }
+}
+
+#[test]
 fn block_justify_self_keeps_offsets_local_across_labelled_lines() {
     let page = r#"<style>
         body { margin:0 }

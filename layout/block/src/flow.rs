@@ -12,6 +12,7 @@ enum Stage {
     Clear,
     Intrinsic,
     Band,
+    MarginWidth,
     Layout,
     Receive,
     Export,
@@ -81,6 +82,15 @@ impl Justify {
 
     fn fits_content(self) -> bool {
         matches!(self, Self::Fit(..))
+    }
+
+    fn uses_width(self, child: &BoxStyle, parent: Writing) -> bool {
+        self.position().is_some()
+            || parent.direction == Direction::Rtl
+            || parent
+                .axis_sides(0)
+                .iter()
+                .any(|&i| child.margin[i] == LengthValue::Auto)
     }
 }
 
@@ -353,16 +363,7 @@ impl Child {
         // An orthogonal child or one with intrinsic keywords fits its own
         // limits. Its raw content size cannot rule out a float band.
         let need_metrics =
-            (shrink || !f.rects().is_empty()) && !orthogonal && !s.uses_intrinsic_keyword(0);
-        // Ordinary LTR placement starts at the margin edge regardless of the box width.
-        let placement_uses_width = || {
-            justify.position().is_some()
-                || parent_writing.direction == Direction::Rtl
-                || parent_writing
-                    .axis_sides(0)
-                    .iter()
-                    .any(|&i| s.margin[i] == LengthValue::Auto)
-        };
+            (shrink || bfc && !f.rects().is_empty()) && !orthogonal && !s.uses_intrinsic_keyword(0);
         let (required, inline_fit, inline_limits, probe_height) =
             if stretch && (!s.has_intrinsic_bounds(0) || s.leaf_sizing.is_replaced()) {
                 // Explicit alignment fills the band before ratio transfer. A stretch
@@ -381,7 +382,7 @@ impl Child {
                 && (lm.block_start != Z || lm.block_end != Z)
                 && s.aspect_ratio.is_some()
                 && s.size[0].is_auto_or_intrinsic()
-                && placement_uses_width()
+                && justify.uses_width(s, parent_writing)
             {
                 (Z, InlineFit::MeasureAlignment, [Z, U::MAX], Z)
             } else if need_metrics {
@@ -524,8 +525,8 @@ impl Child {
         self.band_closed = !self.float
             && self.r < self.l
             && (self.l > low && right > Some(self.y) || self.r < high && left > Some(self.y));
-        // A float outside this content box leaves the full width
-        // available, even to a child that overflows it.
+        // A float outside the content box leaves the full width available,
+        // even to a child that overflows it.
         if self.l > low || self.r < high {
             self.next = bands.next_bottom(y).map(|end| end - origin.y + start);
         }
@@ -605,6 +606,46 @@ impl Child {
         } else {
             self.l + start
         }
+    }
+    // A descendant that drops below a float loses its adjoining margin.
+    // The first margin probe therefore needs the same inline origin as layout.
+    fn probe_margin(
+        &mut self,
+        f: &MeasuredBlockFrame,
+        ctx: &StepContext<'_>,
+        content: Option<MinMaxSizes>,
+    ) -> FrameStep {
+        let style = ctx.tree.style(self.node);
+        let parent = ctx.tree.style(ctx.node).writing;
+        let x = if self.justify.uses_width(style, parent) {
+            let calc = ctx.tree.calc_table();
+            let metrics = match Metrics::new(style, &self.space, calc) {
+                Ok(metrics) => metrics,
+                Err(error) => return error.into(),
+            };
+            let width = if let Some(width) = metrics.size[0].filter(|_| !metrics.grows[0]) {
+                width
+            } else if let Some(range) = content {
+                match metrics.resolve_natural_width(style, &self.space, calc, range) {
+                    Ok((width, _)) => width,
+                    Err(error) => return error.into(),
+                }
+            } else {
+                self.stage = Stage::MarginWidth;
+                return MeasuredBlockFrame::natural_width_question(
+                    ctx,
+                    self.node,
+                    &self.space,
+                    &metrics,
+                );
+            };
+            self.inline_offset(f, ctx, width)
+        } else {
+            self.x
+        };
+        self.space.bfc_offset = Some(translate(f.origin(), point(x, self.y)));
+        self.stage = Stage::Layout;
+        FrameStep::Continue
     }
     // Clearance starts a new margin group. Keep any extra distance the
     // preceding margin already put between the content and the cleared edge.
@@ -974,10 +1015,13 @@ impl Child {
                 }
                 self.reset_band(f);
             }
-            Stage::Intrinsic => {
+            Stage::Intrinsic | Stage::MarginWidth => {
                 let FrameAnswer::Intrinsic(v) = ctx.child.unwrap().unwrap() else {
                     unreachable!("an intrinsic width query returns the content range")
                 };
+                if matches!(self.stage, Stage::MarginWidth) {
+                    return self.probe_margin(f, ctx, Some(v));
+                }
                 if matches!(self.inline_fit, InlineFit::MeasureAlignment) {
                     if let Err(e) = self.align_ratio(ctx, Some(v)) {
                         return e.into();
@@ -1082,8 +1126,7 @@ impl Child {
                             };
                         }
                         if !f.hypothetical() && (self.clearance.is_some() || f.adjoins) {
-                            self.space.bfc_offset =
-                                Some(point(origin.x + self.x, origin.y + self.y));
+                            return self.probe_margin(f, ctx, None);
                         }
                     } else if self.clearance.is_some() {
                         self.space.margin_strut = margin(MarginStrut::default(), lm.block_start);

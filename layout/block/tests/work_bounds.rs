@@ -619,6 +619,44 @@ fn tentative_float_origins_do_not_restart_the_whole_margin_chain() {
 }
 
 #[test]
+fn margin_probes_share_the_intrinsic_width_of_each_aligned_ancestor() {
+    let operation = Operation::Clearance;
+    for depth in [8, 32] {
+        for seeded in [false, true] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            let holder = tree.insert(Some(root), block());
+            let mut float = sized(50., 50.);
+            float.float = FloatSide::Left;
+            tree.insert(Some(holder), float);
+            let mut parent = holder;
+            for _ in 0..depth {
+                let mut style = block();
+                style.size[0] = LengthValue::Keyword(SizeKeyword::MaxContent);
+                style.margin[3] = LengthValue::Auto;
+                parent = tree.insert(Some(parent), style);
+            }
+            let mut inner = sized(30., 20.);
+            inner.display = Display::FlowRoot;
+            inner.margin[0] = LengthValue::Px(17.);
+            tree.insert(Some(parent), inner);
+            let factories = if seeded {
+                seeded_registry(operation)
+            } else {
+                registry()
+            };
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, factories);
+            let (id, work) = measure(&mut job, root, Solver::Block, 200, operation);
+            let fragment = job.arena().get(id);
+            assert_eq!(fragment.children.get(0).unwrap().offset.y, px(17));
+            // Keep the same per-level allowance as a chain of ordinary blocks.
+            assert_eq!(work.questions <= 16 * depth + 16, !seeded, "{work:?}");
+            assert!(work.peak_questions <= SLICE);
+        }
+    }
+}
+
+#[test]
 fn cleared_empty_blocks_do_not_fork_the_remaining_margin_chain() {
     for depth in [8, 16] {
         let mut tree = SimpleTree::default();
