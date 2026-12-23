@@ -272,3 +272,78 @@ fn an_earlier_flow_root_or_line_keeps_the_gap_for_the_following_block() {
         }
     }
 }
+
+#[test]
+fn a_measured_width_can_require_a_wider_gap_at_the_same_top() {
+    for (size, x) in [(10, 30), (30, 20), (100, 25), (110, 20), (130, 45)] {
+        for keyword in [
+            SizeKeyword::MinContent,
+            SizeKeyword::MaxContent,
+            SizeKeyword::FitContent,
+        ] {
+            for budget in [1, u32::MAX] {
+                let mut tree = SimpleTree::default();
+                let root = centered_root(&mut tree);
+                tree.insert(Some(root), float(20., 50., FloatSide::Left));
+                tree.insert(Some(root), float(90., 10., FloatSide::Right));
+                let mut short = float(60., 10., FloatSide::Right);
+                short.clear = ClearSide::Right;
+                tree.insert(Some(root), short);
+                for (width, side) in [
+                    (70., FloatSide::Right),
+                    (150., FloatSide::Right),
+                    (170., FloatSide::Left),
+                ] {
+                    let mut other = float(width, 50., side);
+                    other.clear = ClearSide::Both;
+                    tree.insert(Some(root), other);
+                }
+                let mut item = sized(0., 10.);
+                item.display = Display::FlowRoot;
+                item.size[0] = LengthValue::Keyword(keyword);
+                item.margin[0] = LengthValue::Px(21.);
+                let id = tree.insert(Some(root), item);
+                tree.insert(Some(id), sized(size as f32, 10.));
+                let mut job = aligned_job(tree);
+                let id = run(&mut job, root, 200, budget).root;
+                let (at, item) = child(&job, id, 6);
+                assert_eq!(
+                    [at.x, at.y, item.size.width],
+                    [px(x), px(21), px(size)],
+                    "{keyword:?} {size}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_margin_can_rule_out_a_gap_that_fits_the_width_alone() {
+    for (direction, start, end, margin) in [
+        (Direction::Ltr, FloatSide::Left, FloatSide::Right, 3),
+        (Direction::Rtl, FloatSide::Right, FloatSide::Left, 1),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let mut style = block();
+            style.writing.direction = direction;
+            let root = tree.insert(None, style);
+            tree.insert(Some(root), float(20., 50., start));
+            tree.insert(Some(root), float(10., 10., end));
+            for (width, side) in [(130., end), (170., start)] {
+                let mut other = float(width, 50., side);
+                other.clear = ClearSide::Both;
+                tree.insert(Some(root), other);
+            }
+            let mut item = sized(40., 10.);
+            item.display = Display::FlowRoot;
+            item.margin[0] = LengthValue::Px(11.);
+            item.margin[margin] = LengthValue::Px(80.);
+            tree.insert(Some(root), item);
+            let mut job = session(tree);
+            let id = run(&mut job, root, 200, budget).root;
+            let (at, _) = child(&job, id, 4);
+            assert_eq!([at.x, at.y], [px(80), px(11)], "{direction:?}");
+        }
+    }
+}

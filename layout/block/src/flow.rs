@@ -51,6 +51,8 @@ pub(super) struct Child {
     l: U,
     r: U,
     band_closed: bool,
+    narrowed: bool,
+    gap_min: U,
     next: Option<U>,
     required: U,
     inline_fit: InlineFit,
@@ -501,6 +503,18 @@ impl Child {
         self.next = None;
         self.stage = Stage::Band;
     }
+    fn reject_band(&mut self, f: &MeasuredBlockFrame, next: U, width: U) {
+        if self.narrowed {
+            // The measured border box or its aligned position ruled out
+            // this gap. Try only wider gaps at the same top.
+            self.gap_min = width.max(self.r - self.l + U::from_raw(1));
+        } else {
+            self.gap_min = Z;
+            self.required = self.required.max(width);
+            self.y = next;
+        }
+        self.reset_band(f);
+    }
     // The first probe and the check at the child's actual height must
     // use the same exclusion edges. Only floats include block margins.
     fn fit_band(
@@ -533,6 +547,7 @@ impl Child {
         let active = bands.edges(y, bottom);
         (self.l, self.r) = active.clipped(origin.x, low, high);
         self.band_closed = active.crossed();
+        self.narrowed = false;
         if !self.float && !self.band_closed {
             if self.l > self.r {
                 #[cfg(debug_assertions)]
@@ -555,11 +570,18 @@ impl Child {
                     y,
                     height,
                 };
+                let minimum = self.required.max(self.gap_min);
                 match ex
                     .float_starts
-                    .opening(bands, &ex.rects, area, self.required, active)
+                    .opening(bands, &ex.rects, area, minimum, active)
                 {
-                    Some(edges) => (self.l, self.r) = edges.clipped(origin.x, low, high),
+                    Some(edges) => {
+                        let (l, r) = edges.clipped(origin.x, low, high);
+                        if (l, r) != (self.l, self.r) && r - l >= minimum {
+                            (self.l, self.r) = (l, r);
+                            self.narrowed = true;
+                        }
+                    }
                     None => self.band_closed = true,
                 }
             }
@@ -796,9 +818,7 @@ impl Child {
                     && ((self.l > start || inverted) && x < self.l.min(self.r)
                         || (self.r < end || inverted) && x + child_inline > self.r.max(self.l))
             {
-                self.required = self.required.max(child_inline);
-                self.y = next;
-                self.reset_band(f);
+                self.reject_band(f, next, child_inline);
                 return FrameStep::Continue;
             }
         }
@@ -1135,8 +1155,7 @@ impl Child {
                 }
                 if self.band_closed || required > self.band_capacity(lm) {
                     if let Some(next) = self.next {
-                        self.y = next;
-                        self.reset_band(f);
+                        self.reject_band(f, next, self.required);
                         return FrameStep::Continue;
                     }
                 }
