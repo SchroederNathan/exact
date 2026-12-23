@@ -689,6 +689,38 @@ mod tests {
     }
 
     #[test]
+    fn an_absent_item_cannot_enable_an_unsupported_call() {
+        use stack::{Expression, Resume, StackTypes};
+        let builder = PlanBuilder::new(0, 0);
+        for call in [
+            Stdlib::Map,
+            Stdlib::Filter,
+            Stdlib::Frame,
+            Stdlib::RangeFrame,
+            Stdlib::Measure,
+            Stdlib::SharedFiles,
+            Stdlib::QuerySelectorAll,
+        ] {
+            let mut body = Asm::new();
+            let end = body.label();
+            body.list(0).each_item(Opcode::Map, end);
+            for _ in 0..call.arity() {
+                body.load_local(0);
+            }
+            body.call(call).place(end);
+            let result = StackTypes::<32>::default().expression(
+                builder.plan(),
+                &body.finish(),
+                Expression::Producer,
+                None,
+                &mut Resume::default(),
+                |_, _, _| None,
+            );
+            assert_eq!(result, None, "{call:?}");
+        }
+    }
+
+    #[test]
     fn scalar_calls_consume_wire_arguments_in_stack_order() {
         use crate::TypeKind::{Bool, Number, String};
         use stack::{Detail::Plain, StackTypes};

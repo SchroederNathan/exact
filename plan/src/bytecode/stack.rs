@@ -91,10 +91,14 @@ fn locals_in_scope(code: &[u8]) -> Option<()> {
 /// An operand's outer kind and the type information needed by its consumer.
 pub type Operand = (Kind, Detail);
 
-// A callback over [] or the present arm of a match on none has no input.
-// Its result can still determine the type of the enclosing expression.
 // A real unit value always has Plain detail.
 const NO_ITEM: Operand = (Kind::Unit, Empty);
+
+/// A callback over `[]` or a match on `none` has no payload. An inlined
+/// function can use the absent input at any parameter type.
+pub fn fits_kind(value: Operand, kind: Kind) -> bool {
+    value.0 == kind || value == NO_ITEM
+}
 
 /// A refinement of a scalar or record, or the payload of a list or option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -437,7 +441,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                 prefix = cb.keys.then_some(Prefix::Keys);
                 stack = cb.stack;
                 let item = if cb.filter {
-                    (output.0 == Bool || output == NO_ITEM).then_some(())?;
+                    fits_kind(output, Bool).then_some(())?;
                     cb.input
                 } else {
                     self.mapped(plan, cb.input, output)
@@ -491,7 +495,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     if producer {
                         locals.typed.push(value);
                     } else {
-                        (value.0 == Bool).then_some(())?;
+                        fits_kind(value, Bool).then_some(())?;
                         locals.booleans += 1;
                     }
                     continue;
@@ -542,7 +546,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     stack.pop()?;
                     continue;
                 }
-                Op::Map | Op::Filter if producer && stack.last()?.0 == List => {
+                Op::Map | Op::Filter if producer && fits_kind(*stack.last()?, List) => {
                     let end = arg as usize;
                     let keys = step.op == Op::Map && prior == Some(Prefix::Copies);
                     let input = stack.pop()?.1;
@@ -562,8 +566,15 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     let call = Stdlib::from_wire(arg as u8)?;
                     match call {
                         Stdlib::SortBy if prior != Some(Prefix::Direction) => return None,
-                        // Only actions can query the tree being mounted.
-                        Stdlib::ElementFromPoint
+                        // Callbacks have their own opcodes. A producer cannot
+                        // depend on host geometry or a shared file query.
+                        Stdlib::Map
+                        | Stdlib::Filter
+                        | Stdlib::Frame
+                        | Stdlib::Measure
+                        | Stdlib::RangeFrame
+                        | Stdlib::SharedFiles
+                        | Stdlib::ElementFromPoint
                         | Stdlib::ElementsFromPoint
                         | Stdlib::QuerySelectorAll => return None,
                         _ => {}
@@ -600,8 +611,9 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     // List literals leave earlier items on the stack. Bound the
                     // total work of saving branches independently of guard depth.
                     falls_through = step.op != Op::Jump;
-                    if step.op == Op::JumpIfFalse && !matches!(stack.pop()?, (Bool, _) | NO_ITEM)
-                        || step.op == Op::JumpIfNone && (!producer || stack.last()?.0 != Optional)
+                    if step.op == Op::JumpIfFalse && !fits_kind(stack.pop()?, Bool)
+                        || step.op == Op::JumpIfNone
+                            && (!producer || !fits_kind(*stack.last()?, Optional))
                         || !producer && stack.len() > GUARD_DEPTH
                     {
                         return None;
@@ -642,6 +654,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     let next = ops.peek()?.as_ref().ok()?;
                     let read = match step.op {
                         Op::Field => match stack.pop()? {
+                            NO_ITEM => Input::Known(NO_ITEM),
                             (Record, Typed(ty)) => {
                                 let field = plan.type_(ty).fields.iter().nth(arg as usize)?;
                                 Input::Declared(plan.field(field).ty)
@@ -787,6 +800,9 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
     /// would lose the guarantee the receiving slot needs.
     pub fn assign(&self, p: &Plan, mut value: Operand, mut ty: TypesId) -> Option<()> {
         for _ in 0..=super::MAX_VALUE_DEPTH {
+            if value == NO_ITEM {
+                return Some(());
+            }
             let row = p.type_(ty);
             let (kind, detail) = value;
             (kind == row.kind).then_some(())?;
@@ -949,6 +965,11 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
         stack: &mut Vec<Operand>,
     ) -> Option<Operand> {
         use Stdlib::*;
+        let start = stack.len().checked_sub(call.arity())?;
+        if stack[start..].contains(&NO_ITEM) {
+            stack.truncate(start);
+            return Some(NO_ITEM);
+        }
         let mut args = stack.iter().rev().copied();
         let mut take = |kind| args.next().filter(|v| v.0 == kind).map(|v| v.1);
         let count = |n| match n {

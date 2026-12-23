@@ -1,7 +1,9 @@
 use crate::display_scope::{guard_payload, input_type, reads_at_use, DisplayScope};
 use alloc::vec::Vec;
 use exact_core::vm::KeyTable;
-use exact_plan::bytecode::stack::{Detail, Expression, Input, Operand, Resume, StackTypes};
+use exact_plan::bytecode::stack::{
+    fits_kind, Detail, Expression, Input, Operand, Resume, StackTypes,
+};
 use exact_plan::{
     bytecode::returns_value, ArmsId, BindingsRow, Code, Opcode as Op, Plan, Stdlib,
     TypeKind as Kind, TypesId,
@@ -302,7 +304,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                     }
                     Input::direct_payload(plan, source, step.op, |op, id| input(checked, op, id))
                 }
-                Op::Call if guard_calls && receiver?.0 == String => {
+                Op::Call if guard_calls && fits_kind(receiver?, String) => {
                     match super::guard_call(b, step.op, arg)? {
                         Stdlib::Trim => primitive(String),
                         Stdlib::IsEmpty => primitive(Bool),

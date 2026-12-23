@@ -206,11 +206,21 @@ fn an_empty_row_source_keeps_the_type_supplied_by_a_callback_or_match() {
             "name.isEmpty()",
         ),
         (r#"[].map(x => x).concat(["Lake"])"#, r#"name == """#),
+        ("[].map(x => Entry(name=x).name)", "name.isEmpty()"),
+        ("[].map(x => clean(x))", "name.isEmpty()"),
+        ("[].map(x => label(x))", "name.isEmpty()"),
+        ("[].map(x => lines(x)).flat()", "name.isEmpty()"),
+        ("[].map(x => hint(x))", "name.isEmpty()"),
         ("[].map((x, i) => i)", "name == 0"),
         (r#"[].map(x => ["Lake"]).flat()"#, "name.trim().isEmpty()"),
     ] {
         let source = format!(
-            r#"component App:
+            r#"type Entry = {{ name: string }}
+fn clean(x: string) -> string = x.trim()
+fn label(x: Entry) -> string = x.name
+fn lines(xs: string[]) -> string[] = xs.map(x => x.trim())
+fn hint(x: string?) -> string = x ?? "Lake"
+component App:
   derive wrong = [1].map(x => [x])
   view:
     column:
@@ -345,6 +355,7 @@ fn an_index_guard_can_count_computed_lists() {
         "match first(data) { case some(name) => [name], case none => data }",
         "[none ?? 1]",
         "match first([]) { case some(name) => [name], case none => data }",
+        "match first([]) { case some(x) => [Entry(name=x, names=[x]).name], case none => data }",
         "match first(data.map(s => s)) { case some(n) => [n], case none => data }",
         "match data.map(s => s.length).at(0) { case some(n) => range(n), case none => [] }",
         "match first(entries.map(row => row.names)) { case some(ns) => ns, case none => data }",
@@ -521,6 +532,8 @@ fn an_index_source_checks_the_inputs_to_list_calls() {
         ("true", "2", r#"["Lake"].filter(s => source)"#),
         (r#"["Lake"]"#, "2", "Entry(names=source).names"),
         (r#"["Lake"]"#, "[2]", "Entry(names=source).names"),
+        (r#"["Lake"]"#, "[2]", "source.map(x => x.trim())"),
+        (r#"["Lake"]"#, "[2]", "source.map(x => Entry(names=[x]))"),
         ("2", "false", r#"[formatTime(source, 0, "short")]"#),
         ("2", "false", r#"[formatNumber(source, "decimal")]"#),
         ("2", "true", r#"[formatDate(source, 0, "medium")]"#),
