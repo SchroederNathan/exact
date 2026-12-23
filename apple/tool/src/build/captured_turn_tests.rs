@@ -137,6 +137,10 @@ fn captured_dialog_links_measure_only_sheets_and_named_panels_without_navigation
         ))
         .unwrap()
     };
+    let adaptive = panel("navigationDetent=\"medium large\"");
+    assert!(crate::selection::alerts(&adaptive));
+    assert!(!crate::selection::dialog_sheet(&adaptive));
+    assert_eq!(links(&adaptive), sheet);
     assert_eq!(links(&panel("")), sheet);
     assert!(!links(&panel("role=\"menu\"")).contains("exact_session_update_owner"));
 }

@@ -149,6 +149,8 @@ fn try_answer_cold_block_inner(
         || s.block.is_some()
         || s.uses_intrinsic_keyword(0)
         || !zero_gutter_overflow(s)
+        // A patched port can resume its own rows even when the parent kept an older placement.
+        || (s.is_scroll_container() && cold.has_patched(node))
         || !plain_justify_items(s)
         || content_alignment::Alignment::new(s).is_active()
         || info.has_text
@@ -299,7 +301,8 @@ fn try_answer_cold_block_inner(
     let separate = tree.parent(node).is_none() || sp.new_formatting_context || super::separate(s);
     let rec_obs = cold.recording_obs();
     let (my_serial, keeps_run) = cold.start_run(ctx, (node, &info), sp, total_kids);
-    let mut can_bookmark = abs_kids == 0
+    // A bookmark names children by their index in the box, hidden ones included.
+    let mut can_bookmark = visible_kids == kids.len()
         && rec_obs
         && !shrink_to_fit
         && super::resume::container(&metrics, s, sp, separate);
@@ -427,11 +430,13 @@ fn try_answer_cold_block_inner(
         };
         place_child(ctx.arena, &mut placed, patching_list, child_idx, item);
         if let (Some(sc), Some(port)) = (&mut scroll_content, scroll_port) {
-            sc.include_in_flow(child.overflow, offset, port, [false, false]);
+            sc.include_reachable(child.overflow, offset, port, [false, false]);
             let mut flow_m = m;
             if child.self_collapsing {
                 flow_m.top = Z;
                 flow_m.bottom = Z;
+            } else {
+                flow_m.bottom = sum(margin(child.end_margin_strut, m.bottom));
             }
             sc.include_flow(
                 flow_offset,

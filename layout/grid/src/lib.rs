@@ -369,7 +369,6 @@ impl GridFrame {
             !intrinsic_columns && basis.is_none() && self.minimum_pass(axis),
             geometry.align[axis],
         );
-        sizing.rows = axis == 1;
         sizing.fit.ratio_minimum = geometry.ratio_minimum[axis];
         // Cyclic percentages resolve against the size from the first
         // pass. The resolved tracks cannot change that size a second time.
@@ -575,7 +574,7 @@ impl GridFrame {
         }
         let calc = ctx.tree.calc_table();
         let specified = resolve_length(child.size[0], None, calc)?;
-        let authored_min = resolve_length(child.min_size[0], None, calc)?;
+        let authored_min = resolve_minimum(child.min_size[0], None, calc)?;
         let can_skip_intrinsic = child.writing == parent.writing
             && child.display != Display::Table
             && child.aspect_ratio.is_none()
@@ -752,7 +751,7 @@ impl GridFrame {
         let edges = axis_edges[child_axis];
         let outer_size = |v: LayoutUnit| style.specified_border_size(v, child_axis, edges);
         let min_bound =
-            resolve_length(style.min_size[child_axis], None, calc)?.map_or(edges, outer_size);
+            resolve_minimum(style.min_size[child_axis], None, calc)?.map_or(edges, outer_size);
         let max_bound = resolve_length(style.max_size[child_axis], None, calc)?
             .map_or(LayoutUnit::MAX, outer_size);
         let limits = [min_bound, max_bound];
@@ -979,12 +978,6 @@ impl GridFrame {
         }
         if self.stack_axis() == Some(axis) {
             self.fit_stack();
-        } else if self.lanes.is_some()
-            && axis == 1
-            && self.placement.as_ref().unwrap().items.is_empty()
-            && self.geometry.as_ref().unwrap().basis[1].is_none()
-        {
-            self.axes[1].as_mut().unwrap().fit_no_items();
         }
         // Lanes have no row that an item's column could depend on.
         let review = self.column_review.is_some() && !self.reviewed_columns && self.lanes.is_none();
@@ -1045,6 +1038,15 @@ impl GridFrame {
                 self.start_axis(ctx, 1, resolved)?;
             }
         } else {
+            // Chromium gives the rows of grid lanes without items no height, after sizing
+            // them for the absolute boxes.
+            let geometry = self.geometry.as_ref().unwrap();
+            if self.lanes.is_some() && self.placement.as_ref().unwrap().items.is_empty() {
+                let fit = &mut self.axes[1].as_mut().unwrap().fit;
+                if geometry.basis[1].is_none() || fit.intrinsic_bounds[1] {
+                    fit.inner = geometry.limits[1][0];
+                }
+            }
             self.start_layout();
         }
         Ok(None)
@@ -1211,7 +1213,7 @@ impl GridFrame {
                             offset: position.offset(size),
                             fragment: id,
                         };
-                        self.place_fragment(ctx, placed, size, overflow, has_oof, false);
+                        self.place_fragment(ctx, placed, overflow, has_oof, false);
                     }
                 }
                 continue;

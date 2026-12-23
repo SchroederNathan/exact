@@ -172,6 +172,8 @@ struct SolvedChild {
     /// The item's block start, before a relative offset.
     top: i64,
     child_run: u64,
+    /// Its width is fitted to its content, which its layout does not show.
+    fitted: bool,
     contained: bool,
 }
 
@@ -219,8 +221,9 @@ fn solve_lanes_child(
     {
         return None;
     }
+    let fitted = item_geom.fit_inline;
     let (cid, child_run, child) = if has_kids {
-        if item_geom.fit_inline {
+        if fitted {
             return None;
         }
         let (cid, run, _) =
@@ -262,6 +265,7 @@ fn solve_lanes_child(
         offset,
         top: flow[1],
         child_run,
+        fitted,
         contained,
     })
 }
@@ -283,9 +287,9 @@ fn record_child_obs(
             (ch, solver, solved.child_run),
             solved.id,
         );
-        // An edit inside the item can make its minimum too wide for its lanes, at the size
-        // it had.
-        let ineligible = p.automatic_minimum;
+        // An edit inside the item can change the width fitted to it, or make its minimum too
+        // wide for its lanes, at the size it had.
+        let ineligible = p.automatic_minimum || solved.fitted;
         cold.record_obs(ColdObs { ineligible, ..obs });
     }
 }

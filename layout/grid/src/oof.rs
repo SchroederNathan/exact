@@ -213,7 +213,7 @@ impl GridFrame {
             offset,
             fragment: id,
         };
-        self.place_fragment(ctx, placed, f_size, f_overflow, has_oof, true);
+        self.place_fragment(ctx, placed, f_overflow, has_oof, true);
         self.laid_out_held_from = index + 1;
         Ok(())
     }
@@ -229,7 +229,6 @@ impl GridFrame {
         &mut self,
         ctx: &StepContext<'_>,
         placed: PlacedChild,
-        size: LayoutSize,
         overflow: LayoutRect,
         has_oof: bool,
         in_flow: bool,
@@ -243,11 +242,7 @@ impl GridFrame {
             let port = style.scrollport(physical_size(style.writing, self.logical_size()));
             let axes = Self::scroll_axes(style);
             let scroll = self.scroll_content.as_mut().unwrap();
-            if in_flow {
-                scroll.include_in_flow(overflow, offset, port, axes);
-            } else {
-                scroll.include_positioned(overflow, offset, size, port, axes);
-            }
+            scroll.include_reachable(overflow, offset, port, axes);
         } else {
             self.overflow = union(self.overflow, overflow, offset);
         }

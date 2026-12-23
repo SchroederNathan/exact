@@ -257,7 +257,6 @@ pub(crate) struct Contribution {
     pub explicit_minimum: LayoutUnit,
     pub min_content: LayoutUnit,
     pub max_content: LayoutUnit,
-    pub fixed_max: Option<LayoutUnit>,
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -329,19 +328,9 @@ impl IntrinsicStage {
         }
     }
 
-    pub fn value(
-        self,
-        c: Contribution,
-        constrained: bool,
-        spanning: bool,
-        flexible: bool,
-    ) -> LayoutUnit {
+    pub fn value(self, c: Contribution, spanning: bool, flexible: bool) -> LayoutUnit {
         match self {
             Self::Minimum if spanning && flexible => c.explicit_minimum,
-            Self::Minimum if constrained && spanning => c
-                .min_content
-                .min(c.fixed_max.unwrap_or(LayoutUnit::MAX))
-                .max(c.minimum),
             Self::Minimum => c.minimum,
             Self::MinContent | Self::MinLimit => c.min_content,
             Self::MaxContent | Self::MaxLimit => c.max_content,

@@ -7,6 +7,7 @@ mod abs;
 mod entry;
 mod leaf_cross;
 mod patch;
+mod record;
 mod support;
 use crate::alignment::{cross_offset, share_prefix, Packing};
 use crate::distribution::{factor, PhaseShares};
@@ -21,9 +22,8 @@ use entry::solve_simple_flex;
 pub(crate) use entry::try_answer_simple_flex;
 use exact_layout::*;
 use leaf_cross::measure_leaf_cross;
-use patch::{
-    flex_prev_keep_serial, record_flex_child_obs, resolve_flex_child_container, try_patch_prev_flex,
-};
+use patch::{resolve_flex_child_container, try_patch_prev_flex};
+use record::{flex_prev_keep_serial, record_flex_child_obs};
 use support::{
     all_zero_edges, block_has_only_abs_children, child_layout_space, cold_child_intrinsic,
     fill_deferred_minimums, fill_minimum, held_max_content_width, insert_childless,
@@ -677,6 +677,9 @@ fn solve_simple_flex_items(
             fill_deferred_minimums(items, tree, space.env, cold.leaf_memos)?;
             if a == 0 {
                 support::fill_container_minimums(items, m, space.env, ctx, cold, budget, depth)?;
+                for it in items.iter_mut().filter(|_| cold.recording_obs()) {
+                    it.set_shrinks(it.shrink > 0.);
+                }
             }
         }
         if free > 0 && line.grow_total > 0. {
@@ -1148,7 +1151,7 @@ fn solve_simple_flex_items(
                 fragment: child_id,
             });
             if let Some(port) = scroll_port {
-                bounds.include_in_flow(child_overflow, offset, port, [false, false]);
+                bounds.include_reachable(child_overflow, offset, port, [false, false]);
                 bounds.include_flow(
                     flow_offset,
                     LayoutSize {

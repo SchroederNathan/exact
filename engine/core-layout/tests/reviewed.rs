@@ -10,7 +10,7 @@ use exact_core::{
     style_ir::*,
     CoreFault, CoreSession, CoreVerdict, RefusalCause, SlotId,
 };
-use exact_core_layout::driver_all_without_inline;
+use exact_core_layout::{driver_all_without_inline, with_typography};
 use std::{cell::RefCell, rc::Rc};
 
 fn site(rules: &[(StylePropId, StyleValue)]) -> StyleSite {
@@ -544,6 +544,71 @@ fn an_automatic_ratio_only_replaces_a_missing_natural_one() {
         let wide = [ratio, (StylePropId::WIDTH, px(60))];
         assert_eq!(image(&wide, loaded), in_px(0, 0, 60, 15));
         assert_eq!(image(&wide, None), in_px(0, 0, 60, 40));
+    }
+}
+
+/// Without a basis the percentage in a minimum counts as zero and its pixels still hold
+/// (CSS Sizing 3 §5.2.1). A width gets its basis once the container has its own, and a
+/// height once its grid row does: a quarter of 12 px is 3.
+#[test]
+fn a_minimum_keeps_its_pixels_without_a_percentage_basis() {
+    let least = StyleValue::Calc(CalcExpr {
+        length: 12 * 64,
+        basis_points: 2_500,
+    });
+    let absolute = (StylePropId::POSITION, StyleValue::Keyword(2));
+    for (display, height) in [(Display::Block, 12), (Display::Grid, 15)] {
+        let display = (StylePropId::DISPLAY, StyleValue::Display(display));
+        for kind in [LayoutKind::Container, LayoutKind::Image] {
+            let child = |parent: &[_], style: &[_]| only_child(parent, kind, style, None);
+            let tall = child(&[display], &[(StylePropId::MIN_HEIGHT, least)]);
+            assert_eq!(tall.height, height * 64);
+            let wide = [(StylePropId::MIN_WIDTH, least)];
+            assert_eq!(child(&[display, absolute], &wide).width, 15 * 64);
+        }
+    }
+}
+
+/// Lines that show outside their text's box extend the scroller around it (CSS
+/// Overflow 3 §2.2), on a first layout and after an edit that keeps the box's size.
+#[test]
+fn text_outside_its_box_extends_the_scroller() {
+    const SCROLL: (StylePropId, StyleValue) = (StylePropId::OVERFLOW_X, StyleValue::Keyword(3));
+    const NOWRAP: (StylePropId, StyleValue) = (StylePropId::WHITE_SPACE, StyleValue::Keyword(2));
+    let sized = [(StylePropId::WIDTH, px(20)), (StylePropId::HEIGHT, px(4))];
+    let automatic = [NOWRAP, NOWRAP];
+    for (display, size) in [Display::Block, Display::Flex, Display::Grid]
+        .into_iter()
+        .flat_map(|display| [(display, sized), (display, automatic)])
+    {
+        let mut s = CoreSession::new(1);
+        s.set_layout_factory(Some(|| {
+            with_typography(driver_all_without_inline()).unwrap()
+        }));
+        let (scroller, text) = s
+            .turn(|t| {
+                let space = Constraints::new(20 * 64, 400 * 64);
+                let scroller = site(&[
+                    (StylePropId::DISPLAY, StyleValue::Display(display)),
+                    (StylePropId::WIDTH, px(20)),
+                    SCROLL,
+                ]);
+                let scroller = t.layout_node("", None, LayoutKind::Container, space, scroller)?;
+                let text = site(&[size[0], size[1], NOWRAP]);
+                let text = t.layout_node("abcd", Some(scroller), LayoutKind::Text, NONE, text)?;
+                Ok((scroller, text))
+            })
+            .unwrap();
+        let extent = |s: &CoreSession| {
+            let scroll = s.layout_extended(scroller).unwrap().scroll().unwrap();
+            [scroll.overflow_width, scroll.overflow_height].map(|v| v / 64)
+        };
+        // A character is 8 px wide and a line 16 px high.
+        assert_eq!(extent(&s), [32, 16]);
+        for (label, width) in [("ab", 20), ("abcdef", 48), ("abc", 24)] {
+            s.turn(|t| t.set_text(text, label)).unwrap();
+            assert_eq!(extent(&s), [width, 16], "{label} in {display:?}");
+        }
     }
 }
 

@@ -209,6 +209,8 @@ impl SimpleItem {
     item_flag!(obs_flags, 5, reads_definite_main, set_reads_definite_main);
     // Its layout holds an answer the cold solvers did not work out in this run.
     item_flag!(obs_flags, 6, holds_taken_answer, set_holds_taken_answer);
+    // Recorded for an item its line can shrink.
+    item_flag!(obs_flags, 7, shrinks, set_shrinks);
 
     #[inline(always)]
     pub(super) fn clamp(&self, axis: usize, border: U) -> U {
@@ -617,10 +619,11 @@ pub(super) fn prebuilt_info(
 }
 
 /// Whether a container laid out at its content size on `axis` is laid out the same once
-/// that size is given. The cold solvers' own layouts are; one that holds an answer of the
-/// general solver needs that solver's natural-size proof, or to be a wrapping column in a
-/// column of indefinite height: its own is then indefinite too, and it keeps its single line.
-#[inline]
+/// that size is given. The cold solvers' own layouts are, but for a grid held at a maximum
+/// height, whose rows then share that height; one that holds an answer of the general
+/// solver needs that solver's natural-size proof, or to be a wrapping column in a column of
+/// indefinite height: its own is then indefinite too, and it keeps its single line.
+#[inline(always)]
 pub(super) fn stands_at_its_size(
     it: &SimpleItem,
     axis: usize,
@@ -628,15 +631,32 @@ pub(super) fn stands_at_its_size(
     ctx: &StepContext<'_>,
     cold: &ColdContext<'_>,
 ) -> bool {
-    if !it.holds_taken_answer() {
-        // An edit does not tell a general answer it finds again from the cold solvers' own,
-        // which hold no column that breaks.
-        return axis == 0
-            || cold.answers_generally()
-            || !crate::intrinsic::breaks_at_content_height(ctx.tree, it.node);
+    let grid = it.child_display.child_solver() == Solver::Grid;
+    if !it.holds_taken_answer() && (axis == 0 || cold.answers_generally() && !grid) {
+        return true;
     }
+    read_stands(it, axis, m, ctx, cold)
+}
+
+#[inline(never)]
+fn read_stands(
+    it: &SimpleItem,
+    axis: usize,
+    m: &ContainerMetrics,
+    ctx: &StepContext<'_>,
+    cold: &ColdContext<'_>,
+) -> bool {
     let node = it.node;
     let s = ctx.tree.style(node);
+    if !it.holds_taken_answer() {
+        let grid = s.display.child_solver() == Solver::Grid;
+        // An edit does not tell a general answer it finds again from the cold solvers' own,
+        // which hold no column that breaks and no grid that reads its height.
+        return !(grid && s.max_size[1] != LengthValue::Auto)
+            && (cold.answers_generally()
+                || !crate::intrinsic::breaks_at_content_height(ctx.tree, node)
+                    && !(grid && own_reads_block_basis(s, false, ctx.tree.calc_table())));
+    }
     if axis == 0 {
         crate::item::natural_width_item(ctx.tree, ctx.arena, node, s)
     } else {

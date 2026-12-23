@@ -205,7 +205,11 @@ impl BoxGeometry {
             // repeats against definite limits (CSS Grid 2 §7.2.3.2).
             let constrain = !space.ignore_own_size[axis] && !space.ignore_own_bounds[axis];
             if constrain || style.grid_container.auto_repeat[axis].is_some() {
-                let min = resolve(style.min_size[axis])?.unwrap_or_default();
+                let min = space
+                    .border_minimum(style, axis, box_edges[axis], calc)?
+                    .map_or(LayoutUnit::ZERO, |v| {
+                        (v - edges[axis]).max(LayoutUnit::ZERO)
+                    });
                 let max = resolve(style.max_size[axis])?.unwrap_or(LayoutUnit::MAX);
                 repeat_limits[axis] = [min, max.max(min)];
                 if constrain {

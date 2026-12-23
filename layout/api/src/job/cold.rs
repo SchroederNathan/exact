@@ -333,7 +333,8 @@ impl<'a> ColdContext<'a> {
     }
 
     /// The serial of the run that made `node`'s `prev`, or `None` when no observation of
-    /// that run is applied.
+    /// that run is applied, or a later run has replaced them: `prev` can be an older answer
+    /// that a parent found again.
     #[inline]
     pub fn prev_serial(&self, node: NodeKey) -> Option<u64> {
         if self.prev_of_this_run {
@@ -342,8 +343,33 @@ impl<'a> ColdContext<'a> {
         self.state
             .caches
             .observation(&node)
+            .filter(|o| o.accepted() == self.prev)
             .map(|o| o.run_serial)
             .filter(|&s| s != 0)
+    }
+
+    /// Whether the child's observation from the container's last run records all that `obs`
+    /// does. Both name the same layout, which the container may now read more of.
+    pub fn observed(&self, obs: &ColdObs) -> bool {
+        if !obs.ineligible && obs.intrinsic_sizes.is_none() && !obs.measure_unconstrained_block {
+            return true;
+        }
+        self.state.caches.observation(&obs.child).is_some_and(|o| {
+            let asked = |found: fn(&ObservedEntry, &ColdObs) -> bool| {
+                o.questions.iter().any(|q| found(q, obs))
+            };
+            o.ineligible
+                || !obs.ineligible
+                    && (!obs.measure_unconstrained_block
+                        || asked(|q, _| matches!(q, ObservedEntry::Box(CacheKind::Measure, ..))))
+                    && (obs.intrinsic_sizes.is_none()
+                        || asked(|q, obs| match q {
+                            ObservedEntry::Intrinsic(_, a) => {
+                                obs.max_content_only || !a.input().max_content_only
+                            }
+                            ObservedEntry::Box(..) => false,
+                        }))
+        })
     }
 
     /// True iff this cold-inline pass has any cached node entries to probe.

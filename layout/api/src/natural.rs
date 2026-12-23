@@ -24,7 +24,7 @@ fn automatic_height(s: &BoxStyle, calc: &CalcTable, allow_fixed_min: bool) -> bo
         && s.size[1] == LengthValue::Auto
         && (min_block_is_zero_or_unresolved(s, calc)
             || (allow_fixed_min
-                && matches!(resolve_length(s.min_size[1], None, calc), Ok(Some(v)) if v >= LayoutUnit::ZERO)))
+                && matches!(resolve_minimum(s.min_size[1], None, calc), Ok(Some(v)) if v >= LayoutUnit::ZERO)))
         && s.max_size[1] == LengthValue::Auto
 }
 
