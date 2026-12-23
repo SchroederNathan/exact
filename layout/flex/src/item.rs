@@ -693,12 +693,17 @@ impl Item {
                 self.basis_definite |= self.base.is_none() && self.keywords.basis().is_none();
                 self.cross_size_suggestion = Some(inline);
             } else {
-                self.cross_size_suggestion = Some(if self.transfers_inline_minimum(s) {
-                    min
-                } else {
-                    sizes.min_content.min(max).max(min)
-                });
                 inline = inline.min(max).max(min);
+                // A wrapping column can fit several lines across the offer.
+                // Their combined width transfers to its automatic minimum.
+                self.cross_size_suggestion =
+                    Some(if c.main == 1 && crate::intrinsic::wraps_as_column(s) {
+                        inline
+                    } else if self.transfers_inline_minimum(s) {
+                        min
+                    } else {
+                        sizes.min_content.min(max).max(min)
+                    });
             }
             if let Some(content) = self.fit_block_limits(s, inline) {
                 // A ratio can give descendants a definite height even

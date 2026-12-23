@@ -546,3 +546,43 @@ fn the_automatic_minimum_breaks_columns_at_the_height_from_the_ratio() {
         }
     }
 }
+
+#[test]
+fn a_wrapped_columns_fitted_width_can_raise_its_automatic_minimum() {
+    use LengthValue::{Auto, Keyword, Px};
+    let parent = BoxStyle {
+        size: [Px(140.), Px(10.)],
+        align_items: AlignItems::FlexStart,
+        ..container()
+    };
+    for flex_wrap in [FlexWrap::Wrap, FlexWrap::Balance] {
+        for (width, height, expected) in [
+            (Auto, 25., [80., 40., 40.]),
+            (Auto, 15., [60., 30., 0.]),
+            (Px(40.), 25., [40., 25., 40.]),
+            (Keyword(SizeKeyword::MinContent), 25., [50., 25., 40.]),
+            (Keyword(SizeKeyword::MaxContent), 25., [80., 40., 40.]),
+        ] {
+            let column = BoxStyle {
+                flex_wrap,
+                flex_basis: Px(0.),
+                size: [width, Px(40.)],
+                aspect_ratio: Some(AspectRatio::new(2., 1.)),
+                ..wrapping()
+            };
+            let actual = in_column(parent.clone(), column, height, 0.);
+            assert_eq!(actual, expected.map(px), "{flex_wrap:?} {width:?} {height}");
+        }
+        let capped = BoxStyle {
+            flex_wrap,
+            flex_basis: Px(0.),
+            max_size: [Auto, Px(50.)],
+            aspect_ratio: Some(AspectRatio::new(2., 1.)),
+            ..wrapping()
+        };
+        assert_eq!(
+            in_column(parent.clone(), capped, 30., 0.),
+            [80., 40., 40.].map(px)
+        );
+    }
+}
