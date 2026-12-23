@@ -41,10 +41,10 @@ fn blocked_by_fill_cycle(p: &Plan, fills: &FillCallers) -> Vec<bool> {
         if let Some(parent) = p.region(arm.region).arm {
             paths.reads(i, parent.0 as usize);
         }
-    }
-    for (fill, callers) in fills.lists.iter() {
-        for caller in callers.iter().flatten() {
-            paths.reads(fill as usize, caller.0 as usize);
+        if let Some(callers) = fills.lists.get(i as u128) {
+            for caller in callers.iter().flatten() {
+                paths.reads(i, caller.0 as usize);
+            }
         }
     }
     let mut blocked = vec![true; p.arms.len()];
