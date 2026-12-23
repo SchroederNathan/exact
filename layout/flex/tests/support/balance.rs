@@ -285,4 +285,21 @@ fn only_a_factory_with_the_search_lays_out_balanced_lines() {
     for link in unlinked {
         assert_eq!(refused(link, FlexWrap::Wrap), None);
     }
+
+    // Without items there are no lines to balance, at any budget.
+    let empty = BoxStyle {
+        flex_wrap: FlexWrap::Balance,
+        size: [Px(20.), Px(10.)],
+        ..container()
+    };
+    for slice in [1, u32::MAX] {
+        let (tree, root) = flat(container(), &[empty.clone()]);
+        let space = ConstraintSpace::default();
+        let (laid, _) = run(tree, root, space, exact_layout_flex::flex_factory, slice);
+        let size = LayoutSize {
+            width: px(20.),
+            height: px(10.),
+        };
+        assert_eq!(children(&laid)[0].1, size);
+    }
 }

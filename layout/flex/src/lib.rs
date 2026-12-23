@@ -91,7 +91,11 @@ impl FlexFrame {
                 "forced breaks inside nested baseline-aligned scrolling rows",
             )));
         }
-        if parent.flex_wrap.is_balanced() && self.links.balance.is_none() {
+        // An empty container has no lines, and the fast paths of its parent lay it out.
+        if parent.flex_wrap.is_balanced()
+            && self.links.balance.is_none()
+            && !ctx.tree.children(ctx.node).is_empty()
+        {
             return Some(FrameStep::Refuse(LayoutRefusal::UnlinkedSolver(
                 "balanced flex lines",
             )));
