@@ -2292,6 +2292,7 @@ grow = [
   [54, "Direct item-0 key evaluation, pre-sized std duplicate numbering, and SizeIndex ReplaceSummary for keyed virtualized list filtering."],
   [22, "Resolve automatic safe-area padding for Apple and share it with the style inspector (LLP 1123 D11)."],
   [91, "Hostless tests can inspect committed sends, compare state paths, reveal controls, drive pointer handlers and dismiss a pending browser call."],
+  [42, "UIKit blur follows named inputs and component arguments through their evaluation frames, and a replaced label gets its frame, order and accessible name back in a recycled row."],
 ]
 
 [[piece]]
