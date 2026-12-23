@@ -330,7 +330,7 @@ pub struct Host<
 }
 
 #[cfg(feature = "loopback")]
-impl<C: Calls> Host<C> {
+impl<C: Calls, H: Http> Host<C, H> {
     pub fn loopback_with(&mut self, plan: &Arc<Plan>) -> Result<(), String> {
         self.loopback = Some(Box::new(crate::Loopback::open(plan)?));
         Ok(())

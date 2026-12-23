@@ -76,6 +76,9 @@ impl MeasureLeaf for TypographicLeaf {
     fn natural_block_is_final(&self) -> bool {
         self.base.natural_block_is_final()
     }
+    fn baseline_stays_in_box(&self) -> bool {
+        self.base.baseline_stays_in_box()
+    }
     fn width_invariant_from(&self) -> Option<LayoutUnit> {
         self.runs
             .is_none()

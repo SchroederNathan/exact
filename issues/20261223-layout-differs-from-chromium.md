@@ -21,3 +21,7 @@ does not.
   tracks before the first line, Chromium keeps tracks at the end of the repetition instead.
 - An item with `justify-self: baseline` in a right-to-left container is measured at its used width
   (CSS Grid 2 §11.5). Chromium measures it at its max-content width.
+- Row lanes with `repeat(auto-fill, ...)` rows, inside other row lanes, get their width from the
+  number of rows that fit their own row's height, which is definite by then (CSS Grid 2 §6.2, §7.2.3.2).
+  Chromium's lanes measure that width as if one repetition fitted, so two 200px texts in two lanes
+  are in a box 400px wide. A grid around the same lanes gives 200px in Chromium too.

@@ -505,6 +505,11 @@ fn controller_minimum_selects_only_the_controller_writer() {
     for (input, enabled) in [
         ("", false),
         (r#"-exact-layout-margins="2""#, false),
+        (r#"-exact-additional-safe-area="20px""#, false),
+        (
+            r#"navigationKey="route" -exact-additional-safe-area="20px""#,
+            true,
+        ),
         (
             r#"-exact-respects-system-minimum-layout-margins="false""#,
             true,
@@ -519,7 +524,7 @@ fn controller_minimum_selects_only_the_controller_writer() {
         ),
     ] {
         let plan = contract::compile(&format!(
-            "component App\n  view\n    column {input}\n      text \"Body\"\n"
+            "component App\n  view\n    main navigationKey=\"root\"\n      column {input}\n        text \"Body\"\n"
         ))
         .unwrap();
         let hooks = crate::build::swift_hooks::SwiftHooks {

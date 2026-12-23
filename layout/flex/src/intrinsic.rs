@@ -93,8 +93,8 @@ impl Intrinsic {
                 None => item.metrics.size[child_inline_axis].unwrap_or(contribution),
             };
             let sum = c.main == 0 && (i == 1 || parent.flex_wrap == FlexWrap::Nowrap);
-            if let Some(base) = basis {
-                if s.flex_grow == 0. && sum {
+            if let Some(base) = basis.filter(|_| sum) {
+                if s.flex_grow == 0. {
                     value = value.min(base);
                 }
                 if s.flex_shrink == 0. {
@@ -225,7 +225,7 @@ impl Intrinsic {
             && self.count > 1
             && parent.flex_wrap != FlexWrap::Nowrap
             && (self.c.inner[1].is_some()
-                || self.c.metrics.max[1].is_some()
+                || self.c.break_height.is_some()
                 || (self.has_baseline_item && !self.has_column_child))
         {
             if !self.measuring_columns {
@@ -580,7 +580,7 @@ pub(crate) fn breaks_at_content_height(tree: &dyn LayoutTree, node: NodeKey) -> 
 /// it, and a box of fixed height keeps it whatever is inside.
 pub(crate) fn grows_by_percentage(tree: &dyn LayoutTree, node: NodeKey) -> bool {
     fn walk(tree: &dyn LayoutTree, node: NodeKey, left: &mut u8) -> bool {
-        if row_basis_independent(tree.deps(node)) {
+        if !may_read_basis(tree, node, 1) {
             return false;
         }
         let s = tree.style(node);
@@ -863,8 +863,8 @@ fn simple_flex_intrinsic(
         {
             let mut value = csize.unwrap_or(contrib);
             let sum = is_row && (i == 1 || sum_min);
-            if let Some(base) = cbasis {
-                if cs.flex_grow == 0. && sum {
+            if let Some(base) = cbasis.filter(|_| sum) {
+                if cs.flex_grow == 0. {
                     value = value.min(base);
                 }
                 if cs.flex_shrink == 0. {

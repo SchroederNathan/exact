@@ -154,6 +154,8 @@ pub struct ColdContext<'a> {
     pub answers_taken: u32,
     /// Whether `prev` may hold such an answer.
     pub prev_holds_taken: bool,
+    /// Whether `prev` was made in this run, whose observations are not yet applied.
+    pub prev_of_this_run: bool,
 }
 
 impl<'a> ColdContext<'a> {
@@ -330,9 +332,13 @@ impl<'a> ColdContext<'a> {
         }
     }
 
-    /// Previous accepted `run_serial` for `node` (nonzero if previously laid out under `TX`).
+    /// The serial of the run that made `node`'s `prev`, or `None` when no observation of
+    /// that run is applied.
     #[inline]
     pub fn prev_serial(&self, node: NodeKey) -> Option<u64> {
+        if self.prev_of_this_run {
+            return None;
+        }
         self.state
             .caches
             .observation(&node)
@@ -733,6 +739,7 @@ impl<T: LayoutTree> Asking<'_, T> {
             general_held: false,
             answers_taken: 0,
             prev_holds_taken: true,
+            prev_of_this_run: false,
         };
         let mut used_cold = false;
         let inline_res = frame.try_answer_inline(&q.kind, &ctx, budget).or_else(|| {
@@ -916,6 +923,7 @@ impl<T: LayoutTree> Asking<'_, T> {
             general_held: false,
             answers_taken: 0,
             prev_holds_taken: true,
+            prev_of_this_run: false,
         };
         let res = top
             .solver

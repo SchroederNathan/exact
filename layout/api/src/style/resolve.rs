@@ -269,6 +269,13 @@ impl ContentBlockLimits {
 }
 
 impl crate::ConstraintSpace {
+    /// Whether a block size the ratio supplies has the content as its minimum. A percentage
+    /// without a basis takes the ratio's size too, but has no such minimum.
+    pub fn ratio_block_grows_to_content(&self, style: &BoxStyle) -> bool {
+        (self.ignore_own_size[1] || style.size[1].is_auto_or_intrinsic())
+            && style.automatic_content_minimum(1)
+    }
+
     /// Apply intrinsic block limits after fitting the inline axis. The parent
     /// owns fixed assignments and can request the unconstrained contribution.
     pub fn fit_ratio_block(

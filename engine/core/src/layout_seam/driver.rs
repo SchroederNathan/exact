@@ -336,11 +336,6 @@ impl super::LayoutRow {
                 flags |= (width as u8) << 4;
             }
         }
-        #[cfg(exact_native)]
-        if matches!(style.extension(StylePropId::SAFE_AREA), Some(StyleValue::Keyword(bits)) if bits & 4 != 0)
-        {
-            flags |= super::IGNORES_BOTTOM;
-        }
         flags
     }
 }

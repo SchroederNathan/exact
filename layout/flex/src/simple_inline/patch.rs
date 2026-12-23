@@ -92,23 +92,28 @@ pub(super) fn resolve_flex_child_container(
         return None;
     }
     it.set_obs_reused_prev(false);
+    if let Some(id) = again.filter(|_| cold.recording_obs()) {
+        core::hint::cold_path();
+        // Kept even when an earlier turn has the answer below: a later resize that leaves
+        // this width as it is asks the item's content height again.
+        cold.keep_layout(ch, it.child_display.child_solver(), id);
+    }
     if prev.is_some() || cold.has_caches() {
         let earlier = earlier_layout(it, idx, child_space, prev, ctx, cold);
         if earlier.is_some() {
             return earlier;
         }
     }
-    // Laid out again in a run that records nothing, the item reuses what its layout
-    // earlier in the run can.
-    let again = again.filter(|_| !cold.recording_obs());
+    // Laid out again, the item reuses what its layout earlier in the run can.
     if let Some(id) = again.filter(|_| cold.answers_generally()) {
         core::hint::cold_path();
         // Boxes above that are laid out again ask this again: without the answer, each
         // level would double the work.
         cold.keep_layout(ch, it.child_display.child_solver(), id);
     }
-    let outer = cold.prev_holds_taken;
-    cold.prev_holds_taken = again.map_or(outer, |_| it.holds_taken_answer());
+    let outer = (cold.prev_holds_taken, cold.prev_of_this_run);
+    cold.prev_holds_taken = again.map_or(outer.0, |_| it.holds_taken_answer());
+    cold.prev_of_this_run |= again.is_some();
     let child_prev = again.or_else(|| {
         prev.and_then(|pf| ctx.arena.prev_child_at(pf, idx, ch))
             .map(|(id, _)| id)
@@ -126,7 +131,7 @@ pub(super) fn resolve_flex_child_container(
         depth,
         prev.is_none() && !cold.answers_generally(),
     );
-    cold.prev_holds_taken = outer;
+    (cold.prev_holds_taken, cold.prev_of_this_run) = outer;
     let id = id?;
     it.set_holds_taken_answer(cold.answers_generally() && cold.answers_taken != taken);
     it.obs_serial = if cold.recording_obs() {

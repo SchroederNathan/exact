@@ -48,6 +48,17 @@ pub(crate) fn union(a: LayoutRect, b: LayoutRect, offset: LayoutPoint) -> Layout
     }
 }
 
+/// A percentage of an indefinite size counts as zero in a gap, also inside `calc()` (CSS
+/// Align 3 §8.3).
+pub(crate) fn used_gap(
+    gap: LengthValue,
+    basis: Option<LayoutUnit>,
+    calc: &CalcTable,
+) -> Result<LayoutUnit, UnitDiagnostic> {
+    let gap = resolve_length(gap, Some(basis.unwrap_or_default()), calc)?;
+    Ok(gap.unwrap_or_default().max(LayoutUnit::ZERO))
+}
+
 pub(crate) fn intrinsic_row_bounds(style: &BoxStyle, kind: &QuestionKind) -> [bool; 2] {
     let (QuestionKind::Layout(space) | QuestionKind::Measure(space)) = kind else {
         return [false; 2];
@@ -112,10 +123,9 @@ impl BoxGeometry {
     ) -> Result<MinMaxSizes, UnitDiagnostic> {
         let mut limits = self.limits[0].map(|v| v + self.edges[0]);
         let mut sizes = raw;
-        let mut specified = None;
+        let space = input.constraint_space();
+        let specified = space.border_size(style, 0, style.size[0], self.box_edges[0], calc)?;
         if style.display == Display::Table {
-            let space = input.constraint_space();
-            specified = space.border_size(style, 0, style.size[0], self.box_edges[0], calc)?;
             let mut floor = raw.min_content;
             if !input.ignore_inline_bounds {
                 limits = space.border_limits(style, 0, self.box_edges[0], calc)?;
@@ -176,9 +186,7 @@ impl BoxGeometry {
         let mut edges = box_edges;
         if style.display == Display::Table && !style.grid.columns.is_empty() {
             for a in 0..2 {
-                let gap = resolve_length(style.gap[a], None, calc)?
-                    .unwrap_or_default()
-                    .max(LayoutUnit::ZERO);
+                let gap = used_gap(style.gap[a], None, calc)?;
                 start[a] = start[a] + gap;
                 edges[a] = edges[a] + gap + gap;
             }
@@ -540,7 +548,7 @@ impl ItemGeometry {
             // to shrink-wrapping tables while the row is unresolved.
             let normal_inline = !orthogonal
                 && grid_axis == 0
-                && (measured && align[1] != AlignSelf::Stretch
+                && (measured && (measure || align[1] != AlignSelf::Stretch)
                     || measure && style.display == Display::Table)
                 && resolve_length(style.size[1], child_basis[1], calc)?.is_none();
             // A replaced leaf fits intrinsic limits to an explicit stretch

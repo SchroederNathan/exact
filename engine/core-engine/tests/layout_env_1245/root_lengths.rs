@@ -342,3 +342,69 @@ fn dialog_sheet_uses_intrinsic_height_even_when_the_old_detent_is_shorter() {
         );
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn popover_follows_the_arrow_and_releases_its_controller() {
+    let plan = compile(
+        r#"component App:
+  view:
+    column:
+      button "Open" popovertarget="panel" testId="open"
+      column id="panel" popover="manual" width="100%" height="100%" testId="panel":
+        column width="50cqw" height="50cqh" testId="probe"
+        column height="var(--exact-safe-area-inset-top, 0px)" testId="local"
+        column height="env(safe-area-inset-top)" testId="window"
+        button "Done" popovertarget="panel" popovertargetaction="hide"
+"#,
+    );
+    let mut engine = grouped::uikit(&plan, host(sample_at(820., 1000.).viewport()));
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let mut document = sample_at(820., 1000.);
+    document.safe_area.top = 47.;
+    engine.resize_with_sample(document);
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "panel");
+    for (top, bottom) in [(13., 0.), (0., 13.), (0., 34.)] {
+        let report = OwnerSample {
+            width: 320.,
+            height: 288. + top + bottom,
+            cover: 0,
+            safe_area: SafeAreaInsets {
+                top,
+                bottom,
+                left: 0.,
+                right: 0.,
+            },
+        };
+        assert_eq!(
+            engine.update_controller(owner, report, None, [16., 16.]),
+            if bottom == 34. {
+                Verdict::Idle
+            } else {
+                Verdict::Accepted
+            },
+            "top {top} bottom {bottom}"
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            node_frame(&mut engine, &scene, "panel"),
+            (0., top, 320., 288.)
+        );
+        assert_eq!(
+            node_frame(&mut engine, &scene, "probe"),
+            (0., 0., 160., 144.)
+        );
+        assert_eq!(node_frame(&mut engine, &scene, "local").3, 0.);
+        assert_eq!(node_frame(&mut engine, &scene, "window").3, 47.);
+        assert_eq!(
+            engine.update_controller(owner, report, None, [16., 16.]),
+            Verdict::Idle
+        );
+        assert!(engine.take_revision().unwrap().is_none());
+    }
+    assert_eq!(engine.update_owner(owner, None), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_frame(&mut engine, &scene, "panel").2, 820.);
+}

@@ -811,12 +811,6 @@ impl<const SELECT: u32> Sites<SELECT> {
                 let margins = extended.map(|e| e.field_margins()).unwrap_or_default();
                 crate::native::field(sides, node, margins, site, control, row, linked)?;
             }
-            if let Some([top, right, bottom, left]) = extended.and_then(|e| e.content_insets()) {
-                side(
-                    sides,
-                    exact_scene::FieldInsets::new(node, top, right, bottom, left),
-                );
-            }
             if kind == Kind::Box && SELECT & exact_core_plan::STYLE_MASK != 0 {
                 helpers::mount_view_reader(core, row.id, node, sides);
             }
@@ -836,19 +830,20 @@ impl<const SELECT: u32> Sites<SELECT> {
                     );
                 }
             }
-            if extended.is_some_and(|e| e.ignores_bottom())
+            let insets = extended.and_then(|e| e.content_insets());
+            let ignores = extended.is_some_and(|e| e.ignores_bottom());
+            if (ignores || insets.is_some())
                 && row
                     .properties
                     .string(StringProperty::NavigationKey)
                     .is_some()
             {
-                let policy = sides
-                    .controller_margins
-                    .entry(node.into())
-                    .or_insert_with(|| {
-                        (exact_scene::ControllerMargins::new(node, 0), String::new())
-                    });
-                policy.0.ignores_bottom = 1;
+                helpers::route_insets(node, sides, insets.unwrap_or_default(), ignores);
+            } else if let Some([top, right, bottom, left]) = insets {
+                side(
+                    sides,
+                    exact_scene::FieldInsets::new(node, top, right, bottom, left),
+                );
             }
         }
         let computed_style = (SELECT & exact_core_plan::STYLE_MASK != 0)
