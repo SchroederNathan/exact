@@ -329,6 +329,40 @@ fn a_balanced_column_keeps_one_line_at_its_own_content_height() {
 }
 
 #[test]
+fn a_maximum_breaks_the_column_before_its_parent_measures_the_basis() {
+    use LengthValue::{Auto, Percent, Px};
+    for flex_wrap in [FlexWrap::Wrap, FlexWrap::Balance] {
+        let mut column = BoxStyle {
+            flex_wrap,
+            max_size: [Auto, Px(50.)],
+            ..wrapping()
+        };
+        let parent = BoxStyle {
+            align_items: AlignItems::FlexStart,
+            ..container()
+        };
+        assert_eq!(
+            in_column(parent, column.clone(), 30., 0.),
+            [80., 30., 40.].map(px)
+        );
+        // The parent applies a percentage maximum after measuring the basis.
+        let mut fixed = container();
+        fixed.size[1] = Px(60.);
+        column.max_size[1] = Percent(0.8);
+        assert_eq!(in_column(fixed, column, 30., 0.), [100., 48., 50.].map(px));
+    }
+}
+
+#[test]
+fn a_column_gap_can_break_the_line_once_the_height_is_definite() {
+    let mut parent = container();
+    parent.size[1] = LengthValue::Px(60.);
+    let mut column = wrapping();
+    column.gap[1] = LengthValue::Percent(0.1);
+    assert_eq!(in_column(parent, column, 10., 0.), [100., 20., 50.].map(px));
+}
+
+#[test]
 fn a_content_basis_measures_wrapped_lines_at_the_preferred_height() {
     use LengthValue::{Auto, Keyword, Percent, Px};
     let parent = BoxStyle {
@@ -352,7 +386,12 @@ fn a_content_basis_measures_wrapped_lines_at_the_preferred_height() {
     column.size[1] = Px(40.);
     column.flex_basis = Percent(0.);
     assert_eq!(
-        in_column(container(), column, 10., 0.),
+        in_column(container(), column.clone(), 10., 0.),
         [100., 20., 0.].map(px)
+    );
+    column.flex_wrap = FlexWrap::Wrap;
+    assert_eq!(
+        in_column(container(), column, 30., 0.),
+        [100., 30., 50.].map(px)
     );
 }

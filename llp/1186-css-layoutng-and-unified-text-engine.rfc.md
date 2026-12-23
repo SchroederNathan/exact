@@ -236,7 +236,7 @@ pub struct Fragment {
 }
 ```
 
-- **Intrinsic measurements** preserve which preferred sizes to ignore on each axis. A column fitting an item for its content basis must leave its preferred block size out of the inline measurement. Otherwise percentage heights inside the item can read that preference before distribution. Pack both choices and the orthogonal flow flag in the intrinsic key. The cached entry stays at 40 bytes.
+- **Intrinsic measurements** preserve which preferred sizes to ignore on each axis. A wrapping column can use a preferred or maximum height to break lines while measuring its content basis. Its width and height contributions use the same breaks. Only a definite block size supplies a percentage basis to its items and gaps. Pack both choices and the orthogonal flow flag in the intrinsic key. The cached entry stays at 40 bytes.
 
 - **An orthogonal item** receives its containing block’s inline size in `percent_basis[1]`. For a flex item this is the container’s inner inline size. For a grid item it is the inline size of the grid area, which remains indefinite during column measurement. Both layout and intrinsic keys preserve that basis when a margin or padding reads it. A definite block offer for a content measurement also stays in the layout key. It can determine how far a flex line or a grid row stretches before the item reports its content size.
 

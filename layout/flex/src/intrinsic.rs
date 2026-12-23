@@ -225,7 +225,7 @@ impl Intrinsic {
             && self.count > 1
             && parent.flex_wrap != FlexWrap::Nowrap
             && (self.c.inner[1].is_some()
-                || self.c.metrics.max[1].is_some()
+                || self.c.column_limit().is_some()
                 || (self.has_baseline_item && !self.has_column_child))
         {
             if !self.measuring_columns {

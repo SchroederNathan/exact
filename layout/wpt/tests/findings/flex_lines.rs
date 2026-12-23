@@ -895,6 +895,51 @@ fn a_capped_column_fits_the_tallest_line_after_wrapping() {
 }
 
 #[test]
+fn a_column_item_contributes_its_tallest_line_before_flexing() {
+    for (wrap, limit, height, last) in [
+        ("balance", "50px", 40, 20),
+        ("wrap", "50px", 50, 0),
+        ("balance", "50%", 50, 20),
+    ] {
+        let page = format!(
+            r#"<style>
+            #t {{display:flex;flex-direction:column;height:100px;position:relative}}
+            #t > div {{display:flex;flex-flow:column {wrap};max-height:{limit}}}
+            </style>
+            <div id="t"><div data-expected-height="{height}">
+                <div style="height:10px"></div><div style="height:20px"></div>
+                <div style="height:30px"></div><div style="height:20px"></div>
+                <div style="height:20px" data-offset-y="{last}"></div>
+            </div></div>"#
+        );
+        admit(&page, CHECK);
+    }
+    // A single oversized item still contributes its full 70 px. The 60 px
+    // parent shrinks both items in proportion to their 70 and 50 px bases.
+    let page = r#"<div id="t" style="display:flex;flex-direction:column;height:60px">
+        <div style="display:flex;flex-flow:column balance;max-height:50px;min-height:0"
+            data-expected-height="35">
+            <div style="height:70px"></div><div style="height:10px"></div>
+        </div>
+        <div style="height:50px;min-height:0" data-expected-height="25"></div>
+    </div>"#;
+    admit(page, CHECK);
+}
+
+#[test]
+fn a_column_break_limit_leaves_percentages_indefinite_during_measurement() {
+    let page = r#"<div id="t" style="display:flex;flex-direction:column;align-items:start">
+        <div style="display:flex;flex-flow:column balance;flex-basis:content;
+            height:50px;row-gap:10%" data-expected-width="10" data-expected-height="30">
+            <div style="width:10px;height:50%" data-expected-height="0"></div>
+            <div style="width:10px;height:20px"></div>
+            <div style="width:10px;height:10px"></div>
+        </div>
+    </div>"#;
+    admit(page, CHECK);
+}
+
+#[test]
 fn an_inline_flex_ratio_resolves_both_the_line_gap_and_item_height() {
     let row = r#"<style>
         #t {display:inline-flex;position:relative;aspect-ratio:2/1;gap:10%;flex-wrap:balance}

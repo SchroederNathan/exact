@@ -532,10 +532,12 @@ impl Layout {
             let available = match (a, self.space.available[a]) {
                 (_, Available::MinContent) => Some(ZERO),
                 (0, Available::Definite(v)) => Some(v),
-                (1, _) => self.space.block_measurement_target(),
-                _ => None,
-            }
-            .or(self.c.metrics.max[a])?;
+                (1, _) => self
+                    .space
+                    .block_measurement_target()
+                    .or(self.c.column_limit()),
+                _ => self.c.metrics.max[a],
+            }?;
             Some((self.c.metrics.clamp(a, available) - self.c.metrics.edges[a]).max(ZERO))
         })
     }

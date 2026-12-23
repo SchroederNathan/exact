@@ -295,9 +295,12 @@ fn solve_simple_flex_items(
         } else if is_sole_flex {
             min_content_main
         } else if has_kids {
-            // An unresolved percentage basis needs the extent of the lines
-            // that fit at the preferred height, which a final box cannot give.
-            if a == 1 && specified.is_some() && crate::intrinsic::wraps_as_column(cs) {
+            // A content basis, including an unresolved percentage, reads the
+            // tallest line before the parent applies a percentage maximum.
+            if a == 1
+                && (specified.is_some() || cs.max_size[1].reads_basis(calc))
+                && crate::intrinsic::wraps_as_column(cs)
+            {
                 return None;
             }
             it.set_obs_content_main(true);

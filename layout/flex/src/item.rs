@@ -460,10 +460,10 @@ impl Item {
         let measure_minimum = self.metrics.has_ratio() && self.uses_inline_content_minimum(s);
         space.ignore_own_size[0] =
             intrinsic_main || probe || self.needs_inline_fit || measure_minimum;
-        // A wrapping column's width depends on how many lines fit at the
-        // preferred height, even when its basis comes from those lines.
-        space.ignore_own_size[1] =
-            c.main == 1 && self.needs_base_measurement(s) && !self.wraps_at_preferred_height(s);
+        space.ignore_own_size[1] = c.main == 1 && self.needs_base_measurement(s);
+        if space.ignore_own_size[1] && self.measures_column_lines(s) {
+            space.percent_basis[1] = None;
+        }
         space.ignore_own_bounds[0] = measure_minimum || self.needs_inline_fit;
         // A fit-content bound uses the cross space between the item's
         // margins even when the item has a fixed inline size.
@@ -729,10 +729,10 @@ impl Item {
         }
         sizes
     }
-    fn wraps_at_preferred_height(&self, s: &BoxStyle) -> bool {
-        self.base.is_none()
-            && self.metrics.size[1].is_some()
-            && crate::intrinsic::wraps_as_column(s)
+    // Both the combined width and tallest line depend on the same breaks.
+    // Percentage heights and bounds wait until the parent distributes space.
+    fn measures_column_lines(&self, s: &BoxStyle) -> bool {
+        self.base.is_none() && crate::intrinsic::wraps_as_column(s)
     }
 
     pub fn content_question(
@@ -776,7 +776,9 @@ impl Item {
             // the leaf’s intrinsic block minimum through its ratio.
             space.ignore_own_bounds[1] |= leaf_fits_bounds(s, 1);
             space.ignore_own_size[1] = true;
-            if c.main == 0 || self.wraps_at_preferred_height(s) {
+            if c.main == 1 && self.measures_column_lines(s) {
+                space.percent_basis[1] = None;
+            } else if c.main == 0 {
                 if let Some(size) = self.metrics.size[1] {
                     space.available[1] = Available::Definite(self.metrics.clamp(1, size));
                 }

@@ -1245,6 +1245,9 @@ pub(super) fn reads_incoming_percent(
 ) -> bool {
     let calc = tree.calc_table();
     let node_s = tree.style(node);
+    if node_s.gap[axis].reads_basis(calc) {
+        return true;
+    }
     let col_flex = axis == 1
         && matches!(node_s.display, Display::Flex | Display::InlineFlex)
         && matches!(

@@ -215,10 +215,13 @@ pub(super) fn solve_simple_flex(
             }
         }
     }
-    // At an automatic height without a maximum a wrapping column has a single line.
+    // A content measurement can still break lines at a preferred height or
+    // maximum, even when the parent ignores both for the flex basis.
     if s.flex_wrap == FlexWrap::Wrap
         && a == 1
-        && ((c_inner[1].is_none() && c_max[1].is_some()) || !c_definite[0])
+        && (!c_definite[0]
+            || c_inner[1].is_none()
+                && (s.size[1] != LengthValue::Auto || s.max_size[1] != LengthValue::Auto))
     {
         return None;
     }

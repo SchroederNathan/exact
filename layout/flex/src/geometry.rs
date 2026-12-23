@@ -146,12 +146,30 @@ impl BoxMetrics {
     }
 }
 
+/// A column can break at its preferred or maximum height while its content
+/// still determines the basis. Percentages inside it remain indefinite.
+#[derive(Clone, Copy)]
+enum BlockSize {
+    Indefinite,
+    ColumnLimit(U),
+    Definite(U),
+}
+
+impl BlockSize {
+    fn basis(self) -> Option<U> {
+        match self {
+            Self::Definite(n) => Some(n),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Container {
     pub metrics: BoxMetrics,
     pub content_limits: ContentBlockLimits,
     pub inner: [Option<U>; 2],
-    block_basis: Option<U>,
+    block_size: BlockSize,
     pub definite: [bool; 2],
     pub ratio_axis: Option<usize>,
     pub main: usize,
@@ -192,6 +210,15 @@ impl Container {
             calc,
             Some(space),
         )?;
+        // Flexbox §9.2 ignores the bounds on the basis itself. A single
+        // item taller than the line limit still contributes its full height.
+        let column_limit = if space.ignore_own_size[1] && crate::intrinsic::wraps_as_column(s) {
+            metrics.size[1]
+                .or(metrics.max[1])
+                .map(|n| metrics.clamp(1, n))
+        } else {
+            None
+        };
         for a in 0..2 {
             if space.ignore_own_bounds[a] {
                 metrics.min[a] = metrics.edges[a];
@@ -273,7 +300,11 @@ impl Container {
         Ok(Self {
             metrics,
             content_limits,
-            block_basis,
+            block_size: match (block_basis, column_limit) {
+                (Some(n), _) => BlockSize::Definite(n),
+                (_, Some(n)) => BlockSize::ColumnLimit(n),
+                _ => BlockSize::Indefinite,
+            },
             inner,
             definite,
             ratio_axis,
@@ -353,17 +384,26 @@ impl Container {
                 self.ratio_axis = Some(1);
             }
             self.inner[1] = Some(block);
-            self.block_basis = Some(block);
+            self.block_size = BlockSize::Definite(block);
             self.definite[1] = true;
         }
         self.gap = gaps(style, self.item_basis(), calc)?;
         Ok(())
     }
+    pub fn column_limit(&self) -> Option<U> {
+        match self.block_size {
+            BlockSize::ColumnLimit(limit) => Some(limit),
+            _ => self.metrics.max[1],
+        }
+    }
     pub fn basis(&self) -> [Option<U>; 2] {
-        [self.inner[0].filter(|_| self.definite[0]), self.block_basis]
+        [
+            self.inner[0].filter(|_| self.definite[0]),
+            self.block_size.basis(),
+        ]
     }
     pub fn item_basis(&self) -> [Option<U>; 2] {
-        [self.inner[0], self.block_basis]
+        [self.inner[0], self.block_size.basis()]
     }
     pub fn sides(&self, axis: usize) -> [usize; 2] {
         let mut sides = self.writing.axis_sides(axis);
