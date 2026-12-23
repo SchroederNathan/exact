@@ -160,9 +160,8 @@ pub(super) fn alignment_offset((position, safe): (SelfPosition, bool), spare: U)
     }
 }
 
-/// Whether a box asks its block container for an inline position, or a
-/// positioned box for a block-axis one: a frame without the alignment rules
-/// refuses it by name.
+/// A frame without alignment rules refuses a box that requests an inline
+/// position or a positioned box that requests a block-axis position.
 #[inline(never)]
 pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
     !child.rendered_legend
@@ -193,9 +192,9 @@ fn text_position(align: TextAlign, direction: Direction) -> SelfPosition {
     }
 }
 
-/// `justify-self` of an in-flow block-level box, `auto` taking its parent's
-/// `justify-items`, in the parent's inline direction. Auto inline margins
-/// take precedence over alignment and `baseline` falls back to `start`.
+/// Resolve `auto` against the parent's `justify-items` before applying
+/// legacy text alignment to normally aligned blocks. Auto inline margins
+/// take precedence and `baseline` falls back to `start`.
 fn block_justify(ctx: &StepContext<'_>, child: &BoxStyle, parent: &BoxStyle) -> Justify {
     if !in_flow(child) {
         return Justify::Normal;

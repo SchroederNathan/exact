@@ -291,12 +291,19 @@ fn apply(tree: &mut SimpleTree, container: NodeKey, children: &mut Vec<NodeKey>,
 /// edits after a cancelled layout.
 #[test]
 fn edited_aligned_layouts_equal_fresh_layouts() {
+    check_edits(false);
+    check_edits(true);
+}
+
+fn check_edits(with_legacy: bool) {
     let initial = || {
         let mut built = build(5, AlignSelf::End);
-        // An auto-width block needs room to move under legacy alignment.
-        let mut limited = block();
-        limited.max_size[0] = LengthValue::Px(40.);
-        built.tree.set_style(built.children[0], limited);
+        if with_legacy {
+            // An auto-width block needs room to move under legacy alignment.
+            let mut limited = block();
+            limited.max_size[0] = LengthValue::Px(40.);
+            built.tree.set_style(built.children[0], limited);
+        }
         built
     };
     let Built {
@@ -322,8 +329,8 @@ fn edited_aligned_layouts_equal_fresh_layouts() {
         AlignSelf::Normal,
         AlignSelf::Stretch,
     ];
-    let mut kinds = [0usize; 8];
-    for _ in 0..80 {
+    let mut kinds = vec![0usize; if with_legacy { 8 } else { 7 }];
+    for _ in 0..10 * kinds.len() {
         let kind = next(kinds.len() as u32) as usize;
         let count = shared.borrow().len();
         let at = next(count as u32) as usize;
@@ -391,19 +398,19 @@ fn edited_aligned_layouts_equal_fresh_layouts() {
     );
 }
 
-/// A frame built without the alignment rules refuses an aligned child by
-/// name rather than laying it out at the start. Seed: the same tree with the
-/// rules is laid out, so the refusal is the frame's.
+/// Only a frame built with the alignment rules can place these children.
 #[test]
 fn a_frame_without_alignment_refuses_an_aligned_child() {
-    let check = |tree: SimpleTree, root| {
+    let check = |tree: SimpleTree, root, limit| {
         let mut job = session(tree);
         job.start(root, space(300), Solver::Block).unwrap();
         let refusal = loop {
-            match job.step(&mut Budget::new(u32::MAX)) {
+            let mut budget = Budget::new(limit);
+            match job.step(&mut budget) {
                 Poll::Refused(reason) => break Some(reason),
                 Poll::Done(_) => break None,
-                _ => (),
+                Poll::Yielded => assert!(budget.spent > 0),
+                other => panic!("{other:?}"),
             }
         };
         assert_eq!(
@@ -411,13 +418,6 @@ fn a_frame_without_alignment_refuses_an_aligned_child() {
             Some(LayoutRefusal::UnlinkedSolver("block alignment"))
         );
     };
-    let Built { tree, root, .. } = build(2, AlignSelf::Center);
-    check(tree, root);
-    let Built { tree, root, .. } = build(2, AlignSelf::Center);
-    let releases = LayoutReleases::default();
-    let mut job = releases.job(1, 1, tree, aligned_registry());
-    lay_out(&mut job, root, 300);
-
     let legacy = || {
         let mut tree = SimpleTree::default();
         let mut parent = block();
@@ -433,11 +433,20 @@ fn a_frame_without_alignment_refuses_an_aligned_child() {
         tree.insert(Some(root), sized(30., 5.));
         (tree, root)
     };
-    let (tree, root) = legacy();
-    check(tree, root);
-    let (tree, root) = legacy();
-    let mut job = releases.job(1, 1, tree, aligned_registry());
-    let id = lay_out(&mut job, root, 300);
-    let x = job.arena().get(id).children.get(0).unwrap().offset.x;
-    assert_eq!(x, px(270));
+    for limit in [1, 64, u32::MAX] {
+        let Built { tree, root, .. } = build(2, AlignSelf::Center);
+        check(tree, root, limit);
+        let (tree, root) = legacy();
+        check(tree, root, limit);
+
+        let releases = LayoutReleases::default();
+        let Built { tree, root, .. } = build(2, AlignSelf::Center);
+        let mut job = releases.job(1, 1, tree, aligned_registry());
+        run(&mut job, root, 300, limit);
+        let (tree, root) = legacy();
+        let mut job = releases.job(1, 1, tree, aligned_registry());
+        let id = run(&mut job, root, 300, limit).root;
+        let x = job.arena().get(id).children.get(0).unwrap().offset.x;
+        assert_eq!(x, px(270));
+    }
 }
