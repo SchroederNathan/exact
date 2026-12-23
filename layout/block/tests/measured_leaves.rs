@@ -78,7 +78,7 @@ fn ratio_only_leaf_uses_the_offer_or_transfers_a_definite_height() {
 }
 
 #[test]
-fn a_size_contained_float_or_flex_item_transfers_only_an_authored_ratio() {
+fn a_size_contained_float_flex_or_grid_item_transfers_only_an_authored_ratio() {
     let auto = LengthValue::Auto;
     let width = LengthValue::Px(60.);
     let height = LengthValue::Px(15.);
@@ -86,6 +86,7 @@ fn a_size_contained_float_or_flex_item_transfers_only_an_authored_ratio() {
         (Display::Block, FlexDirection::Row, FloatSide::Left),
         (Display::Flex, FlexDirection::Row, FloatSide::None),
         (Display::Flex, FlexDirection::Column, FloatSide::None),
+        (Display::Grid, FlexDirection::Row, FloatSide::None),
     ] {
         for (ratio_from_host, size, expected) in [
             (true, [auto, auto], [37, 23]),
