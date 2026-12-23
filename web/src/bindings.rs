@@ -94,7 +94,7 @@ pub(crate) fn dead_length_arms<'a>(plan: &'a Plan<'_>) -> &'a BTreeSet<ArmsId> {
             .any(|b| live_length(plan, &b) || length(&b) && fixed_value(plan, b.expr).is_some())
         {
             let constants = Plan::new(plan);
-            let scope = Scope::guards();
+            let scope = Scope::proof_scan();
             for region in &plan.regions {
                 let selected = match (
                     region.kind,
@@ -200,56 +200,13 @@ pub(crate) const RUNTIME: &str = include_str!("bindings.js");
 // Evaluate a binding proved independent of page inputs. Some plans keep derives
 // in settled slots, so their pure bodies are pulled from the same VM on demand.
 pub(crate) fn constant_value(plan: &Plan, code: Code) -> Option<exact_plan::Value> {
-    use exact_core_eval::{lower, run, Scope, Step, Trap};
-    use exact_plan::SlotsId;
-
-    struct Derives<'a> {
-        plan: &'a Plan<'a>,
-        depth: usize,
-        values: BTreeMap<u32, exact_plan::Value>,
-    }
-    impl Scope for Derives<'_> {
-        fn slot(&mut self, _: SlotsId, pc: usize) -> Result<exact_plan::Value, Trap> {
-            Err(Trap::Malformed { pc })
-        }
-
-        fn derive(&mut self, index: u32, pc: usize) -> Result<exact_plan::Value, Trap> {
-            if let Some(value) = self.values.get(&index).cloned() {
-                return Ok(value);
-            }
-            if self.depth >= 64 {
-                return Err(Trap::CallDepth { pc });
-            }
-            let body = self
-                .plan
-                .derives
-                .get(index as usize)
-                .ok_or(Trap::Malformed { pc })?
-                .body;
-            let steps = lower(self.plan.code(body)).map_err(|_| Trap::Malformed { pc })?;
-            self.depth += 1;
-            let result = run(&steps, self.plan, self);
-            self.depth -= 1;
-            let value = result?;
-            self.values.insert(index, value.clone());
-            Ok(value)
-        }
-
-        fn executable(&self, _: u32) -> Option<std::rc::Rc<[Step]>> {
-            None
-        }
-
-        fn cut(&self, _: Option<u32>) -> Option<u16> {
-            Some(0)
-        }
-    }
-    let steps = lower(plan.code(code)).ok()?;
-    let mut scope = Derives {
-        plan,
-        depth: 0,
-        values: BTreeMap::new(),
+    let steps = exact_core_eval::lower(plan.code(code)).ok()?;
+    let mut scope = ConstantScope {
+        plan: Some(plan),
+        lazy_derives: Some((0, BTreeMap::new())),
+        ..Default::default()
     };
-    run(&steps, plan, &mut scope).ok()
+    exact_core_eval::run(&steps, plan, &mut scope).ok()
 }
 
 pub(crate) fn data_attr_step(plan: &Plan) -> &'static str {
@@ -475,7 +432,13 @@ fn version_inputs(
         }
     }
     if !scope.flat && kind != Version::Resource {
-        values.extend(scope.values(plan));
+        // A row is kept until an input changes, and a shared component reads its caller
+        // only through its parameters.
+        values.extend(if scope.component_def.is_some() {
+            crate::shapes::environment(plan, scope)
+        } else {
+            scope.values(plan)
+        });
     }
     let mut values: Vec<_> = values.into_iter().collect();
     let router = router.then(|| {
@@ -1175,11 +1138,17 @@ const SCOPE_COMMIT_HOOKS: &[(&str, &str)] = &[
         "routeLocals=saved.instances;bindingVersions=saved.bindingVersions;",
     ),
 ];
+pub(crate) const FLAT_MEMBER_HOOKS: &[(&str, &str)] = &[
+    (
+        "scopeCovered(identity,old,version,members)",
+        "scopeCovered(identity,old,version,members,site,key)",
+    ),
+    ("members()", "members(site,key)"),
+];
+
 pub(crate) fn hooks(source: &str, rows: &[(&str, &str)]) -> Result<String, String> {
     let mut source = source.to_owned();
-    for (from, to) in rows {
-        source.patch(from, to)?;
-    }
+    source.patch_all(rows)?;
     Ok(source)
 }
 
@@ -1218,16 +1187,7 @@ fn membership_reader(source: &str, flat: bool, narrow: bool) -> Result<String, S
         ],
     )?;
     if flat {
-        hooks(
-            &source,
-            &[
-                (
-                    "scopeCovered(identity,old,version,members)",
-                    "scopeCovered(identity,old,version,members,site,key)",
-                ),
-                ("members()", "members(site,key)"),
-            ],
-        )
+        hooks(&source, FLAT_MEMBER_HOOKS)
     } else {
         Ok(source)
     }
