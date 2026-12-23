@@ -94,7 +94,13 @@ fn vertical_line_centers_split_odd_leading_from_the_right() {
 
 #[test]
 fn a_line_spanning_a_float_stands_beside_it_even_without_outer_height() {
-    for height in [0., 1.] {
+    // The shape resolver still leaves out a float without height.
+    for (solvers, height, x) in [
+        (registry(), 0., 30),
+        (registry(), 1., 30),
+        (all_solvers(), 0., 0),
+        (all_solvers(), 1., 30),
+    ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, block());
         tree.insert(Some(root), sized(100., 10.));
@@ -105,14 +111,14 @@ fn a_line_spanning_a_float_stands_beside_it_even_without_outer_height() {
         paragraph.margin[0] = LengthValue::Px(-5.);
         let paragraph = tree.insert(Some(root), paragraph);
         tree.set_text(paragraph, "a".into());
-        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
         job.start(root, space(100), Solver::Block).unwrap();
         let root = bounded(&mut job, 1, 10_000).unwrap().root;
         let root = job.arena().get(root);
         let text = root.children.get(2).unwrap();
         assert_eq!(text.offset.y, px(5));
         let lines = line_summaries(job.arena(), &job.arena().get(text.fragment));
-        assert_eq!(lines[0].1, px(30));
+        assert_eq!(lines[0].1, px(x));
     }
 }
 
@@ -210,44 +216,66 @@ fn a_later_float_closes_the_gap_beside_a_line() {
 #[test]
 fn a_line_that_passes_over_a_gap_hides_it_from_the_next_block() {
     // Two characters fit the gap from 160 px at the top. Three move below the first float, and
-    // the next line, at 70 px, then prefers the gap from 120 px that starts there.
-    for (length, x) in [(2, 160), (3, 120)] {
-        for nested in [false, true] {
-            for budget in [1, u32::MAX] {
-                let mut tree = SimpleTree::default();
-                let root = tree.insert(None, block());
-                for (i, (width, height)) in [(160., 50.), (120., 50.), (160., 20.), (140., 60.)]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let mut float = sized(width, height);
-                    float.float = if i == 3 {
-                        FloatSide::Right
-                    } else {
-                        FloatSide::Left
-                    };
-                    float.clear = ClearSide::Both;
-                    tree.insert(Some(root), float);
-                }
-                let mut first = tree.insert(Some(root), sized(200., 70.));
-                if nested {
-                    first = tree.insert(Some(first), block());
-                }
-                tree.set_text(first, "a".repeat(length));
-                let next = tree.insert(Some(root), block());
-                tree.set_text(next, "aa".into());
-                let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
-                job.start(root, space(200), Solver::Block).unwrap();
-                let root = bounded(&mut job, budget, 10_000).unwrap().root;
-                let root = job.arena().get(root);
-                let next = root.children.get(5).unwrap();
-                let line = line_summaries(job.arena(), &job.arena().get(next.fragment))[0];
-                assert_eq!(
-                    [next.offset.x + line.1, next.offset.y + line.2],
-                    [px(x), px(70)],
-                    "after {length} characters, nested: {nested}"
-                );
+    // the line of the next block then prefers the gap from 120 px that starts there.
+    let short: &[(f32, f32)] = &[(160., 50.), (120., 50.), (160., 20.), (140., 60.)];
+    // Here two characters pass over the first gap already.
+    let long: &[(f32, f32)] = &[
+        (180., 40.),
+        (160., 40.),
+        (120., 50.),
+        (160., 20.),
+        (140., 60.),
+    ];
+    for (floats, height, text, x) in [
+        (short, 70., "aa", 160),
+        (short, 70., "aaa", 120),
+        // The line after a forced break takes the first gap at its own height.
+        (short, 82., "aaa\naa", 120),
+        // The paragraph is taller than its line.
+        (long, 100., "aa", 120),
+    ] {
+        for (nested, budget) in [(false, 1), (false, u32::MAX), (true, 1), (true, u32::MAX)] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            for (i, &(width, height)) in floats.iter().enumerate() {
+                let mut float = sized(width, height);
+                float.float = if i + 1 == floats.len() {
+                    FloatSide::Right
+                } else {
+                    FloatSide::Left
+                };
+                float.clear = ClearSide::Both;
+                tree.insert(Some(root), float);
             }
+            // An empty independent box reads the gaps at the top first.
+            let mut empty = sized(0., 0.);
+            empty.display = Display::FlowRoot;
+            tree.insert(Some(root), empty);
+            let mut first = tree.insert(Some(root), sized(200., height));
+            if nested {
+                first = tree.insert(Some(first), block());
+            }
+            tree.set_text_style(
+                first,
+                TextStyle {
+                    white_space: WhiteSpace::PreLine,
+                    ..TextStyle::default()
+                },
+            );
+            tree.set_text(first, text.into());
+            let next = tree.insert(Some(root), block());
+            tree.set_text(next, "aa".into());
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+            job.start(root, space(200), Solver::Block).unwrap();
+            let root = bounded(&mut job, budget, 10_000).unwrap().root;
+            let root = job.arena().get(root);
+            let next = root.children.get(floats.len() + 2).unwrap();
+            let line = line_summaries(job.arena(), &job.arena().get(next.fragment))[0];
+            assert_eq!(
+                [next.offset.x + line.1, next.offset.y + line.2],
+                [px(x), px(height as i32)],
+                "after {text:?} in {height} px, nested: {nested}"
+            );
         }
     }
 }

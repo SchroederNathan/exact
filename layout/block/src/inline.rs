@@ -938,6 +938,7 @@ impl Paragraph {
         }
         let p = self.prepared.as_ref().unwrap();
         let origin = translate(f.origin(), self.start);
+        let retained = f.extras.as_deref().and_then(|ex| ex.bands_from);
         if let Some(ex) = f.extras.as_deref_mut().filter(|ex| !ex.rects.is_empty()) {
             if ex.index_floats() {
                 return InlineStep::Work(FrameStep::Continue);
@@ -1067,7 +1068,8 @@ impl Paragraph {
                             Z
                         };
                         // The gaps outlast a line only if it took the first of them.
-                        let (top, bottom) = (line.block, line.block + line.height);
+                        let top = line.block;
+                        let bottom = top + line.height.max(U::from_raw(1));
                         let first = |bottom: U| bands(top, bottom).first().copied();
                         let kept = !moved
                             && floats.is_none_or(|(index, _)| {
@@ -1106,15 +1108,20 @@ impl Paragraph {
                 }
                 InlineStep::Work(FrameStep::Continue)
             }
-            Ready::Ready(None) if !self.deferred.is_empty() => {
-                let (_, node) = self.deferred.pop_front().unwrap();
+            Ready::Ready(None) => {
+                // The end of the text is no line, and leaves the gaps as they were.
+                if let Some(ex) = f.extras.as_deref_mut() {
+                    ex.bands_from = retained;
+                }
+                let Some((_, node)) = self.deferred.pop_front() else {
+                    return self.finish_pass(f, ctx);
+                };
                 match Child::new(f, ctx, node) {
                     Ok(child) => self.placing = Some((child, false)),
                     Err(error) => return InlineStep::Work(error.into()),
                 }
                 InlineStep::Work(FrameStep::Continue)
             }
-            Ready::Ready(None) => self.finish_pass(f, ctx),
         }
     }
 

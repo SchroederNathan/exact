@@ -188,8 +188,10 @@ pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
     child.part != Some(BoxPart::RenderedLegend)
         && (!plain_align(child.grid_item.justify_self)
             || !plain_align(parent.grid_container.justify_items)
-            || child.display == Display::Contents && parent.grid_container.legacy_text_align
-            || in_flow(child) && legacy_alignment(resolved_alignment(child, parent), parent)
+            || parent.grid_container.legacy_text_align
+                && (child.display == Display::Contents
+                    || in_flow(child)
+                        && legacy_alignment(resolved_alignment(child, parent), parent))
             || positioned(child) && !plain_align(child.grid_item.align_self))
 }
 
@@ -803,7 +805,9 @@ impl Child {
             let previous = (self.l, self.r, self.band_closed);
             let axis = usize::from(self.space.orthogonal_flow);
             let fluid = !self.float
-                && (style.size[axis].is_auto_or_intrinsic() || style.uses_stretch(axis));
+                && (style.size[axis].is_auto_or_intrinsic()
+                    || style.has_intrinsic_bounds(axis)
+                    || style.uses_stretch(axis));
             if fluid {
                 let index = f.extras().float_index.get_or_insert_default();
                 index.search.own_height.get_or_insert(self.probe_height);
@@ -1039,7 +1043,7 @@ impl Child {
                         if self.space.exclusions.is_none() && from != U::MIN {
                             from = from + self.export_origin.y;
                         }
-                        if ex.bands_from.is_none_or(|top| from < top) {
+                        if ex.bands_from != Some(from) {
                             ex.bands_from = Some(from);
                             ex.dirty_exclusions = true;
                         }

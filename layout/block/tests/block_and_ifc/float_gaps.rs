@@ -361,10 +361,23 @@ fn a_box_whose_height_follows_its_width_is_measured_afresh_in_each_gap() {
         (170., 4, [170, 100, 30, 120]),
     ];
     for (last, floats, expected) in cases {
-        for width in [
-            LengthValue::Auto,
-            LengthValue::Keyword(SizeKeyword::Stretch),
+        for (width, max) in [
+            (LengthValue::Auto, LengthValue::Auto),
+            (
+                LengthValue::Keyword(SizeKeyword::Stretch),
+                LengthValue::Auto,
+            ),
+            (
+                LengthValue::Percent(100.),
+                LengthValue::Keyword(SizeKeyword::FitContent),
+            ),
         ] {
+            // A limit of `fit-content` keeps the box as wide as a float, 60 px.
+            let expected = if max != LengthValue::Auto && (last, floats) == (170., 4) {
+                [0, 150, 200, 60]
+            } else {
+                expected
+            };
             for budget in [1, u32::MAX] {
                 let mut tree = SimpleTree::default();
                 let root = tree.insert(None, block());
@@ -378,6 +391,7 @@ fn a_box_whose_height_follows_its_width_is_measured_afresh_in_each_gap() {
                 let mut item = block();
                 item.display = Display::FlowRoot;
                 item.size[0] = width;
+                item.max_size[0] = max;
                 item.margin[0] = LengthValue::Px(11.);
                 let item = tree.insert(Some(root), item);
                 for _ in 0..floats {
@@ -389,7 +403,7 @@ fn a_box_whose_height_follows_its_width_is_measured_afresh_in_each_gap() {
                 assert_eq!(
                     [at.x, at.y, item.size.width, item.size.height],
                     expected.map(px),
-                    "{floats} floats of {width:?} before a {last} px float"
+                    "{floats} floats, {width:?} up to {max:?}, before a {last} px float"
                 );
             }
         }
