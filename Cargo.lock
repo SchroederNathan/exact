@@ -2024,6 +2024,7 @@ dependencies = [
  "exact-toolchain-api",
  "exact-trust",
  "exact-vector",
+ "exact-windows-api",
  "getrandom 0.3.4",
  "png",
  "ring",
@@ -3032,6 +3033,7 @@ dependencies = [
  "exact-collection-door",
  "exact-core",
  "exact-core-engine",
+ "exact-core-layout",
  "exact-core-link",
  "exact-core-plan",
  "exact-data-actor-api",
@@ -4433,8 +4435,10 @@ dependencies = [
  "exact-plan",
  "exact-scene",
  "exact-schema",
+ "exact-vector",
  "exact-windows-editor",
  "exact-windows-password",
+ "exact-windows-raster",
  "getrandom 0.4.4",
  "image",
  "png",
@@ -4444,6 +4448,44 @@ dependencies = [
  "windows-core",
  "windows-numerics",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "exact-windows-api"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-core-link",
+ "exact-core-plan",
+ "exact-core-route",
+ "exact-kernel-style",
+ "exact-linux-api",
+ "exact-plan",
+ "exact-schema",
+ "exact-vector",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
+name = "exact-windows-app"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-core-plan",
+ "exact-js-ibex-compile",
+ "exact-linux",
+ "exact-plan",
+ "exact-windows",
+ "exact-windows-api",
+ "exact-windows-editor",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
@@ -4487,6 +4529,14 @@ dependencies = [
  "exact-windows-editor",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "exact-windows-raster"
+version = "0.1.0"
+dependencies = [
+ "exact-vector",
+ "tiny-skia",
 ]
 
 [[package]]
