@@ -33,6 +33,10 @@ fn eager_column_fill_matches_the_literal_height_on_ios() {
     assert_eq!(literal[0].height, 12 * 64);
     assert!(literal[1..].iter().all(|rect| rect.height == 6 * 64));
     assert_eq!(frames(TRACK), literal);
+    for limit in ["min-height=6", "max-height=6"] {
+        let constrained = TRACK.replace("height=6", &format!("height=6 {limit}"));
+        assert_eq!(frames(&constrained), literal, "{limit}");
+    }
 }
 
 #[test]
@@ -40,7 +44,13 @@ fn eager_column_fill_needs_a_single_child_and_a_definite_track() {
     for (from, to) in [
         ("height=6", ""),
         ("height=6", r#"height=(item == "a" ? "6px" : "auto")"#),
+        ("height=6", r#"height=(item == "a" ? 6 : 8) min-height=6"#),
+        (
+            "height=6",
+            r#"height=(item == "a" ? 6 : 8) min-height=(item == "a" ? 6 : 8)"#,
+        ),
         ("height=6", "height=6.01"),
+        ("height=6", "height=6 min-height=8"),
         ("height=6", "height=6 max-height=4"),
         ("height=6", "height=6 padding-top=1"),
         ("height=6", "height=6 padding-left=1"),
@@ -85,6 +95,8 @@ fn eager_percentage_height_needs_an_exact_block_basis() {
     let fill = r#"height="100%""#;
     for (height, child) in [
         ("height=64", fill),
+        ("height=64 min-height=64", fill),
+        ("height=64 max-height=64", fill),
         ("height=64", r#"height="50%""#),
         ("height=100", r#"height="10%""#),
         ("height=100", r#"height="70%""#),

@@ -435,6 +435,19 @@ fn fixed_height(p: &Plan, id: NodesId) -> bool {
     style(p, id, StyleId::Height).is_some_and(|b| every_value(p, &b, |v| fixed(v).is_some()))
 }
 
+fn unique_style_binding(p: &Plan, id: NodesId, key: StyleId) -> Option<BindingsRow> {
+    let mut values = bindings(p, id).filter(|b| b.is_style(key));
+    values.next().filter(|_| values.next().is_none())
+}
+
+fn literal_style_units(p: &Plan, binding: &BindingsRow) -> Option<i32> {
+    let value = crate::literal_value(p, binding).filter(|v| {
+        v.as_str()
+            .is_none_or(|s| crate::theme::any_token(p, s).is_none())
+    })?;
+    layout_units(&value)
+}
+
 fn placed_by_parent(b: &BindingsRow) -> bool {
     !(b.kind == BindingKind::Prop
         && matches!(
@@ -478,33 +491,28 @@ fn flow_block<const COMPONENTS: bool>(p: &Plan, id: NodesId) -> bool {
 }
 
 // A border style alone can consume the default width inside the declared height.
-fn exact_block_heights<const COMPONENTS: bool>(p: &Plan, id: NodesId) -> Option<Vec<i32>> {
+fn exact_block_heights<const C: bool, const F: bool>(p: &Plan, id: NodesId) -> Option<Vec<i32>> {
     use StyleId::*;
-    let in_flow = match crate::sites::enclosing(p, id) {
-        Some(outer) => flow_block::<COMPONENTS>(p, outer),
-        // A component body or slot fill can mount in a flex container without a declared parent.
-        None => p.node(id).arm.is_none(),
-    };
-    if !in_flow || !flow_block::<COMPONENTS>(p, id) {
+    let in_flow = crate::sites::enclosing(p, id)
+        .map_or(p.node(id).arm.is_none(), |outer| flow_block::<C>(p, outer));
+    if !in_flow || (!F && !flow_block::<C>(p, id)) {
         return None;
     }
     let mut heights = Vec::new();
+    let height = unique_style_binding(p, id, Height).and_then(|b| literal_style_units(p, &b));
     for (key, b) in style_bindings(p, id) {
         match key {
             Height
-                if local_values::<COMPONENTS>(p, id, &b, |v| {
-                    layout_units(v).is_some_and(|u| {
-                        heights.push(u);
-                        true
-                    })
+                if local_values::<C>(p, id, &b, |v| {
+                    layout_units(v).map(|u| heights.push(u)).is_some()
                 }) => {}
+            MinHeight | MaxHeight
+                if height.is_some_and(|h| literal_style_units(p, &b) == Some(h)) => {}
             Height | MinHeight | MaxHeight | PaddingTop | PaddingBottom | BorderWidthTop
             | BorderWidthBottom | BorderStyleTop | BorderStyleBottom => return None,
             _ => {}
         }
     }
-    heights.sort_unstable();
-    heights.dedup();
     (!heights.is_empty()).then_some(heights)
 }
 
@@ -546,13 +554,12 @@ fn full_column_height<const COMPONENTS: bool>(
     let Some(track) = p.node(id).parent else {
         return false;
     };
-    let required = [Display, FlexDirection, Height]
-        .into_iter()
-        .all(|k| style(p, track, k).is_some());
     fixed_children(track.0 as usize, 1)
         && fixed_children(id.0 as usize, 0)
         && crate::sites::enclosing(p, track).is_some_and(|n| flow_block::<COMPONENTS>(p, n))
-        && required
+        && style(p, track, Display).is_some()
+        && style(p, track, FlexDirection).is_some()
+        && exact_block_heights::<COMPONENTS, true>(p, track).is_some()
         && [track, id].into_iter().all(|node| {
             p.node(node).node_type == NodeType::View as u8
                 && bindings(p, node).all(|b| {
@@ -568,12 +575,13 @@ fn full_column_height<const COMPONENTS: bool>(
                             local_values::<COMPONENTS>(p, node, &b, |v| layout_units(v).is_some())
                         }
                         Some(PositionType) => kw("static") || kw("relative"),
+                        Some(MinHeight | MaxHeight) if node != track => false,
                         Some(
-                            SafeArea | MinHeight | MaxHeight | FlexBasis | MarginTop | MarginBottom
-                            | PaddingTop | PaddingBottom | PaddingLeft | PaddingRight
-                            | BorderWidthTop | BorderWidthBottom | BorderWidthLeft
-                            | BorderWidthRight | BorderStyleTop | BorderStyleBottom
-                            | BorderStyleLeft | BorderStyleRight,
+                            SafeArea | FlexBasis | MarginTop | PaddingTop | MarginBottom
+                            | PaddingBottom | PaddingLeft | PaddingRight | BorderWidthTop
+                            | BorderWidthBottom | BorderWidthLeft | BorderWidthRight
+                            | BorderStyleTop | BorderStyleBottom | BorderStyleLeft
+                            | BorderStyleRight,
                         ) => false,
                         _ => true,
                     }
@@ -587,7 +595,7 @@ fn exact_eager_height<const COMPONENTS: bool>(p: &Plan, id: NodesId) -> bool {
         return false;
     }
     let Some(bases) = crate::sites::enclosing(p, id)
-        .and_then(|parent| exact_block_heights::<COMPONENTS>(p, parent))
+        .and_then(|parent| exact_block_heights::<COMPONENTS, false>(p, parent))
     else {
         return false;
     };
@@ -950,13 +958,8 @@ fn full_strip_height(
 ) -> bool {
     use exact_core::style_ir::StyleValue;
     let plain = |s: &str| crate::theme::any_token(p, s).is_none();
-    let unique = |node, key: StyleId| {
-        let mut values = bindings(p, node).filter(|b| b.is_style(key));
-        let first = values.next()?;
-        values.next().is_none().then_some(first)
-    };
     let keyword = |key, word: &str| {
-        unique(port, key)
+        unique_style_binding(p, port, key)
             .is_some_and(|b| every_value(p, &b, |v| v.as_str() == Some(word) && plain(word)))
     };
     if !keyword(StyleId::Display, "flex")
@@ -967,7 +970,7 @@ fn full_strip_height(
         return false;
     }
     for box_id in ancestors(p, id) {
-        let Some(b) = unique(box_id, StyleId::Height) else {
+        let Some(b) = unique_style_binding(p, box_id, StyleId::Height) else {
             return false;
         };
         let ok = every_value(p, &b, |v| {
