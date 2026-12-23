@@ -71,6 +71,14 @@ enum Justify {
 }
 
 impl Justify {
+    fn position(self) -> Option<(SelfPosition, bool)> {
+        match self {
+            Self::Normal => None,
+            Self::Legacy(edge) => Some((edge, true)),
+            Self::Fit(edge, safe) => Some((edge, safe)),
+        }
+    }
+
     fn fits_content(self) -> bool {
         matches!(self, Self::Fit(..))
     }
@@ -256,7 +264,7 @@ fn resolved_alignment(child: &BoxStyle, parent: &BoxStyle) -> GridAlignment {
 /// Read only by a development frame that leaves out the rule that such a
 /// block's margins adjoin as any block's do.
 fn aligned(s: &BoxStyle, text: &TextStyle, justify: Justify) -> bool {
-    !matches!(justify, Justify::Normal)
+    justify.position().is_some()
         || !plain_align(s.grid_item.align_self)
         || text.text_align != TextAlign::Start
 }
@@ -348,7 +356,7 @@ impl Child {
             (shrink || !f.rects().is_empty()) && !orthogonal && !s.uses_intrinsic_keyword(0);
         // Ordinary LTR placement starts at the margin edge regardless of the box width.
         let placement_uses_width = || {
-            !matches!(justify, Justify::Normal)
+            justify.position().is_some()
                 || parent_writing.direction == Direction::Rtl
                 || parent_writing
                     .axis_sides(0)
@@ -516,7 +524,7 @@ impl Child {
         self.band_closed = !self.float
             && self.r < self.l
             && (self.l > low && right > Some(self.y) || self.r < high && left > Some(self.y));
-        // An inherited float outside this content box leaves the full width
+        // A float outside this content box leaves the full width
         // available, even to a child that overflows it.
         if self.l > low || self.r < high {
             self.next = bands.next_bottom(y).map(|end| end - origin.y + start);
@@ -577,13 +585,10 @@ impl Child {
         } else {
             (self.r - self.l).max(Z) - width - lm.inline_low - lm.inline_high
         };
-        let start = match (start_auto, end_auto, self.justify) {
+        let start = match (start_auto, end_auto, self.justify.position()) {
             (true, true, _) => U::from_raw(spare.raw() / 2).max(Z),
             (true, false, _) => spare.max(Z),
-            (false, false, Justify::Fit(edge, safe)) => {
-                start + alignment_offset((edge, safe), spare)
-            }
-            (false, false, Justify::Legacy(edge)) => start + alignment_offset((edge, true), spare),
+            (false, false, Some(position)) => start + alignment_offset(position, spare),
             _ => start,
         };
         if rtl {
