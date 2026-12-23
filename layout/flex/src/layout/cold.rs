@@ -479,31 +479,11 @@ impl Layout {
                     self.phase = Phase::Minimum;
                 }
                 Phase::CrossFitAnswer(offer) => {
-                    let FrameAnswer::Intrinsic(sizes) = child_answer(ctx) else {
-                        panic!("expected hypothetical cross contributions")
-                    };
                     let item = &mut self.items[self.i];
                     let style = ctx.tree.style(item.node);
-                    let sizes = item.column_sizes(style, &self.c, sizes);
-                    let preferred = item.cross_preference(
-                        style,
-                        match offer {
-                            Available::Definite(width) => width,
-                            Available::MaxContent => sizes.max_content,
-                            Available::MinContent => sizes.min_content,
-                        },
-                        sizes,
-                    );
+                    let fitted = item.read_cross_fit(style, &self.c, ctx, offer);
                     // The final line can still change a stretch size or limit.
                     let measure = item.stretch || item.stretch_bound;
-                    let fitted = item.metrics.clamp(0, preferred);
-                    if !item.stretch {
-                        item.cross = Some(if item.stretch_bound {
-                            preferred
-                        } else {
-                            fitted
-                        });
-                    }
                     let mut question = item.layout_question(
                         style,
                         &self.c,

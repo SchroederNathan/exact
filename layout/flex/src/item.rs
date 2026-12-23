@@ -24,6 +24,14 @@ pub(crate) fn has_item_keywords(s: &BoxStyle) -> bool {
         || s.size[1].is_intrinsic_keyword()
 }
 
+// A ratio transfers an upper bound to the main axis. A column without
+// a ratio can instead need its minimum width when the line breaks change.
+enum CrossLimit {
+    None,
+    RatioMaximum(U),
+    ColumnMinimum(U),
+}
+
 pub(crate) struct Item {
     pub node: NodeKey,
     pub mode: WritingMode,
@@ -50,7 +58,7 @@ pub(crate) struct Item {
     pub max_content_only: bool,
     pub cross: Option<U>, // border box
     cross_size_suggestion: Option<U>,
-    fitted_cross_max: Option<U>,
+    cross_limit: CrossLimit,
     pub natural: U,
     pub natural_cross: bool,
     pub relative: bool,
@@ -203,7 +211,7 @@ impl Item {
             max_content_only: false,
             cross,
             cross_size_suggestion: transfer_cross,
-            fitted_cross_max: None,
+            cross_limit: CrossLimit::None,
             natural: ZERO,
             natural_cross: false,
             relative: s.position == Position::Relative,
@@ -303,8 +311,12 @@ impl Item {
             } else {
                 a != 0 || self.cross_size_suggestion.is_none()
             };
+            let fitted = match self.cross_limit {
+                CrossLimit::RatioMaximum(max) => Some(max),
+                _ => None,
+            };
             if let Some(upper) = self.metrics.max[cross]
-                .or(self.fitted_cross_max)
+                .or(fitted)
                 .filter(|_| cross_max_caps_content)
                 .and_then(|max| self.metrics.ratio(s, a, max.max(self.metrics.min[cross])))
             {
@@ -594,6 +606,14 @@ impl Item {
             return Ok(self.inline_preference(available, sizes));
         }
         if !self.metrics.has_ratio() {
+            if c.main == 1
+                && c.inner[0].is_some()
+                && !self.definite_main(c)
+                && crate::intrinsic::wraps_as_column(s)
+                && (s.min_size[1].reads_basis(calc) || s.max_size[1].reads_basis(calc))
+            {
+                self.cross_limit = CrossLimit::ColumnMinimum(sizes.min_content);
+            }
             let width = self.cross_preference(s, available, sizes);
             return Ok(self.metrics.clamp(0, width));
         }
@@ -646,7 +666,7 @@ impl Item {
                 inline = m.constrain_ratio_inline(s, inline);
             }
             if s.max_size[0].is_intrinsic_keyword() {
-                self.fitted_cross_max = Some(max);
+                self.cross_limit = CrossLimit::RatioMaximum(max);
             }
             if let Some(cross) = self.cross_size_suggestion {
                 inline = cross.min(max).max(min);
@@ -882,12 +902,16 @@ impl Item {
         tree.deps(self.node).available_block != 0
             || tree.hints(self.node).intrinsic_depends_on_block != 0
     }
+    fn fits_column_at_height(&self) -> bool {
+        matches!(self.cross_limit, CrossLimit::ColumnMinimum(_))
+    }
+
     // Distribution can give descendants a block basis in a parallel
     // column item or an orthogonal row item. Refit the item's inline size.
     pub fn refits_inline_size(&self, c: &Container, tree: &dyn LayoutTree) -> bool {
         self.axis == 1
             && self.cross.is_some()
-            && self.definite_main(c)
+            && (self.definite_main(c) || self.fits_column_at_height())
             && (self.needs_inline_fit || !self.stretch && self.metrics.size[0].is_none())
             && !self.metrics.has_ratio()
             && self.width_reads_height(tree)
@@ -919,7 +943,9 @@ impl Item {
         } else if leaf_fits_bounds(style, 0) {
             return None;
         } else if style.aspect_ratio.is_none()
-            && (self.needs_inline_fit || !self.stretch && style.size[0] == LengthValue::Auto)
+            && (self.needs_inline_fit
+                || self.fits_column_at_height()
+                || !self.stretch && style.size[0] == LengthValue::Auto)
         {
             let offer = match self.cross_offer(c) {
                 Some(room) => Available::Definite(room),
@@ -937,6 +963,14 @@ impl Item {
         } else {
             return None;
         };
+        // A cyclic block limit can change the sum of the column widths.
+        // Measure with the assigned height while keeping percentages indefinite.
+        if self.fits_column_at_height() {
+            space.fixed[0] = None;
+            space.available[0] = Available::MaxContent;
+            *kind = QuestionKind::Measure(*space);
+            return Some(offer);
+        }
         // The hypothetical width reads the distributed height even when
         // the flex basis does not make descendant percentages definite.
         if let Some((_, definite)) = &mut space.fixed[1] {
@@ -947,6 +981,48 @@ impl Item {
         space.ignore_own_bounds[0] |= self.stretch_bound;
         *kind = QuestionKind::Intrinsic(intrinsic_input(tree, self.node, space));
         Some(offer)
+    }
+
+    pub fn read_cross_fit(
+        &mut self,
+        style: &BoxStyle,
+        c: &Container,
+        ctx: &StepContext<'_>,
+        offer: Available,
+    ) -> U {
+        let sizes = match child_answer(ctx) {
+            FrameAnswer::Intrinsic(sizes) => self.column_sizes(style, c, sizes),
+            FrameAnswer::Layout(id) => {
+                let CrossLimit::ColumnMinimum(min_content) = self.cross_limit else {
+                    unreachable!()
+                };
+                let width = logical_size(style.writing, ctx.arena.with(id, |f| f.size))[0];
+                MinMaxSizes {
+                    min_content,
+                    max_content: width.max(min_content),
+                }
+            }
+        };
+        let available = match offer {
+            Available::Definite(width) => width,
+            Available::MaxContent => sizes.max_content,
+            Available::MinContent => sizes.min_content,
+        };
+        let preferred = self.cross_preference(style, available, sizes);
+        let fitted = self.metrics.clamp(0, preferred);
+        // If the width stays the same, the original line still supplies
+        // the height. Only a new fit needs to break at that height.
+        if self.fits_column_at_height() && self.cross == Some(fitted) {
+            self.cross_limit = CrossLimit::None;
+        }
+        if !self.stretch {
+            self.cross = Some(if self.stretch_bound {
+                preferred
+            } else {
+                fitted
+            });
+        }
+        fitted
     }
 
     /// The distributed height can supply a column item's automatic or
@@ -1050,6 +1126,7 @@ impl Item {
         let definite = self.definite_main(c);
         let natural_column = a == 1
             && !definite
+            && !self.fits_column_at_height()
             && crate::intrinsic::wraps_as_column(s)
             && self.metrics.size[1].is_none()
             && self

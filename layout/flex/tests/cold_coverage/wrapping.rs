@@ -313,19 +313,43 @@ fn a_balanced_column_keeps_one_line_at_its_own_content_height() {
             in_column(parent.clone(), column.clone(), 0., 0.),
             [100., 0., 0.].map(px)
         );
-        // The parent can still shrink the column to zero.
         parent.max_size[1] = Px(0.);
         assert_eq!(
             in_column(parent, column.clone(), 10., 0.),
             [100., 0., 50.].map(px)
         );
-        // A minimum raises the content height without limiting the line.
         column.min_size[1] = Px(5.);
         assert_eq!(
             in_column(container(), column, 10., -20.),
             [100., 5., 0.].map(px)
         );
     }
+}
+
+#[test]
+fn an_indefinite_column_refits_only_when_the_line_breaks_change_its_width() {
+    use LengthValue::{Auto, Percent, Px};
+    let parent = BoxStyle {
+        align_items: AlignItems::FlexStart,
+        ..container()
+    };
+    let mut column = BoxStyle {
+        flex_wrap: FlexWrap::Balance,
+        max_size: [Auto, Percent(0.8)],
+        ..wrapping()
+    };
+    assert_eq!(
+        in_column(parent.clone(), column.clone(), 0., 0.),
+        [80., 0., 40.].map(px)
+    );
+    column.max_size[0] = Px(40.);
+    assert_eq!(
+        in_column(parent.clone(), column.clone(), 0., 0.),
+        [40., 0., 0.].map(px)
+    );
+    column.max_size[0] = Auto;
+    column.gap[1] = Percent(0.1);
+    assert_eq!(in_column(parent, column, 10., 0.), [40., 20., 0.].map(px));
 }
 
 #[test]
@@ -376,7 +400,6 @@ fn a_content_basis_measures_wrapped_lines_at_the_preferred_height() {
         min_size: [Auto, Px(0.)],
         ..wrapping()
     };
-    // The two 10 px items form separate columns. The tallest line sets the basis.
     assert_eq!(
         in_column(parent, column.clone(), 10., 0.),
         [80., 10., 40.].map(px)

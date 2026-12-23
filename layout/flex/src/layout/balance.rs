@@ -99,8 +99,7 @@ impl Balance {
             self.search(i + 1..range.starts.end, end..range.ends.end);
         } else if self.start > 0
             && (self.start == self.group.start
-                // At zero inner size the pinned browser puts even zero-sized
-                // items on separate balanced lines.
+                // A zero limit puts even empty items on separate lines (LLP 1186.000 S5.3).
                 || self.limit > 0 && remaining(self.start - 1, self.group.start) >= 0)
         {
             self.start -= 1;
