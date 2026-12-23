@@ -712,9 +712,14 @@ fn eager_flex_width_accepts_a_full_width_list_in_a_row_with_width() {
         (r#"width="100%""#, r#"width="100%" max-width=0"#),
         (r#"width="100%""#, r#"width="100%" flex=1"#),
     ] {
-        let source = source.replace(from, to);
-        let gaps = admit(&compile(&source)).unwrap().missing;
-        assert_eq!(gaps.get("list.eager-cross-size"), Some(&1), "{source}");
+        let plan = compile(&source.replace(from, to));
+        let gaps = admit(&plan).unwrap().missing;
+        assert_eq!(gaps.get("list.eager-cross-size"), Some(&1), "{to}");
+        let refusal = super::boot(&plan, 1, Constraints::default(), StyleColumn::Web).err();
+        let refusal = refusal.unwrap();
+        for remedy in ["`flex=1`", "`width=\"100%\"`"] {
+            assert!(refusal.contains(remedy), "{refusal}");
+        }
     }
     for sibling in [
         "view width=80",
