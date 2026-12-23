@@ -742,9 +742,8 @@ enum FlexRole {
     Sibling,
 }
 
-// The row supplies a lower bound in layout units. Reserve a fixed sibling's
-// whole width and one unit per equal share, including the scroll port.
-fn flex_units(p: &Plan, id: NodesId, role: FlexRole) -> Option<i32> {
+// Lower-bound row width plus fixed items and one unit per equal share.
+fn flex_units(p: &Plan, id: NodesId, role: FlexRole, parent_width: Option<i32>) -> Option<i32> {
     use StyleId::*;
     let row = role == FlexRole::Row;
     let mut seen = exact_schema::StyleMask::EMPTY;
@@ -779,6 +778,9 @@ fn flex_units(p: &Plan, id: NodesId, role: FlexRole) -> Option<i32> {
             Display if row && v.as_str() == Some("flex") => {}
             FlexDirection if row && matches!(v.as_str(), Some("row" | "row-reverse")) => {}
             Width if row && v.as_str() == Some("100%") => {}
+            Width if role == FlexRole::Port && v.as_str() == Some("100%") => {
+                width = Some(parent_width?)
+            }
             Width => width = Some(layout_units(&v)?),
             MinWidth => minimum = Some(layout_units(&v)?),
             FlexGrow if row || v.as_number() == Some(1.) => {}
@@ -795,7 +797,7 @@ fn flex_units(p: &Plan, id: NodesId, role: FlexRole) -> Option<i32> {
         // automatic minimum could consume the port's share.
         (true, true, None, Some(0)) => Some(1),
         (true, true, None, None) if role == FlexRole::Port => Some(1),
-        (false, false, Some(n), None | Some(0)) if role == FlexRole::Sibling => Some(n),
+        (false, false, Some(n), None | Some(0)) if n > 0 || role == FlexRole::Sibling => Some(n),
         _ => None,
     }
 }
@@ -815,9 +817,12 @@ fn positive_flex_width(p: &Plan, port: NodesId) -> bool {
     {
         return false;
     }
-    let Some(mut available) = flex_units(p, row, FlexRole::Row) else {
+    let Some(mut available) = flex_units(p, row, FlexRole::Row, None) else {
         return false;
     };
+    let parent_width = style(p, row, StyleId::Width).and_then(|b| {
+        crate::literal_value(p, &b).and_then(|v| (layout_units(&v)? > 0).then_some(available))
+    });
     for (i, node) in p
         .nodes
         .iter()
@@ -830,13 +835,10 @@ fn positive_flex_width(p: &Plan, port: NodesId) -> bool {
         } else {
             FlexRole::Sibling
         };
-        if !matches!(
-            NodeType::from_wire(node.node_type),
-            Some(NodeType::View | NodeType::List)
-        ) {
+        let Some(NodeType::View | NodeType::List) = NodeType::from_wire(node.node_type) else {
             return false;
-        }
-        let Some(required) = flex_units(p, id, role) else {
+        };
+        let Some(required) = flex_units(p, id, role, parent_width) else {
             return false;
         };
         available -= required;
