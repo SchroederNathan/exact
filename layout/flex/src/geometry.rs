@@ -163,7 +163,6 @@ pub(crate) struct Container {
 }
 
 // A cyclic percentage contributes zero, leaving the fixed part of calc().
-// A fitted inline size resolves the gap even with an indefinite flex basis.
 pub(crate) fn resolve_gap(
     value: LengthValue,
     basis: Option<U>,
@@ -174,6 +173,8 @@ pub(crate) fn resolve_gap(
         .max(ZERO))
 }
 
+// The style table indexes each gap by the logical axis it occupies.
+// A fitted inline size resolves that gap even with an indefinite flex basis.
 pub(crate) fn gaps(
     style: &BoxStyle,
     basis: [Option<U>; 2],

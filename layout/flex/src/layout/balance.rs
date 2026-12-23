@@ -77,7 +77,7 @@ impl Balance {
             if slack >= 0 || j == i + 1 {
                 let cost = self.boundaries[j].cost + i128::from(slack).pow(2);
                 let best = &mut self.boundaries[i];
-                // A tie keeps the longer first line, then the best suffix.
+                // A tie keeps the later break, giving the first line more items.
                 if best.end == 0 || cost <= best.cost {
                     best.cost = cost;
                     best.end = j;

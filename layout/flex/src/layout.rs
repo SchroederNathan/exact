@@ -540,6 +540,7 @@ impl Layout {
     fn finish_lines(&mut self) {
         let a = self.c.main;
         if let Some(l) = self.lines.last() {
+            debug_assert_eq!(l.end, self.items.len());
             self.natural_main = self.natural_main.max(l.hypothetical.saturate_to_unit());
         }
         let mut content = self.natural_main;
@@ -1167,6 +1168,7 @@ impl Layout {
                         .wrap_limit()
                         .filter(|_| parent.flex_wrap.is_balanced() && self.items.len() > 1)
                     {
+                        debug_assert!(self.lines.len() == 1 && self.lines[0].end == 1);
                         self.balance.get_or_insert_with(Box::default).reset(
                             self.items.len(),
                             limit,
