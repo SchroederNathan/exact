@@ -59,6 +59,8 @@ pub(crate) struct Paragraph {
     source: usize,
     committed: usize,
     replay: usize,
+    /// The gaps kept from the boxes before the paragraph, which a replay starts from.
+    bands_before: Option<U>,
     start: LayoutPoint,
     initialized: bool,
     /// The line in hand moved below a float.
@@ -219,6 +221,7 @@ impl Paragraph {
             source: 0,
             committed: 0,
             replay: 0,
+            bands_before: None,
             start,
             initialized: false,
             moved: false,
@@ -711,6 +714,9 @@ impl Paragraph {
                     }
                     self.balanced = None;
                     self.replay = self.committed;
+                    let ex = f.extras();
+                    ex.dirty_exclusions |= ex.bands_from != self.bands_before;
+                    ex.bands_from = self.bands_before;
                 }
             } else {
                 self.placing = Some((float, restart));
@@ -935,10 +941,12 @@ impl Paragraph {
                 }
                 self.prepared = Some(p);
             }
+            self.bands_before = f.extras.as_deref().and_then(|ex| ex.bands_from);
         }
         let p = self.prepared.as_ref().unwrap();
         let origin = translate(f.origin(), self.start);
-        let retained = f.extras.as_deref().and_then(|ex| ex.bands_from);
+        let retained = f.extras.as_deref();
+        let retained = retained.map(|ex| (ex.bands_from, ex.dirty_exclusions));
         if let Some(ex) = f.extras.as_deref_mut().filter(|ex| !ex.rects.is_empty()) {
             if ex.index_floats() {
                 return InlineStep::Work(FrameStep::Continue);
@@ -1005,8 +1013,30 @@ impl Paragraph {
             Ready::Pending => InlineStep::Work(FrameStep::Continue),
             Ready::Ready(Some(line)) => {
                 let moved = core::mem::take(&mut self.moved);
+                // A line without height meets a float as one unit tall.
+                let top = line.block;
+                let bottom = top + line.height.max(U::from_raw(1));
+                // The gaps outlast a line only if it took the first of them. Each gap is wider
+                // than the one before, so the line's offer tells which it took.
+                let indent = if self.committed == self.replay {
+                    p.settings.indent
+                } else {
+                    Z
+                };
+                let offer = line.available + indent;
+                let first = |bottom: U| gaps(top, bottom, 1).first().copied();
+                let kept = !moved
+                    && floats.is_none_or(|(index, _)| {
+                        index.is_only_gap(rects, origin.y + top, origin.y + bottom)
+                            || first(top + U::from_raw(1)).is_some_and(|gap| {
+                                (gap.1 - gap.0).max(Z) == offer && first(bottom) == Some(gap)
+                            })
+                    });
                 if self.replay > 0 {
                     self.replay -= 1;
+                    if !kept {
+                        f.extras().bands_from = None;
+                    }
                 } else if let Some(&(_, node)) = self.deferred.front().filter(|&&(at, _)| {
                     !f.intrinsic()
                         && at >= line.source.start
@@ -1047,9 +1077,6 @@ impl Paragraph {
                         {
                             budget.layout_work.line_boxes += 1;
                         }
-                        // A line without height meets a float as one unit tall.
-                        let top = line.block;
-                        let bottom = top + line.height.max(U::from_raw(1));
                         let direction = p.line_direction(&line);
                         // An overfull line stays aligned to the start edge of
                         // its paragraph's resolved base, whatever `text-align`
@@ -1060,33 +1087,13 @@ impl Paragraph {
                                 p.settings.width
                             } else {
                                 gaps(top, bottom, 0)
-                                    .last()
+                                    .first()
                                     .map_or(p.settings.width, |&(_, right)| right)
                             };
                             (offer - line.origin - line.used).min(Z)
                         } else {
                             Z
                         };
-                        // The gaps outlast a line only if it took the first of them, from
-                        // which a hanging indent can put its start.
-                        let hang = match self.committed {
-                            1 => (Z - p.settings.indent).max(Z),
-                            _ => Z,
-                        };
-                        let (left, right) = match direction {
-                            Direction::Ltr => (line.origin + hang, line.origin + line.used),
-                            Direction::Rtl => (line.origin, line.origin + line.used - hang),
-                        };
-                        let first = |bottom: U| gaps(top, bottom, 1).first().copied();
-                        let kept = !moved
-                            && floats.is_none_or(|(index, _)| {
-                                index.is_only_gap(rects, origin.y + top, origin.y + bottom)
-                                    || first(top + U::from_raw(1)).is_some_and(|gap| {
-                                        gap.0 <= left
-                                            && right <= gap.1
-                                            && first(bottom) == Some(gap)
-                                    })
-                            });
                         // Only positioned boxes' places: no glyph, no forced
                         // break, no box of its own on the line.
                         let placeholders = f.applies(BlockRule::PlaceholderPhantomLine)
@@ -1116,8 +1123,8 @@ impl Paragraph {
             }
             Ready::Ready(None) => {
                 // The end of the text is no line, and leaves the gaps as they were.
-                if let Some(ex) = f.extras.as_deref_mut() {
-                    ex.bands_from = retained;
+                if let Some((ex, retained)) = f.extras.as_deref_mut().zip(retained) {
+                    (ex.bands_from, ex.dirty_exclusions) = retained;
                 }
                 let Some((_, node)) = self.deferred.pop_front() else {
                     return self.finish_pass(f, ctx);

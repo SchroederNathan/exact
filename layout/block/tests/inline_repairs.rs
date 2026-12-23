@@ -254,19 +254,29 @@ fn a_line_that_passes_over_a_gap_hides_it_from_the_next_block() {
         (160., 20.),
         (140., 60.),
     ];
-    for (floats, height, indent, text, x) in [
-        (short, 70., 0., "aa", 160),
-        (short, 70., 0., "aaa", 120),
+    for (floats, height, width, indent, text, x) in [
+        (short, 70., 200., 0., "aa", 160),
+        (short, 70., 200., 0., "aaa", 120),
         // A hanging indent starts the line before the gap it takes.
-        (short, 70., -1., "aa", 160),
-        (short, 70., -8., "aaa", 160),
-        (short, 70., -7., "aaa", 120),
+        (short, 70., 200., -1., "aa", 160),
+        (short, 70., 200., -8., "aaa", 160),
+        (short, 70., 200., -7., "aaa", 120),
+        // A word overflows the first gap where that gap is as wide as its paragraph.
+        (short, 70., 40., 0., "aaa", 160),
+        (short, 70., 80., 0., "aaa", 120),
         // The line after a forced break takes the first gap at its own height.
-        (short, 82., 0., "aaa\naa", 120),
-        // The paragraph is taller than its line.
-        (long, 100., 0., "aa", 120),
+        (short, 82., 200., 0., "aaa\naa", 120),
+        (short, 70., 200., 0., "aaa\na", 120),
+        // The paragraph is taller than its line. A second line takes the first gap it meets.
+        (long, 100., 200., 0., "aa", 120),
+        (long, 100., 200., 0., "aa\na", 160),
     ] {
-        for (nested, budget) in [(false, 1), (false, u32::MAX), (true, 1), (true, u32::MAX)] {
+        for (nested, floating, budget) in [
+            (false, false, 1),
+            (false, true, 1),
+            (true, false, 1),
+            (true, true, u32::MAX),
+        ] {
             let mut tree = SimpleTree::default();
             let root = tree.insert(None, block());
             for (i, &(width, height)) in floats.iter().enumerate() {
@@ -283,7 +293,9 @@ fn a_line_that_passes_over_a_gap_hides_it_from_the_next_block() {
             let mut empty = sized(0., 0.);
             empty.display = Display::FlowRoot;
             tree.insert(Some(root), empty);
-            let mut first = tree.insert(Some(root), sized(200., height));
+            let mut paragraph = sized(width, height);
+            paragraph.margin[3] = LengthValue::Px(200. - width);
+            let mut first = tree.insert(Some(root), paragraph);
             if nested {
                 first = tree.insert(Some(first), block());
             }
@@ -292,8 +304,28 @@ fn a_line_that_passes_over_a_gap_hides_it_from_the_next_block() {
                 ..TextStyle::default()
             };
             style.properties_mut().indent.amount = LengthValue::Px(indent);
-            tree.set_text_style(first, style);
-            tree.set_text(first, text.into());
+            tree.set_text_style(first, style.clone());
+            if floating {
+                // A float before the last character breaks the text again from its first line.
+                let inline = BoxStyle {
+                    display: Display::Inline,
+                    ..block()
+                };
+                let mut float = sized(5., 2.);
+                float.float = FloatSide::Left;
+                let outer = tree.insert(Some(first), inline.clone());
+                let (before, last) = text.split_at(text.len() - 1);
+                for part in [Some(before), None, Some(last)] {
+                    let node = part.map_or(&float, |_| &inline).clone();
+                    let node = tree.insert(Some(outer), node);
+                    if let Some(text) = part {
+                        tree.set_text_style(node, style.clone());
+                        tree.set_text(node, text.into());
+                    }
+                }
+            } else {
+                tree.set_text(first, text.into());
+            }
             let next = tree.insert(Some(root), block());
             tree.set_text(next, "aa".into());
             let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
@@ -305,7 +337,7 @@ fn a_line_that_passes_over_a_gap_hides_it_from_the_next_block() {
             assert_eq!(
                 [next.offset.x + line.1, next.offset.y + line.2],
                 [px(x), px(height as i32)],
-                "after {text:?} in {height} px, indent: {indent}, nested: {nested}"
+                "after {text:?} in {width} by {height} px, indent: {indent}, nested: {nested}, floating: {floating}"
             );
         }
     }
