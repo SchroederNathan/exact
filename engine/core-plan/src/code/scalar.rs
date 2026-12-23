@@ -55,7 +55,6 @@ fn choice<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         pending: Vec::new(),
     };
     let mut types = Types::default();
-    let mut kind = None;
     let root = Body {
         arm,
         expr: b.expr,
@@ -63,13 +62,21 @@ fn choice<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         depth: 0,
         save: None,
     };
-    let computed = FILTER && ROWS == 2;
+    // Direct readers can check each body once from its declared inputs.
+    // Even an empty suspension stack can link its cleanup into the product.
+    if !FILTER || ROWS != 2 {
+        let value = check(p, b, root, &mut checked, &mut types, None)?;
+        while let Some(input) = checked.pending.pop() {
+            check(p, b, input, &mut checked, &mut types, None)?;
+        }
+        return Some(value.0);
+    }
+    let mut kind = None;
     let mut suspended = Vec::new();
     let mut current = Some((root, Resume::default()));
     while let Some((body, mut resume)) = current {
         let start = checked.pending.len();
-        let state = computed.then_some(&mut resume);
-        match check(p, b, body, &mut checked, &mut types, state) {
+        match check(p, b, body, &mut checked, &mut types, Some(&mut resume)) {
             Some(value) => {
                 if let Some(at) = body.save {
                     *checked.seen.by_index_mut(at) = Some(value);
@@ -79,14 +86,13 @@ fn choice<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             }
             // A computed payload can carry a bound absent from the plan's
             // declared type. Finish that input before checking its consumer.
-            None if computed && resume.mode().is_some() => suspended.push((start, body, resume)),
+            None if resume.mode().is_some() => suspended.push((start, body, resume)),
             None => return None,
         }
         // Resume the innermost consumer once all the inputs it queued have finished.
-        current = if computed
-            && suspended
-                .last()
-                .is_some_and(|(at, ..)| *at == checked.pending.len())
+        current = if suspended
+            .last()
+            .is_some_and(|(at, ..)| *at == checked.pending.len())
         {
             let (_, body, resume) = suspended.pop()?;
             Some((body, resume))
