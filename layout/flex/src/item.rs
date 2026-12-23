@@ -990,6 +990,7 @@ impl Item {
         } else if style.aspect_ratio.is_none()
             && (self.needs_inline_fit
                 || self.fits_column_at_height()
+                || style.size[0].is_intrinsic_keyword()
                 || style.size[0] == LengthValue::Auto
                     // The widest item sizes its line before that line stretches it.
                     && (!self.stretch

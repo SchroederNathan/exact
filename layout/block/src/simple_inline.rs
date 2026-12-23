@@ -456,6 +456,13 @@ fn try_answer_cold_block_inner(
         }
         if child.self_collapsing {
             pending = margin(join(strut, child.end_margin_strut), m.bottom);
+            if let Some(sc) = &mut scroll_content {
+                sc.include_block_flow_end(
+                    cursor
+                        .add_unit(sum(pending))
+                        .add_unit(metrics.padding.bottom),
+                );
+            }
             if child_adjoins {
                 leading = pending;
                 resolved_leading = sum(leading);
@@ -474,12 +481,6 @@ fn try_answer_cold_block_inner(
     let mut end_cursor = cursor;
     if (separate || metrics.measures_end_margin()) && !adjoins {
         end_cursor = end_cursor.add_unit(sum(pending));
-        if let Some(sc) = scroll_content
-            .as_mut()
-            .filter(|_| pending != MarginStrut::default())
-        {
-            sc.include_block_flow_end(end_cursor.add_unit(metrics.padding.bottom));
-        }
     }
     let height = metrics.used(1, end_cursor.sub_unit(metrics.start.y).saturate_to_unit());
     let size = LayoutSize {

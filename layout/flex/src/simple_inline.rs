@@ -25,13 +25,12 @@ use leaf_cross::measure_leaf_cross;
 use patch::{resolve_flex_child_container, try_patch_prev_flex};
 use record::{flex_prev_keep_serial, record_flex_child_obs};
 use support::{
-    all_zero_edges, block_has_only_abs_children, child_layout_space, cold_child_intrinsic,
-    fill_deferred_minimums, fill_minimum, held_max_content_width, insert_childless,
-    item_max_content_width, leaf_widths, prebuilt_info, ratio_minimum, ratio_transfer,
-    reads_incoming_percent, reads_main, resolve_border_axis, resolve_line_flex,
-    root_container_is_simple, stands_at_its_size, validate_flex_children, ContainerMetrics, OptU,
-    PrebuiltGuard, SimpleItem, SimpleLine, ALLOW_BLOCK, ALLOW_GRID, ALLOW_LEAF, MAX_INLINE_ITEMS,
-    MAX_VEC_INLINE_ITEMS,
+    block_has_only_abs_children, child_layout_space, cold_child_intrinsic, fill_deferred_minimums,
+    fill_minimum, held_max_content_width, insert_childless, item_max_content_width, leaf_widths,
+    prebuilt_info, ratio_minimum, ratio_transfer, reads_incoming_percent, reads_main,
+    resolve_line_flex, root_container_is_simple, stands_at_its_size, validate_flex_children,
+    ContainerMetrics, OptU, PrebuiltGuard, SimpleBox, SimpleItem, SimpleLine, ALLOW_BLOCK,
+    ALLOW_GRID, ALLOW_LEAF, MAX_INLINE_ITEMS, MAX_VEC_INLINE_ITEMS,
 };
 
 #[inline(never)]
@@ -86,11 +85,13 @@ fn solve_simple_flex_items(
         } else {
             None
         };
-        let pad = if all_zero_edges(&cs.padding) {
-            [ZERO; 4]
-        } else {
-            resolve_nonneg_edges(&cs.padding, item_basis[0], calc).ok()?
-        };
+        let SimpleBox {
+            padding,
+            edges,
+            min,
+            max,
+            size,
+        } = SimpleBox::resolve(cs, item_basis, item_basis[0], [false; 2], calc)?;
         let (margin, auto_margin) = if all_zero_edges(&cs.margin) {
             ([ZERO; 4], 0u8)
         } else {
@@ -106,38 +107,6 @@ fn solve_simple_flex_items(
             }
             (m, am)
         };
-        let border = cs.border;
-        let edges = [
-            pad[3] + pad[1] + border.left + border.right,
-            pad[0] + pad[2] + border.top + border.bottom,
-        ];
-        let mut min = edges;
-        let mut max = [None; 2];
-        let mut size = [None; 2];
-        for axis in 0..2 {
-            if cs.min_size[axis] != LengthValue::Auto && !cs.min_size[axis].is_zero_px() {
-                min[axis] = simple_minimum(cs, axis, item_basis[axis], edges[axis], calc)?;
-            }
-            if cs.size[axis] != LengthValue::Auto {
-                size[axis] = resolve_border_axis(
-                    cs.size[axis],
-                    item_basis[axis],
-                    cs.box_sizing,
-                    edges[axis],
-                    calc,
-                )?;
-            }
-            if cs.max_size[axis] != LengthValue::Auto {
-                cold_path();
-                max[axis] = resolve_border_axis(
-                    cs.max_size[axis],
-                    item_basis[axis],
-                    cs.box_sizing,
-                    edges[axis],
-                    calc,
-                )?;
-            }
-        }
         let cross_auto = if b == 0 {
             (auto_margin & ((1 << 3) | (1 << 1))) != 0
         } else {
@@ -156,8 +125,8 @@ fn solve_simple_flex_items(
         }
         let it = &mut items[n];
         it.node = ch;
-        it.padding = physical_sides(pad);
-        it.border = border;
+        it.padding = physical_sides(padding);
+        it.border = cs.border;
         it.edges = edges;
         it.margin = margin;
         it.min = min;
@@ -387,7 +356,7 @@ fn solve_simple_flex_items(
                 } else {
                     None
                 };
-                if c_definite[a] && measured.is_none() && may_read_basis(tree, ch, a) {
+                if c_definite[a] && measured.is_none() && info_may_read_basis(&cinfo, a) {
                     it.set_reads_definite_main(true);
                 }
                 if stretch
@@ -451,7 +420,7 @@ fn solve_simple_flex_items(
                 it.prebuilt_overflow = ov;
                 it.baselines = bl;
                 it.prebuilt_proof = pr;
-                if a == 1 && automatic_min && pref_ratio.is_none() && !cold.recording_obs() {
+                if a == 1 && automatic_min && pref_ratio.is_none() {
                     let sugg = sz[1]
                         .min(size[1].unwrap_or(U::MAX))
                         .min(max[1].unwrap_or(U::MAX));
@@ -858,7 +827,6 @@ fn solve_simple_flex_items(
             );
             let became_definite = |it: &SimpleItem| {
                 !it.cross_known.is_some()
-                    && may_read_basis(tree, it.node, b)
                     && reads_incoming_percent(tree, it.node, b, b == 1 && !it.max[1].is_some(), 8)
             };
             if final_cross == it.prebuilt_size[b]
@@ -870,10 +838,15 @@ fn solve_simple_flex_items(
             cold_path();
             // A column item's height was measured at its own max-content width. At the line's
             // width its content can be shorter, which changes the line: `None` leaves it.
-            let content_height =
-                b == 0 && !it.basis_definite() && it.prebuilt_size[1] == it.target + it.edges[1];
+            // The sole growing item was never measured: its height is the column's.
+            let content_height = b == 0
+                && it.obs_content_main()
+                && !it.basis_definite()
+                && it.prebuilt_size[1] == it.target + it.edges[1];
             let reads_height = content_height && reads_main(it, a, tree);
-            if reads_height || (b == 0 && !single_line && it.holds_taken_answer()) {
+            if reads_height
+                || (b == 0 && !single_line && it.holds_taken_answer() && cold.answers_generally())
+            {
                 return None;
             }
             let child_space =
@@ -1028,10 +1001,17 @@ fn solve_simple_flex_items(
                 let child_baseline =
                     if it.is_leaf() && a == 0 && it.stretch() && final_cross != it.cross_used {
                         let content_h = (h - it.edges[1]).max(ZERO);
-                        it.baselines.first.map(|bl| {
-                            let top_inset = it.padding.top + it.border.top;
-                            (bl - top_inset).min(content_h) + top_inset
-                        })
+                        let bottom = content_h + it.padding.top + it.border.top;
+                        let held = it.baselines.first > Some(bottom)
+                            && tree
+                                .leaf_source(it.node)
+                                .flatten()
+                                .is_none_or(|src| src.baseline_stays_in_box());
+                        if held {
+                            Some(bottom)
+                        } else {
+                            it.baselines.first
+                        }
                     } else {
                         it.baselines.first
                     };

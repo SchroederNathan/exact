@@ -22,27 +22,58 @@ pub(crate) fn physical(axis: usize, w: Writing) -> usize {
     axis ^ usize::from(vertical(w))
 }
 
+/// A percentage of an indefinite size counts as zero in a gap, also inside `calc()` (CSS
+/// Align 3 §8.3).
+pub(crate) fn used_gap(
+    gap: LengthValue,
+    basis: Option<U>,
+    calc: &CalcTable,
+) -> Result<U, UnitDiagnostic> {
+    let gap = resolve_length(gap, Some(basis.unwrap_or(ZERO)), calc)?;
+    Ok(gap.unwrap_or(ZERO).max(ZERO))
+}
+
 #[inline]
 pub(crate) fn side_array(s: LayoutSides) -> [U; 4] {
     [s.top, s.right, s.bottom, s.left]
 }
 
-/// The synchronous paths leave stretch and intrinsic keywords to the
-/// general solver. Their boxes have no reserved scrollbar gutter.
 #[inline]
-pub(crate) fn simple_minimum(
-    style: &BoxStyle,
-    axis: usize,
+pub(crate) fn all_zero_edges(edges: &[LengthValue; 4]) -> bool {
+    edges.iter().all(|v| v.is_zero_px())
+}
+
+#[inline]
+pub(crate) fn padding_for(
+    s: &BoxStyle,
     basis: Option<U>,
-    edges: U,
     calc: &CalcTable,
-) -> Option<U> {
-    let value = style.min_size[axis];
-    if matches!(value, LengthValue::Keyword(_)) {
-        return None;
+) -> Result<[U; 4], UnitDiagnostic> {
+    if all_zero_edges(&s.padding) {
+        Ok([ZERO; 4])
+    } else {
+        resolve_nonneg_edges(&s.padding, basis, calc)
     }
-    let size = resolve_minimum(value, basis, calc).ok()?;
-    Some(size.map_or(edges, |v| style.box_sizing.border_size(v, edges).max(edges)))
+}
+
+/// A keyword needs the general solver. An unresolved percentage has no definite size.
+#[inline]
+pub(crate) fn resolve_border_axis(
+    value: LengthValue,
+    basis: Option<U>,
+    box_sizing: BoxSizing,
+    edge: U,
+    calc: &CalcTable,
+) -> Option<Option<U>> {
+    match value {
+        LengthValue::Auto => Some(None),
+        LengthValue::Keyword(_) => None,
+        _ => Some(
+            resolve_length(value, basis, calc)
+                .ok()?
+                .map(|n| box_sizing.border_size(n, edge)),
+        ),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -67,11 +98,7 @@ impl BoxMetrics {
         container: Option<&ConstraintSpace>,
     ) -> Result<Self, UnitDiagnostic> {
         let include_gutter = container.is_some();
-        let padding = if s.padding.iter().all(|v| v.is_zero_px()) {
-            [ZERO; 4]
-        } else {
-            resolve_nonneg_edges(&s.padding, inline_basis, calc)?
-        };
+        let padding = padding_for(s, inline_basis, calc)?;
         let padding_edge = if include_gutter {
             s.padding_edge_inset()
         } else {
@@ -87,30 +114,26 @@ impl BoxMetrics {
         let mut size = [None; 2];
         let mut max = [None; 2];
         for a in 0..2 {
-            let border = |n| s.box_sizing.border_size(n, authored_edges[a]).max(edges[a]);
-            let resolve = |value: LengthValue| {
+            let resolve = |value: LengthValue, basis: Option<U>| {
                 if value.is_stretch() {
                     if let Some(space) = container {
                         return space.border_size(s, a, value, edges[a], calc);
                     }
-                    return resolve_stretch(s, a, basis[a], inline_basis, edges[a], calc);
+                    return resolve_stretch(s, a, basis, inline_basis, edges[a], calc);
                 }
-                Ok(resolve_length(value, basis[a], calc)?.map(border))
+                Ok(resolve_length(value, basis, calc)?
+                    .map(|n| s.box_sizing.border_size(n, authored_edges[a]).max(edges[a])))
             };
-            let minimum = s.min_size[a];
-            if minimum != LengthValue::Auto && !minimum.is_zero_px() {
-                min[a] = if minimum.is_stretch() {
-                    resolve(minimum)?
-                } else {
-                    resolve_minimum(minimum, basis[a], calc)?.map(border)
-                }
-                .unwrap_or(edges[a]);
+            if s.min_size[a] != LengthValue::Auto && !s.min_size[a].is_zero_px() {
+                let value = s.min_size[a];
+                let basis = basis[a].or_else(|| (!value.is_stretch()).then_some(ZERO));
+                min[a] = resolve(value, basis)?.unwrap_or(edges[a]);
             }
             if s.size[a] != LengthValue::Auto {
-                size[a] = resolve(s.size[a])?;
+                size[a] = resolve(s.size[a], basis[a])?;
             }
             if s.max_size[a] != LengthValue::Auto {
-                max[a] = resolve(s.max_size[a])?;
+                max[a] = resolve(s.max_size[a], basis[a])?;
             }
         }
         let ratio = AspectRatio::preferred(s.aspect_ratio)?;
@@ -199,8 +222,8 @@ pub(crate) fn gaps(
         return Ok([ZERO; 2]);
     }
     Ok([
-        resolve_nonneg_one(style.gap[0], basis[0], calc)?,
-        resolve_nonneg_one(style.gap[1], basis[1], calc)?,
+        used_gap(style.gap[0], basis[0], calc)?,
+        used_gap(style.gap[1], basis[1], calc)?,
     ])
 }
 

@@ -47,10 +47,14 @@ impl Layout {
         // If the line already fits the measured item, its content must
         // keep the percentage basis that produced that measurement.
         let measured_auto = parent.flex_wrap != FlexWrap::Nowrap || self.c.inner[b].is_none();
-        let unchanged_fit = (ratio_content_floor || item.cross.is_some())
-            && item.axis == 0
-            && measured_auto
-            && item.stretched(&self.c, line_cross) == item.natural;
+        let unchanged = item.axis == 0 && item.stretched(&self.c, line_cross) == item.natural;
+        let unchanged_fit =
+            unchanged && measured_auto && (ratio_content_floor || item.cross.is_some());
+        let adjusted = b == 1 && self.c.content_limits.any();
+        let line_cross = match self.c.inner[1] {
+            Some(given) if unchanged && !measured_auto && adjusted => given,
+            _ => line_cross,
+        };
         let stretch = (item.stretch && !unchanged_fit)
             .then_some((line_cross, measured_auto || self.c.stretches_definitely(b)));
         self.phase = Phase::PlaceAnswer;

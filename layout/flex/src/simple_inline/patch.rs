@@ -1,8 +1,8 @@
 //! Reuse of earlier layouts and chunk-shared incremental patching for `simple_inline` flex.
 use super::solve_simple_flex;
 use super::support::{
-    all_zero_edges, height_sets_width, needs_general_sizing, prebuilt_info, resolve_border_axis,
-    ContainerMetrics, PrebuiltGuard, SimpleItem,
+    height_sets_width, needs_general_sizing, prebuilt_info, ContainerMetrics, PrebuiltGuard,
+    SimpleBox, SimpleItem,
 };
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]
@@ -41,7 +41,7 @@ fn earlier_layout(
             it.set_obs_reused_prev(true);
             let taken = cold.prev_holds_taken;
             cold.answers_taken += u32::from(taken);
-            it.set_holds_taken_answer(cold.answers_generally() && taken);
+            it.set_holds_taken_answer(taken);
             it.obs_serial = 0;
             return Some(reused);
         }
@@ -60,7 +60,7 @@ fn earlier_layout(
     )?;
     it.obs_serial = 0;
     cold.answers_taken += 1;
-    it.set_holds_taken_answer(cold.answers_generally());
+    it.set_holds_taken_answer(true);
     Some(found)
 }
 
@@ -133,7 +133,7 @@ pub(super) fn resolve_flex_child_container(
     );
     (cold.prev_holds_taken, cold.prev_of_this_run) = outer;
     let id = id?;
-    it.set_holds_taken_answer(cold.answers_generally() && cold.answers_taken != taken);
+    it.set_holds_taken_answer(cold.answers_taken != taken);
     it.obs_serial = if cold.recording_obs() {
         cold.last_serial()
     } else {
@@ -306,16 +306,6 @@ fn try_patch_prev_flex_inner(
     }
     let tree = ctx.tree;
     let calc = tree.calc_table();
-    let c_pad = if all_zero_edges(&s.padding) {
-        [ZERO; 4]
-    } else {
-        resolve_nonneg_edges(&s.padding, space.padding_basis(), calc).ok()?
-    };
-    let c_border = s.border;
-    let c_edges = [
-        c_pad[3] + c_pad[1] + c_border.left + c_border.right,
-        c_pad[0] + c_pad[2] + c_border.top + c_border.bottom,
-    ];
     if s.size[1] != LengthValue::Auto
         || space.fixed[1].is_some()
         || (!space.ignore_own_bounds[1]
@@ -324,57 +314,30 @@ fn try_patch_prev_flex_inner(
     {
         return None;
     }
-    let mut c_min0 = c_edges[0];
-    let mut c_max0 = None;
-    if !space.ignore_own_bounds[0] {
-        if s.min_size[0] != LengthValue::Auto && !s.min_size[0].is_zero_px() {
-            c_min0 = simple_minimum(s, 0, space.percent_basis[0], c_edges[0], calc)?;
-        }
-        if s.max_size[0] != LengthValue::Auto {
-            c_max0 = resolve_border_axis(
-                s.max_size[0],
-                space.percent_basis[0],
-                s.box_sizing,
-                c_edges[0],
-                calc,
-            )?;
-        }
-    }
-    let c_size0 = if s.size[0] != LengthValue::Auto && !space.ignore_own_size[0] {
-        resolve_border_axis(
-            s.size[0],
-            space.percent_basis[0],
-            s.box_sizing,
-            c_edges[0],
-            calc,
-        )?
-    } else {
-        None
-    };
-    let clamp0 = |v: U| v.min(c_max0.unwrap_or(U::MAX)).max(c_min0);
+    let bounds = SimpleBox::container(s, space, calc)?;
     let target_w = if let Some((fw, _)) = space.fixed[0] {
         fw
-    } else if let Some(sw) = c_size0 {
-        clamp0(sw)
+    } else if let Some(sw) = bounds.size[0].filter(|_| !space.ignore_own_size[0]) {
+        bounds.clamp(0, sw)
     } else if let Available::Definite(offer) = space.available[0] {
         if space.ignore_own_size[0] {
             return None;
         }
-        clamp0(offer)
+        bounds.clamp(0, offer)
     } else {
         return None;
     };
-    let c_inner0 = (target_w - c_edges[0]).max(ZERO);
+    let c_inner0 = (target_w - bounds.edges[0]).max(ZERO);
     let item_basis = [Some(c_inner0), None];
     let m = ContainerMetrics {
         node,
         a: usize::from(is_col),
         b: usize::from(!is_col),
-        c_pad,
-        c_border,
-        c_edges,
-        c_min: [c_min0, c_edges[1]],
-        c_max: [c_max0, None],
+        c_pad: bounds.padding,
+        c_border: s.border,
+        c_edges: bounds.edges,
+        c_min: bounds.min,
+        c_max: bounds.max,
         c_inner: [Some(c_inner0), None],
         c_definite: [true, false],
         fit_offer: None,
@@ -565,7 +528,7 @@ fn patch_column_flex(
 ) -> Option<FragmentId> {
     let tree = ctx.tree;
     let calc = tree.calc_table();
-    let row_gap = resolve_nonneg_one(s.gap[1], None, calc).ok()?;
+    let row_gap = used_gap(s.gap[1], None, calc).ok()?;
     let first = dirty[0];
     let last = dirty[dirty.len() - 1];
     let mut cum_dy = ZERO;
@@ -635,11 +598,7 @@ fn patch_column_flex(
                     return None;
                 }
             } else {
-                let cpad = if all_zero_edges(&cs.padding) {
-                    [ZERO; 4]
-                } else {
-                    resolve_nonneg_edges(&cs.padding, m.item_basis[0], calc).ok()?
-                };
+                let cpad = padding_for(cs, m.item_basis[0], calc).ok()?;
                 let edge0 = cpad[3] + cpad[1] + cs.border.left + cs.border.right;
                 let spec_w =
                     resolve_border_axis(cs.size[0], m.item_basis[0], cs.box_sizing, edge0, calc)??;
@@ -655,11 +614,7 @@ fn patch_column_flex(
                 Available::Definite(unit(i64::from(m.c_inner[0]?.raw()) - ms0));
         }
         if cs.size[1] != LengthValue::Auto {
-            let cpad = if all_zero_edges(&cs.padding) {
-                [ZERO; 4]
-            } else {
-                resolve_nonneg_edges(&cs.padding, m.item_basis[0], calc).ok()?
-            };
+            let cpad = padding_for(cs, m.item_basis[0], calc).ok()?;
             let edge1 = cpad[0] + cpad[2] + cs.border.top + cs.border.bottom;
             let fixed_h = resolve_border_axis(cs.size[1], None, cs.box_sizing, edge1, calc)??;
             child_space.fixed[1] = Some((fixed_h, Definite(true)));
@@ -867,11 +822,7 @@ fn patch_row_wrap_flex(
     let old_p = *list.get(di)?;
     let (old_space_id, old_sz) = ctx.arena.with(old_p.fragment, |f| (f.key.0, f.size));
     let old_w = old_sz.width;
-    let pad = if all_zero_edges(&cs.padding) {
-        [ZERO; 4]
-    } else {
-        resolve_nonneg_edges(&cs.padding, m.item_basis[0], calc).ok()?
-    };
+    let pad = padding_for(cs, m.item_basis[0], calc).ok()?;
     let edges_x = pad[3] + pad[1] + cs.border.left + cs.border.right;
     // Prove main width cannot have changed (definite basis <= old_w, automatic min <= basis).
     if cs.flex_basis == LengthValue::Auto && cs.size[0] != LengthValue::Auto {

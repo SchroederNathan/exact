@@ -519,6 +519,66 @@ impl Drop for PrebuiltGuard<'_> {
     }
 }
 
+pub(super) struct SimpleBox {
+    pub(super) padding: [U; 4],
+    pub(super) edges: [U; 2],
+    pub(super) min: [U; 2],
+    pub(super) max: [Option<U>; 2],
+    pub(super) size: [Option<U>; 2],
+}
+
+impl SimpleBox {
+    pub(super) fn container(
+        s: &BoxStyle,
+        space: &ConstraintSpace,
+        calc: &CalcTable,
+    ) -> Option<Self> {
+        Self::resolve(
+            s,
+            space.percent_basis,
+            space.padding_basis(),
+            space.ignore_own_bounds,
+            calc,
+        )
+    }
+
+    pub(super) fn resolve(
+        s: &BoxStyle,
+        basis: [Option<U>; 2],
+        inline: Option<U>,
+        ignore_bounds: [bool; 2],
+        calc: &CalcTable,
+    ) -> Option<Self> {
+        let padding = padding_for(s, inline, calc).ok()?;
+        let edges = edge_extents(s.writing, padding, s.border);
+        let mut min = edges;
+        let mut max = [None; 2];
+        let mut size = [None; 2];
+        for a in 0..2 {
+            let resolve =
+                |value, basis| resolve_border_axis(value, basis, s.box_sizing, edges[a], calc);
+            size[a] = resolve(s.size[a], basis[a])?;
+            if !ignore_bounds[a] {
+                if !s.min_size[a].is_zero_px() {
+                    min[a] = resolve(s.min_size[a], basis[a].or(Some(ZERO)))?.unwrap_or(edges[a]);
+                }
+                max[a] = resolve(s.max_size[a], basis[a])?;
+            }
+        }
+        Some(Self {
+            padding,
+            edges,
+            min,
+            max,
+            size,
+        })
+    }
+
+    pub(super) fn clamp(&self, axis: usize, v: U) -> U {
+        v.min(self.max[axis].unwrap_or(U::MAX)).max(self.min[axis])
+    }
+}
+
 pub(super) struct ContainerMetrics {
     pub(super) node: NodeKey,
     pub(super) a: usize,
@@ -598,7 +658,7 @@ fn read_stands(
 ) -> bool {
     let node = it.node;
     let s = ctx.tree.style(node);
-    if !it.holds_taken_answer() {
+    if axis == 1 && !(it.holds_taken_answer() && cold.answers_generally()) {
         let grid = s.display.child_solver() == Solver::Grid;
         // An edit does not tell a general answer it finds again from the cold solvers' own,
         // which hold no column that breaks and no grid that reads its height.
@@ -608,7 +668,10 @@ fn read_stands(
                     && !(grid && own_reads_block_basis(s, false, ctx.tree.calc_table())));
     }
     if axis == 0 {
-        crate::item::natural_width_item(ctx.tree, ctx.arena, node, s)
+        // An edit takes answers from earlier runs, which need no proof without a column that
+        // its given width can break or fit.
+        !cold.answers_generally() && !crate::intrinsic::holds_wrapping_column(ctx.tree, node)
+            || crate::item::natural_width_item(ctx.tree, ctx.arena, node, s)
     } else {
         (m.a == 1 && !m.c_definite[1] && crate::intrinsic::wraps_as_column(s))
             || natural_height_item(ctx.tree, ctx.arena, node, s)
@@ -973,26 +1036,6 @@ pub(super) fn can_simple_flex_subtree(
     }
 }
 
-#[inline(never)]
-pub(super) fn resolve_border_axis(
-    value: LengthValue,
-    basis: Option<U>,
-    box_sizing: BoxSizing,
-    edge: U,
-    calc: &CalcTable,
-) -> Option<Option<U>> {
-    if matches!(value, LengthValue::Keyword(_)) {
-        return None;
-    }
-    let resolved = resolve_length(value, basis, calc).ok()?;
-    Some(resolved.map(|n| box_sizing.border_size(n, edge).max(edge)))
-}
-
-#[inline]
-pub(super) fn all_zero_edges(edges: &[LengthValue; 4]) -> bool {
-    edges[0].is_zero_px() && edges[1].is_zero_px() && edges[2].is_zero_px() && edges[3].is_zero_px()
-}
-
 /// Inserts the fragment of a box with no in-flow child: a leaf, an empty box, or a
 /// childless scroll container, whose scrollport is its whole content. `edges` are its
 /// padding and border.
@@ -1247,9 +1290,9 @@ pub(super) fn child_layout_space(
     child_space
 }
 
-/// Whether making `node`'s cross axis `axis` definite can be observed by any unshielded
-/// descendant percentage/calc length on `axis`. With `same_height`, `node` was laid out at
-/// its automatic height, no maximum held it below its content, and it keeps that height.
+/// Whether making `node`'s cross axis `axis` definite can be observed by its own gap or by any
+/// unshielded descendant percentage/calc length on `axis`. With `same_height`, `node` was laid
+/// out at its automatic height, no maximum held it below its content, and it keeps that height.
 pub(super) fn reads_incoming_percent(
     tree: &dyn LayoutTree,
     node: NodeKey,
@@ -1257,7 +1300,10 @@ pub(super) fn reads_incoming_percent(
     same_height: bool,
     depth: u8,
 ) -> bool {
-    reads_percent_inside(tree, &tree.node_info(node), axis, same_height, depth)
+    let info = tree.node_info(node);
+    info_may_read_basis(&info, axis)
+        && (info.style.gap[axis].reads_basis(tree.calc_table())
+            || reads_percent_inside(tree, &info, axis, same_height, depth))
 }
 
 fn reads_percent_inside(
@@ -1288,14 +1334,13 @@ fn reads_percent_inside(
     for &ch in children {
         // Without a reader in the summary, only the basis of a column's item can read a height.
         // It is then counted as a width.
-        let deps = tree.deps(ch);
-        let counted = deps.reads_basis(axis, false);
-        if !counted && (axis == 0 || !deps.reads_basis(0, false)) {
-            continue;
-        }
         let info = tree.node_info(ch);
-        let reads = counted || axis == 1 && may_hold_column_basis(&info);
-        if !reads && !col_flex {
+        let counted = info.deps.reads_basis(axis, false);
+        if !counted
+            && (axis == 0
+                || !info.deps.reads_basis(0, false)
+                || !col_flex && !may_hold_column_basis(&info))
+        {
             continue;
         }
         let cs = info.style;
@@ -1315,7 +1360,7 @@ fn reads_percent_inside(
         if basis && !fills {
             return true;
         }
-        if !reads || !counted && info.children.is_empty() {
+        if !counted && (info.children.is_empty() || !may_hold_column_basis(&info)) {
             continue;
         }
         if cs.writing.mode != WritingMode::HorizontalTb {
