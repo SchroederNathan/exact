@@ -46,10 +46,12 @@ write such as `height:1e-46` could clear a previously set height.
 Allow one check of column and item heights.
 
 Require standards mode, horizontal left-to-right flow, default line
-height and normal whitespace. Exclude nested lists, authored list
-styles, generated boxes and an existing harness log. Refuse selectors
-that can change when the script writes a style or the harness adds
-its log.
+height and normal whitespace. Allow only `height` on the root and body.
+Replay would turn `block-size` into `height` before a script could write
+the physical property, losing the order of the declarations.
+Exclude nested lists, authored list styles, generated boxes and an
+existing harness log. Refuse selectors that can change when the script
+writes a style or the harness adds its log.
 
 ## Text and the body line
 

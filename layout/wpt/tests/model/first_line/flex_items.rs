@@ -95,16 +95,7 @@ fn text_line(node: &DomNode, style: &Resolved, space: LayoutUnit) -> Option<Leaf
     metrics(style, LineStyle::default()).ok()
 }
 
-// The outer column fills the body. Each successive flex item must stretch
-// to the same width, even when a new body height changes its main size.
-fn fills_column(child: &BoxStyle, parent: &BoxStyle, outer: bool) -> bool {
-    if !plain(child) || child.border != LayoutSides::default() || child.size[0] != LengthValue::Auto
-    {
-        return false;
-    }
-    if outer {
-        return child.display == Display::Flex && column_width(child, parent).is_some();
-    }
+fn stretched_item(child: &BoxStyle, parent: &BoxStyle) -> bool {
     parent.display == Display::Flex
         && child.cross_alignment(parent, 0).1
         && match child.display {
@@ -162,9 +153,19 @@ pub(super) fn list_lines(
                         .all(|k| k == "height")
             }
             ("div", Some(p)) => {
-                style.margin_trim.is_none()
+                // Only the outer column fills the body by block layout.
+                // Each item below it must stretch to that same width.
+                let fills = if p == body {
+                    s.display == Display::Flex && column_width(s, parent(p)).is_some()
+                } else {
+                    stretched_item(s, parent(p))
+                };
+                fills
+                    && plain(s)
+                    && s.border == LayoutSides::default()
+                    && s.size[0] == LengthValue::Auto
+                    && style.margin_trim.is_none()
                     && style.size_containment.is_none()
-                    && fills_column(s, parent(p), p == body)
             }
             ("ul", Some(p)) => {
                 doc.elements[p].name == "div"
