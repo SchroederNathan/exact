@@ -2303,6 +2303,7 @@ grow = [
   [273, "Android apps can keep a drag on its original control across sheet movement and finish it once when a dialog covers that control."],
   [111, "Host/macos: 167 lines hand files and pictures pasted into a text field to the app's paste handler, copy them off the main thread, keep one field's pastes in order, and offer the Paste command for them."],
   [93, "Native apps can use Forma number tokens for opacity, flex growth and press feedback even when a conditional action or component argument supplies the token."],
+  [6, "UIKit blur follows named inputs and component arguments through their evaluation frames, and a replaced label gets its frame, order and accessible name back in a recycled row."],
 ]
 
 [[piece]]
