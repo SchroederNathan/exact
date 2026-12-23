@@ -402,12 +402,15 @@ pub struct SizeContainment {
     pub block: Option<LayoutUnit>,
 }
 
-/// Columns, breaks and size containment share one optional allocation.
-/// Any of them disqualifies a box from the simple layout paths.
+/// Optional block properties share one allocation. Any of them
+/// disqualifies a box from the simple layout paths.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BlockStyle {
     pub columns: ColumnStyle,
     pub size_containment: Option<SizeContainment>,
+    /// The container's text alignment also places normally aligned
+    /// block children (`-webkit-left`, `-webkit-center`, `-webkit-right`).
+    pub legacy_text_align: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -563,7 +566,7 @@ impl Default for ColumnStyle {
 }
 
 impl BoxStyle {
-    fn block_style_mut(&mut self) -> &mut BlockStyle {
+    pub fn block_style_mut(&mut self) -> &mut BlockStyle {
         self.block.get_or_insert_with(Default::default)
     }
     pub fn size_containment(&self) -> Option<&SizeContainment> {

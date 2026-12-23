@@ -57,10 +57,25 @@ pub(super) struct Child {
     probe_height: U,
     export_origin: LayoutPoint,
     exports: Vec<ExclusionRect>,
-    /// The box's inline alignment and whether it is safe (CSS Box
-    /// Alignment 3 §6.1); none for `normal` and `stretch`.
-    justify: Option<(SelfPosition, bool)>,
+    justify: Justify,
 }
+
+#[derive(Clone, Copy, Default)]
+enum Justify {
+    #[default]
+    Normal,
+    /// Legacy text alignment positions a normal block at its used width.
+    Legacy,
+    /// A positional alignment fits the content and can request safe overflow.
+    Fit(SelfPosition, bool),
+}
+
+impl Justify {
+    fn fits_content(self) -> bool {
+        matches!(self, Self::Fit(..))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum SelfPosition {
     Start,
@@ -70,7 +85,7 @@ pub(crate) enum SelfPosition {
 /// Block and static alignment rules, linked only by a frame built with them
 /// (`BlockFrame::with_block_alignment`).
 pub(crate) struct Alignment {
-    pub(crate) block: fn(&BoxStyle, &BoxStyle) -> Option<(SelfPosition, bool)>,
+    block: fn(&BoxStyle, &BoxStyle) -> Justify,
     /// The static rectangle in physical axes, given the parent's inline size.
     pub(crate) positioned: fn(&BoxStyle, &BoxStyle, U) -> Option<StaticPositionRect>,
 }
@@ -153,15 +168,38 @@ pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
     !child.rendered_legend
         && (!plain_align(child.grid_item.justify_self)
             || !plain_align(parent.grid_container.justify_items)
+            || legacy_alignment(child, parent)
             || positioned(child) && !plain_align(child.grid_item.align_self))
 }
+
+fn legacy_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
+    parent.block.as_ref().is_some_and(|b| b.legacy_text_align)
+        && !positioned(child)
+        && child.float == FloatSide::None
+        && matches!(
+            resolved_alignment(child, parent),
+            GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal)
+        )
+}
+
+fn text_position(align: TextAlign, direction: Direction) -> SelfPosition {
+    match align {
+        TextAlign::Center => SelfPosition::Center,
+        TextAlign::Right if direction == Direction::Ltr => SelfPosition::End,
+        TextAlign::Left if direction == Direction::Rtl => SelfPosition::End,
+        _ => SelfPosition::Start,
+    }
+}
+
 /// `justify-self` of an in-flow block-level box, `auto` taking its parent's
-/// `justify-items`, in the parent's inline direction. An aligned box fits its
-/// content; auto inline margins then place it instead of the alignment, and
-/// `baseline` falls back to `start`.
-fn block_justify(child: &BoxStyle, parent: &BoxStyle) -> Option<(SelfPosition, bool)> {
+/// `justify-items`, in the parent's inline direction. Auto inline margins
+/// take precedence over alignment and `baseline` falls back to `start`.
+fn block_justify(child: &BoxStyle, parent: &BoxStyle) -> Justify {
     if positioned(child) || child.float != FloatSide::None {
-        return None;
+        return Justify::Normal;
+    }
+    if legacy_alignment(child, parent) {
+        return Justify::Legacy;
     }
     self_position(
         resolved_alignment(child, parent),
@@ -169,6 +207,7 @@ fn block_justify(child: &BoxStyle, parent: &BoxStyle) -> Option<(SelfPosition, b
         parent.writing,
         child.writing,
     )
+    .map_or(Justify::Normal, |(edge, safe)| Justify::Fit(edge, safe))
 }
 
 pub(super) fn self_position(
@@ -211,8 +250,10 @@ fn resolved_alignment(child: &BoxStyle, parent: &BoxStyle) -> GridAlignment {
 /// alignment, a block-axis `align-self` or a `text-align` other than start.
 /// Read only by a development frame that leaves out the rule that such a
 /// block's margins adjoin as any block's do.
-fn aligned(s: &BoxStyle, text: &TextStyle, justify: Option<(SelfPosition, bool)>) -> bool {
-    justify.is_some() || !plain_align(s.grid_item.align_self) || text.text_align != TextAlign::Start
+fn aligned(s: &BoxStyle, text: &TextStyle, justify: Justify) -> bool {
+    !matches!(justify, Justify::Normal)
+        || !plain_align(s.grid_item.align_self)
+        || text.text_align != TextAlign::Start
 }
 fn has_children(ctx: &StepContext<'_>, node: NodeKey) -> bool {
     !ctx.tree.children(node).is_empty() || !ctx.tree.text(node).is_empty()
@@ -248,16 +289,14 @@ impl Child {
         let justify = if s.rendered_legend {
             // Chrome uses the legend's text-align, ignoring justify-self
             // and the fieldset's justify-items. Overflow keeps inline-start.
-            let rtl = parent_writing.direction == Direction::Rtl;
-            let edge = match ctx.tree.text_style(node).text_align {
-                TextAlign::Center => SelfPosition::Center,
-                TextAlign::Right if !rtl => SelfPosition::End,
-                TextAlign::Left if rtl => SelfPosition::End,
-                _ => SelfPosition::Start,
-            };
-            Some((edge, true))
+            let edge = text_position(
+                ctx.tree.text_style(node).text_align,
+                parent_writing.direction,
+            );
+            Justify::Fit(edge, true)
         } else {
-            f.justify.and_then(|rules| (rules.block)(s, parent_style))
+            f.justify
+                .map_or(Justify::Normal, |rules| (rules.block)(s, parent_style))
         };
         let orthogonal = space.orthogonal_flow;
         let block = usize::from(!orthogonal);
@@ -276,7 +315,7 @@ impl Child {
         if !bfc {
             space.clearance_floor = f.space.clearance_floor;
         }
-        let shrink = float || justify.is_some();
+        let shrink = float || justify.fits_content();
         let band = bfc && !float && !f.rects().is_empty() && s.uses_stretch(0);
         let automatic = !orthogonal && s.size[0] == LengthValue::Auto;
         let stretch = automatic
@@ -299,7 +338,7 @@ impl Child {
             (shrink || !f.rects().is_empty()) && !orthogonal && !s.uses_intrinsic_keyword(0);
         // Ordinary LTR placement starts at the margin edge regardless of the box width.
         let placement_uses_width = || {
-            justify.is_some()
+            !matches!(justify, Justify::Normal)
                 || parent_writing.direction == Direction::Rtl
                 || parent_writing
                     .axis_sides(0)
@@ -392,7 +431,7 @@ impl Child {
         let style = ctx.tree.style(self.node);
         let calc = ctx.tree.calc_table();
         let mut space = self.space;
-        if self.justify.is_some() {
+        if self.justify.fits_content() {
             space.auto_inline = AutoInline::FitContent;
         }
         let m = logical::LogicalMargins::from_physical(style.writing, self.m);
@@ -529,7 +568,16 @@ impl Child {
         let start = match (start_auto, end_auto, self.justify) {
             (true, true, _) => U::from_raw(spare.raw() / 2).max(Z),
             (true, false, _) => spare.max(Z),
-            (false, false, Some(justify)) => start + alignment_offset(justify, spare),
+            (false, false, Justify::Fit(edge, safe)) => {
+                start + alignment_offset((edge, safe), spare)
+            }
+            (false, false, Justify::Legacy) => {
+                let edge = text_position(
+                    ctx.tree.text_style(ctx.node).text_align,
+                    parent_writing.direction,
+                );
+                start + alignment_offset((edge, true), spare)
+            }
             _ => start,
         };
         if rtl {
@@ -851,7 +899,7 @@ impl Child {
                     probe.ignore_own_bounds[0] = true;
                     return MeasuredBlockFrame::intrinsic_question(ctx, self.node, &probe);
                 }
-                if !self.float && self.justify.is_none() && f.rects().is_empty() {
+                if !self.float && !self.justify.fits_content() && f.rects().is_empty() {
                     self.l = f.metrics.start.x;
                     self.r = self.l + f.metrics.inner(0).unwrap_or(U::MAX);
                     let available = (self.r - self.l - lm.inline_low - lm.inline_high).max(Z);

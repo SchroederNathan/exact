@@ -14,6 +14,76 @@ fn aligned(justify: AlignSelf) -> BoxStyle {
     style
 }
 
+fn aligned_registry() -> SolverRegistry {
+    registry().with_configured_factory(|q| {
+        (q.solver == Solver::Block).then(|| {
+            Ok(
+                Box::new(exact_layout_block::BlockFrame::new(&q.kind).with_block_alignment())
+                    as Box<dyn SolverFrame>,
+            )
+        })
+    })
+}
+
+#[test]
+fn legacy_alignment_places_normal_blocks_at_their_used_width() {
+    for budget in [1, u32::MAX] {
+        let mut tree = SimpleTree::default();
+        let mut parent = aligned(AlignSelf::Center);
+        parent.block_style_mut().legacy_text_align = true;
+        let root = tree.insert(None, parent);
+        let normal = |width| {
+            let mut child = sized(width, 8.);
+            child.grid_item.justify_self = GridAlignment::Standard(AlignSelf::Normal);
+            child
+        };
+        let mut limited = normal(0.);
+        limited.size[0] = LengthValue::Auto;
+        limited.max_size[0] = LengthValue::Px(40.);
+        tree.insert(Some(root), limited);
+        tree.insert(Some(root), sized(40., 8.));
+        tree.insert(Some(root), normal(140.));
+        let mut margin = normal(40.);
+        margin.margin[1] = LengthValue::Auto;
+        tree.insert(Some(root), margin);
+        let mut stretch = normal(40.);
+        stretch.grid_item.justify_self = GridAlignment::Standard(AlignSelf::Stretch);
+        tree.insert(Some(root), stretch);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, aligned_registry());
+        for (align, width, x) in [
+            (TextAlign::Right, 100, 60),
+            (TextAlign::Center, 100, 30),
+            (TextAlign::Left, 100, 0),
+            (TextAlign::Right, 120, 80),
+        ] {
+            let applied = job.write(move |tree| {
+                tree.set_text_style(
+                    root,
+                    TextStyle {
+                        text_align: align,
+                        ..Default::default()
+                    },
+                );
+            });
+            assert_eq!(applied, WriteDisposition::Applied);
+            let id = run(&mut job, root, width, budget).root;
+            let boxes: Vec<_> = job
+                .arena()
+                .get(id)
+                .children
+                .iter()
+                .map(|c| (c.offset.x, job.arena().get(c.fragment).size.width))
+                .collect();
+            assert_eq!(
+                boxes,
+                [(x, 40), ((width - 40) / 2, 40), (0, 140), (0, 40), (0, 40)]
+                    .map(|(x, w)| (px(x), px(w)))
+            );
+        }
+    }
+}
+
 /// A registry that counts the block frames it builds below the root (each a
 /// question no cache answered). `repeat` is the excess-work seed: each frame
 /// lays its box out once more, discarded, before answering.
@@ -215,18 +285,8 @@ fn edited_aligned_layouts_equal_fresh_layouts() {
         container,
         children,
     } = build(5, AlignSelf::End);
-    let aligned = || {
-        registry().with_configured_factory(|q| {
-            (q.solver == Solver::Block).then(|| {
-                Ok(
-                    Box::new(exact_layout_block::BlockFrame::new(&q.kind).with_block_alignment())
-                        as Box<dyn SolverFrame>,
-                )
-            })
-        })
-    };
     let releases = LayoutReleases::default();
-    let mut job = releases.job(1, 1, tree, aligned());
+    let mut job = releases.job(1, 1, tree, aligned_registry());
     let shared = Rc::new(std::cell::RefCell::new(children));
     let mut log = Vec::new();
     let mut width = 300;
@@ -294,7 +354,7 @@ fn edited_aligned_layouts_equal_fresh_layouts() {
             apply(&mut tree, container, &mut children, edit);
         }
         let releases = LayoutReleases::default();
-        let mut fresh = releases.job(1, 1, tree, aligned());
+        let mut fresh = releases.job(1, 1, tree, aligned_registry());
         let id = lay_out(&mut fresh, root, width);
         assert_eq!(
             edited,
@@ -313,6 +373,14 @@ fn edited_aligned_layouts_equal_fresh_layouts() {
 /// rules is laid out, so the refusal is the frame's.
 #[test]
 fn a_frame_without_alignment_refuses_an_aligned_child() {
+    let mut parent = block();
+    assert!(!exact_layout_block::requests_alignment(&block(), &parent));
+    parent.block_style_mut().legacy_text_align = true;
+    assert!(exact_layout_block::requests_alignment(&block(), &parent));
+    let mut stretched = block();
+    stretched.grid_item.justify_self = GridAlignment::Standard(AlignSelf::Stretch);
+    assert!(!exact_layout_block::requests_alignment(&stretched, &parent));
+
     let Built { tree, root, .. } = build(2, AlignSelf::Center);
     let mut job = session(tree);
     job.start(root, space(300), Solver::Block).unwrap();

@@ -527,6 +527,11 @@ like a float and places its margin box in the band the floats leave.
 holds an overflowing box at the start. Auto inline margins take precedence
 over alignment. `normal` and `stretch` keep the box's width.
 
+The optional block style marks a legacy `text-align` value. After resolving
+`justify-self`, only a normally aligned block uses the container's text
+alignment. It shares the legend's rule for choosing an edge and keeping
+overflow at inline-start (LLP 1186.000 S7.2).
+
 With two automatic insets in an axis, an absolutely positioned box uses
 its static rectangle (LLP 1186.000 S8.2). In block flow, `justify-self`
 aligns the box in its static parent's content box, with `left` and `right`
