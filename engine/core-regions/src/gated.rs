@@ -139,14 +139,9 @@ pub fn occurrence<G: Gate>(
     gate: &mut G,
     hook: &mut Hook<'_>,
 ) -> Result<Rendered, Trap> {
-    let Occurrence {
-        plan: p,
-        at: (region, path, context),
-        previous,
-        writes,
-        keyed,
-        index,
-    } = *row;
+    let (region, path, context) = row.at;
+    let p = row.plan;
+    let keyed = row.keyed;
     let row_region = hook
         .as_deref_mut()
         .and_then(|h| h.row_style(region))
@@ -154,19 +149,19 @@ pub fn occurrence<G: Gate>(
     let mut walk = Walk {
         forest,
         p,
-        previous,
-        writes,
+        previous: row.previous,
+        writes: row.writes,
         live,
         gate,
         inside_panel: false,
-        depth: 0,
+        depth: row.depth,
         first_branch: None,
         row_region,
     };
     let earlier = scope.reads().map(core::mem::take);
     let mut frame = Item {
         context: context.clone(),
-        ..Item::row(scope, Some(region), &keyed.item, index)
+        ..Item::row(scope, Some(region), &keyed.item, row.index)
     };
     let (mut rows, mut run) = (Vec::new(), Run::new(hook));
     let result = (|| {
@@ -254,7 +249,7 @@ impl<G: Gate> Walk<'_, G> {
         clear_row: bool,
         f: impl FnOnce(&mut Self) -> Result<(), Trap>,
     ) -> Result<(), Trap> {
-        if self.depth == MAX_KEYED_DEPTH {
+        if self.depth >= MAX_KEYED_DEPTH {
             return Err(super::store::DEPTH_TRAP);
         }
         self.depth += 1;
@@ -400,39 +395,39 @@ impl<G: Gate> Walk<'_, G> {
             .holds(id, &node.row.key, self.previous, self.writes, self.live);
         let needs_parent = slots.call.is_some() || stand != Stand::Free || self.inside_panel;
         let group = Group::Node(id);
-        let sole = run
-            .hook
-            .as_deref_mut()
-            .and_then(|keep| super::sole(&forest.tree, p, group).map(|region| (region, keep)));
-        match sole {
-            _ if stand == Stand::Held => {}
-            Some((region, keep)) if keep.keeps(p, region, needs_parent) => {
-                let site = slots.site(region, node.row.key.clone(), context);
-                let (children, bytes) = self.gate.nested(keep, site, |keep, site| {
-                    keep.render(forest, site, p, scope, self.writes, self.live)
+        self.descend(stand != Stand::Free, |this| {
+            if stand == Stand::Held {
+                return Ok(());
+            }
+            let sole = run
+                .hook
+                .as_deref_mut()
+                .and_then(|keep| super::sole(&forest.tree, p, group).map(|region| (region, keep)))
+                .filter(|(region, keep)| keep.keeps(p, *region, needs_parent));
+            if let Some((region, keep)) = sole {
+                let site = slots.site(region, node.row.key.clone(), context, this.depth);
+                let (children, bytes) = this.gate.nested(keep, site, |keep, site| {
+                    keep.render(forest, site, p, scope, this.writes, this.live)
                 })?;
                 run.budget
                     .charge_pc(bytes, 0)
                     .map_err(|e| e.at(ReadSite::Region(region)))?;
                 node.children = children;
+                return Ok(());
             }
-            _ => {
-                let inside = self.inside_panel;
-                self.inside_panel |= stand == Stand::Open;
-                let res = self.descend(stand != Stand::Free, |this| {
-                    this.append(
-                        (group, Cow::Borrowed(&node.row.key), None),
-                        scope,
-                        context,
-                        &mut node.children,
-                        run,
-                        slots,
-                    )
-                });
-                self.inside_panel = inside;
-                res?;
-            }
-        }
+            let inside = this.inside_panel;
+            this.inside_panel |= stand == Stand::Open;
+            let result = this.append(
+                (group, Cow::Borrowed(&node.row.key), None),
+                scope,
+                context,
+                &mut node.children,
+                run,
+                slots,
+            );
+            this.inside_panel = inside;
+            result
+        })?;
         rows.push(node);
         Ok(())
     }

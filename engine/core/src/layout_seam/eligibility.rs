@@ -301,8 +301,9 @@ pub fn caption_gaps(
         if !b.has(INHERITS_CAPTION) || text == u32::MAX {
             continue;
         }
+        // A component and its caller each have their own site depth limit.
         let mut at = layout_parent(id);
-        for _ in 0..=super::MAX_LAYOUT_DEPTH {
+        for _ in 0..boxes.len() {
             let Some(j) = at else { break };
             if boxes[j].has(DIRECTED) {
                 gap(id, text as usize);
@@ -365,7 +366,7 @@ fn viewport_containing_block(
         return None;
     }
     let mut at = parent(node);
-    for _ in 0..=super::MAX_LAYOUT_DEPTH {
+    for _ in 0..boxes.len() {
         let id = at?;
         let root = &boxes[id];
         if root.has(RELATIVE) {
@@ -528,6 +529,17 @@ mod tests {
         let mut b = BoxStyle::default();
         declared.iter().for_each(|&(p, v)| b.apply(p, v));
         b.summary(true)
+    }
+
+    #[test]
+    fn a_component_caption_inherits_direction_across_the_call() {
+        let mut boxes = vec![boxed(&[]); 260];
+        boxes[0].flags |= DIRECTED;
+        boxes[258].flags |= BUTTON | INHERITS_CAPTION;
+        boxes[259].flags |= TEXT;
+        let mut gaps = Vec::new();
+        caption_gaps(&boxes, |id| id.checked_sub(1), |b, t| gaps.push((b, t)));
+        assert_eq!(gaps, [(258, 259)]);
     }
 
     #[test]
