@@ -32,7 +32,7 @@ impl Balance {
     pub(super) fn reset(&mut self, count: usize, limit: U, gap: U) {
         self.pending.clear();
         // Each split leaves at most one sibling pending and halves the range.
-        self.pending.reserve_exact(count.ilog2() as usize + 1);
+        self.pending.reserve_exact(count.bit_width() as usize);
         self.boundaries.clear();
         self.boundaries.reserve_exact(count + 1);
         self.boundaries.push(Boundary::default());

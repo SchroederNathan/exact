@@ -99,6 +99,12 @@ fn a_reused_search_discards_each_interrupted_partition() {
 }
 
 #[test]
+fn an_empty_partition_never_requests_an_item() {
+    assert!(breaks(&[], 0, 0).is_empty());
+    assert_eq!(breaks(&[0], 0, 0), [1]);
+}
+
+#[test]
 fn long_lines_bound_the_search_and_wide_items_do_not_saturate_the_score() {
     assert_eq!(breaks(&[1; 4096], 4095, 0), [2048, 4096]);
     let wide = i64::from(i32::MAX);
