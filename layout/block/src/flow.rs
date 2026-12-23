@@ -51,16 +51,11 @@ pub(super) struct Child {
     l: U,
     r: U,
     band_closed: bool,
-    /// The widest gap tried so far, while a wider one is left at the same top.
-    tried: Option<U>,
-    gap_min: U,
     next: Option<U>,
     required: U,
     inline_fit: InlineFit,
     inline_limits: [U; 2],
     probe_height: U,
-    /// The height known before the width, for a box whose height can follow the gap's width.
-    own_height: Option<U>,
     export_origin: LayoutPoint,
     exports: Vec<ExclusionRect>,
     justify: Justify,
@@ -301,7 +296,7 @@ impl MeasuredBlockFrame {
 }
 impl Child {
     pub fn new(
-        f: &MeasuredBlockFrame,
+        f: &mut MeasuredBlockFrame,
         ctx: &StepContext<'_>,
         node: NodeKey,
     ) -> Result<Self, UnitDiagnostic> {
@@ -429,7 +424,13 @@ impl Child {
             } else {
                 (Z, InlineFit::Child, [Z, U::MAX], Z)
             };
-        let fluid = !float && (shrink || s.size[0].is_auto_or_intrinsic());
+        if let Some(index) = f
+            .extras
+            .as_deref_mut()
+            .and_then(|ex| ex.float_index.as_mut())
+        {
+            index.search = Default::default();
+        }
         let mut child = Self {
             node,
             space,
@@ -443,7 +444,6 @@ impl Child {
             inline_fit,
             inline_limits,
             probe_height,
-            own_height: fluid.then_some(probe_height),
             justify,
             ..Self::default()
         };
@@ -508,17 +508,23 @@ impl Child {
         self.next = None;
         self.stage = Stage::Band;
     }
-    fn reject_band(&mut self, f: &MeasuredBlockFrame, next: U, width: U) {
-        if let Some(tried) = self.tried.take() {
+    fn reject_band(&mut self, f: &mut MeasuredBlockFrame, next: U, width: U) {
+        let search = &mut f.extras().float_index.get_or_insert_default().search;
+        if let Some(height) = search.own_height {
+            self.probe_height = height;
+        }
+        if let Some(tried) = search.tried.take() {
             // The measured border box or its aligned position ruled out
             // this gap. Try only wider gaps at the same top.
-            self.gap_min = width.max(tried + U::from_raw(1));
+            search.min = width.max(tried + U::from_raw(1));
+        } else if core::mem::take(&mut search.open_left) {
+            search.min = Z;
+            self.probe_height = U::MAX;
         } else {
-            self.gap_min = Z;
+            search.min = Z;
             self.required = self.required.max(width);
             self.y = next;
         }
-        self.probe_height = self.own_height.unwrap_or(self.probe_height);
         self.reset_band(f);
     }
     // The first probe and the check at the child's actual height must
@@ -544,7 +550,7 @@ impl Child {
         let rtl = f.rtl_placement(parent);
         let ex = f.extras.as_deref_mut().unwrap();
         ex.query_bands(y);
-        let index = ex.float_index.as_deref().unwrap();
+        let index = ex.float_index.as_deref_mut().unwrap();
         let bands = &index.bands;
         let low = f.metrics.start.x;
         let high = low + f.metrics.inner(0).unwrap_or(U::MAX);
@@ -575,13 +581,13 @@ impl Child {
                     y,
                     height,
                 };
-                let minimum = self.required.max(self.gap_min);
+                let minimum = self.required.max(index.search.min);
                 match index.opening(&ex.rects, area, minimum, active, ex.bands_from) {
                     Some(edges) => {
                         let (l, r) = edges.clipped(origin.x, low, high);
                         if (l, r) != (self.l, self.r) && r - l >= minimum {
                             (self.l, self.r) = (l, r);
-                            self.tried = self.tried.max(Some(r - l));
+                            index.search.tried = index.search.tried.max(Some(r - l));
                         }
                     }
                     None => self.band_closed = true,
@@ -594,6 +600,7 @@ impl Child {
         } else {
             self.r = self.r.max(if self.float { self.l } else { low });
         }
+        self.band_closed |= (self.r - self.l).max(Z) < index.search.min;
         if self.band_closed || self.l > low || self.r < high {
             self.next = bands.next_bottom(y).map(|end| end - origin.y + start);
         }
@@ -794,10 +801,30 @@ impl Child {
         let [child_inline, child_block] = logical::logical_size(parent_writing, size);
         if self.bfc && child_block > self.probe_height && !f.rects().is_empty() {
             let previous = (self.l, self.r, self.band_closed);
+            let axis = usize::from(self.space.orthogonal_flow);
+            let fluid = !self.float
+                && (style.size[axis].is_auto_or_intrinsic() || style.uses_stretch(axis));
+            if fluid {
+                let index = f.extras().float_index.get_or_insert_default();
+                index.search.own_height.get_or_insert(self.probe_height);
+            }
             self.probe_height = child_block;
             self.fit_band(f, lm, parent_writing);
             if (self.l, self.r, self.band_closed) != previous {
-                self.reset_band(f);
+                let top = f.origin().y + self.y;
+                let index = f.extras().float_index.get_or_insert_default();
+                // The box can be shorter in a wider gap, and those come before the one
+                // that no later float ends.
+                if fluid
+                    && index.search.tried.is_some()
+                    && !self.band_closed
+                    && index.is_open(top, top + child_block)
+                {
+                    index.search.open_left = true;
+                    self.reject_band(f, self.y, Z);
+                } else {
+                    self.reset_band(f);
+                }
                 return FrameStep::Continue;
             }
         }
@@ -1007,15 +1034,17 @@ impl Child {
                     self.exports = exported.rects.into_vec();
                     self.scan = self.space.exclusions.map_or(0, |_| f.rects().len());
                     self.export_origin = translate(origin, p);
+                    let ex = f.extras();
                     if let Some(mut from) = exported.bands_from {
                         if self.space.exclusions.is_none() && from != U::MIN {
                             from = from + self.export_origin.y;
                         }
-                        let ex = f.extras();
                         if ex.bands_from.is_none_or(|top| from < top) {
                             ex.bands_from = Some(from);
                             ex.dirty_exclusions = true;
                         }
+                    } else if ex.bands_from.take().is_some() {
+                        ex.dirty_exclusions = true;
                     }
                     self.stage = Stage::Export;
                     return FrameStep::Continue;
@@ -1130,20 +1159,12 @@ impl Child {
             }
             Stage::Band => {
                 if self.bfc && !f.rects().is_empty() {
-                    let ex = f.extras.as_deref_mut().unwrap();
-                    let index = ex.float_index.get_or_insert_default();
-                    if index.len < ex.rects.len() {
-                        let end = (index.len + 16).min(ex.rects.len());
-                        for i in index.len..end {
-                            index.append(&ex.rects[..=i]);
+                    if f.extras().index_floats() {
+                        #[cfg(debug_assertions)]
+                        {
+                            f.exclusion_visits += 1;
                         }
-                        if index.len < ex.rects.len() {
-                            #[cfg(debug_assertions)]
-                            {
-                                f.exclusion_visits += 1;
-                            }
-                            return FrameStep::Continue;
-                        }
+                        return FrameStep::Continue;
                     }
                     self.fit_band(f, lm, parent_writing);
                 }
@@ -1164,7 +1185,7 @@ impl Child {
                         required = required.max(available);
                     }
                 }
-                if self.band_closed || required.max(self.gap_min) > self.band_capacity(lm) {
+                if self.band_closed || required > self.band_capacity(lm) {
                     if let Some(next) = self.next {
                         self.reject_band(f, next, self.required);
                         return FrameStep::Continue;

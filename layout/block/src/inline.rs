@@ -61,8 +61,8 @@ pub(crate) struct Paragraph {
     replay: usize,
     start: LayoutPoint,
     initialized: bool,
-    bands: bands::Bands,
-    indexed: usize,
+    /// The line in hand moved below a float.
+    moved: bool,
     emit: Option<crate::line_output::LineOutput>,
     balanced: Option<Box<BalancedLines>>,
     /// By text style index: the inline boxes with block-axis padding or
@@ -221,8 +221,7 @@ impl Paragraph {
             replay: 0,
             start,
             initialized: false,
-            bands: bands::Bands::default(),
-            indexed: 0,
+            moved: false,
             emit: None,
             box_edges: HashMap::new(),
             shifts: None,
@@ -939,26 +938,32 @@ impl Paragraph {
         }
         let p = self.prepared.as_ref().unwrap();
         let origin = translate(f.origin(), self.start);
-        if let Some(&rect) = f.rects().get(self.indexed) {
-            if rect.rect.height > Z {
-                self.bands.add(rect);
-            }
-            self.indexed += 1;
-            return InlineStep::Work(FrameStep::Continue);
-        }
         if let Some(ex) = f.extras.as_deref_mut().filter(|ex| !ex.rects.is_empty()) {
+            if ex.index_floats() {
+                return InlineStep::Work(FrameStep::Continue);
+            }
             ex.query_bands(origin.y + self.job.block);
         }
         // A zero-width line's one interval is the float band's edge whichever
         // resolver is linked: a shape resolver has no interval of width zero.
         let rects = f.rects();
-        let bands = |top: U, bottom: U| match f.shape_bands {
-            Some(policy) if p.settings.width > Z => {
+        let floats = f
+            .extras
+            .as_deref()
+            .and_then(|ex| Some((ex.float_index.as_deref()?, ex.bands_from)));
+        let bands = |top: U, bottom: U| match (f.shape_bands, floats) {
+            (Some(policy), _) if p.settings.width > Z => {
                 policy(rects, origin, top, bottom, p.settings.width)
             }
-            _ => self
-                .bands
-                .free(origin, top, bottom, p.settings.width, p.settings.direction),
+            (_, Some((index, from_top))) => index.line_gaps(
+                rects,
+                origin,
+                [top, bottom],
+                p.settings.width,
+                p.settings.direction,
+                from_top,
+            ),
+            _ => vec![(Z, p.settings.width)],
         };
         let policy = f
             .held
@@ -987,7 +992,10 @@ impl Paragraph {
             let result = self.job.next(p, &mut self.shaper, Some(&bands), &mut probe);
             budget.charge(probe.spent);
             if result.is_pending() && self.job.block > old {
-                if let Some(next) = self.bands.next_bottom(origin.y + old) {
+                self.moved = true;
+                if let Some(next) =
+                    floats.and_then(|(index, _)| index.bands.next_bottom(origin.y + old))
+                {
                     self.job.block = next - origin.y;
                 }
             }
@@ -999,6 +1007,7 @@ impl Paragraph {
         match result {
             Ready::Pending => InlineStep::Work(FrameStep::Continue),
             Ready::Ready(Some(line)) => {
+                let moved = core::mem::take(&mut self.moved);
                 if self.replay > 0 {
                     self.replay -= 1;
                 } else if let Some(&(_, node)) = self.deferred.front().filter(|&&(at, _)| {
@@ -1050,13 +1059,22 @@ impl Paragraph {
                                 p.settings.width
                             } else {
                                 bands(line.block, line.block + line.height)
-                                    .first()
+                                    .last()
                                     .map_or(p.settings.width, |&(_, right)| right)
                             };
                             (offer - line.origin - line.used).min(Z)
                         } else {
                             Z
                         };
+                        // The gaps outlast a line only if it took the first of them.
+                        let gaps = |bottom: U| bands(line.block, bottom).first().copied();
+                        let kept = rects.is_empty()
+                            || !moved
+                                && gaps(line.block + U::from_raw(1)).is_some_and(|gap| {
+                                    gap.0 <= line.origin
+                                        && line.origin + line.used <= gap.1
+                                        && gaps(line.block + line.height) == Some(gap)
+                                });
                         // Only positioned boxes' places: no glyph, no forced
                         // break, no box of its own on the line.
                         let placeholders = f.applies(BlockRule::PlaceholderPhantomLine)
@@ -1069,6 +1087,10 @@ impl Paragraph {
                                 .all(|a| !self.fragments.contains_key(&a.node))
                             && line.pieces.iter().all(|piece| piece.atomic.is_some());
                         let direction = p.line_direction(&line);
+                        if !kept {
+                            let ex = f.extras();
+                            ex.dirty_exclusions |= ex.bands_from.take().is_some();
+                        }
                         self.emit = Some(crate::line_output::LineOutput::new(
                             f,
                             line,

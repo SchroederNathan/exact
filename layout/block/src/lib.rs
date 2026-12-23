@@ -299,6 +299,15 @@ pub(crate) struct BlockExtras {
 }
 
 impl BlockExtras {
+    /// Indexes a few more floats. Returns whether any are left.
+    fn index_floats(&mut self) -> bool {
+        let index = self.float_index.get_or_insert_default();
+        let end = (index.len + 16).min(self.rects.len());
+        for i in index.len..end {
+            index.append(&self.rects[..=i]);
+        }
+        end < self.rects.len()
+    }
     // A query above the retained bands restarts at the last float top
     // strictly above it. Floats starting at the query share the new band.
     fn query_bands(&mut self, y: U) {

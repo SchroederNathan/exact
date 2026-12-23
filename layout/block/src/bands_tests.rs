@@ -127,7 +127,7 @@ fn small_vec_and_promoted_band_arena_match_naive_scan() {
             let top = U::from_raw(y * 64);
             let bottom = U::from_raw((y + 20) * 64);
             assert_eq!(
-                bands.free(LayoutPoint::default(), top, bottom, width, Direction::Ltr),
+                vec![bands.edges(top, bottom).clipped(Z, Z, width)],
                 naive_free(&rects, width, top, bottom),
                 "count={count} y={y}"
             );

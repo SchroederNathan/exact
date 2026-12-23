@@ -271,13 +271,27 @@ impl FloatStarts {
     }
 }
 
-/// The floats as an independent box reads them, built when one asks.
+/// Where one box stands among the gaps at its top.
+#[derive(Default)]
+pub(super) struct GapSearch {
+    /// The narrowest gap left to try.
+    pub min: U,
+    /// The widest gap tried, while a wider one is left.
+    pub tried: Option<U>,
+    /// The height known before the width, once a gap has given another.
+    pub own_height: Option<U>,
+    /// The gap that no later float ends is left, and comes last.
+    pub open_left: bool,
+}
+
+/// The floats as independent boxes and lines read them, built when one asks.
 #[derive(Default)]
 pub(super) struct FloatIndex {
     /// How many floats are indexed.
     pub(super) len: usize,
     pub(super) bands: Bands,
     pub(super) starts: FloatStarts,
+    pub(super) search: GapSearch,
 }
 
 impl FloatIndex {
@@ -288,6 +302,56 @@ impl FloatIndex {
         }
         self.starts.append(rects);
         self.len = rects.len();
+    }
+
+    /// Whether no later float ends the gap between `top` and `bottom`.
+    pub fn is_open(&self, top: U, bottom: U) -> bool {
+        self.bands.edges(top, U::MAX) == self.bands.edges(top, bottom)
+    }
+
+    /// The gaps a line can take from `top` to `bottom`, in the order it tries them. Each is
+    /// wider than the one before.
+    pub fn line_gaps(
+        &self,
+        rects: &[ExclusionRect],
+        origin: LayoutPoint,
+        [top, bottom]: [U; 2],
+        width: U,
+        direction: Direction,
+        from_top: Option<U>,
+    ) -> Vec<(U, U)> {
+        let (y, bottom) = (origin.y + top, origin.y + bottom);
+        let band = self.bands.edges(y, bottom);
+        let widest = band.clipped(origin.x, Z, width);
+        if width == Z {
+            let start = match direction {
+                Direction::Ltr => widest.0,
+                Direction::Rtl => widest.1,
+            };
+            return vec![(start, start)];
+        }
+        let later = rects.last().is_some_and(|e| e.rect.y >= bottom);
+        if !later || widest.0 > widest.1 || !self.starts.can_narrow(band) {
+            return vec![widest];
+        }
+        let area = LayoutRect {
+            x: origin.x,
+            y,
+            width,
+            height: bottom - y,
+        };
+        let mut gaps = Vec::new();
+        let mut required = Z;
+        while let Some(edges) = self.opening(rects, area, required, band, from_top) {
+            let gap = edges.clipped(origin.x, Z, width);
+            if gap == widest || gap.1 - gap.0 < required {
+                gaps.push(widest);
+                break;
+            }
+            gaps.push(gap);
+            required = gap.1 - gap.0 + U::from_raw(1);
+        }
+        gaps
     }
 
     pub fn opening(
@@ -444,32 +508,6 @@ impl Bands {
             return edges;
         }
         self.tree.query(lo, hi)
-    }
-    pub fn free(
-        &self,
-        origin: LayoutPoint,
-        top: U,
-        bottom: U,
-        width: U,
-        direction: Direction,
-    ) -> Vec<(U, U)> {
-        let lo = i64::from((origin.y + top).raw());
-        let hi = i64::from((origin.y + bottom).raw());
-        if lo >= hi {
-            return vec![(Z, width)];
-        }
-        let e = self.query_edges(lo, hi);
-        let left = (e.left - origin.x).max(Z);
-        let right = (e.right - origin.x).min(width);
-        if width == Z {
-            let start = match direction {
-                Direction::Ltr => left,
-                Direction::Rtl => right,
-            };
-            vec![(start, start)]
-        } else {
-            vec![(left, right)]
-        }
     }
 }
 
