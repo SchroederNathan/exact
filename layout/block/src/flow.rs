@@ -966,6 +966,10 @@ impl Child {
         FrameStep::Continue
     }
     pub fn step(&mut self, f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>) -> FrameStep {
+        let width_answer = || match ctx.child.unwrap().unwrap() {
+            FrameAnswer::Intrinsic(sizes) => sizes,
+            _ => unreachable!("an intrinsic width query returns the content range"),
+        };
         let s = ctx.tree.style(self.node);
         let parent_writing = ctx.tree.style(ctx.node).writing;
         let lm = logical::LogicalMargins::from_physical(parent_writing, self.m);
@@ -1043,13 +1047,9 @@ impl Child {
                 }
                 self.reset_band(f);
             }
-            Stage::Intrinsic | Stage::MarginWidth => {
-                let FrameAnswer::Intrinsic(v) = ctx.child.unwrap().unwrap() else {
-                    unreachable!("an intrinsic width query returns the content range")
-                };
-                if matches!(self.stage, Stage::MarginWidth) {
-                    return self.probe_margin(f, ctx, Some(v));
-                }
+            Stage::MarginWidth => return self.probe_margin(f, ctx, Some(width_answer())),
+            Stage::Intrinsic => {
+                let v = width_answer();
                 if matches!(self.inline_fit, InlineFit::MeasureAlignment) {
                     if let Err(e) = self.align_ratio(ctx, Some(v)) {
                         return e.into();
