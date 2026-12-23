@@ -3,6 +3,7 @@ use super::{
     css_whitespace, flex, is_log, metadata, metrics, parity, regular_serif, run_length, Child,
     Document, DomNode, Formatted, LineHeight, LineStyle, Resolved, VIEWPORT,
 };
+use crate::mutations::{ElementRef, ScriptAction};
 use exact_layout::*;
 
 fn plain(style: &BoxStyle) -> bool {
@@ -80,6 +81,127 @@ fn element_children(node: &DomNode) -> Option<Vec<usize>> {
         }
     }
     Some(children)
+}
+
+fn text_line(node: &DomNode, style: &Resolved, space: LayoutUnit) -> Option<LeafMetrics> {
+    let [Child::Text(text)] = node.children.as_slice() else {
+        return None;
+    };
+    if !regular_serif(style)
+        || run_length(text)? > (space.to_f64() / f64::from(style.font.size)) as usize
+    {
+        return None;
+    }
+    metrics(style, LineStyle::default()).ok()
+}
+
+// The outer column fills the body. Each successive flex item must stretch
+// to the same width, even when a new body height changes its main size.
+fn fills_column(child: &BoxStyle, parent: &BoxStyle, outer: bool) -> bool {
+    if !plain(child) || child.border != LayoutSides::default() || child.size[0] != LengthValue::Auto
+    {
+        return false;
+    }
+    if outer {
+        return child.display == Display::Flex && column_width(child, parent).is_some();
+    }
+    parent.display == Display::Flex
+        && child.cross_alignment(parent, 0).1
+        && match child.display {
+            Display::Flex => single_column(child),
+            Display::Block => child.overflow[1] == Overflow::Hidden,
+            _ => false,
+        }
+}
+
+pub(super) fn list_lines(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+) -> Option<Formatted> {
+    let body = ElementRef::Body.resolve(doc)?;
+    let height_action = |action: &ScriptAction| match action {
+        ScriptAction::ForceLayout | ScriptAction::Check { .. } => true,
+        ScriptAction::SetStyle {
+            target: ElementRef::Body,
+            prop,
+            value,
+        } => {
+            prop == "height"
+                && matches!(crate::values::dimension(value), Some((n, "px")) if n >= 0.)
+        }
+        _ => false,
+    };
+    if doc.quirks
+        || doc.calls != 1
+        || doc.harness_log().is_some()
+        || !doc.actions.iter().all(height_action)
+    {
+        return None;
+    }
+    let width = body_width(&computed[body].style)?;
+    let mut result = Formatted::default();
+    for (i, cascade) in doc.cascades().enumerate() {
+        let node = &doc.elements[i];
+        if metadata(&node.name) {
+            continue;
+        }
+        let style = &styles[i];
+        if style.writing != Writing::default() || style.hidden {
+            return None;
+        }
+        let cascade = cascade.ok()?;
+        let s = &computed[i].style;
+        let parent = |p: usize| &computed[p].style;
+        let supported = match (node.name.as_str(), node.parent) {
+            ("html" | "body", _) => {
+                cascade.get("block-size").is_none()
+                    && cascade
+                        .physical(style.writing)
+                        .keys()
+                        .all(|k| k == "height")
+            }
+            ("div", Some(p)) => {
+                style.margin_trim.is_none()
+                    && style.size_containment.is_none()
+                    && fills_column(s, parent(p), p == body)
+            }
+            ("ul", Some(p)) => {
+                doc.elements[p].name == "div"
+                    && parent(p).display == Display::Block
+                    && !exact_layout_block::requests_alignment(s, parent(p))
+                    && cascade.physical(style.writing).is_empty()
+            }
+            ("li", Some(p))
+                if style.unstyled
+                    && matches!(style.font.line_height, LineHeight::Normal)
+                    && computed[i].text.white_space == WhiteSpace::Normal =>
+            {
+                // An outside marker leaves the full content width to the line
+                // after the list's own padding (CSS Lists §3.5).
+                let LengthValue::Px(indent) = parent(p).padding[3] else {
+                    return None;
+                };
+                result
+                    .lines
+                    .insert(i, text_line(node, style, width - parity::unit(indent))?);
+                continue;
+            }
+            _ => false,
+        };
+        if !supported
+            || node
+                .children
+                .iter()
+                .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
+        {
+            return None;
+        }
+    }
+    let heights = crate::compare::box_size_attributes(doc, |i, axis| {
+        axis == 1 && doc.elements[i].name == "div"
+    });
+    (!result.lines.is_empty() && heights).then_some(result)
 }
 
 // A paragraph can move the container without changing the measured sizes.
@@ -289,18 +411,10 @@ pub(super) fn prepare(
             } else if item.writing.mode.is_vertical() || !item.cross_alignment(parent, 0).1 {
                 return None;
             }
-            let [Child::Text(text)] = child.children.as_slice() else {
-                return None;
-            };
             let space = available - item.border.left - item.border.right;
-            if !regular_serif(&styles[id])
-                || run_length(text)? > (space.to_f64() / f64::from(styles[id].font.size)) as usize
-            {
-                return None;
-            }
             result
                 .lines
-                .insert(id, metrics(&styles[id], LineStyle::default()).ok()?);
+                .insert(id, text_line(child, &styles[id], space)?);
         }
     }
     if result.lines.is_empty() {

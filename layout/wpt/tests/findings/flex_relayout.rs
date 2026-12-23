@@ -1,6 +1,77 @@
 use super::*;
 use crate::seeds::HARNESS;
 
+pub(crate) const RESIZED_COLUMN: &str = r##"<style>
+    html, body { height:100% }
+    .column { display:flex; flex-direction:column }
+    #stack { height:100% }
+    .inner { max-height:100% }
+    .pane { overflow-y:hidden; flex:1 1 auto }
+    </style><body onload="resizeStack()">
+    <div id="stack" class="column" data-expected-height="70">
+      <div class="column inner" data-expected-height="70">
+        <div class="pane" data-expected-height="70">
+          <ul><li>One row.</li><li>Two</li><li>Three</li></ul>
+        </div>
+      </div>
+    </div>
+    <script>
+      function resizeStack() {
+        document.body.offsetHeight;
+        document.body.style.height = '24px';
+        document.body.offsetHeight;
+        document.body.style.height = '70px';
+        document.body.offsetHeight;
+        checkLayout('#stack');
+      }
+    </script>"##;
+
+#[test]
+fn a_resized_column_caps_its_inner_column_at_the_current_height() {
+    let run = fixture(RESIZED_COLUMN, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.harness_tests, run.reading.calls), (1, 1));
+    assert_eq!((run.reading.elements, run.reading.expectations), (3, 3));
+    let stale = RESIZED_COLUMN.replace("'70px'", "'24px'");
+    assert!(matches!(fixture(&stale, "", HARNESS).outcome, Outcome::Differs(d) if d.got == "24"));
+
+    let tall = RESIZED_COLUMN.replace("'70px'", "'125px'").replacen(
+        "data-expected-height=\"70\"",
+        "data-expected-height=\"125\"",
+        1,
+    );
+    let run = fixture(&tall, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(d) if d.got == "86"));
+    admit(&tall.replace("=\"70\"", "=\"86\""), "");
+}
+
+#[test]
+fn each_list_item_needs_one_line_after_the_marker_indent() {
+    let row = |n| RESIZED_COLUMN.replace("One row.", &"W".repeat(n));
+    // The body has 784 px. After the 40 px indent, 46 em fit and 47 do not.
+    admit(&row(46), "");
+    for page in [
+        row(47),
+        RESIZED_COLUMN
+            .replace("<ul>", "<ul><ul>")
+            .replace("</ul>", "</ul></ul>"),
+        RESIZED_COLUMN.replace("One row.", "<span>One</span>"),
+        RESIZED_COLUMN.replace("<ul>", r#"<ul style="padding:0">"#),
+        RESIZED_COLUMN.replace("<li>", r#"<li style="display:block">"#),
+        RESIZED_COLUMN.replace("max-height:100%", "width:20px"),
+        RESIZED_COLUMN.replace("max-height:100%", "align-self:center"),
+        RESIZED_COLUMN.replace("overflow-y:hidden", "overflow:visible"),
+        RESIZED_COLUMN.replace("flex:1 1 auto", "justify-items:center"),
+        RESIZED_COLUMN.replace("flex:1 1 auto", "line-height:12px"),
+        RESIZED_COLUMN.replace("flex:1 1 auto", "white-space:pre"),
+        RESIZED_COLUMN.replace("data-expected-height", "data-expected-width"),
+        RESIZED_COLUMN.replace("style.height", "style.width"),
+        format!("<style>li::before{{content:'';display:block}}</style>{RESIZED_COLUMN}"),
+    ] {
+        refuse(&page, "", "list context");
+    }
+}
+
 const BADGE: &str = r#"<div class="badge">Test</div>"#;
 
 pub(crate) const ABSOLUTE: &str = r#"

@@ -25,6 +25,28 @@ basis can still produce a positive height. With 1 px borders, a 6 px
 basis limited by an 18 px line and a 27 px basis give the inner column a
 49 px intrinsic minimum. A zero minimum lets it shrink to its zero basis.
 
+## Resizing a column
+
+A block flex column can fill the body and stretch its items to that
+width through several changes of height. Require one flex line at each
+level. A block item with `overflow-y:hidden` can hold an unstyled `ul`.
+The [outside marker](https://www.w3.org/TR/css-lists-3/#list-style-position-property)
+leaves the text the full width after the list's 40 px indent. In regular
+16 px serif, bound each ASCII letter, digit, space and period by one em
+to exclude wrapping. Keep the list, markers and text in browser replay.
+
+Supply each item's line height to the block solver. Three 18 px lines
+and two 16 px list margins give an 86 px content basis. When an inner
+column has `max-height:100%`, changing the body height from 24 px to
+70 px lets the inner column grow to 70 px. At 125 px the column needs
+only 86 px. Apply each pixel height through the style transaction and
+honor every layout read. Allow one check of column and item heights.
+
+Require horizontal left-to-right flow, default line height and normal
+whitespace. Exclude nested lists, authored list styles, generated boxes
+and selectors that can change when the script writes a style or the
+harness adds its log.
+
 ## Text and the body line
 
 Each inner item holds one ASCII letter or digit in regular 16 px serif.
