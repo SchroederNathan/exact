@@ -103,6 +103,26 @@ impl MinMaxSizes {
         ]
     }
 
+    /// Bound each content size by the box's limits. A `fit-content` limit is the content
+    /// size itself (CSS Sizing 3 §5.1).
+    pub fn contribution(
+        self,
+        style: &BoxStyle,
+        limits: [LayoutUnit; 2],
+        ignore_bounds: bool,
+        preferred: Option<SizeKeyword>,
+        specified: Option<LayoutUnit>,
+    ) -> Self {
+        let at = |offer| {
+            let limits = self.inline_limits(style, limits, Some(offer), ignore_bounds);
+            self.constrained(limits, preferred, specified)
+        };
+        Self {
+            min_content: at(self.min_content).min_content,
+            max_content: at(self.max_content).max_content,
+        }
+    }
+
     /// A preferred min-content or max-content collapses the range to one
     /// size. Fit-content keeps both endpoints until the offer is known.
     pub fn constrained(
@@ -133,12 +153,18 @@ impl crate::IntrinsicInput {
         limits: [LayoutUnit; 2],
         specified: Option<LayoutUnit>,
     ) -> MinMaxSizes {
-        let limits = sizes.inline_limits(style, limits, None, self.ignore_inline_bounds);
-        if self.ignore_preferred_inline_size {
-            sizes.constrained(limits, None, None)
+        let (preferred, specified) = if self.ignore_preferred_inline_size {
+            (None, None)
         } else {
-            sizes.constrained(limits, style.size[0].intrinsic_keyword(), specified)
-        }
+            (style.size[0].intrinsic_keyword(), specified)
+        };
+        sizes.contribution(
+            style,
+            limits,
+            self.ignore_inline_bounds,
+            preferred,
+            specified,
+        )
     }
 }
 
