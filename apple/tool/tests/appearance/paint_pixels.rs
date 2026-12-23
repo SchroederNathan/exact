@@ -459,7 +459,12 @@ fn check_blurred_glyphs(image: &Pixels) -> std::result::Result<(), String> {
             "expected the full line blurred: {tight:?}, {regular:?}"
         ));
     }
-    if plain.dark < 100 || reset.total.abs_diff(plain.total) >= plain.total / 50 {
+    // A label that stayed blurred can have the same total ink as the sharp reference.
+    if plain.dark < 100
+        || reset.dark.abs_diff(plain.dark) > plain.dark / 5
+        || reset.edge.abs_diff(plain.edge) > plain.edge / 5
+        || reset.total.abs_diff(plain.total) >= plain.total / 50
+    {
         return Err(format!(
             "clearing blur changed the line: {reset:?}, {plain:?}"
         ));
